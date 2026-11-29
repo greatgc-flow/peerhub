@@ -79,6 +79,11 @@ def _explain_profile(profile: str, *, json_output: bool) -> int:
 
 def run_explain_cli(code: str, *, json_output: bool = False, since: str | None = None) -> int:
     """Execute peerhub explain CODE [--json]. Offline; no store/provider/network."""
+    if since is not None and code.strip().casefold() not in {"", "lessons", "list"}:
+        from peerhub.cli.support import error_line
+
+        error_line("invalid_arguments", "--since lists the lessons index only", "peerhub explain lessons --since VERSION")
+        return INVALID_ARGUMENTS_EXIT
     entry = get_guidance(code)
     if entry is None and _PROFILE_ID.fullmatch(code.strip()):
         return _explain_profile(code.strip(), json_output=json_output)
@@ -102,9 +107,6 @@ def run_explain_cli(code: str, *, json_output: bool = False, since: str | None =
                   else "\n".join(f"{item['id']}: {item['title']}" + (f" ({item['updated']})" if since and "updated" in item else "")
                                 for item in index))
             return 0
-        if since is not None:
-            error_line("invalid_arguments", "--since lists the lessons index only", "peerhub explain lessons --since VERSION")
-            return INVALID_ARGUMENTS_EXIT
         exact_lesson = lessons.lesson_by_id(code)
         matches = exact_lesson or lessons.lookup_lessons(code)
         if matches:

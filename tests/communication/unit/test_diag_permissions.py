@@ -39,11 +39,11 @@ def test_safe_settings_pass(tmp_path: Path) -> None:
 
 def test_each_documented_risk_is_flagged(tmp_path: Path) -> None:
     report = _report(tmp_path, cx="[sandbox_workspace_write]\nnetwork_access = true\n",
-                     cc=["Bash(gh pr *)", "Bash(git push:*)", "Bash(git status)"],
+                     cc=["Bash(gh pr *)", "Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(git status)"],
                      ag={"permissions": {"allow": ["command(regex:python -m pytest( .*)?)",
                                                    "command(regex:(cat|head) [^|;&>]+)"]}})
     assert report["status"] == "WARN"
-    assert len(_peer(report, "cc")["findings"]) == 2
+    assert len(_peer(report, "cc")["findings"]) == 3
     assert _peer(report, "cx")["findings"] == ["writable lanes have network ([sandbox_workspace_write] network_access = true)"]
     ag = " ".join(_peer(report, "ag")["findings"])
     assert "can chain a second command: python -m pytest" in ag and "can chain a second command: (cat|head)" in ag

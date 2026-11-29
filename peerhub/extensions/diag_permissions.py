@@ -16,7 +16,8 @@ from typing import Any, cast
 
 _CHAIN_SAFE = set(";&|`$\n")  # a negated class must exclude all of these to stop a second command
 _READER = re.compile(r"^\(?(cat|head|tail|grep|rg|find|markitdown|markitdown-gc)\b")
-_CC_BROAD = re.compile(r"^Bash\((\*|gh (pr|release|repo|api)( \*|:\*)|git (push|reset|clean|checkout|rebase)\b|rm\b|curl\b|wget\b)")
+_CC_BROAD = re.compile(r"^Bash\((\*|gh (pr|release|repo|api)( \*|:\*)|gh pr (merge|close|create|edit|review)\b"
+                       r"|gh release (create|upload|delete|edit)\b|git (push|reset|clean|checkout|rebase)\b|rm\b|curl\b|wget\b)")
 
 
 def _json(path: Path) -> dict[str, Any] | None:

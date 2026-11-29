@@ -452,6 +452,7 @@ def test_lessons_since_lists_only_later_releases_and_every_updated_is_a_release(
     assert capsys.readouterr().out.startswith("No lesson changed after")
     assert main(["explain", "lessons", "--since", "latest"]) == 2
     assert main(["explain", "ag-recipe", "--since", "0.28.3"]) == 2
+    assert main(["explain", "ask_uncertain", "--since", "0.28.3"]) == 2  # a guidance code never ignores --since
 
 
 def test_onboarding_is_the_first_guide_topic(capsys):
