@@ -17,8 +17,8 @@ records later measurements.
 | `ca`, `oa`, `ga` | text only: no tools, files or shell | not available | the API |
 
 Whatever the rules allow, a started ask can have effects. After a `--writable` ask, read its `workspace_changes`
-(#515). Every cc, cx and ag process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks can tell
-it from your session (#514); API peers and quota probes do not. A peer inherits the environment of the process that runs
+(#515). Every cc, cx and ag delivery process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks
+can tell it from your session (#514); version, help, transport and quota probes and API peers do not. A peer inherits the environment of the process that runs
 PeerHub, including the CLI's configuration directory, unless an account binding supplies its own (see
 [accounts](accounts.md)).
 
@@ -27,7 +27,9 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
 - **Where:** `settings.json` in the Claude configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), plus
   `.claude/settings.json` and `.claude/settings.local.json` in the `-w` folder and its parents. Keys:
   `permissions.allow`, `permissions.deny`.
-- **Baseline:** allow read-only commands, such as `Bash(git status:*)`, `Bash(git diff:*)` and `Bash(git log:*)`.
+- **Baseline:** allow exact display commands, such as `Bash(git status)`, `Bash(git diff)` and `Bash(git log --oneline)`.
+  A prefix rule such as `Bash(git diff:*)` also allows arguments that write (`git diff --output=FILE`), so treat
+  argument-bearing prefixes as a separate trust decision.
   A test run is trusted code execution, not a read: `Bash(python -m pytest:*)` lets tests write caches, reports
   (`--junitxml`) or anything the tests do, so allow it only in workspaces whose tests you trust. Do not allow broad
   prefixes that write or publish, such as `Bash(gh pr *)`, `Bash(git push:*)` or `Bash(rm:*)`. A peer under your

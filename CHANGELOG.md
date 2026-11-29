@@ -13,7 +13,7 @@ they do not claim new validation or publication evidence.
 ### Added
 
 - A writable native ask reports the files that changed in its workspace (`workspace_changes` in `ask --json`, a `changed:` line in text and in batch reports). It compares Git status and file hashes before and after the run, scoped to the workspace, reports both ends of a rename, ignores pre-existing dirty state, says `partial` past its hash limits, and runs read-only Git commands only. A replay with the same request ID reports `unavailable` (#515).
-- Every peer process started by `ask` or `batch` gets `PEERHUB_PEER` (cc, cx or ag) and `PEERHUB_STREAM`, so project hooks can skip lead-only output (#514).
+- Every cc, cx and ag delivery process started by `ask` or `batch` gets `PEERHUB_PEER` (its CLI kind) and `PEERHUB_STREAM`, so project hooks can skip lead-only output; probes and API peers do not (#514).
 - Lessons: image-reading asks use one fresh stream per brief with at most 20 images; contact sheets for bulk images (#513).
 - `docs/permissions.md`: per peer, the mode PeerHub passes for read-only and `--writable` asks, where each CLI keeps its tool rules, a safe baseline and a check. Linked from `peerhub explain setup`, the README and the docs index. Measured 2026-11-29: an agy allow rule ending in `( .*)?` let a writable ask chain a second command; plan mode denied it.
 - `docs/co-change.md` maps each kind of change to the docs, settings, requirements and checks it touches; a test keeps its paths, the documented `PEERHUB_*` variables and the permission page in step with the code.

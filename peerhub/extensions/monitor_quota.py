@@ -462,7 +462,9 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
                       and now - int(row["effective_at_us"]) / 1_000_000 < FreshnessPolicy().ttl_for("quota"))
     if not isinstance(reason, str) or not (reason.startswith(NOT_REPORTED_REASON) or fresh_disabled):
         return display
+    # The absence's own age, so a redraw ages a disabled bucket past its TTL exactly as a fresh read would.
     return {**display, "state": "ABSENT", "stored_state": "ABSENT", "reason": reason, "measurements": None,
+            "age_seconds": max(0.0, now - int(row["effective_at_us"]) / 1_000_000),
             "last_measurements": None, "resets_at": None, "reset_in_seconds": None, "projection": {}}
 
 

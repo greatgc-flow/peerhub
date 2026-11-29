@@ -95,9 +95,10 @@ def _fresh_fraction(item: Obj) -> float | None:
         return None
     age = finite_number(item.get("age_seconds"), overflow_is_missing=True)
     observed = item.get("observed_at")
-    if age is not None and isinstance(observed, str):
+    basis = item.get("captured_at") or observed  # age runs from the capture when there is one
+    if age is not None and isinstance(observed, str) and isinstance(basis, str):
         try:
-            now = instant_us(observed) / 1_000_000 + age
+            now = instant_us(basis) / 1_000_000 + age
         except (ValueError, OverflowError):
             return remaining
         resets = quota_reset_at({"observed_at": observed}, payload, now)  # absolute or relative to the observation

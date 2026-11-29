@@ -65,7 +65,7 @@ def _status_paths(raw: bytes) -> list[tuple[str, str]]:
         elif kind == "u":
             parts = token.split(" ", 10)
             if len(parts) == 11:
-                entries.append((parts[1], parts[10]))
+                entries.append(("u" + parts[1], parts[10]))  # unmerged: XY names the merge sides, not the worktree
     return entries
 
 
@@ -78,12 +78,15 @@ def _inside(root: str, path: Path) -> bool:
 def _bounded_digest(path: Path, allowance: int) -> tuple[str | None, int]:
     """(SHA-256 or None when the file is larger than `allowance`, also if it grew meanwhile; bytes actually read)."""
     digest, size = hashlib.sha256(), 0
-    with path.open("rb") as handle:
-        while chunk := handle.read(min(1024 * 1024, allowance + 1 - size)):
-            size += len(chunk)
-            if size > allowance:
-                return None, size
-            digest.update(chunk)
+    try:
+        with path.open("rb") as handle:
+            while chunk := handle.read(min(1024 * 1024, allowance + 1 - size)):
+                size += len(chunk)
+                if size > allowance:
+                    return None, size
+                digest.update(chunk)
+    except OSError:
+        return None, size  # bytes read before the error still count
     return digest.hexdigest(), size
 
 
@@ -104,7 +107,7 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
         digest, skipped = None, False
         full = root / path
         try:
-            if "D" in code:
+            if "D" in code and not code.startswith("u"):
                 pass
             elif full.is_symlink():
                 digest = "link:" + os.readlink(full)  # a retargeted link changes without following it
@@ -129,6 +132,8 @@ def _change(before: Entry | None, after: Entry | None) -> str:
     if after is None:
         return "deleted" if before is not None and before[0] == "?" else "restored"  # clean (back to HEAD) after
     code = after[0]
+    if code.startswith("u"):
+        return "modified"  # an unresolved merge conflict whose worktree file changed
     if len(code) == 2 and code[1] == "D":  # deleted in the worktree, whatever the index holds (for example `AD`)
         return "deleted"
     if code == "?" or "A" in code or (("R" in code or "C" in code) and before is None):

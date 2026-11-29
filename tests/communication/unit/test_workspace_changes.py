@@ -197,3 +197,18 @@ def test_oversized_files_are_never_opened(repo: Path, monkeypatch) -> None:
     snap = workspace_changes.snapshot(repo)
     assert snap is not None and snap["partial"] is True
     assert not [path for path in opened if path.name.startswith("big")]
+
+
+def test_editing_an_unresolved_conflict_is_a_change(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "side")
+    (repo / "edited.txt").write_text("side\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "side")
+    _git(repo, "checkout", "-q", "-")
+    (repo / "dirty.txt").write_text("committed\n", encoding="utf-8")  # clean the fixture's dirty file
+    (repo / "edited.txt").write_text("main\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "main")
+    subprocess.run(["git", "merge", "-q", "side"], cwd=repo, capture_output=True)  # conflicts on edited.txt
+    before = workspace_changes.snapshot(repo)
+    (repo / "edited.txt").write_text("resolved by hand, not yet staged\n", encoding="utf-8")
+    result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
+    assert result["files"] == [{"path": "edited.txt", "change": "modified"}]
