@@ -8,6 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.28.5] - 2026-11-29
+
+### Added
+
+- `peerhub diag permissions --json` lists a fix for each finding: a replacement agy rule, a deny rule to add, a setting to change, or a Claude rule to remove. A fixed file-reader rule keeps relative paths and absolute paths under agy `trustedWorkspaces`, so a project that reads its own workspace by absolute path keeps working, while paths elsewhere are refused (measured 2026-11-29 with agy 1.5.20: a read inside a trusted root ran, `C:/Windows/win.ini` was denied) (#520).
+- `peerhub update --plan` ends with the permission self-check and `peerhub explain lessons --since <installed version>`, so a project that upgrades rechecks its peers and reads only the changed lessons (#520).
+
 ## [0.28.4] - 2026-11-29
 
 ### Added

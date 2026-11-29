@@ -171,9 +171,9 @@ guide_order = 5
 title = "Store selection, upgrade and restore hazards"
 keywords = ["store", "upgrade", "backup", "core.db", "schema", "restore", "dev-builds", "fenced"]
 symptom = "Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store."
-fix = "Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, peerhub explain lessons --since <old version> lists the lessons that changed. See README.md#upgrade and docs/config-hierarchy.md#store."
-issue = "0.25.0 plan D5; #123; #518"
-updated = "0.28.4"
+fix = "Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. See README.md#upgrade and docs/config-hierarchy.md#store."
+issue = "0.25.0 plan D5; #123; #518; #520"
+updated = "0.28.5"
 
 [[lessons]]
 id = "discovery-commands"

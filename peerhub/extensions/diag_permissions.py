@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any, cast
 
 _CHAIN_SAFE = set(";&|`$\n")  # a negated class must exclude all of these to stop a second command
+SAFE_CLASS = r"[^|;&<>$`()\r\n]"  # no chaining, redirection, substitution or line break
+PATH_SAFE_CLASS = r"[^|;&<>$`()\r\n:~\\]"  # also no drive, home or backslash path
+READER_DOTDOT_DENY = "command(regex:(cat|head|tail|grep|rg|find|markitdown|markitdown-gc) .*[.][.].*)"
 _READER = re.compile(r"^\(?(cat|head|tail|grep|rg|find|markitdown|markitdown-gc)\b")
 _CC_BROAD = re.compile(r"^Bash\((\*|gh (pr|release|repo|api)( \*|:\*)|gh pr (merge|close|create|edit|review)\b"
                        r"|gh release (create|upload|delete|edit)\b|git (push|reset|clean|checkout|rebase)\b|rm\b|curl\b|wget\b)")
@@ -46,28 +49,53 @@ def _can_chain(pattern: str) -> bool:
     return False
 
 
+def _safe_command(pattern: str) -> str:
+    """The same command rule with every open argument part limited to SAFE_CLASS."""
+    pattern = pattern.replace("( .*)?", f"( {SAFE_CLASS}*)?")
+    pattern = re.sub(r"(?<!\\)\.([*+])", lambda m: SAFE_CLASS + m.group(1), pattern)
+    return re.sub(r"\[\^[^\]]*\]", lambda m: m.group(0) if _CHAIN_SAFE <= set(
+        m.group(0)[2:-1].replace("\\n", "\n").replace("\\r", "\r")) else SAFE_CLASS, pattern)
+
+
+def _rooted_reader(pattern: str, roots: list[str]) -> str:
+    """A reader rule whose arguments stay relative or under a trusted root (absolute paths elsewhere are refused)."""
+    allowed = "|".join([PATH_SAFE_CLASS, *(re.escape(root.replace("\\", "/").rstrip("/") + "/") for root in roots)])
+    return re.sub(r"\[\^[^\]]*\]([*+])", lambda m: f"(?:{allowed}){m.group(1)}", _safe_command(pattern))
+
+
 def _ag(home: Path, workspace: Path) -> dict[str, Any]:
     path = home / ".gemini" / "antigravity-cli" / "settings.json"
     settings = _json(path)
     if settings is None:
-        return {"peer": "ag", "status": "UNKNOWN", "files": [], "findings": ["no readable agy settings.json"]}
+        return {"peer": "ag", "status": "UNKNOWN", "files": [], "findings": ["no readable agy settings.json"], "fixes": []}
     findings: list[str] = []
+    fixes: list[dict[str, str]] = []
+    raw_trusted: object = settings.get("trustedWorkspaces", [])
+    trusted = [Path(str(p)) for p in cast(list[object], raw_trusted)] if isinstance(raw_trusted, list) else []
+    readers = False
     for rule in _rules(settings, "allow"):
         match = re.fullmatch(r"command\(regex:(.*)\)", rule)
         if not match:
             continue
         pattern = match.group(1)
+        reader = bool(_READER.match(pattern)) and "[" in pattern + _safe_command(pattern) and ":" not in pattern
         if _can_chain(pattern):
             findings.append(f"command rule can chain a second command: {pattern[:60]}")
-        elif _READER.match(pattern) and "[" in pattern and ":" not in pattern:  # takes arguments, any path
+        elif reader:
             findings.append(f"reader rule can open any path: {pattern[:60]}")
-    raw_trusted: object = settings.get("trustedWorkspaces", [])
-    trusted = [Path(str(p)) for p in cast(list[object], raw_trusted)] if isinstance(raw_trusted, list) else []
+        else:
+            continue
+        replacement = _rooted_reader(pattern, [str(t) for t in trusted]) if reader else _safe_command(pattern)
+        fixes.append({"replace": rule, "with": f"command(regex:{replacement})"})
+        readers = readers or reader
+    if readers and READER_DOTDOT_DENY not in _rules(settings, "deny"):
+        fixes.append({"add_deny": READER_DOTDOT_DENY})
     real = os.path.normcase(os.path.realpath(workspace))
     if not any(real == os.path.normcase(os.path.realpath(t)) or real.startswith(os.path.normcase(os.path.realpath(t)) + os.sep)
                for t in trusted):
         findings.append("this workspace is not under agy trustedWorkspaces (the file reader cannot open its files)")
-    return {"peer": "ag", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings}
+        fixes.append({"add_trusted_workspace": str(workspace)})
+    return {"peer": "ag", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings, "fixes": fixes}
 
 
 def _cx(env: Mapping[str, str], home: Path) -> dict[str, Any]:
@@ -75,14 +103,15 @@ def _cx(env: Mapping[str, str], home: Path) -> dict[str, Any]:
     try:
         config = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"peer": "cx", "status": "OK", "files": [], "findings": []}  # Codex defaults keep network off
+        return {"peer": "cx", "status": "OK", "files": [], "findings": [], "fixes": []}  # Codex defaults keep network off
     except (OSError, tomllib.TOMLDecodeError):
-        return {"peer": "cx", "status": "UNKNOWN", "files": [str(path)], "findings": ["config.toml is unreadable"]}
+        return {"peer": "cx", "status": "UNKNOWN", "files": [str(path)], "findings": ["config.toml is unreadable"], "fixes": []}
     raw: object = config.get("sandbox_workspace_write", {})
     section = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
-    findings = ["writable lanes have network ([sandbox_workspace_write] network_access = true)"] \
-        if section.get("network_access") is True else []
-    return {"peer": "cx", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings}
+    network = section.get("network_access") is True
+    findings = ["writable lanes have network ([sandbox_workspace_write] network_access = true)"] if network else []
+    fixes = [{"set": "[sandbox_workspace_write] network_access", "to": "false"}] if network else []
+    return {"peer": "cx", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings, "fixes": fixes}
 
 
 def _cc(env: Mapping[str, str], home: Path, workspace: Path) -> dict[str, Any]:
@@ -91,14 +120,17 @@ def _cc(env: Mapping[str, str], home: Path, workspace: Path) -> dict[str, Any]:
         candidates += [folder / ".claude" / "settings.json", folder / ".claude" / "settings.local.json"]
     files: list[str] = []
     findings: list[str] = []
+    fixes: list[dict[str, str]] = []
     for path in candidates:
         settings = _json(path) if path.is_file() else None
         if settings is None:
             continue
         files.append(str(path))
-        findings += [f"allow rule deletes, writes or publishes: {rule}" for rule in _rules(settings, "allow")
-                     if _CC_BROAD.match(rule)]
-    return {"peer": "cc", "status": "WARN" if findings else "OK", "files": files, "findings": findings}
+        for rule in _rules(settings, "allow"):
+            if _CC_BROAD.match(rule):
+                findings.append(f"allow rule deletes, writes or publishes: {rule}")
+                fixes.append({"remove": rule, "file": str(path), "or": "allow exact commands only"})
+    return {"peer": "cc", "status": "WARN" if findings else "OK", "files": files, "findings": findings, "fixes": fixes}
 
 
 def permissions_report(*, env: Mapping[str, str] | None = None, home: Path | None = None,
@@ -114,7 +146,7 @@ def permissions_report(*, env: Mapping[str, str] | None = None, home: Path | Non
 
 def format_permissions(report: Mapping[str, Any]) -> str:
     lines = [f"Peer permissions: {report['status']} (static read of each CLI's settings; never runs a provider; "
-             "fix and check: docs/permissions.md)"]
+             "--json gives each fix; check: docs/permissions.md)"]
     for peer in report["peers"]:
         files = len(peer["files"])
         head = f"{peer['peer']:<3} {peer['status']:<7} {files} settings file{'s' if files != 1 else ''}"
