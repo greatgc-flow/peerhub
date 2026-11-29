@@ -461,7 +461,6 @@ def _limit_evidence(text: str) -> tuple[str, str | None] | None:
 def _ag_quota_error(match: QuotaMatch, status: str, returncode: int | None, san: Sanitizer) -> str:
     """Summary (with the verbatim reset phrase), bounded excerpt of the matched line, status; re-parsed to prove it."""
     prefix = _AG_LIMIT_SUMMARY[match.reason]
-    # " )" keeps a closing parenthesis out of a reset that ends in a run of non-space characters (the ISO pattern).
     candidates = [san.clean(f"{prefix} ({match.reset_phrase}{end}") for end in (")", " )")] if match.reset_phrase else []
     summary = next((c for c in candidates if len(c) <= AG_LIMIT_SUMMARY_CHARS
                     and _limit_evidence(c) == (match.reason, match.reset_time)), san.clean(prefix))
@@ -478,7 +477,7 @@ REFUSAL_RESET_CHARS = 40  # a reset phrase like "20h9m47s" or an ISO instant; an
 # The whole value must be a duration, a clock time or an ISO instant before a refusal records it (#503 review).
 _RESET_VALUE = re.compile(
     r"(?:\d+[wdhms])+|\d{1,2}(?::\d{2}){0,2}\s?(?:[ap]\.?m\.?)?"
-    r"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?", re.IGNORECASE)
+    r"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?", re.IGNORECASE)
 
 
 def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, Any] | None:

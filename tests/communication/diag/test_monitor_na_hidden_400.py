@@ -203,6 +203,18 @@ def test_expanded_peers_shows_measured_short_window_without_unavailable_family_n
     assert "3P-5H" not in screen and "plan prolite: no 5h window" not in screen
 
 
+@pytest.mark.parametrize("view", ["plain", "rich"])
+@pytest.mark.parametrize("expanded", [False, True])
+def test_plan_omitted_windows_stay_hidden_after_their_ttl(view, expanded):
+    # R-plan-omitted-na: a window the plan omits stays ABSENT (n/a) after its TTL, so both views keep hiding it.
+    payload = na_payload(selected_groups=["capacity"])
+    for item in payload["groups"]["capacity"]["data"]["observations"]:
+        if item["state"] == "ABSENT":
+            item["age_seconds"] = 86400
+    screen = render_grouped_frame(payload, view=view, width=140, expand=expanded)
+    assert "C-5H" not in screen and "X-30D" not in screen and "observation refresh" not in screen
+
+
 @pytest.mark.parametrize("expanded", [False, True])
 def test_gap_skips_weekly_absence_even_after_it_ages(expanded):
     payload = na_payload(selected_groups=["capacity"])

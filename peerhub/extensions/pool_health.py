@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Literal, TypedDict, cast
 
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PACE_BAND_ROUNDING_DIGITS, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
-from peerhub.extensions.observation_model import ABSENT_FACT_REASONS
+from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON
 from peerhub.extensions.quota_projection import ProjectionState, limit_by_parent, observation_projection
 from peerhub.extensions.quota_windows import quota_reset_at
 
@@ -99,8 +99,11 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
     samples = _num(reading.get("projection_samples")) or 0
 
     state: PoolState
-    if evidence == "ABSENT" and not stale and (reading.get("display_retired")
-                                              or str(payload.get("reason", "")).startswith(ABSENT_FACT_REASONS)):
+    reason = str(payload.get("reason", ""))
+    # A plan omission stays n/a while it is the latest reading: plans rarely change and the next complete report
+    # replaces it. A provider-disabled bucket is temporary, so it ages like any other reading (#328).
+    if evidence == "ABSENT" and (reading.get("display_retired") or reason.startswith(NOT_REPORTED_REASON)
+                                 or (not stale and reason.startswith(DISABLED_REASON))):
         state = "n/a"
     elif remaining is None:
         state = "aged" if stale and reading.get("stored_state") == "ABSENT" else "?"
@@ -122,7 +125,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
         exhaust_in_seconds=exhaust, exhaust_margin_seconds=margin,
         exhaust_before_reset=margin is not None and margin < 0,
         forecast=proj["state"],
-        stale=stale, limited_by=None, own_left_pct=None, left_pct=left,
+        stale=stale and state != "n/a", limited_by=None, own_left_pct=None, left_pct=left,
         pace_pt=pace, reset_in_seconds=reset, measured=measured,
     )
 
@@ -130,6 +133,12 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
 def can_limit(health: PoolHealth) -> bool:
     """A current, measured state: the only readings a scoped parent cap uses (or applies to)."""
     return not health["stale"] and health["state"] in _STATE_SEVERITY
+
+
+def parent_strictness(health: PoolHealth) -> tuple[bool, float]:
+    """Prefer a parent that can cap, then the lowest unrounded remaining share."""
+    left = health["left_pct"]
+    return not can_limit(health), left if left is not None else 101.0
 
 
 def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -> PoolHealth:

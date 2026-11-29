@@ -13,5 +13,6 @@
  "R12": "`peerhub diag --plan` is the AI view with pools, load and RAM.",
  "R14": "Reset short windows hold without gating another pool. Both monitor views keep one `reset · refresh pending` child row under the weekly parent, with no bar or PACE (#495). Both views hide other expired readings.",
  "R15": "Both monitor views count running asks beyond the scope detail cap.",
- "R16": "QUOTA groups pools by peer and orders peer groups and families by POOLS rank, keeping children under their parents."
+ "R16": "QUOTA groups pools by peer and orders peer groups and families by POOLS rank, keeping children under their parents.",
+ "R-plan-omitted-na": "A quota window the account's plan omits (the provider reports it absent) stays `n/a` after its observation ages: `diag --plan`, bare `diag` and both monitor views never show it as blocked, unknown or aged, and it never gates another pool. A window the plan stopped reporting stays retired after the newer report ages."
 }
