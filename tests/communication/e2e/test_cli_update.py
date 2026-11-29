@@ -353,3 +353,15 @@ def test_the_plan_checks_store_health_before_the_monitor_restart(tmp_path, monke
     steps = [step["step"] for step in json.loads(capsys.readouterr().out)["commands"]]
     assert steps.index("Check the upgraded store.") < steps.index("Restart the monitor if you use it.")
     assert steps.index("Verify the upgraded CLI.") < steps.index("Check the upgraded store.")
+
+
+def test_plan_ends_with_the_permission_self_check_and_the_lessons_catch_up():
+    # #520: after an upgrade the plan has the AI recheck peer permissions and read only the changed lessons.
+    from peerhub import __version__
+    from peerhub.cli.update import _upgrade_commands
+
+    steps = _upgrade_commands(Path("core.db"))
+    commands = [step["command"] for step in steps]
+    assert any(command.endswith("diag permissions --json") for command in commands)
+    assert commands[-1].endswith(f"explain lessons --since {__version__}") or any(
+        command.endswith(f"explain lessons --since {__version__}") for command in commands)

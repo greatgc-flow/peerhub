@@ -192,11 +192,11 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
 
-- Updated: 0.28.4
+- Updated: 0.28.5
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
-- Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, peerhub explain lessons --since <old version> lists the lessons that changed. See [README.md#upgrade](../README.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
-- Issue: 0.25.0 plan D5; #123; #518
+- Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. See [README.md#upgrade](../README.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
+- Issue: 0.25.0 plan D5; #123; #518; #520
 
 ## store_missing database selection (`store-missing`)
 

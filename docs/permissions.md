@@ -89,5 +89,10 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
 
 ## When you change a rule
 
-Back up the file first, change one rule at a time and repeat the check for that peer. PeerHub never edits these
-files. For the PeerHub side of a change, see [what to update together](co-change.md).
+`peerhub diag permissions --json` lists a fix for each finding: a replacement agy rule (an open argument part becomes
+the safe class above; a file reader keeps relative paths and absolute paths under `trustedWorkspaces`, so a project
+that reads its own workspace by absolute path keeps working), a deny rule to add, a setting to change, or a Claude
+rule to remove. `peerhub update --plan` runs this check after every upgrade (#520).
+
+Apply a fix to the settings source you maintain first (a project's master copy, if it merges one into the live
+file), then back up and update the live file, and repeat that peer's check. PeerHub never edits these files. For the PeerHub side of a change, see [what to update together](co-change.md).

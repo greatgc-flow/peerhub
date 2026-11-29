@@ -7,7 +7,7 @@ Updated: 2026-11-29
 
 ## State
 
-- Released: v0.28.4 (2026-11-29): #515 workspace changes, #512 read-only ag in plan mode, #514 peer markers, #517 cx `--add-dir`, #518 `diag permissions`, onboarding, collaboration playbook and the experience loop (`explain lessons --since`), #513/#516 lessons, #504 quota leftovers, ag.carbon. Branches: `main` and `feat/activity-export-v1-20261128` (#506, draft until the Engram WP6 receiver exists).
+- Released: v0.28.5 (2026-11-29): #520 `diag permissions --json` fixes and the post-upgrade self-check in `update --plan`; v0.28.4 the same day (#512-#518). Branches: `main` and `feat/activity-export-v1-20261128` (#506, draft until the Engram WP6 receiver exists).
 
 ## Next (ordered)
 

@@ -74,3 +74,33 @@ def test_cli_prints_text_and_json_and_exits_four_on_findings(tmp_path: Path, mon
     monkeypatch.chdir(tmp_path)
     assert main(["diag", "permissions", "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["status"] == "WARN"
+
+
+def test_every_fix_clears_its_finding_and_readers_stay_under_trusted_roots(tmp_path: Path) -> None:
+    # #520: applying the --json fixes turns a WARN into OK; a rooted reader still matches trusted absolute paths.
+    import re
+
+    home, ws = tmp_path / "home", tmp_path / "ws"
+    ws.mkdir()
+    settings = home / ".gemini/antigravity-cli/settings.json"
+    rules = ["command(regex:python -m pytest( .*)?)", r"command(regex:(cat|head|tail) [^|;&<>$`()\r\n]+)",
+             "command(regex:git log.*)"]
+    _write(settings, {"trustedWorkspaces": [str(ws)], "permissions": {"allow": rules, "deny": []}})
+    _write(home / ".codex/config.toml", "[sandbox_workspace_write]\nnetwork_access = true\n")
+    report = permissions_report(env={}, home=home, workspace=ws)
+    ag = _peer(report, "ag")
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    for fix in ag["fixes"]:
+        if "replace" in fix:
+            data["permissions"]["allow"][data["permissions"]["allow"].index(fix["replace"])] = fix["with"]
+        else:
+            data["permissions"]["deny"].append(fix["add_deny"])
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    assert _peer(report, "cx")["fixes"] == [{"set": "[sandbox_workspace_write] network_access", "to": "false"}]
+    assert _peer(permissions_report(env={}, home=home, workspace=ws), "ag")["status"] == "OK"
+    reader = next(r for r in data["permissions"]["allow"] if r.startswith("command(regex:(cat"))[len("command(regex:"):-1]
+    root = str(ws).replace("\\", "/")
+    assert re.fullmatch(reader, f"cat {root}/notes.txt") and re.fullmatch(reader, "cat notes.txt")
+    assert not re.fullmatch(reader, "cat C:/secret.txt") and not re.fullmatch(reader, "cat notes.txt; echo x")
+    pytest_rule = next(r for r in data["permissions"]["allow"] if "pytest" in r)[len("command(regex:"):-1]
+    assert re.fullmatch(pytest_rule, "python -m pytest -q") and not re.fullmatch(pytest_rule, "python -m pytest; echo x")

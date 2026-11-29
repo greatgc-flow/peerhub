@@ -314,6 +314,13 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
              command="pipx upgrade peerhub", alternatives=["uv tool upgrade peerhub", "python -m pip install -U peerhub"]),
         dict(step="Verify the upgraded CLI.", command="peerhub --version"),
         dict(step="Check the upgraded store.", command=_shell("peerhub", "--db", db_path, "diag", "health")),
+        # #520: a new release can check more risks; apply each fix to the settings source you maintain (a project master
+        # first, then the live file with a dated backup) and rerun that peer's negative test from docs/permissions.md.
+        dict(step="Check each peer CLI's tool permissions; apply each --json fix to your settings source, back up and "
+                  "update the live file, then rerun the peer's negative test (docs/permissions.md).",
+             command=_shell("peerhub", "diag", "permissions", "--json")),
+        dict(step="Read only the lessons that changed since this version.",
+             command=_shell("peerhub", "explain", "lessons", "--since", __version__)),
         dict(step="Restart the monitor if you use it.", command=_shell("peerhub", "--db", db_path, "monitor")),
     ]
 
