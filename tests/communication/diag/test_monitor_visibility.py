@@ -185,7 +185,7 @@ def test_d7_expanded_profiles_fit_at_120_columns(frame: dict[str, Any]) -> None:
     assert "ag.standard" in screen and all(cell_width(line) < 120 for line in screen.splitlines())
 
 
-@pytest.mark.parametrize("case", ["failed", "partial", "other_source", "no_plan", "same_probe"])
+@pytest.mark.parametrize("case", ["failed", "partial", "other_source", "no_plan", "same_probe", "skewed_account"])
 @pytest.mark.parametrize("expand", [False, True])
 def test_d5_does_not_infer_omission_without_successful_current_evidence(
         frame: dict[str, Any], case: str, expand: bool) -> None:
@@ -201,11 +201,10 @@ def test_d5_does_not_infer_omission_without_successful_current_evidence(
         current["state"] = "UNKNOWN"
     elif case == "other_source":
         old["source"] = "another-source"
-    elif case == "expired":
-        for item in cap["observations"][:-1]:
-            item.update(state="STALE", age_seconds=301)
     elif case == "no_plan":
         cap["accounts"] = []
+    elif case == "skewed_account":  # an account row from the future evaluates UNKNOWN: no plan evidence
+        cap["accounts"] = [{"peer_id": "cx", "plan": "pro", "state": "UNKNOWN", "stored_state": "MEASURED"}]
     else:
         old["effective_at_us"] = current["effective_at_us"]
     frame["selected_groups"] = ["capacity"]
@@ -224,7 +223,12 @@ def test_d5_omission_survives_after_the_newer_report_ages(frame: dict[str, Any],
     old.update(state="STALE", stored_state="MEASURED", age_seconds=23195, effective_at_us=int((NOW - 23195) * 1_000_000))
     cap["accounts"] = [{"peer_id": "cx", "plan": "pro", "state": "STALE", "stored_state": "MEASURED"}]
     for item in cap["observations"][:-1]:
-        item.update(state="STALE", stored_state=item.get("stored_state") or "MEASURED", age_seconds=7200)
+        item.update(state="STALE", stored_state=item.get("stored_state") or "MEASURED", age_seconds=301,
+                    effective_at_us=int((NOW - 301) * 1_000_000))
+    current = cap["observations"][0]
+    # A later failed probe (a pool-less timeout) says nothing about the plan.
+    cap["observations"].append({**current, "pool_ref": None, "state": "ERROR", "stored_state": "ERROR",
+                                "age_seconds": 10, "effective_at_us": int((NOW - 10) * 1_000_000)})
     frame["selected_groups"] = ["capacity"]
     screen = render_grouped_frame(frame, width=120, height=40, view=_view(expand), expand=expand, unicode=False)
     assert not any("X-30D" in line and "aged" in line for line in screen.splitlines())

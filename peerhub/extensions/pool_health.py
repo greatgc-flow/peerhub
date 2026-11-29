@@ -125,7 +125,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
         exhaust_in_seconds=exhaust, exhaust_margin_seconds=margin,
         exhaust_before_reset=margin is not None and margin < 0,
         forecast=proj["state"],
-        stale=stale, limited_by=None, own_left_pct=None, left_pct=left,
+        stale=stale and state != "n/a", limited_by=None, own_left_pct=None, left_pct=left,
         pace_pt=pace, reset_in_seconds=reset, measured=measured,
     )
 

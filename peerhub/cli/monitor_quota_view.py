@@ -254,7 +254,8 @@ def display_retired_windows(payload: dict[str, Any]) -> dict[str, Any]:
                               payload.get("_human_observations", data.get("observations")))
     accounts = dict_items(payload.get("_human_quota_accounts", data.get("accounts")))
     plans = {str(item.get("peer_id")): clean_text(item["plan"]) for item in accounts
-             if item.get("stored_state", item.get("state")) == "MEASURED" and item.get("plan")
+             if item.get("stored_state", item.get("state")) == "MEASURED" and item.get("state") in {"MEASURED", "STALE"}
+             and item.get("plan")
              and not item.get("probe_error") and not item.get("plan_changed")}
     elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0
     replacements = omitted_plan_windows(observations, plans)

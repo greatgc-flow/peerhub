@@ -17,10 +17,10 @@ they do not claim new validation or publication evidence.
 ### Fixed
 
 - A quota window the account's plan does not have (for example a 5-hour window the provider reports absent) stays `n/a` after its observation ages. `diag --plan` no longer shows it as `blocked left unknown; refresh`, bare `diag` no longer counts it as stale, and both monitor views keep hiding it. A provider-disabled bucket still ages and asks for a refresh (#507).
-- A window the plan stopped reporting (for example an old 30-day window) stays retired after the newer report and the account row age, so it no longer reappears or ages the monitor header (`quota 16d old`).
+- A window the plan stopped reporting (for example an old 30-day window) stays retired after the newer report and the account row age or a later probe fails, so it no longer reappears or ages the monitor header (`quota 16d old`). An account row dated in the future does not count as plan evidence.
 - Unknown or stale-zero short quota windows no longer gate the weekly pool in `diag --plan`; diagnostics help names the explicit refresh command (#507).
 - Diagnostics keep the configured consumers of every reporter of a shared pool, and POOLS nests a dependent weekly pool under the parent report that supplies its cap (#504).
-- Provider reset timestamps keep fractional seconds (with `.` or `,`) and their timezone offset (#504).
+- Provider reset timestamps keep fractional seconds (with `.` or `,`) and their timezone offset, also before `!` or `?` (#504).
 - Default backups accept the generated ask owner in bridge claims instead of reporting it as a leaked `sk-` secret.
 
 ## [0.28.2] - 2026-11-27

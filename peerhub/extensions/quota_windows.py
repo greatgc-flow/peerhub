@@ -128,8 +128,8 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
                          plans: Mapping[str, str]) -> dict[tuple[str, str], dict[str, Any]]:
     """Retire stale windows behind a newer successful quota report from the same account and source.
 
-    The newer report counts by its stored outcome, also after it ages: a window the plan stopped reporting
-    stays retired until a later report brings it back."""
+    The newer report counts by its stored outcome, also after it ages or a later probe fails: a window the plan
+    stopped reporting stays retired until a later report brings it back."""
     def account_key(item: dict[str, Any]) -> tuple[str, str]:
         ref = str(item.get("pool_ref") or "")
         return str(item.get("peer_id")), ref.rpartition(":")[0]
@@ -149,7 +149,8 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
         peer = str(item.get("peer_id"))
         report = latest.get(account_key(item), [])
         unscoped = latest.get((peer, ""), [])
-        if report and unscoped and unscoped[0]["effective_at_us"] >= report[0]["effective_at_us"]:
+        # A failure in the same probe makes the report incomplete; a later failed attempt says nothing about the plan.
+        if report and unscoped and unscoped[0]["effective_at_us"] == report[0]["effective_at_us"]:
             continue
         if (peer not in plans or not report or item.get("state") != "STALE" or not item.get("pool_ref")
                 or clean_text(item.get("reason") or "").startswith(DISABLED_REASON)):

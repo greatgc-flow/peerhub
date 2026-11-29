@@ -410,6 +410,7 @@ def _plan_observations(report: DiagnosticReport) -> list[Obj]:
             quota.append({**item, "peer_id": item.get("subject_ref"), "pool_ref": item.get("resource_pool_ref"),
                           "reason": payload.get("reason")})
         elif (item.get("kind") == "account" and item.get("stored_state", item.get("state")) == "MEASURED"
+              and item.get("state") in {"MEASURED", "STALE"}
               and not item.get("plan_changed")
               and payload.get("plan_status") == "reported" and (plan := account_text(payload.get("plan")))):
             plans[str(item.get("subject_ref"))] = plan
