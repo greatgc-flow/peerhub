@@ -3,11 +3,11 @@
 Read this first: current state and next steps. Recent flow is the top of CHANGELOG.md and `git log --oneline -10`.
 Update it in the same PR when the state or next steps change. Keep it under 30 lines.
 
-Updated: 2026-11-29
+Updated: 2026-11-30
 
 ## State
 
-- Released: v0.29.0 (2026-11-29): task classes, outcome marks, `--expect-paths`, role files, collaboration routing, the one-command consultation (`batch run --to`), stream health in `diag health --stream`, the HEAVY resume guard, ag per-call context. Open items are classified in `docs/design/remaining-0.29-2026-11-29.md` (blocker: none, evidence, another party, decision). Branches: `main` and `feat/activity-export-v1-20261128` (#506, draft until the Engram WP6 receiver exists).
+- Released: v0.29.0 (2026-11-30): task classes, outcome marks, `--expect-paths`, role files, collaboration routing, the one-command consultation (`batch run --to`), stream health in `diag health --stream`, the HEAVY resume guard, ag per-call context. Open items are classified in `docs/design/remaining-0.29-2026-11-29.md` (blocker: none, evidence, another party, decision). Branches: `main` and `feat/activity-export-v1-20261128` (#506, draft until the Engram WP6 receiver exists).
 
 ## Next (ordered)
 

@@ -75,7 +75,8 @@ peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.argon --ba
   profile checks, API peers need a profile.
 - Workspace: each task gets a private empty directory `<store dir>/work/batch/<batch-id>/<task-id>`, created when
   missing. Distinct directories pass the overlap check although ag counts as a writer. The resolved path must stay
-  inside `<store dir>/work/batch`; otherwise the batch fails before creating anything (the ID pattern admits `..`).
+  exactly the expected path inside the store (no `.`/`..`, no link on the way); an existing non-empty folder fails.
+  Otherwise the batch fails before creating anything.
   A rerun of the same batch ID reuses the directories: its tasks replay by request ID, and a changed prompt or target
   conflicts with the stored request before any provider call. The tasks are read-only, so the directories stay empty.
 - Prompt file: UTF-8, at most 1 MiB, relative to the current directory (the manifest rule, with the current directory
@@ -109,9 +110,11 @@ Edge cases: an unknown peer or profile fails like a manifest row; `--to cx:` (em
 - Verdict precedence: TAINTED, then HEAVY, then DRIFTED; `reasons` lists every condition that holds. The action is the
   strongest the reasons need: `handoff+fresh` when HEAVY holds (also when tainted), else `fresh` when tainted, else
   `delta` when drifted, else `resume`. The facts are given, the AI decides; only HEAVY is enforced (D3).
-- HEAD capture: after every CLI-peer turn whose workspace is inside a Git work tree, the delivery stores
-  `workspace_head` (read-only `git rev-parse HEAD`, bounded time; no Git or no repository: not stored). The drift
-  check runs the same command in that workspace. A missing HEAD on either side leaves `head_*` null and adds no reason.
+- HEAD capture: the prompt records where the ask ran (`ask_workspace`); after every CLI-peer turn whose workspace is
+  inside a Git work tree, the delivery gets a `workspace_head` evidence row with the HEAD **after** the turn, so a lane
+  that commits is not drifted by its own commit. HEAD is read from the repository files (loose ref, packed ref,
+  worktree `gitdir`/`commondir`), so no process is started. The turn budget is read from `ask_workspace`, the same
+  place the guard reads it. A missing HEAD on either side leaves `head_*` null and adds no reason.
 - Text form: one line, `health: HEAVY (resumed 12/12) -> handoff+fresh`.
 
 ### D3. HEAVY guard before dispatch (sync P1)
@@ -119,7 +122,8 @@ Edge cases: an unknown peer or profile fails like a manifest row; `--to cx:` (em
 - A non-fresh ask that would resume a session whose `reuse_count` is at or above the turn budget is refused before any
   provider call, with status `stream_heavy`, exit code of a refusal, and a hint that names the renewal path
   (`--fresh --stream NEW --query-file HANDOFF.md`) and the override.
-- `--allow-heavy` overrides it once; the prompt metadata records `allow_heavy: true`.
+- `--allow-heavy` overrides it once; the prompt metadata records `allow_heavy: true`. (Not `--resume-heavy`: a removed
+  `--resume` option must stay absent from the help.)
 - The warning after the turn that reaches the budget stays, so the lead learns before the next ask is refused.
 - Unaffected: `--fresh`, batch tasks (always fresh), API peers (stateless), replays of a settled request.
 - `--dry-run` reports the refusal the same way and spends nothing.
@@ -199,3 +203,9 @@ Not taken: cx asked to keep D3 a warning (turns are a weak proxy for cost). ag, 
 design ("the budget only warned after the fact") and the sync design itself favour the refusal; it refuses before any
 spend, has a recorded override, and the budget is configurable. cx's nit on the bracketed placeholder: the brackets
 make a pasted hint a syntax error in bash and PowerShell, which is the intent; the store path is now quoted.
+
+Final review (2026-11-29, fresh one-shot, inline diff and this record): cx.astra 71, ag.argon 94, mean 82.5. Fixed
+before release: the HEAD is taken after the turn (cx, ag); the health budget comes from the ask's workspace (cx); the
+batch folder must be exactly the expected real path and empty (cx, ag); the ag context no longer depends on the turn
+totals (cx); the store path in the outcome hint is single-quoted, so `$` stays literal (cx); packed-ref parsing by
+exact name (ag); tests for the threshold notice, a lane's own commit and a non-empty folder (cx).

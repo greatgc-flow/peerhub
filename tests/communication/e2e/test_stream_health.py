@@ -47,7 +47,7 @@ def _turn(runtime: ScriptedCodex, name: str) -> None:
 
 
 def _health(db: Path, repo: Path, stream: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> dict:
-    monkeypatch.chdir(repo)
+    monkeypatch.chdir(repo.parent)  # another directory: the budget and the HEAD come from the ask's workspace
     assert main(["--db", str(db), "diag", "health", "--stream", stream, "--json"]) == 0
     return json.loads(capsys.readouterr().out)["health"]
 
@@ -70,9 +70,13 @@ def test_health_verdicts_from_turns_taint_and_head_drift(repo: Path, tmp_path: P
     health = _health(db, repo, "work", capsys, monkeypatch)
     assert health["verdict"] == "DRIFTED" and health["action"] == "delta" and health["reasons"] == ["head_moved"]
 
-    for name in ("second", "third"):
-        _turn(runtime, name)
-        ask(prompt=name, **options, **({"allow_heavy": True} if name == "third" else {}))
+    runtime.script_deliver(("call", lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "by the lane")),
+                           ("started", "second"), ("terminal", {"response": "ok", "vendor_session": {"id": "native-1"}}))
+    ask(prompt="second", **options)
+    health = _health(db, repo, "work", capsys, monkeypatch)
+    assert health["verdict"] == "OK"  # the HEAD is taken after the turn: a lane's own commit is not drift
+    _turn(runtime, "third")
+    ask(prompt="third", allow_heavy=True, **options)
     health = _health(db, repo, "work", capsys, monkeypatch)
     assert health["facts"]["resumed_turns"] == 2
     assert health["verdict"] == "HEAVY" and health["action"] == "handoff+fresh"
@@ -113,8 +117,9 @@ def test_heavy_session_resume_is_refused_before_spawn_unless_overridden(repo: Pa
     for name in ("first", "second"):
         runtime.script_deliver(("call", lambda: calls.append("invoked")), ("started", name),
                                ("terminal", {"response": "ok", "vendor_session": {"id": "native-1"}}))
-        ask(prompt=name, **options)
+        last = ask(prompt=name, **options)
     assert calls == ["invoked", "invoked"]  # the first turn is fresh; the second resumes once (1/1)
+    assert last["stream_budget"] == {"resumed_turns": 1, "turn_budget": 1}  # told one turn ahead
     with pytest.raises(StreamHeavyError, match="--allow-heavy"):
         ask(prompt="third", **options)
     assert calls == ["invoked", "invoked"]  # refused before any provider call

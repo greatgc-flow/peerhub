@@ -56,7 +56,7 @@ def test_consultation_form_refuses_bad_combinations(setup: tuple[Path, Path], ca
         argv += ["--batch-id", "b1"]
     assert main(argv) != 0
     assert message in capsys.readouterr().err
-    assert not (db.parent.parent / "batch").exists()  # nothing was created outside the store's work folder
+    assert not (db.parent / "work").exists() and not (db.parent.parent / "batch").exists()  # nothing was created
 
 
 def test_manifest_only_options_are_refused_with_a_manifest(setup: tuple[Path, Path], capsys) -> None:
@@ -65,3 +65,12 @@ def test_manifest_only_options_are_refused_with_a_manifest(setup: tuple[Path, Pa
     assert main(["--db", str(db), "batch", "run", "m.json", "--class", "vote", "--batch-id", "b1", "--max-parallel", "1",
                  "--dry-run"]) != 0
     assert "--class and --timeout-seconds belong to the --to form" in capsys.readouterr().err
+
+
+def test_a_non_empty_task_folder_is_refused(setup: tuple[Path, Path]) -> None:
+    db, prompt = setup
+    folder = db.parent / "work" / "batch" / "b1" / "cx"
+    folder.mkdir(parents=True)
+    (folder / "left.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(batch.ManifestError, match="not empty"):
+        batch.targets_manifest(prompt, ["cx"], batch_id="b1", store_dir=db.parent)

@@ -129,16 +129,21 @@ def targets_manifest(prompt_file: str | Path, targets: Sequence[str], *, batch_i
     """The one-command consultation (#523): one fresh read-only task per `PEER[:PROFILE]`, each in its own empty
     directory `<store dir>/work/batch/<batch-id>/<task-id>` (created when missing), through the manifest validator."""
     _check_id("batch_id", batch_id)
-    root = (Path(store_dir) / "work" / "batch").resolve()
+    store = Path(store_dir).resolve()
+    root = store / "work" / "batch"
     rows: list[dict[str, Any]] = []
     for target in targets:
         peer, _, profile = target.partition(":")
         if not peer.strip() or (":" in target and not profile.strip()):
             raise ManifestError(f"--to needs PEER or PEER:PROFILE, got {target!r}")
-        task_id = profile or peer
-        workspace = (root / batch_id / task_id).resolve()
-        if workspace.parent.parent != root:  # the ID pattern admits `.` and `..`
-            raise ManifestError(f"task {task_id}: its directory {workspace} is outside {root}")
+        task_id = _check_id("task_id", profile or peer)
+        workspace = root / batch_id / task_id
+        # the ID pattern admits `.` and `..`, and a link anywhere on the path could lead elsewhere: the real path must
+        # be exactly the expected one, inside the store
+        if batch_id in (".", "..") or task_id in (".", "..") or os.path.normcase(workspace.resolve()) != os.path.normcase(workspace):
+            raise ManifestError(f"task {task_id}: its directory {workspace.resolve()} is outside {root}")
+        if workspace.is_dir() and any(workspace.iterdir()):
+            raise ManifestError(f"task {task_id}: its directory {workspace} is not empty")
         row: dict[str, Any] = {"task_id": task_id, "peer": peer, _PROMPT_FILE_KEY: str(Path(prompt_file).resolve()),
                                "workspace": str(workspace)}
         if profile:

@@ -91,9 +91,9 @@ def test_receipt_and_json_carry_the_outcome_command(monkeypatch, capsys) -> None
     monkeypatch.setattr(profile_stats, "ask_measurements", lambda db, ask_id: iter([]))
     assert main(["--db", "unused.db", "ask", "cx", "x", "--json"]) == 0
     hint = json.loads(capsys.readouterr().out)["outcome_command"]
-    assert hint.startswith('peerhub --db "') and hint.endswith('unused.db" outcome ask-id <accepted|rejected|retried>')
-    assert render_ask_receipt("ask-id", None, {}, db="C:/my store/core.db").endswith(
-        '| mark: peerhub --db "C:/my store/core.db" outcome ask-id <accepted|rejected|retried>')
+    assert hint.startswith("peerhub --db '") and hint.endswith("unused.db' outcome ask-id <accepted|rejected|retried>")
+    assert render_ask_receipt("ask-id", None, {}, db="C:/my $store/core.db").endswith(
+        "| mark: peerhub --db 'C:/my $store/core.db' outcome ask-id <accepted|rejected|retried>")  # no $ expansion
     monkeypatch.setenv("PEERHUB_DB", "env.db")
     assert main(["ask", "cx", "x", "--json"]) == 0  # a store from the environment is the same in the next command
     assert json.loads(capsys.readouterr().out)["outcome_command"] == "peerhub outcome ask-id <accepted|rejected|retried>"

@@ -8,7 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-## [0.29.0] - 2026-11-29
+## [0.29.0] - 2026-11-30
 
 ### Added
 
@@ -19,7 +19,7 @@ they do not claim new validation or publication evidence.
 - `docs/collaboration.md` and `peerhub explain collaboration`: route by task class (tier, seat, delivery, stream), the brief card, the sync template that replaces a hidden-key readiness exam, the handoff, and the one-command consultation. Design records: `docs/design/peer-efficiency-2026-11-29.md`, `docs/design/sync-before-work-2026-11-29.md` and `docs/design/remaining-0.29-2026-11-29.md`, which classifies every open item by its blocker.
 - `docs/sync-pilot.md`: how a project compares the sync turn with its own readiness gate (paired tasks, counterbalanced order, what to count, the decision rule for `ask --sync`) (#525).
 - `peerhub batch run --prompt-file F --to PEER[:PROFILE]` (repeatable): one fresh read-only task per target, each in its own empty folder under the store, with optional `--class` and `--timeout-seconds`, without writing a manifest (#523).
-- `peerhub diag health --stream ID` adds `health`: a verdict (`OK`, `HEAVY`, `DRIFTED`, `TAINTED`, `UNKNOWN`), reasons, an action (`resume`, `delta`, `handoff+fresh`, `fresh`) and the facts of the session (resumed turns against the budget, the workspace HEAD at its last turn and now, context). `--peer` picks the peer. Every CLI ask stores the workspace HEAD for this (#522).
+- `peerhub diag health --stream ID` adds `health`: a verdict (`OK`, `HEAVY`, `DRIFTED`, `TAINTED`, `UNKNOWN`), reasons, an action (`resume`, `delta`, `handoff+fresh`, `fresh`) and the facts of the session (resumed turns against the budget, the workspace HEAD at its last turn and now, context). `--peer` picks the peer. Every CLI ask records its workspace and, after the turn, the workspace HEAD (read from the repository files, no process) (#522).
 - ag asks record the context of the turn's last model call (`last_input_tokens`, source `ag.stream.last_call`) from agy's per-step usage; `diag health` reports it. cx reports turn totals only and stays unknown (#524).
 
 ### Changed

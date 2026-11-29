@@ -256,6 +256,20 @@ def _account_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[s
     return failure
 
 
+def _record_workspace_head(db: Path, sid: str, peer_id: str, delivery_id: object, workspace: str | Path) -> None:
+    """#522: the workspace HEAD after the turn, as evidence of its delivery; diag health compares it with the HEAD now.
+    Taken after the turn, so a lane that commits is not drifted by its own commit. Advisory: a failure is ignored."""
+    from peerhub.extensions.stream_health import workspace_head
+    head = workspace_head(workspace) if isinstance(delivery_id, str) else None
+    if head is None:
+        return
+    try:
+        with closing(sqlite3.connect(db, timeout=30)) as conn, conn:
+            BridgeLedger._evidence(conn, sid, peer_id, "workspace_head", cast(str, delivery_id), head=head["head"])  # pyright: ignore[reportPrivateUsage]
+    except sqlite3.Error:
+        pass
+
+
 def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, workspace: str | Path) -> None:
     """`stream_budget` when the session this ask used is now at or above its resumed-turn budget: the next resume of
     it is refused (sync P1), so the caller learns it one turn ahead."""
@@ -275,7 +289,7 @@ def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, 
         result["stream_budget"] = {"resumed_turns": turns, "turn_budget": budget}
 
 
-_PER_ATTEMPT_METADATA = ("workspace_head", "allow_heavy")  # facts of one attempt, not of the request's identity
+_PER_ATTEMPT_METADATA = ("ask_workspace", "allow_heavy")  # facts of one attempt, not of the request's identity
 
 
 def _refuse_heavy_resume(read_store: Callable[[], Any], target: RuntimeTarget, peer_id: str, sid: str,
@@ -488,11 +502,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         prompt_metadata[fact] = stored[fact]
                     else:
                         prompt_metadata.pop(fact, None)
-            else:
-                from peerhub.extensions.stream_health import workspace_head
-                head = workspace_head(workspace or Path.cwd())
-                if head is not None:
-                    prompt_metadata["workspace_head"] = head  # diag health compares it with the HEAD now (#522)
+            else:  # where the ask ran: diag health reads its turn budget and its HEAD there (#522)
+                prompt_metadata["ask_workspace"] = str(Path(workspace or Path.cwd()).resolve())
         if (settled is None and previous is None and selector != "fresh" and not allow_heavy and has_store_data
                 and not getattr(target, "stateless", False)):
             _refuse_heavy_resume(read_store, target, peer_id, sid, identity_metadata["workspace_generation"], selector,
@@ -627,6 +638,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             observe = writable and runtime is None and kind in ("ag", "cc", "cx") and execution_workspace is not None
             before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
             result = asdict(bridge.run_cycle(token, target))
+            if not getattr(target, "stateless", False):
+                _record_workspace_head(db, sid, peer_id, result.get("delivery_id"), workspace or Path.cwd())
             if observe:  # #515: which files differ in the workspace after a writable ask (observed, not attributed)
                 result["workspace_changes"] = workspace_changes.changes(
                     before, workspace_changes.snapshot(cast(str | Path, execution_workspace)))

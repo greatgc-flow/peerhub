@@ -87,5 +87,6 @@ def outcome_command(ask_id: str, *, db: str | None = None) -> str:
 
     The choices are bracketed, so a pasted hint is a shell syntax error instead of a pipeline that records `accepted`.
     """
-    store = "" if db is None else f'--db "{db}" '  # quoted: Windows backslashes and spaces survive bash and PowerShell
+    # single quotes: backslashes, spaces and `$` stay literal in bash and PowerShell; a path with `'` falls back to `"`
+    store = "" if db is None else f"--db '{db}' " if "'" not in db else f'--db "{db}" '
     return f"peerhub {store}outcome {ask_id} <accepted|rejected|retried>"

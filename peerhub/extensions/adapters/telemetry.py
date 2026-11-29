@@ -118,9 +118,11 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
     envelope = matches[0]
     usage = envelope.get("usage")
     scope, source = PROVIDER_USAGE_CONTRACT[kind]
+    ag_context = _ag_context(envelope) if kind == "ag" else None  # independent of the turn totals (#524)
+    extra = {"context": ag_context} if ag_context else {}
     if usage is None or usage == {}:
         return {"schema_version": 1, "scope": scope, "source": source, "reported": {}, "normalized": {},
-                "coverage": {"state": "ABSENT", "reason": "usage_absent"}}
+                "coverage": {"state": "ABSENT", "reason": "usage_absent"}, **extra}
     if not isinstance(usage, dict):
         return unknown_usage("invalid_usage")
 
@@ -135,8 +137,8 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
         reported[key] = value
     if not reported:
         return {"schema_version": 1, "scope": scope, "source": source, "reported": {}, "normalized": {},
-                "coverage": {"state": "UNSUPPORTED", "reason": "no_allowlisted_counters"}}
+                "coverage": {"state": "UNSUPPORTED", "reason": "no_allowlisted_counters"}, **extra}
     normalized = normalize_provider_usage(kind, reported)
-    context = _cc_context(events, envelope) if kind == "cc" else _ag_context(envelope) if kind == "ag" else None
+    context = _cc_context(events, envelope) if kind == "cc" else ag_context
     return {"schema_version": 1, "scope": scope, "source": source, "reported": reported, "normalized": normalized,
             "coverage": {"state": "MEASURED", "reason": None}, **({"context": context} if context else {})}

@@ -55,7 +55,7 @@ def _read_head(dot: Path) -> str | None:
             else:
                 packed = common / "packed-refs"
                 lines = packed.read_text(encoding="utf-8").splitlines() if packed.is_file() else []
-                value = next((line.split(" ", 1)[0] for line in lines if line.endswith(f" {ref}")), "")
+                value = next((sha for sha, _, name in (line.partition(" ") for line in lines) if name == ref), "")
     except (OSError, UnicodeDecodeError):
         return None
     return value if len(value) in (40, 64) and all(c in "0123456789abcdef" for c in value) else None
@@ -87,12 +87,8 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
                   workspace: str | Path | None = None) -> dict[str, Any]:
     """The `health` object of `diag health --stream`; read-only."""
     from peerhub.extensions.adapters.api import API_TARGETS
-    from peerhub.extensions.adapters.profiles import DEFAULT_STREAM_BUDGET, stream_budget
 
-    try:
-        budget = stream_budget(workspace or Path.cwd())
-    except (OSError, ValueError):
-        budget = DEFAULT_STREAM_BUDGET
+    budget = _budget(workspace or Path.cwd())
     facts: dict[str, Any] = {"peer_id": peer, "session_handle": None, "generation": None, "resumed_turns": None,
                              "turn_budget": budget, "context_tokens": None, "context_source": None,
                              "head_at_last_turn": None, "head_now": None}
@@ -124,13 +120,17 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
                                 "JOIN records r ON r.record_id=d.record_id WHERE d.session_handle=? "
                                 "ORDER BY d.seq DESC LIMIT 1", (handle,)).fetchone()
         if delivery is not None:
-            head = _mapping(_mapping(json.loads(delivery["metadata_json"] or "{}")).get("workspace_head"))
-            path, sha = head.get("path"), head.get("head")
-            if isinstance(path, str) and isinstance(sha, str):
-                facts["head_at_last_turn"] = sha
-                now = workspace_head(path)
-                facts["head_now"] = now["head"] if now else None
+            path = _mapping(json.loads(delivery["metadata_json"] or "{}")).get("ask_workspace")
+            if isinstance(path, str):  # the ask's own workspace: its turn budget, the same one the HEAVY guard uses
+                facts["turn_budget"] = budget = _budget(path)
             if "bridge_evidence" in tables:
+                stored = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='workspace_head' "
+                                      "ORDER BY seq DESC LIMIT 1", (delivery["delivery_id"],)).fetchone()
+                sha = _mapping(json.loads(stored["detail"]) if stored else None).get("head")
+                if isinstance(sha, str) and isinstance(path, str):
+                    facts["head_at_last_turn"] = sha
+                    now = workspace_head(path)
+                    facts["head_now"] = now["head"] if now else None
                 evidence = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='session_telemetry' "
                                         "ORDER BY seq DESC LIMIT 1", (delivery["delivery_id"],)).fetchone()
                 detail = _mapping(json.loads(evidence["detail"]) if evidence else None)
@@ -145,6 +145,14 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
         reasons.append("head_moved")
     verdict, action = _verdict(reasons)
     return {"verdict": verdict, "reasons": reasons, "action": action, "facts": facts}
+
+
+def _budget(workspace: str | Path) -> int:
+    from peerhub.extensions.adapters.profiles import DEFAULT_STREAM_BUDGET, stream_budget
+    try:
+        return stream_budget(workspace)
+    except (OSError, ValueError):
+        return DEFAULT_STREAM_BUDGET
 
 
 def _mapping(value: object) -> dict[str, Any]:

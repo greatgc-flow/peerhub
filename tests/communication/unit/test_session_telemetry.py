@@ -21,6 +21,8 @@ def test_last_call_input_is_recorded_and_prompt_totals_are_not() -> None:
                        "usage": {"input_tokens": 50000, "output_tokens": 10}})
     usage = parse_provider_usage("ag", flat)
     assert usage["context"] == {"tokens": 9270}  # never the turn's prompt total (50000)
+    without_totals = parse_provider_usage("ag", json.dumps({"response": "ok", "last_call_input_tokens": 9270}))
+    assert without_totals["context"] == {"tokens": 9270}  # the reading does not depend on the turn totals
     no_reading = parse_provider_usage("ag", json.dumps({"response": "ok", "usage": {"input_tokens": 50000}}))
     assert "context" not in no_reading
     cx_stream = (FIXTURES / "cx-turn-usage-v1.ndjson").read_text(encoding="utf-8")
