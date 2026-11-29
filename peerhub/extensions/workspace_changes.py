@@ -75,14 +75,14 @@ def _inside(root: str, path: Path) -> bool:
     return os.path.normcase(real).startswith(os.path.normcase(root.rstrip("\\/") + os.sep))
 
 
-def _bounded_digest(path: Path, allowance: int) -> tuple[str, int] | None:
-    """SHA-256 and size of a file read up to `allowance` bytes; None when it is larger (also if it grew meanwhile)."""
+def _bounded_digest(path: Path, allowance: int) -> tuple[str | None, int]:
+    """(SHA-256 or None when the file is larger than `allowance`, also if it grew meanwhile; bytes actually read)."""
     digest, size = hashlib.sha256(), 0
     with path.open("rb") as handle:
         while chunk := handle.read(min(1024 * 1024, allowance + 1 - size)):
             size += len(chunk)
             if size > allowance:
-                return None
+                return None, size
             digest.update(chunk)
     return digest.hexdigest(), size
 
@@ -110,12 +110,15 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
                 digest = "link:" + os.readlink(full)  # a retargeted link changes without following it
             elif full.is_file() and _inside(real_root, full):
                 allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
-                read = _bounded_digest(full, allowance) if hashed < MAX_HASHED_FILES else None
-                if read is None:
-                    skipped = partial = True
+                if hashed >= MAX_HASHED_FILES or allowance <= 0 or full.stat().st_size > allowance:
+                    skipped = partial = True  # never opened: the count or byte budget is spent
                 else:
-                    digest, size = read
-                    hashed, budget = hashed + 1, budget + size
+                    digest, size = _bounded_digest(full, allowance)
+                    budget += size  # every byte read counts, also for a file that grew past the allowance
+                    if digest is None:
+                        skipped = partial = True
+                    else:
+                        hashed += 1
         except OSError:
             skipped = partial = True
         entries[path] = (code, digest, skipped)

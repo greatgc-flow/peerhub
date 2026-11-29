@@ -11,23 +11,27 @@ records later measurements.
 
 | Peer | Read-only ask (default) | `--writable` ask | Enforced by |
 |---|---|---|---|
-| `cc` | headless `-p` without `acceptEdits`: edits and unapproved tools are denied | `--permission-mode acceptEdits` | Claude Code permission rules |
+| `cc` | headless `-p` without `acceptEdits`: edits and tools without an allow rule are denied; tools your rules already allow still run | `--permission-mode acceptEdits` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume: `-c sandbox_mode="read-only"`), no network | `-s workspace-write` | the Codex sandbox |
 | `ag` | `--mode plan`: answers and reads; edits and modifying commands wait for an approval a headless run never gives (#512) | `--mode accept-edits` | agy's mode and `permissions` rules, not an OS sandbox |
 | `ca`, `oa`, `ga` | text only: no tools, files or shell | not available | the API |
 
 Whatever the rules allow, a started ask can have effects. After a `--writable` ask, read its `workspace_changes`
-(#515). Every peer process gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks can tell it from your session
-(#514). A peer inherits the environment of the process that runs PeerHub, including the CLI's configuration directory.
+(#515). Every cc, cx and ag process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks can tell
+it from your session (#514); API peers and quota probes do not. A peer inherits the environment of the process that runs
+PeerHub, including the CLI's configuration directory, unless an account binding supplies its own (see
+[accounts](accounts.md)).
 
 ## cc (Claude Code)
 
 - **Where:** `settings.json` in the Claude configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), plus
   `.claude/settings.json` and `.claude/settings.local.json` in the `-w` folder and its parents. Keys:
   `permissions.allow`, `permissions.deny`.
-- **Baseline:** allow read-only prefixes, such as `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)` and
-  `Bash(python -m pytest:*)`. Do not allow broad prefixes that write or publish, such as `Bash(gh pr *)`,
-  `Bash(git push:*)` or `Bash(rm:*)`. A peer under your workspace uses these rules without asking you.
+- **Baseline:** allow read-only commands, such as `Bash(git status:*)`, `Bash(git diff:*)` and `Bash(git log:*)`.
+  A test run is trusted code execution, not a read: `Bash(python -m pytest:*)` lets tests write caches, reports
+  (`--junitxml`) or anything the tests do, so allow it only in workspaces whose tests you trust. Do not allow broad
+  prefixes that write or publish, such as `Bash(gh pr *)`, `Bash(git push:*)` or `Bash(rm:*)`. A peer under your
+  workspace uses these rules without asking you.
 - **Check:** `claude --version`, then read the effective rules in each file above.
 
 ## cx (Codex)
@@ -66,7 +70,9 @@ Whatever the rules allow, a started ask can have effects. After a `--writable` a
   }
   ```
 
-  File readers in a command rule (`cat`, `grep`, `find`, ...) can open any path, which the file reader would not.
+  The character class stops chaining; it does not make a command read-only. `python -m pytest` still runs the tests
+  and whatever they write (the same trust decision as for cc). File readers in a command rule (`cat`, `grep`, `find`,
+  ...) can open any path, which the file reader would not.
   Also exclude `:`, `~` and the backslash from their argument class, and deny `..` and arguments that start with `/`.
 - **Plan mode:** a read-only ask denied the same chained command (measured 2026-11-29). Reviews and votes need no
   `--writable`.

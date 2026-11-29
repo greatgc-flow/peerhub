@@ -211,4 +211,12 @@ def test_a_disabled_bucket_never_brings_back_an_older_measurement(tmp_path):
     _poll(db, _measured("X-7D", 1500, .4))
     _poll(db, _cx(EvidenceState.ABSENT, 1600, extra={"pool_scope": "X-7D", "reason": "disabled by provider: paused"}))
     _poll(db, _cx(EvidenceState.UNKNOWN, 1700, extra={"pool_scope": "X-7D", "reason": "usage_partial"}))
-    assert "40%" not in _screen_row(db, "X-7D", 1710)
+    from peerhub.cli.monitor_view import render_grouped_frame
+
+    def screen(read_at):
+        frame = render_monitor_frame(str(db), ["capacity"], human=True, read_at=read_at)
+        return render_grouped_frame(frame, view="plain", width=120, expand=True)
+
+    # Within the disabled bucket's TTL it stays n/a (hidden); afterwards it is unknown, never the old 40%.
+    assert not any("X-7D" in line for line in screen(1710).splitlines())
+    assert not any("X-7D" in line and "40%" in line for line in screen(1600 + 400).splitlines())

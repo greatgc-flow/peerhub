@@ -15,6 +15,7 @@ from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUO
 from peerhub.extensions.quota_projection import ProjectionState, observation_projection
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_windows import (
+    quota_reset_at,
     FAMILIES,
     WEEK_SECONDS,
     omitted_plan_windows,
@@ -92,15 +93,16 @@ def _fresh_fraction(item: Obj) -> float | None:
     remaining = finite_number(payload.get("remaining_fraction"), overflow_is_missing=True)
     if item.get("state") != "MEASURED" or remaining is None or not 0 <= remaining <= 1:
         return None
-    resets = finite_number(payload.get("resets_at"), overflow_is_missing=True)
     age = finite_number(item.get("age_seconds"), overflow_is_missing=True)
     observed = item.get("observed_at")
-    if resets is not None and age is not None and isinstance(observed, str):
+    if age is not None and isinstance(observed, str):
         try:
-            if resets <= instant_us(observed) / 1_000_000 + age:
-                return None
+            now = instant_us(observed) / 1_000_000 + age
         except (ValueError, OverflowError):
-            pass
+            return remaining
+        resets = quota_reset_at({"observed_at": observed}, payload, now)  # absolute or relative to the observation
+        if resets is not None and resets <= now:
+            return None
     return remaining
 
 

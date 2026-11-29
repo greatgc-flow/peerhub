@@ -26,9 +26,13 @@ def test_every_path_named_in_the_co_change_table_exists() -> None:
 def test_every_peerhub_environment_variable_is_documented() -> None:
     used: set[str] = set()
     for path in (ROOT / "peerhub").rglob("*.py"):
-        used |= set(re.findall(r"\bPEERHUB_[A-Z][A-Z0-9_]*\b", path.read_text(encoding="utf-8")))
+        text = path.read_text(encoding="utf-8")
+        used |= set(re.findall(r"\bPEERHUB_[A-Z][A-Z0-9_]*\b", text))
+        # Names built per CLI peer, such as f"PEERHUB_{peer.upper()}_BINARY", expand to each peer.
+        for suffix in re.findall(r"PEERHUB_\{[^}]*\}_([A-Z][A-Z0-9_]*)", text):
+            used |= {f"PEERHUB_{peer}_{suffix}" for peer in ("AG", "CC", "CX")}
     docs = _docs_text()
-    undocumented = sorted(name for name in used if name not in docs)
+    undocumented = sorted(name for name in used if not re.search(rf"\b{name}\b", docs))
     assert undocumented == [], f"document these variables (docs/co-change.md): {undocumented}"
 
 

@@ -30,7 +30,7 @@ packaged defaults (highest priority first):
 | Global | `~/.peerhub/config/models.toml` |
 | Packaged | `peerhub/config_data/model-defaults.toml` |
 
-Quota probes read `PEERHUB_CLAUDE_CONFIG_DIR` (the Claude configuration directory for the cc usage probe; else `CLAUDE_CONFIG_DIR`), `PEERHUB_SYS_DIR` (a portable installation directory, as `--system-dir`), `PEERHUB_NPM_GLOBAL_DIR` (where npm installed `claude` and `codex`) and `PEERHUB_AG_STATUSLINE_LOG` (an agy status-line log to read instead of starting agy).
+Quota probes read `PEERHUB_CLAUDE_CONFIG_DIR` (the Claude configuration directory for the cc usage probe; else `CLAUDE_CONFIG_DIR`), `PEERHUB_SYS_DIR` (a portable installation directory, as `--system-dir`), `PEERHUB_NPM_GLOBAL_DIR` (where npm installed `claude` and `codex`), `PEERHUB_AG_BINARY`, `PEERHUB_CC_BINARY` and `PEERHUB_CX_BINARY` (the exact provider executable a probe runs) and `PEERHUB_AG_STATUSLINE_LOG` (an agy status-line log to read instead of starting agy).
 
 `PEERHUB_CONFIG_HOME` replaces the global config directory. A missing file in
 that directory contributes no values; it does not select another global root.

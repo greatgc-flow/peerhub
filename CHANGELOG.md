@@ -21,7 +21,7 @@ they do not claim new validation or publication evidence.
 ### Changed
 
 - Profiles: new opt-in `ag.carbon` (`gemini-4-carbon-medium`). Hard benchmark 2026-11-29, one run each: medium 100/100 in 368 s, high 100/100 in 389 s. `tools.model_ping` confirmed the model, and the G pool was measured by quota drop. The agy catalog was re-observed at 1.5.20. cx (codex 0.172.0) and cc profiles already match the newest models and efforts.
-- A read-only `ag` ask runs in agy's plan mode (`--mode plan`) instead of failing with "ag execution requires --writable". Plan mode reads files and answers, and waits for approval before edits and modifying commands. Reviews and votes need no `--writable`. Plan mode is a provider policy, not a sandbox, so batch still counts every ag task as a writer for workspace overlap (#512).
+- A read-only `ag` ask runs in agy's plan mode (`--mode plan`) instead of failing with "ag execution requires --writable". Plan mode reads files and answers, and waits for approval before edits and modifying commands. Reviews and votes need no `--writable`. Plan mode is a provider policy, not a sandbox, so batch still counts every ag task as a writer for workspace overlap. `diag readiness` no longer marks ag profiles as needing write consent (#512).
 
 ### Fixed
 

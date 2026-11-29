@@ -238,13 +238,14 @@ def test_override_does_not_inherit_verified_membership(store):
     assert profile(report(store))["mapping"] == "unverified"
 
 
-def test_ag_success_cannot_waive_writable_consent(store):
+def test_ag_terminal_delivery_is_ready_without_write_consent(store):
+    # #512: a read-only ag ask runs in agy's plan mode, so readiness needs no write consent.
     config = store[1] / ".peerhub/config/models.toml"
     with config.open("a", encoding="utf-8", newline="\n") as f:
         f.write('\n[profiles."ag.standard"]\npools=["quota:cx:P"]\npools_source="measured"\nmodel="test-model"\n')
     delivery(store, profile="ag.standard")
     p = profile(report(store), "ag.standard")
-    assert p["state"] == "UNVERIFIED" and p["policy"] == "requires_writable_consent"
+    assert p["state"] == "READY" and p["policy"] is None
 
 
 def _ag_store(store):
@@ -290,17 +291,17 @@ def test_cli_reset_boundary_invalidates_quota_within_ttl(store, capsys, monkeypa
         build_parser().parse_args(p["next"]["argv"][1:])
 
 
-@pytest.mark.parametrize("remaining,action", [(0, "wait_reset"), (.5, "ask_delivery_failed")])
-def test_ag_wait_reset_precedes_consent_policy(store, remaining, action):
+@pytest.mark.parametrize("remaining,action", [(0, "wait_reset"), (.5, None)])
+def test_ag_readiness_follows_its_pools_like_other_peers(store, remaining, action):
     _ag_store(store)
     _set_pool(store, remaining, T0 + 3600)
     rep = report(store)
     assert profile(rep, "ag.standard")["action"] == action
-    assert profile(rep, "ag.standard")["state"] == ("EXHAUSTED" if remaining == 0 else "UNVERIFIED")
+    assert profile(rep, "ag.standard")["state"] == ("EXHAUSTED" if remaining == 0 else "READY")
     assert rep["pools"]["quota:cx:P"]["reset_in"] == 3588
 
 
-def test_ag_exhausted_without_reset_keeps_consent_policy_and_cx_cc_unchanged(store):
+def test_ag_exhausted_without_reset_matches_cx_and_cc(store):
     _ag_store(store)
     config = store[1] / ".peerhub/config/models.toml"
     with config.open("a", encoding="utf-8", newline="\n") as f:
@@ -310,8 +311,7 @@ def test_ag_exhausted_without_reset_keeps_consent_policy_and_cx_cc_unchanged(sto
     names = ("cx.effort", "cc.standard")
     _set_pool(store, 0, None)
     rep = report(store)
-    assert profile(rep, "ag.standard")["action"] == "ask_delivery_failed"
-    assert [profile(rep, n)["action"] for n in names] == ["inspect_facts"] * 2
+    assert [profile(rep, n)["action"] for n in ("ag.standard", *names)] == ["inspect_facts"] * 3
     _set_pool(store, 0, T0 + 3600)
     assert [profile(report(store), n)["action"] for n in names] == ["wait_reset"] * 2
     _set_pool(store, .5, T0 + 3600)
@@ -348,7 +348,7 @@ def test_cli_actions_parser_overflow_and_no_probe(store, capsys, monkeypatch):
     assert profile(rep)["next"]["argv"][-2:] == ["--stream", "s1"]
     text = format_readiness(rep)
     assert "PROFILE POOLS STATE LAST NEXT" in text
-    # All thirteen packaged profiles fit; JSON has no size promise.
+    # All fourteen packaged profiles fit; JSON has no size promise.
     assert "ag.argon" in text and "+1 profiles" not in text
     assert len(text.split()) < 200
     rep["profiles"].extend([rep["profiles"][0]] * 3)
@@ -376,7 +376,7 @@ def test_readiness_help_and_output_explain_states_next_and_human_durations(store
     assert exc.value.code == 0
     help_out = " ".join(capsys.readouterr().out.split())
     assert "UNKNOWN and UNVERIFIED mean a check is uncached or stale, not that the profile is broken" in help_out
-    assert "peerhub observation refresh" in help_out and "--writable" in help_out and "peerhub diag health --stream STREAM" in help_out
+    assert "peerhub observation refresh" in help_out and "--writable" not in help_out and "peerhub diag health --stream STREAM" in help_out
 
 
 def test_missing_store_never_created(tmp_path, capsys):

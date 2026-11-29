@@ -730,3 +730,12 @@ def test_a_reading_past_its_reset_never_wins_as_the_stricter_one():
     old["resource_pool_ref"] = "quota:cc:C-7D"
     new = _item("cc", "C-7D", .95, span=WEEK, elapsed=HOUR, age=FRESH_AGE - 2)
     assert _rows(_report(old, new))["quota:cc:C-7D"]["left_pct"] == 95
+
+
+def test_a_relative_reset_that_passed_never_wins_as_the_stricter_one():
+    # #504: the same as an absolute reset, for a reading that carries reset_in_seconds.
+    old = _item("cc2", "C-7D", 0.0, span=WEEK, elapsed=WEEK / 2, age=60)
+    old["resource_pool_ref"] = "quota:cc:C-7D"
+    old["payload"] = {"remaining_fraction": 0.0, "reset_in_seconds": 10}
+    new = _item("cc", "C-7D", .95, span=WEEK, elapsed=HOUR, age=30)  # newer than the expired reading
+    assert _rows(_report(old, new))["quota:cc:C-7D"]["left_pct"] == 95

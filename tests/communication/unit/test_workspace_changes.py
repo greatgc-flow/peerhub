@@ -185,3 +185,15 @@ def test_retargeted_symlink_is_a_change(repo: Path) -> None:
 def test_summary_folds_unicode_line_separators() -> None:
     line = workspace_changes.summary({"status": "observed", "count": 1, "files": [{"path": "a b"}]})
     assert line is not None and " " not in line
+
+
+def test_oversized_files_are_never_opened(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 4)
+    opened: list[Path] = []
+    real = workspace_changes._bounded_digest
+    monkeypatch.setattr(workspace_changes, "_bounded_digest", lambda path, allowance: opened.append(path) or real(path, allowance))
+    for index in range(3):
+        (repo / f"big{index}.txt").write_text("more than four bytes\n", encoding="utf-8")
+    snap = workspace_changes.snapshot(repo)
+    assert snap is not None and snap["partial"] is True
+    assert not [path for path in opened if path.name.startswith("big")]
