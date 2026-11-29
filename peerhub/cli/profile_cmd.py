@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.cli.arguments import WORKSPACE_OPTIONS
+from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
@@ -28,6 +29,8 @@ def register_profile_parser(subparsers: Subparsers) -> None:
     profile_show.add_argument("profile", help="Profile ID to inspect (for example, cx.standard)")
     profile_show.add_argument("--format", choices=["auto", "table", "json"], default="auto", help=argparse.SUPPRESS)
     profile_stats = profile_sub.add_parser("stats", help="Aggregate stored ask measurements by profile")
+    profile_stats.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
+                               help="Count only asks recorded with this task class (ask --class)")
     profile_check = profile_sub.add_parser(
         "check",
         help="Check installed model IDs and measurement age",
@@ -76,14 +79,22 @@ def run_profile(args: argparse.Namespace) -> int:
             from peerhub.extensions.profile_stats import check_profiles, read_profile_stats
             profiles = list_profiles(workspace, include_meta=True)
             try:
-                stats = read_profile_stats(args.db, workspace, profiles)
+                stats = read_profile_stats(args.db, workspace, profiles, task_class=getattr(args, "task_class", None))
             except (sqlite3.Error, SchemaVersionError, OSError, ValueError):
                 if args.action != "list":
                     raise
                 stats = [{"n": None, "stale": None} for _ in profiles]
             if args.action == "stats":
+                task_class = getattr(args, "task_class", None)
                 payload = {"schema_version": "1.0", "workspace": str(workspace), "profiles": stats}
-                emit(payload, True) if use_json else print(render_profile_stats(stats))
+                if task_class is not None:
+                    payload["class"] = task_class
+                if use_json:
+                    emit(payload, True)
+                else:
+                    if task_class:
+                        print(f"class: {task_class}")
+                    print(render_profile_stats(stats))
                 return 0
             if args.action == "check":
                 findings = check_profiles(profiles, stats, workspace)

@@ -38,10 +38,11 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 
 ## Ask receipts, outcomes, and profile measurements (`ask-metrics`)
 
-- Keywords: receipt, outcome, profile stats, profile check, measurement, coverage, stream budget, query file
+- Updated: 0.29.0
+- Keywords: receipt, outcome, class, profile stats, profile check, measurement, coverage, stream budget, query file
 - Symptom: You want to compare profiles, mark an answer's outcome, or understand an ask receipt or a stream budget warning.
-- Fix: Run peerhub profile stats --json. Mark the result with peerhub outcome using requested_record_id or the ID from the terminal receipt. See [docs/config-hierarchy.md#profile-measurements-and-stream-budgets](config-hierarchy.md#profile-measurements-and-stream-budgets).
-- Issue: 0.25.0 plan M2
+- Fix: Run peerhub profile stats --json; record the task class with ask --class (or a batch row class) and compare like with like with profile stats --class C. Mark the result with the command on the receipt's mark: line (or outcome_command in ask --json). See [docs/config-hierarchy.md#profile-measurements-and-stream-budgets](config-hierarchy.md#profile-measurements-and-stream-budgets).
+- Issue: 0.25.0 plan M2; peer efficiency 2026-11-29
 
 ## Explicit timeouts for implementer and review asks (`ask-timeouts`)
 
@@ -81,15 +82,16 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
   - Size memory-heavy lanes from the load line in peerhub diag --plan. Run long jobs under a background supervisor and check in short polls. If the supervisor is reaped, check peerhub diag running and inspect receipts and partial effects before starting new work.
 - Issue: #285, #286, #288, #303, #352, #391
 
-## Collaboration playbook: readiness gate, role briefs, cross-family review (`collaboration`)
+## Collaboration playbook: route by task class, sync before work, role files, cross-family review (`collaboration`)
 
 - Aliases: `playbook`, `multi-ai`, `review-protocol`
-- Updated: 0.28.4
-- Keywords: collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback
+- Updated: 0.29.0
+- Keywords: consult, consultation, health, heavy, collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback, class, route, routing, sync, tier, expect-paths, outcome
 - Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
-- Fix: Keep standing rules in one entry file and role rules per role file; a brief names a role and a task id and the peer loads the rest. Gate each lane with a few readiness questions (knowledge, context, direction) before the work turn. Reviews: another model family, one frozen item, AGREE or OBJECT with one negative test, SAFETY versus EDGE, one round.
-  - Read-only reviewers get inline packets with the diff, writing lanes stay in disjoint files, and done means a full recount. Share what you learn with an Experience report. See [docs/collaboration.md](collaboration.md).
-- Issue: #518
+- Fix: Route by task class and record it with --class: votes and short reviews go as fresh inline packets to ag.standard or ag.argon; lookups and plans to cx.astra with a pack; implementation to cx.astra in its own worktree with a brief card, a sync turn first and --expect-paths; releases add a cross-family review of the diff. Mark writable and release results with the receipt's mark: command.
+  - Consult in one command: batch run --prompt-file F --to PEER:PROFILE (repeatable). Before resuming a lane, read diag health --stream ID; a HEAVY resume is refused unless --allow-heavy.
+  - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a brief names the role file and the task. Reviews: another model family, one frozen item, AGREE or OBJECT with one negative test, SAFETY versus EDGE, one round. See [docs/collaboration.md](collaboration.md).
+- Issue: #518; peer efficiency 2026-11-29
 
 ## Discovery and inspection commands (`discovery-commands`)
 

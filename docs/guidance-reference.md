@@ -67,6 +67,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `storage_corrupt` | 4 | The selected store could not complete a storage operation. | `peerhub diag integrity` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `store_missing` | 5 | The selected database does not exist. | `peerhub explain store-missing` (Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe) | Do not create a substitute store when you intend to use existing data. |
+| `stream_heavy` | 2 | The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call. | `peerhub diag health --stream STREAM` (Read the session's verdict, resumed turns and drift) | Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded. |
 | `stream_not_found` | 1 | The selected stream does not exist in this store. | `peerhub stream list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `truncated` | 1 | The reply of an API peer (ca, oa, ga) was cut at its output limit (16,000 tokens for ca and oa; 32,000 for ga); the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Ask again on a new stream with a narrower question or a request for a shorter answer, the text inlined) | Do not treat the cut text as a complete reply, and do not ask again on the same stream (it is refused: one ask per stream). |
 
@@ -381,6 +382,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub explain store-missing`: Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe (Prerequisites: Identify the intended store before selecting it or explicitly creating a new one.)
 - **Avoid**: Do not create a substitute store when you intend to use existing data.
 - **Documentation**: [README.md#store-selection-and-existing-data](../README.md#store-selection-and-existing-data)
+
+#### `stream_heavy`
+
+- **Exit Code**: 2
+- **Meaning**: The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call.
+- **Why**: Every resume replays the session's history; past the budget ([stream_budget] resumed_turns, default 12) a fresh session with a short handoff costs less. Nothing was stored or started.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Read the session's verdict, resumed turns and drift (Prerequisites: None.)
+  2. `peerhub ask PEER --fresh --stream NEW_STREAM --query-file HANDOFF.md`: Start fresh with a handoff: goal, state, done, open, next (at most 2 KB) (Prerequisites: A handoff file.)
+- **Avoid**: Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded.
+- **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
 #### `stream_not_found`
 

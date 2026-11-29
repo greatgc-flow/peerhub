@@ -6,11 +6,12 @@ so batches keep writable workspaces apart. Read-only Git commands only; no stagi
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Sequence, cast
 
 from peerhub.core.text import clean_text
 
@@ -182,3 +183,26 @@ def summary(evidence: object) -> str | None:
         return f"changed: no files{partial}{head}"
     shown = ", ".join(files[:5]) + (f" +{count - 5}" if count > 5 else "")
     return f"changed: {count} file{'s' if count != 1 else ''} ({shown}){partial}{head}"
+
+
+def scope_breach(evidence: object, expected: Sequence[str]) -> dict[str, Any]:
+    """Changed files that match none of the expected shell-style globs (`*` also crosses `/`); `--expect-paths`.
+
+    Both ends of a rename are checked, and a glob written with backslashes matches the Git-style `/` paths.
+    """
+    globs = list(expected)
+    patterns = [glob.replace("\\", "/") for glob in globs]
+    if not isinstance(evidence, dict) or cast(dict[str, Any], evidence).get("status") != "observed":
+        return {"status": "unavailable", "expected": globs}
+    evidence = cast(dict[str, Any], evidence)
+    raw: object = evidence.get("files")
+    listed: list[str] = []
+    for item in cast(list[object], raw if isinstance(raw, list) else []):
+        if isinstance(item, dict):
+            entry = cast(dict[str, Any], item)
+            listed += [str(entry[key]) for key in ("from", "path") if entry.get(key)]  # a rename moves both ends
+    outside = [path for path in dict.fromkeys(listed) if not any(fnmatch.fnmatchcase(path, glob) for glob in patterns)]
+    result: dict[str, Any] = {"status": "observed", "expected": globs, "count": len(outside), "files": outside}
+    if evidence.get("partial"):
+        result["partial"] = True  # more files changed than were listed; the list may miss some
+    return result

@@ -1,0 +1,50 @@
+"""Per-call context (#524): the input of the last model call, recorded only where a provider reports it (ag)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from peerhub.extensions.adapters.ag import last_call_input, terminal_result
+from peerhub.extensions.adapters.telemetry import parse_provider_usage
+from peerhub.extensions.session_receipts import _context_fields  # pyright: ignore[reportPrivateUsage]
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "telemetry"
+
+
+def test_last_call_input_is_recorded_and_prompt_totals_are_not() -> None:
+    resume = terminal_result((FIXTURES / "agy-stream-json-resume-v1.ndjson").read_bytes())
+    assert resume["last_call_input"] == 2269 + 7001  # input plus cache reads of the last agent_response step
+    first = terminal_result((FIXTURES / "agy-stream-json-v1.ndjson").read_bytes())
+    assert first["last_call_input"] == 10302 + 8113  # a later checkpoint step is not the model's answer call
+
+    flat = json.dumps({"response": "ok", "conversation_id": "c", "last_call_input_tokens": 9270,
+                       "usage": {"input_tokens": 50000, "output_tokens": 10}})
+    usage = parse_provider_usage("ag", flat)
+    assert usage["context"] == {"tokens": 9270}  # never the turn's prompt total (50000)
+    without_totals = parse_provider_usage("ag", json.dumps({"response": "ok", "last_call_input_tokens": 9270}))
+    assert without_totals["context"] == {"tokens": 9270}  # the reading does not depend on the turn totals
+    no_reading = parse_provider_usage("ag", json.dumps({"response": "ok", "usage": {"input_tokens": 50000}}))
+    assert "context" not in no_reading
+    cx_stream = (FIXTURES / "cx-turn-usage-v1.ndjson").read_text(encoding="utf-8")
+    assert "context" not in parse_provider_usage("cx", cx_stream)  # cx reports turn totals only
+
+    stored = _context_fields({"tokens": 9270}, "ag", 1.0)
+    assert stored == {"last_input_tokens": 9270, "context_window": None, "context_pct": None,
+                      "source": "ag.stream.last_call", "window_reported_at": None}
+    for bad in ({"tokens": 0}, {"tokens": True}, {"tokens": 10**9}, {"tokens": 5, "window": 10}):
+        assert _context_fields(bad, "ag", 1.0)["source"] == "unknown"
+    assert _context_fields({"tokens": 9270}, "cx", 1.0)["last_input_tokens"] is None
+
+
+def test_last_call_input_needs_usage_on_the_last_answer_step() -> None:
+    def step(index: int, step_type: str, usage: dict[str, int] | None = None) -> dict[str, object]:
+        fact: dict[str, object] = {"step_index": index, "step_type": step_type}
+        if usage is not None:
+            fact["usage"] = usage
+        return fact
+
+    assert last_call_input([step(1, "agent_response", {"input_tokens": 10, "cache_read_tokens": 5})]) == 15
+    assert last_call_input([step(1, "agent_response", {"input_tokens": 10}), step(2, "agent_response")]) is None
+    assert last_call_input([step(1, "agent_response", {"output_tokens": 3})]) is None  # no input counters
+    assert last_call_input([step(1, "tool", {"input_tokens": 10})]) is None
+    assert last_call_input([]) is None

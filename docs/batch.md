@@ -37,7 +37,7 @@ The UTF-8 JSON manifest contains only `tasks`, with at least one entry.
 ```
 
 Each task requires `task_id`, `peer`, and exactly one of `prompt` or `prompt_file`.
-Optional keys: `workspace`, `profile`, `writable` (default false), `timeout_s`
+Optional keys: `workspace`, `profile`, `writable` (default false), `class` (the task class passed as `ask --class`), `timeout_s`
 (finite positive seconds, default 600). Unknown keys, including `stream`, fail.
 Dry runs show the profile in the table and in JSON `profile_display`. Tasks without a
 manifest profile retain `null` in JSON `profile`. They display `(default: PROFILE)`
@@ -77,6 +77,16 @@ and tasks with other outcomes have no reply text. To read a stored reply later,
 use `peerhub record read --stream <stream> --json`.
 
 **Votes and reviews in one command**
+
+```powershell
+peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.argon --class review --batch-id ID --max-parallel n --responses
+```
+
+Each `--to PEER[:PROFILE]` becomes one fresh read-only task (task ID = the profile, else the peer) in its own empty
+folder `<store dir>/work/batch/<batch-id>/<task-id>`, created when missing; distinct folders pass the overlap check
+although ag counts as a writer. `--class` and `--timeout-seconds` apply to every task. It cannot be combined with a
+manifest; a repeated target, an empty profile or a folder outside the store fails before anything is created. Use a
+manifest for different prompts, repository workspaces or writable tasks. The manual form:
 
 - cc and cx tasks: `workspace` = the repository, no `writable` (read-only).
 - ag task: `workspace` = a private EMPTY directory, no `writable`: it runs in agy's plan mode (#512).

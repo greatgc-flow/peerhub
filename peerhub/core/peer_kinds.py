@@ -22,3 +22,6 @@ BUILTIN_PEER_CHOICES = f"{', '.join(BUILTIN_PEER_KINDS[:-1])} or {BUILTIN_PEER_K
 def peer_kind(adapter_ref: str | None, peer_id: str) -> str | None:
     """The provider kind of a peer: its registered adapter decides; only an unregistered peer goes by its name."""
     return ALIASES.get(adapter_ref or peer_id)
+
+# The kind of work an ask does, recorded as prompt metadata `task_class` so that profile stats compare like with like.
+TASK_CLASSES = ("vote", "review", "lookup", "plan", "implement", "other")

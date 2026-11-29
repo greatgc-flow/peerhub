@@ -8,6 +8,31 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-11-30
+
+### Added
+
+- `ask --class C` and the batch row field `class` (vote, review, lookup, plan, implement, other) record the kind of work, and `peerhub profile stats --class C` compares profiles on asks of one class. An audit of the shared store showed profiles differing more than tenfold in input per ask on mixed work, so unfiltered stats cannot rank them.
+- The ask receipt ends with `mark: peerhub outcome <id> <accepted|rejected|retried>` (bracketed, so a pasted hint is a shell syntax error, not a pipeline that records `accepted`), and `ask --json` carries `outcome_command`; an ask given `--db PATH` names that store in the hint. Only 3 outcomes had been recorded, so accepted results could not be counted.
+- `ask --writable --expect-paths GLOB` (repeatable) reports files changed outside the task's globs, both ends of a rename, as `scope_breach` in JSON and as one stderr line in text mode; a glob written with backslashes matches Git's `/` paths.
+- Role files for peers (`docs/roles/implementer.md`, `docs/roles/reviewer.md`) and a common section in the repository lane rules (English, no secrets or other projects' names, no Git writes, report denials).
+- `docs/collaboration.md` and `peerhub explain collaboration`: route by task class (tier, seat, delivery, stream), the brief card, the sync template that replaces a hidden-key readiness exam, the handoff, and the one-command consultation. Design records: `docs/design/peer-efficiency-2026-11-29.md`, `docs/design/sync-before-work-2026-11-29.md` and `docs/design/remaining-0.29-2026-11-29.md`, which classifies every open item by its blocker.
+- `docs/sync-pilot.md`: how a project compares the sync turn with its own readiness gate (paired tasks, counterbalanced order, what to count, the decision rule for `ask --sync`) (#525).
+- `peerhub batch run --prompt-file F --to PEER[:PROFILE]` (repeatable): one fresh read-only task per target, each in its own empty folder under the store, with optional `--class` and `--timeout-seconds`, without writing a manifest (#523).
+- `peerhub diag health --stream ID` adds `health`: a verdict (`OK`, `HEAVY`, `DRIFTED`, `TAINTED`, `UNKNOWN`), reasons, an action (`resume`, `delta`, `handoff+fresh`, `fresh`) and the facts of the session (resumed turns against the budget, the workspace HEAD at its last turn and now, context). `--peer` picks the peer. Every CLI ask records its workspace and, after the turn, the workspace HEAD (read from the repository files, no process) (#522).
+- ag asks record the context of the turn's last model call (`last_input_tokens`, source `ag.stream.last_call`) from agy's per-step usage; `diag health` reports it. cx reports turn totals only and stays unknown (#524).
+
+### Changed
+
+- **Breaking for automation that resumes past the budget:** an ask that would resume a session at or above its resumed-turn budget (`[stream_budget] resumed_turns`, default 12) is refused before any provider call with `stream_heavy` (exit 2); `--allow-heavy` overrides it and is recorded. The turn that reaches the budget reports `stream_budget` in JSON and a notice on stderr. Before, the budget only warned while the resume ran (sync design P1).
+- `peerhub guide` lists the `collaboration` topic, so an AI finds task-class routing from the guide.
+- The ag.effort card now names long drafts and avoids short votes (measured 25k hidden output on short votes).
+
+### Fixed
+
+- Retrying an ask with the same request ID and the same `--add-dir` roots replayed nothing and raised an identity conflict; a retry with the same options now replays the stored result.
+- A batch row with `"class": null` was accepted; it now fails like any value outside the six classes.
+
 ## [0.28.5] - 2026-11-29
 
 ### Added

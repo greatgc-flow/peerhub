@@ -182,7 +182,7 @@ def test_profile_stats_text_is_a_compact_table(monkeypatch, capsys):
     ]
     from peerhub.cli.profile_stats import PROFILE_STATS_LEGEND
 
-    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles: rows)
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: rows)
     assert main(["profile", "stats"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert max(map(len, lines)) < 120
@@ -217,7 +217,7 @@ def test_profile_stats_omits_empty_columns_formats_subsecond_and_prints_legend(m
         profile("cc.standard", 1, 0.0, 2.0, 0.0),
         profile("ga.standard", 1, 1.0, None, None),
     ]
-    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles: rows)
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: rows)
     assert main(["profile", "stats"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].split() == ["PROFILE", "N", "P50", "OUT/ASK", "TOK%"]
@@ -231,7 +231,7 @@ def test_profile_stats_omits_empty_columns_formats_subsecond_and_prints_legend(m
     assert lines[-1] == PROFILE_STATS_LEGEND
 
     empty_rows = [profile("oa.standard", 0, None, None, None)]
-    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles: empty_rows)
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: empty_rows)
     assert main(["profile", "stats"]) == 0
     empty_lines = capsys.readouterr().out.splitlines()
     assert [line.split() for line in empty_lines] == [["PROFILE", "N"], ["oa.standard", "0"]]
@@ -353,7 +353,7 @@ def test_stream_budget_warning_precedes_only_a_resumed_invocation(tmp_path, monk
     assert ask(prompt="second", **options)["session"]["mode"] == "resumed"
     assert events == ["invoked"]
     runtime.script_deliver(("call", lambda: events.append("invoked")), ("started", "third"), ("terminal", {"response": "ok"}))
-    assert ask(prompt="third", **options)["session"]["mode"] == "resumed"
+    assert ask(prompt="third", allow_heavy=True, **options)["session"]["mode"] == "resumed"  # past the budget
     assert events == ["invoked", "warning", "invoked"]
     assert ask(prompt="fourth", fresh=True, **options)["session"]["mode"] == "fresh"
     assert events == ["invoked", "warning", "invoked"]
@@ -363,7 +363,7 @@ def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, ca
     from peerhub.extensions import profile_stats
 
     monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: {"gpt-6-luna"} if provider == "cx" else None)
-    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles: [
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2001-01-01T00:00:00Z", "stale": False} for p in profiles
     ])
     assert main(["profile", "check", "--json"]) == 0

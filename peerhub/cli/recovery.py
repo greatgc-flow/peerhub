@@ -276,6 +276,28 @@ REGISTRY: dict[str, GuidanceEntry] = {
             {"code": 2, "context": "Selector syntax error, unsupported selector, conflicting flags, or session handle not found (session_unavailable status or invalid_arguments)."},
         ],
     ),
+    "stream_heavy": GuidanceEntry(
+        code="stream_heavy",
+        meaning="The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call.",
+        why="Every resume replays the session's history; past the budget ([stream_budget] resumed_turns, default 12) a fresh session with a short handoff costs less. Nothing was stored or started.",
+        recover=[
+            {
+                "argv": ["peerhub", "diag", "health", "--stream", "STREAM"],
+                "purpose": "Read the session's verdict, resumed turns and drift",
+                "prereqs": "None.",
+            },
+            {
+                "argv": ["peerhub", "ask", "PEER", "--fresh", "--stream", "NEW_STREAM", "--query-file", "HANDOFF.md"],
+                "purpose": "Start fresh with a handoff: goal, state, done, open, next (at most 2 KB)",
+                "prereqs": "A handoff file.",
+            },
+        ],
+        avoid="Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded.",
+        docs="docs/commands.md#ask",
+        exits=[
+            {"code": 2, "context": "A resume of a session at or above its resumed-turn budget (stream_heavy), refused before any provider call."},
+        ],
+    ),
     "ask_refusal": GuidanceEntry(
         code="ask_refusal",
         meaning="The provider explicitly refused execution before performing any tool calls (task outcome NOT_EXECUTED).",

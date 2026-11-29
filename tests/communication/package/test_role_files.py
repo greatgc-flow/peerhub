@@ -1,0 +1,46 @@
+"""Role files and the collaboration guidance (peer efficiency, Slice A)."""
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def test_role_index_paths_exist_and_reviewer_sections_are_present() -> None:
+    agents = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    lane = agents[agents.index("## Lane rules"):]
+    assert "Common, for every AI and every role:" in lane and "English" in lane and "other" in lane
+    roles = re.findall(r"\]\((docs/roles/[a-z-]+\.md)\)", lane)
+    assert roles == ["docs/roles/implementer.md", "docs/roles/reviewer.md"]
+    for role in roles:
+        path = REPO / role
+        assert path.is_file() and path.stat().st_size < 3072, role
+    reviewer = (REPO / "docs/roles/reviewer.md").read_text(encoding="utf-8")
+    for section in ("## Gate review or vote", "## Scoring review", "## Design consult", "## Fact-finding"):
+        assert section in reviewer
+    implementer = (REPO / "docs/roles/implementer.md").read_text(encoding="utf-8")
+    for duty in ("NOW.md", "regression test", "owner row", "CHANGELOG", "NOT RUN"):
+        assert duty in implementer
+
+
+def test_collaboration_doc_has_routing_brief_sync_handoff_and_tiers() -> None:
+    doc = (REPO / "docs/collaboration.md").read_text(encoding="utf-8")
+    for needle in ("## Route by task class", "**Brief card**", "## Sync before work", "SCOPE: NONE | WRITE:",
+                   "**Handoff**", "| T0 |", "| T1 |", "| T2 |", "| T3 |", "--expect-paths", "mark:"):
+        assert needle in doc, needle
+
+
+def test_collaboration_lesson_routes_every_task_class() -> None:
+    lessons = tomllib.loads((REPO / "peerhub/config_data/lessons.toml").read_text(encoding="utf-8"))["lessons"]
+    fix = next(lesson for lesson in lessons if lesson["id"] == "collaboration")["fix"]
+    for needle in ("--class", "votes", "short reviews", "lookups", "implementation", "releases", "--expect-paths", "mark:"):
+        assert needle in fix, needle
+
+
+def test_ag_effort_card_avoids_short_votes() -> None:
+    profiles = tomllib.loads((REPO / "peerhub/config_data/model-defaults.toml").read_text(encoding="utf-8"))["profiles"]
+    card = profiles["ag.effort"]
+    assert "short votes" in card["avoid_for"] and len(card["avoid_for"]) <= 80
+    assert "cross-reviews" not in card["use_for"]

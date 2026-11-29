@@ -12,6 +12,7 @@ from peerhub.core.load_limits import load_warnings
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import resolve_peer_kind
 from peerhub.cli.support import error_line, print_warnings
+from peerhub.core.peer_kinds import TASK_CLASSES
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -34,7 +35,15 @@ def register_batch_parser(subparsers: Subparsers) -> None:
     batch_sub = batch_parser.add_subparsers(dest="action", required=True, parser_class=_BatchRunParser)
     batch_run = batch_sub.add_parser("run", help="Run a validated task manifest",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    batch_run.add_argument("manifest", help="Path to the JSON manifest (see the example below)")
+    batch_run.add_argument("manifest", nargs="?", help="Path to the JSON manifest (see the example below); or use --prompt-file with --to")
+    batch_run.add_argument("--prompt-file", dest="prompt_file", metavar="PATH",
+                           help="One-command consultation: this prompt to every --to target, read-only, fresh")
+    batch_run.add_argument("--to", dest="targets", action="append", default=[], metavar="PEER[:PROFILE]",
+                           help="A consultation target (repeatable); each runs in its own empty folder under the store")
+    batch_run.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None, metavar="CLASS",
+                           help=f"With --to: the task class of every task ({', '.join(TASK_CLASSES)})")
+    batch_run.add_argument("--timeout-seconds", dest="timeout_seconds", type=float, default=None,
+                           help="With --to: seconds per task; unset keeps the task timeout")
     batch_run.add_argument("--batch-id", required=True, help="Batch ID; stream and request IDs derive from it")
     batch_run.add_argument("--max-parallel", required=True, type=int, help="Caller-chosen maximum simultaneous tasks (integer >= 1)")
     batch_run.add_argument("--dry-run", action="store_true", help="Validate the manifest and list the tasks without running them")
@@ -51,6 +60,20 @@ def _batch_load_sample(db: str) -> dict[str, Any]:
         from peerhub.core.load_limits import ResourceSample, load_snapshot
 
         return load_snapshot(None, ResourceSample())
+
+
+def _load_tasks(args: argparse.Namespace, batch: Any, db: str) -> list[Any]:
+    """A manifest, or the one-command consultation (#523); never both."""
+    targets: list[str] = getattr(args, "targets", None) or []
+    prompt_file = getattr(args, "prompt_file", None)
+    if (args.manifest is not None) == bool(targets or prompt_file) or bool(targets) != bool(prompt_file):
+        raise batch.ManifestError("give either a manifest or --prompt-file with --to")
+    if args.manifest is not None:
+        if getattr(args, "task_class", None) is not None or getattr(args, "timeout_seconds", None) is not None:
+            raise batch.ManifestError("--class and --timeout-seconds belong to the --to form; a manifest row carries its own")
+        return batch.load_manifest(args.manifest, batch_id=args.batch_id)
+    return batch.targets_manifest(prompt_file, targets, batch_id=args.batch_id, store_dir=Path(db).parent,
+                                  task_class=args.task_class, timeout_s=args.timeout_seconds)
 
 
 def run_batch(args: argparse.Namespace) -> int:
@@ -76,7 +99,7 @@ def run_batch(args: argparse.Namespace) -> int:
 
     try:
         max_parallel = batch.check_max_parallel(args.max_parallel)
-        tasks = batch.load_manifest(args.manifest, batch_id=args.batch_id)
+        tasks = _load_tasks(args, batch, db)
         workspaces = batch.validate_tasks(tasks, kind_of=kind_of, warnings=warnings)
         profiles: dict[str, str | None] = {}
         for task in tasks:
@@ -160,7 +183,8 @@ def run_batch(args: argparse.Namespace) -> int:
         if isinstance(cause, json.JSONDecodeError):
             hint = f"invalid JSON at line {cause.lineno} in {args.manifest!r} (or run peerhub batch run --help)"
         elif isinstance(cause, OSError) or (cause is None and str(exc).startswith("cannot read manifest ")):
-            hint = f"check manifest path {args.manifest!r} (or run peerhub batch run --help)"
+            hint = (f"check manifest path {args.manifest!r} (or run peerhub batch run --help)" if args.manifest is not None
+                    else f"check --prompt-file {getattr(args, 'prompt_file', None)!r} (or run peerhub batch run --help)")
         else:
             hint = "peerhub batch run --help"
         error_line("invalid_manifest", str(exc), hint)

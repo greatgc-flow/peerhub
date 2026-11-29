@@ -53,6 +53,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     d_health = diag_sub.add_parser("health", help="Inspect stream or store health (read-only)")
     d_health.add_argument("--stream", default=None, dest="stream_id",
                           help="Optional stream ID to inspect (default: inspects the store and a bounded stream sample)")
+    d_health.add_argument("--peer", dest="health_peer", default=None, metavar="PEER",
+                          help="With --stream: the peer whose session health to judge; unset: the stream's latest peer")
     d_health.add_argument("--observation-db", dest="obs_db", default=None, metavar="PATH",
                           help="Read the observations summary from this OTHER PeerHub workspace database (opened read-only, never created); "
                                "default: the --db database. The stream part always comes from --db.")
@@ -130,6 +132,9 @@ def _format_health_text(result: dict[str, Any], *, db: str, db_source: str, obs_
             lines.append(f"members: {', '.join(str(m) for m in members) if members else '-'}")
             offsets = cast(dict[str, Any], result.get("offsets") or {})
             lines.append("offsets: " + (", ".join(f"{k}={v}" for k, v in offsets.items()) if offsets else "-"))
+            if isinstance(result.get("health"), dict):
+                from peerhub.extensions.stream_health import health_line
+                lines.append(health_line(cast(dict[str, Any], result["health"])))
             if ref := cast("dict[str, Any] | None", result.get("last_refusal")):
                 reset = f" reset={ref['reset_time']}" if ref.get("reset_time") else ""
                 lines.append(f"last_refusal: {ref.get('reason') or '-'} ({ref.get('task_outcome') or '-'}){reset}")
@@ -317,6 +322,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         diag = ReadonlyDiag(args.db)
         if args.stream_id:
             result = diag.inspect_stream_health(args.stream_id)
+            if result.get("status") == "OK":  # #522: verdict, reasons, action and the facts of the stream's session
+                from peerhub.extensions.stream_health import stream_health
+                result["health"] = stream_health(args.db, args.stream_id, peer=getattr(args, "health_peer", None))
         else:
             rep = diag.render(["peers", "streams", "resource_pools", "observations"])
             if rep.status == "FAILED":

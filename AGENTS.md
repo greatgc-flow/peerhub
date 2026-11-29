@@ -24,6 +24,20 @@ Start with [README.md](README.md) for commands and the doc map, and
 
 ## Lane rules (every AI lane reads these; prompts carry only the task)
 
-- All peers: work only in your workspace (a git worktree on its own branch); do not commit, push or edit `NOW.md` (the lead merges and updates it). Every fix ships with a regression test. A durable behaviour adds a `docs/requirements.md` row with a unique slug ID (`R-<topic>`). Never change an owner row (listed in `tests/communication/package/owner_requirements.json`) or that file; propose the change in your report instead; do not rewrite a test pinned there unless the task changes that requirement, and list any pinned test you edited. Add one CHANGELOG line per change under `## [Unreleased]`. Report: files changed, tests run with results, pinned tests edited.
+Common, for every AI and every role:
+
+- English in files, issues, prompts, replies and reports. No secrets, email addresses, personal data or other
+  projects' names (stream names in a shared store included) in any file or reply.
+- Peers make no Git writes; the lead is the only Git writer. Work only inside the workspace you were given.
+- Report a permission or classifier denial once; never work around it. Literal paths only; never `rm -rf` with globs
+  or `$(...)`.
+
+Your role file (the brief names it; read only that one):
+
+- implementer (writable worktree): [docs/roles/implementer.md](docs/roles/implementer.md)
+- reviewer (read-only review, vote, consult, fact-finding): [docs/roles/reviewer.md](docs/roles/reviewer.md)
+
+Peer tool limits:
+
 - cx: read-only shell commands (`rg`, `Get-Content`, `git diff/log/show/status`) and `python -m pytest <paths> -q -p no:cacheprovider` are fine; no git writes; no network in read-only asks.
 - ag: read files with your file reader (no shell fallbacks); the only shell command is `python -m pytest <paths> -q -p no:cacheprovider`; every file you need is inside your `-w`; no git.

@@ -168,6 +168,7 @@ def unknown_telemetry() -> dict[str, Any]:
 
 
 CONTEXT_SOURCE = "cc.stream.context"  # the receipt `source` of the one validated context reading (#376 P2)
+AG_CONTEXT_SOURCE = "ag.stream.last_call"  # ag: the last model call's input, no window (#524); not shown on the monitor
 CONTEXT_TOKENS_MAX = 100_000_000
 
 
@@ -185,8 +186,14 @@ def context_estimate(tokens: object, window: object) -> tuple[int, int, int] | N
 def _context_fields(context: object, provider_kind: str, now: float) -> dict[str, Any]:
     """The receipt's context fields from the adapter's `context` candidate, validated again at the persistence boundary.
 
-    Only cc has a validated source: an estimate of the occupancy at the end of the ask. Anything else stays unknown."""
+    cc: an estimate of the occupancy at the end of the ask (tokens and window). ag: the input of the turn's last model
+    call, without a window (#524). Anything else stays unknown."""
     raw = cast("dict[str, Any]", context) if isinstance(context, dict) else {}
+    tokens: object = raw.get("tokens")
+    if (provider_kind == "ag" and set(raw) == {"tokens"} and isinstance(tokens, int) and not isinstance(tokens, bool)
+            and 0 < tokens <= CONTEXT_TOKENS_MAX):
+        return dict(last_input_tokens=tokens, context_window=None, context_pct=None, source=AG_CONTEXT_SOURCE,
+                    window_reported_at=None)
     estimate = (context_estimate(raw["tokens"], raw["window"])
                 if provider_kind == "cc" and set(raw) == {"tokens", "window"} else None)
     if estimate is None:

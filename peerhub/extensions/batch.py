@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 
 from peerhub.core import load_limits
 from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
-from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES
+from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES
 from peerhub.core.shell import format_shell_command
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
@@ -45,6 +45,7 @@ _TASK_FIELDS = {
     "profile": "cc.standard",
     "writable": False,
     "timeout_s": DEFAULT_TIMEOUT_S,
+    "class": "review",
 }
 _KEYS = _TASK_FIELDS.keys()
 _PROMPT_CHOICE = f"exactly one of {_PROMPT_KEY} or {_PROMPT_FILE_KEY}"
@@ -80,6 +81,7 @@ class Task:
     profile: str | None
     writable: bool
     timeout_s: float
+    task_class: str | None = None
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -122,12 +124,52 @@ def _os_reason(exc: BaseException) -> str:
     return str(exc.strerror or type(exc).__name__).lower() if isinstance(exc, OSError) else str(exc)
 
 
+def targets_manifest(prompt_file: str | Path, targets: Sequence[str], *, batch_id: str, store_dir: str | Path,
+                     task_class: str | None = None, timeout_s: float | None = None) -> list[Task]:
+    """The one-command consultation (#523): one fresh read-only task per `PEER[:PROFILE]`, each in its own empty
+    directory `<store dir>/work/batch/<batch-id>/<task-id>` (created when missing), through the manifest validator."""
+    _check_id("batch_id", batch_id)
+    store = Path(store_dir).resolve()
+    root = store / "work" / "batch"
+    rows: list[dict[str, Any]] = []
+    for target in targets:
+        peer, _, profile = target.partition(":")
+        if not peer.strip() or (":" in target and not profile.strip()):
+            raise ManifestError(f"--to needs PEER or PEER:PROFILE, got {target!r}")
+        task_id = _check_id("task_id", profile or peer)
+        workspace = root / batch_id / task_id
+        # the ID pattern admits `.` and `..`, and a link anywhere on the path could lead elsewhere: the real path must
+        # be exactly the expected one, inside the store
+        if batch_id in (".", "..") or task_id in (".", "..") or os.path.normcase(workspace.resolve()) != os.path.normcase(workspace):
+            raise ManifestError(f"task {task_id}: its directory {workspace.resolve()} is outside {root}")
+        if workspace.is_dir() and any(workspace.iterdir()):
+            raise ManifestError(f"task {task_id}: its directory {workspace} is not empty")
+        row: dict[str, Any] = {"task_id": task_id, "peer": peer, _PROMPT_FILE_KEY: str(Path(prompt_file).resolve()),
+                               "workspace": str(workspace)}
+        if profile:
+            row["profile"] = profile
+        if task_class is not None:
+            row["class"] = task_class
+        if timeout_s is not None:
+            row["timeout_s"] = timeout_s
+        rows.append(row)
+    tasks = parse_manifest({"tasks": rows}, base=Path.cwd(), batch_id=batch_id)
+    for task in tasks:
+        cast(Path, task.workspace).mkdir(parents=True, exist_ok=True)
+    return tasks
+
+
 def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
     path = Path(path)
     try:
         doc: Any = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise ManifestError(f"cannot read manifest {path}: {_os_reason(exc)}") from exc
+    return parse_manifest(doc, base=path.parent, batch_id=batch_id)
+
+
+def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
+    """Validate a manifest document; relative prompt files resolve against `base`."""
     if not isinstance(doc, dict) or set(cast(dict[str, Any], doc)) != {"tasks"} or not isinstance(doc["tasks"], list):
         raise ManifestError('manifest must be {"tasks": [...]}')
     rows = cast(list[Any], doc["tasks"])
@@ -154,7 +196,7 @@ def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
         else:
             try:
                 file = Path(row[_PROMPT_FILE_KEY])
-                file = file if file.is_absolute() else path.parent / file
+                file = file if file.is_absolute() else base / file
                 if file.stat().st_size > PROMPT_FILE_CAP:
                     raise ManifestError(f"task {tid}: {_PROMPT_FILE_KEY} exceeds {PROMPT_FILE_CAP} bytes")
                 prompt = file.read_text(encoding="utf-8-sig")
@@ -174,7 +216,10 @@ def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
         ws = row.get("workspace")
         if ws is not None and (not isinstance(ws, str) or not ws.strip()):
             raise ManifestError(f"task {tid}: workspace must be a non-empty string")
-        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout)))
+        task_class = row.get("class")
+        if "class" in row and task_class not in TASK_CLASSES:
+            raise ManifestError(f"task {tid}: class must be one of {', '.join(TASK_CLASSES)}")
+        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout), task_class))
     return tasks
 
 
@@ -317,6 +362,8 @@ def default_argv_builder(t: Task, *, stream: str, request_id: str, db: str, quer
         argv += ["-w", str(t.workspace)]
     if t.writable:
         argv.append("--writable")
+    if t.task_class:
+        argv += ["--class", t.task_class]
     return argv
 
 

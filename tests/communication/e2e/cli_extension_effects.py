@@ -661,6 +661,76 @@ def ask_add_dir_effect(e):
     assert prompt.metadata["add_dirs"] == [str(lane.resolve())]
 
 
+def _ask_with_options(e, *options):
+    db = e.fresh(False)
+
+    def target(kind, workspace, **kw):
+        rt = FakeRuntimeTarget()
+        rt.binding = lambda: "b"
+        rt.script_deliver(("started", "exec"), ("terminal", {"response": "hello"}))
+        return rt
+
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", target):
+        result = e.j(db, "ask", "cx", "prompt", *options, "--json")
+    prompt = next(r for r in CoreStore(db).read_records(result["stream_id"]) if r.kind == "prompt")
+    return db, result, prompt
+
+
+def ask_class_effect(e):
+    # peer efficiency: the class is stored with the prompt so profile stats can filter by it.
+    _, _, prompt = _ask_with_options(e, "--class", "review")
+    assert prompt.metadata["task_class"] == "review"
+
+
+def ask_expect_paths_effect(e):
+    # peer efficiency: the globs are stored, and the result carries scope_breach for the observed changes.
+    _, result, prompt = _ask_with_options(e, "--writable", "--expect-paths", "docs/*")
+    assert prompt.metadata["expect_paths"] == ["docs/*"]
+    assert result["scope_breach"]["expected"] == ["docs/*"]
+
+
+def profile_stats_class_effect(e):
+    # peer efficiency: --class filters the cohort and names the class in JSON and text.
+    db, _, _ = _ask_with_options(e, "--class", "vote")
+    assert e.j(db, "profile", "stats", "--class", "implement", "--json")["class"] == "implement"
+    code, out, _ = e.run(db, "profile", "stats", "--class", "implement")
+    assert code == 0 and out.splitlines()[0] == "class: implement"
+
+
+def ask_allow_heavy_effect(e):
+    # sync P1: the override of the HEAVY guard is recorded with the prompt.
+    _, _, prompt = _ask_with_options(e, "--allow-heavy")
+    assert prompt.metadata["allow_heavy"] is True
+
+
+def batch_to_effect(e, option):
+    # #523: the consultation form builds one read-only task per target in its own folder under the store.
+    prompt = e.tmp / "consult.md"
+    prompt.write_text("review", encoding="utf-8")
+    db = e.tmp / "consult" / "core.db"
+    argv = ["batch", "run", "--prompt-file", str(prompt), "--to", "cx", "--to", "ag:ag.standard", "--batch-id", "proof",
+            "--max-parallel", "2", "--dry-run", "--json"]
+    if option == "--class":
+        argv += ["--class", "vote"]
+    if option == "--timeout-seconds":
+        argv += ["--timeout-seconds", "-1"]
+        code, out, err = e.run(db, *argv)
+        assert code == 1 and "timeout_s must be a finite positive number" in err
+        return
+    rows = e.j(db, *argv)["tasks"]
+    assert [(row["task_id"], row["writable"]) for row in rows] == [("cx", False), ("ag.standard", False)]
+    assert {Path(row["workspace"]).parent for row in rows} == {(db.parent / "work" / "batch" / "proof").resolve()}
+
+
+def diag_health_peer_effect(e):
+    # #522: --peer selects whose session health is judged.
+    db, result, _ = _ask_with_options(e, "--class", "review")
+    health = e.j(db, "diag", "health", "--stream", result["stream_id"], "--peer", "cx")["health"]
+    assert health["facts"]["peer_id"] == "cx" and health["verdict"] in ("OK", "DRIFTED", "UNKNOWN")
+    other = e.j(db, "diag", "health", "--stream", result["stream_id"], "--peer", "ag")["health"]
+    assert other["verdict"] == "UNKNOWN" and other["facts"]["peer_id"] == "ag"
+
+
 def permissions_json(e):
     # #518: a static read of the CLIs' settings; --json changes the representation, no provider runs.
     db = e.tmp / "unused-permissions.db"
@@ -714,6 +784,13 @@ EFFECT.update({f"account {action} {option}": (lambda e, action=action, option=op
                                        ("show", ("--peer", "--json", "--show-root"))) for option in options})
 EFFECT["ask --dry-run"] = ask_dry_run_effect
 EFFECT["ask --add-dir"] = ask_add_dir_effect
+EFFECT["ask --class"] = ask_class_effect
+EFFECT["ask --expect-paths"] = ask_expect_paths_effect
+EFFECT["ask --allow-heavy"] = ask_allow_heavy_effect
+EFFECT.update({f"batch run {option}": (lambda e, option=option: batch_to_effect(e, option))
+               for option in ("--prompt-file", "--to", "--class", "--timeout-seconds")})
+EFFECT["diag health --peer"] = diag_health_peer_effect
+EFFECT["profile stats --class"] = profile_stats_class_effect
 EFFECT["diag permissions --json"] = permissions_json
 EFFECT["explain --since"] = explain_since_effect
 EFFECT["ask --final-only"] = ask_final_only_effect

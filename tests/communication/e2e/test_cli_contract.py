@@ -534,7 +534,8 @@ def test_json_outputs_parse_with_stable_keys(env):
                         "idempotency_key", "payload_digest", "created_at", "appended_at"}
     assert set(env.j(db, "offset", "get", "--peer", "a", "--stream", "s")) == {"schema_version", "peer_id", "stream_id", "read_through_position", "revision"}
     assert set(env.j(db, "diag", "health", "--stream", "s")) == {"schema_version", "status", "stream_id", "title", "state", "revision", "head_position", "record_count", "members",
-                                                              "offsets", "observations"}
+                                                              "offsets", "observations", "health"}
+    assert set(env.j(db, "diag", "health", "--stream", "s")["health"]) == {"verdict", "reasons", "action", "facts"}  # #522
     assert set(env.j(db, "diag", "health", "--stream", "s")["observations"]) == {"source_db", "status", "latest_total", "by_state", "error"}
     assert set(env.j(db, "diag", "quota", "--json", code=5)) == {"schema_version", "status", "source_db", "read_at", "filters", "overall", "pools", "reset_credits", "error"}
 
