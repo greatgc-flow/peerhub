@@ -166,11 +166,12 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 - Fix: Check for an existing report. Include peerhub --version, the OS, the exact command, the outcome or exit code, and any workaround. Use neutral examples and redact shared-store paths, stream names, labels and prompt or reply text. See [CONTRIBUTING.md#reporting-issues-and-requesting-features](../CONTRIBUTING.md#reporting-issues-and-requesting-features).
 - Issue: 0.25.0 plan D5
 
-## Setup: what each peer needs (tool, sign-in or API key) (`setup`)
+## Setup: what each peer needs (tool, sign-in or API key) and its tool permissions (`setup`)
 
-- Keywords: setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link
+- Keywords: setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link, permissions, permission, allow, deny, sandbox, network, trustedWorkspaces, settings
 - Symptom: An ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), with 'set OPENAI_API_KEY' or with 'set GEMINI_API_KEY'; or PeerHub is installed and it is not clear what a peer needs before the first ask.
 - Fix: Install the missing CLI and sign in, or set OPENAI_API_KEY or GEMINI_API_KEY in PeerHub's environment. Keep keys off the command line and out of files. Retry after the prerequisite is fixed. See [README.md#what-each-peer-needs](../README.md#what-each-peer-needs) for each peer.
+  - Tool permissions live in each CLI's own settings, which you own: [docs/permissions.md](permissions.md) lists what PeerHub passes per peer, where each CLI keeps its rules, a safe baseline (no chaining in agy command rules, no network for writable cx lanes, no broad publish rules for cc) and a check.
 - Issue: #385
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)

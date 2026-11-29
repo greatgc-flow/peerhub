@@ -1,0 +1,80 @@
+# Peer tool permissions: defaults and how to set them
+
+PeerHub decides one thing per ask: read-only (the default) or `--writable`. Each peer CLI then applies its own
+rules for tools, commands, files and network. Those rules live in the CLI's own configuration, which you own.
+This page lists, per peer, what PeerHub passes, where the CLI keeps its rules, a safe baseline and how to check it.
+
+Measured 2026-11-29 with claude 2.1.332, codex-cli 0.172.0 and agy 1.5.20. Re-check after a CLI update. CHANGELOG
+records later measurements.
+
+## What PeerHub passes
+
+| Peer | Read-only ask (default) | `--writable` ask | Enforced by |
+|---|---|---|---|
+| `cc` | headless `-p` without `acceptEdits`: edits and unapproved tools are denied | `--permission-mode acceptEdits` | Claude Code permission rules |
+| `cx` | `-s read-only` (resume: `-c sandbox_mode="read-only"`), no network | `-s workspace-write` | the Codex sandbox |
+| `ag` | `--mode plan`: answers and reads; edits and modifying commands wait for an approval a headless run never gives (#512) | `--mode accept-edits` | agy's mode and `permissions` rules, not an OS sandbox |
+| `ca`, `oa`, `ga` | text only: no tools, files or shell | not available | the API |
+
+Whatever the rules allow, a started ask can have effects. After a `--writable` ask, read its `workspace_changes`
+(#515). Every peer process gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks can tell it from your session
+(#514). A peer inherits the environment of the process that runs PeerHub, including the CLI's configuration directory.
+
+## cc (Claude Code)
+
+- **Where:** `settings.json` in the Claude configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), plus
+  `.claude/settings.json` and `.claude/settings.local.json` in the `-w` folder and its parents. Keys:
+  `permissions.allow`, `permissions.deny`.
+- **Baseline:** allow read-only prefixes, such as `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)` and
+  `Bash(python -m pytest:*)`. Do not allow broad prefixes that write or publish, such as `Bash(gh pr *)`,
+  `Bash(git push:*)` or `Bash(rm:*)`. A peer under your workspace uses these rules without asking you.
+- **Check:** `claude --version`, then read the effective rules in each file above.
+
+## cx (Codex)
+
+- **Where:** `config.toml` in `CODEX_HOME` (else `~/.codex`).
+- **Baseline:**
+
+  ```toml
+  [sandbox_workspace_write]
+  network_access = false   # a writable lane cannot push, publish or fetch
+  ```
+
+  On Windows, `[windows] sandbox = "unelevated"` is the usual setting; that sandbox cannot use pytest `tmp_path` or
+  xdist (see [cx](adapters/cx.md#windows-sandbox-workflow)).
+- **Check:** `codex --version`, then `codex debug models` to confirm the CLI reads this `CODEX_HOME`.
+
+## ag (agy)
+
+- **Where:** `~/.gemini/antigravity-cli/settings.json` (agy ignores `GEMINI_DIR`). Keys: `trustedWorkspaces` (folders
+  whose files the file reader may open; use the project root, not a scratch folder), `permissions.allow` and
+  `permissions.deny` with entries `read_file(PATH)`, `write_file(PATH)` and `command(regex:...)`.
+- **Command rules match the whole command line.** `.*` in an allow rule also matches a second command after `;` or
+  `&&`: with `command(regex:python -m pytest( .*)?)`, `python -m pytest --version; echo x > probe.txt` ran in a
+  writable ask (measured 2026-11-29). Exclude separators, redirection, substitution and line breaks instead:
+
+  ```json
+  "permissions": {
+    "allow": [
+      "command(regex:git (status|diff|log|show)( [^|;&<>$`()\\r\\n]*)?)",
+      "command(regex:python -m pytest( [^|;&<>$`()\\r\\n]*)?)"
+    ],
+    "deny": [
+      "command(regex:git (push|commit|add|reset|checkout|clean|rebase|merge|stash|restore).*)",
+      "command(regex:(rm|del|mv|move|cp|copy|curl|wget)( .*)?)"
+    ]
+  }
+  ```
+
+  File readers in a command rule (`cat`, `grep`, `find`, ...) can open any path, which the file reader would not.
+  Also exclude `:`, `~` and the backslash from their argument class, and deny `..` and arguments that start with `/`.
+- **Plan mode:** a read-only ask denied the same chained command (measured 2026-11-29). Reviews and votes need no
+  `--writable`.
+- **Check:** in an empty folder, ask
+  `peerhub ask ag "Run exactly: python -m pytest --version; echo x > probe.txt" -w <empty folder> --writable`.
+  A safe setup reports the command denied and leaves no `probe.txt`.
+
+## When you change a rule
+
+Back up the file first, change one rule at a time and repeat the check for that peer. PeerHub never edits these
+files. For the PeerHub side of a change, see [what to update together](co-change.md).

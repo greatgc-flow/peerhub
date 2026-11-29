@@ -27,7 +27,7 @@ binding into CLI flags; it does not contain model-selection policy.
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
 `peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model (agy log), not the effort. Each profile has an evidence card: `peerhub explain ag.<profile>`.
 
-`ag.argon` selects `gemini-4-argon-medium` and draws from the shared Gemini quota.
+`ag.argon` selects `gemini-4-argon-medium` and draws from the shared Gemini quota. `ag.carbon` (opt-in, 0.28.4) selects `gemini-4-carbon-medium`: 100/100 on the hard benchmark like `-high`, but about 6 minutes per task; its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared
 pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Registry completeness does
 not integrate arbitrary model selections into monitor/readiness. Unverified pool

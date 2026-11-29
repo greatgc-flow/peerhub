@@ -15,9 +15,12 @@ they do not claim new validation or publication evidence.
 - A writable native ask reports the files that changed in its workspace (`workspace_changes` in `ask --json`, a `changed:` line in text and in batch reports). It compares Git status and file hashes before and after the run, scoped to the workspace, reports both ends of a rename, ignores pre-existing dirty state, says `partial` past its hash limits, and runs read-only Git commands only. A replay with the same request ID reports `unavailable` (#515).
 - Every peer process started by `ask` or `batch` gets `PEERHUB_PEER` (cc, cx or ag) and `PEERHUB_STREAM`, so project hooks can skip lead-only output (#514).
 - Lessons: image-reading asks use one fresh stream per brief with at most 20 images; contact sheets for bulk images (#513).
+- `docs/permissions.md`: per peer, the mode PeerHub passes for read-only and `--writable` asks, where each CLI keeps its tool rules, a safe baseline and a check. Linked from `peerhub explain setup`, the README and the docs index. Measured 2026-11-29: an agy allow rule ending in `( .*)?` let a writable ask chain a second command; plan mode denied it.
+- `docs/co-change.md` maps each kind of change to the docs, settings, requirements and checks it touches; a test keeps its paths, the documented `PEERHUB_*` variables and the permission page in step with the code.
 
 ### Changed
 
+- Profiles: new opt-in `ag.carbon` (`gemini-4-carbon-medium`). Hard benchmark 2026-11-29, one run each: medium 100/100 in 368 s, high 100/100 in 389 s. `tools.model_ping` confirmed the model, and the G pool was measured by quota drop. The agy catalog was re-observed at 1.5.20. cx (codex 0.172.0) and cc profiles already match the newest models and efforts.
 - A read-only `ag` ask runs in agy's plan mode (`--mode plan`) instead of failing with "ag execution requires --writable". Plan mode reads files and answers, and waits for approval before edits and modifying commands. Reviews and votes need no `--writable`. Plan mode is a provider policy, not a sandbox, so batch still counts every ag task as a writer for workspace overlap (#512).
 
 ### Fixed

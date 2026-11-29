@@ -100,6 +100,8 @@ For security vulnerabilities, see [SECURITY.md](SECURITY.md); for Dependabot PRs
 
 ## Knowledge placement
 
+Before a pull request, check [what to update together](docs/co-change.md); `tests/communication/package/test_co_change.py` keeps that map, the documented `PEERHUB_*` variables and the [permission page](docs/permissions.md) in step with the code.
+
 1. **Installed-Release Essentials in Guide**: `peerhub guide` is reserved for installed-release essentials: safe execution, uncertainty/retry handling, session continuity, command discovery, and drift reporting/recovery.
 2. **Mechanically Backed Efficiency Only**: Include at most 3 efficiency lines in `peerhub guide`, and only where a concrete PeerHub mechanism directly supports the claim.
 3. **Reuse and Profiles Scope**: Explain session reuse with compatible peer, store, stream, and binding. Follow the task-class tier floors in [batch planning](docs/batch.md): pick the lowest tier that meets the task class.
