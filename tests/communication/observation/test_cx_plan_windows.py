@@ -145,3 +145,28 @@ def test_inconclusive_probe_keeps_the_last_conclusive_pool_reading(tmp_path, cap
     assert main(["--db", str(db), "diag", "--plan", "--json"]) == 0
     pools = {row["pool"]: row for row in json.loads(capsys.readouterr().out)["pools"]}
     assert pools["X-5H"]["action"] == "n/a" and pools["X-7D"]["gates"] == []
+
+
+def test_inconclusive_probe_keeps_a_prior_measurement_on_the_monitor_screen(tmp_path):
+    """#504: a measured pool followed by a pool-scoped UNKNOWN still shows its last value (aged) on screen."""
+    from peerhub.cli.monitor_view import render_grouped_frame
+
+    db = tmp_path / "core.db"
+    CoreStore(db)
+
+    def reading(state, at, value=None, extra=None):
+        return SimpleNamespace(
+            evidence=SimpleNamespace(state=state, value=value, evidence_ref="probe:cx:app-server",
+                                     source_tag="codex_app_server", observed_at=at, captured_at=at),
+            extra=extra or {})
+
+    version = packaged_defaults_meta()["observed_versions"]["cx"]
+    refresh_quota(db, ["cx"], pollers={"cx": lambda **kw: [reading(EvidenceState.MEASURED, 1500, SimpleNamespace(
+        quota_pool_scope="X-7D", remaining_fraction=0.4, window_started_at=0, resets_at=600000))]},  # within 15 minutes
+        version_checker=lambda kind: version)
+    refresh_quota(db, ["cx"], pollers={"cx": lambda **kw: [reading(
+        EvidenceState.UNKNOWN, 2000, extra={"pool_scope": "X-7D", "reason": "usage_partial"})]},
+        version_checker=lambda kind: version)
+    frame = render_monitor_frame(str(db), ["capacity"], human=True, read_at=2010)
+    screen = render_grouped_frame(frame, view="plain", width=120, expand=True)
+    assert "40%" in next(line for line in screen.splitlines() if "X-7D" in line)

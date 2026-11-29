@@ -713,3 +713,12 @@ def test_alias_report_of_the_weekly_pool_keeps_a_measured_short_gate():
     after = _rows(_report(short, weekly, alias), profiles)[weekly["resource_pool_ref"]]
     assert before["action"] == "rest" and before["binding"] == "C-5H"
     assert (after["action"], after["binding"]) == (before["action"], before["binding"])
+
+
+def test_alias_report_of_the_weekly_pool_stays_the_short_windows_parent():
+    # #504: plan parentage is per account scope, so an alias weekly report is still the 5H window's parent.
+    short = _item("cc", "C-5H", .6, span=SHORT, elapsed=HOUR, age=FRESH_AGE)
+    alias = _item("cc2", "C-7D", .5, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    alias["resource_pool_ref"] = "quota:cc:C-7D"
+    rows = _rows(_report(short, alias))
+    assert rows[short["resource_pool_ref"]]["parent"] == "C-7D"

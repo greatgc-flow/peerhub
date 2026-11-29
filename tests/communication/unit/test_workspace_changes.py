@@ -97,3 +97,43 @@ def test_writable_ask_reports_the_files_its_peer_changed(repo: Path, monkeypatch
     assert written["workspace_changes"]["files"] == [{"path": "edited.txt", "change": "modified"}]
     read_only = ask_mod.ask(db, "cx", "look", workspace=repo, request_id="r1", stream_id="other")
     assert "workspace_changes" not in read_only  # only writable asks are observed
+
+
+def test_rename_reports_both_ends_and_a_vanished_untracked_file_is_deleted(repo: Path) -> None:
+    (repo / "scratch.txt").write_text("untracked before\n", encoding="utf-8")
+    before = workspace_changes.snapshot(repo)
+    _git(repo, "mv", "kept.txt", "moved.txt")
+    (repo / "scratch.txt").unlink()
+    result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
+    assert {item["path"]: item["change"] for item in result["files"]} == {
+        "kept.txt": "deleted", "moved.txt": "added", "scratch.txt": "deleted"}
+
+
+def test_hash_limits_never_invent_changes_and_mark_the_evidence_partial(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASHED_FILES", 2)
+    for name in ("b.txt", "c.txt", "d.txt"):
+        (repo / name).write_text(name, encoding="utf-8")
+    before = workspace_changes.snapshot(repo)
+    (repo / "a.txt").write_text("sorted first\n", encoding="utf-8")
+    result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
+    assert [item["path"] for item in result["files"]] == ["a.txt"] and result["partial"] is True
+    assert result["summary"] == "changed: 1 file (a.txt) (partial)"
+
+
+def test_summary_is_one_line_for_any_file_name() -> None:
+    line = workspace_changes.summary({"status": "observed", "count": 1, "files": [{"path": "a\nb\x1b[2J"}]})
+    assert line is not None and "\n" not in line and "\x1b" not in line
+
+
+def test_replayed_writable_ask_observes_nothing(repo: Path, monkeypatch) -> None:
+    from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda kind, workspace, **options: CliRuntimeTarget(
+        kind, workspace, command=[sys.executable, FAKE], timeout_s=120, writable=options.get("writable", False),
+        env_extra={"FAKE_KIND": kind}))
+    db = repo.parent / "store" / "core.db"
+    assert ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")["workspace_changes"]["count"] == 0
+    replay = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")
+    assert replay["workspace_changes"] == {"status": "unavailable", "reason": "replay"}

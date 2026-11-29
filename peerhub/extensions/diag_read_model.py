@@ -392,13 +392,14 @@ def _plan_scope(row: QuotaRow) -> tuple[str | None, str]:
     return row.subject_ref, row.ref.rpartition(":")[0]
 
 
-def _plan_family(row: QuotaRow) -> tuple[str | None, str, str]:
-    return (*_plan_scope(row), _family(row.pool))
+def _plan_family(row: QuotaRow) -> tuple[str, str]:
+    """A pool family inside one account scope; alias reporters of that account share it (#504)."""
+    return _plan_scope(row)[1], _family(row.pool)
 
 
 def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
                      projected: list[PoolRow]) -> None:
-    families: dict[tuple[str | None, str, str], list[_PlanWindow]] = {}
+    families: dict[tuple[str, str], list[_PlanWindow]] = {}
     for entry in own:
         families.setdefault(_plan_family(entry[0]), []).append(entry)
     for (r, _, _, _), row, pool in zip(own, out, projected):

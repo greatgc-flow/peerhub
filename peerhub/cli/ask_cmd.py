@@ -375,11 +375,6 @@ def run_ask(args: argparse.Namespace) -> int:
         _print_final_result(result)
     elif args.json:
         print(json.dumps(result, indent=2, ensure_ascii=True))
-    if not args.json and not args.final_only:
-        from peerhub.extensions.workspace_changes import summary as changes_summary
-
-        if changed := changes_summary(result.get("workspace_changes")):
-            print(changed, file=sys.stderr)  # #515
     elif result["status"] in ("delivered", "recovered_terminal") and result.get("response") is not None:
         if result["response"] == "":
             print("note: empty response (see --json)", file=sys.stderr)
@@ -390,6 +385,10 @@ def run_ask(args: argparse.Namespace) -> int:
             if has_streamed:
                 print()
             print(result["response"])
+    changes: object = result.get("workspace_changes")
+    if not args.json and not args.final_only and isinstance(changes, dict):
+        if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
+            print(changed, file=sys.stderr)  # #515
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
         hint = render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}"

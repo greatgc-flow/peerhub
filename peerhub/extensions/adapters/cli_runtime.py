@@ -97,7 +97,8 @@ class CliRuntimeTarget:
         self._env_extra = dict(env_extra or {})
         self._extra_secrets = tuple(extra_secrets)
         # #374: batch ids describe the ask process only; a nested ask made by the provider is not a task of that batch.
-        unset = {name.upper() for name in env_unset} | {"PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK"}
+        # #514: the peer markers are set per delivery; probes and nested asks never inherit the caller's.
+        unset = {name.upper() for name in env_unset} | {"PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK", PEER_ENV, STREAM_ENV}
         self._env_unset = unset
         merged = {**self._parent_env, **self._env_extra}
         self._child_env: dict[str, str] | None = (

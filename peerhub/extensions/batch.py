@@ -25,7 +25,6 @@ from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES
 from peerhub.core.shell import format_shell_command
 from peerhub.core.workspace import store_scratch_dir
-from peerhub.extensions import workspace_changes
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
 
 DEFAULT_TIMEOUT_S = 600.0
@@ -571,7 +570,8 @@ def render_text(report: Mapping[str, Any]) -> str:
         denied = _denied_action_names(r.get("denied_actions"))
         if denied:
             lines.append(f"    denied: {', '.join(denied)}")
-        if changed := workspace_changes.summary(r.get("workspace_changes")):
+        changes = r.get("workspace_changes")
+        if isinstance(changes, dict) and isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
             lines.append(f"    {changed}")
         if r.get("next"):
             lines.append(f"    next: {', '.join(r['next'])} (request_id={r['request_id']})")

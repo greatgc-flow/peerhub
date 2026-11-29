@@ -26,7 +26,7 @@ environment. Keep readable files, CLI credentials, tools and network access as
 limited as the job permits; a remote prompt can read what that OS account can
 read. Read-only does not provide confidentiality.
 
-The default omits `--writable`. Codex enforces a read-only sandbox (`-s read-only`), and Claude headless mode withholds `acceptEdits`. Because `agy` does not enforce a read-only sandbox when `--mode accept-edits` is omitted, native `ag` execution fails closed pre-spawn unless `--writable` is explicitly passed (`peerhub/extensions/adapters/cli_runtime.py`; issue `#140`). `--writable` selects Codex `workspace-write`, Claude `acceptEdits`, or agy `accept-edits`. The process inherits environment variables (`peerhub/extensions/adapters/cli_runtime.py`), with known secret patterns redacted from stored excerpts.
+The default omits `--writable`. Codex enforces a read-only sandbox (`-s read-only`), and Claude headless mode withholds `acceptEdits`. `agy` has no OS read-only sandbox (#140), so a read-only native `ag` ask runs in agy's plan mode, which waits for approval before edits and modifying commands (`peerhub/extensions/adapters/ag.py`; issue `#512`). `--writable` selects Codex `workspace-write`, Claude `acceptEdits`, or agy `accept-edits`. The process inherits environment variables (`peerhub/extensions/adapters/cli_runtime.py`), with known secret patterns redacted from stored excerpts.
 Review finding (cx): these code references support the execution-boundary concerns.
 
 Keep one local database per server; never share a SQLite file across machines.

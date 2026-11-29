@@ -369,7 +369,7 @@ def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float) ->
         "SELECT o.observation_id, o.capture_seq, o.payload_json, m.payload_json AS prior_payload, "
         "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples "
         "FROM observations o LEFT JOIN observations m ON m.capture_seq=(SELECT s.capture_seq FROM observations s "
-        "WHERE o.state='ERROR' AND o.kind='quota' AND o.resource_pool_ref IS NOT NULL "
+        "WHERE o.state IN ('ERROR','UNKNOWN') AND o.kind='quota' AND o.resource_pool_ref IS NOT NULL "
         "AND s.subject_ref=o.subject_ref AND s.resource_pool_ref=o.resource_pool_ref AND s.kind='quota' "
         "AND s.state='MEASURED' AND json_valid(s.payload_json) "
         "AND s.effective_at_us>? "

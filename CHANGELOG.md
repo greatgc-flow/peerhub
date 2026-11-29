@@ -12,7 +12,7 @@ they do not claim new validation or publication evidence.
 
 ### Added
 
-- A writable native ask reports the files that changed in its workspace (`workspace_changes` in `ask --json`, a `changed:` line in text and in batch reports). It compares Git status and file hashes before and after the run, scoped to the workspace, ignores pre-existing dirty state, and runs read-only Git commands only (#515).
+- A writable native ask reports the files that changed in its workspace (`workspace_changes` in `ask --json`, a `changed:` line in text and in batch reports). It compares Git status and file hashes before and after the run, scoped to the workspace, reports both ends of a rename, ignores pre-existing dirty state, says `partial` past its hash limits, and runs read-only Git commands only. A replay with the same request ID reports `unavailable` (#515).
 - Every peer process started by `ask` or `batch` gets `PEERHUB_PEER` (cc, cx or ag) and `PEERHUB_STREAM`, so project hooks can skip lead-only output (#514).
 - Lessons: image-reading asks use one fresh stream per brief with at most 20 images; contact sheets for bulk images (#513).
 
@@ -22,7 +22,7 @@ they do not claim new validation or publication evidence.
 
 ### Fixed
 
-- A probe that could not tell (for example a partial cc `/usage`) no longer turns a confirmed `n/a` window into `blocked` in `diag --plan` or `?` on the monitor; the pool keeps its last conclusive reading (#504).
+- A probe that could not tell (for example a partial cc `/usage`) no longer turns a confirmed `n/a` window into `blocked` in `diag --plan` or `?` on the monitor; the plan keeps the pool's last conclusive reading, and the monitor screen keeps a confirmed absence or a measurement up to 15 minutes old with a `probe incomplete` note (#504).
 - Two fresh readings of one shared pool keep the stricter one, and an alias report of the weekly pool no longer erases the short window's measured gate (#504).
 
 ## [0.28.3] - 2026-11-29

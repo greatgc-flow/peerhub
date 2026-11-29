@@ -437,3 +437,13 @@ def test_peer_process_is_marked_with_its_peer_and_stream(tmp_path, monkeypatch, 
     assert result["status"] == "delivered"
     assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
         {"PEERHUB_PEER": kind, "PEERHUB_STREAM": "lane-1"}]
+
+
+def test_probes_never_inherit_the_callers_peer_markers(tmp_path, monkeypatch):
+    # #514: only a delivery sets the markers; version and help probes run without them.
+    from peerhub.extensions.adapters import CliRuntimeTarget
+
+    monkeypatch.setenv("PEERHUB_PEER", "cc")
+    monkeypatch.setenv("PEERHUB_STREAM", "outer")
+    env = CliRuntimeTarget("cx", tmp_path)._env
+    assert "PEERHUB_PEER" not in env and "PEERHUB_STREAM" not in env

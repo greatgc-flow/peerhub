@@ -348,7 +348,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
     "ask_delivery_failed": GuidanceEntry(
         code="ask_delivery_failed",
         meaning="Adapter invocation failed before execution started or failed critically during delivery.",
-        why="The adapter rejected pre-spawn execution policy (e.g. ag without --writable), failed pre-spawn validation, or encountered a storage/delivery error.",
+        why="The adapter failed pre-spawn validation or encountered a storage/delivery error.",
         recover=[
             {
                 "argv": ["peerhub", "diag", "health"],
@@ -395,7 +395,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="The provider denied tool action(s) (headless cannot prompt), so the turn can end with no reply text. Task effects are unverified. For ag, denied_actions reports only the tool names (for example command or read_file): the path or command of a denied action is intentionally not read, because a command line can hold secrets, so PeerHub cannot show it. For cc, each entry is `Tool: detail`, or just `Tool` when the detail is absent; secrets are redacted before the detail is cut to 120 characters, and `...[truncated]` is appended when it is cut. For ag, find the cause with the order of causes in `peerhub explain ag-recipe`: the files named in the prompt, a -w outside trustedWorkspaces, binary or huge files, allow-list scope, quota.",
         recover=[
             {
-                "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID", "--writable"],
+                "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID"],
                 "purpose": "Start a new stream and inline the needed content via --query-file (say \"no tools\"); do not resume this stream",
                 "prereqs": "Put the content the task needs into the query file; one task per ask; check the workspace for partial effects first.",
             },

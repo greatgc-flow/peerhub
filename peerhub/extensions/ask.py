@@ -398,6 +398,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     if settled is not None and not dry_run:
                         replay = _read_delivery_result(conn, settled, peer_id)
                         replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=previous["record_id"])
+                        if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+                            replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
                         return replay
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):

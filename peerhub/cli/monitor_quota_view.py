@@ -303,7 +303,7 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
     replacements: dict[int, dict[str, Any] | None] = {}
     for peer, items in sorted(by_peer.items()):
         latest = min(items, key=lambda item: (float(item["age_seconds"]), -float(item.get("_capture_seq", 0))))
-        if latest.get("state") != "ERROR":
+        if latest.get("state") not in ("ERROR", "UNKNOWN"):  # #504: a probe that could not tell, like a failed one
             continue
         candidates = [(item, item) for item in items if item.get("pool_ref") and not item.get("display_retired")
                       and item.get("stored_state", item.get("state")) == "MEASURED"]
@@ -330,7 +330,8 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
                 replacements[id(latest)] = None
             reason = latest.get("reason")
             failure = (QUOTA_PROBE_LOAD_LABEL if reason == QUOTA_PROBE_LOAD_DELAY
-                       else "timeout" if quota_probe_timed_out(reason) else "error")
+                       else "timeout" if quota_probe_timed_out(reason)
+                       else "incomplete" if latest.get("state") == "UNKNOWN" else "error")
             notes.append(f"{clean_text(peer)} probe {failure} (value {int(min(ages) // 60)}m old)")
 
     if not notes:

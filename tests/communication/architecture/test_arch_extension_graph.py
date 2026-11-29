@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3] / "peerhub" / "extensions"
 ALLOWED: dict[str, set[str]] = {
     # M1 Session Bridge entry
     "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
-            "bridge_control", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller"},  # caller: who started an ask (neutral; stdlib and psutil only)
+            "bridge_control", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "workspace_changes"},  # caller: who started an ask (neutral; stdlib and psutil only)
     "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
@@ -153,7 +153,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
-          "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats"}
+          "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},

@@ -57,13 +57,13 @@ these boundaries cause trouble.
 
 ## Sandbox and event limits
 
-`ask --writable` maps to cc `--permission-mode acceptEdits`, cx `-s workspace-write` and ag `--mode accept-edits`. Codex defaults to `-s read-only`; resume uses `-c sandbox_mode=...` and a mode change requires a compatible new binding. Agy requires explicit `--writable` for native execution (#140), including pings and reviews. Host policy can impose further restrictions. See each adapter above for invocation details and [Windows operations](../windows.md) for host-specific workarounds.
+`ask --writable` maps to cc `--permission-mode acceptEdits`, cx `-s workspace-write` and ag `--mode accept-edits`. Codex defaults to `-s read-only`; resume uses `-c sandbox_mode=...` and a mode change requires a compatible new binding. Without `--writable`, ag runs in agy's plan mode (`--mode plan`, #512): it reads and answers, and waits for approval before edits and modifying commands. That is a provider policy, not a sandbox (#140). Host policy can impose further restrictions. See each adapter above for invocation details and [Windows operations](../windows.md) for host-specific workarounds.
 
 | Peer | Limits | Knobs / next action |
 | --- | --- | --- |
 | `cc` | Writes only under the `-w` workspace. `gh`/`git` commands and reads outside that workspace require interactive approval, which is never granted non-interactively. | Select the workspace with `-w` / `--workspace`; pass `--writable` for edits (`--permission-mode acceptEdits`). Keep work within that workspace; the caller handles approval-dependent operations. |
 | `cx` | The requested sandbox applies alongside host restrictions. | See the [Windows sandbox workflow](cx.md#windows-sandbox-workflow) for observed limits and who runs checks. |
-| `ag` | Writes require `--writable`; read-only native `ag` is refused before launch (#140). It prints nothing until done. | Pass `--writable --timeout-seconds 7200 --silence-timeout-seconds 7200`. |
+| `ag` | Writes require `--writable`; without it ag runs in plan mode (#512). It prints nothing until done. | For long asks pass `--timeout-seconds 7200 --silence-timeout-seconds 7200` (and `--writable` for edits). |
 
 ### cc and cx event size
 
@@ -97,8 +97,8 @@ completion, so empty stdout cannot prove absence of tool work. Its recognized
 nonzero stderr diagnostics with empty stdout and complete retained output qualify
 only for historical read-only invocations (`--writable` off). For example, exit 3 with
 `Individual quota reached ... Resets in 20h9m47s` is settled as a refusal only
-in historical read-only mode. Current native `ag` execution requires `--writable`
-and is refused before spawn without it (#140); cached terminal replay still works.
+in historical read-only mode. Current read-only native `ag` runs in plan mode (#512),
+and a started ask still cannot prove zero effects; cached terminal replay still works.
 Writable Agy runs remain uncertain (`blocked_uncertain`)
 unless output carries explicit pre-execution evidence. The stream transport provides it:
 a fully validated stream (every step known and finished) whose quota or usage-limit

@@ -21,7 +21,6 @@ from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.delivery_reads import running_delivery_rows
 from peerhub.extensions.observation_model import (
-    CONCLUSIVE_QUOTA_WHERE,
     INCONCLUSIVE_QUOTA_STATES,
     FreshnessPolicy,
     ObservationCorruptError,
@@ -295,8 +294,9 @@ class ReadonlyDiag:
                 continue
             row = conn.execute(
                 "SELECT o.capture_seq, o.observation_id, o.subject_ref, o.resource_pool_ref, o.kind, o.source, o.state, "
-                "o.payload_json, o.observed_at, o.captured_at, o.effective_at_us FROM observations o WHERE "
-                + CONCLUSIVE_QUOTA_WHERE, (o.subject_ref, o.resource_pool_ref)).fetchone()
+                "o.payload_json, o.observed_at, o.captured_at, o.effective_at_us FROM observations o "
+                "WHERE o.subject_ref=? AND o.kind='quota' AND o.resource_pool_ref=? AND o.state IN ('MEASURED','ABSENT') "
+                "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1", (o.subject_ref, o.resource_pool_ref)).fetchone()
             if row is None:
                 continue
             try:
