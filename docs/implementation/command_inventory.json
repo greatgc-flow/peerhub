@@ -139,6 +139,16 @@
           "takes_value": true
         },
         {
+          "default": null,
+          "dest": "task_class",
+          "flags": [
+            "--class"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": false,
           "dest": "dry_run",
           "flags": [
@@ -153,6 +163,16 @@
           "dest": "effort",
           "flags": [
             "--effort"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "[]",
+          "dest": "expect_paths",
+          "flags": [
+            "--expect-paths"
           ],
           "positional": false,
           "required": false,
@@ -1027,6 +1047,16 @@
     {
       "command": "profile stats",
       "options": [
+        {
+          "default": null,
+          "dest": "task_class",
+          "flags": [
+            "--class"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
         {
           "default": "==SUPPRESS==",
           "dest": "json",

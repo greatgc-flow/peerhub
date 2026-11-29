@@ -81,7 +81,7 @@ Delivery-scoped counters apply directly to the ask. For session-cumulative count
 PeerHub subtracts the previous delivery's values for the same stream, peer, and session
 handle. The first delivery of a fresh session has no previous delivery and takes its values
 as they are, because the session starts at zero. A counter is unknown when either value is
-missing or the current value is lower, as can happen after compaction. Stats average each metric over asks with an attributable
+missing or the current value is lower, as can happen after compaction. `profile stats --class C` keeps only asks recorded with that task class (`ask --class`). Stats average each metric over asks with an attributable
 value. Zero counts toward coverage. Cache-read percentage divides the sum of per-ask
 cache reads by total prompt tokens over asks with both counters and a positive prompt
 total. Claude reports fresh input separately from its cache counters. Antigravity's input

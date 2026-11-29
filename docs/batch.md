@@ -37,7 +37,7 @@ The UTF-8 JSON manifest contains only `tasks`, with at least one entry.
 ```
 
 Each task requires `task_id`, `peer`, and exactly one of `prompt` or `prompt_file`.
-Optional keys: `workspace`, `profile`, `writable` (default false), `timeout_s`
+Optional keys: `workspace`, `profile`, `writable` (default false), `class` (the task class passed as `ask --class`), `timeout_s`
 (finite positive seconds, default 600). Unknown keys, including `stream`, fail.
 Dry runs show the profile in the table and in JSON `profile_display`. Tasks without a
 manifest profile retain `null` in JSON `profile`. They display `(default: PROFILE)`

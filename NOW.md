@@ -13,7 +13,7 @@ Updated: 2026-11-29
 
 ## Next (ordered)
 
-0. Finish 0.29.0 on that branch: requirements rows (R-ask-class, R-stats-class, R-outcome-hint, R-expect-paths, R-ask-option-replay, R-role-files, R-efficiency-table, R-sync-template-doc, R-ag-effort-card), CHANGELOG, `docs/commands.md`, `docs/batch.md`, `docs/config-hierarchy.md`, CLI inventory and effect proofs, issues for the deferred stream health, `batch --to`, per-call context (cx exec JSON has turn totals only) and sync P2/pilot; full suite and pyright; one inline-diff review each from cx and ag (quota is low; ROI first); release.
+0. Finish 0.29.0 on that branch. Done: code, tests, requirement rows, CHANGELOG, commands/batch/config docs, CLI inventory and effect proofs. Left: file issues for the deferred stream health, `batch --to`, per-call context (cx exec JSON has turn totals only) and sync P2/pilot; full suite (`-n 6`) and pyright; eyeball CLI outputs; PR; one inline-diff review each from cx and ag (quota low; ROI first; mean >= 80); squash merge; `python -m tools.release_flow run --version 0.29.0 --ci-first`; publish; upgrade the Engram1 and shared venvs.
 1. [#504](https://github.com/greatgc-flow/peerhub/issues/504) The agy refusal field still needs a versioned, redacted terminal sample.
 2. #515 stage 2 (commands and test results from provider events) waits for a pinned cx `exec --json` sample. #516's denied-command display and an ag command probe wait for a redacted agy transcript sample.
 3. [#506](https://github.com/greatgc-flow/peerhub/pull/506) Activity export: fix the five 0.28.3 review defects (reply_to scope, scoped cursor heads, response provenance, explicit `--db`, file-alias lineage) and land only the scope the Engram receiver needs.

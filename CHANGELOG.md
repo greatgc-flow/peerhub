@@ -8,6 +8,24 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-11-29
+
+### Added
+
+- `ask --class C` and the batch row field `class` (vote, review, lookup, plan, implement, other) record the kind of work, and `peerhub profile stats --class C` compares profiles on asks of one class. An audit of the shared store showed profiles differing more than tenfold in input per ask on mixed work, so unfiltered stats cannot rank them.
+- The ask receipt ends with `mark: peerhub outcome <id> accepted|rejected|retried`, and `ask --json` carries `outcome_command`: only 3 outcomes had been recorded, so accepted results could not be counted.
+- `ask --writable --expect-paths GLOB` (repeatable) reports files changed outside the task's globs as `scope_breach` in JSON and as one stderr line.
+- Role files for peers (`docs/roles/implementer.md`, `docs/roles/reviewer.md`) and a common section in the repository lane rules (English, no secrets or other projects' names, no Git writes, report denials).
+- `docs/collaboration.md` and `peerhub explain collaboration`: route by task class (tier, seat, delivery, stream), the brief card, the sync template that replaces a hidden-key readiness exam, the handoff, and a one-manifest consultation. Design records: `docs/design/peer-efficiency-2026-11-29.md`, `docs/design/sync-before-work-2026-11-29.md`.
+
+### Changed
+
+- The ag.effort card now names long drafts and avoids short votes (measured 25k hidden output on short votes).
+
+### Fixed
+
+- Retrying an ask with the same request ID and the same `--add-dir` roots replayed nothing and raised an identity conflict; a retry with the same options now replays the stored result.
+
 ## [0.28.5] - 2026-11-29
 
 ### Added
