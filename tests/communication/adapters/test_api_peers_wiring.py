@@ -447,3 +447,12 @@ def test_probes_never_inherit_the_callers_peer_markers(tmp_path, monkeypatch):
     monkeypatch.setenv("PEERHUB_STREAM", "outer")
     env = CliRuntimeTarget("cx", tmp_path)._env
     assert "PEERHUB_PEER" not in env and "PEERHUB_STREAM" not in env
+
+
+def test_quota_probes_never_inherit_peer_markers(monkeypatch):
+    # #514: a quota probe is not a peer process.
+    from peerhub.extensions.quota_probes.common import _probe_options
+
+    monkeypatch.setenv("PEERHUB_PEER", "cx")
+    assert "PEERHUB_PEER" not in _probe_options({})["env"]
+    assert _probe_options({"env": {"PEERHUB_STREAM": "s", "KEEP": "1"}})["env"] == {"KEEP": "1"}

@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, cast
 
-from peerhub.core.text import strip_controls
+from peerhub.core.text import clean_text
 
 GIT_TIMEOUT_S = 10.0
 MAX_HASHED_FILES = 2000  # files hashed per snapshot; the rest compare by status only and mark the evidence partial
@@ -20,6 +20,7 @@ MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
 SHOWN_FILES = 50  # changed files listed in a result
 _GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+_INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}  # the workspace, not the caller's repository
 
 Entry = tuple[str, str | None, bool]  # (XY status code, sha256 or None, hash skipped by a limit)
 Snapshot = dict[str, Any]
@@ -28,7 +29,8 @@ Snapshot = dict[str, Any]
 def _git(workspace: Path, *args: str) -> bytes | None:
     try:
         done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=workspace, capture_output=True,
-                              timeout=GIT_TIMEOUT_S, env={**os.environ, **_GIT_ENV}, check=False)
+                              timeout=GIT_TIMEOUT_S, check=False,
+                              env={**{k: v for k, v in os.environ.items() if k.upper() not in _INHERITED_GIT}, **_GIT_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None
@@ -73,6 +75,18 @@ def _inside(root: str, path: Path) -> bool:
     return os.path.normcase(real).startswith(os.path.normcase(root.rstrip("\\/") + os.sep))
 
 
+def _bounded_digest(path: Path, allowance: int) -> tuple[str, int] | None:
+    """SHA-256 and size of a file read up to `allowance` bytes; None when it is larger (also if it grew meanwhile)."""
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(min(1024 * 1024, allowance + 1 - size)):
+            size += len(chunk)
+            if size > allowance:
+                return None
+            digest.update(chunk)
+    return digest.hexdigest(), size
+
+
 def snapshot(workspace: str | Path) -> Snapshot | None:
     """The workspace's Git status and file hashes, or None outside a Git work tree or when Git fails."""
     ws = Path(workspace)
@@ -80,7 +94,7 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
     raw = _git(ws, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
     if top is None or raw is None:
         return None
-    root = Path(top.decode("utf-8", "surrogateescape").strip())
+    root = Path(top.decode("utf-8", "surrogateescape").rstrip("\r\n"))
     real_root = os.path.realpath(root)
     head = _git(ws, "rev-parse", "--verify", "-q", "HEAD")
     entries: dict[str, Entry] = {}
@@ -90,12 +104,17 @@ def snapshot(workspace: str | Path) -> Snapshot | None:
         digest, skipped = None, False
         full = root / path
         try:
-            if "D" not in code and not full.is_symlink() and full.is_file() and _inside(real_root, full):
-                size = full.stat().st_size
-                if hashed >= MAX_HASHED_FILES or size > MAX_HASH_BYTES or budget + size > MAX_TOTAL_HASH_BYTES:
+            if "D" in code:
+                pass
+            elif full.is_symlink():
+                digest = "link:" + os.readlink(full)  # a retargeted link changes without following it
+            elif full.is_file() and _inside(real_root, full):
+                allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
+                read = _bounded_digest(full, allowance) if hashed < MAX_HASHED_FILES else None
+                if read is None:
                     skipped = partial = True
                 else:
-                    digest = hashlib.sha256(full.read_bytes()).hexdigest()
+                    digest, size = read
                     hashed, budget = hashed + 1, budget + size
         except OSError:
             skipped = partial = True
@@ -107,6 +126,8 @@ def _change(before: Entry | None, after: Entry | None) -> str:
     if after is None:
         return "deleted" if before is not None and before[0] == "?" else "restored"  # clean (back to HEAD) after
     code = after[0]
+    if len(code) == 2 and code[1] == "D":  # deleted in the worktree, whatever the index holds (for example `AD`)
+        return "deleted"
     if code == "?" or "A" in code or (("R" in code or "C" in code) and before is None):
         return "added" if before is None or before[0] != code else "modified"
     if "D" in code:
@@ -146,7 +167,7 @@ def summary(evidence: object) -> str | None:
     count = int(evidence.get("count") or 0)
     raw_files: object = evidence.get("files")
     items: list[object] = cast(list[object], raw_files) if isinstance(raw_files, list) else []
-    files = [strip_controls(str(cast(dict[str, Any], item).get("path"))) for item in items if isinstance(item, dict)]
+    files = [clean_text(str(cast(dict[str, Any], item).get("path"))) for item in items if isinstance(item, dict)]
     partial = " (partial)" if evidence.get("partial") else ""
     head = "; HEAD moved" if evidence.get("head_changed") else ""
     if not count:

@@ -11,7 +11,7 @@ from peerhub.core.text import strip_controls
 from peerhub.core.scalars import finite_number
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT, QUOTA_TTL_SECONDS, format_pace
 from peerhub.extensions.billing_port import billing_consumer
-from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES
+from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, instant_us
 from peerhub.extensions.quota_projection import ProjectionState, observation_projection
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_windows import (
@@ -87,8 +87,21 @@ class QuotaRow:
 
 
 def _fresh_fraction(item: Obj) -> float | None:
-    remaining = finite_number(as_object(item.get("payload")).get("remaining_fraction"), overflow_is_missing=True)
-    return remaining if item.get("state") == "MEASURED" and remaining is not None and 0 <= remaining <= 1 else None
+    """The remaining fraction of a fresh measurement still inside its window (a reading past its reset is not current)."""
+    payload = as_object(item.get("payload"))
+    remaining = finite_number(payload.get("remaining_fraction"), overflow_is_missing=True)
+    if item.get("state") != "MEASURED" or remaining is None or not 0 <= remaining <= 1:
+        return None
+    resets = finite_number(payload.get("resets_at"), overflow_is_missing=True)
+    age = finite_number(item.get("age_seconds"), overflow_is_missing=True)
+    observed = item.get("observed_at")
+    if resets is not None and age is not None and isinstance(observed, str):
+        try:
+            if resets <= instant_us(observed) / 1_000_000 + age:
+                return None
+        except (ValueError, OverflowError):
+            pass
+    return remaining
 
 
 def _better_reading(item: Obj, old: Obj) -> bool:

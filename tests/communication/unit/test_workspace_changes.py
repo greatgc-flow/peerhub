@@ -137,3 +137,51 @@ def test_replayed_writable_ask_observes_nothing(repo: Path, monkeypatch) -> None
     assert ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")["workspace_changes"]["count"] == 0
     replay = ask_mod.ask(db, "cx", "edit", workspace=repo, writable=True, request_id="w1")
     assert replay["workspace_changes"] == {"status": "unavailable", "reason": "replay"}
+
+
+def test_inherited_git_variables_never_redirect_the_snapshot(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    before = workspace_changes.snapshot(repo)
+    (repo / "edited.txt").write_text("after\n", encoding="utf-8")
+    result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
+    assert [item["path"] for item in result["files"]] == ["edited.txt"]
+
+
+def test_staged_file_deleted_from_the_worktree_is_deleted(repo: Path) -> None:
+    (repo / "staged.txt").write_text("staged\n", encoding="utf-8")
+    _git(repo, "add", "staged.txt")
+    before = workspace_changes.snapshot(repo)
+    (repo / "staged.txt").unlink()
+    result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
+    assert result["files"] == [{"path": "staged.txt", "change": "deleted"}]
+
+
+def test_files_over_the_hash_allowance_are_skipped_not_misreported(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(workspace_changes, "MAX_HASH_BYTES", 4)
+    (repo / "big.txt").write_text("more than four bytes\n", encoding="utf-8")
+    before = workspace_changes.snapshot(repo)
+    assert before is not None and before["entries"]["big.txt"][1:] == (None, True) and before["partial"] is True
+    result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
+    assert result["count"] == 0 and result["summary"] == "changed: no files (partial)"
+
+
+def test_retargeted_symlink_is_a_change(repo: Path) -> None:
+    link = repo / "link"
+    try:
+        link.symlink_to("kept.txt")
+    except OSError:
+        pytest.skip("symlinks need privileges on this host")
+    before = workspace_changes.snapshot(repo)
+    link.unlink()
+    link.symlink_to("edited.txt")
+    result = workspace_changes.changes(before, workspace_changes.snapshot(repo))
+    assert result["files"] == [{"path": "link", "change": "added"}] or result["files"] == [{"path": "link", "change": "modified"}]
+
+
+def test_summary_folds_unicode_line_separators() -> None:
+    line = workspace_changes.summary({"status": "observed", "count": 1, "files": [{"path": "a b"}]})
+    assert line is not None and " " not in line

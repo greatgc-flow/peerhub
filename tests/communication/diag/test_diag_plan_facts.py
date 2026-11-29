@@ -722,3 +722,11 @@ def test_alias_report_of_the_weekly_pool_stays_the_short_windows_parent():
     alias["resource_pool_ref"] = "quota:cc:C-7D"
     rows = _rows(_report(short, alias))
     assert rows[short["resource_pool_ref"]]["parent"] == "C-7D"
+
+
+def test_a_reading_past_its_reset_never_wins_as_the_stricter_one():
+    # #504: an alias reading from the previous window (reset passed) loses to a newer measurement of the new window.
+    old = _item("cc2", "C-7D", 0.0, span=WEEK, elapsed=WEEK + HOUR, age=FRESH_AGE)
+    old["resource_pool_ref"] = "quota:cc:C-7D"
+    new = _item("cc", "C-7D", .95, span=WEEK, elapsed=HOUR, age=FRESH_AGE - 2)
+    assert _rows(_report(old, new))["quota:cc:C-7D"]["left_pct"] == 95

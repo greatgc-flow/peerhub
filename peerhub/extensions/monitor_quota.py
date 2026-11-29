@@ -487,7 +487,7 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
                 display = _after_confirmed_absence(conn, display)
             if row is not None:
                 display["_capture_seq"] = row["capture_seq"]
-                if row["prior_at_us"] is not None:
+                if row["prior_at_us"] is not None and row["prior_state"] == "MEASURED":  # not behind a newer absence
                     prior: object = json.loads(row["prior_payload"])
                     if isinstance(prior, dict):
                         display["_prior_measurement"] = prior

@@ -366,12 +366,12 @@ def activity_rows(conn: sqlite3.Connection, now: float, generation: str | None, 
 
 def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float) -> list[sqlite3.Row]:
     return conn.execute(
-        "SELECT o.observation_id, o.capture_seq, o.payload_json, m.payload_json AS prior_payload, "
+        "SELECT o.observation_id, o.capture_seq, o.payload_json, m.payload_json AS prior_payload, m.state AS prior_state, "
         "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples "
         "FROM observations o LEFT JOIN observations m ON m.capture_seq=(SELECT s.capture_seq FROM observations s "
         "WHERE o.state IN ('ERROR','UNKNOWN') AND o.kind='quota' AND o.resource_pool_ref IS NOT NULL "
         "AND s.subject_ref=o.subject_ref AND s.resource_pool_ref=o.resource_pool_ref AND s.kind='quota' "
-        "AND s.state='MEASURED' AND json_valid(s.payload_json) "
+        "AND s.state IN ('MEASURED','ABSENT') AND json_valid(s.payload_json) "
         "AND s.effective_at_us>? "
         "AND (s.effective_at_us,s.capture_seq)<(o.effective_at_us,o.capture_seq) "
         "ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1) "

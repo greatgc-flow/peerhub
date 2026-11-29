@@ -303,16 +303,21 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
     replacements: dict[int, dict[str, Any] | None] = {}
     for peer, items in sorted(by_peer.items()):
         latest = min(items, key=lambda item: (float(item["age_seconds"]), -float(item.get("_capture_seq", 0))))
-        if latest.get("state") not in ("ERROR", "UNKNOWN"):  # #504: a probe that could not tell, like a failed one
+        failing = latest if latest.get("state") in ("ERROR", "UNKNOWN") else None
+        candidates = [] if failing is None else [
+            (item, item) for item in items if item.get("pool_ref") and not item.get("display_retired")
+            and item.get("stored_state", item.get("state")) == "MEASURED"]
+        # #504: every pool whose newest probe could not tell keeps its own recent measurement, whatever its siblings did.
+        for item in items:
+            prior_age = finite_number(item.get("_prior_age"))
+            if (item.get("state") in ("ERROR", "UNKNOWN") and item.get("pool_ref") and prior_age is not None
+                    and (prior := as_dict(item.get("_prior_measurement")))):
+                candidates.append((item, {**item, "age_seconds": prior_age, "last_measurements": prior,
+                                          "resets_at": prior.get("resets_at"), "projection_samples": 0,
+                                          "observed_at": item.get("_prior_observed_at"), "reason": None}))
+                failing = failing or item
+        if failing is None:
             continue
-        candidates = [(item, item) for item in items if item.get("pool_ref") and not item.get("display_retired")
-                      and item.get("stored_state", item.get("state")) == "MEASURED"]
-        prior_age = finite_number(latest.get("_prior_age"))
-        if latest.get("pool_ref") and prior_age is not None and (prior := as_dict(latest.get("_prior_measurement"))):
-            candidates.append((latest, {**latest, "age_seconds": prior_age, "last_measurements": prior,
-                                         "resets_at": prior.get("resets_at"), "projection_samples": 0,
-                                         "observed_at": latest.get("_prior_observed_at"),
-                                         "reason": None}))
         ages: list[float] = []
         for original, item in candidates:
             age = finite_number(item.get("age_seconds"))
@@ -326,12 +331,12 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
                 ages.append(age + elapsed)
                 replacements[id(original)] = retained
         if ages:
-            if not latest.get("pool_ref"):
+            if failing is latest and not latest.get("pool_ref"):
                 replacements[id(latest)] = None
-            reason = latest.get("reason")
+            reason = failing.get("reason")
             failure = (QUOTA_PROBE_LOAD_LABEL if reason == QUOTA_PROBE_LOAD_DELAY
                        else "timeout" if quota_probe_timed_out(reason)
-                       else "incomplete" if latest.get("state") == "UNKNOWN" else "error")
+                       else "incomplete" if failing.get("state") == "UNKNOWN" else "error")
             notes.append(f"{clean_text(peer)} probe {failure} (value {int(min(ages) // 60)}m old)")
 
     if not notes:

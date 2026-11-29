@@ -170,3 +170,45 @@ def test_inconclusive_probe_keeps_a_prior_measurement_on_the_monitor_screen(tmp_
     frame = render_monitor_frame(str(db), ["capacity"], human=True, read_at=2010)
     screen = render_grouped_frame(frame, view="plain", width=120, expand=True)
     assert "40%" in next(line for line in screen.splitlines() if "X-7D" in line)
+
+
+def _poll(db, *readings):
+    version = packaged_defaults_meta()["observed_versions"]["cx"]
+    refresh_quota(db, ["cx"], pollers={"cx": lambda **kw: list(readings)}, version_checker=lambda kind: version)
+
+
+def _cx(state, at, value=None, extra=None):
+    return SimpleNamespace(evidence=SimpleNamespace(state=state, value=value, evidence_ref="probe:cx:app-server",
+                                                    source_tag="codex_app_server", observed_at=at, captured_at=at),
+                           extra=extra or {})
+
+
+def _measured(pool, at, fraction):
+    return _cx(EvidenceState.MEASURED, at, SimpleNamespace(quota_pool_scope=pool, remaining_fraction=fraction,
+                                                           window_started_at=0, resets_at=600000))
+
+
+def _screen_row(db, pool, read_at):
+    from peerhub.cli.monitor_view import render_grouped_frame
+
+    frame = render_monitor_frame(str(db), ["capacity"], human=True, read_at=read_at)
+    return next(line for line in render_grouped_frame(frame, view="plain", width=120, expand=True).splitlines()
+                if pool in line)
+
+
+def test_each_inconclusive_pool_keeps_its_measurement_whatever_its_siblings_did(tmp_path):
+    db = tmp_path / "core.db"
+    CoreStore(db)
+    _poll(db, _measured("X-5H", 1500, .4), _measured("X-7D", 1500, .6))
+    _poll(db, _cx(EvidenceState.UNKNOWN, 1700, extra={"pool_scope": "X-5H", "reason": "usage_partial"}),
+          _measured("X-7D", 1700, .55))  # the sibling is newer in capture order
+    assert "40%" in _screen_row(db, "X-5H", 1710)
+
+
+def test_a_disabled_bucket_never_brings_back_an_older_measurement(tmp_path):
+    db = tmp_path / "core.db"
+    CoreStore(db)
+    _poll(db, _measured("X-7D", 1500, .4))
+    _poll(db, _cx(EvidenceState.ABSENT, 1600, extra={"pool_scope": "X-7D", "reason": "disabled by provider: paused"}))
+    _poll(db, _cx(EvidenceState.UNKNOWN, 1700, extra={"pool_scope": "X-7D", "reason": "usage_partial"}))
+    assert "40%" not in _screen_row(db, "X-7D", 1710)

@@ -516,10 +516,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if terminal:
             result = asdict(CycleResult("recovered_terminal", rec.record_id, terminal["delivery_id"], "TERMINAL",
                                        terminal["response_record_id"], terminal["session_generation"]))
+            if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+                result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         elif refused:
             result = asdict(CycleResult("not_executed", rec.record_id, refused["delivery_id"], "STARTED",
                                        session_generation=refused["session_generation"],
                                        detail=bridge.delivery_details(refused["delivery_id"])))
+            if writable and runtime is None:
+                result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         else:
             if (before_dispatch is not None and runtime is None and account_binding is None
                     and kind in ("ag", "cc", "cx") and peer_kind(None, peer_id) == kind):
