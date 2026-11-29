@@ -153,7 +153,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
-          "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes"}
+          "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},

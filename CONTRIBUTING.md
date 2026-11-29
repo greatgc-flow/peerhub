@@ -147,6 +147,16 @@ When filing or triaging an issue that alters a safety or caution fact (peer writ
   by `docs/m1_spec` and `tools/command_inventory.py`. They were deleted because
   they contained no unique content.
 
+### Experience feedback loop
+
+Experience from AIs using PeerHub comes back into the shipped guidance (#518):
+
+1. **Report.** An AI or a person files an [experience report](.github/ISSUE_TEMPLATE/experience_report.md) with the version, what happened, what worked and any measurement. A bug report is for a defect.
+2. **Triage.** Keep reports that carry evidence and apply beyond one project. Strip project names, paths and prompts.
+3. **Fold in.** Add or change a lesson in `peerhub/config_data/lessons.toml` with the report's issue number and `updated = "<next release>"`, then regenerate `docs/lessons.md`. A practice that spans several lessons goes to [the collaboration playbook](docs/collaboration.md). A safety fact also updates `peerhub guide`, within its byte budget. Follow [what to update together](docs/co-change.md).
+4. **Ship.** The release notes name the lessons that changed.
+5. **Catch up.** After an upgrade, an AI runs `peerhub explain lessons --since <old version>` and reads only those lessons, then files new reports from what it finds.
+
 ## Rules from incidents
 
 - **LIVE gate fixtures must match provider output.** The unreleased 0.15.1 candidate's LIVE-007 cc

@@ -42,6 +42,8 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--effort", help="Provider-specific reasoning effort override (default: use the selected profile's effort if set)")
     ask_parser.add_argument("-p", "--profile", help="Explicit Runtime Target profile; model/effort override its defaults")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
+    ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
+                            help="cx with --writable only: another existing directory the lane may write (repeatable; codex --add-dir)")
     ask_parser.add_argument("--timeout-seconds", type=float, default=600,
                             help="Abort after this many seconds (default %(default)s); long asks: 1800-3600, ag up to 7200")
     ask_parser.add_argument("--silence-timeout-seconds", type=float, default=None,
@@ -315,7 +317,7 @@ def run_ask(args: argparse.Namespace) -> int:
     try:
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
-                     profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable,
+                     profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir,
                      timeout_s=args.timeout_seconds, max_bytes=args.max_output_bytes,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
                      on_output=show_output if text_output else None, on_stream_budget=show_budget_warning,

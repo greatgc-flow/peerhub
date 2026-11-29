@@ -18,6 +18,7 @@
 - [Accounts](accounts.md) explains isolated Claude Code and Codex account bindings.
 - [Model profiles](model-profiles/README.md) records packaged model choices and the catalog refresh procedure.
 - [Adapter reference](adapters/peer-cli-reference.md) covers execution and sandbox behavior.
+- [Collaboration playbook](collaboration.md) collects proven multi-AI practices (readiness gate, role briefs, cross-family review) and how to share what you learn.
 - [Peer tool permissions](permissions.md) lists what PeerHub passes per peer, where each CLI keeps its rules, a safe baseline and a check.
 - [API peers](api-credits.md) covers credentials, billing, and provider-specific outcomes.
 

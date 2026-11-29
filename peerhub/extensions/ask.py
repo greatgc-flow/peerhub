@@ -9,7 +9,7 @@ import uuid
 from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
 
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
@@ -270,6 +270,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
         model: str | None = None, effort: str | None = None, timeout_s: float = 60,
         profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
+        add_dirs: Sequence[str | Path] = (),
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None,
         on_output: Callable[[str], None] | None = None,
@@ -286,7 +287,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         raise ValueError("timeout and output limit must be positive")
     if silence_timeout_s is not None and (not math.isfinite(silence_timeout_s) or silence_timeout_s <= 0):
         raise ValueError("silence timeout must be finite and positive")
-    if runtime is not None and (profile is not None or silence_timeout_s is not None or writable):
+    if runtime is not None and (profile is not None or silence_timeout_s is not None or writable or add_dirs):
         raise ValueError("profile/silence timeout/writable must be configured on an explicitly supplied runtime")
     if author == peer_id:
         raise ValueError("ask author and target peer must differ")
@@ -350,13 +351,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             execution_workspace = workspace or Path.cwd()
             target = build_ask_target(kind, execution_workspace, account=account, model=model, effort=effort, profile=profile,
                                       silence_timeout_s=silence_timeout_s, writable=writable, timeout_s=timeout_s,
+                                      **({"add_dirs": add_dirs} if add_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
             target = runtime
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
         key = f"{_ASK_KEY_PREFIX}{rid}"
-        prompt_metadata = {"runtime_kind": target.runtime_kind, "binding": target.binding(), "session_selector": selector}
+        prompt_metadata: dict[str, Any] = {"runtime_kind": target.runtime_kind, "binding": target.binding(),
+                                           "session_selector": selector}
+        added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
+        if added:
+            prompt_metadata["add_dirs"] = added  # #517: what the lane was allowed to write besides its workspace
         generation_path = db.parent / "workspace.generation"
         identity_metadata = {"adapter_fingerprint": target.fingerprint(),
                              "workspace_generation": generation_path.read_text(encoding="utf-8") if generation_path.is_file() else None}

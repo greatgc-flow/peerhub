@@ -43,7 +43,7 @@ def render_guide() -> str:
         "Other sessions' asks count. No cap.",
         "Timeout: --timeout-seconds 1800-3600 for implementer/review (default 600); ag up to 7200.",
         "Uncertain (timeout, empty reply, pending_earlier_record): stop the stream, check diag running and working tree, never blind-retry.",
-        f"More: peerhub profile list; peerhub explain <topic> for: {', '.join(topic['id'] for topic in topics)}, setup; peerhub explain lessons.",
+        f"More: peerhub profile list; peerhub explain <topic> for: setup, {', '.join(topic['id'] for topic in topics)}; peerhub explain lessons.",
     ])
 
 

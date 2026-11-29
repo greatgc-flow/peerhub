@@ -46,6 +46,8 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
   network_access = false   # a writable lane cannot push, publish or fetch
   ```
 
+  A lane that must also write outside its workspace (a scratch folder next to the repository) uses
+  `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
   On Windows, `[windows] sandbox = "unelevated"` is the usual setting; that sandbox cannot use pytest `tmp_path` or
   xdist (see [cx](adapters/cx.md#windows-sandbox-workflow)).
 - **Check:** `codex --version`, then `codex debug models` to confirm the CLI reads this `CODEX_HOME`.
@@ -76,6 +78,9 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
   and whatever they write (the same trust decision as for cc). File readers in a command rule (`cat`, `grep`, `find`,
   ...) can open any path, which the file reader would not.
   Also exclude `:`, `~` and the backslash from their argument class, and deny `..` and arguments that start with `/`.
+- **Windows:** agy runs commands in `cmd`, not bash. A bash-shebang wrapper on `PATH` exits 0 with no output, and the
+  seat then tries another command your rules deny, so the ask ends `denied_empty`. Allow `python <absolute script>`
+  forms with absolute paths, and no `cd`, `&&` or `cmd /c` (#516).
 - **Plan mode:** a read-only ask denied the same chained command (measured 2026-11-29). Reviews and votes need no
   `--writable`.
 - **Check:** in an empty folder, ask

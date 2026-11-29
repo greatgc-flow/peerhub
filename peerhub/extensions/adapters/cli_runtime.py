@@ -9,6 +9,7 @@ interrupt/steer are unsupported.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -56,9 +57,17 @@ class CliRuntimeTarget:
                  command: Sequence[str] | None = None, timeout_s: float = DEFAULT_TIMEOUT_S, max_bytes: int = DEFAULT_MAX_BYTES,
                  env_extra: Mapping[str, str] | None = None, extra_secrets: Iterable[str] = (),
                  on_output: Callable[[str], None] | None = None,
-                 account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False) -> None:
+                 account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
+                 add_dirs: Iterable[str | Path] = ()) -> None:
         if kind not in registry.SPECS:
             raise ValueError(f"unknown provider kind {kind!r}")
+        roots = [str(Path(d).resolve()) for d in add_dirs]
+        if roots and (kind != "cx" or not writable):
+            raise ValueError("--add-dir needs a writable cx ask")
+        missing = [d for d in roots if not Path(d).is_dir()]
+        if missing:
+            raise ValueError(f"--add-dir is not an existing directory: {missing[0]}")
+        self.add_dirs: tuple[str, ...] = tuple(dict.fromkeys(roots))
         if account is not None and kind not in ("cc", "cx"):
             raise PrespawnError("account isolation supports cc/cx only; ag authentication lives in the OS keyring")
         if silence_timeout_s is not None and (not math.isfinite(silence_timeout_s) or silence_timeout_s <= 0):
@@ -218,6 +227,8 @@ class CliRuntimeTarget:
         binding = f"{self._profile}/{binding}" if self._profile is not None else binding
         # The provider cwd and write mode decide whether a native session may be reused; keep the path itself out of Records.
         scope = f"{os.path.normcase(str(Path(self._workspace).resolve()))}|{'w' if self._writable else 'r'}"
+        if self.add_dirs:  # #517: other writable roots are part of what a resumed session may do
+            scope += "|add:" + "|".join(os.path.normcase(d) for d in self.add_dirs)
         if self._account is not None:
             scope += f"|acct:{self._account.slot_id}"
         return f"{binding}#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"
@@ -322,6 +333,10 @@ class CliRuntimeTarget:
             stdin_payload: bytes | None = ag.encode_user_line(prompt)
         else:
             argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, vendor_session_id)]
+            if self.add_dirs:  # #517: `exec` takes --add-dir; `exec resume` takes the writable roots as config
+                extra: list[str] = (["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(self.add_dirs))]
+                         if vendor_session_id is not None else [arg for d in self.add_dirs for arg in ("--add-dir", d)])
+                argv[-2:-2] = extra
             stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
         try:
             check_argv(argv)

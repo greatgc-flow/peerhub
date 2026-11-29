@@ -77,7 +77,7 @@ def _explain_profile(profile: str, *, json_output: bool) -> int:
     return 0
 
 
-def run_explain_cli(code: str, *, json_output: bool = False) -> int:
+def run_explain_cli(code: str, *, json_output: bool = False, since: str | None = None) -> int:
     """Execute peerhub explain CODE [--json]. Offline; no store/provider/network."""
     entry = get_guidance(code)
     if entry is None and _PROFILE_ID.fullmatch(code.strip()):
@@ -87,11 +87,24 @@ def run_explain_cli(code: str, *, json_output: bool = False) -> int:
         from peerhub.cli.lessons import render_lesson
 
         # Order: guidance code > exact profile id (above) > lessons index > lesson id or alias > keywords.
+        from peerhub.cli.support import error_line
+
         if code.strip().casefold() in {"", "lessons", "list"}:
-            index = lessons.lesson_index()
+            try:
+                index = lessons.lesson_index(since)
+            except ValueError as exc:
+                error_line("invalid_arguments", str(exc), "peerhub explain lessons --since 0.28.3")
+                return INVALID_ARGUMENTS_EXIT
+            if since is not None and not json_output and not index:
+                print(f"No lesson changed after {since}.")
+                return 0
             print(json.dumps({"lessons": index}, indent=2, ensure_ascii=True) if json_output
-                  else "\n".join(f"{item['id']}: {item['title']}" for item in index))
+                  else "\n".join(f"{item['id']}: {item['title']}" + (f" ({item['updated']})" if since and "updated" in item else "")
+                                for item in index))
             return 0
+        if since is not None:
+            error_line("invalid_arguments", "--since lists the lessons index only", "peerhub explain lessons --since VERSION")
+            return INVALID_ARGUMENTS_EXIT
         exact_lesson = lessons.lesson_by_id(code)
         matches = exact_lesson or lessons.lookup_lessons(code)
         if matches:
@@ -262,7 +275,10 @@ def register_explain_parser(subparsers: Subparsers) -> None:
     explain_parser = subparsers.add_parser("explain", help="Explain outcome codes or look up operational lessons")
     explain_parser.add_argument("code", nargs="*", help="Guidance code, profile, lesson ID or alias, or keywords. Omit it or use lessons (also list) for the index.")
     explain_parser.add_argument("--json", action="store_true", default=False)
+    explain_parser.add_argument("--since", metavar="VERSION",
+                                help="With the lessons index: only lessons changed after this release (catch up after an upgrade)")
 
 
 def run_explain(args: argparse.Namespace) -> int:
-    return run_explain_cli(" ".join(args.code), json_output=bool(getattr(args, "json", False)))
+    return run_explain_cli(" ".join(args.code), json_output=bool(getattr(args, "json", False)),
+                           since=getattr(args, "since", None))

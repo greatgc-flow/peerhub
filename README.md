@@ -27,7 +27,7 @@ PeerHub talks to each peer through that vendor's own tool or API key. It install
 | `oa` | the environment variable `OPENAI_API_KEY` | a key is made at https://platform.openai.com/api-keys | the variable is set in the environment of the process that runs PeerHub |
 | `ga` | the environment variable `GEMINI_API_KEY` | a key is made at https://aistudio.google.com/apikey | the variable is set in the environment of the process that runs PeerHub |
 
-What each peer may do once it runs (tools, commands, files, network) is set in that CLI's own settings: see [peer tool permissions](docs/permissions.md) for the defaults PeerHub passes, a safe baseline and a check.
+What each peer may do once it runs (tools, commands, files, network) is set in that CLI's own settings: `peerhub diag permissions` checks them, and [peer tool permissions](docs/permissions.md) gives the defaults PeerHub passes, a safe baseline and a live check. Before delegating, an AI reads `peerhub explain setup` and the [collaboration playbook](docs/collaboration.md).
 
 A key is never given to PeerHub on a command line or in a file. A tool must be on the PATH of the process that runs PeerHub. `--version` shows that a tool is installed, not that it is signed in: for `cc`, `cx` and `ag` the ACCOUNTS rows of `peerhub monitor --expand` show the login state.
 

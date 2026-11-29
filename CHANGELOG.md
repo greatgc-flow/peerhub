@@ -13,9 +13,12 @@ they do not claim new validation or publication evidence.
 ### Added
 
 - A writable native ask reports the files that changed in its workspace (`workspace_changes` in `ask --json`, a `changed:` line in text and in batch reports). It compares Git status and file hashes before and after the run, scoped to the workspace, reports both ends of a rename, ignores pre-existing dirty state, says `partial` past its hash limits, and runs read-only Git commands only. A replay with the same request ID reports `unavailable` (#515).
+- `peerhub ask cx --writable --add-dir DIR` (repeatable) lets one lane write another root, such as a scratch folder next to the repository, without a global Codex `writable_roots`; the prompt record lists the roots (#517).
+- `peerhub diag permissions`: a static check of each peer CLI's tool rules (chainable agy command rules, readers that open any path, a workspace outside agy `trustedWorkspaces`, network in writable Codex lanes, broad Claude allow rules). It never runs a provider (#518).
 - Every cc, cx and ag delivery process started by `ask` or `batch` gets `PEERHUB_PEER` (its CLI kind) and `PEERHUB_STREAM`, so project hooks can skip lead-only output; probes and API peers do not (#514).
-- Lessons: image-reading asks use one fresh stream per brief with at most 20 images; contact sheets for bulk images (#513).
+- Lessons: image-reading asks use one fresh stream per brief with at most 20 images; contact sheets for bulk images (#513). On Windows agy runs commands in cmd, so allow `python <absolute script>` forms instead of bash wrappers (#516).
 - `docs/permissions.md`: per peer, the mode PeerHub passes for read-only and `--writable` asks, where each CLI keeps its tool rules, a safe baseline and a check. Linked from `peerhub explain setup`, the README and the docs index. Measured 2026-11-29: an agy allow rule ending in `( .*)?` let a writable ask chain a second command; plan mode denied it.
+- Onboarding and experience loop (#518): `peerhub guide` names `setup` (alias `onboarding`) first, with the first steps in order. `docs/collaboration.md` collects multi-AI practices from downstream projects: readiness gate, role briefs, cross-family review of a frozen item with a negative test, SAFETY/EDGE triage, inline packets and patch replies. An Experience report issue template and per-lesson `updated` releases feed `peerhub explain lessons --since VERSION`, so an AI catches up after an upgrade with only the changed lessons.
 - `docs/co-change.md` maps each kind of change to the docs, settings, requirements and checks it touches; a test keeps its paths, the documented `PEERHUB_*` variables and the permission page in step with the code.
 
 ### Changed

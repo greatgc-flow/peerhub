@@ -8,9 +8,10 @@ adapters).
 | You change | Also update | Checked by |
 |---|---|---|
 | A CLI command or option | `docs/commands.md`, `docs/implementation/command_inventory.json`; `peerhub guide` only for a safety fact | `python -m tools.command_inventory --check`, `tests/communication/e2e/test_cli_contract.py` |
-| What a peer may do (adapter argv, modes, sandbox, network, tool rules) | `docs/permissions.md`, `docs/adapters/peer-cli-reference.md`, the peer's page in `docs/adapters/`, `docs/remote-ask.md`, the `ag-recipe` or `setup` lesson | `tests/communication/package/test_co_change.py`, the opt-in live canary in `tests/communication/adapters/test_ask_writable.py` |
+| What a peer may do (adapter argv, modes, sandbox, network, tool rules) | `peerhub/extensions/diag_permissions.py` when a new risk is checkable, `docs/permissions.md`, `docs/adapters/peer-cli-reference.md`, the peer's page in `docs/adapters/`, `docs/remote-ask.md`, the `ag-recipe` or `setup` lesson | `tests/communication/package/test_co_change.py`, the opt-in live canary in `tests/communication/adapters/test_ask_writable.py` |
 | An environment variable (`PEERHUB_*`) | `docs/config-hierarchy.md`, `docs/commands.md` or `docs/permissions.md` | `tests/communication/package/test_co_change.py` |
-| A lesson | `peerhub/config_data/lessons.toml`, then regenerate `docs/lessons.md` | `tests/communication/e2e/test_cli_lessons.py` |
+| A lesson | `peerhub/config_data/lessons.toml` with `updated = "<next release>"`, then regenerate `docs/lessons.md` | `tests/communication/e2e/test_cli_lessons.py` |
+| An accepted experience report | a lesson or `docs/collaboration.md`, then the lesson row above | `CONTRIBUTING.md` (experience feedback loop) |
 | Recovery guidance | `peerhub/cli/recovery.py`, then regenerate `docs/guidance-reference.md` | `tests/communication/e2e/test_cli_recovery.py` |
 | Quota meaning (n/a, gates, freshness, retirement) | `docs/monitor.md`, the diagnostics part of `docs/commands.md`, a `docs/requirements.md` row | `tests/communication/package/test_requirements_registry.py` |
 | A model profile or effort | `peerhub/config_data/model-defaults.toml` (profile, card, `exact_model_pools`, `observed_versions`, `defaults_revision`), `CHANGELOG.md` with the dated measurement | `tests/communication/adapters/test_model_profiles_manifest.py` |

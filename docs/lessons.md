@@ -12,12 +12,13 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 ## ag recipe for permissions, empty replies and long asks (`ag-recipe`)
 
 - Aliases: `ag-requires-writable`, `ag-silence-long-asks`, `ag-bulk-profile-heuristics`, `ag-empty-reply-causes`, `ag-permission-limit`
+- Updated: 0.28.4
 - Keywords: ag, agy, recipe, permission, permissions, writable, read-only, sandbox, limit, failed_not_started, empty, reply, denied_empty, delivered, trustedWorkspaces, allow, allow-list, scope, glob, wildcard, grep, cat, inline, regex, command, files, binary, prompt, query-file, resume, pings, reviews, ask_delivery_failed, silence, silent, long, asks, timeout, uncertain, blocked, stream, profile, effort, flash, argon, bulk, image, WinError, 206, size
 - Symptom: ag needs write permission for a writing task, returns an empty reply after a denied tool, stalls on a long ask, or rejects a large prompt.
-- Fix: For votes and reviews, omit --writable: ag runs in agy's plan mode, which answers and asks for approval before edits or modifying commands (a provider policy, not a sandbox). Put the task text inline via --query-file and say "no tools" (answer in chat) in a private empty workspace (independent replies; batch counts every ag task as a writer for overlap). agy reads only the GEMINI.md of its -w folder. For repo work, ag reads files with its file reader when -w is under a folder in agy trustedWorkspaces, git worktrees included (measured 2026-11-27); files outside -w can be denied, so inline them. Pass the trusted project root with -w; for a writing task use --writable on every turn. After an empty or denied_empty reply, start a new stream with the content inlined. See [docs/adapters/ag.md#empty-responses-and-denied-tools](adapters/ag.md#empty-responses-and-denied-tools).
+- Fix: For votes and reviews, omit --writable: ag runs in agy's plan mode, which answers and asks for approval before edits or modifying commands (a provider policy, not a sandbox). Put the task text inline via --query-file and say "no tools" (answer in chat) in a private empty workspace (independent replies; batch counts every ag task as a writer for overlap). agy reads only the GEMINI.md of its -w folder. For repo work, ag reads files with its file reader when -w is under a folder in agy trustedWorkspaces, git worktrees included (measured 2026-11-27); files outside -w can be denied, so inline them. Pass the trusted project root with -w; for a writing task use --writable on every turn. After an empty or denied_empty reply, start a new stream with the content inlined. On Windows agy runs commands in cmd, not bash: a bash-shebang wrapper prints nothing and the seat then tries a command your rules deny, so allow `python <absolute script>` forms with absolute paths and no `cd`, `&&` or `cmd /c` (#516); agy keeps the transcript of a denied command under its brain folder. See [docs/adapters/ag.md#empty-responses-and-denied-tools](adapters/ag.md#empty-responses-and-denied-tools).
   - ag can stay silent until completion. For long asks, use --timeout-seconds 7200 --silence-timeout-seconds 7200. Check for partial effects after an uncertain reply. See [docs/guidance-reference.md#ask_uncertain](guidance-reference.md#ask_uncertain).
   - Try flash-medium if flash-low returns an empty reply on bulk work. Prompts and catch-up history go over stdin up to 1,000,000 bytes. ag uses argv if agy lacks stream-json input or if PEERHUB_AG_TRANSPORT=argv is set. The argv limits are 30,000 bytes on Windows and 120,000 on POSIX. Inlining a file still counts toward the limit. Split an oversized prompt, or start a new stream if catch-up history pushed it over. Use a new request ID for a changed prompt. For an ag argv limit, cc/cx can use stdin on a separate stream. Cross-check dense numeric image tables.
-- Issue: #118, #140, #284, #287, #290, #300, #302, #309, #359, #391, #406, #512
+- Issue: #118, #140, #284, #287, #290, #300, #302, #309, #359, #391, #406, #512, #516
 
 ## API peers ca, oa and ga: text-only asks on API credits (`api-peers`)
 
@@ -28,6 +29,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 
 ## Ask basics: stream reuse, long asks, tiers, transport (`ask-basics`)
 
+- Updated: 0.28.4
 - Keywords: ask, basics, example, request-id, foreground, tiers, transport, blocks, image, images, pages, contact, sheet, hook, hooks, PEERHUB_PEER, PEERHUB_STREAM, SessionStart
 - Symptom: A caller needs the reuse pattern, the tier choice, the long-ask behaviour or the transport options that the short guide states only as decisions.
 - Fix: Use the same stream for follow-up turns in one task, with a new request ID per turn; start a new stream for a new task or each independent vote. Use --dry-run to preview the ask. See [docs/commands.md#ask](commands.md#ask) for flags, transport and timeouts.
@@ -78,6 +80,16 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
   - For cx, report tmp_path tests as NOT RUN for the lead. Unelevated process and task enumeration can report UNKNOWN after a delay on Windows. When cx sandbox lanes cannot open the peerhub store, reader asks must be launched by the orchestrator. Give the lane the task directly in the query file to avoid forwarding it as another ask. For long asks, use checkpoint receipts and a silence timeout. A runtime_error can leave partial edits. See [docs/adapters/cx.md#windows-sandbox-workflow](adapters/cx.md#windows-sandbox-workflow).
   - Size memory-heavy lanes from the load line in peerhub diag --plan. Run long jobs under a background supervisor and check in short polls. If the supervisor is reaped, check peerhub diag running and inspect receipts and partial effects before starting new work.
 - Issue: #285, #286, #288, #303, #352, #391
+
+## Collaboration playbook: readiness gate, role briefs, cross-family review (`collaboration`)
+
+- Aliases: `playbook`, `multi-ai`, `review-protocol`
+- Updated: 0.28.4
+- Keywords: collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback
+- Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
+- Fix: Keep standing rules in one entry file and role rules per role file; a brief names a role and a task id and the peer loads the rest. Gate each lane with a few readiness questions (knowledge, context, direction) before the work turn. Reviews: another model family, one frozen item, AGREE or OBJECT with one negative test, SAFETY versus EDGE, one round.
+  - Read-only reviewers get inline packets with the diff, writing lanes stay in disjoint files, and done means a full recount. Share what you learn with an Experience report. See [docs/collaboration.md](collaboration.md).
+- Issue: #518
 
 ## Discovery and inspection commands (`discovery-commands`)
 
@@ -161,25 +173,30 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 
 ## Report an issue (`report-issues`)
 
+- Updated: 0.28.4
 - Keywords: report, issue, issues, github, bug
 - Symptom: Something behaves wrongly and the problem should be filed without leaking secrets.
 - Fix: Check for an existing report. Include peerhub --version, the OS, the exact command, the outcome or exit code, and any workaround. Use neutral examples and redact shared-store paths, stream names, labels and prompt or reply text. See [CONTRIBUTING.md#reporting-issues-and-requesting-features](../CONTRIBUTING.md#reporting-issues-and-requesting-features).
-- Issue: 0.25.0 plan D5
+  - Something worth sharing (a surprise that cost an ask, a workaround, a measured choice): use the Experience report template. Accepted reports become lessons marked with their release, which peerhub explain lessons --since shows after an upgrade.
+- Issue: 0.25.0 plan D5; #518
 
-## Setup: what each peer needs (tool, sign-in or API key) and its tool permissions (`setup`)
+## Setup and onboarding: first steps, peer prerequisites and tool permissions (`setup`)
 
-- Keywords: setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link, permissions, permission, allow, deny, sandbox, network, trustedWorkspaces, settings
-- Symptom: An ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), with 'set OPENAI_API_KEY' or with 'set GEMINI_API_KEY'; or PeerHub is installed and it is not clear what a peer needs before the first ask.
-- Fix: Install the missing CLI and sign in, or set OPENAI_API_KEY or GEMINI_API_KEY in PeerHub's environment. Keep keys off the command line and out of files. Retry after the prerequisite is fixed. See [README.md#what-each-peer-needs](../README.md#what-each-peer-needs) for each peer.
-  - Tool permissions live in each CLI's own settings, which you own: [docs/permissions.md](permissions.md) lists what PeerHub passes per peer, where each CLI keeps its rules, a safe baseline (no chaining in agy command rules, no network for writable cx lanes, no broad publish rules for cc) and a check.
-- Issue: #385
+- Aliases: `onboarding`, `first-use`, `peer-permissions`
+- Updated: 0.28.4
+- Keywords: onboarding, first, start, setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link, permissions, permission, allow, deny, sandbox, network, trustedWorkspaces, settings, since, upgrade
+- Symptom: An AI starts with PeerHub in a workspace, or an ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), 'set OPENAI_API_KEY' or 'set GEMINI_API_KEY'.
+- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (what each peer may do; fix findings with [docs/permissions.md](permissions.md)); peerhub diag --plan before each launch; peerhub explain collaboration before delegating. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
+  - Missing tool or key: install the CLI from its official page and sign in, or set OPENAI_API_KEY or GEMINI_API_KEY in PeerHub's environment, then retry. Keep keys off the command line and out of files. See [README.md#what-each-peer-needs](../README.md#what-each-peer-needs).
+- Issue: #385, #518
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
 
+- Updated: 0.28.4
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
-- Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. See [README.md#upgrade](../README.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
-- Issue: 0.25.0 plan D5; #123
+- Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, peerhub explain lessons --since <old version> lists the lessons that changed. See [README.md#upgrade](../README.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
+- Issue: 0.25.0 plan D5; #123; #518
 
 ## store_missing database selection (`store-missing`)
 
