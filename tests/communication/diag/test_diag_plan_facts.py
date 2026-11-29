@@ -644,7 +644,8 @@ def test_plan_and_health_agree_at_spend_boundary_with_float_noise():
 
 @pytest.mark.parametrize("state, reason, age, action", [
     ("UNKNOWN", "probe incomplete", FRESH_AGE, "blocked"),
-    ("ABSENT", "not reported by provider; plan=unknown", AGED, "blocked"),
+    ("ABSENT", "not reported by provider; plan=unknown", AGED, "n/a"),
+    ("ABSENT", "disabled by provider: weekly limit reached", AGED, "blocked"),
     ("ABSENT", "not reported by provider; plan=prolite", FRESH_AGE, "n/a"),
     ("STALE", None, AGED, "blocked"),
 ])

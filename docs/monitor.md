@@ -112,7 +112,7 @@ PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = earl
 | `blocked` | `×` | a child pool whose parent is out; LEFT shows the parent's 0%, its own value is in FAMILY. <a id="state-blocked"></a> |
 | `aged` | `○` | the evidence has reached its time to live, or is marked stale if it has no TTL. `low` and `fast` win over `aged`. <a id="state-aged"></a> |
 | `reset` | `○` | the reset time has passed, so the number is no longer true; refresh. <a id="state-reset"></a> |
-| `n/a` | | the plan no longer reports this window (or the provider switched it off). Listed by `peerhub diag --plan`. <a id="state-na"></a> |
+| `n/a` | | the plan does not report this window: it stays `n/a` until a later report measures it. A window the provider switched off is `n/a` until its TTL, then aged. Listed by `peerhub diag --plan`. <a id="state-na"></a> |
 | `?` | `○` | unknown: no number. <a id="state-unknown"></a> |
 
 **Order.** POOLS sorts families by ascending 7D PACE of the parent, then shows unknown PACE and finally `out` pools.

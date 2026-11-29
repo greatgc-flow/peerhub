@@ -185,7 +185,7 @@ def test_d7_expanded_profiles_fit_at_120_columns(frame: dict[str, Any]) -> None:
     assert "ag.standard" in screen and all(cell_width(line) < 120 for line in screen.splitlines())
 
 
-@pytest.mark.parametrize("case", ["failed", "partial", "other_source", "expired", "no_plan", "same_probe"])
+@pytest.mark.parametrize("case", ["failed", "partial", "other_source", "no_plan", "same_probe"])
 @pytest.mark.parametrize("expand", [False, True])
 def test_d5_does_not_infer_omission_without_successful_current_evidence(
         frame: dict[str, Any], case: str, expand: bool) -> None:
@@ -213,6 +213,21 @@ def test_d5_does_not_infer_omission_without_successful_current_evidence(
     row = next(line for line in screen.splitlines() if "X-30D" in line and not (expand and line.startswith(" ")))
     assert "aged" in row  # C1 unifies both state words.  # --expand: the QUOTA row (a POOLS row starts with a space)
     assert "not reported by plan" not in screen and "next:" in screen
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_d5_omission_survives_after_the_newer_report_ages(frame: dict[str, Any], expand: bool) -> None:
+    # A window the plan stopped reporting stays retired once the newer report and the account row age.
+    cap = frame["groups"]["capacity"]["data"]
+    cap["observations"] = [o for o in cap["observations"] if o["peer_id"] == "cx"]
+    old = cap["observations"][-1]
+    old.update(state="STALE", stored_state="MEASURED", age_seconds=23195, effective_at_us=int((NOW - 23195) * 1_000_000))
+    cap["accounts"] = [{"peer_id": "cx", "plan": "pro", "state": "STALE", "stored_state": "MEASURED"}]
+    for item in cap["observations"][:-1]:
+        item.update(state="STALE", stored_state=item.get("stored_state") or "MEASURED", age_seconds=7200)
+    frame["selected_groups"] = ["capacity"]
+    screen = render_grouped_frame(frame, width=120, height=40, view=_view(expand), expand=expand, unicode=False)
+    assert not any("X-30D" in line and "aged" in line for line in screen.splitlines())
 
 
 def test_d5_omission_is_scoped_to_the_peer_when_pools_are_shared(frame: dict[str, Any]) -> None:

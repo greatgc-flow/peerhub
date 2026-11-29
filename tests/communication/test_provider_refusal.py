@@ -703,7 +703,8 @@ def test_agy_third_party_quota_classifies_as_quota_exhausted():
 
 
 @pytest.mark.parametrize("timestamp", ["2026-11-15T17:30:05.250+09:00",
-                                       "2026-11-15T17:30:05.250Z", "2026-11-15T17:30:05-0400"])
+                                       "2026-11-15T17:30:05.250Z", "2026-11-15T17:30:05-0400",
+                                       "2026-11-15T17:30:05,250+09:00"])
 def test_refusal_preserves_the_complete_iso_reset_before_punctuation(timestamp):
     from peerhub.extensions.adapters.common import classify_refusal_text
 

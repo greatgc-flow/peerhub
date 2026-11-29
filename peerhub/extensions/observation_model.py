@@ -271,8 +271,10 @@ def evaluate(obs: Observation, capture_seq: int, read_us: int, policy: Freshness
     if obs.state != EvidenceState.MEASURED:
         state = obs.state  # evidence is reported as stored; freshness never upgrades it
         if (obs.state == EvidenceState.ABSENT and age_us >= round(ttl * 1_000_000)
-                and str(obs.payload.get("reason") or "").startswith(ABSENT_FACT_REASONS)):
-            state = EvidenceState.STALE  # a "not reported" fact must be re-probed, never read as "no limit" forever
+                and str(obs.payload.get("reason") or "").startswith(DISABLED_REASON)):
+            # A provider-disabled bucket is temporary and must be re-probed (#328). A window the plan omits stays
+            # ABSENT until a later report measures it: the weekly pool still governs, and no pool waits on it.
+            state = EvidenceState.STALE
     elif age_us < 0:
         state = EvidenceState.UNKNOWN  # source/reader clocks disagree: no synthetic freshness
     elif age_us >= round(ttl * 1_000_000):

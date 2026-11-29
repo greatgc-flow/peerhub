@@ -185,11 +185,13 @@ def test_not_applicable_window_is_na_and_never_gates(reason, shown):
     assert row.split()[2:7] == ["-", "-", "-", "-", "-"] and shown in row and "blocked" not in row
 
 
-def test_aged_not_applicable_evidence_stays_blocked():
-    # The monitor shows an aged n/a as "?" (needs refresh): the plan keeps it blocked.
+@pytest.mark.parametrize("reason,action", [("not reported by provider; plan=unknown", "n/a"),
+                                           ("disabled by provider: weekly limit reached", "blocked")])
+def test_aged_plan_omission_stays_na_but_aged_disabled_bucket_needs_refresh(reason, action):
+    # Owner rule: a window the plan omits stays n/a after its TTL; a provider-disabled bucket is temporary (#328).
     rows = _by_pool(_report(_item("cc", "C-5H", None, span=5 * HOUR, elapsed=HOUR, state="ABSENT",
-                                  reason="not reported by provider; plan=unknown", age=600.0)))
-    assert rows[("cc", "C-5H")]["action"] == "blocked"
+                                  reason=reason, age=600.0)))
+    assert rows[("cc", "C-5H")]["action"] == action
 
 
 def test_legend_fits_default_width():

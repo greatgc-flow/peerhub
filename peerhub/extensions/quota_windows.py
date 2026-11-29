@@ -115,9 +115,21 @@ def scoped_weekly_parents(rows: Sequence[_Pool], *, require_consumers: bool = Tr
     return parents
 
 
-def omitted_plan_windows(observations: list[dict[str, Any]], plans: Mapping[str, str],
-                         elapsed: float = 0) -> dict[tuple[str, str], dict[str, Any]]:
-    """Retire stale windows behind a newer successful quota report from the same account and source."""
+def _reported(row: Mapping[str, Any]) -> bool:
+    """A measured or provider-confirmed absent window, fresh or aged (an aged row keeps its stored outcome)."""
+    stored, state = row.get("stored_state", row.get("state")), row.get("state")
+    if stored == "MEASURED":
+        return state in {"MEASURED", "STALE"}
+    return (stored == "ABSENT" and state in {"ABSENT", "STALE"}
+            and clean_text(row.get("reason") or "").startswith(ABSENT_FACT_REASONS))
+
+
+def omitted_plan_windows(observations: list[dict[str, Any]],
+                         plans: Mapping[str, str]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Retire stale windows behind a newer successful quota report from the same account and source.
+
+    The newer report counts by its stored outcome, also after it ages: a window the plan stopped reporting
+    stays retired until a later report brings it back."""
     def account_key(item: dict[str, Any]) -> tuple[str, str]:
         ref = str(item.get("pool_ref") or "")
         return str(item.get("peer_id")), ref.rpartition(":")[0]
@@ -145,11 +157,7 @@ def omitted_plan_windows(observations: list[dict[str, Any]], plans: Mapping[str,
         source = item.get("source")
         if not source or any(row.get("source") != source for row in report):
             continue
-        successful = all(row.get("pool_ref") and (row.get("state") == "MEASURED" or
-                         (row.get("state") == "ABSENT" and clean_text(row.get("reason") or "").startswith(ABSENT_FACT_REASONS)))
-                         and (finite_number(row.get("age_seconds"), overflow_is_missing=True) or 0) + elapsed
-                         < (finite_number(row.get("ttl_seconds"), overflow_is_missing=True) or 0)
-                         for row in report)
+        successful = all(row.get("pool_ref") and _reported(row) for row in report)
         at = finite_number(item.get("effective_at_us"), overflow_is_missing=True)
         if not successful or at is None or at >= report[0]["effective_at_us"]:
             continue

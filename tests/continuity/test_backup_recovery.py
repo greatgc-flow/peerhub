@@ -305,3 +305,41 @@ def test_bck_012_zero_dev_dependency_violation_rel_009() -> None:
     backup_mod = importlib.import_module("peerhub.extensions.backup")
     for bad in ("pytest", "yaml", "opentelemetry"):
         assert bad not in backup_mod.__dict__
+
+
+# -------------------------------------------------------------------------
+# R-backup-ask-owner: a generated ask claim owner is not a secret ("sk-" inside "ask-")
+# -------------------------------------------------------------------------
+_ASK_OWNER = "ask-7d8e15a693694e5f9152f60646b47dfd"
+
+
+def _claim(db: Path, column: str = "owner_id", value: object = _ASK_OWNER) -> None:
+    from peerhub.extensions.bridge_claims import _DDL
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executescript(_DDL)
+        conn.execute("INSERT INTO bridge_claims VALUES ('s', 'cx', ?, 1, 0, 30, 'g')", (_ASK_OWNER,))
+        if (column, value) != ("owner_id", _ASK_OWNER):
+            conn.execute(f"UPDATE bridge_claims SET {column}=?", (value,))
+
+
+def test_backup_accepts_a_generated_ask_claim_owner(env: dict[str, Any]) -> None:
+    _claim(env["core_db"])
+    target = env["tmp_path"] / "backups" / "ask-owner"
+    create_backup(authoritative_db=env["core_db"], artifact_dir=env["artifact_dir"], target_dir=target, generation=1)
+    assert verify_backup(target) is True
+
+
+@pytest.mark.parametrize("column,value", [
+    ("owner_id", _ASK_OWNER.encode()),
+    ("owner_id", "ask-" + "a" * 32),  # wrong UUID version and variant
+    ("owner_id", _ASK_OWNER + "-extra"),
+    ("workspace_generation", _ASK_OWNER),
+])
+def test_backup_still_rejects_token_like_values_outside_the_generated_owner(
+        env: dict[str, Any], column: str, value: object) -> None:
+    _claim(env["core_db"], column, value)
+    target = env["tmp_path"] / "backups" / "leak"
+    with pytest.raises(SecretLeakageDetectedError):
+        create_backup(authoritative_db=env["core_db"], artifact_dir=env["artifact_dir"], target_dir=target, generation=1)
+    assert not target.exists()

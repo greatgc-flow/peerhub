@@ -26,12 +26,16 @@ def _absent_observation(reason: str | None = REASON) -> Observation:
                        observed_at="2026-11-08T10:00:00Z", captured_at="2026-11-08T10:00:00Z")
 
 
-def test_not_reported_absent_is_fresh_then_stale_after_ttl():
-    obs = _absent_observation()
+def test_plan_omission_stays_absent_but_a_disabled_bucket_ages_after_ttl():
+    # Owner rule: a window the plan omits stays n/a; a provider-disabled bucket is temporary (#328).
     base = instant_us("2026-11-08T10:00:00Z")
     policy = FreshnessPolicy(default_ttl_seconds=300)
-    assert evaluate(obs, 1, base + 299 * 1_000_000, policy).state == EvidenceState.ABSENT
-    aged = evaluate(obs, 1, base + 300 * 1_000_000, policy)
+    omitted = _absent_observation()
+    assert evaluate(omitted, 1, base + 299 * 1_000_000, policy).state == EvidenceState.ABSENT
+    assert evaluate(omitted, 1, base + 86400 * 1_000_000, policy).state == EvidenceState.ABSENT
+    disabled = _absent_observation("disabled by provider: weekly limit reached")
+    assert evaluate(disabled, 1, base + 299 * 1_000_000, policy).state == EvidenceState.ABSENT
+    aged = evaluate(disabled, 1, base + 300 * 1_000_000, policy)
     assert aged.state == EvidenceState.STALE and aged.stored_state == EvidenceState.ABSENT
 
 
@@ -101,4 +105,4 @@ def test_refresh_persists_absent_pool_row_that_supersedes_the_stale_one(tmp_path
     row = next(o for o in fresh if o["pool_ref"] == "quota:cx:X-5H")
     assert row["state"] == "ABSENT" and row["reason"] == REASON and row["measurements"] is None
     later = render_monitor_frame(str(db), ["capacity"], read_at=100 + 301)["groups"]["capacity"]["data"]["observations"]
-    assert next(o for o in later if o["pool_ref"] == "quota:cx:X-5H")["state"] == "STALE"
+    assert next(o for o in later if o["pool_ref"] == "quota:cx:X-5H")["state"] == "ABSENT"
