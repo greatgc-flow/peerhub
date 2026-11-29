@@ -8,9 +8,10 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.text import strip_controls
+from peerhub.core.scalars import finite_number
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT, QUOTA_TTL_SECONDS, format_pace
 from peerhub.extensions.billing_port import billing_consumer
-from peerhub.extensions.observation_model import BILLING_KINDS
+from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES
 from peerhub.extensions.quota_projection import ProjectionState, observation_projection
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_windows import (
@@ -85,6 +86,25 @@ class QuotaRow:
             self.span = float(int(suffix[1]) * (3600 if suffix[2] == "H" else 86400))
 
 
+def _fresh_fraction(item: Obj) -> float | None:
+    remaining = finite_number(as_object(item.get("payload")).get("remaining_fraction"), overflow_is_missing=True)
+    return remaining if item.get("state") == "MEASURED" and remaining is not None and 0 <= remaining <= 1 else None
+
+
+def _better_reading(item: Obj, old: Obj) -> bool:
+    """Which reading of one shared pool to show: a report that could not tell (UNKNOWN or ERROR, e.g. a partial probe) never
+    displaces a known one (#498), two fresh measurements keep the stricter one (an alias reporter, #504), else the newer
+    wins (a complete report that the window is ABSENT still displaces)."""
+    known = item.get("state") not in INCONCLUSIVE_QUOTA_STATES
+    old_known = old.get("state") not in INCONCLUSIVE_QUOTA_STATES
+    if known != old_known:
+        return known
+    fresh, old_fresh = _fresh_fraction(item), _fresh_fraction(old)
+    if fresh is not None and old_fresh is not None and fresh != old_fresh:
+        return fresh < old_fresh
+    return str(item.get("observed_at") or "") > str(old.get("observed_at") or "")
+
+
 def _select_quota_rows(items: list[Obj], pools: list[Obj]) -> list[QuotaRow]:
     # A probe without a pool belongs to F. Collapse shared pool evidence to one row.
     selected: dict[str, Obj] = {}
@@ -93,10 +113,7 @@ def _select_quota_rows(items: list[Obj], pools: list[Obj]) -> list[QuotaRow]:
         if item.get("kind") in ("quota", "rate_limit") and ref:
             key = str(ref)
             old = selected.get(key)
-            # #498 review: a newer report that could not tell (UNKNOWN, e.g. a partial probe) never displaces a
-            # known one; a complete report that the window is ABSENT still does.
-            rank = (item.get("state") != "UNKNOWN", str(item.get("observed_at") or ""))
-            if old is None or rank > (old.get("state") != "UNKNOWN", str(old.get("observed_at") or "")):
+            if old is None or _better_reading(item, old):
                 selected[key] = item
     for pool in pools:
         ref = pool.get("resource_pool_id")
@@ -401,7 +418,9 @@ def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
 def _plan_observations(report: DiagnosticReport) -> list[Obj]:
     from peerhub.extensions.observation_model import account_text
 
-    items = object_items(section_data(report, "observations").get("items"))
+    data = section_data(report, "observations")
+    # #504: a pool whose newest probe could not tell keeps its last conclusive reading as a candidate.
+    items = object_items(data.get("items")) + object_items(data.get("conclusive_priors"))
     plans: dict[str, str] = {}
     quota: list[dict[str, Any]] = []
     for item in items:
@@ -433,11 +452,11 @@ def _plan_gate_windows(own: list[_PlanWindow], consumers: Mapping[str, list[str]
     for r, _, action, _ in own:
         if action == "n/a":
             continue
-        reporter, account = _plan_scope(r)
+        account = _plan_scope(r)[1]
         profiles = set(consumers[r.ref])
         gates[r.ref] = [
+            # Accounts are scoped by pool ref, so an alias reporter of the same account gates too (#504).
             entry for entry in accounts.get(account, []) if (other := entry[0]) is not r
-            and (other.subject_ref == reporter or other.ref in exhausted)
             and (_family(r.pool) == _family(other.pool) if profiles_by_pool is None
                  else profiles.intersection(profiles_by_pool.get(other.pool, [])))
         ]

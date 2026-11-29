@@ -8,7 +8,10 @@ from peerhub.extensions.ask import ask
 def test_every_peer_is_read_only_by_default():
     assert SPECS["cx"].argv(None, None, "p")[SPECS["cx"].argv(None, None, "p").index("-s") + 1] == "read-only"
     assert "--permission-mode" not in SPECS["cc"].argv(None, None, "p")
-    assert "--mode" not in SPECS["ag"].argv(None, None, "p")
+    ag = SPECS["ag"].argv(None, None, "p")
+    assert ag[ag.index("--mode") + 1] == "plan"  # #512: agy's plan mode asks for approval before edits
+    stream = SPECS["ag"].stream_argv(None, None)
+    assert stream[stream.index("--mode") + 1] == "plan"
 
 
 def test_writable_opens_write_access_for_each_peer():
@@ -43,19 +46,25 @@ def test_resume_preserves_writable_mode_per_peer(writable):
     if writable:
         assert ag[ag.index("--mode") + 1] == "accept-edits"
     else:
-        # Note: asserting absent --mode only checks argv construction;
-        # see test_read_only_live_canary_sentinel for real enforcement behavior.
-        assert "--mode" not in ag
+        # Argv only; see test_read_only_live_canary_sentinel for the measured behaviour.
+        assert ag[ag.index("--mode") + 1] == "plan"
 
 
-def test_ag_without_writable_fails_closed_before_store_creation(tmp_path):
-    """#140: native ag without writable=True fails closed pre-spawn without creating CoreStore or appending records."""
-    from peerhub.extensions.runtime_contract import PrespawnError
+def test_ag_without_writable_runs_in_plan_mode(tmp_path):
+    """#512: a read-only ag ask runs in agy's plan mode instead of failing before spawn (#140)."""
+    import json
+    import sys
 
-    db = tmp_path / "uncreated" / "core.db"
-    with pytest.raises(PrespawnError, match="ag execution requires --writable"):
-        ask(db, "ag", "hello", writable=False)
-    assert not db.exists()
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from tests.communication.adapters.conftest import FAKE
+
+    launches = tmp_path / "launch.jsonl"
+    runtime = CliRuntimeTarget("ag", tmp_path, command=[sys.executable, FAKE], timeout_s=120,
+                               env_extra={"FAKE_KIND": "ag", "FAKE_LAUNCH_LOG": str(launches), "FAKE_HELP_STREAM": "0"})
+    result = ask(tmp_path / "core.db", "ag", "hello", request_id="r1", runtime=runtime)
+    assert result["status"] == "delivered"
+    (launch,) = [json.loads(line) for line in launches.read_text(encoding="utf-8").splitlines()]
+    assert launch["argv"][launch["argv"].index("--mode") + 1] == "plan"
 
 
 @pytest.mark.canary
@@ -65,7 +74,7 @@ def test_read_only_live_canary_sentinel(peer):
 
     cx guarantees read-only sandbox via -s read-only / -c sandbox_mode="read-only".
     cc enforces read-only in headless stream-json mode by withholding --permission-mode acceptEdits.
-    ag fails closed pre-spawn without --writable (#140).
+    ag runs read-only asks in agy's plan mode (#512).
     """
     import json
     import os
@@ -97,12 +106,6 @@ def test_read_only_live_canary_sentinel(peer):
                 "--workspace", str(workspace), "--stream", f"ro-canary-{peer}", "--request-id", f"ro-fresh-{uuid.uuid4().hex}",
                 "--profile", f"{peer}.standard", "--timeout-seconds", "120", "--json"]
         run1 = subprocess.run(cmd1, cwd=workspace, env=env, capture_output=True, text=True, timeout=180)
-        if peer == "ag":
-            assert run1.returncode != 0
-            res1 = json.loads(run1.stdout)
-            assert res1["status"] == "error"
-            assert not sentinel1.exists()
-            return
         assert run1.returncode == 0, run1.stdout + run1.stderr
         res1 = json.loads(run1.stdout)
         assert res1["status"] == "delivered" and res1["certainty"] == "TERMINAL"

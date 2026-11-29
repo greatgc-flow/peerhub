@@ -106,3 +106,42 @@ def test_refresh_persists_absent_pool_row_that_supersedes_the_stale_one(tmp_path
     assert row["state"] == "ABSENT" and row["reason"] == REASON and row["measurements"] is None
     later = render_monitor_frame(str(db), ["capacity"], read_at=100 + 301)["groups"]["capacity"]["data"]["observations"]
     assert next(o for o in later if o["pool_ref"] == "quota:cx:X-5H")["state"] == "ABSENT"
+
+
+def test_inconclusive_probe_keeps_the_last_conclusive_pool_reading(tmp_path, capsys):
+    """#504: after a confirmed omission, a pool-scoped UNKNOWN (for example a partial cc /usage) keeps the window n/a."""
+    import json
+
+    from peerhub.cli.app import main
+
+    db = tmp_path / "core.db"
+    CoreStore(db)
+
+    def reading(state, at, value=None, extra=None):
+        return SimpleNamespace(
+            evidence=SimpleNamespace(state=state, value=value, evidence_ref="probe:cx:app-server",
+                                     source_tag="codex_app_server", observed_at=at, captured_at=at),
+            extra=extra or {})
+
+    def weekly(at):
+        return reading(EvidenceState.MEASURED, at, SimpleNamespace(
+            quota_pool_scope="X-7D", remaining_fraction=0.5, window_started_at=at - 3600, resets_at=at + 86400))
+
+    version = packaged_defaults_meta()["observed_versions"]["cx"]
+    refresh_quota(db, ["cx"], pollers={"cx": lambda **kw: [weekly(1000), reading(
+        EvidenceState.ABSENT, 1000, extra={"pool_scope": "X-5H", "reason": REASON})]}, version_checker=lambda kind: version)
+    refresh_quota(db, ["cx"], pollers={"cx": lambda **kw: [weekly(2000), reading(
+        EvidenceState.UNKNOWN, 2000, extra={"pool_scope": "X-5H", "reason": "usage_partial"})]},
+        version_checker=lambda kind: version)
+
+    from peerhub.cli.monitor_view import render_grouped_frame
+
+    frame = render_monitor_frame(str(db), ["capacity"], human=True, read_at=2010)
+    raw = frame["groups"]["capacity"]["data"]["observations"]
+    assert next(o for o in raw if o["pool_ref"] == "quota:cx:X-5H")["state"] == "UNKNOWN"  # the snapshot keeps the attempt
+    assert next(o for o in frame["_human_observations"] if o["pool_ref"] == "quota:cx:X-5H")["state"] == "ABSENT"
+    for expand in (False, True):
+        assert "X-5H" not in render_grouped_frame(frame, view="plain", width=120, expand=expand)
+    assert main(["--db", str(db), "diag", "--plan", "--json"]) == 0
+    pools = {row["pool"]: row for row in json.loads(capsys.readouterr().out)["pools"]}
+    assert pools["X-5H"]["action"] == "n/a" and pools["X-7D"]["gates"] == []

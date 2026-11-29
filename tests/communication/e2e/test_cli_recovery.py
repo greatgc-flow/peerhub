@@ -15,7 +15,6 @@ from typing import Any
 
 from peerhub.extensions.bridge_claims import ClaimHeldError
 from peerhub.extensions.adapters.api import RequestRejected
-from peerhub.extensions.adapters.ag import AgRequiresWritableError
 from peerhub.extensions.bridge_errors import (
     ConflictingSessionFlagsError,
     InvalidSessionHandleSyntaxError,
@@ -46,73 +45,34 @@ pytestmark = [pytest.mark.unit]
 
 PROMPT_LIMIT_ERROR = "prompt is 31000 bytes, exceeding the ag inline limit of 30000 bytes (catch-up history is never truncated silently; lower the catch-up budget)"
 
-AG_WRITABLE_NEXT = (
-    "next: add --writable to your command (ag has no read-only sandbox; it allows edits, "
-    "so trusted workspaces only); details: peerhub explain ag-requires-writable"
-)
-
-
-def test_writable_recovery_uses_exception_type_even_when_message_changes():
-    from peerhub.cli.recovery_render import render_exception_guidance_hint
-
-    error = AgRequiresWritableError("rephrased execution policy")
-    assert render_exception_guidance_hint("ask_delivery_failed", error) == AG_WRITABLE_NEXT.removeprefix("next: ")
-    assert "--writable" not in render_exception_guidance_hint("ask_delivery_failed", PrespawnError(str(error)))
-
-
-@pytest.mark.parametrize("json_output", [False, True])
-def test_ag_writable_gate_pins_recovery_and_preserves_contract(tmp_path, monkeypatch, capsys, json_output):
+def test_ag_read_only_ask_runs_in_plan_mode(tmp_path, monkeypatch, capsys):
+    """#512: an ag ask without --writable runs in agy's plan mode instead of failing before spawn (#140)."""
     from peerhub.cli.app import main
-    from tests.communication.adapters.conftest import FAKE
+    from tests.communication.adapters.conftest import FAKE, calls
 
     log = tmp_path / "agy-calls.jsonl"
     monkeypatch.setenv("FAKE_KIND", "ag")
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setattr("peerhub.extensions.adapters.registry.resolve_binary", lambda spec: [sys.executable, FAKE])
-    db = tmp_path / "core.db"
-    argv = ["--db", str(db), "ask", "ag", "Reply with exactly: pong"]
-    assert main(argv + (["--json"] if json_output else [])) == 1
-    captured = capsys.readouterr()
-    assert "[ask_delivery_failed]" in captured.err
-    assert not log.exists(), "the rejected ask must never invoke agy"
-    assert not db.exists(), "the policy gate must still run before store creation"
-    if json_output:
-        payload = json.loads(captured.out)
-        assert payload["error"]["code"] == "delivery_failed"
-        assert payload["guidance"]["code"] == "ask_delivery_failed"
-        guidance = payload["guidance"]
-        assert guidance["explain_cmd"] == "peerhub explain ag-requires-writable"
-        assert guidance["summary"] == (
-            "Next: Re-run your command with --writable (ag has no read-only sandbox; "
-            "it allows edits, so trusted workspaces only)."
-        )
-        assert guidance["recover"] == [{
-            "argv": ["peerhub", *argv, "--json", "--writable"],
-            "purpose": "Re-run your command with --writable.",
-            "prereqs": "ag allows edits; use trusted workspaces only.",
-        }]
-        assert payload["status"] == "error"
-        assert payload["response"] is None
-        assert payload["session"] is None
-    assert captured.err.split("; next: ", 1)[1].rstrip() == AG_WRITABLE_NEXT.removeprefix("next: ")
-    assert "diag health" not in captured.err
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "ag", "Reply with exactly: pong", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "delivered"
+    (call,) = calls(log)
+    assert call["argv"][call["argv"].index("--mode") + 1] == "plan"
 
 
 @pytest.mark.parametrize("json_output", [False, True])
-def test_ag_writable_hint_resolves_real_lesson(capsys, json_output):
+def test_ag_writable_lesson_alias_resolves_the_recipe(capsys, json_output):
     from peerhub.cli.app import main
     from peerhub.cli.lessons import lesson_by_id
 
-    lesson_id = AG_WRITABLE_NEXT.rsplit("peerhub explain ", 1)[1]
+    lesson_id = "ag-requires-writable"
     assert main(["explain", lesson_id] + (["--json"] if json_output else [])) == 0
     captured = capsys.readouterr()
     assert not captured.err
-    assert "--writable" in captured.out
     (lesson,) = lesson_by_id(lesson_id)
-    assert lesson_id == "ag-requires-writable"
     assert lesson["id"] == "ag-recipe" and lesson_id in lesson["aliases"]
-    assert "ag refuses an ask without write permission" in lesson["symptom"]
-    for fact in ("--writable", "read-only sandbox", "pings", "reviews"):
+    for fact in ("--writable", "plan mode", "reviews"):
         assert fact in lesson["fix"]
     if json_output:
         assert json.loads(captured.out)["lessons"] == [lesson]
@@ -393,7 +353,6 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
         (PrespawnError("executable not found on PATH"), "ask_launch_failed"),
         (PrespawnError("ag execution requires --writable"), "ask_delivery_failed"),
     ],
-    "AgRequiresWritableError": [(AgRequiresWritableError(), "ask_delivery_failed")],
     "StorageReadOnlyError": [
         (StorageReadOnlyError("read only"), "ask_delivery_failed"),
     ],

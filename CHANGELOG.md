@@ -8,6 +8,23 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.28.4] - 2026-11-29
+
+### Added
+
+- A writable native ask reports the files that changed in its workspace (`workspace_changes` in `ask --json`, a `changed:` line in text and in batch reports). It compares Git status and file hashes before and after the run, scoped to the workspace, ignores pre-existing dirty state, and runs read-only Git commands only (#515).
+- Every peer process started by `ask` or `batch` gets `PEERHUB_PEER` (cc, cx or ag) and `PEERHUB_STREAM`, so project hooks can skip lead-only output (#514).
+- Lessons: image-reading asks use one fresh stream per brief with at most 20 images; contact sheets for bulk images (#513).
+
+### Changed
+
+- A read-only `ag` ask runs in agy's plan mode (`--mode plan`) instead of failing with "ag execution requires --writable". Plan mode reads files and answers, and waits for approval before edits and modifying commands. Reviews and votes need no `--writable`. Plan mode is a provider policy, not a sandbox, so batch still counts every ag task as a writer for workspace overlap (#512).
+
+### Fixed
+
+- A probe that could not tell (for example a partial cc `/usage`) no longer turns a confirmed `n/a` window into `blocked` in `diag --plan` or `?` on the monitor; the pool keeps its last conclusive reading (#504).
+- Two fresh readings of one shared pool keep the stricter one, and an alias report of the weekly pool no longer erases the short window's measured gate (#504).
+
 ## [0.28.3] - 2026-11-29
 
 ### Changed

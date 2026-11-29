@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, cast
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
 
+from peerhub.extensions import workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, peer_kind
@@ -524,7 +525,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     before_dispatch(db, kind)
                 except Exception:
                     pass  # Advisory collection must not strand the persisted prompt.
+            observe = writable and runtime is None and kind in ("ag", "cc", "cx") and execution_workspace is not None
+            before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
             result = asdict(bridge.run_cycle(token, target))
+            if observe:  # #515: which files differ in the workspace after a writable ask (observed, not attributed)
+                result["workspace_changes"] = workspace_changes.changes(
+                    before, workspace_changes.snapshot(cast(str | Path, execution_workspace)))
         if result.get("delivery_id") is not None:
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
                 conn.row_factory = sqlite3.Row

@@ -33,6 +33,10 @@ if args[:1] == ["--help"]:
         print("  --input-format string   input format (text, stream-json); stream-json needs --output-format stream-json")
     sys.exit(int(os.environ.get("FAKE_HELP_EXIT", "0")))
 append("FAKE_LAUNCH_LOG", {"argv": args})
+append("FAKE_ENV_LOG", {name: os.environ.get(name) for name in ("PEERHUB_PEER", "PEERHUB_STREAM")})
+if os.environ.get("FAKE_WRITE"):  # a provider that edits its workspace (#515)
+    with open(os.environ["FAKE_WRITE"], "w", encoding="utf-8") as written:
+        written.write("edited by the fake peer\n")
 stream = "--input-format" in args
 if mode == "noread":
     print("ready", flush=True)  # after the launch log, so a test can wait for it before killing

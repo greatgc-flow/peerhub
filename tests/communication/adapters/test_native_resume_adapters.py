@@ -110,8 +110,7 @@ def test_ag_fresh_and_resume_argv(writable, model, effort):
     fresh = ["-p", "question", "--output-format", "json"]
     if model:
         fresh += ["--model", model, "--effort", effort]
-    if writable:
-        fresh += ["--mode", "accept-edits"]
+    fresh += ["--mode", "accept-edits" if writable else "plan"]  # #512: read-only asks use agy's plan mode
     assert spec.argv(model, effort, "question", writable) == fresh
     assert spec.argv(model, effort, "question", writable, "opaque.A_1:-") == (
         fresh + ["--conversation", "opaque.A_1:-"])

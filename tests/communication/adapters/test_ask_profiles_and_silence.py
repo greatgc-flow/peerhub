@@ -175,7 +175,7 @@ def test_silence_timeout_is_uncertain_and_cannot_replay(tmp_path):
 
 def test_ag_effort_is_forwarded_and_contradictory_model_is_rejected(tmp_path):
     args = SPECS["ag"].argv("gemini-3.8-flash-low", "low", "question")
-    assert args[-2:] == ["--effort", "low"]
+    assert args[args.index("--effort") + 1] == "low"
     with pytest.raises(ValueError, match="conflicts"):
         CliRuntimeTarget("ag", tmp_path, model="gemini-3.8-flash-high", effort="low")
     with pytest.raises(ValueError, match="ag effort"):

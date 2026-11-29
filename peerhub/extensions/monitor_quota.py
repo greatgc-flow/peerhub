@@ -20,6 +20,8 @@ from peerhub.extensions.monitor_queries import (
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.observation_model import (
     ABSENT_FACT_REASONS,
+    CONCLUSIVE_QUOTA_WHERE,
+    INCONCLUSIVE_QUOTA_STATES,
     MEASUREMENT_KEYS,
     NOT_REPORTED_REASON,
     FreshnessPolicy,
@@ -443,6 +445,23 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                          accounts_truncated, capacity_never_refreshed, last_known, sample_counts)
 
 
+def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any]) -> dict[str, Any]:
+    """#504: a probe that could not tell does not undo a provider-confirmed absence on screen; the snapshot keeps it."""
+    row = conn.execute("SELECT o.state, o.payload_json FROM observations o WHERE " + CONCLUSIVE_QUOTA_WHERE,
+                       (display["peer_id"], display["pool_ref"])).fetchone()
+    if row is None or row["state"] != "ABSENT":
+        return display
+    try:
+        payload: object = json.loads(row["payload_json"])
+    except ValueError:
+        return display
+    reason = cast(dict[str, Any], payload).get("reason") if isinstance(payload, dict) else None
+    if not isinstance(reason, str) or not reason.startswith(NOT_REPORTED_REASON):
+        return display
+    return {**display, "state": "ABSENT", "stored_state": "ABSENT", "reason": reason, "measurements": None,
+            "last_measurements": None, "resets_at": None, "reset_in_seconds": None, "projection": {}}
+
+
 def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: list[dict[str, Any]], now: float
                      ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """Read the display-only quota evidence in the same transaction as the public snapshot."""
@@ -464,6 +483,8 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
             raw: dict[str, Any] = json.loads(row["payload_json"]) if row is not None else {}
             display = {**item, "last_measurements": raw, "resets_at": raw.get("resets_at"),
                        "projection_samples": row["samples"] if row else 0}
+            if item["state"] in INCONCLUSIVE_QUOTA_STATES and item.get("pool_ref"):
+                display = _after_confirmed_absence(conn, display)
             if row is not None:
                 display["_capture_seq"] = row["capture_seq"]
                 if row["prior_at_us"] is not None:

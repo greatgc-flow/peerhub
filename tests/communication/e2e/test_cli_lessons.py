@@ -225,7 +225,7 @@ def test_ag_adapter_holds_the_full_recipe():
     doc = " ".join(Path("docs/adapters/ag.md").read_text(encoding="utf-8").split())
     for needle in ("one task per ask", "Verify Flash-tier claims", "30,000 on Windows",
                    "120,000 elsewhere", "use cc/cx on a separate stream", "new request ID",
-                   "temporary or scratch directory", "even for read tasks", "workspace-wide edit approval",
+                   "temporary or scratch directory", "reviews and votes need no `--writable`", "workspace-wide edit approval",
                    "after an empty or `denied_empty` reply", "agy auto-denies", "three re-tests"):
         assert needle.casefold() in doc.casefold(), needle
 

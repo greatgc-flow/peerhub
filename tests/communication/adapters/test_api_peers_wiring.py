@@ -417,3 +417,23 @@ def test_live_gate_can_select_the_api_peers():
     assert choices and set(ast.literal_eval(choices[1])) == set(BUILTIN_PEER_KINDS)
     markers = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]["markers"]
     assert all(kind in markers for kind in API_KINDS)
+
+
+@pytest.mark.parametrize("kind", ["cc", "cx"])
+def test_peer_process_is_marked_with_its_peer_and_stream(tmp_path, monkeypatch, kind):
+    # #514: project hooks tell a peerhub-launched peer from the owner's session by PEERHUB_PEER/PEERHUB_STREAM.
+    import json
+    import sys
+
+    from peerhub.extensions.adapters import CliRuntimeTarget
+    from peerhub.extensions.ask import ask
+    from tests.communication.adapters.conftest import FAKE
+
+    monkeypatch.setenv("PEERHUB_PEER", "inherited")  # a nested ask never passes its own marker through
+    log = tmp_path / "env.jsonl"
+    runtime = CliRuntimeTarget(kind, tmp_path, command=[sys.executable, FAKE],
+                               env_extra={"FAKE_KIND": kind, "FAKE_ENV_LOG": str(log)}, timeout_s=120)
+    result = ask(tmp_path / "core.db", kind, "question", stream_id="lane-1", request_id="r1", runtime=runtime)
+    assert result["status"] == "delivered"
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+        {"PEERHUB_PEER": kind, "PEERHUB_STREAM": "lane-1"}]

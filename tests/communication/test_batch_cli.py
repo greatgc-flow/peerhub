@@ -127,7 +127,7 @@ def test_parallel_limit_error(tmp_path, capsys, limit, json_output):
     assert len(output.err.splitlines()) == 1 and "next:" in output.err
 
 
-@pytest.mark.parametrize("peer,writable", [("cx", False), ("ag", True), ("agy", True)])
+@pytest.mark.parametrize("peer,writable", [("cx", False), ("ag", False), ("agy", False)])  # #512: ag honours the flag
 def test_dry_run_no_spawn_or_store(tmp_path, capsys, monkeypatch, peer, writable):
     def forbidden(*args, **kwargs):
         raise AssertionError("dry run must not execute workers")
@@ -207,7 +207,7 @@ def test_registered_peer_readonly_lookup(tmp_path, capsys, adapter):
     code = main(argv(tmp_path, manifest(tmp_path, peer="worker"), "--dry-run", "--json"))
     result = json.loads(capsys.readouterr().out)
     if adapter in ("codex", "agy"):
-        assert code == 0 and result["tasks"][0]["writable"] == (adapter == "agy")
+        assert code == 0 and result["tasks"][0]["writable"] is False  # #512: an ag task runs in plan mode
     else:
         assert code == 1 and result["error"]["code"] == "invalid_manifest"
     assert db.read_bytes() == before

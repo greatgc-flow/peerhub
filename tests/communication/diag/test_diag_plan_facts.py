@@ -684,3 +684,32 @@ def test_diag_shared_parent_keeps_consumers_when_alias_is_the_displayed_report(s
     rendered = render_view(report, width=140, profiles_by_pool=WEEKLY_PROFILES)
     line = next(line for line in rendered.splitlines() if line.startswith("cc   F-7D"))
     assert ("25%" if same_pool else "80%") in line
+
+
+def test_alias_report_of_a_shared_parent_keeps_the_stricter_fresh_cap():
+    # #504: cc reads C-7D at 5% and the alias a moment later at 80%; the stricter fresh reading caps F-7D.
+    common = _item("cc", "C-7D", .05, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    alias = _item("cc2", "C-7D", .8, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE - 2)
+    alias["resource_pool_ref"] = common["resource_pool_ref"]
+    child = _item("cc", "F-7D", .9, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    report = _report(common, alias, child)
+    rows = _rows(report, WEEKLY_PROFILES)
+    assert rows[common["resource_pool_ref"]]["left_pct"] == 5
+    assert rows[child["resource_pool_ref"]]["limited_by"] == common["resource_pool_ref"]
+    assert rows[child["resource_pool_ref"]]["health"]["state"] == "low"
+    line = next(line for line in render_view(report, width=140, profiles_by_pool=WEEKLY_PROFILES).splitlines()
+                if line.startswith("cc   F-7D"))
+    assert "5%" in line and "80%" not in line
+
+
+def test_alias_report_of_the_weekly_pool_keeps_a_measured_short_gate():
+    # #504: a newer alias report of the same weekly pool must not erase the short window's measured gate.
+    short = _item("cc", "C-5H", .15, span=SHORT, elapsed=HOUR, age=FRESH_AGE)
+    weekly = _item("cc", "C-7D", .5, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    profiles = dict.fromkeys(("C-5H", "C-7D"), ["cc.standard"])
+    before = _rows(_report(short, weekly), profiles)[weekly["resource_pool_ref"]]
+    alias = _item("cc2", "C-7D", .5, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE - 1)
+    alias["resource_pool_ref"] = weekly["resource_pool_ref"]
+    after = _rows(_report(short, weekly, alias), profiles)[weekly["resource_pool_ref"]]
+    assert before["action"] == "rest" and before["binding"] == "C-5H"
+    assert (after["action"], after["binding"]) == (before["action"], before["binding"])

@@ -56,7 +56,6 @@ def _batch_load_sample(db: str) -> dict[str, Any]:
 def run_batch(args: argparse.Namespace) -> int:
     import signal
     import threading
-    from dataclasses import replace
     from functools import cache
 
     from peerhub.extensions import batch
@@ -79,7 +78,6 @@ def run_batch(args: argparse.Namespace) -> int:
         max_parallel = batch.check_max_parallel(args.max_parallel)
         tasks = batch.load_manifest(args.manifest, batch_id=args.batch_id)
         workspaces = batch.validate_tasks(tasks, kind_of=kind_of, warnings=warnings)
-        tasks = [replace(task, writable=True) if kind_of(task.peer) == "ag" else task for task in tasks]
         profiles: dict[str, str | None] = {}
         for task in tasks:
             kind = cast(str, kind_of(task.peer))  # validate_tasks checked every cached kind

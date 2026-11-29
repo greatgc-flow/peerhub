@@ -10,19 +10,12 @@ from typing import Any, NamedTuple, cast
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.sanitize import Sanitizer
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError
+from peerhub.extensions.runtime_contract import RuntimeTargetError
 
-AG_REQUIRES_WRITABLE = (
-    "ag execution requires --writable: agy CLI does not enforce a read-only sandbox when "
-    "--mode accept-edits is omitted"
-)
-
-
-class AgRequiresWritableError(PrespawnError):
-    """The ag CLI cannot enforce a read-only execution policy."""
-
-    def __init__(self, message: str = AG_REQUIRES_WRITABLE) -> None:
-        super().__init__(message)
+# #512: agy has no OS read-only sandbox. A read-only ask runs in agy's plan mode, which asks for approval before
+# edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
+READ_ONLY_MODE = "plan"
+WRITABLE_MODE = "accept-edits"
 
 
 class AgSpec(common.ProviderSpec):
@@ -38,8 +31,7 @@ class AgSpec(common.ProviderSpec):
             a += ["--model", model]
         if effort:
             a += ["--effort", effort]
-        if writable:
-            a += ["--mode", "accept-edits"]
+        a += ["--mode", WRITABLE_MODE if writable else READ_ONLY_MODE]
         if vendor_session_id is not None:
             a += ["--conversation", vendor_session_id]
         return a
@@ -53,8 +45,7 @@ class AgSpec(common.ProviderSpec):
             a += ["--model", model]
         if effort:
             a += ["--effort", effort]
-        if writable:
-            a += ["--mode", "accept-edits"]
+        a += ["--mode", WRITABLE_MODE if writable else READ_ONLY_MODE]
         if vendor_session_id is not None:
             a += ["--conversation", vendor_session_id]
         return [*a, "-p="]
@@ -114,7 +105,7 @@ def denied_action_names(stdout: str) -> list[str]:
 
 
 def read_only_refusal(res: ProcessResult, saw_stdout: bool, writable: bool) -> dict[str, Any] | None:
-    """Agy does not enforce a read-only sandbox when --mode accept-edits is omitted (#140).
+    """Agy has no OS read-only sandbox (#140); plan mode is a provider policy, not proof (#512).
 
     Empty stdout and writable=False cannot prove zero tool effects once an agy
     process has started; only pre-spawn failures are NOT_STARTED / NOT_EXECUTED.

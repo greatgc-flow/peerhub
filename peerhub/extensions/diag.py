@@ -21,6 +21,8 @@ from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.delivery_reads import running_delivery_rows
 from peerhub.extensions.observation_model import (
+    CONCLUSIVE_QUOTA_WHERE,
+    INCONCLUSIVE_QUOTA_STATES,
     FreshnessPolicy,
     ObservationCorruptError,
     ObservationView,
@@ -277,14 +279,37 @@ class ReadonlyDiag:
                 previous = latest_quota.get(peer)
                 if view.observation.kind == "quota" and (previous is None or self._newer(view, previous)):
                     latest_quota[peer] = view
+        def item_of(v: ObservationView) -> dict[str, Any]:
+            o = v.observation
+            return {"observation_id": o.observation_id, "subject_ref": o.subject_ref, "kind": o.kind, "resource_pool_ref": o.resource_pool_ref,
+                    "source": o.source, "stored_state": v.stored_state.value, "state": v.state.value, "age_seconds": v.age_seconds,
+                    "ttl_seconds": v.ttl_seconds, "basis": v.basis, "skew_seconds": v.skew_seconds, "capture_seq": v.capture_seq,
+                    "observed_at": o.observed_at, "captured_at": o.captured_at, "payload": o.payload}
+
+        # #504: when a pool's newest probe could not tell (for example a partial cc /usage), its last conclusive
+        # reading rides along for the derived pool views; `items` keeps the newest attempt.
+        priors: list[dict[str, Any]] = []
+        for key in sorted(best, key=lambda k: (k[0], k[1], k[2] or "")):
+            o = best[key].observation
+            if o.kind != "quota" or o.resource_pool_ref is None or best[key].stored_state.value not in INCONCLUSIVE_QUOTA_STATES:
+                continue
+            row = conn.execute(
+                "SELECT o.capture_seq, o.observation_id, o.subject_ref, o.resource_pool_ref, o.kind, o.source, o.state, "
+                "o.payload_json, o.observed_at, o.captured_at, o.effective_at_us FROM observations o WHERE "
+                + CONCLUSIVE_QUOTA_WHERE, (o.subject_ref, o.resource_pool_ref)).fetchone()
+            if row is None:
+                continue
+            try:
+                prior, seq = row_to_observation(row)
+            except ObservationCorruptError as e:
+                errors.append(_err(e, observation_id=row["observation_id"], capture_seq=row["capture_seq"]))
+                continue
+            priors.append(item_of(evaluate(prior, seq, read_us, self.policy)))
         items: list[dict[str, Any]] = []
         for key in sorted(best, key=lambda k: (k[0], k[1], k[2] or "")):
             v = best[key]
             o = v.observation
-            items.append({"observation_id": o.observation_id, "subject_ref": o.subject_ref, "kind": o.kind, "resource_pool_ref": o.resource_pool_ref,
-                          "source": o.source, "stored_state": v.stored_state.value, "state": v.state.value, "age_seconds": v.age_seconds,
-                          "ttl_seconds": v.ttl_seconds, "basis": v.basis, "skew_seconds": v.skew_seconds, "capture_seq": v.capture_seq,
-                          "observed_at": o.observed_at, "captured_at": o.captured_at, "payload": o.payload})
+            items.append(item_of(v))
             if include_quota_samples:
                 if o.kind == "quota":
                     items[-1]["effective_at_us"] = effective_us(o)
@@ -292,7 +317,8 @@ class ReadonlyDiag:
                         items[-1]["projection_samples"] = quota_projection_sample_count(conn, v.capture_seq)
                 elif o.kind == "account" and (quota := latest_quota.get(o.subject_ref)) is not None:
                     items[-1]["plan_changed"] = changed_account_plan(o, quota.observation) is not None
-        return Section("observations", "ERROR" if errors else "OK", {"items": items}, tuple(errors))
+        return Section("observations", "ERROR" if errors else "OK",
+                       {"items": items, **({"conclusive_priors": priors} if priors else {})}, tuple(errors))
 
     @staticmethod
     def _newer(a: ObservationView, b: ObservationView) -> bool:

@@ -25,6 +25,7 @@ from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES
 from peerhub.core.shell import format_shell_command
 from peerhub.core.workspace import store_scratch_dir
+from peerhub.extensions import workspace_changes
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
 
 DEFAULT_TIMEOUT_S = 600.0
@@ -198,7 +199,8 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
             raise ManifestError(f"task {t.task_id}: {kind} has no workspace access; remove writable")
         if t.workspace is not None and not t.workspace.is_dir():
             raise ManifestError(f"task {t.task_id}: workspace {t.workspace} is not an existing directory")
-        spaces.append((t, _real(t.workspace), t.writable or kind == "ag"))  # ag writes regardless of the flag (#140)
+        # A read-only ag task runs in agy's plan mode, a provider policy rather than a sandbox: it still counts as a writer.
+        spaces.append((t, _real(t.workspace), t.writable or kind == "ag"))
     workspaces = {task.task_id: path for task, path, _ in spaces}
     if not any(writable for _, _, writable in spaces):
         return workspaces
@@ -481,6 +483,9 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         denied = _denied_action_names(result.get("denied_actions") if result is not None else None)
         if denied:  # tool names only, no paths or command details (#371, #391, #493)
             out_row["denied_actions"] = denied
+        changes: object = result.get("workspace_changes") if result is not None else None
+        if isinstance(changes, dict) and cast(dict[str, Any], changes).get("status") == "observed":
+            out_row["workspace_changes"] = changes  # #515
         if status != "COMPLETED" and isinstance(explain, str) and explain:
             out_row["next"] = [explain]
         if responses and status == "COMPLETED" and result is not None:
@@ -566,6 +571,8 @@ def render_text(report: Mapping[str, Any]) -> str:
         denied = _denied_action_names(r.get("denied_actions"))
         if denied:
             lines.append(f"    denied: {', '.join(denied)}")
+        if changed := workspace_changes.summary(r.get("workspace_changes")):
+            lines.append(f"    {changed}")
         if r.get("next"):
             lines.append(f"    next: {', '.join(r['next'])} (request_id={r['request_id']})")
     outcomes = report.get("outcomes")

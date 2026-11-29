@@ -40,6 +40,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+PEER_ENV = "PEERHUB_PEER"  # peer CLI kind (cc, cx or ag) of a process started by `peerhub ask` or `batch`
+STREAM_ENV = "PEERHUB_STREAM"  # its conversation stream
+
+
 class CliRuntimeTarget:
     """RuntimeTarget over one vendor CLI. `command` overrides binary resolution (tests use python fake CLIs)."""
 
@@ -162,9 +166,9 @@ class CliRuntimeTarget:
         return common.probe_cli(base, args, env=self._env, cwd=self._workspace, timeout_s=timeout_s, max_bytes=self._max_bytes)
 
     def validate_execution_policy(self) -> None:
-        """Fail closed before execution when the provider CLI cannot enforce the requested write policy (#140)."""
-        if self.runtime_kind == "ag" and not self._writable:
-            raise ag.AgRequiresWritableError()
+        """Fail closed before execution when the provider CLI cannot honour the requested write policy.
+
+        Every built-in CLI has a read-only mode: cc and cx sandboxes, ag's plan mode (#512)."""
 
     # ---- discovery (LIVE-004/005): never spends model tokens
     def discover(self, timeout_s: float = 20.0) -> dict[str, Any]:
@@ -353,8 +357,10 @@ class CliRuntimeTarget:
             else:
                 display.mark_truncated()
 
+        # #514: mark the peer process so project hooks can tell it from the owner's own session.
+        peer_env = {**self._env, PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")}
         proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
-                              env=self._env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
+                              env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
                               silence_timeout_s=self._silence_timeout_s,
                               on_stdout=None if stream else parser.feed,
                               on_display=display_callback if self._on_output is not None else None)

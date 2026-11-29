@@ -106,13 +106,6 @@ def render_guidance_hint(entry: GuidanceEntry) -> str:
 
 def render_exception_guidance_hint(code: str, exception: BaseException | None) -> str:
     """Keep exception recovery specific to the pre-spawn policy that rejected execution."""
-    from peerhub.extensions.recovery_classification import is_ag_writable_error
-
-    if code == "ask_delivery_failed" and is_ag_writable_error(exception):
-        return (
-            "add --writable to your command (ag has no read-only sandbox; it allows edits, "
-            "so trusted workspaces only); details: peerhub explain ag-requires-writable"
-        )
     if code == "ask_prompt_too_large":
         return render_guidance_hint(REGISTRY[code])
     if code == "peer_not_found":

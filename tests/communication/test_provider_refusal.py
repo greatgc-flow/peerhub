@@ -83,8 +83,8 @@ def test_cc_five_hour_limit_preserves_hour_only_reset_raw(tmp_path, bridge_h):
 # 2. Test 6: Pre-tool quota/auth/limit refusal records NOT_EXECUTED
 # =====================================================================
 
-def test_quota_refusal_read_only_not_executed_ag_exit_3(tmp_path, bridge_h):
-    """#140: ag with writable=False fails closed pre-spawn (failed_not_started / NOT_STARTED)."""
+def test_quota_refusal_read_only_ag_exit_3_stays_uncertain(tmp_path, bridge_h):
+    """#512: a read-only ag ask spawns in plan mode; plan mode is a provider policy, so a started ask stays uncertain."""
     ws = tmp_path / "ws_ag_quota"
     ws.mkdir()
     script = textwrap.dedent(f"""
@@ -103,9 +103,7 @@ def test_quota_refusal_read_only_not_executed_ag_exit_3(tmp_path, bridge_h):
     (rec,) = bseed(bridge_h, stream="s_ag_q")
     res = bridge_h.delivery_cycle("b", "s_ag_q", target)
 
-    assert res.status == "failed_not_started"
-    assert res.certainty == "NOT_STARTED"
-    assert "ag execution requires --writable" in res.detail.get("error", "")
+    assert (res.status, res.certainty) == ("uncertain", "STARTED")
     assert responses(bridge_h, "s_ag_q") == []
 
 

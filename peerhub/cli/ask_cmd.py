@@ -111,7 +111,6 @@ def report_ask_error(
 ) -> None:
     from peerhub.cli.recovery_render import make_guidance_payload, render_exception_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
-    from peerhub.extensions.adapters.ag import AgRequiresWritableError
     guidance_code = select_guidance_code(exception=exception)
     db_arg = getattr(args, "db", None)
     sid = getattr(args, "stream_id", None)
@@ -128,17 +127,6 @@ def report_ask_error(
         payload: dict[str, Any] = dict(status="error", response=None, session=session, error=dict(code=code, message=message))
         if guidance_code:
             guidance = make_guidance_payload(guidance_code, db_path=db_arg, stream_id=sid)
-            if isinstance(exception, AgRequiresWritableError):
-                guidance.update(
-                    explain_cmd="peerhub explain ag-requires-writable",
-                    summary=("Next: Re-run your command with --writable (ag has no read-only sandbox; "
-                             "it allows edits, so trusted workspaces only)."),
-                    recover=[{
-                        "argv": ["peerhub", *with_writable(argv)],
-                        "purpose": "Re-run your command with --writable.",
-                        "prereqs": "ag allows edits; use trusted workspaces only.",
-                    }],
-                )
             payload["guidance"] = guidance
         print(json.dumps(payload, ensure_ascii=True))
     hint = render_exception_guidance_hint(guidance_code or code, exception)
@@ -387,6 +375,11 @@ def run_ask(args: argparse.Namespace) -> int:
         _print_final_result(result)
     elif args.json:
         print(json.dumps(result, indent=2, ensure_ascii=True))
+    if not args.json and not args.final_only:
+        from peerhub.extensions.workspace_changes import summary as changes_summary
+
+        if changed := changes_summary(result.get("workspace_changes")):
+            print(changed, file=sys.stderr)  # #515
     elif result["status"] in ("delivered", "recovered_terminal") and result.get("response") is not None:
         if result["response"] == "":
             print("note: empty response (see --json)", file=sys.stderr)

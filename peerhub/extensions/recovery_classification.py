@@ -98,8 +98,3 @@ def select_guidance_code(
     return "ask_unexpected_failure"
 
 
-def is_ag_writable_error(exception: BaseException | None) -> bool:
-    """Identify the pre-spawn rejection that requires an explicit writable ask."""
-    from peerhub.extensions.adapters.ag import AgRequiresWritableError
-
-    return isinstance(exception, AgRequiresWritableError)

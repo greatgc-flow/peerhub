@@ -44,6 +44,10 @@ NOT_REPORTED_REASON = "not reported by provider"
 # the provider description follows after ": ". It is not-applicable evidence and ages like NOT_REPORTED_REASON.
 DISABLED_REASON = "disabled by provider"
 ABSENT_FACT_REASONS = (NOT_REPORTED_REASON, DISABLED_REASON)
+INCONCLUSIVE_QUOTA_STATES = ("UNKNOWN", "ERROR")  # a pool-scoped probe that could not tell
+# #504: the newest conclusive reading of one pool (measured, or reported absent by a complete report).
+CONCLUSIVE_QUOTA_WHERE = ("o.subject_ref=? AND o.kind='quota' AND o.resource_pool_ref=? AND o.state IN ('MEASURED','ABSENT') "
+                          "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1")
 
 
 class EvidenceState(str, Enum):
