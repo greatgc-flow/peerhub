@@ -72,19 +72,20 @@ def render_profile_stats(stats: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def render_ask_receipt(ask_id: str | None, profile: str | None, metrics: Mapping[str, Any]) -> str:
+def render_ask_receipt(ask_id: str | None, profile: str | None, metrics: Mapping[str, Any], *, db: str | None = None) -> str:
     profile = metrics.get("profile") or profile or "-"
     wall = metric_cell(metrics.get("wall_seconds"), "s")
     tokens_in, tokens_out = (metric_cell(metrics.get(key)) for key in ("input_tokens", "output_tokens"))
     cache = metric_cell(metrics.get("cache_read_pct"), "%")
     pool = metric_cell(metrics.get("pool_delta_pp"), "pp")
     receipt = f"{ask_id or '-'} - {profile} - {wall} - tokens {tokens_in}/{tokens_out}/{cache} - {pool}"
-    return f"{receipt} | mark: {outcome_command(ask_id)}" if ask_id else receipt
+    return f"{receipt} | mark: {outcome_command(ask_id, db=db)}" if ask_id else receipt
 
 
-def outcome_command(ask_id: str) -> str:
+def outcome_command(ask_id: str, *, db: str | None = None) -> str:
     """How to record whether an ask's result was used (profile stats count accepted asks).
 
     The choices are bracketed, so a pasted hint is a shell syntax error instead of a pipeline that records `accepted`.
     """
-    return f"peerhub outcome {ask_id} <accepted|rejected|retried>"
+    store = "" if db is None else f'--db "{db}" '  # quoted: Windows backslashes and spaces survive bash and PowerShell
+    return f"peerhub {store}outcome {ask_id} <accepted|rejected|retried>"

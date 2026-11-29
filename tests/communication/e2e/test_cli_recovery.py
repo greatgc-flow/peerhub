@@ -15,6 +15,7 @@ from typing import Any
 
 from peerhub.extensions.bridge_claims import ClaimHeldError
 from peerhub.extensions.adapters.api import RequestRejected
+from peerhub.extensions.stream_health import StreamHeavyError
 from peerhub.extensions.bridge_errors import (
     ConflictingSessionFlagsError,
     InvalidSessionHandleSyntaxError,
@@ -305,6 +306,9 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
     ],
     "RequestRejected": [
         (RequestRejected("ca takes no effort"), "request_rejected"),
+    ],
+    "StreamHeavyError": [
+        (StreamHeavyError("session has 12/12 resumed turns"), "stream_heavy"),  # sync P1
     ],
     "PeerNotFoundError": [
         (PeerNotFoundError("register this peer with --adapter cx before asking it"), "peer_not_found"),  # #401

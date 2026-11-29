@@ -12,7 +12,6 @@ import subprocess
 from typing import Any, Iterable, Mapping, cast
 
 from peerhub.core.connection import create_connection
-from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.core.models import utc_now_iso
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors

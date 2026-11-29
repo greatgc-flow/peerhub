@@ -1,6 +1,7 @@
 # Sync before work and session health
 
-Status: **DRAFT, NOT IMPLEMENTED**. This record authorizes no implementation. The maintainer asked for it on 2026-11-29:
+Status: **P0 shipped in 0.29.0; P1 built in 0.29.0** ([remaining work](remaining-0.29-2026-11-29.md): health verdict,
+HEAVY guard, `--expect-paths`). **P2 is not authorized** until the matched pilot (section 9, #525). The maintainer asked for it on 2026-11-29:
 
 - 「협업을 시작하기 전에 질문을 통해서 현황과 목적을 모두 알고있는지 SYNC를 맞추고 진행하는게 좋더라구. 이걸 PEERHUB단에서
   하네스나 이런걸 제시할 수가 있나?」
@@ -160,11 +161,13 @@ The checks cannot tell whether STATE is right; the lead decides that.
 
 ### 4.5 Resolve (the lead)
 
-After the checks pass, PeerHub shows the lead only the fields a check cannot verify: STATE, PLAN, PROBE, QUESTIONS and
-NEED. Echoed fields are hidden, which cuts the reading and points attention at the claims.
+After the checks pass, PeerHub shows the lead the claims a check cannot verify: STATE, PLAN, PROBE, QUESTIONS and NEED,
+and the claim text of GOAL, DONE-WHEN and every CITE next to the brief's own line. The checks prove only that a key is
+present and its source exists, not that the claim is right, so no claim is hidden; only the repeated SCOPE is.
 
 - **ACCEPT** records an approval bound to the stream, the brief digest and the exact grant. In T3 it also records the
-  permitted action from the PROBE source.
+  permitted action from the PROBE source. If the recheck before the work turn finds that the source now permits a
+  different action, the ACCEPT is void and the writable ask is refused until a new ACCEPT.
 - **CLARIFY** answers questions and corrects facts on the same stream. The peer restates only the changed fields, and the
   checks run again. At most one round; a second round means the brief must be rewritten.
 - **STOP** means the brief was wrong. Fix it and start a fresh stream.
@@ -176,9 +179,9 @@ An uncited line counts as a question. PROBE is required on every WRITE grant.
 - **Enforced before execution.** On a stream with a sync, a writable ask is refused unless an ACCEPT matches the current
   brief digest and the ask's `-w` and `--add-dir` roots equal the accepted grant. `--force` overrides this, and the
   override is recorded.
-- **Checked after execution.** After a writable turn, PeerHub compares `workspace_changes` (#515) with the grant's roots
-  and with any file list in the PLAN. A change outside either is reported as `scope_breach` in `--json` and in the
-  receipt.
+- **Checked after execution.** After a writable turn, PeerHub compares `workspace_changes` (#515) with the
+  `--expect-paths` globs (built in 0.29.0); the sandbox confines writes to the grant's roots. No file list is taken
+  from the free-text PLAN. A change outside the globs is reported as `scope_breach`.
 - **Receipt.** At most six lines: changed, verdict, open questions and next step. The next brief or handoff can quote it.
 
 ## 5. Session health
@@ -211,12 +214,12 @@ Resume while it is cheaper. **Correction:** the history must be measured as per-
 
 - **A health line per stream, for AIs.** It goes into the ask receipt and the JSON, and into `peerhub diag health
   --stream ID`, which exists today. It gives a verdict, the reason and an action:
-  - verdicts: `OK`, `HEAVY` (H1/H2 over budget), `COLD` (the cache has likely expired on a large history), `DRIFTED` (H3),
-    `TAINTED` (H4);
+  - verdicts: `OK`, `HEAVY` (H1/H2 over budget), `DRIFTED` (H3), `TAINTED` (H4), `UNKNOWN`;
   - actions: `resume`, `delta`, `handoff+fresh`, `fresh`.
-  `peerhub monitor` already shows ctx, uses and the cache share for people. `diag --plan` would gain one line counting the
-  streams that are not `OK`.
-- **A check before dispatch.** A resume on `HEAVY` is refused by default. `--resume-heavy` overrides it, and the override
+  `peerhub monitor` already shows ctx, uses and the cache share for people; cc records per-call context today
+  (`cc.stream.context`), ag from 0.29.0. Cut in 0.29.0: a `COLD` verdict (needs cache lifetimes), a `diag --plan` line
+  counting unhealthy streams, and a health line in every receipt; built: `diag health --stream` only.
+- **A check before dispatch.** A resume on `HEAVY` is refused by default. `--allow-heavy` overrides it, and the override
   is recorded. The other verdicts are advisory: PeerHub gives the facts and the AI decides. The thresholds have one named
   source, the cost weights per peer, and are measured, not guessed.
 - **A handoff template** (H5) in the docs and lessons. `--fresh` with a handoff file is the documented renewal path.
@@ -268,7 +271,7 @@ Each phase pays for itself on its own.
 | Phase | Content | Size |
 |---|---|---|
 | P0 docs and measurement | the brief card, the SYNC template, tiers, the handoff template and the resume-or-restart rule in `docs/collaboration.md` and lessons; the matched comparison in section 9; the benchmark keeps its own stream cutoff during the pilot | small |
-| P1 guards that need no sync | the session health line and `diag health --stream`; the `HEAVY` check before dispatch with `--resume-heavy`; `scope_breach` from `workspace_changes` compared with the `-w` and `--add-dir` roots | medium |
+| P1 guards that need no sync | the session health line and `diag health --stream`; the `HEAVY` check before dispatch with `--allow-heavy`; `scope_breach` from `workspace_changes` compared with the `-w` and `--add-dir` roots | medium |
 | P2 `ask --sync` | the template; read-only enforced; checks 1-5 (with `--sync-lint` as an argument vector); the trimmed resolve view; an ACCEPT bound to the brief digest and the grant; writable asks refused without a matching ACCEPT; two steps for seats without tools | medium-large |
 
 Not proposed:
@@ -321,7 +324,11 @@ cx also asked for a matched comparison with the benchmark gate, counting all cos
 - putting the guards before `ask --sync`.
 
 Both said to drop the T3 second-family SYNC re-read and to stop T1 from restating. All of these are folded into
-sections 4, 5, 8 and 9. Round 2 waits for the pools to leave rest.
+sections 4, 5, 8 and 9.
+
+Round 2 (2026-11-29, with the [remaining-work record](remaining-0.29-2026-11-29.md)): cx.astra 79, ag.argon 84, mean
+81.5. Both endorse section 8's order (P1 guards now, P2 after the pilot). Folded in: the resolve view shows every
+claim, a changed T3 source voids the ACCEPT, no file list from free-text PLAN, and the cut items in section 5.
 
 ## Appendix: why no hidden key (the benchmark's answer-key lessons)
 

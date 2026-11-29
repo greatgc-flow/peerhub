@@ -86,9 +86,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 
 - Aliases: `playbook`, `multi-ai`, `review-protocol`
 - Updated: 0.29.0
-- Keywords: collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback, class, route, routing, sync, tier, expect-paths, outcome
+- Keywords: consult, consultation, health, heavy, collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback, class, route, routing, sync, tier, expect-paths, outcome
 - Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
 - Fix: Route by task class and record it with --class: votes and short reviews go as fresh inline packets to ag.standard or ag.argon; lookups and plans to cx.astra with a pack; implementation to cx.astra in its own worktree with a brief card, a sync turn first and --expect-paths; releases add a cross-family review of the diff. Mark writable and release results with the receipt's mark: command.
+  - Consult in one command: batch run --prompt-file F --to PEER:PROFILE (repeatable). Before resuming a lane, read diag health --stream ID; a HEAVY resume is refused unless --allow-heavy.
   - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a brief names the role file and the task. Reviews: another model family, one frozen item, AGREE or OBJECT with one negative test, SAFETY versus EDGE, one round. See [docs/collaboration.md](collaboration.md).
 - Issue: #518; peer efficiency 2026-11-29
 

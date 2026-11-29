@@ -75,22 +75,24 @@ The lead checks that SCOPE equals the grant and that every MUST-CITE dimension h
 PROBE and the questions. It accepts, clarifies once on the same stream, or stops and rewrites the brief. An uncited
 line counts as a question. The work turn resumes the same stream, so the sync context is cached. A peer without tools
 answers the sync alone first and gets the work packet after acceptance. Why there is no hidden answer key:
-[design record](design/sync-before-work-2026-11-29.md).
+[design record](design/sync-before-work-2026-11-29.md). To compare sync with a gate you already use, run the
+[sync pilot](sync-pilot.md).
+
+**Before resuming a lane**, read `peerhub diag health --stream ID`: `OK` resume; `DRIFTED` send what changed as a
+delta; `HEAVY` or `TAINTED` start fresh with a handoff. A resume of a HEAVY session is refused (`stream_heavy`) unless
+`--allow-heavy`, which is recorded.
 
 **Handoff** (when a stream reaches its budget or changes hands, at most 2 KB): goal, state, done so far, open
 questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file.
 
-**Consultation in one manifest**: keep a reusable manifest with one fresh read-only task per seat, each with an empty
-workspace so the peer answers from the packet instead of exploring:
+**Consultation in one command**: one fresh read-only task per seat, each in its own empty folder under the store, so
+the peer answers from the packet instead of exploring:
 
-```json
-{"tasks": [
-  {"task_id": "cx", "peer": "cx", "profile": "cx.astra", "prompt_file": "packet.md", "workspace": "empty-cx", "class": "review"},
-  {"task_id": "ag", "peer": "ag", "profile": "ag.carbon", "prompt_file": "packet.md", "workspace": "empty-ag", "class": "review"}
-]}
+```powershell
+peerhub batch run --prompt-file packet.md --to cx:cx.astra --to ag:ag.carbon --class review --batch-id <new id> --max-parallel 2 --responses
 ```
 
-Run it with `peerhub batch run consult.json --batch-id <new id> --max-parallel 2 --responses`.
+Use a manifest instead when the seats get different prompts or need the repository.
 
 ## Writing lanes
 

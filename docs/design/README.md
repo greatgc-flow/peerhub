@@ -7,8 +7,9 @@
 - **Active** — [Monitor pace health and caller ownership](monitor-pace-health-2026-11-23.md) records the quota column grammar and ownership rules used by the [monitor guide](../monitor.md) and `peerhub explain caller-ownership`.
 - **Active** — [Inbound A2A server](a2a-inbound-server.md) records the deferred proposal and the conditions for implementation referenced by the [remote ask guide](../remote-ask.md).
 - **Active** — [Per-peer prompt-cache TTL](backlog-cache-ttl-2026-11-20.md) defines the measurements and start trigger referenced by the [current backlog](../STATUS.md).
-- **Draft** — [Peer efficiency](peer-efficiency-2026-11-29.md) audits token and quota use across peers and orders the improvement slices (guidance, measurement, guards, sync) with draft requirement rows and pinning tests; not implemented.
-- **Draft** — [Sync before work](sync-before-work-2026-11-29.md) designs a sync turn (state, goal, grant, sources) before peer work and session health (size, cost, freshness, integrity, continuity), benchmarked against a downstream readiness gate; not implemented.
+- **Active** — [0.29.0 remaining work](remaining-0.29-2026-11-29.md) classifies every open item by its blocker (none, evidence, another party, decision) and details what 0.29.0 builds: the one-command consultation, the stream health verdict, the HEAVY guard and ag per-call context.
+- **Active** — [Peer efficiency](peer-efficiency-2026-11-29.md) audits token and quota use across peers and orders the improvement slices (guidance, measurement, guards, sync); slices A-C ship in 0.29.0.
+- **Active** — [Sync before work](sync-before-work-2026-11-29.md) designs a sync turn (state, goal, grant, sources) before peer work and session health (size, cost, freshness, integrity, continuity), benchmarked against a downstream readiness gate; P0 and P1 ship in 0.29.0, P2 waits for the matched pilot.
 - **Active** — [Retained session contract](../implementation/RETAINED_SESSIONS.md) covers the registry, retention, replay, and the `--session` and `--fresh` selectors.
 
 ## Historical records

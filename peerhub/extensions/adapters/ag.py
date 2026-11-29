@@ -327,6 +327,22 @@ def parse_ag_stream_json(text: str) -> dict[str, Any]:
             "steps": [steps_by_index[index] for index in sorted(steps_by_index)]}
 
 
+def last_call_input(steps: list[dict[str, Any]]) -> int | None:
+    """Context of the turn's last model call (#524): input plus cache reads of the last finished agent_response step.
+
+    In agy streams `total_tokens = input_tokens + output_tokens`, so cache reads are not part of `input_tokens`. That
+    step without input counters gives no reading; an earlier step's figure is never used instead."""
+    answer = next((step for step in reversed(steps) if step.get("step_type") == "agent_response"), None)
+    usage: object = answer.get("usage") if answer else None
+    if not isinstance(usage, dict):
+        return None
+    counters = cast(dict[str, int], usage)
+    if "input_tokens" not in counters and "cache_read_tokens" not in counters:
+        return None
+    total = counters.get("input_tokens", 0) + counters.get("cache_read_tokens", 0)
+    return total or None
+
+
 def encode_user_line(prompt: str) -> bytes:
     """The one stdin message of `agy --input-format stream-json`: pure ASCII, one trailing newline, then EOF."""
     message = {"event": "user", "message": {"role": "user", "content": prompt}}
@@ -385,7 +401,8 @@ def terminal_result(stdout: bytes) -> dict[str, Any]:
     `result.response` (a string) is returned; no other field is read by name except the validated conversation id.
     """
     observed: dict[str, Any] = {"observation": "invalid", "reason": None, "status": None, "usage": None,
-                                "conversation_id": None, "terminal_line": None, "response": None, "validation": None}
+                                "conversation_id": None, "terminal_line": None, "response": None, "validation": None,
+                                "last_call_input": None}
     try:
         text = stdout.decode("utf-8")
     except UnicodeDecodeError:
@@ -403,7 +420,8 @@ def terminal_result(stdout: bytes) -> dict[str, Any]:
     validation = None if checked["complete"] else {"reason": checked["reason"], **_unknown_step_types(events)}
     return {**observed, "observation": "complete", "status": facts["status"], "usage": facts.get("usage"),
             "conversation_id": result.get("conversation_id"), "terminal_line": terminal_line,
-            "response": result.get("response") if facts["status"] == "SUCCESS" else None, "validation": validation}
+            "response": result.get("response") if facts["status"] == "SUCCESS" else None, "validation": validation,
+            "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None}
 
 
 class QuotaMatch(NamedTuple):
@@ -533,5 +551,5 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
         raise fail(f"ag stdin write incomplete ({res.stdin_state}, {res.stdin_bytes_written}/{payload_len})" + tail)
     denied = json.loads(term["terminal_line"])["result"].get("denied_actions")  # the validated terminal event (#371)
     flat_stdout = json.dumps({"response": term["response"], "conversation_id": term["conversation_id"], "usage": term["usage"],
-                              "denied_actions": denied})
+                              "denied_actions": denied, "last_call_input_tokens": term["last_call_input"]})
     return flat_stdout, term["validation"]

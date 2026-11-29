@@ -129,6 +129,16 @@
           "takes_value": true
         },
         {
+          "default": false,
+          "dest": "allow_heavy",
+          "flags": [
+            "--allow-heavy"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": "user",
           "dest": "author",
           "flags": [
@@ -357,6 +367,16 @@
           "takes_value": true
         },
         {
+          "default": null,
+          "dest": "task_class",
+          "flags": [
+            "--class"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": false,
           "dest": "dry_run",
           "flags": [
@@ -387,6 +407,16 @@
           "takes_value": true
         },
         {
+          "default": null,
+          "dest": "prompt_file",
+          "flags": [
+            "--prompt-file"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": false,
           "dest": "responses",
           "flags": [
@@ -398,12 +428,32 @@
         },
         {
           "default": null,
+          "dest": "timeout_seconds",
+          "flags": [
+            "--timeout-seconds"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "[]",
+          "dest": "targets",
+          "flags": [
+            "--to"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
           "dest": "manifest",
           "flags": [
             "manifest"
           ],
           "positional": true,
-          "required": true,
+          "required": false,
           "takes_value": true
         }
       ]
@@ -426,6 +476,16 @@
           "dest": "obs_db",
           "flags": [
             "--observation-db"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "health_peer",
+          "flags": [
+            "--peer"
           ],
           "positional": false,
           "required": false,

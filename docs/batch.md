@@ -78,6 +78,16 @@ use `peerhub record read --stream <stream> --json`.
 
 **Votes and reviews in one command**
 
+```powershell
+peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.argon --class review --batch-id ID --max-parallel n --responses
+```
+
+Each `--to PEER[:PROFILE]` becomes one fresh read-only task (task ID = the profile, else the peer) in its own empty
+folder `<store dir>/work/batch/<batch-id>/<task-id>`, created when missing; distinct folders pass the overlap check
+although ag counts as a writer. `--class` and `--timeout-seconds` apply to every task. It cannot be combined with a
+manifest; a repeated target, an empty profile or a folder outside the store fails before anything is created. Use a
+manifest for different prompts, repository workspaces or writable tasks. The manual form:
+
 - cc and cx tasks: `workspace` = the repository, no `writable` (read-only).
 - ag task: `workspace` = a private EMPTY directory, no `writable`: it runs in agy's plan mode (#512).
   The overlap check still counts every ag task as a writer (plan mode is not an OS sandbox), so the

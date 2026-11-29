@@ -48,6 +48,8 @@ def register_ask_parser(subparsers: Subparsers) -> None:
                             help="Task class recorded with the ask, so profile stats compare like with like")
     ask_parser.add_argument("--expect-paths", action="append", default=[], metavar="GLOB",
                             help="With --writable: report changed files matching no GLOB as scope_breach (repeatable)")
+    ask_parser.add_argument("--allow-heavy", action="store_true",
+                            help="Resume a session at or above its resumed-turn budget instead of refusing (recorded)")
     ask_parser.add_argument("--timeout-seconds", type=float, default=600,
                             help="Abort after this many seconds (default %(default)s); long asks: 1800-3600, ag up to 7200")
     ask_parser.add_argument("--silence-timeout-seconds", type=float, default=None,
@@ -288,6 +290,11 @@ def read_ask_prompt(args: argparse.Namespace) -> str | None:
     return cast(str, args.prompt)
 
 
+def _explicit_db(args: argparse.Namespace) -> str | None:
+    """The store an outcome hint must name: only an explicit --db; the environment and discovery repeat by themselves."""
+    return str(args.db) if getattr(args, "db_source", None) == "explicit" else None
+
+
 def run_ask(args: argparse.Namespace) -> int:
     from peerhub.cli.monitor_refresh import refresh_dispatch_quota
     from peerhub.extensions.ask import ask, open_ask_snapshot
@@ -303,11 +310,12 @@ def run_ask(args: argparse.Namespace) -> int:
         output_has_newline = text.endswith("\n")
         print(text, end="", flush=True)
 
-    def show_budget_warning() -> None:
+    def show_budget_warning(budget: dict[str, Any]) -> None:
         writable = " --writable" if args.writable else ""
         profile = f" --profile {args.profile}" if args.profile else ""
-        print(f"Stream budget reached. Use `peerhub ask {args.peer}{profile}{writable} --fresh --stream NEW_STREAM "
-              "--query-file HANDOFF.md` with a handoff covering decisions, open work, and file refs.", file=sys.stderr)
+        print(f"Stream budget reached ({budget['resumed_turns']}/{budget['turn_budget']} resumed turns); the next resume is "
+              f"refused. Use `peerhub ask {args.peer}{profile}{writable} --fresh --stream NEW_STREAM --query-file HANDOFF.md` "
+              "with a handoff covering decisions, open work, and file refs, or --allow-heavy.", file=sys.stderr)
 
     def show_receipt(result: dict[str, Any]) -> None:
         if terminal_notices:
@@ -316,16 +324,16 @@ def run_ask(args: argparse.Namespace) -> int:
 
             ask_id = result.get("requested_record_id")
             metrics: dict[str, Any] = read_receipt_measurements(args.db, ask_id) if ask_id else {}
-            print(render_ask_receipt(ask_id, args.profile, metrics), file=sys.stderr)
+            print(render_ask_receipt(ask_id, args.profile, metrics, db=_explicit_db(args)), file=sys.stderr)
 
     try:
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
                      profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir,
-                     task_class=args.task_class, expect_paths=args.expect_paths,
+                     task_class=args.task_class, expect_paths=args.expect_paths, allow_heavy=args.allow_heavy,
                      timeout_s=args.timeout_seconds, max_bytes=args.max_output_bytes,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
-                     on_output=show_output if text_output else None, on_stream_budget=show_budget_warning,
+                     on_output=show_output if text_output else None, on_stream_budget=None,
                      launch_gate=_wait_for_ask_resources, before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices,
                      dry_run=bool(args.dry_run))
     except Exception:
@@ -380,7 +388,7 @@ def run_ask(args: argparse.Namespace) -> int:
                                           ag_command_denied=ag_command_denied)
     if isinstance(ask_id := result.get("requested_record_id"), str):
         from peerhub.cli.profile_stats import outcome_command
-        result["outcome_command"] = outcome_command(ask_id)  # how to record whether the result was used
+        result["outcome_command"] = outcome_command(ask_id, db=_explicit_db(args))  # how to record whether the result was used
     if args.final_only:
         _print_final_result(result)
     elif args.json:
@@ -399,6 +407,8 @@ def run_ask(args: argparse.Namespace) -> int:
     if not args.json and not args.final_only and isinstance(changes, dict):
         if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
             print(changed, file=sys.stderr)  # #515
+    if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
+        show_budget_warning(result["stream_budget"])  # sync P1: the next resume of this session is refused
     breach: object = result.get("scope_breach")
     if not args.json and not args.final_only and isinstance(breach, dict):
         breach = cast(dict[str, Any], breach)

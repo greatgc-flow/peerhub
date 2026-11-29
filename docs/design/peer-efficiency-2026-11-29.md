@@ -1,6 +1,6 @@
 # Peer efficiency: audit and design to the edge of TDD
 
-Status: **DRAFT, NOT IMPLEMENTED**. This record authorizes no implementation. The maintainer asked on 2026-11-29:
+Status: **ACTIVE**. Slices A-C ship in 0.29.0; what was left is decided in [0.29.0 remaining work](remaining-0.29-2026-11-29.md). The maintainer asked on 2026-11-29:
 
 > 「현재 우리 작업환경도 점검하고 관련해서 peerhub를 설치해서 사용하는 ai가 피어들과 토큰/쿼터를 효율적으로 사용하면서
 > 최대의 효과를 낼 수 있는 방안 (스크립트/지침? 등) 에 대해서 현황점검과 함께 개선안 도출. 잔여작업과 함께 TDD직전까지

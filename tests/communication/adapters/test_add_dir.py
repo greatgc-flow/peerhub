@@ -50,6 +50,15 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
     replay = ask_mod.ask(db, "cx", "two", workspace=repo, writable=True, add_dirs=[lane], stream_id="lane", request_id="a2")
     assert replay["requested_record_id"] == second["requested_record_id"]  # a retry with the same roots replays
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2  # ... without launching the provider again
+    classed = ask_mod.ask(db, "cx", "three", workspace=repo, writable=True, add_dirs=[lane], task_class="review",
+                          stream_id="lane", request_id="a3")
+    again = ask_mod.ask(db, "cx", "three", workspace=repo, writable=True, add_dirs=[lane], task_class="review",
+                        stream_id="lane", request_id="a3")
+    assert again["requested_record_id"] == classed["requested_record_id"]  # the same --class replays too
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3
+    with pytest.raises(Exception, match="conflicts"):  # another class is another request
+        ask_mod.ask(db, "cx", "three", workspace=repo, writable=True, add_dirs=[lane], task_class="vote",
+                    stream_id="lane", request_id="a3")
 
 
 def test_cli_rejects_add_dir_without_writable(tmp_path: Path, capsys) -> None:

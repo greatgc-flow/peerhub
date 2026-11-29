@@ -256,6 +256,55 @@ def _account_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[s
     return failure
 
 
+def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, workspace: str | Path) -> None:
+    """`stream_budget` when the session this ask used is now at or above its resumed-turn budget: the next resume of
+    it is refused (sync P1), so the caller learns it one turn ahead."""
+    from peerhub.extensions.adapters.profiles import DEFAULT_STREAM_BUDGET, stream_budget
+    from peerhub.extensions.stream_health import reuse_count
+    session: object = result.get("session")
+    handle: object = cast(dict[str, Any], session).get("handle") if isinstance(session, dict) else None
+    if not isinstance(handle, str) or getattr(target, "stateless", False):
+        return
+    try:
+        budget = stream_budget(workspace)
+    except (OSError, ValueError):
+        budget = DEFAULT_STREAM_BUDGET
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        turns = reuse_count(conn, handle)
+    if turns is not None and turns >= budget:
+        result["stream_budget"] = {"resumed_turns": turns, "turn_budget": budget}
+
+
+_PER_ATTEMPT_METADATA = ("workspace_head", "allow_heavy")  # facts of one attempt, not of the request's identity
+
+
+def _refuse_heavy_resume(read_store: Callable[[], Any], target: RuntimeTarget, peer_id: str, sid: str,
+                         generation: str | None, selector: str, workspace: str | Path) -> None:
+    """Sync P1: refuse before any provider call a resume of the session dispatch would select when it is at or above
+    the resumed-turn budget. Recovery and selector errors keep their own precedence, so they skip this check."""
+    from peerhub.extensions.adapters.profiles import DEFAULT_STREAM_BUDGET, stream_budget
+    from peerhub.extensions.bridge_errors import SessionBridgeError
+    from peerhub.extensions.stream_health import StreamHeavyError, heavy_turns
+    try:
+        budget = stream_budget(workspace)
+    except (OSError, ValueError):
+        budget = DEFAULT_STREAM_BUDGET
+    with storage_errors(), read_store() as conn:
+        conn.row_factory = sqlite3.Row
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"bridge_session_history", "bridge_deliveries"} <= tables or Bridge.has_unsettled_delivery(conn, peer_id, sid):
+            return
+        try:
+            handle = Bridge.preview_session(conn, tables, target, peer_id, sid, generation, selector, None)
+        except SessionBridgeError:
+            return
+        turns = heavy_turns(conn, handle, budget)
+    if turns is not None:
+        raise StreamHeavyError(
+            f"session on stream {sid!r} has {turns}/{budget} resumed turns; start fresh with a handoff "
+            f"(--fresh --stream NEW --query-file HANDOFF.md) or pass --allow-heavy to resume anyway")
+
+
 def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | None = None,
                      **options: Any) -> CliRuntimeTarget | ApiRuntimeTarget:
     """Resolve the local runtime settings shared by asks and batch previews."""
@@ -277,7 +326,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         model: str | None = None, effort: str | None = None, timeout_s: float = 60,
         profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
         add_dirs: Sequence[str | Path] = (),
-        task_class: str | None = None, expect_paths: Sequence[str] = (),
+        task_class: str | None = None, expect_paths: Sequence[str] = (), allow_heavy: bool = False,
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None,
         on_output: Callable[[str], None] | None = None,
@@ -378,6 +427,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             prompt_metadata["task_class"] = task_class  # profile stats compare asks of one class
         if expect_paths:
             prompt_metadata["expect_paths"] = list(expect_paths)
+        if allow_heavy:
+            prompt_metadata["allow_heavy"] = True  # the HEAVY guard was overridden (sync P1)
         generation_path = db.parent / "workspace.generation"
         identity_metadata = {"adapter_fingerprint": target.fingerprint(),
                              "workspace_generation": generation_path.read_text(encoding="utf-8") if generation_path.is_file() else None}
@@ -392,10 +443,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 _refuse_second_ask(conn, target, sid, author, key)
                 if previous is not None:
                     previous_metadata = json.loads(previous["metadata_json"])
-                    base_metadata = {k: v for k, v in previous_metadata.items() if k not in ("session_selector", *identity_metadata)}
+                    base_metadata = {k: v for k, v in previous_metadata.items()
+                                     if k not in ("session_selector", *_PER_ATTEMPT_METADATA, *identity_metadata)}
                     stored_binding = base_metadata.pop("binding", None)
                     # the same request repeats its options (add_dirs, task_class, expect_paths); other options conflict
-                    expected_base = {k: v for k, v in prompt_metadata.items() if k not in ("binding", "session_selector")}
+                    expected_base = {k: v for k, v in prompt_metadata.items()
+                                     if k not in ("binding", "session_selector", *_PER_ATTEMPT_METADATA)}
                     if previous["kind"] != "prompt" or json.loads(previous["body_json"]) != prompt or json.loads(previous["targets_json"]) != [peer_id] or base_metadata != expected_base:
                         raise IdempotencyConflictError(f"request {rid!r} conflicts with its stored identity")
                     stored_selector = previous_metadata.get("session_selector")
@@ -427,6 +480,23 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()
+        if settled is None and not dry_run and not getattr(target, "stateless", False):
+            if previous is not None:  # a retry keeps the stored facts, so the record payload stays the same
+                stored = json.loads(previous["metadata_json"])
+                for fact in _PER_ATTEMPT_METADATA:
+                    if fact in stored:
+                        prompt_metadata[fact] = stored[fact]
+                    else:
+                        prompt_metadata.pop(fact, None)
+            else:
+                from peerhub.extensions.stream_health import workspace_head
+                head = workspace_head(workspace or Path.cwd())
+                if head is not None:
+                    prompt_metadata["workspace_head"] = head  # diag health compares it with the HEAD now (#522)
+        if (settled is None and previous is None and selector != "fresh" and not allow_heavy and has_store_data
+                and not getattr(target, "stateless", False)):
+            _refuse_heavy_resume(read_store, target, peer_id, sid, identity_metadata["workspace_generation"], selector,
+                                 workspace or Path.cwd())
         if dry_run:
             session_handle = None
             stream_exists = False
@@ -589,6 +659,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             result["task_effects"] = "unverified"
         _mark_denied_empty(result, peer_id)
         _mark_progress(result, rec.record_id)
+        _add_stream_budget(result, db, target, workspace or Path.cwd())
         if not terminal and not refused:
             # Operation timing is activity evidence, never manufactured provider usage/quota.
             from peerhub.extensions.observation import ObservationStore

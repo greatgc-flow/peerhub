@@ -124,12 +124,47 @@ def _os_reason(exc: BaseException) -> str:
     return str(exc.strerror or type(exc).__name__).lower() if isinstance(exc, OSError) else str(exc)
 
 
+def targets_manifest(prompt_file: str | Path, targets: Sequence[str], *, batch_id: str, store_dir: str | Path,
+                     task_class: str | None = None, timeout_s: float | None = None) -> list[Task]:
+    """The one-command consultation (#523): one fresh read-only task per `PEER[:PROFILE]`, each in its own empty
+    directory `<store dir>/work/batch/<batch-id>/<task-id>` (created when missing), through the manifest validator."""
+    _check_id("batch_id", batch_id)
+    root = (Path(store_dir) / "work" / "batch").resolve()
+    rows: list[dict[str, Any]] = []
+    for target in targets:
+        peer, _, profile = target.partition(":")
+        if not peer.strip() or (":" in target and not profile.strip()):
+            raise ManifestError(f"--to needs PEER or PEER:PROFILE, got {target!r}")
+        task_id = profile or peer
+        workspace = (root / batch_id / task_id).resolve()
+        if workspace.parent.parent != root:  # the ID pattern admits `.` and `..`
+            raise ManifestError(f"task {task_id}: its directory {workspace} is outside {root}")
+        row: dict[str, Any] = {"task_id": task_id, "peer": peer, _PROMPT_FILE_KEY: str(Path(prompt_file).resolve()),
+                               "workspace": str(workspace)}
+        if profile:
+            row["profile"] = profile
+        if task_class is not None:
+            row["class"] = task_class
+        if timeout_s is not None:
+            row["timeout_s"] = timeout_s
+        rows.append(row)
+    tasks = parse_manifest({"tasks": rows}, base=Path.cwd(), batch_id=batch_id)
+    for task in tasks:
+        cast(Path, task.workspace).mkdir(parents=True, exist_ok=True)
+    return tasks
+
+
 def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
     path = Path(path)
     try:
         doc: Any = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise ManifestError(f"cannot read manifest {path}: {_os_reason(exc)}") from exc
+    return parse_manifest(doc, base=path.parent, batch_id=batch_id)
+
+
+def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
+    """Validate a manifest document; relative prompt files resolve against `base`."""
     if not isinstance(doc, dict) or set(cast(dict[str, Any], doc)) != {"tasks"} or not isinstance(doc["tasks"], list):
         raise ManifestError('manifest must be {"tasks": [...]}')
     rows = cast(list[Any], doc["tasks"])
@@ -156,7 +191,7 @@ def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
         else:
             try:
                 file = Path(row[_PROMPT_FILE_KEY])
-                file = file if file.is_absolute() else path.parent / file
+                file = file if file.is_absolute() else base / file
                 if file.stat().st_size > PROMPT_FILE_CAP:
                     raise ManifestError(f"task {tid}: {_PROMPT_FILE_KEY} exceeds {PROMPT_FILE_CAP} bytes")
                 prompt = file.read_text(encoding="utf-8-sig")

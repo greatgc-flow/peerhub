@@ -104,7 +104,7 @@ def test_help_profile_check_ok_and_uppercase_list_headers(tmp_path, monkeypatch,
     assert "Compare configured profile model IDs" in check_help
 
     monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: None)
-    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles: [
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2099-01-01T00:00:00Z", "stale": False} for p in profiles
     ])
     code, out, _ = _run(capsys, "profile", "check")

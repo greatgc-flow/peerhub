@@ -53,6 +53,12 @@ def _cc_context(events: list[dict[str, Any]], result: dict[str, Any]) -> dict[st
     return {"tokens": sum(parts), "window": window} if sum(parts) and window else None
 
 
+def _ag_context(envelope: dict[str, Any]) -> dict[str, int] | None:
+    """{tokens} of the last model call of an ag turn (#524), from the adapter's flattened result; agy reports no window."""
+    tokens: object = envelope.get("last_call_input_tokens")
+    return {"tokens": tokens} if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0 else None
+
+
 def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
     """Project only provider-native token counters; never retain event text or opaque IDs.
 
@@ -131,6 +137,6 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
         return {"schema_version": 1, "scope": scope, "source": source, "reported": {}, "normalized": {},
                 "coverage": {"state": "UNSUPPORTED", "reason": "no_allowlisted_counters"}}
     normalized = normalize_provider_usage(kind, reported)
-    context = _cc_context(events, envelope) if kind == "cc" else None
+    context = _cc_context(events, envelope) if kind == "cc" else _ag_context(envelope) if kind == "ag" else None
     return {"schema_version": 1, "scope": scope, "source": source, "reported": reported, "normalized": normalized,
             "coverage": {"state": "MEASURED", "reason": None}, **({"context": context} if context else {})}
