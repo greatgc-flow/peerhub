@@ -15,7 +15,7 @@ from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
 from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
 from peerhub.core import load_limits
-from peerhub.core.peer_kinds import BUILTIN_PEER_LABELS
+from peerhub.core.peer_kinds import BUILTIN_PEER_LABELS, TASK_CLASSES
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -44,6 +44,10 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
     ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
                             help="cx with --writable only: another existing directory the lane may write (repeatable; codex --add-dir)")
+    ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
+                            help="Task class recorded with the ask, so profile stats compare like with like")
+    ask_parser.add_argument("--expect-paths", action="append", default=[], metavar="GLOB",
+                            help="With --writable: report changed files matching no GLOB as scope_breach (repeatable)")
     ask_parser.add_argument("--timeout-seconds", type=float, default=600,
                             help="Abort after this many seconds (default %(default)s); long asks: 1800-3600, ag up to 7200")
     ask_parser.add_argument("--silence-timeout-seconds", type=float, default=None,
@@ -318,6 +322,7 @@ def run_ask(args: argparse.Namespace) -> int:
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
                      profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir,
+                     task_class=args.task_class, expect_paths=args.expect_paths,
                      timeout_s=args.timeout_seconds, max_bytes=args.max_output_bytes,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
                      on_output=show_output if text_output else None, on_stream_budget=show_budget_warning,
@@ -373,6 +378,9 @@ def run_ask(args: argparse.Namespace) -> int:
                                                        ag_command_denied=ag_command_denied)
             guidance_entry = get_guidance(guidance_code, db_path=args.db, stream_id=sid,
                                           ag_command_denied=ag_command_denied)
+    if isinstance(ask_id := result.get("requested_record_id"), str):
+        from peerhub.cli.profile_stats import outcome_command
+        result["outcome_command"] = outcome_command(ask_id)  # how to record whether the result was used
     if args.final_only:
         _print_final_result(result)
     elif args.json:
@@ -391,6 +399,14 @@ def run_ask(args: argparse.Namespace) -> int:
     if not args.json and not args.final_only and isinstance(changes, dict):
         if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
             print(changed, file=sys.stderr)  # #515
+    breach: object = result.get("scope_breach")
+    if not args.json and not args.final_only and isinstance(breach, dict):
+        breach = cast(dict[str, Any], breach)
+        if breach.get("count"):
+            from peerhub.core.text import clean_text
+            shown = ", ".join(clean_text(str(path)) for path in cast(list[object], breach.get("files") or [])[:5])
+            print(f"scope breach: {breach['count']} file{'s' if breach['count'] != 1 else ''} outside --expect-paths ({shown})",
+                  file=sys.stderr)
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
         hint = render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}"

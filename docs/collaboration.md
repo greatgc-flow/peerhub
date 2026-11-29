@@ -19,14 +19,78 @@ Each is optional. Adopt the ones whose cost you can see paying back. `peerhub ex
 - **Brief = role + task.** Keep the task's title, acceptance criteria, inputs and owned files in a task record. The
   brief names the role and the task id, and the peer loads its role file, the current state and a bounded slice of
   the record itself (a few KB). Never paste history or ledgers into a brief.
-- **Readiness gate before work.** Open a lane with a few questions that test knowledge (K), context (C) and
-  direction (D). Grade the answers and send the work turn only on PASS. Allow one correction on FAIL and stop after
-  a second FAIL. A lane that misunderstood the task costs more than the gate.
+- **Sync before work, by tier.** Before a writable lane works, it restates the state and the goal with sources and
+  asks what is unclear (see [sync](#sync-before-work)). Short read-only work pays only a few lines. A lane that
+  misunderstood the task costs more than the sync.
 - **Same task, same stream.** Follow-ups on one task resume its stream: a fresh session's orientation costs far more
   input than a follow-up. A new task, or an independent vote, gets a new stream.
 - **Packets for read-only reviewers.** A reviewer without tools (ag in plan mode, an API peer) gets the material
   inline, under a size limit (about 25 KB), and the brief says "READ-ONLY. No tools; answer in chat." A code review
   packet carries the diff or the full file, never a prose summary of it.
+
+## Route by task class
+
+The largest cost is a peer exploring inside one turn: every tool call resends the context, so a single exploring ask
+reaches millions of input tokens while an inline packet costs 10-30k. Pick the tier, seat and delivery by the kind of
+work, and record the class with `--class` so `peerhub profile stats --class C` compares like with like.
+
+| Class (`--class`) | Tier | First seat → fallback | Delivery | Stream |
+|---|---|---|---|---|
+| `vote`, short `review` | T0 | ag.standard or ag.argon → cx.standard | inline packet, "READ-ONLY. No tools; answer in chat." | fresh one-shot |
+| hard `review`, design opinion | T0 | cx.astra; ag.carbon when a slow reply is fine | inline packet or repository access | fresh one-shot |
+| `lookup`, `plan` | T1 | cx.astra → cx.standard for mechanical work | pack (≤8 KB), "open at most N files" | one stream per task |
+| `implement` | T2 | cx.astra → cx.effort | brief card, pack, own worktree, `--expect-paths` | one stream per task; follow-ups resume |
+| release, owner data | T3 | as T2, plus a cross-family review of the diff | brief card | as T2 |
+
+Deep-effort profiles (cx.deepthink, ag.effort) spend minutes and hidden output; use them only where your own
+`profile stats --class` shows a gain. After a T2 or T3 work turn, record the result with the `mark:` command the
+receipt prints (`peerhub outcome <id> accepted|rejected|retried`), so accepted results can be counted per profile.
+
+## Sync before work
+
+**Brief card** (the lead): GOAL (and why); STATE (what is true now, with sources); DONE-WHEN (a command or test);
+GRANT (`NONE` or the writable roots, matching `--writable`, `-w` and `--add-dir`); MUST-CITE (dimensions the reply
+must source, such as the governing issue or the files to change); PROBE (one decision question to answer from the
+sources); CONTEXT (a pack ≤8 KB, or a packet ≤12 KB for a peer without tools). Keep the brief under 16 KB.
+
+**T1, inline**: the reply opens with up to three `ASSUMPTIONS[n]:` lines and `QUESTIONS[n]:` (or `QUESTIONS: NONE`),
+then answers. Nothing pauses.
+
+**T2 and T3, a sync turn first** (read-only, on the stream the work will use):
+
+```text
+SYNC
+GOAL: <one line> [source]
+STATE[1]: <fact> [file:line | issue | commit]
+DONE-WHEN: <the check> [source]
+CITE[<dimension>]: <claim> [source]
+SCOPE: NONE | WRITE:<root,...>
+PLAN[1]: <step>
+PROBE: <answer> [source]
+QUESTIONS[1]: <question>      (or QUESTIONS: NONE)
+NEED[1]: <missing context>    (or NEED: NONE)
+```
+
+The lead checks that SCOPE equals the grant and that every MUST-CITE dimension has a source, then reads STATE, PLAN,
+PROBE and the questions. It accepts, clarifies once on the same stream, or stops and rewrites the brief. An uncited
+line counts as a question. The work turn resumes the same stream, so the sync context is cached. A peer without tools
+answers the sync alone first and gets the work packet after acceptance. Why there is no hidden answer key:
+[design record](design/sync-before-work-2026-11-29.md).
+
+**Handoff** (when a stream reaches its budget or changes hands, at most 2 KB): goal, state, done so far, open
+questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file.
+
+**Consultation in one manifest**: keep a reusable manifest with one fresh read-only task per seat, each with an empty
+workspace so the peer answers from the packet instead of exploring:
+
+```json
+{"tasks": [
+  {"task_id": "cx", "peer": "cx", "profile": "cx.astra", "prompt_file": "packet.md", "workspace": "empty-cx", "class": "review"},
+  {"task_id": "ag", "peer": "ag", "profile": "ag.carbon", "prompt_file": "packet.md", "workspace": "empty-ag", "class": "review"}
+]}
+```
+
+Run it with `peerhub batch run consult.json --batch-id <new id> --max-parallel 2 --responses`.
 
 ## Writing lanes
 
@@ -34,7 +98,8 @@ Each is optional. Adopt the ones whose cost you can see paying back. `peerhub ex
   workspaces), and let one integrator apply the results.
 - A writing lane can reply with a patch, or write only in its own lane folder (`--add-dir` for cx). The integrator
   reviews and applies it.
-- After a writable ask, read `workspace_changes` and compare it with what the lane claimed.
+- After a writable ask, read `workspace_changes` and compare it with what the lane claimed. With
+  `--expect-paths GLOB` (repeatable), files changed outside the task's globs come back as `scope_breach`.
 - Report "done" only after recounting the whole scope the task names, listing every exclusion and its reason.
 
 ## Reviews and votes
@@ -53,7 +118,8 @@ Each is optional. Adopt the ones whose cost you can see paying back. `peerhub ex
 
 ## Picking profiles
 
-Measure on your own work before relying on a profile. Two observations from downstream benchmarks, 2026-11-28:
+Measure on your own work before relying on a profile (`peerhub profile stats --class C`). Two observations from
+downstream benchmarks, 2026-11-28:
 
 - Short cross-family votes with the text inline: fast standard profiles answered as well as the strongest seats, at
   a fraction of the time. Strong reasoning profiles spent minutes and hidden output on the same answer.

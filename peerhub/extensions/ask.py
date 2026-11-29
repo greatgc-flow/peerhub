@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 from peerhub.extensions import workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
-from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, peer_kind
+from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, peer_kind
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED
 from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX as _ASK_KEY_PREFIX
@@ -266,11 +266,18 @@ def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | 
     return CliRuntimeTarget(kind, workspace, **options)
 
 
+def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> None:
+    """`--expect-paths`: the observed changes that match no expected glob (or `unavailable` when nothing was observed)."""
+    if expect_paths and "workspace_changes" in result:
+        result["scope_breach"] = workspace_changes.scope_breach(result["workspace_changes"], expect_paths)
+
+
 def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None = None,
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
         model: str | None = None, effort: str | None = None, timeout_s: float = 60,
         profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
         add_dirs: Sequence[str | Path] = (),
+        task_class: str | None = None, expect_paths: Sequence[str] = (),
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None,
         on_output: Callable[[str], None] | None = None,
@@ -291,6 +298,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         raise ValueError("profile/silence timeout/writable must be configured on an explicitly supplied runtime")
     if author == peer_id:
         raise ValueError("ask author and target peer must differ")
+    if task_class is not None and task_class not in TASK_CLASSES:
+        raise ValueError(f"unknown task class {task_class!r}; use one of {', '.join(TASK_CLASSES)}")
+    if expect_paths and not writable:
+        raise ValueError("--expect-paths needs --writable")
     # Resolve adapter configuration before any bootstrap/migration or prompt append.
     adapter_ref = None
     account_binding: AccountBinding | None = None
@@ -363,6 +374,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
         if added:
             prompt_metadata["add_dirs"] = added  # #517: what the lane was allowed to write besides its workspace
+        if task_class is not None:
+            prompt_metadata["task_class"] = task_class  # profile stats compare asks of one class
+        if expect_paths:
+            prompt_metadata["expect_paths"] = list(expect_paths)
         generation_path = db.parent / "workspace.generation"
         identity_metadata = {"adapter_fingerprint": target.fingerprint(),
                              "workspace_generation": generation_path.read_text(encoding="utf-8") if generation_path.is_file() else None}
@@ -379,7 +394,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     previous_metadata = json.loads(previous["metadata_json"])
                     base_metadata = {k: v for k, v in previous_metadata.items() if k not in ("session_selector", *identity_metadata)}
                     stored_binding = base_metadata.pop("binding", None)
-                    expected_base = {"runtime_kind": target.runtime_kind}
+                    # the same request repeats its options (add_dirs, task_class, expect_paths); other options conflict
+                    expected_base = {k: v for k, v in prompt_metadata.items() if k not in ("binding", "session_selector")}
                     if previous["kind"] != "prompt" or json.loads(previous["body_json"]) != prompt or json.loads(previous["targets_json"]) != [peer_id] or base_metadata != expected_base:
                         raise IdempotencyConflictError(f"request {rid!r} conflicts with its stored identity")
                     stored_selector = previous_metadata.get("session_selector")
@@ -406,6 +422,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=previous["record_id"])
                         if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
                             replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
+                        _add_scope_breach(replay, expect_paths)
                         return replay
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
@@ -551,6 +568,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     result.update(_read_delivery_result(conn, delivered, peer_id))
                     if not terminal and not refused and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
                         result["status"] = "delivered"
+        _add_scope_breach(result, expect_paths)
         result.update(bridge.delivery_details(result.get("delivery_id")))
         if isinstance(result.get("detail"), dict):
             for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message"):

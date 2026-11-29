@@ -47,6 +47,8 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
     with closing(sqlite3.connect(db)) as conn:
         metadata = json.loads(conn.execute("SELECT metadata_json FROM records WHERE kind='prompt' LIMIT 1").fetchone()[0])
     assert metadata["add_dirs"] == [root]
+    replay = ask_mod.ask(db, "cx", "two", workspace=repo, writable=True, add_dirs=[lane], stream_id="lane", request_id="a2")
+    assert replay["requested_record_id"] == second["requested_record_id"]  # a retry with the same roots replays
 
 
 def test_cli_rejects_add_dir_without_writable(tmp_path: Path, capsys) -> None:

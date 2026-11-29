@@ -78,4 +78,10 @@ def render_ask_receipt(ask_id: str | None, profile: str | None, metrics: Mapping
     tokens_in, tokens_out = (metric_cell(metrics.get(key)) for key in ("input_tokens", "output_tokens"))
     cache = metric_cell(metrics.get("cache_read_pct"), "%")
     pool = metric_cell(metrics.get("pool_delta_pp"), "pp")
-    return f"{ask_id or '-'} - {profile} - {wall} - tokens {tokens_in}/{tokens_out}/{cache} - {pool}"
+    receipt = f"{ask_id or '-'} - {profile} - {wall} - tokens {tokens_in}/{tokens_out}/{cache} - {pool}"
+    return f"{receipt} | mark: {outcome_command(ask_id)}" if ask_id else receipt
+
+
+def outcome_command(ask_id: str) -> str:
+    """How to record whether an ask's result was used (profile stats count accepted asks)."""
+    return f"peerhub outcome {ask_id} accepted|rejected|retried"

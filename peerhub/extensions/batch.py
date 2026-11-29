@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 
 from peerhub.core import load_limits
 from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
-from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES
+from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES
 from peerhub.core.shell import format_shell_command
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
@@ -45,6 +45,7 @@ _TASK_FIELDS = {
     "profile": "cc.standard",
     "writable": False,
     "timeout_s": DEFAULT_TIMEOUT_S,
+    "class": "review",
 }
 _KEYS = _TASK_FIELDS.keys()
 _PROMPT_CHOICE = f"exactly one of {_PROMPT_KEY} or {_PROMPT_FILE_KEY}"
@@ -80,6 +81,7 @@ class Task:
     profile: str | None
     writable: bool
     timeout_s: float
+    task_class: str | None = None
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -174,7 +176,10 @@ def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
         ws = row.get("workspace")
         if ws is not None and (not isinstance(ws, str) or not ws.strip()):
             raise ManifestError(f"task {tid}: workspace must be a non-empty string")
-        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout)))
+        task_class = row.get("class")
+        if task_class is not None and task_class not in TASK_CLASSES:
+            raise ManifestError(f"task {tid}: class must be one of {', '.join(TASK_CLASSES)}")
+        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout), task_class))
     return tasks
 
 
@@ -317,6 +322,8 @@ def default_argv_builder(t: Task, *, stream: str, request_id: str, db: str, quer
         argv += ["-w", str(t.workspace)]
     if t.writable:
         argv.append("--writable")
+    if t.task_class:
+        argv += ["--class", t.task_class]
     return argv
 
 

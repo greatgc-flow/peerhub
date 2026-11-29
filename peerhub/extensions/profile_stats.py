@@ -12,6 +12,7 @@ import subprocess
 from typing import Any, Iterable, Mapping, cast
 
 from peerhub.core.connection import create_connection
+from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.core.models import utc_now_iso
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors
@@ -58,7 +59,8 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None) -> Iterable[sqlite3.
     columns = {r[1] for r in conn.execute("PRAGMA table_info(bridge_deliveries)")}
     joins: list[str] = []
     fields = ["r.record_id", "r.created_at", "json_extract(r.targets_json,'$[0]') AS peer",
-              "json_extract(r.metadata_json,'$.binding') AS binding"]
+              "json_extract(r.metadata_json,'$.binding') AS binding",
+              "json_extract(r.metadata_json,'$.task_class') AS task_class"]
     if columns:
         joins.append("LEFT JOIN bridge_deliveries d ON d.delivery_id=(SELECT delivery_id FROM bridge_deliveries "
                      "WHERE record_id=r.record_id AND peer_id=json_extract(r.targets_json,'$[0]') ORDER BY attempt DESC LIMIT 1)")
@@ -121,7 +123,8 @@ def ask_measurements(db: str, ask_id: str | None = None) -> Iterable[dict[str, A
             yield dict(ask_id=row["record_id"], peer=row["peer"], profile=profile, model=model, effort=effort,
                        mode=session.get("mode"), wall_seconds=elapsed / 1e9 if type(elapsed) is int and elapsed >= 0 else None,
                        **tokens, cache_read_pct=cache_share(tokens["cache_read_tokens"], tokens["prompt_tokens"]),
-                       pool_delta_pp=row["pool_delta_pp"], pool_id=row["pool_id"], outcome=row["outcome"], measured_at=stamp)
+                       pool_delta_pp=row["pool_delta_pp"], pool_id=row["pool_id"], outcome=row["outcome"], measured_at=stamp,
+                       task_class=row["task_class"])
 
 
 def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -172,9 +175,13 @@ def _stamp(stamp: datetime) -> str:
     return stamp.isoformat().replace("+00:00", "Z")
 
 
-def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
+                       task_class: str | None = None) -> list[dict[str, Any]]:
+    """Per-profile aggregates; with `task_class`, only asks recorded with that class (`ask --class`)."""
     cohorts: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in ask_measurements(db):
+        if task_class is not None and row["task_class"] != task_class:
+            continue
         if row["profile"] is not None:
             cohorts[row["profile"]].append(row)
     benchmarks = _benchmarks(workspace)
