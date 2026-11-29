@@ -1,0 +1,184 @@
+"""Git change evidence for a writable ask: which files differ in its workspace after the ask (#515).
+
+A before/after snapshot of `git status` plus content hashes of the listed files, scoped to the ask's workspace.
+It reports observed differences, not their author: another writer in the same tree during the ask also shows up,
+so batches keep writable workspaces apart. Read-only Git commands only; no staging, stash or checkout.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+from pathlib import Path
+from typing import Any, cast
+
+from peerhub.core.text import clean_text
+
+GIT_TIMEOUT_S = 10.0
+MAX_HASHED_FILES = 2000  # files hashed per snapshot; the rest compare by status only and mark the evidence partial
+MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
+MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
+SHOWN_FILES = 50  # changed files listed in a result
+_GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+_INHERITED_GIT = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}  # the workspace, not the caller's repository
+
+Entry = tuple[str, str | None, bool]  # (XY status code, sha256 or None, hash skipped by a limit)
+Snapshot = dict[str, Any]
+
+
+def _git(workspace: Path, *args: str) -> bytes | None:
+    try:
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=workspace, capture_output=True,
+                              timeout=GIT_TIMEOUT_S, check=False,
+                              env={**{k: v for k, v in os.environ.items() if k.upper() not in _INHERITED_GIT}, **_GIT_ENV})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _status_paths(raw: bytes) -> list[tuple[str, str]]:
+    """(XY code, root-relative path) from `git status --porcelain=v2 -z`. `?` marks an untracked file; the source of a
+    rename is listed as deleted, so both ends of `git mv` show."""
+    tokens = raw.split(b"\0")
+    entries: list[tuple[str, str]] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i].decode("utf-8", "surrogateescape")
+        i += 1
+        if not token:
+            continue
+        kind = token[0]
+        if kind == "?":
+            entries.append(("?", token[2:]))
+        elif kind == "1":
+            parts = token.split(" ", 8)
+            if len(parts) == 9:
+                entries.append((parts[1], parts[8]))
+        elif kind == "2":
+            parts = token.split(" ", 9)
+            origin = tokens[i].decode("utf-8", "surrogateescape") if i < len(tokens) else ""
+            i += 1
+            if len(parts) == 10:
+                entries.append((parts[1], parts[9]))
+                if "R" in parts[1] and origin:
+                    entries.append(("D.", origin))
+        elif kind == "u":
+            parts = token.split(" ", 10)
+            if len(parts) == 11:
+                entries.append(("u" + parts[1], parts[10]))  # unmerged: XY names the merge sides, not the worktree
+    return entries
+
+
+def _inside(root: str, path: Path) -> bool:
+    """The real path stays under the root: a directory replaced by a link or junction is never followed."""
+    real = os.path.realpath(path)
+    return os.path.normcase(real).startswith(os.path.normcase(root.rstrip("\\/") + os.sep))
+
+
+def _bounded_digest(path: Path, allowance: int) -> tuple[str | None, int]:
+    """(SHA-256 or None when the file is larger than `allowance`, also if it grew meanwhile; bytes actually read)."""
+    digest, size = hashlib.sha256(), 0
+    try:
+        with path.open("rb") as handle:
+            while chunk := handle.read(min(1024 * 1024, allowance + 1 - size)):
+                size += len(chunk)
+                if size > allowance:
+                    return None, size
+                digest.update(chunk)
+    except OSError:
+        return None, size  # bytes read before the error still count
+    return digest.hexdigest(), size
+
+
+def snapshot(workspace: str | Path) -> Snapshot | None:
+    """The workspace's Git status and file hashes, or None outside a Git work tree or when Git fails."""
+    ws = Path(workspace)
+    top = _git(ws, "rev-parse", "--show-toplevel")
+    raw = _git(ws, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
+    if top is None or raw is None:
+        return None
+    root = Path(top.decode("utf-8", "surrogateescape").rstrip("\r\n"))
+    real_root = os.path.realpath(root)
+    head = _git(ws, "rev-parse", "--verify", "-q", "HEAD")
+    entries: dict[str, Entry] = {}
+    hashed = budget = 0
+    partial = False
+    for code, path in _status_paths(raw):
+        digest, skipped = None, False
+        full = root / path
+        try:
+            if "D" in code and not code.startswith("u"):
+                pass
+            elif full.is_symlink():
+                digest = "link:" + os.readlink(full)  # a retargeted link changes without following it
+            elif full.is_file() and _inside(real_root, full):
+                allowance = min(MAX_HASH_BYTES, MAX_TOTAL_HASH_BYTES - budget)
+                if hashed >= MAX_HASHED_FILES or allowance <= 0 or full.stat().st_size > allowance:
+                    skipped = partial = True  # never opened: the count or byte budget is spent
+                else:
+                    digest, size = _bounded_digest(full, allowance)
+                    budget += size  # every byte read counts, also for a file that grew past the allowance
+                    if digest is None:
+                        skipped = partial = True
+                    else:
+                        hashed += 1
+        except OSError:
+            skipped = partial = True
+        entries[path] = (code, digest, skipped)
+    return {"head": head.decode("ascii", "replace").strip() if head else None, "entries": entries, "partial": partial}
+
+
+def _change(before: Entry | None, after: Entry | None) -> str:
+    if after is None:
+        return "deleted" if before is not None and before[0] == "?" else "restored"  # clean (back to HEAD) after
+    code = after[0]
+    if code.startswith("u"):
+        return "modified"  # an unresolved merge conflict whose worktree file changed
+    if len(code) == 2 and code[1] == "D":  # deleted in the worktree, whatever the index holds (for example `AD`)
+        return "deleted"
+    if code == "?" or "A" in code or (("R" in code or "C" in code) and before is None):
+        return "added" if before is None or before[0] != code else "modified"
+    if "D" in code:
+        return "deleted"
+    return "modified"
+
+
+def _differs(before: Entry | None, after: Entry | None) -> bool:
+    if before is None or after is None:
+        return before != after
+    if before[2] or after[2]:  # a hash skipped by a limit: compare the status only
+        return before[0] != after[0]
+    return before[:2] != after[:2]
+
+
+def changes(before: Snapshot | None, after: Snapshot | None) -> dict[str, Any]:
+    """Files whose status or content differ between the two snapshots, with a one-line `summary`."""
+    if before is None or after is None:
+        return {"status": "unavailable"}
+    old, new = before["entries"], after["entries"]
+    changed = sorted(path for path in set(old) | set(new) if _differs(old.get(path), new.get(path)))
+    files = [{"path": path, "change": _change(old.get(path), new.get(path))} for path in changed]
+    result: dict[str, Any] = {"status": "observed", "count": len(files), "files": files[:SHOWN_FILES],
+                              "head_changed": before["head"] != after["head"],
+                              "partial": bool(before["partial"] or after["partial"] or len(files) > SHOWN_FILES)}
+    result["summary"] = summary(result)
+    return result
+
+
+def summary(evidence: object) -> str | None:
+    """One line for text output, such as `changed: 3 files (a.py, b.py, c.py)`; None when nothing was observed."""
+    if not isinstance(evidence, dict):
+        return None
+    evidence = cast(dict[str, Any], evidence)
+    if evidence.get("status") != "observed":
+        return None
+    count = int(evidence.get("count") or 0)
+    raw_files: object = evidence.get("files")
+    items: list[object] = cast(list[object], raw_files) if isinstance(raw_files, list) else []
+    files = [clean_text(str(cast(dict[str, Any], item).get("path"))) for item in items if isinstance(item, dict)]
+    partial = " (partial)" if evidence.get("partial") else ""
+    head = "; HEAD moved" if evidence.get("head_changed") else ""
+    if not count:
+        return f"changed: no files{partial}{head}"
+    shown = ", ".join(files[:5]) + (f" +{count - 5}" if count > 5 else "")
+    return f"changed: {count} file{'s' if count != 1 else ''} ({shown}){partial}{head}"

@@ -323,7 +323,8 @@ class CaRuntimeTarget(ApiRuntimeTarget):
         # The batch ids describe the ask process only (#374).
         env = {name: value for name, value in merged.items()
                if not name.upper().startswith(("ANTHROPIC_", "PEERHUB_BILLING_"))
-               and name.upper() not in (OA_KEY_ENV, GA_KEY_ENV, "PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK")}
+               and name.upper() not in (OA_KEY_ENV, GA_KEY_ENV, "PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK",
+                                           "PEERHUB_PEER", "PEERHUB_STREAM")}
         body = json.dumps({"model": self._model_id, "max_tokens": self.max_output_tokens,
                            "messages": [{"role": "user", "content": f"{CA_HEADER}\n\n{prompt}"}]}).encode("utf-8")
         proc = BoundedProcess([*base, "messages", "create", "--format", "json"], stdin=body, cwd=self._workspace, env=env,

@@ -684,3 +684,58 @@ def test_diag_shared_parent_keeps_consumers_when_alias_is_the_displayed_report(s
     rendered = render_view(report, width=140, profiles_by_pool=WEEKLY_PROFILES)
     line = next(line for line in rendered.splitlines() if line.startswith("cc   F-7D"))
     assert ("25%" if same_pool else "80%") in line
+
+
+def test_alias_report_of_a_shared_parent_keeps_the_stricter_fresh_cap():
+    # #504: cc reads C-7D at 5% and the alias a moment later at 80%; the stricter fresh reading caps F-7D.
+    common = _item("cc", "C-7D", .05, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    alias = _item("cc2", "C-7D", .8, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE - 2)
+    alias["resource_pool_ref"] = common["resource_pool_ref"]
+    child = _item("cc", "F-7D", .9, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    report = _report(common, alias, child)
+    rows = _rows(report, WEEKLY_PROFILES)
+    assert rows[common["resource_pool_ref"]]["left_pct"] == 5
+    assert rows[child["resource_pool_ref"]]["limited_by"] == common["resource_pool_ref"]
+    assert rows[child["resource_pool_ref"]]["health"]["state"] == "low"
+    line = next(line for line in render_view(report, width=140, profiles_by_pool=WEEKLY_PROFILES).splitlines()
+                if line.startswith("cc   F-7D"))
+    assert "5%" in line and "80%" not in line
+
+
+def test_alias_report_of_the_weekly_pool_keeps_a_measured_short_gate():
+    # #504: a newer alias report of the same weekly pool must not erase the short window's measured gate.
+    short = _item("cc", "C-5H", .15, span=SHORT, elapsed=HOUR, age=FRESH_AGE)
+    weekly = _item("cc", "C-7D", .5, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    profiles = dict.fromkeys(("C-5H", "C-7D"), ["cc.standard"])
+    before = _rows(_report(short, weekly), profiles)[weekly["resource_pool_ref"]]
+    alias = _item("cc2", "C-7D", .5, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE - 1)
+    alias["resource_pool_ref"] = weekly["resource_pool_ref"]
+    after = _rows(_report(short, weekly, alias), profiles)[weekly["resource_pool_ref"]]
+    assert before["action"] == "rest" and before["binding"] == "C-5H"
+    assert (after["action"], after["binding"]) == (before["action"], before["binding"])
+
+
+def test_alias_report_of_the_weekly_pool_stays_the_short_windows_parent():
+    # #504: plan parentage is per account scope, so an alias weekly report is still the 5H window's parent.
+    short = _item("cc", "C-5H", .6, span=SHORT, elapsed=HOUR, age=FRESH_AGE)
+    alias = _item("cc2", "C-7D", .5, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    alias["resource_pool_ref"] = "quota:cc:C-7D"
+    rows = _rows(_report(short, alias))
+    assert rows[short["resource_pool_ref"]]["parent"] == "C-7D"
+
+
+def test_a_reading_past_its_reset_never_wins_as_the_stricter_one():
+    # #504: an alias reading from the previous window (reset passed) loses to a newer measurement of the new window.
+    old = _item("cc2", "C-7D", 0.0, span=WEEK, elapsed=WEEK + HOUR, age=FRESH_AGE)
+    old["resource_pool_ref"] = "quota:cc:C-7D"
+    new = _item("cc", "C-7D", .95, span=WEEK, elapsed=HOUR, age=FRESH_AGE - 2)
+    assert _rows(_report(old, new))["quota:cc:C-7D"]["left_pct"] == 95
+
+
+def test_a_relative_reset_that_passed_never_wins_as_the_stricter_one():
+    # #504: the same as an absolute reset, for a reading that carries reset_in_seconds.
+    old = _item("cc2", "C-7D", 0.0, span=WEEK, elapsed=WEEK / 2, age=60)
+    old["resource_pool_ref"] = "quota:cc:C-7D"
+    old["payload"] = {"remaining_fraction": 0.0, "reset_in_seconds": 10}
+    new = _item("cc", "C-7D", .95, span=WEEK, elapsed=HOUR, age=30)  # newer than the expired reading
+    assert _rows(_report(old, new))["quota:cc:C-7D"]["left_pct"] == 95

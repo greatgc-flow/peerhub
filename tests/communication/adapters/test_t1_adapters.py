@@ -476,12 +476,12 @@ def test_delivery_details_tolerate_execution_metadata_without_env_scrubbed(mk, b
     assert (details["ag_transport"], details["ag_transport_source"], details["ag_cli_version"]) == ("argv", "help", None)
 
 
-def test_ag_fail_closed_without_writable(mk):
-    """#140: ag without writable=True fails closed with PrespawnError before spawning."""
+def test_ag_without_writable_spawns_in_plan_mode(mk):
+    """#512: ag without writable=True runs in agy's plan mode instead of failing before spawn (#140)."""
     a = mk("ag", writable=False)
-    with pytest.raises(PrespawnError, match="ag execution requires --writable"):
-        drain(a.deliver("s", rec("hello"), []))
-    assert calls(mk.log) == []
+    drain(a.deliver("s", rec("hello"), []))
+    (call,) = calls(mk.log)
+    assert call["argv"][call["argv"].index("--mode") + 1] == "plan"
 
 
 def test_cx_tool_only_turn_and_narration_segregation():

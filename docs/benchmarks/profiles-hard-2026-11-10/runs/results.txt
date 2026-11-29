@@ -31,3 +31,5 @@ cx-astra62-high-r3 37s SCORE 100/100
 ag-neon-medium SCORE 98/100
 ag-neon-high SCORE 100/100
 ag-neon-xhigh SCORE 100/100 (383s)
+ag-carbon-medium 368s SCORE 100/100 (2026-11-29, agy 1.5.20)
+ag-carbon-high 389s SCORE 100/100 (2026-11-29, agy 1.5.20)

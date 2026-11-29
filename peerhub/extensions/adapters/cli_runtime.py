@@ -9,6 +9,7 @@ interrupt/steer are unsupported.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -40,6 +41,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+PEER_ENV = "PEERHUB_PEER"  # peer CLI kind (cc, cx or ag) of a process started by `peerhub ask` or `batch`
+STREAM_ENV = "PEERHUB_STREAM"  # its conversation stream
+
+
 class CliRuntimeTarget:
     """RuntimeTarget over one vendor CLI. `command` overrides binary resolution (tests use python fake CLIs)."""
 
@@ -52,9 +57,17 @@ class CliRuntimeTarget:
                  command: Sequence[str] | None = None, timeout_s: float = DEFAULT_TIMEOUT_S, max_bytes: int = DEFAULT_MAX_BYTES,
                  env_extra: Mapping[str, str] | None = None, extra_secrets: Iterable[str] = (),
                  on_output: Callable[[str], None] | None = None,
-                 account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False) -> None:
+                 account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
+                 add_dirs: Iterable[str | Path] = ()) -> None:
         if kind not in registry.SPECS:
             raise ValueError(f"unknown provider kind {kind!r}")
+        roots = [str(Path(d).resolve()) for d in add_dirs]
+        if roots and (kind != "cx" or not writable):
+            raise ValueError("--add-dir needs a writable cx ask")
+        missing = [d for d in roots if not Path(d).is_dir()]
+        if missing:
+            raise ValueError(f"--add-dir is not an existing directory: {missing[0]}")
+        self.add_dirs: tuple[str, ...] = tuple(dict.fromkeys(roots))
         if account is not None and kind not in ("cc", "cx"):
             raise PrespawnError("account isolation supports cc/cx only; ag authentication lives in the OS keyring")
         if silence_timeout_s is not None and (not math.isfinite(silence_timeout_s) or silence_timeout_s <= 0):
@@ -93,7 +106,8 @@ class CliRuntimeTarget:
         self._env_extra = dict(env_extra or {})
         self._extra_secrets = tuple(extra_secrets)
         # #374: batch ids describe the ask process only; a nested ask made by the provider is not a task of that batch.
-        unset = {name.upper() for name in env_unset} | {"PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK"}
+        # #514: the peer markers are set per delivery; probes and nested asks never inherit the caller's.
+        unset = {name.upper() for name in env_unset} | {"PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK", PEER_ENV, STREAM_ENV}
         self._env_unset = unset
         merged = {**self._parent_env, **self._env_extra}
         self._child_env: dict[str, str] | None = (
@@ -162,9 +176,9 @@ class CliRuntimeTarget:
         return common.probe_cli(base, args, env=self._env, cwd=self._workspace, timeout_s=timeout_s, max_bytes=self._max_bytes)
 
     def validate_execution_policy(self) -> None:
-        """Fail closed before execution when the provider CLI cannot enforce the requested write policy (#140)."""
-        if self.runtime_kind == "ag" and not self._writable:
-            raise ag.AgRequiresWritableError()
+        """Fail closed before execution when the provider CLI cannot honour the requested write policy.
+
+        Every built-in CLI has a read-only mode: cc and cx sandboxes, ag's plan mode (#512)."""
 
     # ---- discovery (LIVE-004/005): never spends model tokens
     def discover(self, timeout_s: float = 20.0) -> dict[str, Any]:
@@ -213,6 +227,8 @@ class CliRuntimeTarget:
         binding = f"{self._profile}/{binding}" if self._profile is not None else binding
         # The provider cwd and write mode decide whether a native session may be reused; keep the path itself out of Records.
         scope = f"{os.path.normcase(str(Path(self._workspace).resolve()))}|{'w' if self._writable else 'r'}"
+        if self.add_dirs:  # #517: other writable roots are part of what a resumed session may do
+            scope += "|add:" + "|".join(os.path.normcase(d) for d in self.add_dirs)
         if self._account is not None:
             scope += f"|acct:{self._account.slot_id}"
         return f"{binding}#{hashlib.sha256(scope.encode('utf-8')).hexdigest()[:12]}"
@@ -317,6 +333,10 @@ class CliRuntimeTarget:
             stdin_payload: bytes | None = ag.encode_user_line(prompt)
         else:
             argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, vendor_session_id)]
+            if self.add_dirs:  # #517: `exec` takes --add-dir; `exec resume` takes the writable roots as config
+                extra: list[str] = (["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(self.add_dirs))]
+                         if vendor_session_id is not None else [arg for d in self.add_dirs for arg in ("--add-dir", d)])
+                argv[-2:-2] = extra
             stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
         try:
             check_argv(argv)
@@ -353,8 +373,10 @@ class CliRuntimeTarget:
             else:
                 display.mark_truncated()
 
+        # #514: mark the peer process so project hooks can tell it from the owner's own session.
+        peer_env = {**self._env, PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")}
         proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
-                              env=self._env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
+                              env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
                               silence_timeout_s=self._silence_timeout_s,
                               on_stdout=None if stream else parser.feed,
                               on_display=display_callback if self._on_output is not None else None)

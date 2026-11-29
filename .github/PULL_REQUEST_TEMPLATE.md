@@ -11,6 +11,7 @@
 
 ## Verification
 - [ ] Updated [NOW.md](../NOW.md) in this PR if the state or next steps changed.
+- [ ] Checked [what to update together](../docs/co-change.md) (docs, settings, requirements, lessons, guide, permissions).
 - [ ] Deterministic tests pass: `python -m pytest -q`
 - [ ] Static type check passes: `pyright`
 - [ ] Repo hygiene verified (no hardcoded absolute paths, all commands have examples)

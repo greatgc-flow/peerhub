@@ -7,11 +7,11 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-11-27.1"
-observed_at = "2026-11-27"
+defaults_revision = "2026-11-29.1"
+observed_at = "2026-11-29"
 
 [observed_versions]
-ag = "1.5.18"
+ag = "1.5.20"
 cc = "2.1.332"
 cx = "0.172.0"
 
@@ -142,7 +142,7 @@ card_checked = "2026-11-18"
 [profiles."ag.standard"]
 selection_mode = "pinned"
 model = "gemini-3.8-flash-low"
-source = "cli:agy.exe models@1.5.18 2026-11-27"
+source = "cli:agy.exe models@1.5.20 2026-11-29"
 checked = "2026-11-27"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
@@ -156,7 +156,7 @@ card_checked = "2026-11-27"
 selection_mode = "pinned"
 model = "gemini-3.8-flash-high"
 suggest = false
-source = "cli:agy.exe models@1.5.18 2026-11-27"
+source = "cli:agy.exe models@1.5.20 2026-11-29"
 checked = "2026-11-27"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
@@ -169,7 +169,7 @@ card_checked = "2026-11-27"
 [profiles."ag.deepthink"]
 selection_mode = "pinned"
 model = "claude-sonnet-5-5-high"
-source = "cli:agy.exe models@1.5.18 2026-11-27"
+source = "cli:agy.exe models@1.5.20 2026-11-29"
 checked = "2026-11-27"
 pools = ["3P-5H", "3P-7D"]
 pools_source = "unverified"
@@ -182,7 +182,7 @@ card_checked = "2026-11-27"
 [profiles."ag.argon"]
 selection_mode = "pinned"
 model = "gemini-4-argon-medium"
-source = "cli:agy.exe models@1.5.18 2026-11-27"  # benchmark tie rule kept medium: docs/benchmarks/profiles-2026-11-08.md
+source = "cli:agy.exe models@1.5.20 2026-11-29"  # benchmark tie rule kept medium: docs/benchmarks/profiles-2026-11-08.md
 checked = "2026-11-27"
 pools = ["G-5H", "G-7D"]
 pools_source = "agy /usage groups (agy 1.5.16) + ping measurement 2026-11-24"
@@ -195,7 +195,7 @@ card_checked = "2026-11-27"
 [profiles."ag.neon"]
 selection_mode = "pinned"
 model = "gemini-4-neon-high"
-source = "cli:agy.exe models@1.5.18 2026-11-27"
+source = "cli:agy.exe models@1.5.20 2026-11-29"
 checked = "2026-11-27"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
@@ -204,6 +204,19 @@ avoid_for = "tool use (follow the ag recipe: inline content, no tools)"
 traits = ["hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
 evidence = ["docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
 card_checked = "2026-11-27"
+
+[profiles."ag.carbon"]
+selection_mode = "pinned"
+model = "gemini-4-carbon-medium"
+source = "cli:agy.exe models@1.5.20 2026-11-29"
+checked = "2026-11-29"
+pools = ["G-5H", "G-7D"]
+pools_source = "agy /usage G-pool drop (agy 1.5.20) over two hard runs 2026-11-29; 3P unchanged"
+use_for = "opt-in careful reasoning on ag from the G pool when a slow reply is fine"
+avoid_for = "quick checks (about 6 min per hard task); tool use (follow the ag recipe)"
+traits = ["hard 2026-11-29: 100/100 (high 100)", "slow: about 6 min per hard task", "G pool measured by quota drop"]
+evidence = ["docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+card_checked = "2026-11-29"
 
 # API peers (#378, #381): one API call per ask, paid by API credits. No quota pool, so no `pools` and no CLI version in
 # [observed_versions]. `--model` must match the pattern of its peer:
@@ -444,15 +457,15 @@ note = "Carbon listed by agy models; Gemini pools are inferred."
 
 [exact_model_pools."gemini-4-carbon-medium"]
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-11-24"
-note = "Carbon listed by agy models; Gemini pools are inferred."
+pools_source = "agy /usage G-pool drop (agy 1.5.20) over two hard runs 2026-11-29; 3P unchanged"
+checked = "2026-11-29"
+note = "Hard benchmark 2026-11-29: 100/100 in 368 s (one run); model confirmed by tools.model_ping (agy log)."
 
 [exact_model_pools."gemini-4-carbon-high"]
 pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-11-24"
-note = "Carbon listed by agy models; Gemini pools are inferred."
+pools_source = "agy /usage G-pool drop (agy 1.5.20) over two hard runs 2026-11-29; 3P unchanged"
+checked = "2026-11-29"
+note = "Hard benchmark 2026-11-29: 100/100 in 389 s (one run); model confirmed by tools.model_ping (agy log)."
 
 [exact_model_pools."gemini-pro-orchestrator"]
 pools = ["G-5H", "G-7D"]

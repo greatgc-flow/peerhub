@@ -8,6 +8,29 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.28.4] - 2026-11-29
+
+### Added
+
+- A writable native ask reports the files that changed in its workspace (`workspace_changes` in `ask --json`, a `changed:` line in text and in batch reports). It compares Git status and file hashes before and after the run, scoped to the workspace, reports both ends of a rename, ignores pre-existing dirty state, says `partial` past its hash limits, and runs read-only Git commands only. A replay with the same request ID reports `unavailable` (#515).
+- `peerhub ask cx --writable --add-dir DIR` (repeatable) lets one lane write another root, such as a scratch folder next to the repository, without a global Codex `writable_roots`; the prompt record lists the roots (#517).
+- `peerhub diag permissions`: a static check of each peer CLI's tool rules (chainable agy command rules, readers that open any path, a workspace outside agy `trustedWorkspaces`, network in writable Codex lanes, broad Claude allow rules). It never runs a provider (#518).
+- Every cc, cx and ag delivery process started by `ask` or `batch` gets `PEERHUB_PEER` (its CLI kind) and `PEERHUB_STREAM`, so project hooks can skip lead-only output; probes and API peers do not (#514).
+- Lessons: image-reading asks use one fresh stream per brief with at most 20 images; contact sheets for bulk images (#513). On Windows agy runs commands in cmd, so allow `python <absolute script>` forms instead of bash wrappers (#516).
+- `docs/permissions.md`: per peer, the mode PeerHub passes for read-only and `--writable` asks, where each CLI keeps its tool rules, a safe baseline and a check. Linked from `peerhub explain setup`, the README and the docs index. Measured 2026-11-29: an agy allow rule ending in `( .*)?` let a writable ask chain a second command; plan mode denied it.
+- Onboarding and experience loop (#518): `peerhub guide` names `setup` (alias `onboarding`) first, with the first steps in order. `docs/collaboration.md` collects multi-AI practices from downstream projects: readiness gate, role briefs, cross-family review of a frozen item with a negative test, SAFETY/EDGE triage, inline packets and patch replies. An Experience report issue template and per-lesson `updated` releases feed `peerhub explain lessons --since VERSION`, so an AI catches up after an upgrade with only the changed lessons.
+- `docs/co-change.md` maps each kind of change to the docs, settings, requirements and checks it touches; a test keeps its paths, the documented `PEERHUB_*` variables and the permission page in step with the code.
+
+### Changed
+
+- Profiles: new opt-in `ag.carbon` (`gemini-4-carbon-medium`). Hard benchmark 2026-11-29, one run each: medium 100/100 in 368 s, high 100/100 in 389 s. `tools.model_ping` confirmed the model, and the G pool was measured by quota drop. The agy catalog was re-observed at 1.5.20. cx (codex 0.172.0) and cc profiles already match the newest models and efforts.
+- A read-only `ag` ask runs in agy's plan mode (`--mode plan`) instead of failing with "ag execution requires --writable". Plan mode reads files and answers, and waits for approval before edits and modifying commands. Reviews and votes need no `--writable`. Plan mode is a provider policy, not a sandbox, so batch still counts every ag task as a writer for workspace overlap. `diag readiness` no longer marks ag profiles as needing write consent (#512).
+
+### Fixed
+
+- A probe that could not tell (for example a partial cc `/usage`) no longer turns a confirmed `n/a` window into `blocked` in `diag --plan` or `?` on the monitor; the plan keeps the pool's last conclusive reading, and the monitor screen keeps a confirmed absence or a measurement up to 15 minutes old with a `probe incomplete` note (#504).
+- Two fresh readings of one shared pool keep the stricter one, and an alias report of the weekly pool no longer erases the short window's measured gate (#504).
+
 ## [0.28.3] - 2026-11-29
 
 ### Changed

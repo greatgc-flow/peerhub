@@ -639,6 +639,47 @@ def batch_effect(e, option):
     assert not db.exists()
 
 
+def ask_add_dir_effect(e):
+    # #517: --add-dir reaches the runtime only together with --writable, and the record lists the root.
+    db = e.fresh(False)
+    lane = e.tmp / "lane"
+    lane.mkdir(exist_ok=True)
+    captured = []
+
+    def target(kind, workspace, **kw):
+        captured.append(kw)
+        rt = FakeRuntimeTarget()
+        rt.binding = lambda: "b"
+        rt.add_dirs = tuple(str(Path(d).resolve()) for d in kw.get("add_dirs", ()))
+        rt.script_deliver(("started", "exec"), ("terminal", {"response": "hello"}))
+        return rt
+
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", target):
+        result = e.j(db, "ask", "cx", "prompt", "--writable", "--add-dir", str(lane), "--json")
+    assert [str(Path(d)) for d in captured[0]["add_dirs"]] == [str(lane)]
+    prompt = next(r for r in CoreStore(db).read_records(result["stream_id"]) if r.kind == "prompt")
+    assert prompt.metadata["add_dirs"] == [str(lane.resolve())]
+
+
+def permissions_json(e):
+    # #518: a static read of the CLIs' settings; --json changes the representation, no provider runs.
+    db = e.tmp / "unused-permissions.db"
+    with patch("subprocess.Popen", side_effect=AssertionError("permissions must not spawn providers")):
+        code, out, err = e.run(db, "diag", "permissions", "--json")
+        code2, text, err2 = e.run(db, "diag", "permissions")
+    payload = json.loads(out)
+    assert payload["schema_version"] == "1.0" and {p["peer"] for p in payload["peers"]} == {"cc", "cx", "ag"}
+    assert code == code2 and not err and not err2 and text.startswith("Peer permissions: ") and not db.exists()
+
+
+def explain_since_effect(e):
+    # #518: --since narrows the lessons index to later releases.
+    db = e.tmp / "unused-explain.db"
+    code1, all_lessons, _ = e.run(db, "explain", "lessons")
+    code2, recent, _ = e.run(db, "explain", "lessons", "--since", "0.28.3")
+    assert code1 == code2 == 0 and 0 < len(recent.splitlines()) < len(all_lessons.splitlines()) and not db.exists()
+
+
 def explain_effect(e, option):
     db = e.tmp / "unused-explain.db"
     if option == "--json":
@@ -672,6 +713,9 @@ EFFECT.update({f"account {action} {option}": (lambda e, action=action, option=op
                                        ("list", ("--json", "--show-root")),
                                        ("show", ("--peer", "--json", "--show-root"))) for option in options})
 EFFECT["ask --dry-run"] = ask_dry_run_effect
+EFFECT["ask --add-dir"] = ask_add_dir_effect
+EFFECT["diag permissions --json"] = permissions_json
+EFFECT["explain --since"] = explain_since_effect
 EFFECT["ask --final-only"] = ask_final_only_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan

@@ -16,6 +16,7 @@ class Lesson(TypedDict):
     issue: str
     guide_order: NotRequired[int]
     aliases: NotRequired[list[str]]
+    updated: NotRequired[str]  # the release that last changed the lesson (#518)
 
 
 def load_lessons() -> list[Lesson]:
@@ -41,9 +42,21 @@ def load_lessons() -> list[Lesson]:
     return sorted(lessons, key=lambda lesson: lesson["id"])
 
 
-def lesson_index() -> list[dict[str, str]]:
-    """`peerhub explain lessons`: one {id, title} per lesson, in ID order."""
-    return [{"id": lesson["id"], "title": lesson["title"]} for lesson in load_lessons()]
+def version_key(version: str) -> tuple[int, ...]:
+    """Numeric release key such as (0, 28, 4); ValueError for anything else."""
+    if not re.fullmatch(r"\d+(\.\d+){0,3}", version.strip()):
+        raise ValueError(f"not a release version: {version!r}")
+    return tuple(int(part) for part in version.strip().split("."))
+
+
+def lesson_index(since: str | None = None) -> list[dict[str, str]]:
+    """`peerhub explain lessons [--since VERSION]`: one {id, title[, updated]} per lesson, in ID order; with `since`,
+    only the lessons changed in a later release (#518)."""
+    floor = version_key(since) if since is not None else None
+    return [{"id": lesson["id"], "title": lesson["title"],
+             **({"updated": lesson["updated"]} if floor is not None and "updated" in lesson else {})}
+            for lesson in load_lessons()
+            if floor is None or ("updated" in lesson and version_key(lesson["updated"]) > floor)]
 
 
 def _tokens(text: str) -> set[str]:
@@ -104,6 +117,8 @@ def render_lessons_reference() -> str:
         ])
         if aliases := lesson.get("aliases"):
             lines.append("- Aliases: " + ", ".join(f"`{alias}`" for alias in aliases))
+        if updated := lesson.get("updated"):
+            lines.append(f"- Updated: {updated}")
         lines.extend([
             f"- Keywords: {', '.join(lesson['keywords'])}",
             f"- Symptom: {lesson['symptom']}",

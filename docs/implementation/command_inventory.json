@@ -119,6 +119,16 @@
       "command": "ask",
       "options": [
         {
+          "default": "[]",
+          "dest": "add_dir",
+          "flags": [
+            "--add-dir"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": "user",
           "dest": "author",
           "flags": [
@@ -429,6 +439,21 @@
       ]
     },
     {
+      "command": "diag permissions",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
       "command": "diag quota",
       "options": [
         {
@@ -545,6 +570,16 @@
           "positional": false,
           "required": false,
           "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "since",
+          "flags": [
+            "--since"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
         },
         {
           "default": null,
@@ -1376,6 +1411,7 @@
     "caller-ownership",
     "caller-timeout-claim-held",
     "cc-allow-rules",
+    "collaboration",
     "discovery-commands",
     "exit-codes",
     "independent-peer-votes",

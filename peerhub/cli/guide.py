@@ -32,7 +32,7 @@ def render_guide() -> str:
     return "\n".join([
         "PeerHub guide (decisions only)",
         # CLI peers are grouped by what their sandboxes support.
-        f"Peer: cc/cx for code and files (sandbox enforced); ag for drafts and trusted -w files; votes inline (always --writable); {'/'.join(API_PEER_KINDS)} = API credits, text only.",
+        f"Peer: cc/cx for code and files (sandbox enforced); ag for drafts and trusted -w files; votes inline (ag: plan mode); {'/'.join(API_PEER_KINDS)} = API credits, text only.",
         "Tier: lowest that fits: standard=bulk, effort=code and routine review, deepthink=design and final check.",
         "Models: underused tops (cx.astra, ag.neon, ag.argon, cc.fable) for design, review, final checks; vary model/effort; different model per vote.",
         "Quota (AI): peerhub diag --plan each turn. If stale, run observation refresh. Use monitor for humans.",
@@ -43,7 +43,7 @@ def render_guide() -> str:
         "Other sessions' asks count. No cap.",
         "Timeout: --timeout-seconds 1800-3600 for implementer/review (default 600); ag up to 7200.",
         "Uncertain (timeout, empty reply, pending_earlier_record): stop the stream, check diag running and working tree, never blind-retry.",
-        f"More: peerhub profile list; peerhub explain <topic> for: {', '.join(topic['id'] for topic in topics)}, setup; peerhub explain lessons.",
+        f"More: peerhub profile list; peerhub explain <topic> for: setup, {', '.join(topic['id'] for topic in topics)}; peerhub explain lessons.",
     ])
 
 

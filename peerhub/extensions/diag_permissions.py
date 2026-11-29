@@ -1,0 +1,125 @@
+"""Static check of each peer CLI's own tool permissions (#518).
+
+It reads the settings files the CLIs read and flags the risks docs/permissions.md describes: agy command rules that
+can chain a second command or read any path, a writable Codex sandbox with network, and broad Claude allow rules that
+write or publish. It never runs a provider and never edits a file.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tomllib
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, cast
+
+_CHAIN_SAFE = set(";&|`$\n")  # a negated class must exclude all of these to stop a second command
+_READER = re.compile(r"^\(?(cat|head|tail|grep|rg|find|markitdown|markitdown-gc)\b")
+_CC_BROAD = re.compile(r"^Bash\((\*|gh (pr|release|repo|api)( \*|:\*)|gh pr (merge|close|create|edit|review)\b"
+                       r"|gh release (create|upload|delete|edit)\b|git (push|reset|clean|checkout|rebase)\b|rm\b|curl\b|wget\b)")
+
+
+def _json(path: Path) -> dict[str, Any] | None:
+    try:
+        value: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
+
+
+def _rules(settings: Mapping[str, Any], key: str) -> list[str]:
+    raw: object = settings.get("permissions", {})
+    permissions = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+    values: object = permissions.get(key, [])
+    return [str(v) for v in cast(list[object], values)] if isinstance(values, list) else []
+
+
+def _can_chain(pattern: str) -> bool:
+    """A command regex that lets `;`, `&&`, `|`, substitution or a newline through matches a second command."""
+    if re.search(r"(?<!\\)\.[*+]", pattern):
+        return True
+    for body in re.findall(r"\[\^([^\]]*)\]", pattern):
+        excluded = set(body.replace("\\n", "\n").replace("\\r", "\r"))
+        if not _CHAIN_SAFE <= excluded:
+            return True
+    return False
+
+
+def _ag(home: Path, workspace: Path) -> dict[str, Any]:
+    path = home / ".gemini" / "antigravity-cli" / "settings.json"
+    settings = _json(path)
+    if settings is None:
+        return {"peer": "ag", "status": "UNKNOWN", "files": [], "findings": ["no readable agy settings.json"]}
+    findings: list[str] = []
+    for rule in _rules(settings, "allow"):
+        match = re.fullmatch(r"command\(regex:(.*)\)", rule)
+        if not match:
+            continue
+        pattern = match.group(1)
+        if _can_chain(pattern):
+            findings.append(f"command rule can chain a second command: {pattern[:60]}")
+        elif _READER.match(pattern) and "[" in pattern and ":" not in pattern:  # takes arguments, any path
+            findings.append(f"reader rule can open any path: {pattern[:60]}")
+    raw_trusted: object = settings.get("trustedWorkspaces", [])
+    trusted = [Path(str(p)) for p in cast(list[object], raw_trusted)] if isinstance(raw_trusted, list) else []
+    real = os.path.normcase(os.path.realpath(workspace))
+    if not any(real == os.path.normcase(os.path.realpath(t)) or real.startswith(os.path.normcase(os.path.realpath(t)) + os.sep)
+               for t in trusted):
+        findings.append("this workspace is not under agy trustedWorkspaces (the file reader cannot open its files)")
+    return {"peer": "ag", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings}
+
+
+def _cx(env: Mapping[str, str], home: Path) -> dict[str, Any]:
+    path = Path(env.get("CODEX_HOME") or home / ".codex") / "config.toml"
+    try:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"peer": "cx", "status": "OK", "files": [], "findings": []}  # Codex defaults keep network off
+    except (OSError, tomllib.TOMLDecodeError):
+        return {"peer": "cx", "status": "UNKNOWN", "files": [str(path)], "findings": ["config.toml is unreadable"]}
+    raw: object = config.get("sandbox_workspace_write", {})
+    section = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+    findings = ["writable lanes have network ([sandbox_workspace_write] network_access = true)"] \
+        if section.get("network_access") is True else []
+    return {"peer": "cx", "status": "WARN" if findings else "OK", "files": [str(path)], "findings": findings}
+
+
+def _cc(env: Mapping[str, str], home: Path, workspace: Path) -> dict[str, Any]:
+    candidates = [Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "settings.json"]
+    for folder in (workspace, *workspace.parents):
+        candidates += [folder / ".claude" / "settings.json", folder / ".claude" / "settings.local.json"]
+    files: list[str] = []
+    findings: list[str] = []
+    for path in candidates:
+        settings = _json(path) if path.is_file() else None
+        if settings is None:
+            continue
+        files.append(str(path))
+        findings += [f"allow rule deletes, writes or publishes: {rule}" for rule in _rules(settings, "allow")
+                     if _CC_BROAD.match(rule)]
+    return {"peer": "cc", "status": "WARN" if findings else "OK", "files": files, "findings": findings}
+
+
+def permissions_report(*, env: Mapping[str, str] | None = None, home: Path | None = None,
+                       workspace: Path | None = None) -> dict[str, Any]:
+    env = os.environ if env is None else env
+    home = Path.home() if home is None else home
+    workspace = Path.cwd() if workspace is None else workspace
+    peers = [_cc(env, home, workspace), _cx(env, home), _ag(home, workspace)]
+    status = "WARN" if any(p["status"] == "WARN" for p in peers) else \
+        "UNKNOWN" if any(p["status"] == "UNKNOWN" for p in peers) else "OK"
+    return {"schema_version": "1.0", "status": status, "peers": peers, "guide": "docs/permissions.md"}
+
+
+def format_permissions(report: Mapping[str, Any]) -> str:
+    lines = [f"Peer permissions: {report['status']} (static read of each CLI's settings; never runs a provider; "
+             "fix and check: docs/permissions.md)"]
+    for peer in report["peers"]:
+        files = len(peer["files"])
+        head = f"{peer['peer']:<3} {peer['status']:<7} {files} settings file{'s' if files != 1 else ''}"
+        lines.append(head if not peer["findings"] else f"{head}: {peer['findings'][0]}")
+        lines += [f"{'':<12}{finding}" for finding in peer["findings"][1:4]]
+        if len(peer["findings"]) > 4:
+            lines.append(f"{'':<12}+{len(peer['findings']) - 4} more (--json)")
+    return "\n".join(lines)

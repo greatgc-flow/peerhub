@@ -48,14 +48,15 @@ at most 1 MiB, and resolved relative to the manifest; workspaces must exist and
 relative workspace paths use the current directory. Peers must be builtin aliases
 or registered with a supported adapter. Prompts must contain non-whitespace text.
 
-Every ag task is writable, even if the manifest says otherwise (#140).
+An ag task without `writable` runs in agy's plan mode (#512); the overlap check still counts it as a writer.
 If either task writes, equal or nested workspaces reject the entire batch.
 Streams and request IDs derive from the batch/task IDs; no stream override exists.
 
 Reports contain identities, sessions, elapsed seconds and statuses. A task whose ask reports denied tool actions
 (for example `reason: denied_empty` from an ag task) adds `denied_actions`, the denied tool names only, to its JSON
 row and a `denied: NAME, NAME` line under its row in text. The names tell an out-of-workspace read from a denied shell
-command. Use
+command. A writable task whose ask observed workspace changes adds `workspace_changes` to its JSON row and a
+`changed: N files (...)` line in text (#515). Use
 `--responses` to include replies.
 
 | Status | Meaning |
@@ -78,8 +79,9 @@ use `peerhub record read --stream <stream> --json`.
 **Votes and reviews in one command**
 
 - cc and cx tasks: `workspace` = the repository, no `writable` (read-only).
-- ag task: `workspace` = a private EMPTY directory. ag tasks are always writable; an empty
-  directory passes the overlapping-writers check and keeps ag away from the repo.
+- ag task: `workspace` = a private EMPTY directory, no `writable`: it runs in agy's plan mode (#512).
+  The overlap check still counts every ag task as a writer (plan mode is not an OS sandbox), so the
+  empty directory passes it and keeps ag away from the repo.
 - Put every fact in each prompt; the empty-directory ag peer cannot read the repo.
 - `peerhub batch run votes.json --batch-id vote-001 --max-parallel n --responses`
 - Replies are in the report (before 0.24.13: `peerhub record read --stream <stream> --json`).

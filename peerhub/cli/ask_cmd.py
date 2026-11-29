@@ -42,6 +42,8 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--effort", help="Provider-specific reasoning effort override (default: use the selected profile's effort if set)")
     ask_parser.add_argument("-p", "--profile", help="Explicit Runtime Target profile; model/effort override its defaults")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
+    ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
+                            help="cx with --writable only: another existing directory the lane may write (repeatable; codex --add-dir)")
     ask_parser.add_argument("--timeout-seconds", type=float, default=600,
                             help="Abort after this many seconds (default %(default)s); long asks: 1800-3600, ag up to 7200")
     ask_parser.add_argument("--silence-timeout-seconds", type=float, default=None,
@@ -111,7 +113,6 @@ def report_ask_error(
 ) -> None:
     from peerhub.cli.recovery_render import make_guidance_payload, render_exception_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
-    from peerhub.extensions.adapters.ag import AgRequiresWritableError
     guidance_code = select_guidance_code(exception=exception)
     db_arg = getattr(args, "db", None)
     sid = getattr(args, "stream_id", None)
@@ -128,17 +129,6 @@ def report_ask_error(
         payload: dict[str, Any] = dict(status="error", response=None, session=session, error=dict(code=code, message=message))
         if guidance_code:
             guidance = make_guidance_payload(guidance_code, db_path=db_arg, stream_id=sid)
-            if isinstance(exception, AgRequiresWritableError):
-                guidance.update(
-                    explain_cmd="peerhub explain ag-requires-writable",
-                    summary=("Next: Re-run your command with --writable (ag has no read-only sandbox; "
-                             "it allows edits, so trusted workspaces only)."),
-                    recover=[{
-                        "argv": ["peerhub", *with_writable(argv)],
-                        "purpose": "Re-run your command with --writable.",
-                        "prereqs": "ag allows edits; use trusted workspaces only.",
-                    }],
-                )
             payload["guidance"] = guidance
         print(json.dumps(payload, ensure_ascii=True))
     hint = render_exception_guidance_hint(guidance_code or code, exception)
@@ -327,7 +317,7 @@ def run_ask(args: argparse.Namespace) -> int:
     try:
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
-                     profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable,
+                     profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir,
                      timeout_s=args.timeout_seconds, max_bytes=args.max_output_bytes,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
                      on_output=show_output if text_output else None, on_stream_budget=show_budget_warning,
@@ -397,6 +387,10 @@ def run_ask(args: argparse.Namespace) -> int:
             if has_streamed:
                 print()
             print(result["response"])
+    changes: object = result.get("workspace_changes")
+    if not args.json and not args.final_only and isinstance(changes, dict):
+        if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
+            print(changed, file=sys.stderr)  # #515
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
         hint = render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}"

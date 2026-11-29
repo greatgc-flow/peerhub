@@ -89,7 +89,6 @@ def test_missing_implicit_store_reports_unavailable_without_process(monkeypatch,
     ["cx", "hello", "--profile", "cx.does-not-exist"],
     ["cx"],
     ["cx", "  "],
-    ["ag", "hello"],
 ])
 def test_usage_and_policy_refusals_match_real_ask(args, monkeypatch, capsys):
     db = Path.cwd() / uuid4().hex / "core.db"

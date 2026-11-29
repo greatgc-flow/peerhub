@@ -76,15 +76,28 @@ def register_diag_parser(subparsers: Subparsers) -> None:
         description=(
             "Read-only check of cached profile readiness (never probes providers; delivery certainty only). "
             "UNKNOWN and UNVERIFIED mean a check is uncached or stale, not that the profile is broken. "
-            "STATE: READY (cached criteria satisfied), UNVERIFIED (no cached terminal ask or write-tier consent needed), "
+            "STATE: READY (cached criteria satisfied), UNVERIFIED (no cached terminal ask), "
             "UNKNOWN (missing/stale quota or unresolved stream), EXHAUSTED (0%% quota left before reset). "
             "NEXT remediation: ok (ready to ask), facts (run `peerhub observation refresh`), "
-            "consent (pass `--writable` on write-tier asks), health (run `peerhub diag health --stream STREAM`), "
+            "health (run `peerhub diag health --stream STREAM`), "
             "refusal (inspect `peerhub diag quota`), wait (wait for pool reset)."
         ),
     )
     d_readiness.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     d_readiness.epilog = "examples: peerhub diag readiness | peerhub --db ws.db diag readiness --json"
+
+    d_permissions = diag_sub.add_parser(
+        "permissions",
+        help="Peer tool permissions (static read of each CLI's settings; never runs a provider)",
+        description=(
+            "Static check of the tool rules each peer CLI reads: agy command rules that can chain a second command or "
+            "read any path, a writable Codex sandbox with network, broad Claude allow rules that write or publish, and "
+            "whether this workspace is under agy trustedWorkspaces. Never runs a provider or edits a file. "
+            "Baselines and a live check per peer: docs/permissions.md."
+        ),
+    )
+    d_permissions.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    d_permissions.epilog = "examples: peerhub diag permissions | peerhub diag permissions --json"
 
     d_running = diag_sub.add_parser("running", help="Lease-active asks (read-only; a lease is not proof a process is alive)",
                                     formatter_class=_DiagRunningHelpFormatter,
@@ -230,6 +243,11 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                               store_source=store["source"], store_note=store_note, profiles_by_pool=profiles_by_pool), flush=True)
         return (5 if not Path(args.db).is_file() else 6 if rep.error and rep.error.startswith("SchemaVersionError")
                 else 0 if rep.status == "OK" else 4)
+    if args.action == "permissions":  # static: reads the CLIs' settings files, no store, no provider
+        from peerhub.extensions.diag_permissions import format_permissions, permissions_report
+        rep = permissions_report()
+        print(json.dumps(rep, separators=(",", ":"), ensure_ascii=True) if args.json else format_permissions(rep))
+        return 0 if rep["status"] == "OK" else 4
     if args.action == "readiness":
         from peerhub.extensions.diag_readiness import format_readiness, readiness_report
         from peerhub.cli.recovery_render import get_guidance

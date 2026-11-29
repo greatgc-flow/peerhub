@@ -9,11 +9,12 @@ import uuid
 from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
 
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
 
+from peerhub.extensions import workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, peer_kind
@@ -269,6 +270,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
         model: str | None = None, effort: str | None = None, timeout_s: float = 60,
         profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
+        add_dirs: Sequence[str | Path] = (),
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None,
         on_output: Callable[[str], None] | None = None,
@@ -285,7 +287,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         raise ValueError("timeout and output limit must be positive")
     if silence_timeout_s is not None and (not math.isfinite(silence_timeout_s) or silence_timeout_s <= 0):
         raise ValueError("silence timeout must be finite and positive")
-    if runtime is not None and (profile is not None or silence_timeout_s is not None or writable):
+    if runtime is not None and (profile is not None or silence_timeout_s is not None or writable or add_dirs):
         raise ValueError("profile/silence timeout/writable must be configured on an explicitly supplied runtime")
     if author == peer_id:
         raise ValueError("ask author and target peer must differ")
@@ -349,13 +351,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             execution_workspace = workspace or Path.cwd()
             target = build_ask_target(kind, execution_workspace, account=account, model=model, effort=effort, profile=profile,
                                       silence_timeout_s=silence_timeout_s, writable=writable, timeout_s=timeout_s,
+                                      **({"add_dirs": add_dirs} if add_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
             target = runtime
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
         key = f"{_ASK_KEY_PREFIX}{rid}"
-        prompt_metadata = {"runtime_kind": target.runtime_kind, "binding": target.binding(), "session_selector": selector}
+        prompt_metadata: dict[str, Any] = {"runtime_kind": target.runtime_kind, "binding": target.binding(),
+                                           "session_selector": selector}
+        added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
+        if added:
+            prompt_metadata["add_dirs"] = added  # #517: what the lane was allowed to write besides its workspace
         generation_path = db.parent / "workspace.generation"
         identity_metadata = {"adapter_fingerprint": target.fingerprint(),
                              "workspace_generation": generation_path.read_text(encoding="utf-8") if generation_path.is_file() else None}
@@ -397,6 +404,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     if settled is not None and not dry_run:
                         replay = _read_delivery_result(conn, settled, peer_id)
                         replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=previous["record_id"])
+                        if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+                            replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
                         return replay
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
@@ -513,10 +522,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if terminal:
             result = asdict(CycleResult("recovered_terminal", rec.record_id, terminal["delivery_id"], "TERMINAL",
                                        terminal["response_record_id"], terminal["session_generation"]))
+            if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+                result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         elif refused:
             result = asdict(CycleResult("not_executed", rec.record_id, refused["delivery_id"], "STARTED",
                                        session_generation=refused["session_generation"],
                                        detail=bridge.delivery_details(refused["delivery_id"])))
+            if writable and runtime is None:
+                result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         else:
             if (before_dispatch is not None and runtime is None and account_binding is None
                     and kind in ("ag", "cc", "cx") and peer_kind(None, peer_id) == kind):
@@ -524,7 +537,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     before_dispatch(db, kind)
                 except Exception:
                     pass  # Advisory collection must not strand the persisted prompt.
+            observe = writable and runtime is None and kind in ("ag", "cc", "cx") and execution_workspace is not None
+            before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
             result = asdict(bridge.run_cycle(token, target))
+            if observe:  # #515: which files differ in the workspace after a writable ask (observed, not attributed)
+                result["workspace_changes"] = workspace_changes.changes(
+                    before, workspace_changes.snapshot(cast(str | Path, execution_workspace)))
         if result.get("delivery_id") is not None:
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
                 conn.row_factory = sqlite3.Row

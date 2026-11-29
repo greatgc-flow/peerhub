@@ -15,9 +15,9 @@ This page documents the current production contract. Historical migration notes 
 Create invocations are equivalent to:
 
 ```text
-agy.exe --input-format stream-json --output-format stream-json [--model MODEL] [--effort EFFORT] --mode accept-edits -p=
+agy.exe --input-format stream-json --output-format stream-json [--model MODEL] [--effort EFFORT] --mode plan|accept-edits -p=
 # argv transport:
-agy.exe -p <prompt> --output-format json [--model MODEL] [--effort EFFORT] --mode accept-edits
+agy.exe -p <prompt> --output-format json [--model MODEL] [--effort EFFORT] --mode plan|accept-edits
 ```
 
 PeerHub resolves model configuration centrally (workspace binding, then global
@@ -27,16 +27,17 @@ binding into CLI flags; it does not contain model-selection policy.
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
 `peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model (agy log), not the effort. Each profile has an evidence card: `peerhub explain ag.<profile>`.
 
-`ag.argon` selects `gemini-4-argon-medium` and draws from the shared Gemini quota.
+`ag.argon` selects `gemini-4-argon-medium` and draws from the shared Gemini quota. `ag.carbon` (opt-in, 0.28.4) selects `gemini-4-carbon-medium`: 100/100 on the hard benchmark like `-high`, but about 6 minutes per task; its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared
 pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Registry completeness does
 not integrate arbitrary model selections into monitor/readiness. Unverified pool
 mappings remain explicit; configured availability is not measured availability.
 
-Native `ag` execution requires `ask --writable`, which adds `--mode accept-edits`.
-Without `--writable`, PeerHub refuses execution before spawning the CLI (#140),
-because headless `agy.exe` (`-p`) does not enforce a read-only sandbox. Cached
-terminal replay remains available without launching the provider. Compatible
+A read-only `ag` ask (no `--writable`) runs in agy's plan mode (`--mode plan`, #512). Plan mode reads files and
+answers, and asks for approval before edits and modifying commands, which a headless run never grants (measured
+2026-11-29: a write request and a shell request both returned a plan, and no file was created). It is a provider
+policy, not an OS sandbox (#140): PeerHub still treats a started ag ask as possibly having effects. `ask --writable`
+adds `--mode accept-edits`. Cached terminal replay remains available without launching the provider. Compatible
 native resume uses `--conversation SESSION_ID` for continuing asks by default.
 
 ## Quota pools
@@ -80,10 +81,9 @@ new work on a new stream. Never blindly replay the original work.
 
 ## Empty responses and denied tools
 
-PeerHub's `--writable` gate and agy's tool permissions are separate. PeerHub
-requires `--writable` even for read tasks; it selects `--mode accept-edits`,
-which grants workspace-wide edit approval. Pass it on every turn, including
-resumed turns. Direct `agy` file reads need no accept-edits mode. Set ag's `-w`
+PeerHub's `--writable` flag and agy's tool permissions are separate. Reviews and votes need no `--writable`:
+they run in plan mode. `--writable` selects `--mode accept-edits`, which grants workspace-wide edit approval;
+pass it on every turn of a writing task, including resumed turns. Set ag's `-w`
 to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
 
@@ -98,7 +98,7 @@ under `permissions.allow` in agy's `settings.json`; accept-edits alone does not
 approve shell commands. Prefer the narrow matching rule when shell access is
 intended. PeerHub never passes `--dangerously-skip-permissions` (#195).
 
-`ag` can read files with its file reader when `-w` is inside a folder listed in agy `trustedWorkspaces` (a git worktree under a trusted root works, measured 2026-11-27). The private empty workspace is only for votes (independence, and `batch` rejects overlapping writable workspaces); inlining via `--query-file` and saying "no tools" is the reliable recipe for votes, not a capability limit. Keep one task per ask and name files explicitly; a literal `*` is never expanded. When file reads are needed, ask for the file reader and leave out shell fallbacks (#406). `denied_actions` shows tool names only. Use a new stream after an empty or `denied_empty` reply and inline the content. For a prompt over the argv limit, split it or use cc/cx on a separate stream and use a new request ID for changed text. Verify Flash-tier claims against the source.
+`ag` can read files with its file reader when `-w` is inside a folder listed in agy `trustedWorkspaces` (a git worktree under a trusted root works, measured 2026-11-27). agy reads only the `GEMINI.md` of its `-w` folder, so copy the project's `GEMINI.md` into a narrowed folder when it matters (#514). The private empty workspace is only for votes (independence, and `batch` still treats every ag task as a writer when it checks overlapping workspaces); inlining via `--query-file` and saying "no tools" is the reliable recipe for votes, not a capability limit. Keep one task per ask and name files explicitly; a literal `*` is never expanded. When file reads are needed, ask for the file reader and leave out shell fallbacks (#406). `denied_actions` shows tool names only. Use a new stream after an empty or `denied_empty` reply and inline the content. For a prompt over the argv limit, split it or use cc/cx on a separate stream and use a new request ID for changed text. Verify Flash-tier claims against the source.
 
 For an empty reply, check these causes before changing permissions:
 

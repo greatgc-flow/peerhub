@@ -9,7 +9,7 @@ from datetime import timedelta, timezone, tzinfo
 from pathlib import Path
 from shutil import which
 from threading import Event, Lock
-from typing import Any, Optional, Sequence, TypeGuard, cast
+from typing import Any, Mapping, Optional, Sequence, TypeGuard, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import peerhub.extensions.win_job as win_job
@@ -208,7 +208,17 @@ class ProbeCancellation:
 _synchronous_probe_owners: dict[subprocess.Popen[str], ProbeCancellation] = {}
 
 
+_PEER_MARKERS = {"PEERHUB_PEER", "PEERHUB_STREAM"}  # #514: a probe is not a peer process
+
+
+def _probe_options(options: dict[str, Any]) -> dict[str, Any]:
+    env: object = options.get("env")
+    source: Mapping[str, str] = cast("dict[str, str]", env) if isinstance(env, dict) else os.environ
+    return {**options, "env": {k: v for k, v in source.items() if k.upper() not in _PEER_MARKERS}}
+
+
 def spawn_probe(cancellation: ProbeCancellation | None, command: Sequence[str], **options: Any) -> subprocess.Popen[str]:
+    options = _probe_options(options)
     if cancellation is not None:
         return cancellation.spawn(command, **options)
     if os.name == "nt":
@@ -221,6 +231,7 @@ def spawn_probe(cancellation: ProbeCancellation | None, command: Sequence[str], 
 
 def run_text_probe(command: Sequence[str], *, timeout: float, cancellation: ProbeCancellation | None,
                    **options: Any) -> subprocess.CompletedProcess[str]:
+    options = _probe_options(options)
     if cancellation is None:
         return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False, **options)
     options.setdefault("stdin", subprocess.DEVNULL)

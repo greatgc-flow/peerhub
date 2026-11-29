@@ -55,7 +55,7 @@ def configured_profiles(workspace: Path) -> list[dict[str, Any]]:
         binding = f"{item['profile']}/{model or 'default'}/{effort or 'default'}"
         profiles.append({"id": item["profile"], "configured_model": model, "configured_effort": effort,
                          "provenance": fields, "pools": refs, "mapping": "verified" if verified and refs else "unverified",
-                         "binding": binding, "policy": "requires_writable_consent" if provider == "ag" else None})
+                         "binding": binding, "policy": None})  # #512: a read-only ag ask runs in plan mode, no consent needed
     return profiles
 
 
@@ -185,14 +185,14 @@ def compose(profiles: list[dict[str, Any]], observations: list[dict[str, Any]],
             "pools": pools, "profiles": profiles, "error": None}
 
 
-READINESS_ROWS = 13  # every packaged profile fits (9 tiers + 4 tops); more only via --json
+READINESS_ROWS = 14  # every packaged profile fits (9 tiers + 5 tops); more only via --json
 
 
 def format_readiness(report: dict[str, Any]) -> str:
     lines = [
         f"Cached readiness: {report['status']} (read-only cache check; UNKNOWN/UNVERIFIED=uncached, not broken)",
-        "STATE: READY=cached checks ok | UNVERIFIED=no cached ask/consent | UNKNOWN=stale/missing cache | EXHAUSTED=0% left",
-        "NEXT: -=ready | facts->`peerhub observation refresh` | consent->pass `--writable` | health->`peerhub diag health --stream STREAM` | refusal->`peerhub diag quota` | wait=until reset",
+        "STATE: READY=cached checks ok | UNVERIFIED=no cached ask | UNKNOWN=stale/missing cache | EXHAUSTED=0% left",
+        "NEXT: -=ready | facts->`peerhub observation refresh` | health->`peerhub diag health --stream STREAM` | refusal->`peerhub diag quota` | wait=until reset",
         "PROFILE POOLS STATE LAST NEXT",
     ]
     aliases = {ref: str(n) for n, ref in enumerate(report["pools"], 1)}

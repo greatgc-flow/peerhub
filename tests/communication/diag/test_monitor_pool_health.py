@@ -317,7 +317,11 @@ def test_m5_packaged_neon_profile_appears_in_both_tables(monkeypatch: pytest.Mon
     data["configured_profiles"] = list_profiles(home, include_meta=True)
     screen = mv.render_grouped_frame(data, view="plain", width=120, expand=True)
     rows = pool_cells(screen, "G-7D")
-    assert len(rows) == 2 and all(any("ag.neon" in cell for cell in cells) for cells in rows)
+    consumers = sorted(p["profile"] for p in data["configured_profiles"]
+                       if "G-7D" in (p["fields"]["pools"]["value"] or []))
+    assert "ag.neon" in consumers  # the packaged neon profile is a G-7D consumer (M5)
+    shown = f"ag.argon,ag.carbon +{len(consumers) - 2}"  # both tables list the first two and count the rest
+    assert len(rows) == 2 and all(any(shown in cell for cell in cells) for cells in rows)
 
 
 def test_g_width_ladder_drops_details_but_keeps_core_columns() -> None:

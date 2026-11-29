@@ -225,7 +225,7 @@ def test_ag_adapter_holds_the_full_recipe():
     doc = " ".join(Path("docs/adapters/ag.md").read_text(encoding="utf-8").split())
     for needle in ("one task per ask", "Verify Flash-tier claims", "30,000 on Windows",
                    "120,000 elsewhere", "use cc/cx on a separate stream", "new request ID",
-                   "temporary or scratch directory", "even for read tasks", "workspace-wide edit approval",
+                   "temporary or scratch directory", "reviews and votes need no `--writable`", "workspace-wide edit approval",
                    "after an empty or `denied_empty` reply", "agy auto-denies", "three re-tests"):
         assert needle.casefold() in doc.casefold(), needle
 
@@ -277,7 +277,7 @@ def test_setup_lesson_points_to_the_install_table(capsys):
     assert get_guidance("setup") is None
     (lesson,) = lesson_by_id("setup")
     fix = lesson["fix"]
-    assert lesson["keywords"] and lesson["issue"] == "#385"
+    assert lesson["keywords"] and lesson["issue"] == "#385, #518"
     assert "README.md#what-each-peer-needs" in fix
     assert "OPENAI_API_KEY" in fix and "GEMINI_API_KEY" in fix and "Keep keys off the command line" in fix
     assert not [command for command in INSTALL_COMMANDS if command in fix]
@@ -433,3 +433,35 @@ def test_monitor_states_uses_canonical_legend_and_drops_removed_states_and_dev_n
     assert "blocked" in out and RESET_PENDING_NOTE in out and "version_drift" in out
     for stale in ("INSUFF", "STALE:window", "failed PROBE", "Check monitor changes"):
         assert stale not in out, stale
+
+
+def test_lessons_since_lists_only_later_releases_and_every_updated_is_a_release(capsys):
+    # #518: after an upgrade an AI catches up with only the lessons that changed.
+    from peerhub import __version__
+    from peerhub.cli.app import main
+    from peerhub.cli.lessons import load_lessons, version_key
+
+    for lesson in load_lessons():
+        if "updated" in lesson:
+            assert version_key(lesson["updated"]) <= version_key(__version__), lesson["id"]
+    assert main(["explain", "lessons", "--since", "0.28.3", "--json"]) == 0
+    changed = json.loads(capsys.readouterr().out)["lessons"]
+    expected = sorted(l["id"] for l in load_lessons() if "updated" in l and version_key(l["updated"]) > (0, 28, 3))
+    assert [item["id"] for item in changed] == expected and "setup" in expected
+    assert main(["explain", "lessons", "--since", __version__]) == 0
+    assert capsys.readouterr().out.startswith("No lesson changed after")
+    assert main(["explain", "lessons", "--since", "latest"]) == 2
+    assert main(["explain", "ag-recipe", "--since", "0.28.3"]) == 2
+    assert main(["explain", "ask_uncertain", "--since", "0.28.3"]) == 2  # a guidance code never ignores --since
+
+
+def test_onboarding_is_the_first_guide_topic(capsys):
+    from peerhub.cli.app import main
+    from peerhub.cli.lessons import lesson_by_id
+
+    (lesson,) = lesson_by_id("onboarding")
+    assert lesson["id"] == "setup"
+    for step in ("peerhub diag permissions", "peerhub diag --plan", "peerhub explain collaboration", "--since"):
+        assert step in lesson["fix"]
+    assert main(["guide"]) == 0
+    assert "for: setup, " in capsys.readouterr().out
