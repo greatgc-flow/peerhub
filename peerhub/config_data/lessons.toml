@@ -249,6 +249,7 @@ issue = "#446"
 
 [[lessons]]
 id = "collaboration"
+guide_order = 11
 title = "Collaboration playbook: route by task class, sync before work, role files, cross-family review"
 aliases = ["playbook", "multi-ai", "review-protocol"]
 keywords = ["collaboration", "playbook", "readiness", "gate", "role", "roles", "brief", "briefs", "review", "vote", "votes", "safety", "edge", "family", "packet", "patch", "integrator", "done", "recount", "experience", "feedback", "class", "route", "routing", "sync", "tier", "expect-paths", "outcome"]

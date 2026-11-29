@@ -39,6 +39,10 @@ def test_scope_breach_lists_files_matching_no_glob() -> None:
                                                   "count": 2, "files": ["src/x.py", "new/name.md"]}
     assert scope_breach(observed, ["docs/*", "src/*.py", "new/*"])["count"] == 0
     assert scope_breach({"status": "unavailable"}, ["docs/*"]) == {"status": "unavailable", "expected": ["docs/*"]}
+    moved_in = {"status": "observed", "files": [{"path": "docs/core.py", "change": "renamed", "from": "src/core.py"}]}
+    assert scope_breach(moved_in, ["docs/*"])["files"] == ["src/core.py"]  # the source left scope too
+    assert scope_breach({"status": "observed", "files": [{"path": "docs/a.md", "change": "modified"}]},
+                        ["docs" + chr(92) + "*"])["count"] == 0  # a Windows-style glob matches Git's / paths
     partial = dict(observed, partial=True, count=5)
     assert scope_breach(partial, ["docs/*"])["partial"] is True  # more changes exist than were listed
 
@@ -78,3 +82,9 @@ def test_cli_requires_writable_and_prints_one_breach_line(repo: Path, monkeypatc
     assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*"]) == 0
     err = capsys.readouterr().err
     assert "scope breach: 2 files outside --expect-paths (x.py, y.py)" in err
+    many = [f"f{i}.py" for i in range(7)]
+    monkeypatch.setattr(ask_module, "ask", lambda db, peer, prompt, **options: {
+        "status": "delivered", "response": "ok", "requested_record_id": "a",
+        "scope_breach": {"status": "observed", "expected": options["expect_paths"], "count": 7, "files": many}})
+    assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*"]) == 0
+    assert "scope breach: 7 files outside --expect-paths (f0.py, f1.py, f2.py, f3.py, f4.py +2)" in capsys.readouterr().err

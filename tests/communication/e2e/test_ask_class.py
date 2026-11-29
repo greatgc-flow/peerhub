@@ -55,9 +55,10 @@ def test_batch_rows_carry_the_class_to_the_ask(tmp_path: Path) -> None:
     assert task.task_class == "review"
     argv = batch.default_argv_builder(task, stream="s", request_id="r", db="core.db", query_file=tmp_path / "q.txt")
     assert argv[argv.index("--class") + 1] == "review"
-    manifest.write_text(json.dumps({"tasks": [{"task_id": "r", "peer": "cx", "prompt": "p", "class": "bogus"}]}), encoding="utf-8")
-    with pytest.raises(batch.ManifestError, match="class must be one of"):
-        batch.load_manifest(manifest, batch_id="b1")
+    for bad in ("bogus", None):  # an explicit null is not an omitted class
+        manifest.write_text(json.dumps({"tasks": [{"task_id": "r", "peer": "cx", "prompt": "p", "class": bad}]}), encoding="utf-8")
+        with pytest.raises(batch.ManifestError, match="class must be one of"):
+            batch.load_manifest(manifest, batch_id="b1")
 
 
 def test_profile_stats_filters_by_task_class(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -83,10 +84,10 @@ def test_receipt_and_json_carry_the_outcome_command(monkeypatch, capsys) -> None
     from peerhub.extensions import ask as ask_module
     from peerhub.extensions import profile_stats
 
-    assert render_ask_receipt("ask-id", None, {}).endswith("| mark: peerhub outcome ask-id accepted|rejected|retried")
+    assert render_ask_receipt("ask-id", None, {}).endswith("| mark: peerhub outcome ask-id <accepted|rejected|retried>")
     assert "mark:" not in render_ask_receipt(None, None, {})
     monkeypatch.setattr(ask_module, "ask", lambda db, peer, prompt, **options: {
         "status": "delivered", "response": "ok", "requested_record_id": "ask-id"})
     monkeypatch.setattr(profile_stats, "ask_measurements", lambda db, ask_id: iter([]))
     assert main(["--db", "unused.db", "ask", "cx", "x", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["outcome_command"] == "peerhub outcome ask-id accepted|rejected|retried"
+    assert json.loads(capsys.readouterr().out)["outcome_command"] == "peerhub outcome ask-id <accepted|rejected|retried>"

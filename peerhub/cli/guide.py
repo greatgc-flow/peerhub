@@ -34,8 +34,8 @@ def render_guide() -> str:
         # CLI peers are grouped by what their sandboxes support.
         f"Peer: cc/cx for code and files (sandbox enforced); ag for drafts and trusted -w files; votes inline (ag: plan mode); {'/'.join(API_PEER_KINDS)} = API credits, text only.",
         "Tier: lowest that fits: standard=bulk, effort=code and routine review, deepthink=design and final check.",
-        "Models: underused tops (cx.astra, ag.neon, ag.argon, cc.fable) for design, review, final checks; vary model/effort; different model per vote.",
-        "Quota (AI): peerhub diag --plan each turn. If stale, run observation refresh. Use monitor for humans.",
+        "Models: underused tops (cx.astra, ag.neon, ag.argon, cc.fable) for design/review/final checks; vary model/effort; different model per vote.",
+        "Quota (AI): peerhub diag --plan each turn. If stale: observation refresh. Humans: monitor.",
         "Stream: one --stream per task; reuse only for follow-ups/reviews on ONE diff; new task = new stream.",
         f"Votes: routine check = ONE reviewer; consequential (release, schema, deletion, public API) = 3 independent peers, unanimity. All run FRESH, even if a stream name is given; facts inline. Reply VERDICT / BLOCKERS / NITS, <= 300 tokens (peerhub explain {vote['id']}).",
         f"Batch: peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run (checks profiles, no calls). Execution spends quota. "

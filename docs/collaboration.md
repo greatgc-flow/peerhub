@@ -44,7 +44,7 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 
 Deep-effort profiles (cx.deepthink, ag.effort) spend minutes and hidden output; use them only where your own
 `profile stats --class` shows a gain. After a T2 or T3 work turn, record the result with the `mark:` command the
-receipt prints (`peerhub outcome <id> accepted|rejected|retried`), so accepted results can be counted per profile.
+receipt prints (`peerhub outcome <id> <accepted|rejected|retried>`), so accepted results can be counted per profile.
 
 ## Sync before work
 

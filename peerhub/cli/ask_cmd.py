@@ -404,7 +404,8 @@ def run_ask(args: argparse.Namespace) -> int:
         breach = cast(dict[str, Any], breach)
         if breach.get("count"):
             from peerhub.core.text import clean_text
-            shown = ", ".join(clean_text(str(path)) for path in cast(list[object], breach.get("files") or [])[:5])
+            listed = cast(list[object], breach.get("files") or [])
+            shown = ", ".join(clean_text(str(path)) for path in listed[:5]) + (f" +{len(listed) - 5}" if len(listed) > 5 else "")
             print(f"scope breach: {breach['count']} file{'s' if breach['count'] != 1 else ''} outside --expect-paths ({shown})",
                   file=sys.stderr)
     if not is_success:

@@ -83,5 +83,8 @@ def render_ask_receipt(ask_id: str | None, profile: str | None, metrics: Mapping
 
 
 def outcome_command(ask_id: str) -> str:
-    """How to record whether an ask's result was used (profile stats count accepted asks)."""
-    return f"peerhub outcome {ask_id} accepted|rejected|retried"
+    """How to record whether an ask's result was used (profile stats count accepted asks).
+
+    The choices are bracketed, so a pasted hint is a shell syntax error instead of a pipeline that records `accepted`.
+    """
+    return f"peerhub outcome {ask_id} <accepted|rejected|retried>"

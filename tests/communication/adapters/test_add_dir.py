@@ -49,6 +49,7 @@ def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_pa
     assert metadata["add_dirs"] == [root]
     replay = ask_mod.ask(db, "cx", "two", workspace=repo, writable=True, add_dirs=[lane], stream_id="lane", request_id="a2")
     assert replay["requested_record_id"] == second["requested_record_id"]  # a retry with the same roots replays
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2  # ... without launching the provider again
 
 
 def test_cli_rejects_add_dir_without_writable(tmp_path: Path, capsys) -> None:

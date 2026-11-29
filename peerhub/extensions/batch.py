@@ -177,7 +177,7 @@ def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
         if ws is not None and (not isinstance(ws, str) or not ws.strip()):
             raise ManifestError(f"task {tid}: workspace must be a non-empty string")
         task_class = row.get("class")
-        if task_class is not None and task_class not in TASK_CLASSES:
+        if "class" in row and task_class not in TASK_CLASSES:
             raise ManifestError(f"task {tid}: class must be one of {', '.join(TASK_CLASSES)}")
         tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout), task_class))
     return tasks

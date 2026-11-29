@@ -186,15 +186,22 @@ def summary(evidence: object) -> str | None:
 
 
 def scope_breach(evidence: object, expected: Sequence[str]) -> dict[str, Any]:
-    """Changed files that match none of the expected shell-style globs (`*` also crosses `/`); `--expect-paths`."""
+    """Changed files that match none of the expected shell-style globs (`*` also crosses `/`); `--expect-paths`.
+
+    Both ends of a rename are checked, and a glob written with backslashes matches the Git-style `/` paths.
+    """
     globs = list(expected)
+    patterns = [glob.replace("\\", "/") for glob in globs]
     if not isinstance(evidence, dict) or cast(dict[str, Any], evidence).get("status") != "observed":
         return {"status": "unavailable", "expected": globs}
     evidence = cast(dict[str, Any], evidence)
     raw: object = evidence.get("files")
-    listed = [str(cast(dict[str, Any], item).get("path")) for item in cast(list[object], raw if isinstance(raw, list) else [])
-              if isinstance(item, dict)]
-    outside = [path for path in listed if not any(fnmatch.fnmatchcase(path, glob) for glob in globs)]
+    listed: list[str] = []
+    for item in cast(list[object], raw if isinstance(raw, list) else []):
+        if isinstance(item, dict):
+            entry = cast(dict[str, Any], item)
+            listed += [str(entry[key]) for key in ("from", "path") if entry.get(key)]  # a rename moves both ends
+    outside = [path for path in dict.fromkeys(listed) if not any(fnmatch.fnmatchcase(path, glob) for glob in patterns)]
     result: dict[str, Any] = {"status": "observed", "expected": globs, "count": len(outside), "files": outside}
     if evidence.get("partial"):
         result["partial"] = True  # more files changed than were listed; the list may miss some
