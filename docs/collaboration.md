@@ -43,8 +43,8 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 | release, owner data | T3 | as T2, plus a cross-family review of the diff | brief card | as T2 |
 
 Deep-effort profiles (cx.deepthink, ag.effort) spend minutes and hidden output; use them only where your own
-`profile stats --class` shows a gain. After a T2 or T3 work turn, record the result with the `mark:` command the
-receipt prints (`peerhub outcome <id> <accepted|rejected|retried>`), so accepted results can be counted per profile.
+`profile stats --class` shows a gain. A non-empty reply without an error counts as usable on its own; when you did not
+use one, record it with the receipt's `mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`).
 
 ## Sync before work
 

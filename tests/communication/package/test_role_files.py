@@ -28,14 +28,14 @@ def test_role_index_paths_exist_and_reviewer_sections_are_present() -> None:
 def test_collaboration_doc_has_routing_brief_sync_handoff_and_tiers() -> None:
     doc = (REPO / "docs/collaboration.md").read_text(encoding="utf-8")
     for needle in ("## Route by task class", "**Brief card**", "## Sync before work", "SCOPE: NONE | WRITE:",
-                   "**Handoff**", "| T0 |", "| T1 |", "| T2 |", "| T3 |", "--expect-paths", "mark:"):
+                   "**Handoff**", "| T0 |", "| T1 |", "| T2 |", "| T3 |", "--expect-paths", "mark if unusable:"):
         assert needle in doc, needle
 
 
 def test_collaboration_lesson_routes_every_task_class() -> None:
     lessons = tomllib.loads((REPO / "peerhub/config_data/lessons.toml").read_text(encoding="utf-8"))["lessons"]
     fix = next(lesson for lesson in lessons if lesson["id"] == "collaboration")["fix"]
-    for needle in ("--class", "votes", "short reviews", "lookups", "implementation", "releases", "--expect-paths", "mark:"):
+    for needle in ("--class", "votes", "short reviews", "lookups", "implementation", "releases", "--expect-paths", "mark if unusable:"):
         assert needle in fix, needle
 
 

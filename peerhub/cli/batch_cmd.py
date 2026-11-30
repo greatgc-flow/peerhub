@@ -41,7 +41,7 @@ def register_batch_parser(subparsers: Subparsers) -> None:
     batch_run.add_argument("--to", dest="targets", action="append", default=[], metavar="PEER[:PROFILE]",
                            help="A consultation target (repeatable); each runs in its own empty folder under the store")
     batch_run.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None, metavar="CLASS",
-                           help=f"With --to: the task class of every task ({', '.join(TASK_CLASSES)})")
+                           help=f"With --to: the task class of every task ({', '.join(TASK_CLASSES)}); review when unset")
     batch_run.add_argument("--timeout-seconds", dest="timeout_seconds", type=float, default=None,
                            help="With --to: seconds per task; unset keeps the task timeout")
     batch_run.add_argument("--batch-id", required=True, help="Batch ID; stream and request IDs derive from it")
@@ -73,7 +73,7 @@ def _load_tasks(args: argparse.Namespace, batch: Any, db: str) -> list[Any]:
             raise batch.ManifestError("--class and --timeout-seconds belong to the --to form; a manifest row carries its own")
         return batch.load_manifest(args.manifest, batch_id=args.batch_id)
     return batch.targets_manifest(prompt_file, targets, batch_id=args.batch_id, store_dir=Path(db).parent,
-                                  task_class=args.task_class, timeout_s=args.timeout_seconds)
+                                  task_class=args.task_class or "review", timeout_s=args.timeout_seconds)
 
 
 def run_batch(args: argparse.Namespace) -> int:
@@ -123,6 +123,8 @@ def run_batch(args: argparse.Namespace) -> int:
                                  request_id=request, writable=task.writable, profile=task.profile,
                                  profile_display=display,
                                  workspace=workspaces[task.task_id]))
+                if task.task_class is not None:
+                    rows[-1]["class"] = task.task_class
             replay = read_replay_counts(Path(db), ((row["stream"], row["peer"], row["request_id"]) for row in rows))
             if args.json:
                 dry_report: dict[str, Any] = dict(dry_run=True, batch_id=args.batch_id, max_parallel=max_parallel,

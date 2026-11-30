@@ -81,7 +81,13 @@ Delivery-scoped counters apply directly to the ask. For session-cumulative count
 PeerHub subtracts the previous delivery's values for the same stream, peer, and session
 handle. The first delivery of a fresh session has no previous delivery and takes its values
 as they are, because the session starts at zero. A counter is unknown when either value is
-missing or the current value is lower, as can happen after compaction. `profile stats --class C` keeps only asks recorded with that task class (`ask --class`). Stats average each metric over asks with an attributable
+missing or the current value is lower, as can happen after compaction. `profile stats --class C` keeps only asks recorded with that task class (`ask --class`).
+Each ask also gets a reply state from its latest delivery: `usable` when the stored terminal reply is not empty and
+carries no error, `open` while a delivery without a result still holds a live claim, otherwise `failed` (an error, an
+empty reply, or an ask that ended without a result: a timeout, a refusal or a lost process). `replies` counts the three; `usable_pct` (text `OK%`) is usable
+replies over finished asks, where a reply the lead marked `rejected` or `retried` is not usable; and
+`pool_pct_per_usable_answer` (text `POOL/OK`) divides the attributable pool points of finished asks by usable replies.
+So the lead marks only replies it did not use; `outcomes` still counts the marks themselves. Stats average each metric over asks with an attributable
 value. Zero counts toward coverage. Cache-read percentage divides the sum of per-ask
 cache reads by total prompt tokens over asks with both counters and a positive prompt
 total. Claude reports fresh input separately from its cache counters. Antigravity's input

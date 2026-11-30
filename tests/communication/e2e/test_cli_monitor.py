@@ -91,7 +91,7 @@ def test_query_file_links_from_a_separate_monitor_process(tmp_path, monkeypatch,
     assert file_link in recent and "RECENT 1" in recent
     assert file_targets(recent) == {db_target, query.resolve().as_uri()}
     assert f"peerhub outcome {result['requested_record_id']}" in recent
-    assert "accepted|rejected|retried" in recent
+    assert "<rejected|retried>" in recent
     for tty, vt in ((False, True), (True, False)):
         assert "file://" not in monitor(tty=tty, vt=vt)
     plain = monitor("--view", "plain")

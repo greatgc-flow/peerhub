@@ -13,6 +13,7 @@ def metric_cell(value: int | float | None, suffix: str = "") -> str:
 
 
 PROFILE_STATS_LEGEND = "TOK% = share of asks with both input and output token telemetry (not reply length)"
+USABLE_LEGEND = "OK% = finished asks with a usable reply (not empty, no error, not marked rejected/retried); POOL/OK = pp per one"
 _REQUIRED_STAT_COLUMNS = 2  # always keep PROFILE and N
 
 
@@ -49,12 +50,13 @@ def render_profile_stats(stats: list[dict[str, Any]]) -> str:
 
     if not stats:
         return "(no profiles)"
-    rows = [("PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "POOL/ACC", "BENCH", "STALE", "TOK%")]
+    rows = [("PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "OK%", "POOL/OK", "BENCH", "STALE", "TOK%")]
     for row in stats:
         tokens = row["tokens_per_ask"]
         rows.append((row["profile"], str(row["n"]), _duration_cell(row["p50_wall_seconds"]),
                      _percent_cell(row["cache_read_pct"]), _tokens_cell(tokens["input_tokens"]),
-                     _tokens_cell(tokens["output_tokens"]), metric_cell(row["pool_pct_per_accepted_answer"], "pp"),
+                     _tokens_cell(tokens["output_tokens"]), _percent_cell(row.get("usable_pct")),
+                     metric_cell(row.get("pool_pct_per_usable_answer"), "pp"),
                      (row["last_benchmark_run"] or "-")[:10], "yes" if row["stale"] else "-",
                      _percent_cell(row["token_coverage_pct"])))
     keep = [index for index in range(len(rows[0]))
@@ -69,6 +71,8 @@ def render_profile_stats(stats: list[dict[str, Any]]) -> str:
     ]
     if "TOK%" in rows[0]:
         lines.append(PROFILE_STATS_LEGEND)
+    if "OK%" in rows[0] or "POOL/OK" in rows[0]:
+        lines.append(USABLE_LEGEND)
     return "\n".join(lines)
 
 
@@ -79,14 +83,17 @@ def render_ask_receipt(ask_id: str | None, profile: str | None, metrics: Mapping
     cache = metric_cell(metrics.get("cache_read_pct"), "%")
     pool = metric_cell(metrics.get("pool_delta_pp"), "pp")
     receipt = f"{ask_id or '-'} - {profile} - {wall} - tokens {tokens_in}/{tokens_out}/{cache} - {pool}"
-    return f"{receipt} | mark: {outcome_command(ask_id, db=db)}" if ask_id else receipt
+    return f"{receipt} | mark if unusable: {outcome_command(ask_id, db=db)}" if ask_id else receipt
 
 
 def outcome_command(ask_id: str, *, db: str | None = None) -> str:
-    """How to record whether an ask's result was used (profile stats count accepted asks).
+    """How to record that an ask's reply was not used (a usable reply counts without a mark; `accepted` stays valid).
 
-    The choices are bracketed, so a pasted hint is a shell syntax error instead of a pipeline that records `accepted`.
+    The choices are bracketed, so a pasted hint is a shell syntax error instead of a pipeline that records a choice.
     """
     # single quotes: backslashes, spaces and `$` stay literal in bash and PowerShell; a path with `'` falls back to `"`
     store = "" if db is None else f"--db '{db}' " if "'" not in db else f'--db "{db}" '
-    return f"peerhub {store}outcome {ask_id} <accepted|rejected|retried>"
+    return f"peerhub {store}outcome {ask_id} {MARK_CHOICES}"
+
+
+MARK_CHOICES = "<rejected|retried>"

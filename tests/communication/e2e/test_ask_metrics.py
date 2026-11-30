@@ -171,7 +171,8 @@ def test_profile_stats_text_is_a_compact_table(monkeypatch, capsys):
         return dict(profile=name, n=n, p50_wall_seconds=wall, cache_read_pct=cache,
                     tokens_per_ask=dict.fromkeys(profile_stats.TOKEN_METRICS) | {
                         "input_tokens": tokens_in, "output_tokens": tokens_out},
-                    pool_pct_per_accepted_answer=pool, last_benchmark_run=bench, stale=stale,
+                    pool_pct_per_accepted_answer=None, pool_pct_per_usable_answer=pool, usable_pct=None,
+                    last_benchmark_run=bench, stale=stale,
                     coverage_pct={"input_tokens": 100 if n else None, "output_tokens": coverage}, measurement="measured",
                     token_coverage_pct=coverage)
 
@@ -180,14 +181,16 @@ def test_profile_stats_text_is_a_compact_table(monkeypatch, capsys):
         profile("cx.deepthink", 2, 189.7, None, 1_800_000.5, None, None, None, True, 0),
         profile("oa.standard", 0, None, None, None, None, None, None, False, None),
     ]
-    from peerhub.cli.profile_stats import PROFILE_STATS_LEGEND
+    from peerhub.cli.profile_stats import PROFILE_STATS_LEGEND, USABLE_LEGEND
 
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: rows)
     assert main(["profile", "stats"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert max(map(len, lines)) < 120
+    assert lines[-1] == USABLE_LEGEND
+    lines = lines[:-1]
     assert [line.split() for line in lines[:-1]] == [
-        ["PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "POOL/ACC", "BENCH", "STALE", "TOK%"],
+        ["PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "POOL/OK", "BENCH", "STALE", "TOK%"],
         ["cx.astra", "3", "11s", "90%", "30k", "501", "0.25pp", "2026-11-20", "-", "67%"],
         ["cx.deepthink", "2", "3m10s", "-", "2M", "-", "-", "-", "yes", "0%"],
         ["oa.standard", "0", "-", "-", "-", "-", "-", "-", "-", "-"],
@@ -198,7 +201,7 @@ def test_profile_stats_text_is_a_compact_table(monkeypatch, capsys):
     rows[0]["profile"] = "cx." + "測" * 70
     assert main(["profile", "stats"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 5
+    assert len(lines) == 6
     assert max(map(visible_len, lines)) < 120
 
 
@@ -221,8 +224,8 @@ def test_profile_stats_omits_empty_columns_formats_subsecond_and_prints_legend(m
     assert main(["profile", "stats"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].split() == ["PROFILE", "N", "P50", "OUT/ASK", "TOK%"]
-    for dropped in ("CACHE%", "IN/ASK", "POOL/ACC", "BENCH", "STALE"):
-        assert dropped not in lines[0]
+    for dropped in ("CACHE%", "IN/ASK", "OK%", "POOL/OK", "BENCH", "STALE"):
+        assert dropped not in lines[0].split()
     assert [line.split() for line in lines[1:-1]] == [
         ["oa.standard", "2", "<1s", "120", "100%"],
         ["cc.standard", "1", "0s", "2", "0%"],
