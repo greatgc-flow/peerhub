@@ -30,8 +30,8 @@ several things goes to its nearest blocker, in the order B1, B2, B3.
 | Per-call context for cx | #524 | B1: codex `exec --json` reports turn totals only (`turn.completed`; stored usage has no per-call figure) | stays null; #524 stays open for cx |
 | Release-review leftovers (cx.astra 72, ag.argon 91) | the 0.29.0 review | B0 | D5 |
 | Sync design round-2 review | #525 item 2 | B0 (needs peer quota) | the review of this record covers it (section 6) |
-| Sync matched pilot | #525 item 1, sync section 9 | B2 (downstream project) | templates already in `docs/collaboration.md`; keep open |
-| `ask --sync` (P2) | #525 item 3 | B2 (its start condition is the pilot's result) | not built |
+| Sync matched pilot | #525 item 1, sync section 9 | done 2026-11-30 | no gain over the gate (sync section 9, Result) |
+| `ask --sync` (P2) | #525 item 3 | closed by the pilot result | not built |
 | Scope check against the grant roots (sync P1) | sync section 8 | none left: the sandbox confines writes to the `-w` and `--add-dir` roots, and `--expect-paths` checks files inside them | nothing to build |
 | A health line in every ask receipt (sync section 5) | sync section 5 | cut (below) | `diag health --stream` only |
 | agy refusal reason field | #504 | B1 (a versioned, redacted refusal sample) | keep open |

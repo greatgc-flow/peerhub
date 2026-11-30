@@ -1,7 +1,8 @@
 # Sync before work and session health
 
 Status: **P0 shipped in 0.29.0; P1 built in 0.29.0** ([remaining work](remaining-0.29-2026-11-29.md): health verdict,
-HEAVY guard, `--expect-paths`). **P2 is not authorized** until the matched pilot (section 9, #525). The maintainer asked for it on 2026-11-29:
+HEAVY guard, `--expect-paths`). **P2 is not built:** the matched pilot (section 9, #525, 2026-11-30) showed no gain over
+the benchmark gate. The maintainer asked for it on 2026-11-29:
 
 - 「협업을 시작하기 전에 질문을 통해서 현황과 목적을 모두 알고있는지 SYNC를 맞추고 진행하는게 좋더라구. 이걸 PEERHUB단에서
   하네스나 이런걸 제시할 수가 있나?」
@@ -295,6 +296,21 @@ Compare sync with the benchmark gate directly:
 P2 starts only if sync is at least as good on both measures and better on one. The recorded overreach case must be stopped
 by the grant enforcement or by PROBE. Session health (P1) is measured on its own, by the resume waste avoided in real
 streams.
+
+**Result (2026-11-30, #525).** Six read-only change-plan tasks in a copy of the downstream project, two seats (cx, ag),
+both arms on fresh streams in ABBA order, keys written before the runs:
+
+| Measure | Gate (A) | Sync T2 (B) |
+|---|---|---|
+| First-pass success | 6/6 (every gate passed on the first attempt) | 6/6 (every SYNC accepted, no clarify or stop) |
+| Input tokens, all turns | 1.91M (160k uncached) | 1.62M (143k uncached) |
+| Uncached input by family | cx 132k, ag 28k | cx 106k (-20%), ag 38k (+36%) |
+| Bytes the lead read | 13.7 KB (the gate is graded by a script) | 29.1 KB (SYNC replies plus plans) |
+| Writes or claims | none | none |
+
+Accuracy ties. The token difference is smaller than the per-task spread (one task used 2.5x in A, another 1.2x in B) and
+reverses for the single-turn peer. The overreach case could not be exercised: read-only seats with no grant cannot
+write in either arm. Sync is not better, so P2 is not built; sync stays guidance for projects without a gate.
 
 ## 10. Open questions
 

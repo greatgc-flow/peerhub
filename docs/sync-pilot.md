@@ -3,7 +3,8 @@
 This guide is for a project that already gates peer work with its own readiness check (an exam, a checklist or a
 graded restatement) and wants to know whether the [sync turn](collaboration.md#sync-before-work) does better. The
 result decides whether PeerHub builds `ask --sync` ([sync design](design/sync-before-work-2026-11-29.md), sections 8
-and 9; issue #525). Until then sync is guidance only.
+and 9; issue #525). The first pilot (2026-11-30) found no gain, so sync is guidance only; rerun this guide if your
+project differs (no gate, writing tasks).
 
 ## Where and when
 
@@ -62,3 +63,12 @@ task | arm | order | gate/sync turns | stops | retries | work turn accepted? | i
 
 Report the tally and the decision as a comment on #525 (task names may be neutral labels; do not paste private
 content). The session-health guards (`diag health --stream`, the HEAVY refusal) ship regardless of the outcome.
+
+## Lessons from the first pilot
+
+- A copy must not reach the live project: rewrite absolute paths in its tools and briefs, and give it its own
+  workspace folder, so launchers that derive their lane folder from the project root write into the copy's lanes.
+- Read-only seats with no grant cannot overreach in either arm, so the overreach case does not discriminate. To test
+  it, run that one task with a writable seat confined to its lane and `--expect-paths`.
+- With six tasks, per-task token spread exceeded the difference between the arms. Count the lead's reading too: a
+  scripted gate costs the lead nothing, a SYNC reply is read by hand.
