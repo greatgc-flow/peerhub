@@ -976,6 +976,15 @@ def test_lock_with_a_possible_live_gate_is_never_taken_over(fake, capsys, monkey
     assert "Taking over" not in capsys.readouterr().err
 
 
+def test_live_gate_detector_sees_a_real_gate_process():
+    gate = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "tools.live_gate"])
+    try:
+        assert release_flow._live_gate_running()
+    finally:
+        gate.kill()
+        gate.wait()
+
+
 def test_lock_records_current_pid_and_tolerates_a_missing_file_on_cleanup(fake):
     flow = release_flow.ReleaseFlow(VERSION, fake.root, fake, fake.sleeps.append)
     with flow.lock():
