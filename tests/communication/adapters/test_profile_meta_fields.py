@@ -237,7 +237,7 @@ def test_profile_list_shows_alias_and_measurement_but_ignores_suggest(columns, s
     assert main(["--db", str(workspace / "unused.db"), "profile", "list", "--workspace", str(workspace)]) == 0
     out = capsys.readouterr().out
     lines = out.splitlines()
-    expected = {"cx.deepthink": "alias of cx.effort (xhigh)",
+    expected = {"cx.deepthink": "same model as cx.effort; effort raised to xhigh",
                 "cc.deepthink": "-", "ag.effort": "-",
                 "ca.standard": "unmeasured", "oa.effort": "unmeasured", "ga.effort": "unmeasured",
                 "cx.standard": "-"}

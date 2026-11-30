@@ -1,6 +1,6 @@
 # Reading the PeerHub monitor
 
-`peerhub monitor` is the human screen. AI agents read `peerhub diag --plan` once per turn (pools plus the load line, about 350 tokens).
+`peerhub monitor` is the human screen. AI agents read `peerhub diag --plan` once per turn (pool groups, profile cards and the load line, targeting about 2 KB).
 
 `peerhub diag --plan --json` reports the same difference as `exhaust_margin_seconds`, using the effective reset for a parent-limited pool. The plan text marks early exhaustion with `!early`.
 
@@ -66,13 +66,13 @@ Below the title, both layouts show `quota 5h old -> peerhub observation refresh`
 than an hour old. Ages of a day or more use days. Without quota readings, the line says `quota: no reading -> peerhub observation refresh`.
 The per-pool `aged` state keeps its own freshness rule. `diag quota` shows the same notice.
 After a timeout, both monitor layouts keep a measured value less than 15 minutes old and show one note per affected peer,
-such as `cc probe timeout (value 3m old)`.
+such as `cc probe timeout (last observed 3m ago)`.
 A quota probe that still times out under high CPU load is labeled `delayed by load`.
 
 ## POOLS
 
 `POOLS n` counts pools selected for the current view before row limits are applied. Both views hide unavailable windows from POOLS and QUOTA. `peerhub diag --plan` lists them as `n/a`.
-Both monitor views hide retired readings, and the header age excludes them. `diag --plan` shows a reset window as `hold` with `window reset; refresh` and omits it from
+Both monitor views hide retired readings, and the header age excludes them. `diag --plan` groups a reset window under `stale` with a scoped refresh command and omits it from
 other pools' gates. Plan JSON retains the previous window's measured LEFT and reset time.
 
 Both views include reported short windows. Compact applies `POOLS_CAP`, and a bounded frame can show fewer rows.
@@ -158,7 +158,7 @@ PEERS and `peerhub diag quota`.
 uses `RECENT_EXPAND` before fitting the terminal. Unbounded `--expand` shows up to `TEXT_NEWEST_ROWS` finished asks
 plus the superseded asks in the read model's `SUPERSEDED_CAP` sample. A running ask stays in RUNNING.
 
-Right under the heading, both views show the usable line, the same facts `diag --plan` gives the AI:
+Both monitor layouts show recent outcomes under the heading. For example,
 `usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.argon 93% 2/30 25k`. Per profile with finished asks in
 the window (`RELIABILITY_WINDOW_HOURS`): usable rate, failed over finished asks (an open ask is not counted) and input
 tokens per usable reply (the input of every finished ask, failures included, with an ask lacking telemetry counted at the

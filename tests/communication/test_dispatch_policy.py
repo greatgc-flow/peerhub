@@ -141,6 +141,20 @@ def test_explain_dispatch_excluded(capsys):
     assert entry["code"] == "dispatch_excluded" and entry["exit_code"] == 2
 
 
+def test_direct_ask_refuses_before_building_adapter_or_creating_store(configs, monkeypatch):
+    from peerhub.extensions import ask as ask_module
+
+    files, _, caller_file, _ = configs
+    files[caller_file] = _policy("cc")
+    build = Mock(side_effect=AssertionError("unexpected adapter"))
+    monkeypatch.setattr(ask_module, "build_ask_target", build)
+    db = Path(__file__) / "missing.db"
+    with pytest.raises(dispatch_policy.DispatchExcluded) as refusal:
+        ask_module.ask(db, "claude", "review")
+    assert str(caller_file) in str(refusal.value) and not db.exists()
+    build.assert_not_called()
+
+
 @pytest.mark.parametrize("command", ["ask", "batch"])
 def test_stale_pool_warning_allows_launch(configs, monkeypatch, capsys, command):
     from peerhub.extensions import ask as ask_module

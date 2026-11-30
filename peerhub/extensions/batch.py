@@ -38,11 +38,11 @@ _PROMPT_KEY = "prompt"
 _PROMPT_FILE_KEY = "prompt_file"
 _TASK_FIELDS = {
     "task_id": "review",
-    "peer": "cc",
+    "peer": "<peer>",
     _PROMPT_KEY: "Review the code",
     _PROMPT_FILE_KEY: "prompt.txt",
     "workspace": ".",
-    "profile": "cc.standard",
+    "profile": "<profile>",
     "writable": False,
     "timeout_s": DEFAULT_TIMEOUT_S,
     "class": "review",

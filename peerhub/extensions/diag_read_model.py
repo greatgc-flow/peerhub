@@ -8,6 +8,8 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.text import strip_controls
+from peerhub.core.peer_kinds import ALIASES
+from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
 from peerhub.core.scalars import finite_number
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT, QUOTA_TTL_SECONDS, format_pace
 from peerhub.extensions.billing_port import billing_consumer
@@ -190,7 +192,7 @@ def quota_rows(items: list[Obj], pools: list[Obj], read_at: float, *,
 
 def dashboard_quota_rows(report: DiagnosticReport, *,
                          profiles_by_pool: Mapping[str, list[str]] | None = None) -> list[QuotaRow]:
-    items = _plan_observations(report)
+    items = plan_observations(report)
     items.extend(item for item in object_items(section_data(report, "observations").get("items"))
                  if item.get("kind") == "rate_limit")
     pools = object_items(section_data(report, "resource_pools").get("pools"))
@@ -432,7 +434,7 @@ def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
                    family=FAMILIES.get(family, "?"), parent=parent)
 
 
-def _plan_observations(report: DiagnosticReport) -> list[Obj]:
+def plan_observations(report: DiagnosticReport) -> list[Obj]:
     from peerhub.extensions.observation_model import account_text
 
     data = section_data(report, "observations")
@@ -457,11 +459,13 @@ def _plan_observations(report: DiagnosticReport) -> list[Obj]:
 
 
 def _plan_gate_windows(own: list[_PlanWindow], consumers: Mapping[str, list[str]],
-                       exhausted: Mapping[str, _PlanWindow],
+                       exhausted: Mapping[str, _PlanWindow], stale_refs: set[str],
                        profiles_by_pool: Mapping[str, list[str]] | None) -> dict[str, list[_PlanWindow]]:
     accounts: dict[str, list[_PlanWindow]] = {}
     for entry in own:
         row = entry[0]
+        if row.ref in stale_refs and row.ref not in exhausted:
+            continue
         gate = exhausted.get(row.ref, entry)
         if gate[2] != "n/a" and gate[2:] != _PLAN_RESET_ADVICE and gate[0].subject_ref is not None:
             accounts.setdefault(_plan_scope(row)[1], []).append(gate)
@@ -533,7 +537,7 @@ def plan_pools(report: DiagnosticReport, *,
     from peerhub.extensions.observation_model import DISABLED_REASON
     from peerhub.extensions.pool_health import pool_health
 
-    items = _plan_observations(report)
+    items = plan_observations(report)
     pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
     rows = _select_quota_rows(items, pools)
     consumers = _quota_consumers(rows, items, profiles_by_pool)
@@ -571,7 +575,9 @@ def plan_pools(report: DiagnosticReport, *,
             if facts["state"] == "out":
                 exhausted[ref] = (QuotaRow(item), facts["left_pct"], "blocked", _PLAN_ZERO_REASONS["out"])
     _plan_pool_facts(own, out, projected)
-    gates = _plan_gate_windows(own, consumers, exhausted, profiles_by_pool)
+    # A stale sibling cannot supply the action of a fresh pool.
+    stale_refs = {ref for ref, health in healths.items() if health['stale']}
+    gates = _plan_gate_windows(own, consumers, exhausted, stale_refs, profiles_by_pool)
     result: list[_PlanPool] = []
     for window, row, pool in zip(own, out, projected):
         r = window[0]
@@ -620,9 +626,55 @@ def _round_plan_floats(value: object) -> Any:
     return value
 
 
+def plan_profile_facts(catalog: list[dict[str, Any]], stats: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_profile = {row["profile"]: row for row in stats}
+    result: dict[str, dict[str, Any]] = {}
+    for entry in catalog:
+        name, card = entry["profile"], entry["card"]
+        fact: dict[str, Any] = {"pools": entry["mapped_pools"], "mapping": entry["mapping"],
+                                "card": {k: card[k]["value"] for k in ("use_for", "avoid_for") if k in card}
+                                if card is not None else None}
+        if row := by_profile.get(name):
+            replies = row["replies"]
+            n = replies["usable"] + replies["failed"]
+            if n >= PLAN_MIN_CLASS_SAMPLES and row["usable_pct"] is not None:
+                fact.update(usable_pct=row["usable_pct"], finished=n)
+        result[name] = fact
+    return result
+
+
+PLAN_ORDER = "pool group, then profile id"
+EXCLUDED_LABEL = "excluded (workspace policy)"
+
+
+def plan_pool_kind(row: Obj) -> str:
+    """A shared pool can be reported by an alias of its collector."""
+    peer = str(row["peer"])
+    ref = str(row["resource_pool_ref"]).split(":")
+    if len(ref) >= 3 and ref[0] == "quota" and ref[1] in ALIASES:
+        return ALIASES[ref[1]]
+    return ALIASES.get(peer, peer)
+
+
+def plan_group(row: Obj, excluded: frozenset[str]) -> str:
+    if plan_pool_kind(row) in excluded:
+        return EXCLUDED_LABEL
+    if row["action"] == "n/a":
+        return "n/a"
+    if row["stale"] or row["forecast"] == "expired":
+        return "stale"
+    if row["left_pct"] is None:
+        return "unknown"
+    if row["action"] in ("rest", "blocked"):
+        return str(row["action"])
+    return "eligible"
+
+
 def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
               load: Mapping[str, object] | None = None,
-              profiles_by_pool: Mapping[str, list[str]] | None = None, *, peers: frozenset[str] = frozenset()) -> dict[str, object]:
+              profiles_by_pool: Mapping[str, list[str]] | None = None, *, peers: frozenset[str] = frozenset(),
+              profile_facts: Mapping[str, dict[str, Any]] | None = None, exclusions: Mapping[str, list[str]] | None = None,
+              task_class: str | None = None) -> dict[str, object]:
     """Project the JSON plan from the stored snapshot."""
     pools = [pool for pool in plan_pools(report, profiles_by_pool=profiles_by_pool)
              if not peers or pool[0] in peers]
@@ -632,4 +684,12 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
                 gaps=_round_plan_floats(plan_gaps(pools)))
     if load is not None:
         data["load"] = _round_plan_floats(dict(load))  # additive: sampled now, unlike the stored pools
+    if profile_facts is not None:
+        excluded = frozenset(exclusions or ())
+        data.update(order=PLAN_ORDER, exclude_peers=dict(exclusions or {}), task_class=task_class,
+                    min_class_samples=PLAN_MIN_CLASS_SAMPLES,
+                    profiles={name: {**fact, "excluded": name.partition(".")[0] in excluded}
+                              for name, fact in profile_facts.items() if not peers or name.partition(".")[0] in peers})
+        for row in cast(list[dict[str, Any]], data["pools"]):
+            row["group"] = plan_group(row, excluded)
     return data

@@ -53,20 +53,20 @@ def _card_value(value: object) -> str:
     return str(value or "(unset)")
 
 
-def _profile_notes(fields: dict[str, Any]) -> str:
+def _profile_notes(fields: dict[str, Any], excluded: bool) -> str:
     """`profile list` NOTES: a deprecated alias or an unmeasured model ID; `-` when none."""
-    notes: list[str] = []
+    notes = ["excluded (workspace policy)"] if excluded else []
     alias = fields["alias_of"]["value"]
     if alias:
         override = fields["effort_override"]["value"]
-        notes.append(f"alias of {alias} ({override})" if override else f"alias of {alias}")
+        notes.append(f"same model as {alias}; effort raised to {override}" if override else f"same model as {alias}")
     if fields["measurement"]["value"] == "unmeasured":
         notes.append("unmeasured")
     return "; ".join(notes) or "-"
 
 
 def run_profile(args: argparse.Namespace) -> int:
-    from peerhub.extensions.adapters.profiles import DispatchConfigError, inspect_profile, known_model_pools, list_profiles
+    from peerhub.extensions.adapters.profiles import DispatchConfigError, dispatch_exclusions, inspect_profile, known_model_pools, list_profiles
 
     workspace = getattr(args, "workspace", None) or Path.cwd()
     use_json = args.json or getattr(args, "format", None) == "json"
@@ -108,7 +108,9 @@ def run_profile(args: argparse.Namespace) -> int:
                     if not missing and not overdue:
                         print(f"OK: {len(profiles)} profiles checked; no missing models or overdue measurements.")
                 return 0
+            excluded = dispatch_exclusions(workspace)
             for profile, stat in zip(profiles, stats):
+                profile["excluded"] = profile["profile"].partition(".")[0] in excluded
                 profile["stats"] = {key: stat[key] for key in ("n", "stale")}
             payload = {"schema_version": "1.0", "workspace": str(workspace), "profiles": profiles,
                        "known_models": known_model_pools(workspace)}
@@ -127,7 +129,7 @@ def run_profile(args: argparse.Namespace) -> int:
     if args.action == "list":
         rows = [[profile["profile"], str(profile["fields"]["model"]["value"] or "CLI default"),
                  str(profile["fields"]["effort"]["value"] or "provider default"),
-                 _profile_notes(profile["fields"]),
+                 _profile_notes(profile["fields"], profile["excluded"]),
                  "unavailable" if profile["stats"]["n"] is None else
                  str(profile["stats"]["n"]) + (" stale" if profile["stats"]["stale"] else ""),
                  _use_for_cell(profile.get("card"))] for profile in payload["profiles"]]

@@ -8,6 +8,16 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- `diag --plan` groups pools and profile cards by id, labels unverified mappings and shows class-specific usable rates when enough finished asks exist. JSON retains the pool facts and adds decision groups, exclusions, cards and class evidence.
+- Plan output separates exclusion, rest, stale and unavailable pools, names limiting parents in full, and labels exhaustion, reset and target-to-reset rate.
+- `profile list` and both monitor layouts identify owner-excluded peers. Profile aliases identify the shared model and changed effort.
+- Quota output labels stale and historical readings and gives scoped refresh commands. Plan load counts asks owned by another caller once across pools.
+- Readiness distinguishes a successful cache read from ready profiles and uses the same next actions as help.
+- Monitor identifies the caller, lease and provider liveness evidence, packaged defaults, and units and denominators for execution and telemetry.
+- Ask and batch help clarify independent streams, post-write path checks, empty target folders and maximum concurrency. The manifest example uses placeholders.
+- Profile stats identifies its token basis. Account list distinguishes explicit bindings from packaged defaults.
+- Library and CLI asks enforce exclusions at adapter resolution. The guidance reference includes the dispatch refusal.
+
 - `ask` enforces `[dispatch] exclude_peers` across global, caller and target workspace configuration before storing a prompt. The refusal names each source file and applies to registered aliases of the excluded adapter kind.
 - `batch run` checks every task's dispatch policy before launching the first worker. An excluded task refuses the batch with exit 2 and adds no failed asks.
 - `ask` and `batch run` report stale pool readings for selected profiles in one stderr warning with a scoped refresh command.

@@ -37,15 +37,15 @@ def register_batch_parser(subparsers: Subparsers) -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     batch_run.add_argument("manifest", nargs="?", help="Path to the JSON manifest (see the example below); or use --prompt-file with --to")
     batch_run.add_argument("--prompt-file", dest="prompt_file", metavar="PATH",
-                           help="One-command consultation: this prompt to every --to target, read-only, fresh")
+                           help="Inline the material in this prompt file: every --to target starts fresh in an empty folder")
     batch_run.add_argument("--to", dest="targets", action="append", default=[], metavar="PEER[:PROFILE]",
-                           help="A consultation target (repeatable); each runs in its own empty folder under the store")
+                           help="A consultation target (repeatable). Inline the material in --prompt-file; every target starts in an empty folder under the store")
     batch_run.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None, metavar="CLASS",
                            help=f"With --to: the task class of every task ({', '.join(TASK_CLASSES)}); review when unset")
     batch_run.add_argument("--timeout-seconds", dest="timeout_seconds", type=float, default=None,
                            help="With --to: seconds per task; unset keeps the task timeout")
     batch_run.add_argument("--batch-id", required=True, help="Batch ID; stream and request IDs derive from it")
-    batch_run.add_argument("--max-parallel", required=True, type=int, help="Caller-chosen maximum simultaneous tasks (integer >= 1)")
+    batch_run.add_argument("--max-parallel", required=True, type=int, help="Run up to N tasks simultaneously (N >= 1)")
     batch_run.add_argument("--dry-run", action="store_true", help="Validate the manifest and list the tasks without running them")
     batch_run.add_argument("--json", action="store_true")
     batch_run.add_argument("--responses", action="store_true", help="Include each completed task's reply text in the report")

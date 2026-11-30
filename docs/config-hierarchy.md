@@ -109,7 +109,9 @@ Each refused or failed ask has one cause, read from stored evidence (`refused_ca
 `REF` shows refusals); `usable_pct` (text `OK%`) is usable replies over usable plus failed (refusals are not counted),
 where a reply the lead marked `rejected` or `retried` is not usable; and
 `pool_pct_per_usable_answer` (text `POOL/OK`) divides the attributable pool points of finished asks by usable replies.
-So the lead marks only replies it did not use; `outcomes` still counts the marks themselves. Stats average each metric over asks with an attributable
+With `diag --plan --class <class>`, each eligible profile shows its usable percentage and finished-ask count once the class reaches `PLAN_MIN_CLASS_SAMPLES`. A delivered, nonempty reply with no error counts as usable until marked, so this rate is an upper bound on usefulness.
+
+Mark a reply when you discard it as unusable; an unused but sound reply is not marked. `outcomes` counts the marks themselves. Stats average each metric over asks with an attributable
 value. Zero counts toward coverage. Cache-read percentage divides the sum of per-ask
 cache reads by total prompt tokens over asks with both counters and a positive prompt
 total. Claude reports fresh input separately from its cache counters. Antigravity's input

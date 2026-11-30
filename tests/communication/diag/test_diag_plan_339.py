@@ -16,7 +16,7 @@ import pytest
 
 from peerhub.cli.app import main
 from peerhub._console import visible_len
-from peerhub.cli.view import PLAN_BUDGET_COLUMN, PLAN_TAG_LEGEND, render_plan
+from peerhub.cli.view import PLAN_BUDGET_COLUMN, render_plan
 from peerhub.extensions.diag_read_model import plan_action, plan_data
 from peerhub.core.load_limits import ResourceSample, format_load, load_snapshot
 from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
@@ -99,7 +99,7 @@ raise SystemExit(main(["--db", "caf\\u00e9.db", "diag", "--plan"]))
                             env=clean_env({"PYTHONIOENCODING": "ascii:strict"}), timeout=15)
     assert result.returncode == 0, result.stderr
     output = result.stdout.decode("ascii")
-    assert "caf?.db" in output and "blocked 0%/-/?" in output
+    assert "caf?.db" in output and "unknown (refresh: peerhub observation refresh --peers ag)" in output
 
 
 def test_target_rate_is_left_over_hours_to_reset():
@@ -130,7 +130,7 @@ def test_plan_json_rounds_floats_and_aligns_help_and_na_pools_label(capsys):
         main(["diag", "--help"])
     assert exc.value.code == 0
     help_out = capsys.readouterr().out
-    assert "BUDGET%/h" in help_out and "target_pct_per_hour" in help_out and "PACE(pp)" in help_out and "health is pool's own state" in help_out
+    assert "target_pct_per_hour" in help_out and "PACE(pp)" in help_out and "--class" in help_out
 
 
 def test_spare_5h_is_capped_by_its_7d_pool():
@@ -181,8 +181,7 @@ def test_not_applicable_window_is_na_and_never_gates(reason, shown):
     assert rows[("cx", "X-7D")]["action"] == "spend" and rows[("cx", "X-7D")]["binding"] == "X-7D"
     out = render_plan(_report(_item("cx", "X-5H", None, span=5 * HOUR, elapsed=HOUR, state="ABSENT", reason=reason)),
                       width=100, store_path="p", store_source="env")
-    row = next(line for line in out.splitlines() if line.startswith("cx "))
-    assert row.split()[2:7] == ["-", "-", "-", "-", "-"] and shown in row and "blocked" not in row
+    assert f"n/a: cx X-5H {shown.removeprefix('n/a ')}" in out and "blocked" not in out
 
 
 @pytest.mark.parametrize("reason,action", [("not reported by provider; plan=unknown", "n/a"),
@@ -196,8 +195,7 @@ def test_aged_plan_omission_stays_na_but_aged_disabled_bucket_needs_refresh(reas
 
 def test_legend_fits_default_width():
     out = render_plan(_report(), width=100, store_path="p", store_source="default")
-    legend = next(line for line in out.splitlines() if line.endswith(PLAN_TAG_LEGEND))
-    assert all(word in legend for word in ("spend", "hold", "rest", "blocked", "- n/a", PLAN_BUDGET_COLUMN))
+    assert len(out.splitlines()[0]) <= 100 and "pool group, then profile id" in out.splitlines()[0]
 
 
 def test_5h_never_drives_spend_over_a_holding_7d():
@@ -227,12 +225,9 @@ def test_plain_table_columns_and_legend():
     out = render_plan(_report(_item("cx", "X-7D", .15, span=7 * DAY, elapsed=4 * DAY)), width=120,
                       store_path="D:/w/.peerhub/core.db", store_source="explicit")
     lines = out.splitlines()
-    head = next(line for line in lines if line.startswith("PEER"))
-    assert head.split() == "PEER POOL LEFT PACE(pp) EXH/RESET BUDGET%/h ACTION REASON".split()
-    assert "D:/w/.peerhub/core.db (explicit)" in lines[0]
-    legend = next(line for line in lines if line.endswith(PLAN_TAG_LEGEND))
-    assert all(word in legend for word in ("spend", "hold", "rest", "blocked", "PACE"))
-    assert all(len(line) <= 120 for line in lines)
+    assert "order: pool group, then profile id" in lines[0]
+    assert "D:/w/.peerhub/core.db (explicit)" in lines[1]
+    assert lines[-1].startswith("rest: cx X-7D")
 
 
 def test_plan_profiles_footer_wraps_within_the_sample_text_budget():
@@ -247,15 +242,11 @@ def test_plan_profiles_footer_wraps_within_the_sample_text_budget():
     out = render_plan(_report(*reversed(items)), width=width, store_path="D:/w/.peerhub/core.db",
                       store_source="explicit", load=load, profiles_by_pool=profiles)
     lines = out.splitlines()
-    legend_end = next(i for i, line in enumerate(lines) if line.endswith(PLAN_TAG_LEGEND))
-    footer = lines[legend_end + 1:-2]
-    assert len(footer) > 1
-    assert " ".join(footer) == "profiles: " + " | ".join(
-        f"{pool} {','.join(names)}" for pool, names in profiles.items())
+    names = [line.split()[0] for line in lines if "fit unknown" in line]
+    assert names == sorted({name for group in profiles.values() for name in group})
+    assert sum(" | RESET " in line for line in lines) == len(items)
     assert lines[-1] == format_load(load)
-    assert lines[-2].startswith("gap: ")
-    assert all(visible_len(line) <= width for line in lines)
-    assert len(out) < PLAN_TEXT_TOKEN_BUDGET * PLAN_TEXT_CHARS_PER_TOKEN
+    assert len(out.encode()) <= 2048
 
 
 # --- CLI: read-only, no refresh, no provider call -------------------------------------------------

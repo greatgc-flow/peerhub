@@ -56,10 +56,10 @@ def test_timeout_note_uses_recent_measured_pools(age, show_note, view, width, ex
     timeout = _reading(20, pool_ref=None, state="ERROR", measurements=None, reason="claude_usage_timeout")
     text = monitor_view.render_grouped_frame(_frame([reading, timeout]), view=view, width=width, expand=expand)
     if show_note:
-        assert text.count(f"cc probe timeout (value {age // 60}m old)") == 1
+        assert " ".join(text.split()).count(f"cc probe timeout (last observed {age // 60}m ago)") == 1
         assert LEFT_72 in text and "cc probe error" not in text
     else:
-        assert "cc probe timeout (value" not in text
+        assert "cc probe timeout (last observed" not in text
 
 
 def test_diag_quota_uses_the_same_notice():
@@ -176,7 +176,7 @@ def test_newer_probe_failure_cannot_retain_a_relative_reading_past_its_reset(quo
     (3780, "1h03m", "quota 1h old"), (570, "9m", None), (None, "?", "quota: no reading"),
 ])
 @pytest.mark.parametrize("groups", [["capacity"], ["coverage"]])
-def test_monitor_quota_age_uses_measured_pool_readings(quota_age_store, groups, expected_age, expected_notice):
+def test_monitor_quota_age_uses_measured_pool_readings(quota_age_store, weekly_age, groups, expected_age, expected_notice):
     from peerhub.extensions.monitor_read_model import render_monitor_frame
 
     snapshot = render_monitor_frame(__file__, groups, human=True, read_at=quota_age_store)
@@ -186,13 +186,15 @@ def test_monitor_quota_age_uses_measured_pool_readings(quota_age_store, groups, 
         if expected_notice is None:
             assert not rows[2].startswith("quota")
         else:
-            assert rows[2] == f"{expected_notice} -> peerhub observation refresh"
+            assert rows[2].startswith(f"{expected_notice} -> peerhub observation refresh")
+            if weekly_age is not None:
+                assert "--peers" in rows[2] and "C-7D" in rows[2]
 
 
 @pytest.mark.parametrize("weekly_age, expected_notice", [
     (3780, "quota 1h old"), (570, None), (None, "quota: no reading"),
 ])
-def test_diag_quota_age_uses_measured_pool_readings(quota_age_store, expected_notice):
+def test_diag_quota_age_uses_measured_pool_readings(quota_age_store, weekly_age, expected_notice):
     from peerhub.extensions.diag_quota import quota_report
 
     report = quota_report(__file__, read_at=quota_age_store)
@@ -200,7 +202,9 @@ def test_diag_quota_age_uses_measured_pool_readings(quota_age_store, expected_no
     if expected_notice is None:
         assert rows[0].startswith("quota/rate-limit evidence")
     else:
-        assert rows[0] == f"{expected_notice} -> peerhub observation refresh"
+        assert rows[0].startswith(f"{expected_notice} -> peerhub observation refresh")
+        if weekly_age is not None:
+            assert "--peers" in rows[0] and "C-7D" in rows[0]
     assert any("UNKNOWN" in row and "(no measurement)" in row for row in rows)
 
 
@@ -229,7 +233,7 @@ def test_scoped_timeout_uses_history_without_rewriting_the_snapshot(monkeypatch)
     assert latest["state"] == "ERROR" and latest["measurements"] is None
     for expand in (False, True):
         text = monitor_view.render_grouped_frame(snapshot, width=100, expand=expand)
-        assert LEFT_72 in text and text.count("cc probe timeout (value 7m old)") == 1
+        assert LEFT_72 in text and " ".join(text.split()).count("cc probe timeout (last observed 7m ago)") == 1
     assert latest["state"] == "ERROR" and latest["measurements"] is None
 
 

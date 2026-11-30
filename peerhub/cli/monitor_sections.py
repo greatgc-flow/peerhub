@@ -218,8 +218,8 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                     mod = clean_text(p_obj.get("model") or "")
                     p_name = f"{prof}/{mod}" if mod else prof
                 layer = clean_text(p_obj.get("source") or p_obj.get("config_layer") or "unknown")
-                layer_map = {"workspace": "ws", "global": "glob", "packaged": "pkg"}
-                p_wide = f"{p_name} [{layer}]"
+                layer_map = {"workspace": "ws", "global": "glob", "packaged": "pkg default"}
+                p_wide = f"{p_name} [packaged default]" if layer == "packaged" else f"{p_name} [{layer}]"
                 p_narr = f"{p_name} [{layer_map.get(layer, layer[:4])}]"
 
             if s_obj is None and item.get("session") is None:
@@ -365,8 +365,9 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
             latency_count += int(finite_number(latency.get("count")) or 0)
         if scopes:
             sampled = bool(data.get("truncated"))  # #394: the counts of a sample are not the store's totals
-            rows.append("Delivery certainty" + (" (sample only)" if sampled else "") + ": " + ", ".join(
-                f"{key.replace('_', ' ')} {format_count(value)}" for key, value in totals.items()))
+            scope = f"{sum(totals.values())} deliveries across {len(scopes)} scopes" + (", sample only" if sampled else "")
+            counts = ", ".join(f"{key.replace('_', ' ')} {format_count(value)}" for key, value in totals.items())
+            rows.extend(wrap_text(f"Delivery certainty ({scope}): {counts}", max(1, width - 1)))
             if sampled and data.get("_running_asks") is not None:  # the leases, which the sample does not decide
                 rows.append(f"Running asks now: {format_count(data['_running_asks'])} (leases, not sampled)")
             avg = latency_ns / latency_count / 1_000_000_000 if latency_count else None
@@ -479,7 +480,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
         coverage = dict_items(data.get("coverage_by_scope"))
         complete = sum(1 for item in coverage if item.get("complete") is True)
         if coverage:
-            rows.append(f"Telemetry coverage: {complete}/{len(coverage)} scopes complete")
+            rows.append(f"Telemetry coverage: {complete}/{len(coverage)} sampled peer/stream scopes complete")
 
     elif group_id == "context":
         sessions = dict_items(data.get("sessions"))

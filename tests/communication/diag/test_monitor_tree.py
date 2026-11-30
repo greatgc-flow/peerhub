@@ -239,7 +239,7 @@ def test_c1_explicit_stale_without_ttl_keeps_the_stale_reserve(expand: bool, mon
     assert f"\x1b[{monitor_layout.RICH_SGR['out']}m" not in screen
     assert screen.count(f"\x1b[{monitor_layout.RICH_SGR['dim']}m○ aged\x1b[0m") == (2 if expand else 1)
     if expand:
-        assert "cc STALE:window; next: peerhub observation refresh --peers cc" in screen
+        assert "cc last observed C-5H; STALE:window; next: peerhub observation refresh --peers cc" in screen
 
 
 @pytest.mark.parametrize("reset,elapsed", [(0, 0), (10, 10)])

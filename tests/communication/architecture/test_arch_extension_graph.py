@@ -12,7 +12,7 @@ ALLOWED: dict[str, set[str]] = {
     # M1 Session Bridge entry
     "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
-            "workspace_changes", "quota_refusal"},  # caller: who started an ask (neutral; stdlib and psutil only)
+            "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
     "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
@@ -60,7 +60,7 @@ ALLOWED: dict[str, set[str]] = {
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "diag", "liveness"},
     "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
-    "diag_quota": {"diag", "observation_model", "quota_projection"},
+    "diag_quota": {"diag", "diag_read_model", "observation_model", "quota_projection"},
     "diag_read_model": {"billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_windows"},
     "quota_projection": {"observation_model"},
     "quota_read_model": {"observation_model", "pool_health", "quota_windows"},

@@ -326,6 +326,24 @@ def known_model_pools(workspace: str | Path | None = None) -> dict[str, Any]:
     return dict(sorted(models.items()))
 
 
+def profile_pool_mapping(fields: dict[str, Any], registry: dict[str, Any]) -> tuple[list[str], bool]:
+    """Pool membership and its evidence must refer to the effective model."""
+    model = fields["model"]
+    exact = registry.get(model.get("value"))
+    if isinstance(exact, dict):
+        entry = cast(dict[str, Any], exact)
+        values = entry.get("pools")
+        if isinstance(values, list):
+            ids = [str(pool) for pool in cast(list[object], values)]
+            return ids, bool(ids and entry.get("pools_source") not in (None, "", "unverified"))
+    pools = fields["pools"]
+    if pools["source"] != model["source"]:
+        return [], False
+    provenance = fields["pools_source"]
+    verified = provenance["source"] == pools["source"] and provenance["value"] not in (None, "", "unverified")
+    return list(pools["value"] or []), bool(pools["value"] and verified)
+
+
 def resolve_model_pools(model: str, workspace: str | Path | None = None) -> list[str] | None:
     """Resolve pool IDs for an exact model name from workspace > global > packaged defaults."""
     entry = inspect_model_pools(model, workspace)

@@ -32,9 +32,9 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("prompt", nargs="?", help=f"Prompt text (exclusive with {' or '.join(ASK_QUERY_FILE_OPTIONS)})")
     ask_parser.add_argument(*ASK_QUERY_FILE_OPTIONS, action="append", metavar="PATH",
                             help="Repeatable UTF-8 prompt file, exclusive with prompt. Files are joined in order with one blank line.")
-    ask_parser.add_argument("--stream", dest="stream_id", help="Conversation Stream (default: peer:<id>:chat; ca, oa and ga: peer:<id>:<request-id>, one ask per stream)")
+    ask_parser.add_argument("--stream", dest="stream_id", help="Conversation Stream (default: peer:<id>:chat; ca, oa and ga: peer:<id>:<request-id>, one ask per stream). Use a new stream ID for an independent vote or a new task")
     ask_parser.add_argument("--request-id", help="Reuse on retries; uncertain execution is never replayed automatically")
-    ask_parser.add_argument("--fresh", action="store_true", help="Allocate a fresh session with bounded Stream catch-up")
+    ask_parser.add_argument("--fresh", action="store_true", help="Allocate a fresh session with bounded Stream catch-up. An independent vote or new task needs a new stream ID")
     ask_parser.add_argument("--session", metavar="HANDLE", help="Reuse this exact retained handle; incompatible sessions are rejected")
     ask_parser.add_argument("--author-peer", dest="author", default="user", help="Peer ID recorded as the prompt author (auto-registered)")
     ask_parser.add_argument(*WORKSPACE_OPTIONS, help="Provider working directory; default: current directory")
@@ -47,7 +47,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                             help="Task class recorded with the ask, so profile stats compare like with like")
     ask_parser.add_argument("--expect-paths", action="append", default=[], metavar="GLOB",
-                            help="With --writable: report changed files matching no GLOB as scope_breach (repeatable)")
+                            help="Post-write check with --writable: report changes outside the globs as scope_breach. Other files stay writable (repeatable)")
     ask_parser.add_argument("--allow-heavy", action="store_true",
                             help="Resume a session at or above its resumed-turn budget instead of refusing (recorded)")
     ask_parser.add_argument("--timeout-seconds", type=float, default=600,
@@ -343,7 +343,7 @@ def run_ask(args: argparse.Namespace) -> int:
 
     try:
         workspace = Path(args.workspace or Path.cwd())
-        kind = resolve_dispatch_kind(args.db, args.peer, workspace, offline=args.dry_run)
+        kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run) if args.profile else None
         if kind and args.profile:
             warning = stale_pool_warning(args.db, [(args.peer, kind, qualified_profile(kind, args.profile), workspace)],
                                          open_ask_snapshot)

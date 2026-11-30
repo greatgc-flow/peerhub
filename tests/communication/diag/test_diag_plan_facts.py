@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from peerhub.cli.app import main
-from peerhub.cli.view import PLAN_EARLY_TAG, PLAN_FAST_TAG, PLAN_TAG_LEGEND, render_plan, render_view
+from peerhub.cli.view import PLAN_EARLY_TAG, render_plan, render_view
 from peerhub.extensions.diag_read_model import PLAN_GATE_TAG, dashboard_data, plan_data
 from peerhub.extensions.quota_windows import FAMILIES
 from peerhub.core.load_limits import PLAN_NA_POOLS_LABEL, PLAN_NA_POOLS_LIMIT, ResourceSample, load_snapshot
@@ -87,10 +87,8 @@ def test_reset_short_window_holds_without_gating_and_keeps_a_placeholder_row_in_
     assert weekly["age_seconds"] == FRESH_AGE and weekly["ttl_seconds"] == QUOTA_TTL_SECONDS
 
     out = render_plan(report, width=100, profiles_by_pool=profiles)
-    lines = {line.split()[1]: line for line in out.splitlines() if line.startswith("ag ")}
-    assert lines["G-5H"].split()[2] == "—" and lines["G-5H"].split()[-4:] == ["hold", "window", "reset;", "refresh"]
-    assert lines["G-7D"].endswith(str(weekly["reason"])) and "G-5H" not in lines["G-7D"]
-    assert any(line.endswith(PLAN_TAG_LEGEND) for line in out.splitlines())
+    assert "stale (refresh: peerhub observation refresh --peers ag): ag G-5H" in out
+    assert "ag G-7D  hold" in out
 
     payload = _payload([], [pool("ag", "G-5H", .3, reset=-FRESH_AGE / 2), pool("ag", "G-7D", .5)],
                        selected_groups=["capacity"])
@@ -120,9 +118,8 @@ def test_weekly_gates_use_each_siblings_own_action_and_skip_na_reset_and_other_a
         {"pool": rested_row["pool"], "action": rested_row["action"], "reason": rested_row["reason"]},
     ]
     assert rows[reset["resource_pool_ref"]]["action"] == "hold"
-    line = next(line for line in render_plan(report, width=120).splitlines()
-                if line.split()[:2] == [weekly["subject_ref"], rows[weekly["resource_pool_ref"]]["pool"]])
-    assert line.endswith(" ".join(f"({PLAN_GATE_TAG}: {gate['pool']})" for gate in gates))
+    text = render_plan(report, width=120)
+    assert "ag G-7D (gate: G-5H)" in next(line for line in text.splitlines() if line.startswith("rest:"))
     assert rows[other_account["resource_pool_ref"]]["parent"] is None
 
 
@@ -181,12 +178,10 @@ def test_fast_matches_monitor_state_from_stored_samples(history, remaining, age,
     row = _rows(report)[ref]
     assert row["forecast"] == ("stale" if age == AGED else "threat")
     assert row["fast"] is fast
-    line = next(line for line in render_plan(report, width=100).splitlines()
-                if line.split()[:2] == [row["peer"], row["pool"]])
-    tags = [PLAN_EARLY_TAG] if age != AGED else []
-    if fast:
-        tags.append(f"({PLAN_FAST_TAG})")
-    assert line.endswith(" ".join([row["reason"], *tags]))
+    text = render_plan(report, width=100)
+    prefix = "stale (" if age == AGED else "rest:"
+    line = next(line for line in text.splitlines() if line.startswith(prefix))
+    assert "ag G-5H" in line and ("(fast)" in line) is fast
 
 
 def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
@@ -202,9 +197,10 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
         assert include_quota_samples
         return _report(absent, *_flash_windows())
 
-    def list_profiles(workspace):
+    def list_profiles(workspace, **options):
         profile_reads.append(workspace)
-        return [{"profile": name, "fields": {"pools": {"value": pools}}}
+        return [{"profile": name, "card": None, "fields": {"pools": {"value": pools, "source": "workspace"},
+                 "model": {"source": "workspace"}, "pools_source": {"value": "unverified", "source": "workspace"}}}
                 for name, pools in profile_pools.items()]
 
     monkeypatch.setattr(ReadonlyDiag, "render", render)
@@ -234,22 +230,10 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     weekly = next(row for row in data["pools"] if row["pool"] == "G-7D")
     assert weekly["gates"] == [] and f"({PLAN_GATE_TAG}: G-5H)" not in out
     assert profile_reads == [Path.cwd(), Path.cwd()]
-    groups = [f"{row['pool']} {','.join(row['profiles'])}" for row in data["pools"]
-              if row["action"] != "n/a" and row["profiles"]]
-    lines = out.splitlines()
-    load_start = next(index for index, line in enumerate(lines) if line.startswith("load:"))
-    legend, footer, gaps = lines[load_start - 3:load_start]
-    load = " ".join(lines[load_start:])
-    assert legend.endswith(PLAN_TAG_LEGEND)
-    assert footer == "profiles: " + " | ".join(groups)
-    assert gaps.startswith("gap: ")
-    assert load.startswith("load: ") and "(mine 1, other 1, unknown 1)" in load
-    table_pools = {row["pool"] for row in data["pools"] if row["action"] != "n/a"}
-    named_pools = ", ".join(f"{pool} {by_pool[pool]}" for pool in sorted(table_pools & by_pool.keys()))
-    hidden_pools = by_pool.keys() - table_pools
-    assert named_pools and len(hidden_pools) == 2
-    assert f"in flight {named_pools} unmapped {data['load']['unmapped']}" in load
-    assert load.endswith(f" | {PLAN_NA_POOLS_LABEL} {', '.join(sorted(hidden_pools))}")
+    load = next(line for line in out.splitlines() if line.startswith("load:"))
+    assert "active asks 3" in load and "asks owned by another caller 1" in load
+    assert "owner unknown 1" in load and "free RAM" in load
+    assert "in-flight n/a pools: G-1D, G-2D" in load
 
 
 @pytest.mark.parametrize("overflow", [None, 0, 2])
@@ -273,7 +257,7 @@ def test_load_names_only_mapped_in_flight_na_pools_and_caps_the_list(overflow):
 def test_explain_parallel_quota_links_to_the_json_row_facts(capsys):
     assert main(["explain", "parallel-quota"]) == 0
     assert "docs/batch.md#parallel-work-over-the-least-quota" in capsys.readouterr().out
-    guide = Path("docs/batch.md").read_text(encoding="utf-8").split("### Parallel work over the least quota", 1)[1]
+    guide = Path("docs/batch.md").read_text(encoding="utf-8").split("### Rank eligible pools by 7D PACE for parallel work", 1)[1]
     assert FACT_FIELDS <= set(re.findall(r"\w+", guide))
 
 
@@ -291,9 +275,8 @@ def test_the_stale_tag_leads_the_reason_so_a_narrow_terminal_cannot_cut_it_off()
     report = _report(_item("ag", "G-5H", .84, span=5 * HOUR, elapsed=2 * HOUR, state="STALE", age=2000.0),
                      _item("ag", "G-7D", .60, span=7 * DAY, elapsed=3.5 * DAY))
     lines = render_plan(report, width=80, store_path="x", store_source="explicit").splitlines()
-    row = next(line for line in lines if " G-5H " in line)
-    assert len(row) <= 80 and "(stale)" in row
-    assert row.split(maxsplit=8)[-1].startswith("(stale)")  # LEFT also carries its age badge
+    row = next(line for line in lines if line.startswith("stale ("))
+    assert "ag G-5H" in row and "--peers ag" in row and "84%" not in row
 
 
 @pytest.mark.parametrize("age,remaining_time,expected_state,expected_reason", [
@@ -326,11 +309,8 @@ def test_limited_child_agrees_with_health_and_keeps_own_pace_and_reset():
         "state": "blocked", "pace_band": facts["pace_band"], "reserve": "out",
         "effective_pace_pt": facts["pace_pt"], "effective_reset_in_seconds": facts["reset_in_seconds"],
     }
-    text_row = next(line.split() for line in render_plan(report, profiles_by_pool=profiles).splitlines()
-                    if line.startswith("cc   F-7D"))
-    assert text_row[2:4] == ["0%", format_pace(facts['pace_pt']) + "!"]
-    assert text_row[4].startswith("OUT/")
-    assert text_row[5:7] == ["0.00", "blocked"]
+    text = render_plan(report, profiles_by_pool=profiles)
+    assert "cc F-7D (gate: C-7D out, LEFT 0%) limited by quota:cc:C-7D" in text
     assert row["action"] == "blocked" and row["reason"] == f"gate: {parent['resource_pool_ref'].rsplit(':', 1)[1]} out"
 
 
@@ -344,11 +324,11 @@ def test_limited_child_budget_uses_effective_left_and_nearer_reset():
     own = rows[child["resource_pool_ref"]]
     effective = rows[parent["resource_pool_ref"]]
     text = render_plan(report, width=120, profiles_by_pool=profiles)
-    cells = next(line.split(maxsplit=7) for line in text.splitlines() if line.startswith(f"cc   {child_pool}"))
+    assert f"cc {child_pool}" in next(line for line in text.splitlines() if line.startswith("rest:"))
     hrs = own["health"]["effective_reset_in_seconds"] / HOUR
-    assert cells[5] == f"{effective['left_pct'] / hrs:.2f}"
+    assert effective["left_pct"] < own["left_pct"]
     assert own["target_pct_per_hour"] == round(own["left_pct"] / hrs, 2)
-    assert cells[6] == "rest" and cells[7].startswith(f"{parent_pool}: ")
+    assert f"limited by quota:cc:{parent_pool}" in text and own["action"] == "rest"
 
 
 def test_plan_formats_pace_exhaustion_and_gaps_from_health():
@@ -369,33 +349,27 @@ def test_plan_formats_pace_exhaustion_and_gaps_from_health():
     assert gaps["baseline"] == "X-7D"
     assert gaps["pools"]["A-7D"] is None and gaps["pools"]["3P-7D"] is None
     lines = render_plan(report, width=100).splitlines()
-    assert "gap: vs X-7D (pp): C-7D +20.00, G-7D +20.00" in lines
-    table = {line.split()[1]: line.split() for line in lines if line[:2] in {"ag", "cc", "cx"}}
-    assert table["A-7D"][2:7] == ["-"] * 5
-    assert table["3P-7D"][2:4] == ["50%", "—"]
-    assert table["G-7D"][3:5] == ["+20.00!", "2d02h/4d21h!"]
-    assert table["C-7D"][3] == "+20.00"
-    assert table["X-7D"][3] == format_pace(0)
-    assert PLAN_EARLY_TAG in table["G-7D"] and PLAN_EARLY_TAG not in table["X-7D"]
+    assert "ag G-7D" in next(line for line in lines if line.startswith("rest:"))
+    assert "ag A-7D" in next(line for line in lines if line.startswith("n/a:"))
+    assert any(line.startswith("ag 3P-7D  hold  50%  —") for line in lines)
+    assert any(line.startswith("cx X-7D") and "  0.00  " in line for line in lines)
 
 
 def test_exhaustion_and_reset_cells_keep_independent_fallbacks():
     item = _item("cc", "C-7D", .9, span=WEEK, elapsed=HOUR)
-    row = next(line.split() for line in render_plan(_report(item)).splitlines() if line.startswith("cc "))
-    assert row[4].startswith("—/") and not row[4].endswith("!")
+    assert "EXH unknown | RESET in " in render_plan(_report(item))
     unavailable = {**item, "payload": {"remaining_fraction": .9}}
-    row = next(line.split() for line in render_plan(_report(unavailable)).splitlines() if line.startswith("cc "))
-    assert row[4] == "—/—"
+    assert "EXH unknown | RESET unknown" in render_plan(_report(unavailable))
 
 
 def test_exhaustion_cell_formats_whole_hours_and_tags_early_forecasts():
     from tests.communication.diag.test_pool_health import HALF
 
-    hours_to_exhaust, hours_to_reset = 20, 34
+    hours_to_exhaust, hours_to_reset = 26, 28
     item = _item("cc", "C-7D", HALF, span=(hours_to_exhaust + hours_to_reset) * HOUR,
                  elapsed=hours_to_exhaust * HOUR, age=0)
-    row = next(line.split() for line in render_plan(_report(item)).splitlines() if line.startswith("cc "))
-    assert row[4] == "20h/1d10h!" and PLAN_EARLY_TAG in row
+    text = render_plan(_report(item))
+    assert "EXH in 1d02h | RESET in 1d04h!" in text and PLAN_EARLY_TAG in text
 
 
 def test_early_fact_keeps_existing_hold_advice_below_projection_threat_threshold():
@@ -428,7 +402,7 @@ def test_exhausted_profile_window_gates_all_its_pools_in_its_account_only():
         ref = item["resource_pool_ref"]
         row = rows[ref]
         assert (row["action"], row["binding"], row["reason"]) == ("blocked", gate, reason)
-        assert any(line.split()[:2] == [row["peer"], row["pool"]] and reason in line for line in text.splitlines())
+        assert f"{row['peer']} {row['pool']} ({reason}" in next(line for line in text.splitlines() if line.startswith("blocked:"))
         for field in ("left_pct", "resets_in_seconds", "pace_pt", "target_pct_per_hour"):
             assert row[field] == alone[ref][field]
     unblocked = _rows(_report(*items, other_account, other_peer, unmapped_week), profiles)
@@ -471,9 +445,9 @@ def test_limited_weekly_pool_combines_scoped_gates(parent_left, gate_left, gate_
     if winning_pool == gate:
         assert row["reason"] == f"{PLAN_GATE_TAG}: {gate} {gates[gate]['reason']}"
     assert {other_profile, other_account_pool}.isdisjoint(gates)
-    line = next(line.split(maxsplit=7) for line in render_plan(report, profiles_by_pool=profiles, width=140).splitlines()
-                if line.split()[:2] == [row["peer"], child])
-    assert line[6] == expected_action and line[7].startswith(row["reason"])
+    text = render_plan(report, profiles_by_pool=profiles, width=140)
+    prefix = f"{expected_action}:" if expected_action in {"blocked", "rest"} else f"cc {child}  {expected_action}"
+    assert any(line.startswith(prefix) and f"cc {child}" in line and common["resource_pool_ref"] in line for line in text.splitlines())
 
 
 @pytest.mark.parametrize("parent_left,parent_elapsed,child_left,child_elapsed,child_age,gate_left,winner,expected", [
@@ -516,10 +490,9 @@ def test_child_action_ranks_its_own_parent_and_gate_actions(
         assert binding_gate["reason"] == own_winner["reason"]
         prefix = f"{parent}:" if winner == "parent" else f"{PLAN_GATE_TAG}: {gate}"
         assert row["reason"] == f"{prefix} {binding_gate['reason']}"
-    line = next(line for line in render_plan(report, profiles_by_pool=profiles, width=140).splitlines()
-                if line.split()[:2] == [row["peer"], child])
-    cells, reason, _ = line.partition(row["reason"])
-    assert reason and cells.split()[-1] == expected
+    text = render_plan(report, profiles_by_pool=profiles, width=140)
+    prefix = "stale (" if child_age == AGED else "rest:"
+    assert f"cc {child}" in next(line for line in text.splitlines() if line.startswith(prefix))
 
 
 def test_family_gate_binding_agrees_with_the_action_even_when_another_pool_has_less_left():
@@ -583,9 +556,8 @@ def test_shared_pool_reporters_keep_a_fresh_profile_gate(reporter_offset, own_le
     row = _rows(report, profiles)[weekly["resource_pool_ref"]]
     assert (row["action"], row["binding"], row["reason"]) == ("blocked", gate, f"{PLAN_GATE_TAG}: {gate} out")
     assert row["gates"] == [{"pool": gate, "action": "blocked", "reason": "out"}]
-    line = next(line.split(maxsplit=7) for line in render_plan(report, profiles_by_pool=profiles, width=120).splitlines()
-                if line.split()[:2] == [row["peer"], pool])
-    assert line[6] == row["action"] and line[7].startswith(row["reason"])
+    text = render_plan(report, profiles_by_pool=profiles, width=120)
+    assert f"cc {pool} ({row['reason']}" in next(line for line in text.splitlines() if line.startswith("blocked:"))
 
 
 @pytest.mark.parametrize("window_offset,earlier_age,expected_state", [
@@ -619,9 +591,8 @@ def test_relative_reset_samples_only_count_within_one_window(window_offset, earl
     assert row["forecast"] == "threat"
     assert row["health"]["state"] == expected_state
     assert row["fast"] is (expected_state == "fast")
-    plan_line = next(line for line in render_plan(report, width=120).splitlines()
-                     if line.split()[:2] == [peer, pool])
-    assert (f"({PLAN_FAST_TAG})" in plan_line) is row["fast"]
+    line = next(line for line in render_plan(report).splitlines() if line.startswith("rest:"))
+    assert f"{peer} {pool}" in line and ("(fast)" in line) is row["fast"]
     monitor_frame = frame(*report.sections["observations"].data["items"])
     for expand in (False, True):
         cells = pool_cells(render_grouped_frame(monitor_frame, view="plain", width=120, expand=expand), pool)
@@ -637,9 +608,8 @@ def test_plan_and_health_agree_at_spend_boundary_with_float_noise():
     row = _rows(report)[item["resource_pool_ref"]]
     assert row["pace_pt"] == pytest.approx(-PLAN_SPEND_PACE_PT)
     assert row["health"]["pace_band"] == row["action"] == "spend"
-    cells = next(line.split() for line in render_plan(report, width=120).splitlines()
-                 if line.split()[:2] == [row["peer"], pool])
-    assert cells[3] == format_pace(-PLAN_SPEND_PACE_PT) and cells[6] == row["action"]
+    text = render_plan(report, width=120)
+    assert "cc C-7D  spend" in text and f"  {format_pace(-PLAN_SPEND_PACE_PT)}  " in text
 
 
 @pytest.mark.parametrize("state, reason, age, action", [

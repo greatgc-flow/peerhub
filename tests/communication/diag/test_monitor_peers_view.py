@@ -193,7 +193,7 @@ def test_2_renderer_prints_one_block_per_peer_with_4_links(peers_frame):
 
     # ag block: quota unknown (doc does not establish unlim) -> profile/model [pkg] -> latest session none -> context unknown
     assert "ag" in rendered
-    assert re.search(r"ag\s+quota:\s*unknown.*->\s*ag\.effort/gemini-3\.8-flash-med\s*\[packaged\]", rendered)
+    assert re.search(r"ag\s+quota:\s*unknown.*->\s*ag\.effort/gemini-3\.8-flash-med\s*\[packaged default\]", rendered)
     assert re.search(r"->\s*latest session:\s*none", rendered)
 
     # Only peers present in snapshot are rendered: when filtering to only cx
