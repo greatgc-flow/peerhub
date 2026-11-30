@@ -22,6 +22,7 @@ from peerhub.extensions.session_receipts import json_object
 
 
 OUTCOMES = ("accepted", "rejected", "retried")
+RELIABILITY_WINDOW_HOURS = 24  # the window of the usable-reply line in the monitor and diag --plan
 TOKEN_METRICS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "prompt_tokens")
 METRICS = ("wall_seconds", *TOKEN_METRICS, "cache_read_pct", "pool_delta_pp", "model", "effort", "mode")
 
@@ -51,7 +52,7 @@ def _binding(raw: str) -> tuple[str | None, str | None, str | None]:
     return profile, model if model != "default" else None, effort if effort != "default" else None
 
 
-def _ask_rows(conn: sqlite3.Connection, ask_id: str | None) -> Iterable[sqlite3.Row]:
+def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = None) -> Iterable[sqlite3.Row]:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "records" not in tables:
         return
@@ -89,9 +90,12 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None) -> Iterable[sqlite3.
     outcome = ("(SELECT outcome FROM bridge_ask_outcomes WHERE record_id=r.record_id ORDER BY seq DESC LIMIT 1)"
                if "bridge_ask_outcomes" in tables else "NULL")
     fields.append(f"COALESCE({outcome},'unknown') AS outcome")
-    where = f"{ASK_RECORD} AND r.record_id=?" if ask_id is not None else ASK_RECORD
-    yield from conn.execute(f"SELECT {', '.join(fields)} FROM records r {' '.join(joins)} WHERE {where}",
-                            (ask_id,) if ask_id is not None else ())
+    where, params = ASK_RECORD, []
+    if ask_id is not None:
+        where, params = f"{where} AND r.record_id=?", [ask_id]
+    if since is not None:  # ISO-8601 UTC, the format records.created_at uses
+        where, params = f"{where} AND r.created_at >= ?", [*params, since]
+    yield from conn.execute(f"SELECT {', '.join(fields)} FROM records r {' '.join(joins)} WHERE {where}", params)
 
 
 def _timestamp(value: object) -> datetime | None:
@@ -120,7 +124,7 @@ def cache_share(read: int | None, prompt: int | None) -> float | None:
     return 100 * read / prompt if read is not None and prompt and 0 <= read <= prompt else None
 
 
-def ask_measurements(db: str, ask_id: str | None = None) -> Iterable[dict[str, Any]]:
+def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = None) -> Iterable[dict[str, Any]]:
     path = Path(db)
     if not path.is_file() or not path.stat().st_size:
         return
@@ -128,7 +132,7 @@ def ask_measurements(db: str, ask_id: str | None = None) -> Iterable[dict[str, A
     with storage_errors(), closing(create_connection(path, readonly=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")  # schema discovery and evidence reads share one snapshot
-        for row in _ask_rows(conn, ask_id):
+        for row in _ask_rows(conn, ask_id, since):
             profile, model, effort = _binding(row["binding"])
             session = json_object(row["session"])
             telemetry = json_object(row["telemetry"])
@@ -168,6 +172,26 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "usable_pct": 100 * len(usable) / finished if finished else None,
         "pool_pct_per_usable_answer": sum(usable_deltas) / len(usable) if usable and usable_deltas else None,
     }
+
+
+def usable_by_profile(db: str, *, now: datetime | None = None,
+                      hours: float = RELIABILITY_WINDOW_HOURS) -> list[dict[str, Any]]:
+    """Per profile with asks in the window: usable and failed replies (profile stats definitions) and input per usable
+    reply, most asks first. Reads only the window's asks."""
+    now = now or datetime.now(timezone.utc)
+    since = (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cohorts: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in ask_measurements(db, since=since):
+        if row["profile"] is not None:
+            cohorts[row["profile"]].append(row)
+    result: list[dict[str, Any]] = []
+    for profile, rows in cohorts.items():
+        summary = aggregate_profile(rows)
+        replies = summary["replies"]
+        finished = [r["input_tokens"] for r in rows if r.get("reply") != "open" and r.get("input_tokens") is not None]
+        result.append(dict(profile=profile, n=len(rows), **replies, usable_pct=summary["usable_pct"],
+                           input_per_usable=sum(finished) / replies["usable"] if replies["usable"] and finished else None))
+    return sorted(result, key=lambda item: (-item["n"], item["profile"]))
 
 
 def _benchmarks(workspace: Path) -> dict[str, dict[str, Any]]:

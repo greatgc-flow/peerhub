@@ -183,7 +183,8 @@ def test_displayed_profile_links_to_its_config_file(monkeypatch: pytest.MonkeyPa
         "_definition_layer": "packaged",
         "fields": {"selection_mode": {"source": "packaged"}, "pools": {"value": ["C-7D"]}},
     }])
-    options = {"view": "rich", "width": 100, "height": None, "color": False, "expand": expand}
+    # The family cell shows the profile name once the bar has its middle stage and AGE fits (narrower: "claude: +1").
+    options = {"view": "rich", "width": 120, "height": None, "color": False, "expand": expand}
     linked = monitor._render_human_frame(payload, links=True, **options)
     plain = monitor._render_human_frame(payload, **options)
     assert OSC_LINK.findall(linked).count((config.as_uri(), profile)) == (3 if expand else 1)

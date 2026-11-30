@@ -15,6 +15,7 @@ from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import POOLS_CAP
 from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.quota_format import format_left_percent
 from peerhub.extensions import monitor_queries
 from peerhub.extensions.pool_health import PACE_GAP_BASELINE
 from tests.communication.diag.test_monitor_activity_view import pool
@@ -298,7 +299,7 @@ def test_g_quota_details_match_pools_vocabulary_and_bar():
         assert cells[:7] == actual[:7], name  # state, bar, left, pace, margin and pair
         assert monitor_format.BAR_CELLS <= len(cells[2]) <= monitor_format.BAR_MAX_CELLS
     assert rows["X-7D"][:2] == [U["fast"], "fast"]
-    assert rows["X-7D"][3:5] == ["42%", "+31.00!"]
+    assert rows["X-7D"][3:5] == [format_left_percent(0.42), "+31.00!"]
 
 
 @pytest.mark.parametrize("unicode", [True, False])

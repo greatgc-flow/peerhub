@@ -53,12 +53,13 @@ def test_pools_use_parent_pace_keep_the_tree_and_cap_the_tail(view: str, expand:
 def test_pools_hint_only_uses_spare_heading_width(view: str, expand: bool) -> None:
     payload = _payload([], [pool("cc", "C-7D", .60, pace=-20)])
     hint = monitor_quota_view.POOLS_USE_FIRST_HINT
-    for width in (48, 100):
+    # 0.29.2: the 24-cell middle bar and the one-decimal LEFT take the spare cells at 100 columns
+    for width in (48, 120):
         screen = mv.render_grouped_frame(payload, view=view, expand=expand, width=width)
         heading = next(line for line in screen.splitlines() if monitor_legend.FRAME_SECTIONS["pools"] in line)
-        assert (hint in heading) == (width == 100)
-        assert screen.count(hint) == (width == 100)
-        assert ("FAMILY" in heading) == (width == 100) and monitor_layout.cell_width(heading) < width  # G4
+        assert (hint in heading) == (width == 120)
+        assert screen.count(hint) == (width == 120)
+        assert ("FAMILY" in heading) == (width == 120) and monitor_layout.cell_width(heading) < width  # G4
 
 
 @pytest.mark.parametrize("expand", [False, True], ids=["compact", "expand"])
@@ -114,7 +115,7 @@ def test_quota_nests_same_named_windows_under_their_own_accounts(view: str) -> N
     payload = _payload([], observations)
     screen = mv.render_grouped_frame(payload, view=view, unicode=True, expand=True, width=140)
     pools, quota = screen.split("QUOTA [", 1)
-    pattern = r"(?m)^ *(?:cc +)?(└─ )?(C-(?:7D|5H)) +[^\n]*? (\d+)%"
-    expected = [("", "C-7D", "80"), ("└─ ", "C-5H", "40"), ("", "C-7D", "60"), ("└─ ", "C-5H", "20")]
+    pattern = r"(?m)^ *(?:cc +)?(└─ )?(C-(?:7D|5H)) +[^\n]*? (\d+(?:\.\d+)?)%"
+    expected = [("", "C-7D", "80.0"), ("└─ ", "C-5H", "40.0"), ("", "C-7D", "60.0"), ("└─ ", "C-5H", "20.0")]
     assert re.findall(pattern, pools) == expected
     assert re.findall(pattern, quota) == expected

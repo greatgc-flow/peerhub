@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from peerhub.cli.quota_format import format_left_percent
+
 pytestmark = [pytest.mark.unit, pytest.mark.diag]
 
 
@@ -181,12 +183,12 @@ def test_2_renderer_prints_one_block_per_peer_with_4_links(peers_frame):
 
     # cc block: quota -> profile/model [ws] -> latest session -> context
     assert "cc" in rendered
-    assert re.search(r"cc\s+quota:\s*82%\s*\(5h\).*->\s*cc\.effort/claude-sonnet-5-5\s*\[workspace\]", rendered)
+    assert re.search(rf"cc\s+quota:\s*{re.escape(format_left_percent(0.82))}\s*\(5h\).*->\s*cc\.effort/claude-sonnet-5-5\s*\[workspace\]", rendered)
     assert re.search(r"->\s*latest session:\s*reused\s+gen\s+1", rendered)
 
     # cx block: quota -> profile/model [glob] -> latest session -> context
     assert "cx" in rendered
-    assert re.search(r"cx\s+quota:\s*65%\s*\(1d\).*->\s*cx\.effort/gpt-6.1-sol\s*\[global\]", rendered)
+    assert re.search(rf"cx\s+quota:\s*{re.escape(format_left_percent(0.65))}\s*\(1d\).*->\s*cx\.effort/gpt-6.1-sol\s*\[global\]", rendered)
     assert re.search(r"->\s*latest session:\s*fresh\s+gen\s+0\s*->\s*context:\s*45k\s*\(22%\)", rendered)
 
     # ag block: quota unknown (doc does not establish unlim) -> profile/model [pkg] -> latest session none -> context unknown
@@ -261,7 +263,7 @@ def test_4_stale_or_absent_quota_shown_as_stale_or_unknown_not_current(peers_fra
 
     # cc has stale quota: must show STALE, never bare 'quota: 5h: 82%' as current
     assert "STALE" in rendered
-    assert "quota: 5h: 82% (12m ago)" not in rendered
+    assert "82%" not in rendered and format_left_percent(0.82) not in rendered
 
     # cx has absent quota: must show unknown/ABSENT, never 0% or active pool
     assert "quota: unknown" in rendered or "quota: ABSENT" in rendered
@@ -667,7 +669,7 @@ def test_read_model_peers_chooses_lowest_remaining_measured_quota_skipping_error
     assert cc_entry["quota"]["state"] == "STALE"
 
     rendered = render_grouped_frame(frame, view="plain", width=80)
-    assert "ag  quota: 17% (3P-5H)" in rendered
+    assert f"ag  quota: {format_left_percent(0.17)} (3P-5H)" in rendered
     assert "cc  quota: STALE" in rendered
 
 
@@ -723,7 +725,7 @@ def test_peers_view_mapped_model_selects_minimum_remaining_and_labels_pool(tmp_p
     assert ag_entry["quota"]["pool_ref"] in ("quota:ag:G-7D", "G-7D")
 
     rendered = render_grouped_frame(frame, view="plain", width=80)
-    assert "ag  quota: 45% (G-7D)" in rendered
+    assert f"ag  quota: {format_left_percent(0.45)} (G-7D)" in rendered
 
 
 def test_peers_view_mapped_model_missing_or_stale_pool_renders_incomplete(tmp_path):
@@ -839,7 +841,7 @@ def test_peers_view_unmapped_model_or_override_uses_lowest_pool_labelled_unmappe
     assert ag_entry["quota"].get("scope") in ("unmapped", "account-wide")
 
     rendered = render_grouped_frame(frame, view="plain", width=80)
-    assert "ag  quota: 17% (3P-5H unmapped)" in rendered
+    assert f"ag  quota: {format_left_percent(0.17)} (3P-5H unmapped)" in rendered
 
 
 def test_peers_view_footer_shows_facts_drift_line_and_json_detail(tmp_path):

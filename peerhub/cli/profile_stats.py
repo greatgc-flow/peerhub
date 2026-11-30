@@ -97,3 +97,28 @@ def outcome_command(ask_id: str, *, db: str | None = None) -> str:
 
 
 MARK_CHOICES = "<rejected|retried>"
+
+
+def _compact_tokens(tokens: float | None) -> str:
+    if tokens is None:
+        return "?"
+    if tokens >= 999_500:
+        return f"{tokens / 1_000_000:.1f}M"
+    return f"{round(tokens / 1000)}k" if tokens >= 1000 else str(round(tokens))
+
+
+def usable_line(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> str | None:
+    """`usable 24h: cx.effort 98% (1/52 failed) 1.9M in/ok · ...` cut at a profile boundary with an omitted count."""
+    finished = [row for row in rows if row["usable"] + row["failed"]]
+    if not finished:
+        return None
+    sep = " · " if unicode else " | "
+    head = f"usable {hours:g}h: "
+    parts = [f"{row['profile']} {round(row['usable_pct'])}% ({row['failed']}/{row['usable'] + row['failed']} failed) "
+             f"{_compact_tokens(row['input_per_usable'])} in/ok" for row in finished]
+    for count in range(len(parts), 0, -1):
+        tail = f"{sep}+{len(parts) - count}" if count < len(parts) else ""
+        line = head + sep.join(parts[:count]) + tail
+        if len(line) <= width:
+            return line
+    return head + f"+{len(parts)}"

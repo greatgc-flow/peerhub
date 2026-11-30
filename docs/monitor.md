@@ -139,8 +139,12 @@ PEERS and `peerhub diag quota`.
 
 - The filled part shows remaining quota. A positive reading reserves at least one fill cell before the tick is drawn.
 - The `|` tick marks even-burn remaining when that fact is available, including when it covers a filled cell.
+- In the rich view a parent bar draws its filled edge in eighths of a cell (`▏▎▍▌▋▊▉`), so a 24-cell bar resolves about
+  half a point; the tick wins where it meets that edge. The fill takes the pace or reserve colour, the tick is bright and
+  the empty track is dim. Child rows and the plain view keep whole cells. LEFT shows one decimal (`12.1%`, `<0.1%`);
+  `diag --plan` keeps whole percent.
 - POOLS and QUOTA right-align the LEFT value and left-align STATE, PACE(pp), MARGIN, EXH/RESET, and FAMILY. After the left data
-  columns fit, the bar grows from 8 to 16 cells while FAMILY uses its abbreviated form. FAMILY then expands to show
+  columns fit, the bar grows from 8 to 24 cells while FAMILY uses its abbreviated form. FAMILY then expands to show
   all profile IDs and inline parent-limit notes as space permits. Any remaining width grows
   the bar up to 40 cells. The tick scales with the bar, including on parent-limited child rows.
 - PACE and the bar use cyan for spend, green for ok and yellow for rest. Fresh zero uses bold red.

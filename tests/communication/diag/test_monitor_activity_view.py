@@ -17,6 +17,7 @@ from peerhub.cli.monitor_links import GUIDE_TEXT
 from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import POOLS_USE_FIRST_HINT
 from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.quota_format import format_left_percent
 
 NOW = 1_794_700_000.0  # 2026-11-14 23:46:40Z
 SOURCES_READ = {"activity": "read", "capacity": "read", "accounts": "read", "facts": "read"}
@@ -119,6 +120,9 @@ def frame() -> dict[str, Any]:
             "min_quota": {"pool": "ag 3P-7D", "left_pct": 1, "state": "low"}}
 
 
+MIN_QUOTA = f"min quota {format_left_percent(0.01)} ag 3P-7D low"  # the fixture's lowest pool, as line 1 prints it
+
+
 def lines_of(screen: str) -> list[str]:
     return screen.splitlines()
 
@@ -137,7 +141,7 @@ def test_compact_frame_order_and_width_with_korean_text(frame, width, unicode_mo
     frame["groups"]["activity"]["data"]["asks"][4]["reply_line"] = "결론: 모두 닫힘 (C1-C5 100)"
     screen = render_grouped_frame(frame, view="plain", unicode=unicode_mode, width=width, text_encoding="utf-8")
     lines = lines_of(screen)
-    assert lines[0] == "OK | 3 running | 2 leads | min quota 1% ag 3P-7D low"
+    assert lines[0] == f"OK | 3 running | 2 leads | {MIN_QUOTA}"
     assert lines[1] == "PeerHub Monitor 2026-11-14 23:46Z | DB:env | quota age 10s"
     heads = [line.split()[0] for line in lines if line.startswith(FRAME_HEADS)]
     assert heads == [head for head in FRAME_HEADS if head not in {"ALERTS", "LEADS"}]  # M9/G8
@@ -306,7 +310,9 @@ def test_narrow_activity_rows_drop_columns_from_the_right(frame, width):
 def test_every_alert_kind_is_named_on_line_1(frame, kind, subject, age, expected):
     frame["alerts"] = [{"code": "a1", "kind": kind, "subject": subject, "age_s": age, "severity": "high"}]
     line = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0]
-    assert line == f"ATTN 1 | {expected} | 3 running | 2 leads | min quota 1% ag 3P-7D low"
+    full = f"ATTN 1 | {expected} | 3 running | 2 leads | {MIN_QUOTA}"
+    # line 1 drops its right-hand facts first when the full line passes the frame width (100 - 1)
+    assert line == (full if cell_width(full) <= 99 else full.rsplit(" | ", 1)[0])
 
 
 def test_attn_total_names_two_alerts_in_order_and_counts_the_rest(frame):
@@ -319,7 +325,7 @@ def test_attn_total_names_two_alerts_in_order_and_counts_the_rest(frame):
 
 
 @pytest.mark.parametrize("width,expected", [
-    (130, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running | 2 leads | min quota 1% ag 3P-7D low"),
+    (130, f"ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running | 2 leads | {MIN_QUOTA}"),
     (90, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running | 2 leads"),
     (77, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running"),
     (65, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H"),
@@ -367,10 +373,10 @@ def test_ok_needs_every_alert_source_read(frame, sources, expected):
 
 
 @pytest.mark.parametrize("low,expected", [
-    ({"pool": "ag 3P-7D", "left_pct": 1, "state": "low", "aged": True}, "min quota 1% ag 3P-7D low (aged)"),
-    ({"pool": "ag 3P-7D", "left_pct": 40, "state": "aged", "aged": True}, "min quota 40% ag 3P-7D aged"),
-    ({"pool": "ag 3P-7D", "left_pct": 1, "state": "low", "aged": False}, "min quota 1% ag 3P-7D low"),
-    ({"pool": "ag 3P-7D", "left_pct": 1, "state": "low"}, "min quota 1% ag 3P-7D low"),  # an older read model
+    ({"pool": "ag 3P-7D", "left_pct": 1, "state": "low", "aged": True}, f"{MIN_QUOTA} (aged)"),
+    ({"pool": "ag 3P-7D", "left_pct": 40, "state": "aged", "aged": True}, f"min quota {format_left_percent(0.4)} ag 3P-7D aged"),
+    ({"pool": "ag 3P-7D", "left_pct": 1, "state": "low", "aged": False}, MIN_QUOTA),
+    ({"pool": "ag 3P-7D", "left_pct": 1, "state": "low"}, MIN_QUOTA),  # an older read model
 ])
 def test_min_quota_says_when_its_pool_is_aged(frame, low, expected):
     # A6: `aged` is true when the pool's observation is stale; the state word is what POOLS shows
@@ -447,11 +453,11 @@ def test_pools_cap_keeps_tighter_five_hour_children_and_columns(frame):
     pools = section(lines, "POOLS")
     assert pools[0].split() == ["POOLS", "10", "STATE", "LEFT", "PACE(pp)", POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY", *POOLS_USE_FIRST_HINT.split()]  # G4
     rows = {re.search(r"\b((?:3P|[A-Z])-\d+[HD])\b", line)[1]: line for line in pools[1:] if line.startswith(" ")}
-    assert {"low", "1%!", "+71.00!"} <= set(rows["3P-7D"].split()) and "claude-via-ag" in rows["3P-7D"]
+    assert {"low", format_left_percent(0.01) + "!", "+71.00!"} <= set(rows["3P-7D"].split()) and "claude-via-ag" in rows["3P-7D"]
     for parent, child in (("G-7D", "G-5H"), ("X-7D", "X-5H")):
         assert rows[child].lstrip().startswith(f"`- {child}")
         assert pools.index(rows[child]) == pools.index(rows[parent]) + 1
-    assert {"X-5H", "out", "0%"} <= set(rows["X-5H"].split())
+    assert {"X-5H", "out", format_left_percent(0.0)} <= set(rows["X-5H"].split())
     assert "fast" in rows["X-7D"].split()
     assert "" not in pools and "3P-5H" not in "".join(pools) and "C-5H" not in "".join(pools)
     header = pools[0]
@@ -483,7 +489,7 @@ def test_group_capacity_prints_header_and_pools(frame):
     frame["groups"].pop("activity")
     frame["alert_sources"]["activity"] = "not_selected"
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))
-    assert lines[0] == "OK? (asks not read) | min quota 1% ag 3P-7D low"
+    assert lines[0] == f"OK? (asks not read) | {MIN_QUOTA}"
     assert lines[1].startswith("PeerHub Monitor")
     assert lines[2].startswith("POOLS 10")
     assert POOL_LEGEND in " ".join(lines)

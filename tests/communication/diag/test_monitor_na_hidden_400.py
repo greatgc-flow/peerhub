@@ -17,6 +17,7 @@ from peerhub.cli.monitor_layout import (
     cell_width,
 )
 from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.quota_format import EIGHTHS, format_left_percent
 from peerhub.extensions.observation_model import epoch_to_iso
 from peerhub.extensions.quota_windows import FAMILIES
 from tests.communication.diag.test_monitor_activity_view import NOW, pool
@@ -71,13 +72,13 @@ def test_redraw_retires_exhaustion_alert_and_peer_summary(expanded, mapped):
     before = render(payload)
     assert "pool_out: cx X-7D" in before and "pool_out: cc C-7D" in before
     if expanded:
-        assert "cx  quota: 0% (X-7D)" in before
+        assert f"cx  quota: {format_left_percent(0.0)} (X-7D)" in before
     for frame in ({**payload, "display_elapsed_seconds": 21}, {**payload, "read_at": NOW + 21}):
         screen = render(frame)
         assert "pool_out: cc C-7D" in screen
         assert "pool_out: cx X-7D" not in screen
         if expanded:
-            assert ("cx  quota: incomplete" if mapped else "cx  quota: 64% (X-30D)") in screen
+            assert ("cx  quota: incomplete" if mapped else f"cx  quota: {format_left_percent(0.64)} (X-30D)") in screen
     assert payload == original
 
 
@@ -153,7 +154,7 @@ def test_rich_wide_header_aligns_with_cells_for_two_digit_pool_count():
     assert header.startswith("── POOLS 10 ")
     row = next(line for line in rows if "C-7D" in line)
     glyphs = RICH_GLYPHS[True]
-    bar = re.search(r"[█░|]+", row)
+    bar = re.search(f"[█{EIGHTHS}░|]+", row)  # the fill ends in eighths of a cell
     assert bar and len(bar[0]) == BAR_MAX_CELLS
     assert header[bar.start():bar.end()] == glyphs["rule"] * BAR_MAX_CELLS
     assert header.index("STATE") == row.index(glyphs["ok"])
@@ -162,7 +163,7 @@ def test_rich_wide_header_aligns_with_cells_for_two_digit_pool_count():
     assert header.index("FAMILY") == row.index(f"{FAMILIES['C']}: ")
 
 
-@pytest.mark.parametrize("width,bar_cells", [(91, BAR_CELLS), (106, BAR_MIDDLE_CELLS)])
+@pytest.mark.parametrize("width,bar_cells", [(91, BAR_CELLS), (114, BAR_MIDDLE_CELLS)])  # middle stage: 108-121 columns
 def test_bar_keeps_its_room_at_intermediate_widths(width, bar_cells):
     screen = render_grouped_frame(wide_notes_payload(), view="plain", unicode=False, width=width, expand=True)
     rows = [line for line in screen.splitlines() if re.match(r"^ ?cc C-7D {2,}", line)]
@@ -199,7 +200,7 @@ def test_expanded_peers_shows_measured_short_window_without_unavailable_family_n
     payload = _payload([], observations, _human_observations=observations)
     screen = render_grouped_frame(payload, view="plain", width=140, expand=True)
     peers = screen.split("PEERS [", 1)[1]
-    assert "quota: 30% (G-5H)" in peers
+    assert f"quota: {format_left_percent(0.3)} (G-5H)" in peers
     assert "3P-5H" not in screen and "plan prolite: no 5h window" not in screen
 
 

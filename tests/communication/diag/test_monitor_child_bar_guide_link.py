@@ -11,6 +11,7 @@ import pytest
 
 from peerhub.cli import monitor_format, monitor_layout, monitor_links, monitor_view as mv
 from peerhub._console import ANSI_ESCAPE, FrameOutput, visible_len
+from peerhub.cli.quota_format import EIGHTHS, format_left_percent
 from tests.communication.diag.test_monitor_tree import frame_for
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -98,7 +99,10 @@ def test_m1_rich_child_at_zero_percent_is_bold_red() -> None:
     frame["groups"]["capacity"]["data"]["observations"][0]["measurements"]["remaining_fraction"] = 0
     child = row(render(frame, color=True, expand=True), "C-5H")
     bar = bars(child, "▬", "╌")
-    assert set(bar) == {"╌"} and f"\x1b[{monitor_layout.RICH_SGR['out']}m{bar}\x1b[0m" in child
+    out, dim = monitor_layout.RICH_SGR["out"], monitor_layout.RICH_SGR["dim"]
+    # The bar is painted by spans: with no fill left it is all empty track, which is dim; LEFT carries the red.
+    assert set(bar) == {"╌"} and f"\x1b[{dim}m{bar}\x1b[0m" in child
+    assert f"\x1b[{out}m{format_left_percent(0.0)}\x1b[0m" in child
 
 
 def test_g_rich_child_at_full_has_no_empty_cells() -> None:
@@ -131,7 +135,8 @@ def test_child_and_parent_bars_yield_then_grow_one_cell_at_a_time(unicode: bool)
         top = screen.split("\ngap vs ", 1)[0]
         child, parent = ANSI_ESCAPE.sub("", row(top, "C-5H")), ANSI_ESCAPE.sub("", row(top, "C-7D"))
         child_bar = re.findall(f"[{re.escape(cfull)}{re.escape(cempty)}]{{4,}}", child)
-        parent_bar = re.findall(f"[{re.escape(full)}{re.escape(empty)}]{{4,}}", parent)
+        edge = EIGHTHS if unicode else ""  # a unicode parent bar ends its fill in eighths of a cell
+        parent_bar = re.findall(f"[{re.escape(full)}{re.escape(edge)}{re.escape(empty)}]{{4,}}", parent)
         assert len(child_bar) == len(parent_bar) <= 1, (width, child, parent)
         assert [len(bar) for bar in child_bar] == [len(bar) for bar in parent_bar]
         lengths.append(len(parent_bar[0]) if parent_bar else 0)

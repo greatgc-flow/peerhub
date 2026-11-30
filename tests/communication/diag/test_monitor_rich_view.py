@@ -149,7 +149,7 @@ def test_the_pools_rule_keeps_the_word_pools_and_the_column_titles():
     titles = [word for word in line.replace(monitor_quota_view.POOLS_USE_FIRST_HINT, "").split() if word in monitor_format._POOL_COLUMNS]
     assert titles == ["STATE", "LEFT", "PACE(pp)", monitor_legend.POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY"]
     rows = [text for text in strip(rich(full_payload(), width=width)).splitlines() if "X-7D" in text]
-    assert line.index("LEFT") + len("LEFT") == rows[0].index("42%") + len("42%")
+    assert line.index("LEFT") + len("LEFT") == rows[0].index("42.0%") + len("42.0%")
 
 
 @pytest.mark.parametrize("head", ["RUNNING 4 · ag 1 cc 2 cx 1",
@@ -277,7 +277,7 @@ def test_line_1_starts_with_a_status_pill(sources, alerts, pill, key):
 def test_line_1_facts_are_separated_by_a_dim_dot_and_the_time_is_right_aligned():
     line = rich(quiet_payload()).splitlines()[0]
     dim = monitor_layout.RICH_SGR["dim"]
-    assert strip(line) == " OK  · 0 running · 0 leads · min quota 63% cc C-7D ok".ljust(93) + "23:46Z"
+    assert strip(line) == " OK  · 0 running · 0 leads · min quota 63.0% cc C-7D ok".ljust(93) + "23:46Z"
     assert line.count(f"\x1b[{dim}m · \x1b[0m") == 3 and line.endswith(f"\x1b[{dim}m23:46Z\x1b[0m")
     assert rich(quiet_payload(), unicode=False, color=False).splitlines()[0].startswith("OK | 0 running | 0 leads | min")
 
@@ -321,15 +321,26 @@ def test_bar_draws_what_is_left_at_its_allocated_width(remaining):
     for unicode in (True, False):
         line = row_of(strip(rich(pools_payload(pool("cc", "C-7D", remaining)), unicode=unicode)), "C-7D")
         glyphs = monitor_layout.RICH_GLYPHS[unicode]
-        chars = re.escape(glyphs["full"] + glyphs["empty"] + ("▏" if unicode else ":"))
+        chars = re.escape(glyphs["full"] + glyphs["empty"] + (monitor_format.EIGHTHS if unicode else ":"))
         bar = re.search(rf"[{chars}]{{{monitor_format.BAR_CELLS},{monitor_format.BAR_MAX_CELLS}}}", line)
-        assert bar and bar[0] == monitor_format._bar_quota(remaining, len(bar[0]), unicode)[1:-1]
+        # a unicode parent bar draws its filled edge in eighths of a cell (fine); the ASCII bar keeps whole cells
+        assert bar and bar[0] == monitor_format._bar_quota(remaining, len(bar[0]), unicode, fine=True)[1:-1]
 
 
 @pytest.mark.parametrize("remaining,pace,colour", [(.8, 3, "ok"), (.5, -12, "spend"), (.25, 21, "warn"), (0, 25, "out")])
 def test_m1_the_bar_colour_is_the_shared_pace_band(remaining, pace, colour):
+    # The bar is painted by spans: the fill in the pace colour, the even-burn tick bright, the empty track dim.
     line = row_of(rich(pools_payload(pool("cc", "C-7D", remaining, pace=pace))), "C-7D")
-    assert re.search(r"\x1b\[" + monitor_layout.RICH_SGR[colour] + rf"m[█░|]{{{monitor_format.BAR_CELLS},{monitor_format.BAR_MAX_CELLS}}}\x1b\[0m", line), line
+    sgr = monitor_layout.RICH_SGR
+    cells = re.escape("█░|" + monitor_format.EIGHTHS)
+    run = re.search(rf"(?:\x1b\[[0-9;]*m[{cells}]+\x1b\[0m)+", line)
+    assert run, line
+    spans = re.findall(rf"\x1b\[([0-9;]*)m([{cells}]+)\x1b\[0m", run[0])
+    assert monitor_format.BAR_CELLS <= len("".join(text for _, text in spans)) <= monitor_format.BAR_MAX_CELLS, line
+    for code, text in spans:
+        roles = {"title" if char == "|" else "dim" if char == "░" else colour for char in text}
+        assert len(roles) == 1 and code == sgr[roles.pop()], (code, text, line)
+    assert (sgr[colour] in {code for code, _ in spans}) == (remaining > 0)  # an empty bar has no fill to paint
 
 
 def test_an_aged_or_unknown_pool_is_dim_never_green():
@@ -343,8 +354,8 @@ def test_an_aged_or_unknown_pool_is_dim_never_green():
     assert monitor_layout.RICH_SGR["ok"] not in screen
     bar = re.search(rf"\x1b\[{dim}m({U['none']}{{{monitor_format.BAR_CELLS},{monitor_format.BAR_MAX_CELLS}}})\x1b\[0m", unknown_line)
     assert bar and "%" not in strip(unknown_line)
-    faded = monitor_format._bar_quota(.9, len(bar[1]))[1:-1]
-    assert f"\x1b[{dim}m{faded}\x1b[0m" in aged_line and "90%" in aged_line
+    faded = monitor_format._bar_quota(.9, len(bar[1]), fine=True)[1:-1]  # fill and track are both dim: one span
+    assert f"\x1b[{dim}m{faded}\x1b[0m" in aged_line and "90.0%" in aged_line
     assert f"\x1b[{dim}m{U['aged']} aged\x1b[0m" in aged_line and f"\x1b[{dim}m{U['aged']} ?\x1b[0m" in unknown_line
 
 
@@ -371,9 +382,10 @@ def test_every_pool_state_has_its_glyph_beside_the_state_word(state, glyph):
 
 
 def test_m1_the_family_cell_is_dim_and_left_is_bold():
-    line = row_of(rich(pools_payload(pool("cc", "C-7D", .63, pace=-20))), "C-7D")
+    # 120 columns: at 100 the bar's middle stage (BAR_MIDDLE_CELLS) leaves FAMILY only its short form `claude: +1`
+    line = row_of(rich(pools_payload(pool("cc", "C-7D", .63, pace=-20)), width=120), "C-7D")
     assert f"\x1b[{monitor_layout.RICH_SGR['dim']}mclaude: cc.effort\x1b[0m" in line
-    assert span(line, "63%") == monitor_layout.RICH_SGR["title"]
+    assert span(line, "63.0%") == monitor_layout.RICH_SGR["title"]
     assert f"\x1b[{monitor_layout.RICH_SGR['spend']}m-20.00\x1b[0m" in line
 
 
@@ -536,7 +548,7 @@ def verdict(payload: dict[str, Any], **kw: Any) -> str:
 def test_at_the_read_line_1_says_what_the_read_model_says():
     payload = human_payload(pool("cc", "C-7D", .12), pool("cx", "X-7D", .89),
                             min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
-    assert verdict(payload).endswith("| min quota 12% cc C-7D ok")
+    assert verdict(payload).endswith("| min quota 12.0% cc C-7D ok")
     assert " ok " in row_of(plain(payload), " cc C-7D")
 
 
@@ -545,18 +557,18 @@ def test_a_redraw_after_the_ttl_shows_the_same_aged_state_on_line_1_and_in_pools
                             min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
     payload["display_elapsed_seconds"] = 300  # age 10 s + 300 s passes the TTL of 300 s during the countdown
     assert " aged " in row_of(plain(payload), " cc C-7D")
-    assert verdict(payload).endswith("| min quota 12% cc C-7D aged")
+    assert verdict(payload).endswith("| min quota 12.0% cc C-7D aged")
     low = human_payload(pool("cc", "C-7D", .05), min_quota={"pool": "cc C-7D", "left_pct": 5, "state": "low", "aged": False})
     low["display_elapsed_seconds"] = 300
-    assert " low " in row_of(plain(low), " cc C-7D") and verdict(low).endswith("| min quota 5% cc C-7D low (aged)")
+    assert " low " in row_of(plain(low), " cc C-7D") and verdict(low).endswith("| min quota 5.0% cc C-7D low (aged)")
 
 
 def test_a_redraw_after_the_reset_moves_min_quota_to_the_lowest_pool_that_still_has_a_value():
     payload = human_payload(pool("cc", "C-7D", .12, reset=30.0), pool("cx", "X-7D", .89),
                             min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
     payload["display_elapsed_seconds"] = 60
-    assert "C-7D" not in plain(payload) and "12%" not in plain(payload)
-    assert verdict(payload).endswith("| min quota 89% cx X-7D ok")
+    assert "C-7D" not in plain(payload) and "12.0%" not in plain(payload)
+    assert verdict(payload).endswith("| min quota 89.0% cx X-7D ok")
     only = human_payload(pool("cc", "C-7D", .12, reset=30.0),
                          min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
     only["display_elapsed_seconds"] = 60
@@ -569,23 +581,23 @@ def test_min_quota_of_the_rows_mirrors_the_read_model_rule():
     rows = [pool("ag", "G-5H", .01), pool("ag", "G-7D", .40), pool("cc", "C-7D", .40), pool("cx", "X-7D", .07),
             pool("zz", "Q-30D", .02)]
     payload = human_payload(*rows, min_quota=None)
-    assert verdict(payload).endswith("| min quota 7% cx X-7D low")  # 7-day pools only; the 5-hour and 30-day rows do not count
+    assert verdict(payload).endswith("| min quota 7.0% cx X-7D low")  # 7-day pools only; the 5-hour and 30-day rows do not count
     states = monitor_quota.pool_states([{**row, "kind": "quota", "reset_in_seconds": 86400.0} for row in rows], {}, NOW, {})
     assert monitor_quota.min_quota(states) == {"pool": "cx X-7D", "left_pct": 7, "state": "low", "aged": False}
     tie = human_payload(pool("cx", "X-7D", .40), pool("ag", "G-7D", .40), min_quota=None)
-    assert verdict(tie).endswith("| min quota 40% ag G-7D ok")  # a tie goes to the first name, as in the read model
+    assert verdict(tie).endswith("| min quota 40.0% ag G-7D ok")  # a tie goes to the first name, as in the read model
 
 
 def test_a_payload_without_human_observations_keeps_the_min_quota_of_the_read_model():
     payload = pools_payload(pool("cc", "C-7D", .12))
     payload["min_quota"] = {"pool": "ag 3P-7D", "left_pct": 1, "state": "low", "aged": True}
     payload["display_elapsed_seconds"] = 300
-    assert verdict(payload).endswith("| min quota 1% ag 3P-7D low (aged)")
+    assert verdict(payload).endswith("| min quota 1.0% ag 3P-7D low (aged)")
     expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True)
-    assert expanded.splitlines()[0].endswith("| min quota 1% ag 3P-7D low (aged)")  # the same rule in --expand
+    assert expanded.splitlines()[0].endswith("| min quota 1.0% ag 3P-7D low (aged)")  # the same rule in --expand
 
 
-@pytest.mark.parametrize("elapsed,expected", [(0, "min quota 12% cc C-7D ok"), (300, "min quota 12% cc C-7D aged")])
+@pytest.mark.parametrize("elapsed,expected", [(0, "min quota 12.0% cc C-7D ok"), (300, "min quota 12.0% cc C-7D aged")])
 @pytest.mark.parametrize("view", ["plain", "rich"])
 def test_expand_line_1_takes_min_quota_from_the_aged_rows_as_the_compact_frame_does(elapsed, expected, view):
     # One rule in both frames (P9): with the human observations, line 1 names the pool as the rows are at this redraw.
@@ -610,7 +622,7 @@ def test_expand_line_1_moves_min_quota_after_a_reset_and_drops_it_without_a_valu
                             min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
     payload["display_elapsed_seconds"] = 60
     expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True).splitlines()
-    assert expanded[0].endswith("| min quota 89% cx X-7D ok")
+    assert expanded[0].endswith("| min quota 89.0% cx X-7D ok")
     payload["_human_observations"] = payload["groups"]["capacity"]["data"]["observations"] = [pool("cc", "C-7D", .12, reset=30.0)]
     expanded = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=True).splitlines()
     assert "min quota" not in expanded[0]
@@ -621,7 +633,7 @@ def test_the_rich_view_takes_line_1_and_pools_from_the_same_rows_too():
                             min_quota={"pool": "cc C-7D", "left_pct": 12, "state": "ok", "aged": False})
     payload["display_elapsed_seconds"] = 300
     screen = strip(rich(payload))
-    assert "min quota 12% cc C-7D aged" in screen.splitlines()[0] and f"{U['aged']} aged" in row_of(screen, " cc C-7D")
+    assert "min quota 12.0% cc C-7D aged" in screen.splitlines()[0] and f"{U['aged']} aged" in row_of(screen, " cc C-7D")
 
 
 # ---- P6: a store that never had a quota refresh ----------------------------------------------------------------------
@@ -702,6 +714,6 @@ def test_quota_first_rendering_emphasizes_labels_and_quota_amounts():
     screen = rich(full_payload(), width=120, height=26)
     assert span(screen.splitlines()[1], "PeerHub Monitor") == monitor_layout.RICH_SGR["title"]
     assert span(row_of(screen, "POOLS 9"), "POOLS 9") == monitor_layout.RICH_SGR["spend"]
-    assert span(row_of(screen, "C-7D"), "63%") == monitor_layout.RICH_SGR["title"]
+    assert span(row_of(screen, "C-7D"), "63.0%") == monitor_layout.RICH_SGR["title"]
     assert span(row_of(screen, "ALERTS 2"), "ALERTS 2") == monitor_layout.RICH_SGR["warn"]
     assert strip(screen).splitlines()[1:] == rich(full_payload(), color=False, width=120, height=26).splitlines()[1:]
