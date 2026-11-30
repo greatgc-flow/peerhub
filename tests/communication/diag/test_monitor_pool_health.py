@@ -119,7 +119,7 @@ def test_cross_view_health_equivalence() -> None:
     assert child_json["target_pct_per_hour"] == round(CHILD_LEFT * 100 / (child_json["resets_in_seconds"] / HOUR), 2)
     assert child_json["action"] == "blocked" and child_json["binding"] == parent
     assert child_json["reason"] == f"gate: {parent} out"
-    assert child_json["reason"] in decision_line(child) and "LEFT 0%" in decision_line(child)
+    assert f"{child} LEFT 0% limited by {parent}" in decision_line(child)
     for screen in (compact, expanded):
         assert old_pool not in screen and "(stale)" not in screen
         assert all(f"~{QUOTA_TTL_SECONDS // 60}m" in " ".join(cells) for cells in pool_cells(screen, stale_pool))

@@ -385,8 +385,12 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
 }
 
 
+# Policy failures are rendered directly by the ask CLI with the exception's own code.
+DISPATCH_CLI_ERRORS = {"DispatchExcluded": "dispatch_excluded", "DispatchConfigError": "profile_config_error"}
+
+
 def _standalone_validation_error_codes() -> set[str]:
-    """Exercise non-ask errors through their real CLI emission boundaries."""
+    """Exercise direct CLI errors through their real emission boundaries."""
     import io
     import tempfile
     from contextlib import redirect_stderr, redirect_stdout
@@ -428,6 +432,8 @@ def _standalone_validation_error_codes() -> set[str]:
         config.parent.mkdir(parents=True)
         config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
         check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "dispatch_excluded")
+        config.write_text('[dispatch]\nexclude_peers = "cx"\n', encoding="utf-8")
+        check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "profile_config_error")
         config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
         check(["profile", "show", "cx.effort", "--workspace", scratch, "--json"], "profile_config_error")
 
@@ -464,7 +470,8 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     )
 
     exercised_exceptions = set(EXCEPTION_SCENARIOS.keys())
-    accounted_exceptions = exercised_exceptions | set(EXCEPTION_CONTROL_FLOW_ALLOWLIST.keys()) | set(EXCEPTION_FALLBACK_ALLOWLIST.keys())
+    accounted_exceptions = (exercised_exceptions | DISPATCH_CLI_ERRORS.keys() | EXCEPTION_CONTROL_FLOW_ALLOWLIST.keys()
+                            | EXCEPTION_FALLBACK_ALLOWLIST.keys())
     assert inventoried_exceptions == accounted_exceptions, (
         f"Inventoried exceptions do not match accounted exceptions. "
         f"Unaccounted: {inventoried_exceptions - accounted_exceptions}; "
@@ -513,7 +520,9 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     assert code == "ask_unexpected_failure"
     emitted_codes.add(code)
 
-    emitted_codes.update(_standalone_validation_error_codes())
+    direct_codes = _standalone_validation_error_codes()
+    assert set(DISPATCH_CLI_ERRORS.values()) <= direct_codes
+    emitted_codes.update(direct_codes)
 
     # Every code in the registry must be covered by actual driven emission boundaries
     assert emitted_codes == set(REGISTRY.keys()), f"Uncovered registry codes: {set(REGISTRY.keys()) - emitted_codes}"

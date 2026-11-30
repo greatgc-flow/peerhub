@@ -120,7 +120,7 @@ def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> 
     if health["exhaust_before_reset"]:
         line += f" {PLAN_EARLY_TAG}"
     if row["limited_by"]:
-        line += f" | limited by {strip_controls(row['limited_by'])}"
+        line += f" | limited by {strip_controls(row['limited_by']).rsplit(':', 1)[-1]}"
     return line
 
 
@@ -166,17 +166,24 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
                     caveats.setdefault(name, []).append(f"{pool} {group}")
             if group in ("unknown", "stale"):
                 refresh.setdefault(group, set()).add(plan_pool_kind(row))
+            parent = strip_controls(row["limited_by"]).rsplit(":", 1)[-1] if row["limited_by"] else None
             if group == "blocked":
-                label += f" ({strip_controls(row['reason'])}" + (", LEFT 0%)" if health["left_pct"] == 0 else ")")
-            if group == "rest" and row["binding"] != pool:
-                label += f" (gate: {row['binding']})"
-            if group == "rest" and row["fast"]:
-                label += " (fast)"
+                if parent and row["binding"] == parent and health["left_pct"] == 0:
+                    label += " LEFT 0%"
+                else:
+                    label += f" ({strip_controls(row['reason'])}" + (", LEFT 0%)" if health["left_pct"] == 0 else ")")
+            if group == "rest":
+                effective_left = health["left_pct"]
+                label += " " + (format_percent(effective_left / 100) if effective_left is not None else "LEFT unknown")
+                if row["binding"] not in (pool, parent):
+                    label += f" (gate: {row['binding']})"
+                if row["fast"]:
+                    label += " (fast)"
             if group == "n/a":
                 reason = strip_controls(row["reason"]).removeprefix("n/a (").removesuffix(")")
                 label += f" ({reason})"
-            if row["limited_by"]:
-                label += f" limited by {strip_controls(row['limited_by'])}"
+            if parent:
+                label += f" limited by {parent}"
             collapsed.setdefault(group, []).append(label)
             continue
         line = _plan_pool_line(label, row, health, unicode)
@@ -230,14 +237,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     if not all_pools:
         lines.append(f"quota evidence unavailable: {report.error}" if report.error else "no quota evidence")
     if load is not None:
-        # One lease can cover several windows. Count the ask once, and keep pool-level counts in JSON.
-        load_line = format_load({**load, "by_pool": {}, "unmapped": 0, "active_by_relation": None})
-        relations = as_object(load.get("active_by_relation"))
-        if load.get("active") != 0:
-            load_line = load_line.replace("load: active ", "load: active asks ", 1)
-        if relations.get("other") or relations.get("unknown"):
-            load_line += (f" | asks owned by another caller {relations.get('other') or 0}, "
-                          f"owner unknown {relations.get('unknown') or 0}")
+        load_line = format_load(load, for_plan=True)
         if not separate_observation_store:
             applicable = {str(row["pool"]) for _, row, _ in all_pools if row["action"] != "n/a"}
             hidden = sorted(as_object(load.get("by_pool")).keys() - applicable)

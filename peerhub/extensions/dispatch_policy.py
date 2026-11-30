@@ -8,7 +8,6 @@ from pathlib import Path
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
-from peerhub.extensions.accounts import get_binding
 from peerhub.extensions.adapters.profiles import DISPATCH_KEY, inspect_profile, known_model_pools, profile_pool_mapping
 from peerhub.extensions.diag import ReadonlyDiag
 from peerhub.extensions.diag_read_model import plan_pools
@@ -34,8 +33,11 @@ def stale_pool_warning(db: str | Path, profiles: Iterable[tuple[str, str, str, P
         return None
     try:
         # The cached probes measure the ambient account. A bound login has a separate quota.
+        bound: set[str] = set()
         with closing(open_snapshot(Path(db).resolve())) as conn:
-            bound = {peer for peer in {row[0] for row in selected} if get_binding(db, peer, conn=conn) is not None}
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_bindings'").fetchone():
+                from peerhub.extensions.accounts import get_binding
+                bound = {peer for peer in {row[0] for row in selected} if get_binding(db, peer, conn=conn) is not None}
         refs: dict[str, str] = {}
         for peer, kind, profile, workspace in selected:
             if peer in bound:

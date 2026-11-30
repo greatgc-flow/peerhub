@@ -119,7 +119,7 @@ def test_weekly_gates_use_each_siblings_own_action_and_skip_na_reset_and_other_a
     ]
     assert rows[reset["resource_pool_ref"]]["action"] == "hold"
     text = render_plan(report, width=120)
-    assert "ag G-7D (gate: G-5H)" in next(line for line in text.splitlines() if line.startswith("rest:"))
+    assert "ag G-7D 50% (gate: G-5H)" in next(line for line in text.splitlines() if line.startswith("rest:"))
     assert rows[other_account["resource_pool_ref"]]["parent"] is None
 
 
@@ -233,6 +233,7 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     load = next(line for line in out.splitlines() if line.startswith("load:"))
     assert "active asks 3" in load and "asks owned by another caller 1" in load
     assert "owner unknown 1" in load and "free RAM" in load
+    assert "per-pool asks in flight G-1D 2, G-2D 2, G-5H 2, G-7D 2 unmapped 1" in load
     assert "in-flight n/a pools: G-1D, G-2D" in load
 
 
@@ -310,7 +311,7 @@ def test_limited_child_agrees_with_health_and_keeps_own_pace_and_reset():
         "effective_pace_pt": facts["pace_pt"], "effective_reset_in_seconds": facts["reset_in_seconds"],
     }
     text = render_plan(report, profiles_by_pool=profiles)
-    assert "cc F-7D (gate: C-7D out, LEFT 0%) limited by quota:cc:C-7D" in text
+    assert "cc F-7D LEFT 0% limited by C-7D" in text
     assert row["action"] == "blocked" and row["reason"] == f"gate: {parent['resource_pool_ref'].rsplit(':', 1)[1]} out"
 
 
@@ -328,7 +329,8 @@ def test_limited_child_budget_uses_effective_left_and_nearer_reset():
     hrs = own["health"]["effective_reset_in_seconds"] / HOUR
     assert effective["left_pct"] < own["left_pct"]
     assert own["target_pct_per_hour"] == round(own["left_pct"] / hrs, 2)
-    assert f"limited by quota:cc:{parent_pool}" in text and own["action"] == "rest"
+    child_label = next(label for label in text.splitlines() if label.startswith("rest:")).split(f"cc {child_pool} ")[1]
+    assert child_label == f"7% limited by {parent_pool}" and own["action"] == "rest"
 
 
 def test_plan_formats_pace_exhaustion_and_gaps_from_health():
@@ -447,7 +449,8 @@ def test_limited_weekly_pool_combines_scoped_gates(parent_left, gate_left, gate_
     assert {other_profile, other_account_pool}.isdisjoint(gates)
     text = render_plan(report, profiles_by_pool=profiles, width=140)
     prefix = f"{expected_action}:" if expected_action in {"blocked", "rest"} else f"cc {child}  {expected_action}"
-    assert any(line.startswith(prefix) and f"cc {child}" in line and common["resource_pool_ref"] in line for line in text.splitlines())
+    line = next(line for line in text.splitlines() if line.startswith(prefix) and f"cc {child}" in line)
+    assert f"limited by {parent}" in line and common["resource_pool_ref"] not in line
 
 
 @pytest.mark.parametrize("parent_left,parent_elapsed,child_left,child_elapsed,child_age,gate_left,winner,expected", [

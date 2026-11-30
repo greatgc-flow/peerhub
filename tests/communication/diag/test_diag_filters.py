@@ -115,8 +115,9 @@ def test_plan_peer_filters_rows_and_profiles_but_keeps_global_load(diag_cli):
     assert "cx-lane" not in text
     table = [line.split()[0] for line in text.splitlines() if line.startswith(("cx ", "cc "))]
     assert table and set(table) == {"cx"}
-    footer = next(line for line in text.splitlines() if line.startswith("profiles:"))
-    assert "X-5H" in footer and "C-5H" not in footer
+    choices, load = text.rsplit("load:", 1)
+    assert "X-5H" in choices and "cx.standard" in choices and "cc.standard" not in choices
+    assert "active asks 2" in load and "in flight C-5H 1, X-5H 1" in load
     assert text.splitlines()[-1] == run("--plan").splitlines()[-1]
     assert run("--plan", "--peer", "c", "--json")["pools"] == []
 

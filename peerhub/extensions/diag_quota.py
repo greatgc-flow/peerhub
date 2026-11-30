@@ -33,6 +33,7 @@ from peerhub.extensions.observation_model import (
     oldest_measured_quota_age,
     row_to_observation,
 )
+from peerhub.extensions.quota_windows import quota_observations
 from peerhub.extensions.quota_projection import (
     limit_by_parent,
     observation_projection as projection,
@@ -171,8 +172,8 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
     groups: dict[str | None, list[dict[str, Any]]] = {}
     resets: list[dict[str, Any]] = []
     obs = rep.sections["observations"]
-    from peerhub.extensions.diag_read_model import plan_observations
-    retired = {(item.get("subject_ref"), item.get("resource_pool_ref")) for item in plan_observations(rep)
+    readings = [*obs.data.get("items", []), *obs.data.get("conclusive_priors", [])]
+    retired = {(item.get("subject_ref"), item.get("resource_pool_ref")) for item in quota_observations(readings)
                if item.get("display_retired")}
     errors += [str(e.get("error")) for e in obs.errors]
     for it in _filter_superseded_unpooled_quota(obs.data.get("items", [])):
@@ -355,8 +356,8 @@ def quota_stale_line(age: float | None, readings: Iterable[Mapping[str, Any]] = 
     duration = f"{int(age // _SECONDS_PER_DAY)}d" if age >= _SECONDS_PER_DAY else f"{int(age // _SECONDS_PER_HOUR)}h"
     targets = {(clean_text(peer), clean_text(pool).rsplit(":", 1)[-1]) for row in readings
                if (peer := row.get("subject_ref") or row.get("peer_id")) and (pool := row.get("resource_pool_ref") or row.get("pool_ref"))
-               and row.get("state") in ("MEASURED", "STALE") and not row.get("display_retired")
-               and (_num(row.get("age_seconds")) or 0) + elapsed > QUOTA_NOTICE_AGE_SECONDS}
+               and (measured_age := oldest_measured_quota_age((row,))) is not None
+               and measured_age + elapsed > QUOTA_NOTICE_AGE_SECONDS}
     if targets:
         hint += " --peers " + " ".join(sorted({peer for peer, _ in targets}))
         hint += " (last observed: " + ", ".join(f"{peer}:{pool}" for peer, pool in sorted(targets)) + ")"

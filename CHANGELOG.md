@@ -32,6 +32,11 @@ they do not claim new validation or publication evidence.
 
 ### Fixed
 
+- Plan load again shows in-flight asks per pool alongside the distinct active ask count, ownership and free RAM.
+- Rest pools show effective LEFT, and the plan names each limiting parent once by its pool name.
+- Monitor refresh hints list last-observed pools only when they have a quota measurement.
+- Dispatch policy works with the optional account extension disabled on an M1 store.
+- `monitor abandon` help describes the stream selector and the default preview.
 - Bare `peerhub update` names both modes and exits with status 2.
 - Release flow reports and reclaims a dead PID's lock while preserving a running owner's lock (#532).
 
