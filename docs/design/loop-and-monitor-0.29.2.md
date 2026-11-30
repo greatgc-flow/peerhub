@@ -119,3 +119,24 @@ second lesson store, whole-percent-to-decimal in `diag --plan`, per-session rows
 - Eighth blocks are ambiguous-width in some East-Asian terminals; plain view (`--view plain`, `PEERHUB_MONITOR_VIEW`)
   already exists for that and stays ASCII.
 - The reliability line reads the store each frame; it reuses the monitor's read snapshot and stays bounded by the window.
+
+## 7. Design review (2026-11-30) and decisions
+
+cx.astra 79, ag.argon 86 (mean 82.5). Decisions taken into the build:
+
+| Finding | Decision |
+|---|---|
+| `100.0%` widens LEFT by two columns, so LEFT cannot fund the bar (both) | Budget each table separately. At 100 columns the reference POOLS bar grows from 16 to 24 cells; at 80 columns the 8-cell fallback stays, and pool name, state and LEFT are kept first. `BAR_CELLS` stays 8 as the fallback, `BAR_MIDDLE_CELLS` becomes 24. |
+| Eighth blocks do not fit the half-height child glyphs (ag) | Fractional edge only on parent rows; child rows keep whole cells (`▬`/`╌`, `▏` floor when tiny). |
+| The tick can overwrite the fractional edge (ag) | The even-burn tick wins a collision (it carries the pace decision); documented. |
+| One uniform colour per bar cell cannot dim the track (ag) | `quota_bar` keeps returning plain text for width math; the rich painter colours spans after padding: fill in the existing pace or reserve colour, tick bright, track dim. |
+| Boundary output (cx) | `0.0%` at zero, `<0.1%` for a positive value below 0.1%, `100.0%` at full; the missing-reading marker and `diag --plan` stay as they are. |
+| Ambiguous-width glyphs (both) | Plain view stays ASCII (`#`, `.`, `|`, ASCII separators); `--view plain` / `PEERHUB_MONITOR_VIEW=plain` is the documented fix. |
+| Guide example without the `peerhub` prefix; placeholders (both) | Guide commands are written in backticks with the prefix; the test parses each backticked command, asserts both seats in the consultation and the 1,600-byte cap; angle-bracket placeholders map to valid dummies. |
+| "A reply you did not use" vs the OK% definition (cx) | "mark only unusable replies". |
+| Lessons discovery (cx) | The four lessons carry `updated = "0.29.2"`; a test checks they appear in `explain lessons --since 0.29.1`. |
+| Reliability denominator and read cost (both) | usable / (usable + failed), open excluded; rendered `98% (1/52 failed)`; reuses `aggregate_profile`; `ask_measurements` gains a `since` filter in SQL so a refresh reads only the window; truncation at a profile boundary with an omitted count. |
+| Ranking keys (cx) | Heaviest sessions: provider input tokens, descending, handle as tie-breaker; most-used sessions: uses, descending, handle; three overall. |
+| Compact `in` cell at 80 columns (ag) | Fitted independently and dropped first below the width that holds the existing cells. |
+| Failed-state links (cx) | Only where the error code resolves through the existing guidance-link mechanism. |
+| A4 placement (ag) | Lead rules and the session-start prompt only; not in `guide`. |
