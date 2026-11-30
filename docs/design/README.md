@@ -9,7 +9,8 @@
 - **Active** — [Per-peer prompt-cache TTL](backlog-cache-ttl-2026-11-20.md) defines the measurements and start trigger referenced by the [current backlog](../STATUS.md).
 - **Active** — [0.29.0 remaining work](remaining-0.29-2026-11-29.md) classifies every open item by its blocker (none, evidence, another party, decision) and details what 0.29.0 builds: the one-command consultation, the stream health verdict, the HEAVY guard and ag per-call context.
 - **Active** — [Peer efficiency](peer-efficiency-2026-11-29.md) audits token and quota use across peers and orders the improvement slices (guidance, measurement, guards, sync); slices A-C ship in 0.29.0.
-- **Active** — [Sync before work](sync-before-work-2026-11-29.md) designs a sync turn (state, goal, grant, sources) before peer work and session health (size, cost, freshness, integrity, continuity), benchmarked against a downstream readiness gate; P0 and P1 ship in 0.29.0, P2 waits for the matched pilot.
+- **Active** — [Sync before work](sync-before-work-2026-11-29.md) designs a sync turn (state, goal, grant, sources) before peer work and session health (size, cost, freshness, integrity, continuity), benchmarked against a downstream readiness gate; P0 and P1 ship in 0.29.0; the matched pilot found no gain, so P2 is not built.
+- **Active** — [Feedback loop and monitor (0.29.2)](loop-and-monitor-0.29.2.md) keeps the guide current (a parse test), folds downstream lessons into existing lessons, and makes the monitor denser and clearer: longer, finer bars, one-decimal LEFT, a reliability line and a summarized expand view.
 - **Active** — [Retained session contract](../implementation/RETAINED_SESSIONS.md) covers the registry, retention, replay, and the `--session` and `--fresh` selectors.
 
 ## Historical records
