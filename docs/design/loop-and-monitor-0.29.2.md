@@ -140,3 +140,26 @@ cx.astra 79, ag.argon 86 (mean 82.5). Decisions taken into the build:
 | Compact `in` cell at 80 columns (ag) | Fitted independently and dropped first below the width that holds the existing cells. |
 | Failed-state links (cx) | Only where the error code resolves through the existing guidance-link mechanism. |
 | A4 placement (ag) | Lead rules and the session-start prompt only; not in `guide`. |
+
+## 8. Purpose, added scope and progress
+
+The maintainer, 2026-11-30: 「monitoring(AI/인간용) 목적은 비용 대비 효율을 극대로 하기위한 오케스트레이션이야.」 So the
+reliability line serves both readers:
+
+B7. `peerhub diag --plan` (the AI view) gains one bounded line after the load line, from the same helper as B4:
+`usable 24h: cx.effort 98% 1.9M in/ok · ag.argon 94% 25k in/ok · ...` (usable rate and input tokens per usable reply per
+profile with asks in the window; at most the profiles that fit about 200 bytes, most used first). It lets the
+orchestrating AI pick the seat with the best cost per usable reply without reading `profile stats`.
+
+The view restructure for frequent monitor changes is designed separately: [monitor view structure (0.30.0)](monitor-view-structure-0.30.md).
+
+Progress (resume here after a session break):
+
+| Step | State |
+|---|---|
+| Design, review (cx.astra 79, ag.argon 86), decisions | done (commits a3e239d4, 22432525) |
+| A1-A4 guide, parse test, lessons, lead rule | done (b53f7781) |
+| B1 bar (24-cell middle stage, eighth-block edge, span colours), B2 one-decimal LEFT, goldens `--all` | code done (e35f6665); string-pinned monitor tests being updated |
+| B4 reliability line, B5 compact `in` cell, B7 diag --plan line | next |
+| B3 expand density, B6 failed-state links | next |
+| Eyeball (compact, expand, rich, plain at 80/100/140), full suite, release review (cx.astra, ag.argon, ag.carbon), release | last |
