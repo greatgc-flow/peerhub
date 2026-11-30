@@ -293,9 +293,12 @@ reset forecasts, accounts and reset credits. Add `--group activity` for active a
 
 ALERTS and RUNNING take priority over RECENT when space is limited.
 
-- **Width.** POOLS and QUOTA use the same width budget for their shared columns. The bar gives way before
-  FAMILY, EXH/RESET and MARGIN. AGE is optional in QUOTA. Line 2 drops status fields from the right and reserves room
-  for the `Guide` link when enabled.
+- **Width.** POOLS and QUOTA share one width priority (`POOL_WIDTH_PRIORITY` in `peerhub/cli/monitor_format.py`): the
+  bar is the last column to go, and the more static a fact, the earlier it goes. A narrowing terminal drops FAMILY (and
+  its `use first` hint), AGE (QUOTA only), the legend and `gap vs` lines, MARGIN, EXH/RESET, PACE, STATE and LEFT in
+  that order, until the pool name and the bar remain. The bar reaches 24 cells before FAMILY takes any width, and the
+  width a dropped column leaves goes to the bar (up to 40 cells). QUOTA's `Columns omitted:` lists the drops in that
+  order. Line 2 drops status fields from the right and reserves room for the `Guide` link when enabled.
 - **Height.** Short frames shrink and drop sections from the bottom up in both layouts. Expanded RECENT switches to
   single-line rows before giving up rows. POOLS keeps its heading, a row and the weekly gap together when space allows.
   The title and verdict have the highest priority.

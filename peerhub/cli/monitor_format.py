@@ -1,8 +1,8 @@
 """Pool table layout and notes for the grouped monitor."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, NamedTuple
 
 from peerhub._console import ANSI_ESCAPE
 from peerhub.core.text import clean_text
@@ -41,6 +41,24 @@ from peerhub.extensions.quota_windows import (
 
 BAR_MIDDLE_CELLS = 24
 BAR_MAX_CELLS = 40
+POOL_NOTES = "NOTES"  # the POOLS legend and `gap vs` lines: no width, shown only while their claim fits
+FAMILY_NAMES = "FAMILY+"  # FAMILY growing past its label to profile names and dependency notes
+
+# The one width priority of the POOLS and QUOTA tables, highest first (maintainer, 2026-11-30: the bar first, and the
+# more static a fact, the earlier it goes). A claim takes width only while every claim before it fits, so a narrowing
+# terminal gives up FAMILY's profile names, FAMILY, AGE, the legend and gap lines, MARGIN, EXH/RESET, PACE, STATE and
+# LEFT in that order, until the pool name and the bar remain. ("BAR", n) grows the bar to n cells; the bar reaches its
+# middle stage before FAMILY claims any width. Both tables claim AGE (QUOTA shows it), so they align.
+POOL_WIDTH_PRIORITY: tuple[tuple[str, int], ...] = (
+    ("BAR", BAR_CELLS),
+    ("LEFT", 0), ("STATE", 0), ("PACE(pp)", 0), ("EXH/RESET", 0), (POOL_MARGIN_COLUMN, 0),
+    (POOL_NOTES, 0),
+    ("BAR", BAR_MIDDLE_CELLS),
+    ("AGE", 0),
+    ("FAMILY", 0),
+    (FAMILY_NAMES, 0),
+    ("BAR", BAR_MAX_CELLS),
+)
 
 
 def pool_order(peer: str, pool: str) -> tuple[str, str, int, str]:
@@ -282,6 +300,13 @@ def _pool_family_cell(row: dict[str, Any], width: int | None, unicode: bool, kee
     return label
 
 
+def _family_with_note(row: dict[str, Any], width: int, unicode: bool, keep: str | None) -> str:
+    """The FAMILY cell as rendered at `width`: the dependency note joins it when both fit."""
+    family = _pool_family_cell(row, width, unicode, keep)
+    dependency = _pool_dependency(row)
+    return f"{family}; {dependency}" if dependency and cell_width(f"{family}; {dependency}") <= width else family
+
+
 def _pool_dependency(row: dict[str, Any]) -> str:
     parent = row.get("depends_on")
     if not parent:
@@ -366,11 +391,20 @@ def pool_heading(pool_count: int) -> str:
 PoolEntry = tuple[str, dict[str, Any], bool, str]
 
 
+class PoolTable(NamedTuple):
+    headers: list[str]
+    rows: list[list[str]]
+    omitted: list[str]  # dropped columns, the first dropped first
+    notes: bool  # the legend and gap lines keep their width claim
+    family: bool  # FAMILY is shown (its `use first` heading hint goes with it)
+
+
 def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: int, unicode: bool,
                 keep: str | None, *, rich: bool, paint: bool, details: bool = False,
                 head: str = "PEER POOL", guide_url: str | None = None,
-                profile_urls: Mapping[str, Any] | None = None, highlight_left: bool = False) -> tuple[list[str], list[list[str]], list[str]]:
-    """Use the same column budget and cell formatting in POOLS and QUOTA."""
+                profile_urls: Mapping[str, Any] | None = None, highlight_left: bool = False) -> PoolTable:
+    """Use the same column budget and cell formatting in POOLS and QUOTA (POOL_WIDTH_PRIORITY). Both claim QUOTA's
+    AGE, shown only with `details`, so the two tables align and compact matches expand."""
     width = max(1, width)
     active = [row for row in all_rows if row["state"] != QUOTA_NA]
     common = [_pool_cells(row, unicode, rich) for row in active]
@@ -385,7 +419,6 @@ def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: 
         label, profiles = cell_text(row["meaning"], unicode, keep=keep), row["profiles"]
         family_labels = max(family_labels, cell_width(label))
         family_min = max(family_min, cell_width(label + (f": +{len(profiles)}" if profiles else "")))
-    sizes["FAMILY"] = family_min
     compact_order = ordered_pools(all_rows, pending=True)
     compact_names = [cell_width(f" {row['peer']} {row['pool']}") + 3 * depth for row, depth in compact_order]
     detail_layout = quota_layout(all_rows, unicode)
@@ -393,36 +426,23 @@ def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: 
     name_width = max([cell_width("PEER POOL"), *compact_names, *detail_names,
                       *(cell_width(name) for name, *_ in entries)])  # a placeholder row (#495) has no active row
     prefix = RULE_PREFIX_WIDTH if rich else 0
-    columns: list[str] = [column for column in _POOL_COLUMNS if column not in {"BAR", "AGE"}]
     name_width = max(name_width, cell_width(pool_heading(len(compact_order))) + prefix)
-
-    def room(names: Sequence[str]) -> int:
-        return width - name_width - sum(sizes[name] + len(_POOL_COLUMN_GAP) for name in names)
-
-    while room(columns) < 0 and len(columns) > 3:
-        columns.pop()
-    name_width = min(name_width, width)
-    if "FAMILY" in columns:
-        bar_room = room(columns) - len(_POOL_COLUMN_GAP)
-        if bar_room + family_min - family_labels >= BAR_CELLS:
-            sizes["BAR"] = min(BAR_MIDDLE_CELLS, max(BAR_CELLS, bar_room))
-            columns.insert(1, "BAR")
-            # At the minimum, a family label can yield its profile count to keep the bar.
-            sizes["FAMILY"] += min(0, room(columns))
-        # Reserve QUOTA's AGE in both tables once it fits. It uses space left by the bar's first stage.
-        if room([*columns, "AGE"]) >= 0:
-            columns.append("AGE")
-    if "AGE" in columns and sizes["BAR"] == BAR_MIDDLE_CELLS:
-        with_notes = sizes["FAMILY"]
-        for row in active:
-            family = _pool_family_cell(row, None, unicode, keep)
-            dependency = _pool_dependency(row)
-            width_with_note = cell_width(f"{family}; {dependency}" if dependency else family)
-            with_notes = max(with_notes, width_with_note)
-        sizes["FAMILY"] = min(with_notes, sizes["FAMILY"] + room(columns))
-        sizes["BAR"] = min(BAR_MAX_CELLS, BAR_MIDDLE_CELLS + room(columns))
-    if not details and "AGE" in columns:
-        columns.remove("AGE")
+    # the bar is the last column to go: a long pool name is cut before the bar's first stage is
+    name_width = min(name_width, max(1, width - len(_POOL_COLUMN_GAP) - BAR_CELLS))
+    family_full = family_min
+    for row in active:
+        family = _pool_family_cell(row, None, unicode, keep)
+        dependency = _pool_dependency(row)
+        family_full = max(family_full, cell_width(f"{family}; {dependency}" if dependency else family))
+    sizes["FAMILY"] = family_labels  # the label alone; FAMILY_NAMES grows it
+    shown, notes = _claim_pool_widths(sizes, width - name_width, family_full)
+    columns = [column for column in _POOL_COLUMNS if column in shown and (details or column != "AGE")]
+    family_shown = "FAMILY" in columns
+    if "FAMILY" in shown and "BAR" in shown:  # FAMILY's elastic names may fit fewer cells than it claimed: the bar takes them
+        fitted = max([cell_width("FAMILY"), *(cell_width(_family_with_note(row, sizes["FAMILY"], unicode, keep))
+                                              for row in active)])
+        sizes["BAR"] = min(BAR_MAX_CELLS, sizes["BAR"] + sizes["FAMILY"] - fitted)
+        sizes["FAMILY"] = min(sizes["FAMILY"], fitted)
 
     def line(name: str, cells: dict[str, str], row: dict[str, Any] | None = None) -> str:
         name = fit_text(name, name_width, unicode, indent=True)
@@ -468,7 +488,45 @@ def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: 
         if marker:
             lines[-1:] = _placeholder_line(lines[-1], marker, width, dim)
         rendered.append(lines)
-    return headers, rendered, [name.lower() for name in reversed(_POOL_COLUMNS) if name not in columns]
+    dropped = [name for name, _ in POOL_WIDTH_PRIORITY[::-1] if name in _POOL_COLUMNS and name not in shown
+               and (details or name != "AGE")]
+    return PoolTable(headers, rendered, [name.lower() for name in dict.fromkeys(dropped)], notes, family_shown)
+
+
+def _claim_pool_widths(sizes: dict[str, int], room: int, family_full: int) -> tuple[set[str], bool]:
+    """Walk POOL_WIDTH_PRIORITY over `room` (the width after the pool name). Sets the BAR and FAMILY sizes; returns the
+    shown columns and whether the legend and gap lines keep their claim. A claim that does not fit stops the walk, and
+    the width it leaves goes to the bar (the highest priority) up to its largest stage."""
+    gap = len(_POOL_COLUMN_GAP)
+    shown: set[str] = set()
+    bar = 0
+    notes = False
+
+    def free() -> int:
+        return room - sum(sizes[name] + gap for name in shown) - gap - bar
+
+    for name, cells in POOL_WIDTH_PRIORITY:
+        if name == "BAR":
+            if bar < cells and (add := min(cells - bar, free())) < cells - bar:
+                bar += max(0, add)
+                break
+            bar = max(bar, cells)
+        elif name == POOL_NOTES:
+            notes = True
+        elif name == FAMILY_NAMES:
+            if (add := min(family_full - sizes["FAMILY"], free())) < family_full - sizes["FAMILY"]:
+                sizes["FAMILY"] += max(0, add)
+                break
+            sizes["FAMILY"] = max(sizes["FAMILY"], family_full)
+        elif sizes[name] + gap > free():
+            break
+        else:
+            shown.add(name)
+    bar += max(0, min(BAR_MAX_CELLS - bar, free()))
+    if bar:
+        shown.add("BAR")
+        sizes["BAR"] = bar
+    return shown, notes
 
 
 def pool_gap(rows: list[dict[str, Any]], width: int, unicode: bool) -> list[str]:

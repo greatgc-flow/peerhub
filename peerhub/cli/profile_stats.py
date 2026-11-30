@@ -15,7 +15,8 @@ def metric_cell(value: int | float | None, suffix: str = "") -> str:
 
 
 PROFILE_STATS_LEGEND = "TOK% = share of asks with both input and output token telemetry (not reply length)"
-USABLE_LEGEND = "OK% = finished asks with a usable reply (not empty, no error, not marked rejected/retried); POOL/OK = pp per one"
+USABLE_LEGEND = ("OK% = finished asks with a usable reply (not empty, no error, not marked rejected/retried)\n"
+                 "REF = refused before work (no reply spent, not in OK%); POOL/OK = pp per one")  # two lines under 120
 _REQUIRED_STAT_COLUMNS = 2  # always keep PROFILE and N
 
 
@@ -52,12 +53,13 @@ def render_profile_stats(stats: list[dict[str, Any]]) -> str:
 
     if not stats:
         return "(no profiles)"
-    rows = [("PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "OK%", "POOL/OK", "BENCH", "STALE", "TOK%")]
+    rows = [("PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "OK%", "REF", "POOL/OK", "BENCH", "STALE", "TOK%")]
     for row in stats:
         tokens = row["tokens_per_ask"]
         rows.append((row["profile"], str(row["n"]), _duration_cell(row["p50_wall_seconds"]),
                      _percent_cell(row["cache_read_pct"]), _tokens_cell(tokens["input_tokens"]),
                      _tokens_cell(tokens["output_tokens"]), _percent_cell(row.get("usable_pct")),
+                     str(row.get("replies", {}).get("refused") or "-"),
                      metric_cell(row.get("pool_pct_per_usable_answer"), "pp"),
                      (row["last_benchmark_run"] or "-")[:10], "yes" if row["stale"] else "-",
                      _percent_cell(row["token_coverage_pct"])))
@@ -110,29 +112,42 @@ def _compact_tokens(tokens: float | None) -> str:
     return f"{round(tokens / 1000)}k" if tokens >= 1000 else str(round(tokens))
 
 
-def _usable_parts(rows: list[dict[str, Any]]) -> list[str]:
-    return [f"{row['profile']} {round(row['usable_pct'])}% {row['failed']}/{row['usable'] + row['failed']} "
-            f"{_compact_tokens(row['input_per_usable'])}" for row in rows if row["usable"] + row["failed"]]
+USABLE_CAUSES_SHOWN = 2  # failed causes named per profile in the usable line, most frequent first
+
+
+def _failed_note(row: dict[str, Any]) -> str:
+    causes = list(row.get("failed_causes") or {})[:USABLE_CAUSES_SHOWN]
+    return f" ({','.join(causes)})" if row["failed"] and causes else ""
+
+
+def _usable_parts(rows: list[dict[str, Any]], *, causes: bool = True) -> list[str]:
+    return [f"{row['profile']} {round(row['usable_pct'])}% {row['failed']}/{row['usable'] + row['failed']}"
+            f"{_failed_note(row) if causes else ''} {_compact_tokens(row['input_per_usable'])}"
+            for row in rows if row["usable"] + row["failed"]]
 
 
 def usable_line(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> str | None:
-    """`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M · ...` in at most `width` cells, cut at a profile
-    boundary with an omitted count; None when nothing finished or not even the count fits."""
-    parts = _usable_parts(rows)
-    if not parts:
-        return None
+    """`usable 24h (failed/asks, in/ok): ag.argon 90% 1/10 (quota) 25k · ...` in at most `width` cells. The failed
+    causes go first, then whole profiles from the end with an omitted count; None when nothing finished or not even
+    the count fits."""
     sep = " · " if unicode else " | "
     head = f"usable {hours:g}h (failed/asks, in/ok): "
-    for count in range(len(parts), -1, -1):
-        tail = f"{sep if count else ''}+{len(parts) - count}" if count < len(parts) else ""
-        line = head + sep.join(parts[:count]) + tail
-        if visible_len(line) <= width:
-            return line
+    for causes in (True, False):
+        parts = _usable_parts(rows, causes=causes)
+        if not parts:
+            return None
+        for count in range(len(parts), -1, -1):
+            if causes and count < len(parts):
+                break  # drop the causes before any profile
+            tail = f"{sep if count else ''}+{len(parts) - count}" if count < len(parts) else ""
+            line = head + sep.join(parts[:count]) + tail
+            if visible_len(line) <= width:
+                return line
     return None
 
 
 def usable_lines(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> list[str]:
-    """Every profile, wrapped at profile boundaries (the expanded view has the room)."""
+    """Every profile with its failed causes, wrapped at profile boundaries (the expanded view has the room)."""
     parts = _usable_parts(rows)
     if not parts:
         return []

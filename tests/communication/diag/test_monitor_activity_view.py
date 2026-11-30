@@ -449,7 +449,8 @@ def test_missing_alert_sources_never_claim_ok(frame):
 
 
 def test_pools_cap_keeps_tighter_five_hour_children_and_columns(frame):
-    lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))
+    # 0.29.2: FAMILY claims width only after the 24-cell bar (from 110 columns here)
+    lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=120))
     pools = section(lines, "POOLS")
     assert pools[0].split() == ["POOLS", "10", "STATE", "LEFT", "PACE(pp)", POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY", *POOLS_USE_FIRST_HINT.split()]  # G4
     rows = {re.search(r"\b((?:3P|[A-Z])-\d+[HD])\b", line)[1]: line for line in pools[1:] if line.startswith(" ")}

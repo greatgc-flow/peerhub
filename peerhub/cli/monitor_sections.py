@@ -1,9 +1,9 @@
 """Render the monitor's grouped detail rows and labels."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timezone
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
@@ -11,6 +11,7 @@ from peerhub.cli.monitor_alert_view import alert_label, alert_rows
 from peerhub.cli.monitor_layout import (
     as_dict,
     compact_age,
+    pack_fields,
     dict_items,
     fit_text,
     format_count,
@@ -66,11 +67,35 @@ def _prompt_input(inputs: float | None, cached: float | None, excludes_cache: bo
     return inputs + cached if excludes_cache and inputs is not None and cached is not None and cached >= 0 else inputs
 
 
+T = TypeVar("T")
+
+
+def _cached_tokens(normalized: dict[str, Any], reported: dict[str, Any]) -> float | None:
+    """Cache reads: cx and ag report `cached_input_tokens`, cc `cache_read_input_tokens`."""
+    for key in ("cached_input_tokens", "cache_read_input_tokens"):
+        value = normalized.get(key, reported.get(key))
+        if value is not None:
+            return finite_number(value)
+    return None
+
+
+def top_three(ranked: list[T], peer: Callable[[T], str], equal: Callable[[T, T], bool]) -> list[T]:
+    """The first three of an already ranked list; among equal ranks, a peer not yet picked goes first."""
+    pool, picked = list(ranked), list[T]()
+    while pool and len(picked) < 3:
+        ties = [item for item in pool if equal(item, pool[0])]
+        seen = {peer(item) for item in picked}
+        choice = next((item for item in ties if peer(item) not in seen), ties[0])
+        picked.append(choice)
+        pool.remove(choice)
+    return picked
+
+
 def _usage_values(telemetry: dict[str, Any], excludes_cache: bool = False) -> tuple[float | None, float | None, float | None]:
     normalized, reported = as_dict(telemetry.get("normalized")), as_dict(telemetry.get("reported"))
     tokens = finite_number(normalized.get("provider_total_tokens", reported.get("total_tokens")))
     outputs = finite_number(normalized.get("output_tokens", reported.get("output_tokens")))
-    cached = finite_number(normalized.get("cached_input_tokens", reported.get("cached_input_tokens")))
+    cached = _cached_tokens(normalized, reported)
     reported_inputs = finite_number(normalized.get("provider_input_tokens", reported.get("input_tokens")))
     if tokens is None and reported_inputs is not None and outputs is not None and reported_inputs >= 0 and outputs >= 0:
         tokens = reported_inputs + outputs
@@ -361,8 +386,9 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                     mine = [item for item in sessions if peer_label(item) == peer]
                     resumed = sum((finite_number(item.get("generation")) or 0) > 1 for item in mine)
                     rows.append(f"{peer}: {len(mine)} sampled{sep}{resumed} resumed (gen > 1)")
-                shown_sessions = sorted(sessions, key=lambda item: (-(finite_number(item.get("uses")) or 0),
-                                                                    clean_text(item.get("handle") or "")))[:3]
+                shown_sessions = top_three(
+                    sorted(sessions, key=lambda item: (-(finite_number(item.get("uses")) or 0), clean_text(item.get("handle") or ""))),
+                    peer_label, lambda a, b: (finite_number(a.get("uses")) or 0) == (finite_number(b.get("uses")) or 0))
             else:
                 shown_sessions = sessions[:2]
             field_rows: list[list[str]] = []
@@ -415,16 +441,20 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 inputs = sum(inputs or 0 for _, inputs, _ in values)
                 cached = sum(cached or 0 for _, _, cached in values)
                 cache_part = f"{sep}cache {cached / inputs * 100:.0f}%" if inputs > 0 else ""
-                rows.append(f"{peer} provider-reported tokens: {format_count(sum(measured) if measured else None)}"
-                            f"{sep}sessions {len(measured)} with/{len(values) - len(measured)} without usage{cache_part}")
+                fields = [f"{peer} provider-reported tokens: {format_count(sum(measured) if measured else None)}",
+                          f"sessions {len(measured)} with/{len(values) - len(measured)} without usage",
+                          *([cache_part.removeprefix(sep)] if cache_part else [])]
+                rows.extend(pack_fields(fields, max(1, width - 1), sep))  # whole fields, never cut at 60 columns
             if expand:  # the three heaviest sessions by provider input
                 heavy = sorted(((_usage_values(as_dict(item.get("telemetry")), _input_excludes_cache(item)), item)
                                 for item in sessions), key=lambda pair: (-(pair[0][1] or 0), clean_text(pair[1].get("handle") or "")))
-                for (_, inputs, cached), item in heavy[:3]:
+                for (_, inputs, cached), item in top_three(heavy, lambda pair: peer_label(pair[1]),
+                                                           lambda a, b: (a[0][1] or 0) == (b[0][1] or 0)):
                     if inputs:
                         share = f"{sep}cache {(cached or 0) / inputs * 100:.0f}%" if cached is not None else ""
-                        rows.append(f"heaviest {peer_label(item)} {clean_text(item.get('handle') or '?')}: "
-                                    f"input {format_count(inputs)}{share}")
+                        rows.extend(pack_fields([f"heaviest {peer_label(item)} {clean_text(item.get('handle') or '?')}:"
+                                                 f" input {format_count(inputs)}", *([share.removeprefix(sep)] if share else [])],
+                                                max(1, width - 1), sep))
         elif sessions:  # compact, unbounded: the first two sessions
             limit = min(2, len(sessions))
             for session in sessions[:limit]:
@@ -434,7 +464,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 tokens = normalized.get("provider_total_tokens", reported.get("total_tokens"))
                 in_tok = finite_number(normalized.get("provider_input_tokens", reported.get("input_tokens")))
                 out_tok = finite_number(normalized.get("output_tokens", reported.get("output_tokens")))
-                cached_tok = finite_number(normalized.get("cached_input_tokens", reported.get("cached_input_tokens")))
+                cached_tok = _cached_tokens(normalized, reported)
                 if tokens is None and in_tok is not None and out_tok is not None and in_tok >= 0 and out_tok >= 0:
                     tokens = int(in_tok + out_tok)
                 in_tok = _prompt_input(in_tok, cached_tok, _input_excludes_cache(session))

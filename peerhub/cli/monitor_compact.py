@@ -375,9 +375,11 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
                 frame.pool_legend = [paint_text(guide, RICH_SGR["dim"]) if paint else guide]
             else:
                 frame.pool_legend = wrap_text(POOL_LEGEND, width)
-            frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes = pool_section(
+            frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes, notes = pool_section(
                 rows, pool_width or width, unicode, keep, rich=rich, paint=paint, expand=expand,
                 guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
+            if not notes:  # fixed text yields its place with the static columns (POOL_WIDTH_PRIORITY)
+                frame.pool_gap, frame.pool_legend = [], []
         else:
             notes = [] if rows else (["no quota evidence", "next: peerhub observation refresh"] if height is not None
                                      else wrap_text("no quota evidence; next: peerhub observation refresh", width))

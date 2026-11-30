@@ -15,6 +15,7 @@ from typing import Any
 
 from peerhub.extensions.bridge_claims import ClaimHeldError
 from peerhub.extensions.adapters.api import RequestRejected
+from peerhub.extensions.quota_refusal import QuotaBlockedError
 from peerhub.extensions.stream_health import StreamHeavyError
 from peerhub.extensions.bridge_errors import (
     ConflictingSessionFlagsError,
@@ -181,6 +182,7 @@ def _inventory_ask_path_emission_boundaries() -> tuple[set[str], set[str]]:
     # 2. Raises from bridge_control.py, bridge_claims.py and the CLI provider adapters
     _extract_raises(control_file)
     _extract_raises(claims_file)
+    _extract_raises(extensions / "quota_refusal.py")  # 0.29.2: refused before any provider call
     for module in ("cli_runtime", "event_parser", "live_output", "registry", "common", "cc", "cx", "ag", "ag_transport"):
         _extract_raises(adapters / f"{module}.py")
 
@@ -309,6 +311,9 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
     ],
     "StreamHeavyError": [
         (StreamHeavyError("session has 12/12 resumed turns"), "stream_heavy"),  # sync P1
+    ],
+    "QuotaBlockedError": [
+        (QuotaBlockedError("ag G-5H quota was refused by the provider"), "quota_blocked"),  # 0.29.2
     ],
     "PeerNotFoundError": [
         (PeerNotFoundError("register this peer with --adapter cx before asking it"), "peer_not_found"),  # #401
@@ -1547,6 +1552,7 @@ def test_denied_empty_next_hint_is_new_stream_with_inlined_content(monkeypatch, 
     assert entry.recover[0]["argv"][:3] == ["peerhub", "ask", "PEER_ID"] and "--stream" in entry.recover[0]["argv"]
     instruction = '"use only your file read tool; if a file cannot be read, say so"'
     assert (instruction in err) == command_hint
+    assert ("A file read was denied" in err) == (peer == "ag" and "read_file" in denied)  # 0.29.2: the read variant
     assert 'say "no tools"' in entry.recover[0]["purpose"]
     assert 'say "no tools"' in err
     assert "diag health" not in err

@@ -12,7 +12,7 @@ ALLOWED: dict[str, set[str]] = {
     # M1 Session Bridge entry
     "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
-            "workspace_changes"},  # caller: who started an ask (neutral; stdlib and psutil only)
+            "workspace_changes", "quota_refusal"},  # caller: who started an ask (neutral; stdlib and psutil only)
     "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
@@ -28,7 +28,8 @@ ALLOWED: dict[str, set[str]] = {
     "ask_budgets": {"session_receipts"},
     "stream_health": {"adapters"},  # #522: the turn budget
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
-    "profile_stats": {"ask_budgets", "quota_probes", "schema_guard", "session_receipts"},
+    "profile_stats": {"adapters", "ask_budgets", "quota_probes", "schema_guard", "session_receipts"},  # adapters: limit_reason
+    "quota_refusal": {"adapters", "observation", "observation_model", "quota_windows"},  # 0.29.2: a refusal becomes quota evidence
     "delivery_projection_rebuild": {"delivery_projections", "session_receipts"},
     "delivery_projections": {"session_receipts", "usage_normalization"},
     "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},
@@ -155,7 +156,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
-          "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health"}
+          "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health", "quota_refusal"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},

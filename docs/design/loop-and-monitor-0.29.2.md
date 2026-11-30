@@ -164,4 +164,4 @@ Progress (resume here after a session break):
 | B4 usable line in both views, B7 diag --plan line | done (de4168b0) |
 | B3 expand: sessions and usage summaries, outcome syntax once | done (de4168b0); expand 371 -> 159 lines on the shared store |
 | B3 duplicate QUOTA table, B5 compact `in` cell, B6 failed-state links | moved to the 0.30 view restructure: column changes are cheap on the column-spec engine and expensive in today's string-pinned tests |
-| Eyeball (compact, expand, rich, plain at 80/100/140), full suite, release review (cx.astra, ag.argon, ag.carbon), release | last |
+| Eyeball, full suite, release review (with part two: cx.astra 74, then 85 after fixes), release | done in 0.29.2 |

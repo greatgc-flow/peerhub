@@ -286,7 +286,9 @@ def test_height_aware_frame_stays_inside_viewport_and_discloses_overflow(frame, 
     elif height == 3:
         assert rendered.splitlines()[1].startswith("PeerHub")
     elif height == 5:
-        assert ("POOLS" in rendered) == ("75.0%" in rendered)  # a pool heading stays with its row
+        # a pool heading stays with its row (0.29.2: at 15-20 columns the row is the name and the bar, without LEFT)
+        assert ("POOLS" in rendered) == bool(re.search(r"(?m)^ cx 5h ", rendered))
+        assert "75.0%" not in rendered or "POOLS" in rendered
         assert "gap vs " not in rendered
     elif height >= 4 and len(frame["selected_groups"]) > max(0, height - 3):
         assert "omitted" in rendered or "hidden" in rendered or any(f"+{i}" in rendered for i in range(1, 10))

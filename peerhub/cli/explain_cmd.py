@@ -165,7 +165,7 @@ def render_guidance_reference() -> str:
             "",
             "### `pending_earlier_record` Case Matrix",
             "",
-            "When `peerhub ask` processes an earlier record instead of the requested prompt, it returns `pending_earlier_record` with exit 1. This does not by itself mean earlier work remains unfinished or uncertain: `processed_status` reports what happened to that earlier record during this cycle. The requested prompt remains queued. Guidance and safe recovery depend on that earlier outcome:",
+            "When `peerhub ask` processes an earlier record instead of the requested prompt, it returns `pending_earlier_record` with exit 1. This does not by itself mean earlier work remains unfinished or uncertain: `processed_status` reports what happened to that earlier record during this cycle. The requested prompt remains queued, except behind an uncertain earlier record, where a new request's prompt is not stored (`prompt_stored: false`). Guidance and safe recovery depend on that earlier outcome:",
             "",
             "| Earlier `processed_status` | Guidance Code | Meaning | Safe Action |",
             "|---|---|---|---|",

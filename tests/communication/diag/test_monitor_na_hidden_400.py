@@ -163,15 +163,17 @@ def test_rich_wide_header_aligns_with_cells_for_two_digit_pool_count():
     assert header.index("FAMILY") == row.index(f"{FAMILIES['C']}: ")
 
 
-@pytest.mark.parametrize("width,bar_cells", [(91, BAR_CELLS), (114, BAR_MIDDLE_CELLS)])  # middle stage: 108-121 columns
-def test_bar_keeps_its_room_at_intermediate_widths(width, bar_cells):
+# 0.29.2: below FAMILY (from 110 columns here) the bar takes the width left over; with FAMILY it keeps its middle stage
+# and FAMILY's names take the rest
+@pytest.mark.parametrize("width,family", [(91, False), (114, True)])
+def test_bar_keeps_its_room_at_intermediate_widths(width, family):
     screen = render_grouped_frame(wide_notes_payload(), view="plain", unicode=False, width=width, expand=True)
     rows = [line for line in screen.splitlines() if re.match(r"^ ?cc C-7D {2,}", line)]
     assert len(rows) == 2
     for row in rows:
         bar = re.search(r"[#.|]+", row)
-        assert bar and len(bar[0]) == bar_cells
-        assert re.search(r"claude: .*[+]\d+", row)
+        assert bar and (len(bar[0]) >= BAR_MIDDLE_CELLS if family else len(bar[0]) > BAR_CELLS)  # + FAMILY's unfilled cells
+        assert bool(re.search(r"claude: .*[+]\d+", row)) == family
 
 
 @pytest.mark.parametrize("view,unicode", [("rich", True), ("rich", False), ("plain", False)])

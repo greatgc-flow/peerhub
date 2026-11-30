@@ -235,6 +235,14 @@ def _check_stream_peer(conn: sqlite3.Connection, sid: str, peer_id: str) -> None
             )
 
 
+class _StreamBlocked(Exception):
+    """The stream's earlier turn is uncertain: the new prompt is refused inside the append guard, so nothing is stored."""
+
+    def __init__(self, result: CycleResult) -> None:
+        super().__init__(result.status)
+        self.result = result
+
+
 def _set_ask_error(result: dict[str, Any]) -> None:
     if "error" not in result:
         result["error"] = (result.get("detail", {}).get("error") if isinstance(result.get("detail"), dict) else None)
@@ -317,6 +325,19 @@ def _refuse_heavy_resume(read_store: Callable[[], Any], target: RuntimeTarget, p
         raise StreamHeavyError(
             f"session on stream {sid!r} has {turns}/{budget} resumed turns; start fresh with a handoff "
             f"(--fresh --stream NEW --query-file HANDOFF.md) or pass --allow-heavy to resume anyway")
+
+
+def _profile_pools(binding: object, workspace: str | Path) -> list[str]:
+    """The quota pools of the ask's profile (`profile/model/effort#scope`), or [] when it has none or cannot be read."""
+    from peerhub.extensions.adapters.profiles import inspect_profile
+    parts = str(binding).partition("#")[0].split("/")
+    if len(parts) != 3:
+        return []
+    try:
+        pools: object = inspect_profile(parts[0], workspace)["fields"]["pools"]["value"]
+    except Exception:
+        return []
+    return [str(pool) for pool in cast(list[object], pools)] if isinstance(pools, list) else []
 
 
 def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | None = None,
@@ -508,6 +529,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 and not getattr(target, "stateless", False)):
             _refuse_heavy_resume(read_store, target, peer_id, sid, identity_metadata["workspace_generation"], selector,
                                  workspace or Path.cwd())
+        quota_pools = (_profile_pools(prompt_metadata["binding"], workspace or Path.cwd())
+                       if settled is None and runtime is None and kind in ("ag", "cc", "cx") else [])
+        if not dry_run:  # R-quota-refusal-gate: a pool the provider refused stays refused until its reset
+            from peerhub.extensions.quota_refusal import refuse_blocked_pool
+            refuse_blocked_pool(db, kind or peer_id, quota_pools)
         if dry_run:
             session_handle = None
             stream_exists = False
@@ -607,12 +633,30 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             claims.check(conn, token)
             _refuse_second_ask(conn, target, sid, author, key)  # again under the claim: the stream is reserved before anything is sent
             _check_stream_peer(conn, sid, peer_id)
+            if previous is None:  # R-ask-blocked-no-append: a new prompt would only queue behind an uncertain turn
+                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                factory, conn.row_factory = conn.row_factory, sqlite3.Row
+                try:
+                    blocked = Bridge.preview_gate(conn, tables, peer_id, sid)
+                finally:
+                    conn.row_factory = factory
+                # only a stored STARTED turn: a NOT_STARTED one with an open invocation is promoted by the cycle
+                if blocked is not None and blocked.status == "blocked_uncertain" and blocked.certainty == STARTED:
+                    raise _StreamBlocked(blocked)
         if previous is None:
             bridge.validate_selector_before_append(token, target, selector)
-        rec = store.append_record(stream_id=sid, author_peer_id=author, kind="prompt", body=prompt,
-                                  targets=[peer_id], idempotency_key=key,
-                                  metadata=prompt_metadata,
-                                  created_at=previous[0] if previous else utc_now_iso(), guard=prompt_guard)
+        try:
+            rec = store.append_record(stream_id=sid, author_peer_id=author, kind="prompt", body=prompt,
+                                      targets=[peer_id], idempotency_key=key,
+                                      metadata=prompt_metadata,
+                                      created_at=previous[0] if previous else utc_now_iso(), guard=prompt_guard)
+        except _StreamBlocked as exc:
+            failure = asdict(exc.result)
+            failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
+                           requested_record_id=None)
+            _mark_progress(failure, None)  # the same answer as `--dry-run`: pending_earlier_record / blocked_uncertain
+            _set_ask_error(failure)
+            return failure
         ev = bridge.execution_evidence(rec.record_id, peer_id)
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
@@ -638,6 +682,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             observe = writable and runtime is None and kind in ("ag", "cc", "cx") and execution_workspace is not None
             before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
             result = asdict(bridge.run_cycle(token, target))
+            if quota_pools and result.get("record_id") == rec.record_id:  # not an earlier queued ask's turn
+                from peerhub.extensions.quota_refusal import record_refusal
+                try:
+                    record_refusal(db, kind or peer_id, quota_pools,
+                                   {**result, **bridge.delivery_details(result.get("delivery_id")),
+                                    "requested_record_id": rec.record_id})
+                except Exception:
+                    pass  # advisory: the committed turn stays authoritative
             if not getattr(target, "stateless", False):
                 _record_workspace_head(db, sid, peer_id, result.get("delivery_id"), workspace or Path.cwd())
             if observe:  # #515: which files differ in the workspace after a writable ask (observed, not attributed)

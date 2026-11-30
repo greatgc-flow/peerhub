@@ -108,20 +108,21 @@ def _account_rows(accounts: list[dict[str, Any]], elapsed: float, sep: str = " |
     return rows
 
 
-def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool, paint: bool) -> str:
-    hint = f"  {POOLS_USE_FIRST_HINT}"
+def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool, paint: bool, *, hint: bool) -> str:
+    """`use first` names FAMILY's profile list, so it goes with FAMILY."""
+    suffix = f"  {POOLS_USE_FIRST_HINT}" if hint else ""
     if rich and head.startswith(title + " " * RULE_PREFIX_WIDTH):
         # The rule adds three leading cells. Spend the title's padding to keep the columns aligned.
         head = title + head[len(title) + RULE_PREFIX_WIDTH:]
     room = width - (RULE_PREFIX_WIDTH + RULE_MIN_TAIL_WIDTH if rich else 0)
-    if cell_width(head + hint) <= room:
-        head += hint
+    if cell_width(head + suffix) <= room:
+        head += suffix
     return heading_rule(head, width, unicode, paint, accent="spend") if rich else head
 
 
 def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: str | None = None, *,
                   rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
-                  profile_urls: Mapping[str, Any] | None = None) -> tuple[list[str], int, int, list[int]]:
+                  profile_urls: Mapping[str, Any] | None = None) -> tuple[list[str], int, int, list[int], bool]:
     """Render reported pools and reset placeholders."""
     ordered = ordered_pools(rows, pending=True)
     head = pool_heading(len(ordered))
@@ -142,11 +143,12 @@ def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: st
             entries.append((" " + name, {}, depth > 0, note))
         else:
             entries.append((" " + name, row, depth > 0, ""))
-    headers, table, _ = pool_table(entries, rows, width - 1, unicode, keep, rich=rich, paint=paint, head=head,
-                                   guide_url=guide_url, profile_urls=profile_urls, highlight_left=True)
-    lines = [line for entry in table for line in entry]
-    headings = [_pools_heading(head, headers[0], width, unicode, rich, paint), *headers[1:]]
-    return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table]
+    table = pool_table(entries, rows, width - 1, unicode, keep, rich=rich, paint=paint, head=head,
+                       guide_url=guide_url, profile_urls=profile_urls, highlight_left=True)
+    lines = [line for entry in table.rows for line in entry]
+    headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family),
+                *table.headers[1:]]
+    return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table.rows], table.notes
 
 
 def frame_consumers(payload: dict[str, Any]) -> dict[str, list[str]]:
@@ -422,10 +424,10 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         table_rows = list(pool_rows.values()) or available
         omitted: list[str] = []
         if entries:
-            header, rendered, omitted = pool_table(entries, table_rows, width - 1,
-                                                    unicode, keep, rich=rich, paint=color, details=True,
-                                                    guide_url=guide_url, profile_urls=profile_urls)
-            rows.extend(header)
+            table = pool_table(entries, table_rows, width - 1, unicode, keep, rich=rich, paint=color, details=True,
+                               guide_url=guide_url, profile_urls=profile_urls)
+            rendered, omitted = table.rows, table.omitted
+            rows.extend(table.headers)
             previous_peer = ""
             for row, rendered_entry in zip(layout, rendered):
                 if previous_peer and previous_peer != row["peer"] and not rich:

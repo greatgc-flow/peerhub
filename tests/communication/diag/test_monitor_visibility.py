@@ -476,6 +476,8 @@ def test_r3_height_3_through_60_sweep_has_exact_cuts_and_peer_priority(
         roomy = render_grouped_frame(payload, width=width, height=1000, view="plain", expand=True)
         whole = [line for line in roomy.splitlines() if not line.startswith(f"{GUIDE_TEXT}: ")]
         all_rows = _data_rows("\n".join(whole))
+        gap = any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in whole)
+        assert gap == (width > 60)  # 0.29.2: the gap line goes with the MARGIN column
         # The verdict and title are the last lines to give way.
         tiny = render_grouped_frame(payload, width=width, height=3, view="plain", expand=True).splitlines()
         assert tiny == whole[:2]
@@ -491,7 +493,7 @@ def test_r3_height_3_through_60_sweep_has_exact_cuts_and_peer_priority(
                         if (match := re.match(r"\+(\d+) (?!sessions in --json$)", line))), None)
             if cut is None:  # the final pool row and its gap take priority over the hint, or the whole frame fits
                 assert len(lines) == height - FRAME_TRAILING_ROWS or screen == roomy, (width, height, screen)
-                assert any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in lines)
+                assert any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in lines) == gap
             else:
                 assert "--expand | more" in screen
                 at, match = cut
@@ -545,12 +547,19 @@ def test_live_title_keeps_refresh_and_countdown_before_lower_priority_fields(
 
 @pytest.mark.parametrize("unicode_mode", [False, True])
 @pytest.mark.parametrize("width", [35, 40, 53])
-def test_usage_field_drop_has_a_cut_marker(frame: dict[str, Any], width: int, unicode_mode: bool) -> None:
+def test_usage_fields_wrap_whole_instead_of_being_cut(frame: dict[str, Any], width: int, unicode_mode: bool) -> None:
     frame["selected_groups"] = ["usage"]
     screen = render_grouped_frame(frame, width=width, height=40, view="plain", expand=True, unicode=unicode_mode)
-    row = next(line for line in screen.splitlines() if line.lstrip().startswith("ag provider-reported tokens:"))
-    assert row.endswith(("fields hidden", "…" if unicode_mode else "~")), screen  # #412: a viewport names the fields it drops
-    assert cell_width(row) < width
+    lines = [line.strip() for line in screen.splitlines()]
+    start = next(i for i, line in enumerate(lines) if line.startswith("ag provider-reported tokens:"))
+    end = next(i for i, line in enumerate(lines) if line.startswith("cc provider-reported tokens:"))
+    ag = lines[start:end]
+    # 0.29.2: a field that does not fit goes to the next line whole; nothing is cut or hidden (#412 marked the cut)
+    assert len(ag) > 1 and not any(line.endswith(("fields hidden", "…", "~")) for line in ag), screen
+    assert re.match(r"ag provider-reported tokens: \d[\d,]*(?= |$)", " ".join(ag))  # the count whole, maybe wrapped
+    assert any(re.fullmatch(r"sessions \d+ with/\d+ without usage(?: [|·] cache \d+%)?", line) for line in ag)
+    assert any(re.search(r"(?:^|[|·] )cache \d+%$", line) for line in ag)
+    assert all(cell_width(line) < width for line in screen.splitlines())
 
 
 @pytest.mark.parametrize("view,unicode_mode,sep", [("plain", False, " | "), ("rich", True, " · ")])  # P21: the separator
