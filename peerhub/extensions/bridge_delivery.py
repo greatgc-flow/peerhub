@@ -222,13 +222,15 @@ class BridgeDelivery(BridgeSessions):
 
     def _next_record(self, token: ClaimToken, runtime: RuntimeTarget, consumed: list[str]):
         peer, stream = token.peer_id, token.stream_id
+        with self.claims.snapshot() as conn:
+            closed = self.operator_closed_records(conn, stream, peer)
         while True:
             off = self.store.get_offset(peer, stream)
             recs = self.store.read_records(stream, off.read_through_position, 50)
             if not recs:
                 return None
             for r in recs:
-                if r.author_peer_id == peer or r.kind == "control.reconcile":  # own Records; reconcile via reconcile_uncertain
+                if r.record_id in closed or r.author_peer_id == peer or r.kind == "control.reconcile":
                     self._advance_to(token, r.position)
                 elif is_control_kind(r.kind):  # control intent is never a prompt: apply (idempotent), then consume
                     if not r.targets or peer in r.targets:

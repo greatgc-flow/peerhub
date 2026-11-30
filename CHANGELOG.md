@@ -11,6 +11,7 @@ they do not claim new validation or publication evidence.
 ### Added
 
 - Document the usage and feedback loop for owner policy, dispatch, outcome marks and release feedback.
+- `monitor abandon` previews a stranded STARTED ask and workspace evidence. Operators can record its cause and keep or cancel queued prompts without replay. Stream health prints the scoped preview command (#530).
 
 ### Changed
 
@@ -20,6 +21,7 @@ they do not claim new validation or publication evidence.
 ### Fixed
 
 - Bare `peerhub update` names both modes and exits with status 2.
+- Release flow reports and reclaims a dead PID's lock while preserving a running owner's lock (#532).
 
 ## [0.29.2] - 2026-11-30
 

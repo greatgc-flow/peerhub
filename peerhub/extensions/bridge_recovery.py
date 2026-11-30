@@ -1,0 +1,147 @@
+"""Operator inspection and fenced closure of a stranded STARTED prompt."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from peerhub.core.models import json_digest
+from peerhub.extensions import bridge_registry, session_receipts, workspace_changes
+from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
+from peerhub.extensions.bridge_ledger import BridgeLedger, PersistedRecord
+
+
+def _open_delivery(conn: sqlite3.Connection, stream: str, peer: str) -> sqlite3.Row | None:
+    """Only the latest attempt is in flight. Recorded refusals have their own recovery."""
+    return conn.execute(
+        "SELECT d.*,r.metadata_json FROM (SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? "
+        "ORDER BY seq DESC LIMIT 1) d JOIN records r USING(record_id) WHERE r.kind='prompt' "
+        "AND d.certainty='STARTED' AND d.acked=0 AND d.result_json IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM bridge_evidence WHERE delivery_id=d.delivery_id AND kind='refusal_detected' "
+        "AND json_extract(detail,'$.task_outcome')='NOT_EXECUTED')", (stream, peer)).fetchone()
+
+
+def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:
+    row = _open_delivery(conn, stream, peer)
+    if row is None:
+        return None
+    claim = ClaimStore.read_claim(conn, peer, stream)
+    now = time.time()
+    if claim is not None and claim["workspace_generation"] == generation and claim["expires_at"] > now:
+        activity = BridgeLedger.claim_activity(conn, generation, now, scope=(stream, peer))
+        if not BridgeLedger.dead_ask_candidates(activity.fetchall(), now):
+            return None
+    return row
+
+
+def _queue(conn: sqlite3.Connection, delivery: sqlite3.Row) -> list[PersistedRecord]:
+    return [PersistedRecord(r[0], r[1]) for r in conn.execute(
+        "SELECT r.record_id,r.position FROM records r WHERE r.stream_id=? AND r.position>? AND r.kind='prompt' "
+        "AND r.author_peer_id!=? AND (json_array_length(r.targets_json)=0 OR EXISTS "
+        "(SELECT 1 FROM json_each(r.targets_json) WHERE value=?)) AND NOT EXISTS "
+        "(SELECT 1 FROM bridge_deliveries d WHERE d.record_id=r.record_id AND d.peer_id=?) ORDER BY r.position",
+        (delivery["stream_id"], delivery["record_position"], delivery["peer_id"], delivery["peer_id"], delivery["peer_id"]))]
+
+
+def preview(conn: sqlite3.Connection, stream: str, record: str, generation: str) -> dict[str, Any]:
+    rows = conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND record_id=? ORDER BY seq DESC",
+                        (stream, record)).fetchall()
+    if not rows or len({r["peer_id"] for r in rows}) != 1:
+        raise ValueError("Expected one bridged ask with this record ID on the named stream")
+    delivery = rows[0]
+    saved = json.loads(delivery["result_json"] or "{}")
+    if delivery["acked"] and saved.get("disposition") == "abandoned":
+        return {"status": "abandoned", **saved["closure"]}
+    row = stranded(conn, stream, delivery["peer_id"], generation)
+    if row is None or row["delivery_id"] != delivery["delivery_id"]:
+        raise ValueError("This ask has no stranded STARTED delivery available to close")
+    metadata = json.loads(row["metadata_json"])
+    workspace = metadata.get("ask_workspace")
+    head = conn.execute(
+        "SELECT e.detail,d.record_id FROM bridge_evidence e JOIN bridge_deliveries d USING(delivery_id) "
+        "JOIN records r ON r.record_id=d.record_id WHERE e.stream_id=? AND e.peer_id=? AND e.kind='workspace_head' "
+        "AND d.seq<=? AND json_extract(r.metadata_json,'$.ask_workspace')=? ORDER BY d.seq DESC,e.seq DESC LIMIT 1",
+        (stream, row["peer_id"], row["seq"], workspace)).fetchone()
+    before = metadata.get("ask_workspace_head")
+    recorded_head = before or (json.loads(head[0]).get("head") if head else None)
+    return {"status": "preview", "stream_id": stream, "peer_id": row["peer_id"], "record_id": record,
+            "delivery_id": row["delivery_id"], "workspace_generation": generation, "workspace": workspace,
+            "recorded_head": recorded_head, "recorded_head_ask": record if before else head[1] if head else None,
+            "recorded_head_source": "at_request" if before else "after_turn" if head else None,
+            **workspace_changes.inspect_paths(workspace, recorded_head),
+            "queued_records": [r.record_id for r in _queue(conn, row)]}
+
+
+def _settle(conn: sqlite3.Connection, token: ClaimToken, did: str, certainty: str,
+            disposition: str, closure: dict[str, Any]) -> None:
+    cause = closure["cause"]
+    row = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
+    result = {"disposition": disposition, "reason": "operator_closed", "cause": cause, "response": None, "closure": closure,
+              "session": session_receipts.snapshot(row), "error": {"code": disposition, "message": cause}}
+    conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=?,acked=1 WHERE delivery_id=?",
+                 (session_receipts.dumps(result), json_digest(result, strict=False), did))
+    conn.execute("INSERT INTO bridge_evidence(stream_id,peer_id,delivery_id,certainty,kind,detail) "
+                 "VALUES (?,?,?,?,'operator_closed',?)", (token.stream_id, token.peer_id, did, certainty,
+                                                          session_receipts.dumps({"disposition": disposition, **closure})))
+
+
+def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) -> dict[str, Any]:
+    if not cause.strip() or queue not in ("keep", "cancel"):
+        raise ValueError("Applying requires a cause and a keep/cancel queue choice")
+    if inspection["status"] == "abandoned":
+        if (cause, queue) != (inspection["cause"], inspection["queue"]):
+            raise ValueError("This ask already has a different recorded closure")
+        return inspection
+    stream, peer = inspection["stream_id"], inspection["peer_id"]
+    claims = ClaimStore(db, generation=lambda: (db.parent / "workspace.generation").read_text(encoding="utf-8"))
+    generation = claims.workspace_generation()
+    if generation != inspection["workspace_generation"]:
+        raise ValueError("Store generation changed since inspection")
+    now = claims.now()
+    with claims.snapshot() as conn:
+        rows = BridgeLedger.claim_activity(conn, generation, now, scope=(stream, peer)).fetchall()
+    dead = BridgeLedger.dead_ask_candidates([r for r in rows if r["delivery_id"] == inspection["delivery_id"]], now)
+    if dead:
+        with claims.transaction() as conn:
+            BridgeLedger.release_dead_asks(conn, generation, claims.now(), dead)
+    token = claims.acquire(peer, stream, f"abandon-{uuid4().hex}", 60)
+    try:
+        with claims.fenced(token) as conn:
+            return _close_in(conn, token, inspection, cause, queue, claims.now())
+    finally:
+        with suppress(StaleClaimError):  # an expired claim may already belong to the next dispatch
+            claims.release(token)
+
+
+def _close_in(conn: sqlite3.Connection, token: ClaimToken, inspection: dict[str, Any], cause: str,
+              queue: str, now: float) -> dict[str, Any]:
+    """Recheck the inspected delivery and settle the whole queue decision inside one fenced transaction."""
+    stream, peer = token.stream_id, token.peer_id
+    row = _open_delivery(conn, stream, peer)
+    if (token.workspace_generation != inspection["workspace_generation"] or row is None or row["delivery_id"] != inspection["delivery_id"]
+            or row["record_id"] != inspection["record_id"]):
+        raise ValueError("Delivery changed since inspection")
+    queued = _queue(conn, row)
+    if [r.record_id for r in queued] != inspection["queued_records"]:
+        raise ValueError("Queued prompts changed since inspection")
+    closure = {**inspection, "status": "abandoned", "cause": cause, "queue": queue, "closed_at": now,
+               "claim_generation": token.generation}
+    mapping = bridge_registry.generation(conn, stream, peer, row["session_generation"])
+    if mapping is not None and mapping["state"] not in ("LOST", "TOMBSTONED"):
+        conn.execute("UPDATE bridge_session_history SET state='LOST',vendor_session_id=NULL WHERE session_handle=?",
+                     (mapping["session_handle"],))
+        bridge_registry.repair(conn, stream, peer, now)
+        conn.execute("INSERT INTO bridge_session_events(stream_id,peer_id,event,from_state,to_state,generation,detail) "
+                     "VALUES (?,?,'session_lost',?,'LOST',?,?)", (stream, peer, mapping["state"],
+                     row["session_generation"], session_receipts.dumps({"reason": "abandoned"})))
+    _settle(conn, token, row["delivery_id"], "STARTED", "abandoned", closure)
+    if queue == "cancel":
+        for record in queued:
+            did = BridgeLedger.insert_attempt(conn, token, record, 1)
+            _settle(conn, token, did, "NOT_STARTED", "cancelled",
+                    {"cause": cause, "abandoned_delivery_id": row["delivery_id"]})
+    return closure

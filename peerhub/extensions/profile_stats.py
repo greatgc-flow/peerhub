@@ -121,7 +121,7 @@ def _timestamp(value: object) -> datetime | None:
 
 
 _CAUSE_EVIDENCE = ("refusal_detected", "prespawn_failure", "runtime_error", "runtime_timeout", "processes_dead")
-REFUSED_CAUSES = ("no_delivery", "prespawn", "quota", "limit")  # the peer was not asked to work: no reply was spent
+REFUSED_CAUSES = ("no_delivery", "prespawn", "quota", "limit", "cancelled")  # no reply was spent
 FAILED_CAUSES = ("denied", "empty", "error", "quota", "config", "provider", "timeout", "process_lost", "no_result")
 _LIMIT_CAUSES = {"quota_exhausted": "quota", "usage_limit": "quota", "invalid_model": "config", "auth_failure": "config"}
 
@@ -137,6 +137,8 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
         return state, None
     if row["delivery_id"] is None:
         return ("open", None) if row["stream_live"] else ("refused", "no_delivery")
+    if row["certainty"] == "NOT_STARTED" and json_object(row["result"]).get("disposition") == "cancelled":
+        return "refused", "cancelled"
     if row["ev_refusal_detected"] is not None:
         reason = json_object(row["ev_refusal_detected"]).get("reason")
         return "refused", "quota" if _LIMIT_CAUSES.get(str(reason)) == "quota" else "limit"

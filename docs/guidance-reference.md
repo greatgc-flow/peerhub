@@ -8,7 +8,9 @@ The table below maps actual result statuses (`result["status"]` returned by `pee
 
 | Status | Exit Code | Guidance Code | Meaning | Safe Action |
 |---|---|---|---|---|
-| `blocked_uncertain` | 1 | `ask_blocked_uncertain` | New request on this stream is blocked because an earlier record on the stream ended in an uncertain state. | Inspect stream health and uncommitted evidence via `peerhub diag health --stream STREAM_ID`. Abandon the blocked stream and continue on a new stream. |
+| `abandoned` | 1 | `abandoned` | An operator closed a STARTED ask with a recorded cause. | Review the closure and workspace evidence before continuing. |
+| `blocked_uncertain` | 1 | `ask_blocked_uncertain` | New request on this stream is blocked because an earlier record on the stream ended in an uncertain state. | Run `peerhub diag health --stream STREAM_ID` for the scoped preview of a stranded STARTED ask. |
+| `cancelled` | 1 | `abandoned (operator closure)` | The queued prompt was cancelled before invocation. | Review the queue decision recorded against the abandoned ask. |
 | `delivered` | 0 | (none) | Request executed successfully and terminal response was committed to the stream. | None required. Continue subsequent turns on the same stream to reuse the active session. |
 | `denied_empty` | 1 | `ask_denied_empty` | Turn ended (certainty TERMINAL) with an empty response after the provider denied tool action(s); not a usable answer and task effects are unverified. | Treat the reply as unusable; for ag, denied_actions names the denied tools, not the path or command (causes: `peerhub explain ag-recipe`). Do not resume the stream: start a new stream with the needed content inlined via --query-file, and verify the workspace. |
 | `failed_not_started` | 1 | `ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Provider execution failed before starting (prompt limit, missing executable, OS spawn rejection or pre-spawn policy check). | For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect peer adapter availability and PATH configuration via `peerhub diag health`. |
@@ -29,7 +31,7 @@ When `peerhub ask` processes an earlier record instead of the requested prompt, 
 | `delivered / recovered_terminal` | (none) | Earlier record delivered successfully; prompt was queued behind it and remains unexecuted in this cycle. | Retry peerhub ask on the same stream with the same request-id, prompt, binding and selector to advance the queued prompt; compatible retained sessions can be reused. |
 | `not_executed` | `ask_refusal` | Earlier record was refused by the provider (quota, auth, invalid model). | Inspect quota via peerhub diag quota or verify profile configuration. |
 | `failed_not_started` | `ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Earlier record failed before execution started (prompt limit, missing executable or pre-spawn policy check). | For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect provider binary and PATH configuration via peerhub diag health. |
-| `uncertain / blocked_uncertain` | `ask_blocked_uncertain` | Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is not stored (prompt_stored: false). | Inspect stream via peerhub diag health --stream STREAM_ID. Abandon stream; start a new stream for subsequent work. |
+| `uncertain / blocked_uncertain` | `ask_blocked_uncertain` | Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is not stored (prompt_stored: false). | Inspect the earlier ask via peerhub diag health --stream STREAM_ID and review its recovery action. |
 
 ## Guidance Registry & Outcome Codes
 
@@ -37,8 +39,9 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 | Outcome Code | Exit Code | Meaning | Safe Recovery Action | Avoid |
 |---|---|---|---|---|
+| `abandoned` | 1 | An operator closed the stranded ask and recorded the queue decision. | `peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID` (Read the workspace evidence, queued prompts and any recorded closure) | Apply only after inspection, with --apply --cause TEXT and either --queue keep or --queue cancel. Closure never authorizes a retry of the abandoned delivery. |
 | `account_invalid` | 1 | Account binding or launch validation failed before provider execution. | `peerhub account show --peer PEER_ID --show-root` (Inspect the binding and correct the reported validation problem) | Do not overwrite or reuse a binding for another login; bind a new peer and root. |
-| `ask_blocked_uncertain` | 1 | New request on this stream is blocked because an earlier record on the stream ended in an uncertain state. | `peerhub diag health --stream STREAM_ID` (Inspect the blocked stream and review uncommitted evidence) | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. Abandon the blocked stream and continue genuinely new work on a new stream with a summary of prior context. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds (long reviews: 1800 or more). |
+| `ask_blocked_uncertain` | 1 | New request on this stream is blocked because an earlier record on the stream ended in an uncertain state. | `peerhub diag health --stream STREAM_ID` (Inspect the blocked stream and review uncommitted evidence) | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. For the stranded STARTED ask, review the closure preview before deciding how to continue. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds for new work (long reviews: 1800 or more). |
 | `ask_cas_conflict` | 3 | A compare-and-swap revision check failed. | `peerhub diag health --stream STREAM_ID` (Inspect current stream state before retrying the original request) | Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first. |
 | `ask_claim_held` | 1 | A concurrent ask operation or active lease currently holds the delivery claim for this peer and stream. | `peerhub diag health --stream STREAM_ID` (Inspect store connectivity and stream activity (note: diag health checks store and stream records, not active in-memory leases or claims)) | Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs. |
 | `ask_delivery_failed` | 1 or 4 (context-dependent) | Adapter invocation failed before execution started or failed critically during delivery. | `peerhub diag health` (Inspect peer adapter status and diagnostic health) | Do not loop blind retries or pass --fresh without verifying adapter flags and availability. After a proven pre-spawn failure, retry unchanged binding with the same request-id; a corrected binding requires a new request-id and supersedes the failed request. Uncertain execution still requires stopping that stream. |
@@ -74,6 +77,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 ### Detailed Recovery Advice by Outcome Code
 
+#### `abandoned`
+
+- **Exit Code**: 1
+- **Meaning**: An operator closed the stranded ask and recorded the queue decision.
+- **Why**: Execution started and its effects can be incomplete. The closure preserves that certainty and its cause.
+- **Safe Recovery Actions**:
+  1. `peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID`: Read the workspace evidence, queued prompts and any recorded closure (Prerequisites: Use the prompt record ID from stream health.)
+- **Avoid**: Apply only after inspection, with --apply --cause TEXT and either --queue keep or --queue cancel. Closure never authorizes a retry of the abandoned delivery.
+- **Documentation**: [docs/remote-ask.md](remote-ask.md)
+
 #### `account_invalid`
 
 - **Exit Code**: 1
@@ -91,7 +104,8 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: Stream ordering requires resolving or abandoning uncertain prior work before appending new turns on the stream. Inspect stream health and uncommitted evidence before deciding whether to retry or start a new stream.
 - **Safe Recovery Actions**:
   1. `peerhub diag health --stream STREAM_ID`: Inspect the blocked stream and review uncommitted evidence (Prerequisites: Provide the affected stream identifier.)
-- **Avoid**: Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. Abandon the blocked stream and continue genuinely new work on a new stream with a summary of prior context. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds (long reviews: 1800 or more).
+  2. `peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID`: Preview the stranded STARTED ask and queued prompts (Prerequisites: Use the record ID from stream health. Applying requires --apply, --cause TEXT and --queue keep or cancel.)
+- **Avoid**: Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. For the stranded STARTED ask, review the closure preview before deciding how to continue. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds for new work (long reviews: 1800 or more).
 - **Documentation**: [docs/remote-ask.md](remote-ask.md)
 
 #### `ask_cas_conflict`

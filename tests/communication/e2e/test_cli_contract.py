@@ -20,7 +20,7 @@ def test_inventory_file_equals_the_real_parser():
     committed = json.loads(inv.INVENTORY.read_text(encoding="utf-8"))
     assert committed == json.loads(inv.render(inv.derive()))
     assert [c["command"] for c in committed["commands"]] == [
-        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain", "guide", "monitor open", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
+        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain", "guide", "monitor abandon", "monitor open", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "session list", "session show", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
@@ -454,6 +454,23 @@ def _outcome_effect(e, field):
 
 
 EFFECT.update({f"outcome {field}": lambda e, field=field: _outcome_effect(e, field) for field in ("ask_id", "outcome")})
+
+
+def _abandon_effect(e):
+    from peerhub.extensions.ask import ask
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    db = e.fresh(populate=False)
+    lost = ask(db, "worker", "question", stream_id="stream", runtime=FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 1)))
+    args = ("monitor", "abandon", "--stream", "stream", "--ask", lost["record_id"])
+    assert e.j(db, *args)["status"] == "preview"
+    closed = e.j(db, *args, "--apply", "--cause", "lost caller", "--queue", "keep")
+    assert (closed["status"], closed["cause"], closed["queue"], closed["record_id"], closed["stream_id"]) == (
+        "abandoned", "lost caller", "keep", lost["record_id"], "stream")
+
+
+for _option in ("--stream", "--ask", "--apply", "--cause", "--queue", "--json"):
+    EFFECT[f"monitor abandon {_option}"] = _abandon_effect
 
 def test_every_published_option_has_an_effect_proof():
     assert inv.option_keys(inv.derive()) == sorted(EFFECT)  # a new option/positional/alias at any level without a behavioural proof (or a stale proof) fails here
