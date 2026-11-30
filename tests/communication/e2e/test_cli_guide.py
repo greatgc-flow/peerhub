@@ -123,13 +123,13 @@ def test_guide_states_the_decisions(capsys, monkeypatch, tmp_path):
 
 
 def test_guide_vote_policy_and_verdict_template(capsys, monkeypatch, tmp_path):
-    """D6/A5: routine = ONE fresh reviewer; consequential = 3 independent peers, unanimity; always FRESH; template."""
+    """D6/A5, 0.29.2: routine = ONE reviewer; consequential = two families in one fresh consultation command; template."""
     out = _guide(capsys, monkeypatch, tmp_path)
     votes = next(line for line in out.splitlines() if line.startswith("Votes: "))
     flat = " ".join(votes.split())
     assert "routine check = ONE reviewer" in flat
-    assert "consequential (release, schema, deletion, public API) = 3 independent peers, unanimity" in flat
-    assert "FRESH" in flat and "even if a stream name is given" in flat
+    assert "consequential (release, schema, deletion, public API) = two families, one FRESH command" in flat
+    assert "--to cx:cx.astra --to ag:ag.argon" in flat
     assert "VERDICT / BLOCKERS / NITS" in flat and "<= 300 tokens" in flat
     assert "peerhub explain independent-peer-votes" in flat or "peerhub explain independent-peer-votes" in out
 
@@ -146,13 +146,13 @@ def test_guide_example_commands_parse_via_real_argparse(capsys):
     out = _guide(capsys)
     parser = build_parser()
     found = 0
-    for match in re.finditer(r"(?m)^Batch: (peerhub batch run .*? --dry-run)", out):
+    for match in re.finditer(r"(?m)^Votes: .*?`(peerhub batch run [^`]+)`", out):
         command = shlex.split(match.group(1))[1:]
         position = command.index("--max-parallel") + 1
         assert command[position] == "n"
-        command[position] = str(len(command))
+        command[position] = "2"
         args = parser.parse_args(command)
-        assert args.dry_run and args.max_parallel == len(command)
+        assert args.targets == ["cx:cx.astra", "ag:ag.argon"] and args.prompt_file == "F"
         found += 1
     assert found == 1
     for command in ("peerhub profile list", "peerhub explain lessons"):
@@ -204,7 +204,7 @@ def test_every_topic_is_one_short_explain_entry(capsys):
 
 def test_guide_separates_batch_validation_from_quota_spend(capsys):
     line = next(line for line in _guide(capsys).splitlines() if line.startswith("Batch: "))
-    assert "--max-parallel n --dry-run (checks profiles, no calls)" in line
+    assert "--dry-run checks, no calls" in line
     assert "Execution spends quota" in line
 
 
@@ -212,7 +212,7 @@ def test_guide_uses_shared_resource_thresholds(capsys):
     line = next(line for line in _guide(capsys).splitlines() if line.startswith("Batch: "))
     assert f"free RAM >= {MIN_FREE_RAM_GB} GB, CPU below {CPU_BUSY_WARN_PCT}%" in line
     assert f"{CPU_BUSY_WARN_PCT}%+ CPU: ask warns and proceeds." in line
-    assert "Other sessions' asks count. No cap." in line
+    assert "Other sessions' asks count." in line
 
 
 def test_no_fixed_parallelism_in_guide_docs_or_lessons(capsys):
@@ -252,7 +252,7 @@ def test_independent_peer_votes_is_extended_not_duplicated():
     assert ids.count("independent-peer-votes") == 1 and not [i for i in ids if "vote" in i and i != "independent-peer-votes"]
     text = _explained("independent-peer-votes")
     for needle in ("routine check = ONE reviewer, FRESH", "consequential (release, schema, deletion, public API)",
-                   "3 independent peers, unanimity", "even when a stream name is given",
+                   "two seats of different families", "even when a stream name is given",
                    "up to 100 earlier records", "24 KB", "VERDICT / BLOCKERS / NITS", "<= 300 tokens",
                    "no `vote` command", "--max-parallel n --responses",
                    # the earlier facts stay
