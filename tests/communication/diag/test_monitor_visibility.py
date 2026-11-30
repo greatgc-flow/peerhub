@@ -212,7 +212,7 @@ def test_d5_does_not_infer_omission_without_successful_current_evidence(
         old["effective_at_us"] = current["effective_at_us"]
     frame["selected_groups"] = ["capacity"]
     screen = render_grouped_frame(frame, width=120, height=40, view=_view(expand), expand=expand, unicode=False)
-    row = next(line for line in screen.splitlines() if "X-30D" in line and not (expand and line.startswith(" ")))
+    row = next(line for line in screen.splitlines() if "X-30D" in line and "last observed" not in line and not (expand and line.startswith(" ")))
     assert "aged" in row  # C1 unifies both state words.  # --expand: the QUOTA row (a POOLS row starts with a space)
     assert "not reported by plan" not in screen and "next:" in screen
 

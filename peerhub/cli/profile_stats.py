@@ -14,9 +14,9 @@ def metric_cell(value: int | float | None, suffix: str = "") -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") + suffix
 
 
-PROFILE_STATS_LEGEND = "TOK% = share of asks with both input and output token telemetry (not reply length)"
+PROFILE_STATS_LEGEND = "TOK% = asks with both token counts / all asks. IN/ASK and OUT/ASK average measured provider input and output tokens."
 USABLE_LEGEND = ("OK% = finished asks with a usable reply (not empty, no error, not marked rejected/retried)\n"
-                 "REF = refused before work (no reply spent, not in OK%); POOL/OK = pp per one")  # two lines under 120
+                 "REF = refused before work (excluded from finished asks)")  # two lines under 120
 _REQUIRED_STAT_COLUMNS = 2  # always keep PROFILE and N
 
 
@@ -101,7 +101,6 @@ def outcome_command(ask_id: str, *, db: str | None = None) -> str:
 
 
 MARK_CHOICES = "<rejected|retried>"
-USABLE_LINE_BYTES = 200  # the most diag --plan spends on the usable line each AI turn (ASCII, so bytes = cells)
 
 
 def _compact_tokens(tokens: float | None) -> str:

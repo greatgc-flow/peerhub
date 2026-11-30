@@ -70,12 +70,16 @@ class ResultStatusEntry:
 
 
 RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
+    "abandoned": ResultStatusEntry("abandoned", 1, "abandoned", "An operator closed a STARTED ask with a recorded cause.",
+                                   "Review the closure and workspace evidence before continuing."),
+    "cancelled": ResultStatusEntry("cancelled", 1, "abandoned (operator closure)", "The queued prompt was cancelled before invocation.",
+                                   "Review the queue decision recorded against the abandoned ask."),
     "blocked_uncertain": ResultStatusEntry(
         status="blocked_uncertain",
         exit_code=1,
         guidance_code="ask_blocked_uncertain",
         meaning="New request on this stream is blocked because an earlier record on the stream ended in an uncertain state.",
-        safe_action="Inspect stream health and uncommitted evidence via `peerhub diag health --stream STREAM_ID`. Abandon the blocked stream and continue on a new stream.",
+        safe_action="Run `peerhub diag health --stream STREAM_ID` for the scoped preview of a stranded STARTED ask.",
     ),
     "delivered": ResultStatusEntry(
         status="delivered",
@@ -134,7 +138,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
                 "processed_status": "uncertain / blocked_uncertain",
                 "guidance_code": "ask_blocked_uncertain",
                 "meaning": "Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is not stored (prompt_stored: false).",
-                "safe_action": "Inspect stream via peerhub diag health --stream STREAM_ID. Abandon stream; start a new stream for subsequent work.",
+                "safe_action": "Inspect the earlier ask via peerhub diag health --stream STREAM_ID and review its recovery action.",
             },
         ],
     ),
@@ -179,6 +183,15 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
 
 
 REGISTRY: dict[str, GuidanceEntry] = {
+    "abandoned": GuidanceEntry(
+        code="abandoned", meaning="An operator closed the stranded ask and recorded the queue decision.",
+        why="Execution started and its effects can be incomplete. The closure preserves that certainty and its cause.",
+        recover=[{"argv": ["peerhub", "monitor", "abandon", "--stream", "STREAM_ID", "--ask", "RECORD_ID"],
+                  "purpose": "Read the workspace evidence, queued prompts and any recorded closure",
+                  "prereqs": "Use the prompt record ID from stream health."}],
+        avoid="Apply only after inspection, with --apply --cause TEXT and either --queue keep or --queue cancel. "
+              "Closure never authorizes a retry of the abandoned delivery.",
+        docs="docs/remote-ask.md", exits=[{"code": 1, "context": "Reading an operator-closed ask."}]),
     "account_invalid": GuidanceEntry(
         code="account_invalid",
         meaning="Account binding or launch validation failed before provider execution.",
@@ -234,8 +247,13 @@ REGISTRY: dict[str, GuidanceEntry] = {
                 "purpose": "Inspect the blocked stream and review uncommitted evidence",
                 "prereqs": "Provide the affected stream identifier.",
             },
+            {"argv": ["peerhub", "monitor", "abandon", "--stream", "STREAM_ID", "--ask", "RECORD_ID"],
+             "purpose": "Preview the stranded STARTED ask and queued prompts",
+             "prereqs": "Use the record ID from stream health. Applying requires --apply, --cause TEXT and --queue keep or cancel."},
         ],
-        avoid="Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. Abandon the blocked stream and continue genuinely new work on a new stream with a summary of prior context. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds (long reviews: 1800 or more).",
+        avoid="Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. "
+              "For the stranded STARTED ask, review the closure preview before deciding how to continue. "
+              "If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds for new work (long reviews: 1800 or more).",
         docs="docs/remote-ask.md",
         exits=[
             {"code": 1, "context": "Stream has an earlier record in an uncertain state, blocking subsequent turns (blocked_uncertain result status)."}
@@ -347,8 +365,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
         meaning="The prompt exceeds the provider inline byte limit; no provider process started.",
         why="Every provider has a 1,000,000-byte inline maximum and receives the prompt on stdin. Only ag on the argv transport (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) has a lower limit: 30,000 bytes on Windows, 120,000 bytes on POSIX. The byte count includes injected catch-up history.",
         recover=[{
-            "argv": ["peerhub", "ask", "cc", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID", "--request-id", "NEW_REQUEST_ID"],
-            "purpose": "split the prompt into parts under the limit (one ask each); for an ag argv limit (old agy or PEERHUB_AG_TRANSPORT=argv), send it to cc/cx instead (stdin, 1,000,000-byte maximum) on a separate stream, since a stream belongs to one peer; if the prompt itself is under the limit, catch-up history pushed it over, so start a new --stream; a changed prompt needs a new request-id",
+            "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID", "--request-id", "NEW_REQUEST_ID"],
+            "purpose": "split the prompt into parts under the limit (one ask each); for an ag argv limit (old agy or PEERHUB_AG_TRANSPORT=argv), send it to a stdin peer permitted by this workspace instead (1,000,000-byte maximum) on a separate stream, since a stream belongs to one peer; if the prompt itself is under the limit, catch-up history pushed it over, so start a new --stream; a changed prompt needs a new request-id",
             "prereqs": "Use the byte count and limit in the error detail; switching providers does not help above the shared 1,000,000-byte maximum.",
         }],
         avoid="Do not retry an unchanged over-limit prompt or reuse its request-id for a changed prompt.",
@@ -560,3 +578,14 @@ for _code, _exit, _meaning, _argv in (
         avoid="Do not blindly replay provider work whose execution may already have begun.",
         docs="docs/config-hierarchy.md", exits=[{"code": value, "context": _meaning} for value in ((4, 5) if _code == "diag_unavailable" else (_exit,))],
     )
+
+REGISTRY["dispatch_excluded"] = GuidanceEntry(
+    code="dispatch_excluded",
+    meaning="Owner policy excluded the resolved adapter kind before dispatch.",
+    why="A models.toml named in the error lists this adapter kind under dispatch.exclude_peers.",
+    recover=[{"argv": ["peerhub", "diag", "--plan"], "purpose": "Choose an eligible peer",
+              "prereqs": "Use the calling workspace and the intended store."}],
+    avoid="Retrying another profile of the excluded peer applies the same exclusion.",
+    docs="docs/config-hierarchy.md#dispatch-exclusions",
+    exits=[{"code": 2, "context": "An ask or a batch task targets an excluded adapter kind."}],
+)

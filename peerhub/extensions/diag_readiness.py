@@ -12,7 +12,7 @@ from peerhub.core.quota_policy import human_duration
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.adapters.api import API_TARGETS
 from peerhub.extensions.adapters.common import classify_refusal_text
-from peerhub.extensions.adapters.profiles import inspect_model_pools, list_profiles
+from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
 from peerhub.extensions.diag import ReadonlyDiag
 from peerhub.extensions.observation_model import instant_us
 from peerhub.extensions.quota_projection import limit_by_parent, scoped_parent_ref
@@ -37,20 +37,14 @@ def readiness_report(db_path: str | Path, *, read_at: float | None = None,
 
 def configured_profiles(workspace: Path) -> list[dict[str, Any]]:
     profiles: list[dict[str, Any]] = []
+    registry = known_model_pools(workspace)
     for item in list_profiles(workspace, include_pool_source=True):
         if item["profile"].split(".", 1)[0] in API_TARGETS:  # ca, oa and ga (#378) have no quota pool: no readiness to cache
             continue
         fields = item["fields"]
         model, effort = fields["model"]["value"], fields["effort"]["value"]
-        exact = inspect_model_pools(model, workspace) if model else None
-        pools: list[str] = exact["pools"] if exact is not None else fields["pools"]["value"] or []
-        verified = exact["verified"] if exact is not None else (
-            fields["model"]["source"] == fields["pools"]["source"]
-            and fields["pools_source"]["source"] == fields["pools"]["source"]
-            and fields["pools_source"]["value"] not in (None, "", "unverified"))
+        pools, verified = profile_pool_mapping(fields, registry)
         provider = item["profile"].split(".", 1)[0]
-        if exact is None and fields["model"]["source"] != fields["pools"]["source"]:
-            pools = []  # Membership declared for another model cannot follow an override.
         refs = sorted({p if p.startswith("quota:") else f"quota:{provider}:{p}" for p in pools})
         binding = f"{item['profile']}/{model or 'default'}/{effort or 'default'}"
         profiles.append({"id": item["profile"], "configured_model": model, "configured_effort": effort,
@@ -190,9 +184,9 @@ READINESS_ROWS = 14  # every packaged profile fits (9 tiers + 5 tops); more only
 
 def format_readiness(report: dict[str, Any]) -> str:
     lines = [
-        f"Cached readiness: {report['status']} (read-only cache check; UNKNOWN/UNVERIFIED=uncached, not broken)",
+        f"cache read {report['status']} | READY {sum(p['state'] == 'READY' for p in report['profiles'])}",
         "STATE: READY=cached checks ok | UNVERIFIED=no cached ask | UNKNOWN=stale/missing cache | EXHAUSTED=0% left",
-        "NEXT: -=ready | facts->`peerhub observation refresh` | health->`peerhub diag health --stream STREAM` | refusal->`peerhub diag quota` | wait=until reset",
+        "NEXT: ok=ready | facts->`peerhub observation refresh` | health->`peerhub diag health --stream STREAM` | refusal->`peerhub diag quota` | consent=inspect execution policy | wait=until reset",
         "PROFILE POOLS STATE LAST NEXT",
     ]
     aliases = {ref: str(n) for n, ref in enumerate(report["pools"], 1)}
@@ -200,7 +194,7 @@ def format_readiness(report: dict[str, Any]) -> str:
         last = p["last"]
         age = "?" if last["age"] is None else human_duration(last["age"])
         action = {"ask_uncertain": "health", "ask_refusal": "refusal", "ask_delivery_failed": "consent",
-                  "wait_reset": "wait", "inspect_facts": "facts"}.get(p["next"]["code"], "facts") if p["next"] else "-"
+                  "wait_reset": "wait", "inspect_facts": "facts"}.get(p["next"]["code"], "facts") if p["next"] else "ok"
         label = last["error_class"] if last["error_class"] != "UNKNOWN" else last["outcome"]
         outcome = "-" if last["age"] is None and "evidence" not in last else f"{label}@{age}"
         lines.append(f"{p['id']} {','.join(aliases[r] for r in p['pools']) or '?'} {p['state']} {outcome} {action}")

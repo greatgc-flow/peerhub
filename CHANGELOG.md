@@ -8,6 +8,42 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-01
+
+Breaking: `diag --plan` text is now a decision view (policy, then freshness, then eligible pools with profile cards; stale numbers withheld); its JSON keeps the earlier pool fields and adds decision groups. `ask` and `batch run` refuse peers excluded by `[dispatch] exclude_peers` (exit 2, `dispatch_excluded`).
+
+### Added
+
+- `ask` enforces `[dispatch] exclude_peers` across global, caller and target workspace configuration before storing a prompt. The refusal names each source file and applies to registered aliases of the excluded adapter kind.
+- `batch run` checks every task's dispatch policy before launching the first worker. An excluded task refuses the batch with exit 2 and adds no failed asks.
+- `ask` and `batch run` report stale pool readings for selected profiles in one stderr warning with a scoped refresh command.
+- Document the usage and feedback loop for owner policy, dispatch, outcome marks and release feedback.
+- `monitor abandon` previews a stranded STARTED ask and workspace evidence. Operators can record its cause and keep or cancel queued prompts without replay. Stream health prints the scoped preview command (#530).
+
+### Changed
+
+- `diag --plan` groups pools and profile cards by id, labels unverified mappings and shows class-specific usable rates when enough finished asks exist. JSON retains the pool facts and adds decision groups, exclusions, cards and class evidence.
+- Plan output separates exclusion, rest, stale and unavailable pools, names limiting parents in full, and labels exhaustion, reset and target-to-reset rate.
+- `profile list` and both monitor layouts identify owner-excluded peers. Profile aliases identify the shared model and changed effort.
+- Quota output labels stale and historical readings and gives scoped refresh commands. Plan load counts asks owned by another caller once across pools.
+- Readiness distinguishes a successful cache read from ready profiles and uses the same next actions as help.
+- Monitor identifies the caller, lease and provider liveness evidence, packaged defaults, and units and denominators for execution and telemetry.
+- Ask and batch help clarify independent streams, post-write path checks, empty target folders and maximum concurrency. The manifest example uses placeholders.
+- Profile stats identifies its token basis. Account list distinguishes explicit bindings from packaged defaults.
+- Library and CLI asks enforce exclusions at adapter resolution. The guidance reference includes the dispatch refusal.
+- Use neutral examples and capability-based routing in help, the shorter guide and collaboration lessons.
+- Explain when to refresh evidence, how to use 7D PACE among eligible pools, and when to mark discarded replies.
+
+### Fixed
+
+- Plan load again shows in-flight asks per pool alongside the distinct active ask count, ownership and free RAM.
+- Rest pools show effective LEFT, and the plan names each limiting parent once by its pool name.
+- Monitor refresh hints list last-observed pools only when they have a quota measurement.
+- Dispatch policy works with the optional account extension disabled on an M1 store.
+- `monitor abandon` help describes the stream selector and the default preview.
+- Bare `peerhub update` names both modes and exits with status 2.
+- Release flow reclaims a lock left by one dead release PID when no live gate runs; a recorded gate PID, an unreadable lock or a running live gate still refuses with a manual-check hint (#532).
+
 ## [0.29.2] - 2026-11-30
 
 ### Changed

@@ -76,8 +76,8 @@ def test_cross_view_health_equivalence() -> None:
     plan = render_plan(report, width=120, profiles_by_pool=by_pool)
     rows: Any = plan_data(report, {}, profiles_by_pool=by_pool)["pools"]
     json_rows = {row["pool"]: row for row in rows}
-    plan_rows = {cells[1]: cells[2:] for line in plan.splitlines()
-                 if len(cells := line.split(maxsplit=7)) == 8 and cells[1] in json_rows}
+    def decision_line(pool):
+        return next(line for line in plan.splitlines() if pool in line)
     # diag --plan keeps whole percent; the monitor shows LEFT with LEFT_DECIMALS places
     monitor_lefts = (format_left_percent(0), format_left_percent(0), "—", f"{format_left_percent(.004)}!")
     for item, name, state, left, monitor_left in zip(items, (parent, child, expired, tiny),
@@ -99,7 +99,13 @@ def test_cross_view_health_equivalence() -> None:
             assert actual == (None if expected is None else round(expected, 2))
         exhaust_cell = monitor_format.format_exhaust_reset(facts)
         margin_cell = monitor_format.format_exhaust_margin(facts["exhaust_margin_seconds"])
-        assert plan_rows[name][:3] == [left, pace_cell, exhaust_cell]
+        line = decision_line(name)
+        if state == "reset":
+            assert line.startswith("stale (")
+        elif row["action"] in ("blocked", "rest"):
+            assert line.startswith(row["action"] + ":")
+        else:
+            assert f"  {left}  " in line and "PACE(pp)" in plan
         for screen, count in ((compact, 1), (expanded, 2)):
             cells = pool_cells(screen, name)
             assert len(cells) == (0 if name == expired else count)
@@ -113,8 +119,7 @@ def test_cross_view_health_equivalence() -> None:
     assert child_json["target_pct_per_hour"] == round(CHILD_LEFT * 100 / (child_json["resets_in_seconds"] / HOUR), 2)
     assert child_json["action"] == "blocked" and child_json["binding"] == parent
     assert child_json["reason"] == f"gate: {parent} out"
-    assert plan_rows[child][3].startswith("0.00")
-    assert plan_rows[child][4:] == ["blocked", child_json["reason"]]
+    assert f"{child} LEFT 0% limited by {parent}" in decision_line(child)
     for screen in (compact, expanded):
         assert old_pool not in screen and "(stale)" not in screen
         assert all(f"~{QUOTA_TTL_SECONDS // 60}m" in " ".join(cells) for cells in pool_cells(screen, stale_pool))
@@ -122,14 +127,14 @@ def test_cross_view_health_equivalence() -> None:
     assert retired["action"] == retired["health"]["state"] == "n/a"
     assert retired["left_pct"] is None
     assert json_rows[current_pool]["binding"] == current_pool and json_rows[current_pool]["action"] == "spend"
-    assert "plan omits" in " ".join(plan_rows[old_pool]) and old_pool not in " ".join(plan_rows[current_pool])
+    assert "plan omits" in decision_line(old_pool) and old_pool not in decision_line(current_pool)
     assert json_rows[stale_pool]["stale"] and json_rows[stale_pool]["health"]["state"] == "aged"
-    assert f"~{QUOTA_TTL_SECONDS // 60}m" in " ".join(plan_rows[stale_pool])
+    assert decision_line(stale_pool).startswith("stale (refresh:")
 
     expected_reset = monitor_layout.format_duration(relative_reset).removesuffix("00m")
     expected_pair = f"{monitor_format.missing_pool_fact()}/{expected_reset}"
     assert json_rows[relative_pool]["health"]["effective_reset_in_seconds"] == relative_reset
-    assert plan_rows[relative_pool][2] == expected_pair
+    assert decision_line(relative_pool).startswith("unknown (refresh:")
     for screen, count in ((compact, 1), (expanded, 2)):
         cells = pool_cells(screen, relative_pool)
         assert len(cells) == count and all(expected_pair in row for row in cells)
@@ -161,8 +166,7 @@ def test_near_tie_exhaustion_and_reset_show_minutes(exhaust_minutes: int, reset_
     item = _item("ag", pool, HALF, span=exhaust + reset, elapsed=exhaust, age=0)
     expected = f"3d13h{exhaust_minutes:02d}m/3d13h{reset_minutes:02d}m{flag}"
     text = render_plan(_report(item), width=120)
-    plan_row = next(line.split() for line in text.splitlines() if line.startswith("ag "))
-    assert plan_row[4] == expected
+    assert f"EXH in {expected.replace('/', ' | RESET in ')}" in text
     for expand in (False, True):
         rows = pool_cells(mv.render_grouped_frame(frame(item), expand=expand), pool)
         assert len(rows) == (2 if expand else 1)
@@ -181,9 +185,7 @@ def test_early_burn_forecast_matches_monitor_and_plan() -> None:
         assert len(rows) == (2 if expand else 1)
         assert all(cells[4:6] == [margin, pair] for cells in rows)
 
-    plan_row = next(line.split() for line in render_plan(report, width=120).splitlines() if line.startswith("ag "))
-    assert plan_row[4] == pair
-    assert PLAN_EARLY_TAG in plan_row
+    assert "rest: ag G-7D" in render_plan(report)
     pools: Any = plan_data(report, {})["pools"]
     [row] = pools
     assert row["exhaust_before_reset"]
@@ -299,9 +301,9 @@ def test_margin_matches_all_four_views(margin: float, expected: str, monkeypatch
     item = _item("ag", pool, HALF, span=WEEK, elapsed=(WEEK + margin) / 2, age=0)
     report = _report(item)
     plan = render_plan(report, width=120)
-    plan_row = next(line for line in plan.splitlines() if line.split()[:2] == ["ag", pool])
+    plan_row = next(line for line in plan.splitlines() if f"ag {pool}" in line)
     assert monitor_legend.POOL_MARGIN_COLUMN not in plan
-    assert (PLAN_EARLY_TAG in plan_row) is (margin < 0)
+    assert (PLAN_EARLY_TAG in plan_row) is (margin < 0 and not plan_row.startswith("rest:"))
     json_rows: Any = plan_data(report, {})["pools"]
     row = json_rows[0]
     assert row["exhaust_margin_seconds"] == margin
@@ -406,7 +408,7 @@ def test_early_margin_when_exhaustion_and_reset_display_the_same_minute() -> Non
     for expand in (False, True):
         rows = pool_cells(mv.render_grouped_frame(frame(item), width=120, expand=expand), pool)
         assert rows and all(expected in cells for cells in rows)
-    assert expected in render_plan(_report(item), width=120)
+    assert f"EXH in {expected.replace('/', ' | RESET in ')}" in render_plan(_report(item), width=120)
 
 
 @pytest.mark.parametrize("unicode", [False, True])
@@ -427,10 +429,8 @@ def test_missing_pool_cells_match_the_record_and_docs(unicode: bool) -> None:
         for cells in rows:
             pair_index = next(index for index, cell in enumerate(cells) if cell.startswith(f"{placeholder}/"))
             assert cells[pair_index - 1] == placeholder
-    plan = next(line.split() for line in render_plan(_report(item), width=120, unicode=unicode).splitlines()
-                if line.split()[:2] == ["ag", pool])
-    assert plan[2] == placeholder
-    assert plan[4].startswith(f"{placeholder}/")
+    plan = render_plan(_report(item), width=120, unicode=unicode)
+    assert f"unknown (refresh: peerhub observation refresh --peers ag): ag {pool}" in plan
 
 
 def test_quota_age_yields_before_the_bar() -> None:

@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, TypeVar, cast
 
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
-from peerhub.extensions.observation_model import ABSENT_FACT_REASONS, DISABLED_REASON, NOT_REPORTED_REASON, instant_us
+from peerhub.extensions.observation_model import ABSENT_FACT_REASONS, DISABLED_REASON, NOT_REPORTED_REASON, account_text, instant_us
 from peerhub.extensions.quota_projection import scoped_parent_ref
 
 WEEK_SECONDS = 7 * 86400
@@ -167,3 +167,24 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
             "age_seconds": report[0].get("age_seconds"), "ttl_seconds": report[0].get("ttl_seconds"),
             "measurements": None, "last_measurements": None, "projection": {}, "resets_at": None, "reset_in_seconds": None}
     return replacements
+
+
+def quota_observations(items: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    """Project quota evidence with account-plan retirement for diagnostic readers."""
+    plans: dict[str, str] = {}
+    quota: list[dict[str, Any]] = []
+    for item in items:
+        raw = item.get("payload")
+        payload: Mapping[str, object] = cast(Mapping[str, object], raw) if isinstance(raw, Mapping) else {}
+        if item.get("kind") == "quota":
+            quota.append({**item, "peer_id": item.get("subject_ref"), "pool_ref": item.get("resource_pool_ref"),
+                          "reason": payload.get("reason")})
+        elif (item.get("kind") == "account" and item.get("stored_state", item.get("state")) == "MEASURED"
+              and item.get("state") in {"MEASURED", "STALE"}
+              and not item.get("plan_changed")
+              and payload.get("plan_status") == "reported" and (plan := account_text(payload.get("plan")))):
+            plans[str(item.get("subject_ref"))] = plan
+    omitted = omitted_plan_windows(quota, plans)
+    return [{**item, **retired, "payload": {"reason": retired["reason"]}}
+            if (retired := omitted.get((str(item["peer_id"]), str(item["pool_ref"])))) is not None else item
+            for item in quota]

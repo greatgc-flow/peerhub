@@ -18,7 +18,6 @@ import pytest
 from peerhub.cli.app import build_parser, main
 from peerhub.cli.lessons import lesson_by_id, load_lessons
 from peerhub.cli.guide import GUIDE_MAX_BYTES
-from peerhub.core.load_limits import CPU_BUSY_WARN_PCT, MIN_FREE_RAM_GB
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
 from tools.release_notes import release_notes
 
@@ -28,9 +27,7 @@ REPO = Path(__file__).resolve().parents[3]
 TOPICS = ("ask-basics", "writes-and-uncertain", "store-and-upgrade", "discovery-commands", "report-issues")
 
 
-def _guide(capsys, monkeypatch=None, tmp_path=None) -> str:
-    if monkeypatch is not None:
-        monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "no-global"))
+def _guide(capsys) -> str:
     assert main(["guide"]) == 0
     return capsys.readouterr().out.replace("\r\n", "\n")
 
@@ -93,9 +90,9 @@ def test_guide_json_carries_the_same_text(capsys):
 
 def test_readme_quota_peers_match_the_cli_defaults(capsys):
     readme = (REPO / "README.md").read_text(encoding="utf-8")
-    example = re.search(r"peerhub observation refresh --peers ([a-z ]+)`", readme)
     peers = " ".join(QUOTA_CAPABLE_PEERS)
-    assert example and example[1] == peers
+    defaults = re.search(r"Observation refresh defaults to (.+?)\.", readme)
+    assert defaults and re.findall(r"`([a-z]+)`", defaults[1]) == list(QUOTA_CAPABLE_PEERS)
 
     parser = build_parser()
     assert parser.parse_args(["observation", "refresh"]).peers == list(QUOTA_CAPABLE_PEERS)
@@ -108,30 +105,20 @@ def test_readme_quota_peers_match_the_cli_defaults(capsys):
 
 # ---- the decisions ----------------------------------------------------------------------------------------------
 
-def test_guide_states_the_decisions(capsys, monkeypatch, tmp_path):
-    out = _guide(capsys, monkeypatch, tmp_path)
-    flat = " ".join(out.split())
-    assert "cc/cx for code and files" in out and "ag for drafts" in out and "API credits, text only" in out
-    assert "standard" in out and "effort" in out and "deepthink" in out  # tiers
-    assert re.search(r"(?m)^Stream: ", out) and "new task = new stream" in out  # stream reuse rule
-    assert re.search(r"(?m)^Votes: ", out) and "FRESH" in out  # fresh votes
-    assert re.search(r"(?m)^Batch: ", out) and "peerhub batch run" in out
-    assert re.search(r"(?m)^Timeout: ", out) and "--timeout-seconds 1800-3600" in out and "7200" in out
-    assert re.search(r"(?m)^Uncertain", out) and "never blind-retry" in flat and "new stream" in flat  # uncertain handling
-    assert re.search(r"(?m)^More: .*peerhub profile list", out) and "peerhub explain lessons" in out
-    assert "peerhub explain lessons" in out
+def test_guide_states_the_decision_order_and_points_to_operational_details(capsys):
+    out = _guide(capsys)
+    routing = next(line for line in out.splitlines() if line.startswith("Among peers permitted by this workspace"))
+    order = [routing.index(term) for term in ("freshness", "capability and minimum tier", "PACE among comparable pools")]
+    assert order == sorted(order) and "profile cards" in routing
+    assert {"ask-basics", "ask-timeouts", "writes-and-uncertain", "independent-peer-votes"} <= set(_topics_named_by(out))
+    assert "Stop the stream" in out
 
 
-def test_guide_vote_policy_and_verdict_template(capsys, monkeypatch, tmp_path):
-    """D6/A5, 0.29.2: routine = ONE reviewer; consequential = two families in one fresh consultation command; template."""
-    out = _guide(capsys, monkeypatch, tmp_path)
+def test_guide_votes_point_to_the_policy_and_verdict_template(capsys):
+    out = _guide(capsys)
     votes = next(line for line in out.splitlines() if line.startswith("Votes: "))
-    flat = " ".join(votes.split())
-    assert "routine check = ONE reviewer" in flat
-    assert "consequential (release, schema, deletion, public API) = two families, one FRESH command" in flat
-    assert "--to cx:cx.astra --to ag:ag.argon" in flat
-    assert "VERDICT / BLOCKERS / NITS" in flat and "<= 300 tokens" in flat
-    assert "peerhub explain independent-peer-votes" in flat or "peerhub explain independent-peer-votes" in out
+    assert "peerhub explain independent-peer-votes" in votes
+    assert "VERDICT / BLOCKERS / NITS" not in out
 
 
 def test_guide_has_no_vote_command_and_no_new_cli_surface():
@@ -152,7 +139,7 @@ def test_guide_example_commands_parse_via_real_argparse(capsys):
         assert command[position] == "n"
         command[position] = "2"
         args = parser.parse_args(command)
-        assert args.targets == ["cx:cx.astra", "ag:ag.argon"] and args.prompt_file == "F"
+        assert args.targets == ["<peer1>:<profile1>", "<peer2>:<profile2>"] and args.prompt_file == "F"
         found += 1
     assert found == 1
     for command in ("peerhub profile list", "peerhub explain lessons"):
@@ -202,17 +189,12 @@ def test_every_topic_is_one_short_explain_entry(capsys):
         assert len(render_lesson(lesson).splitlines()) <= 5 and lesson["keywords"] and lesson["issue"], topic
 
 
-def test_guide_separates_batch_validation_from_quota_spend(capsys):
+def test_guide_points_to_batch_validation_and_load_rules(capsys):
     line = next(line for line in _guide(capsys).splitlines() if line.startswith("Batch: "))
-    assert "--dry-run: no calls" in line
-    assert "Execution spends quota" in line
-
-
-def test_guide_uses_shared_resource_thresholds(capsys):
-    line = next(line for line in _guide(capsys).splitlines() if line.startswith("Batch: "))
-    assert f"free RAM >= {MIN_FREE_RAM_GB} GB, CPU below {CPU_BUSY_WARN_PCT}%" in line
-    assert f"{CPU_BUSY_WARN_PCT}%+ CPU: ask warns and proceeds." in line
-    assert "Other sessions' asks count." in line
+    assert "parallel-quota" in line
+    lesson = _explained("parallel-quota")
+    assert "Validation makes no provider calls" in lesson and "Execution spends quota" in lesson
+    assert "active asks from other sessions" in lesson and "load thresholds" in lesson
 
 
 def test_no_fixed_parallelism_in_guide_docs_or_lessons(capsys):
@@ -251,12 +233,12 @@ def test_independent_peer_votes_is_extended_not_duplicated():
     ids = [lesson["id"] for lesson in load_lessons()]
     assert ids.count("independent-peer-votes") == 1 and not [i for i in ids if "vote" in i and i != "independent-peer-votes"]
     text = _explained("independent-peer-votes")
-    for needle in ("routine check = ONE reviewer, FRESH", "consequential (release, schema, deletion, public API)",
-                   "two seats of different families", "even when a stream name is given",
+    for needle in ("routine check = ONE reviewer, FRESH", "consequential work (release, schema, deletion, public API)",
+                   "two seats of different families", "--fresh on a used stream",
                    "up to 100 earlier records", "24 KB", "VERDICT / BLOCKERS / NITS", "<= 300 tokens",
                    "no `vote` command", "--max-parallel n --responses",
                    # the earlier facts stay
-                   "Require voters did not author the document", "not writable", "private empty directory"):
+                   "reviewers who did not author the document", "not writable", "private empty directory"):
         assert needle in text, needle
     assert "11 s" not in text
     observations = Path("docs/history/observations.md").read_text(encoding="utf-8")

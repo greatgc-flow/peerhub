@@ -46,6 +46,23 @@ def _turn(runtime: ScriptedCodex, name: str) -> None:
     runtime.script_deliver(("started", name), ("terminal", {"response": "ok", "vendor_session": {"id": "native-1"}}))
 
 
+def test_abandon_preview_shows_commits_and_working_tree_changes(repo: Path, tmp_path: Path, capsys):
+    def change_workspace():
+        (repo / "a.txt").write_text("committed\n", encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "work")
+        (repo / "pending.txt").write_text("pending\n", encoding="utf-8")
+
+    db = tmp_path / "store" / "core.db"
+    runtime = ScriptedCodex()
+    runtime.script_deliver(("started", "turn"), ("call", change_workspace), ("timeout", 1))
+    first = ask(db, "worker", "question", runtime=runtime, stream_id="work", workspace=repo)
+    assert main(["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", first["record_id"], "--json"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["recorded_head_source"] == "at_request" and preview["recorded_head"] != preview["current_head"]
+    assert preview["committed_files_since_recorded_head"] == ["a.txt"]
+    assert "pending.txt" in preview["working_tree_files"]
+
+
 def _health(db: Path, repo: Path, stream: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.chdir(repo.parent)  # another directory: the budget and the HEAD come from the ask's workspace
     assert main(["--db", str(db), "diag", "health", "--stream", stream, "--json"]) == 0

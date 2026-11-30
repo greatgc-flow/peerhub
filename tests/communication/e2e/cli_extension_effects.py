@@ -146,7 +146,6 @@ def seed_running_caller(db):
 
 def diag_plan(e):
     from peerhub.cli.view import PLAN_BUDGET_COLUMN
-    from peerhub.core.load_limits import format_active_split
     from peerhub.extensions.caller import OWNER_ENV
 
     db = e.fresh()
@@ -163,8 +162,8 @@ def diag_plan(e):
     assert result["pools"][0]["action"] in {"spend", "hold", "rest", "blocked"} and "pools" not in dash
     counts = result["load"]["active_by_relation"]
     assert result["load"]["active"] == counts["other"] == 1
-    assert format_active_split(counts).strip() in table
-    assert code == 0 and not err and PLAN_BUDGET_COLUMN in table and PLAN_BUDGET_COLUMN not in e.run(db, "diag")[1]
+    assert "asks owned by another caller 1" in table
+    assert code == 0 and not err and "ACTION " in table and PLAN_BUDGET_COLUMN not in e.run(db, "diag")[1]
     assert db.read_bytes() == before
 
 
@@ -175,6 +174,10 @@ def diag_plan_filter_effect(e, option):
     db = e.fresh()
     seed_view_pool(db)
     baseline = e.j(db, "diag", "--plan")
+    if option == "--class":
+        result = e.j(db, "diag", "--plan", option, "review")
+        assert baseline["task_class"] is None and result["task_class"] == "review"
+        return
     if option == "--peer":
         result = e.j(db, "diag", "--plan", option, baseline["pools"][0]["peer"] + "-other")
         assert baseline["pools"] and result["pools"] == []
@@ -797,7 +800,7 @@ EFFECT["ask --final-only"] = ask_final_only_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
 EFFECT.update({f"diag {option}": (lambda e, option=option: diag_plan_filter_effect(e, option))
-               for option in ("--peer", "--observation-db")})
+               for option in ("--peer", "--observation-db", "--class")})
 EFFECT["diag quota --max-age-seconds"] = diag_quota_age_effect
 EFFECT["diag readiness --json"] = readiness_json
 EFFECT["diag running --json"] = running_json

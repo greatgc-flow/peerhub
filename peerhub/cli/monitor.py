@@ -6,6 +6,7 @@ Composition root for the combined quota refresh and read-only diagnostic dashboa
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from functools import lru_cache
 from importlib import resources
 import json
@@ -82,6 +83,13 @@ def register_monitor_parser(subparsers: Any) -> None:
     repair = actions.add_parser("repair", help="Release dead asks and rebuild monitor projections from durable evidence")
     repair.add_argument("--chunk-size", type=int, default=500, help="Bounded delivery read chunk (1-5000)")
     repair.add_argument("--json", action="store_true")
+    abandon = actions.add_parser("abandon", help="Inspect or close a stranded STARTED ask", allow_abbrev=False)
+    abandon.add_argument("--stream", required=True, metavar="STREAM_ID", help="Stream containing the stranded ask")
+    abandon.add_argument("--ask", required=True, metavar="RECORD_ID", help="Prompt record ID from diag health")
+    abandon.add_argument("--apply", action="store_true", help="Record the closure. Without this flag, show a read-only preview.")
+    abandon.add_argument("--cause", metavar="TEXT", help="Cause to record with --apply")
+    abandon.add_argument("--queue", choices=("keep", "cancel"), help="Disposition of the listed queued prompts with --apply")
+    abandon.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
 
 def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -148,6 +156,14 @@ def _profile_fingerprints(workspace: Path) -> tuple[tuple[str, str, int, int], .
     return tuple(result)
 
 
+@lru_cache(maxsize=4)
+def _monitor_exclusions(fingerprints: tuple[tuple[str, str, int, int], ...]) -> str:
+    from peerhub.extensions.adapters.profiles import dispatch_exclusions
+    # The caller workspace and both owner files are part of the cache key.
+    peers = sorted(dispatch_exclusions())
+    return "excluded (workspace policy): " + ", ".join(peers) if peers else ""
+
+
 def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
                         height: int | None, color: bool, expand: bool = False,
                         links: bool = False,
@@ -174,7 +190,11 @@ def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
     except (OSError, ValueError):
         profiles = []
     nearest = select_store(DEFAULT_DB_PATH, use_env=False) if nearest_store is None else None
-    payload = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls,
+    try:
+        policy = _monitor_exclusions(_profile_fingerprints(Path.cwd()))
+    except (OSError, ValueError) as exc:
+        policy = f"profile_config_error: {exc}"
+    payload = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
                "_nearest_store_path": (nearest.path if nearest is not None and nearest.source == "discovered"
                                         else nearest_store),
                "_store_note": env_override_note(str(store_path), selection.get("source")),
@@ -547,6 +567,31 @@ def run_monitor_repair(args: argparse.Namespace) -> int:
 
 
 def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.monitor_action == "abandon":
+        from peerhub.cli.store_select import report_missing_store
+        from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
+        from peerhub.extensions.ask import open_ask_snapshot
+        from peerhub.extensions.bridge_recovery import apply_abandon, preview
+
+        if args.apply and (not (args.cause or "").strip() or args.queue is None):
+            raise ValueError("--apply requires --cause TEXT and --queue keep|cancel")
+        db = Path(args.db).resolve()
+        if report_missing_store(str(db), json_output=args.json, selected=args.db_source in ("explicit", "env"), source=args.db_source):
+            return 5
+        with closing(open_ask_snapshot(db)) as conn:
+            conn.execute("BEGIN")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SUPPORTED_SCHEMA_VERSION:
+                raise SchemaVersionError(future_schema_message(version, SUPPORTED_SCHEMA_VERSION))
+            inspection = preview(conn, args.stream, args.ask, (db.parent / "workspace.generation").read_text(encoding="utf-8"))
+        # On apply, show the exact snapshot before entering the writer transaction. JSON stdout stays one document.
+        if not args.apply or inspection["status"] == "preview":
+            print(json.dumps(inspection, ensure_ascii=True, indent=None if args.json else 2),
+                  file=sys.stderr if args.apply and args.json else sys.stdout, flush=True)
+        if args.apply:
+            result = apply_abandon(db, inspection, args.cause, args.queue)
+            print(json.dumps(result, ensure_ascii=True, indent=None if args.json else 2))
+        return 0
     if args.monitor_action == "repair":
         return run_monitor_repair(args)
     if args.monitor_action == "open":

@@ -54,7 +54,7 @@ def run_account(args: argparse.Namespace) -> int:
             print(json.dumps(output if args.action == "list" else output[0], indent=2, ensure_ascii=True))
         else:
             if not output:
-                print("(no accounts)")
+                print("(no explicit account bindings)")
                 return 0
             print("PEER PROVIDER ALIAS SLOT_ID" + (" ROOT" if getattr(args, "show_root", False) else ""))
             for item in output:

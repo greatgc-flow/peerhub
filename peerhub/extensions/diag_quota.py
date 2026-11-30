@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import time
+from collections.abc import Iterable, Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
@@ -17,6 +18,7 @@ from typing import Any, cast
 from peerhub.core.models import iso_timestamp
 from peerhub.core.quota_policy import human_duration
 from peerhub.core.schema_version import SchemaVersionError
+from peerhub.core.text import clean_text
 from peerhub.extensions.diag import DiagnosticReport, DiagReadOnlyError, ReadonlyDiag
 from peerhub.extensions.observation_model import (
     QUOTA_MAX_AGE_SECONDS,
@@ -31,6 +33,7 @@ from peerhub.extensions.observation_model import (
     oldest_measured_quota_age,
     row_to_observation,
 )
+from peerhub.extensions.quota_windows import quota_observations
 from peerhub.extensions.quota_projection import (
     limit_by_parent,
     observation_projection as projection,
@@ -169,6 +172,9 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
     groups: dict[str | None, list[dict[str, Any]]] = {}
     resets: list[dict[str, Any]] = []
     obs = rep.sections["observations"]
+    readings = [*obs.data.get("items", []), *obs.data.get("conclusive_priors", [])]
+    retired = {(item.get("subject_ref"), item.get("resource_pool_ref")) for item in quota_observations(readings)
+               if item.get("display_retired")}
     errors += [str(e.get("error")) for e in obs.errors]
     for it in _filter_superseded_unpooled_quota(obs.data.get("items", [])):
         if it["kind"] == RESET_CREDIT_KIND:
@@ -195,7 +201,9 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
             "age_seconds": it["age_seconds"], "source": it["source"], "measurements": meas, "derived": der,
             "window": {k: it["payload"][k] for k in ("window_started_at", "resets_at") if k in it["payload"]},
             "projection": proj,
-            **({"reason": QUOTA_PROBE_LOAD_DELAY} if it["payload"].get("reason") == QUOTA_PROBE_LOAD_DELAY else {})})
+            **({"historical_only": True} if (it["subject_ref"], it["resource_pool_ref"]) in retired else {}),
+            **({"reason": it["payload"]["reason"]} if it["payload"].get("reason") == QUOTA_PROBE_LOAD_DELAY
+               or (it["state"] == "ABSENT" and it["payload"].get("reason")) else {})})
     if peer is None:  # a registered pool with no quota/rate_limit evidence is explicit UNKNOWN (never unlimited)
         for p in rep.sections["resource_pools"].data.get("pools", []):
             pid = p["resource_pool_id"]
@@ -309,8 +317,9 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
     lines = [f"quota/rate-limit evidence (read-only, no refresh) source={rep['source_db']} status={rep['status']} overall={rep['overall']}"]
     if max_age_seconds is not None:
         lines[0] += f" | hidden: {rep['hidden_count']} older than {max_age_seconds}s"
-    age = oldest_measured_quota_age(i for group in rep["pools"] for i in group["items"])
-    if notice := quota_stale_line(age):
+    readings = [i for group in rep["pools"] for i in group["items"] if not i.get("historical_only")]
+    age = oldest_measured_quota_age(readings)
+    if notice := quota_stale_line(age, readings):
         lines.insert(0, notice)
     if rep["error"]:
         lines.append(f"  note: {rep['error']}")
@@ -325,18 +334,33 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
             eff = i.get("effective")
             limit = f" effective={eff['remaining_fraction']:.0%} (limited by {eff['limited_by']})" if eff else ""
             state = QUOTA_PROBE_LOAD_LABEL if i.get("reason") == QUOTA_PROBE_LOAD_DELAY else i["state"]
+            if i.get("historical_only"):
+                meas = "historical only; last observed " + meas
+            elif state == "STALE":
+                meas = "last observed " + meas
+            elif i.get("reason") and state == "ABSENT":
+                meas = clean_text(i["reason"])
+            if state == "STALE" and i.get("subject_ref") and not i.get("historical_only"):
+                meas += f" | refresh: peerhub observation refresh --peers {i['subject_ref']}"
             lines.append(f"  {i['subject_ref'] or '-':<16} {i['kind']:<10} {state:<11} age={age:<8} src={i['source'] or '-'}  {meas} {der}{limit}".rstrip())
     lines.extend(_reset_credit_lines(rep["reset_credits"], "reset credits (read-only; durations computed at read time)", "  "))
     return "\n".join(lines)
 
 
-def quota_stale_line(age: float | None) -> str:
+def quota_stale_line(age: float | None, readings: Iterable[Mapping[str, Any]] = (), *, elapsed: float = 0) -> str:
     hint = " -> peerhub observation refresh"
     if age is None:
         return "quota: no reading" + hint
     if age <= QUOTA_NOTICE_AGE_SECONDS:
         return ""
     duration = f"{int(age // _SECONDS_PER_DAY)}d" if age >= _SECONDS_PER_DAY else f"{int(age // _SECONDS_PER_HOUR)}h"
+    targets = {(clean_text(peer), clean_text(pool).rsplit(":", 1)[-1]) for row in readings
+               if (peer := row.get("subject_ref") or row.get("peer_id")) and (pool := row.get("resource_pool_ref") or row.get("pool_ref"))
+               and (measured_age := oldest_measured_quota_age((row,))) is not None
+               and measured_age + elapsed > QUOTA_NOTICE_AGE_SECONDS}
+    if targets:
+        hint += " --peers " + " ".join(sorted({peer for peer, _ in targets}))
+        hint += " (last observed: " + ", ".join(f"{peer}:{pool}" for peer, pool in sorted(targets)) + ")"
     return f"quota {duration} old" + hint
 
 

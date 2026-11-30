@@ -19,6 +19,7 @@
 - [Model profiles](model-profiles/README.md) records packaged model choices and the catalog refresh procedure.
 - [Adapter reference](adapters/peer-cli-reference.md) covers execution and sandbox behavior.
 - [Collaboration playbook](collaboration.md) collects proven multi-AI practices (readiness gate, role briefs, cross-family review) and how to share what you learn.
+- [Usage and feedback loop](feedback-loop.md) covers policy, dispatch decisions, outcome marks and how feedback reaches a release.
 - [Sync pilot](sync-pilot.md) compares the sync turn with a project's own readiness gate; its result decides whether `ask --sync` is built.
 - [Peer tool permissions](permissions.md) lists what PeerHub passes per peer, where each CLI keeps its rules, a safe baseline and a check.
 - [API peers](api-credits.md) covers credentials, billing, and provider-specific outcomes.

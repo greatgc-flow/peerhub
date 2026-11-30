@@ -47,7 +47,7 @@ def test_account_list_empty_prints_the_no_x_line(tmp_path, capsys):
     db = _store(tmp_path, capsys)
     code, out, _ = _run(capsys, "--db", db, "account", "list")
     assert code == 0
-    assert out == "(no accounts)\n"
+    assert out == "(no explicit account bindings)\n"
 
 
 def test_missing_values_print_a_dash_in_peer_get_and_stream_show(tmp_path, capsys):

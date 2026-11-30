@@ -180,6 +180,13 @@ def _inventory_ask_path_emission_boundaries() -> tuple[set[str], set[str]]:
                         exceptions.add(node.exc.func.id)
 
     # 2. Raises from bridge_control.py, bridge_claims.py and the CLI provider adapters
+    # Operator dispositions are public ask statuses on a later lookup of the same record.
+    recovery_tree = ast.parse((extensions / "bridge_recovery.py").read_text(encoding="utf-8"))
+    for node in ast.walk(recovery_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_settle":
+            disposition = node.args[4]
+            assert isinstance(disposition, ast.Constant) and isinstance(disposition.value, str)
+            statuses.add(disposition.value)
     _extract_raises(control_file)
     _extract_raises(claims_file)
     _extract_raises(extensions / "quota_refusal.py")  # 0.29.2: refused before any provider call
@@ -229,6 +236,7 @@ STATUS_FALLBACK_ALLOWLIST: dict[str, str] = {
 }
 
 STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
+    "abandoned": [({"certainty": "STARTED", "reason": "operator_closed"}, "abandoned")],
     "denied_empty": [({}, "ask_denied_empty")],
     "uncertain": [
         ({}, "ask_uncertain"),
@@ -377,8 +385,12 @@ EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
 }
 
 
+# Policy failures are rendered directly by the ask CLI with the exception's own code.
+DISPATCH_CLI_ERRORS = {"DispatchExcluded": "dispatch_excluded", "DispatchConfigError": "profile_config_error"}
+
+
 def _standalone_validation_error_codes() -> set[str]:
-    """Exercise non-ask errors through their real CLI emission boundaries."""
+    """Exercise direct CLI errors through their real emission boundaries."""
     import io
     import tempfile
     from contextlib import redirect_stderr, redirect_stdout
@@ -418,6 +430,10 @@ def _standalone_validation_error_codes() -> set[str]:
         assert not Path(missing).exists()
         config = Path(scratch) / ".peerhub" / "config" / "models.toml"
         config.parent.mkdir(parents=True)
+        config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
+        check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "dispatch_excluded")
+        config.write_text('[dispatch]\nexclude_peers = "cx"\n', encoding="utf-8")
+        check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "profile_config_error")
         config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
         check(["profile", "show", "cx.effort", "--workspace", scratch, "--json"], "profile_config_error")
 
@@ -454,7 +470,8 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     )
 
     exercised_exceptions = set(EXCEPTION_SCENARIOS.keys())
-    accounted_exceptions = exercised_exceptions | set(EXCEPTION_CONTROL_FLOW_ALLOWLIST.keys()) | set(EXCEPTION_FALLBACK_ALLOWLIST.keys())
+    accounted_exceptions = (exercised_exceptions | DISPATCH_CLI_ERRORS.keys() | EXCEPTION_CONTROL_FLOW_ALLOWLIST.keys()
+                            | EXCEPTION_FALLBACK_ALLOWLIST.keys())
     assert inventoried_exceptions == accounted_exceptions, (
         f"Inventoried exceptions do not match accounted exceptions. "
         f"Unaccounted: {inventoried_exceptions - accounted_exceptions}; "
@@ -503,7 +520,9 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     assert code == "ask_unexpected_failure"
     emitted_codes.add(code)
 
-    emitted_codes.update(_standalone_validation_error_codes())
+    direct_codes = _standalone_validation_error_codes()
+    assert set(DISPATCH_CLI_ERRORS.values()) <= direct_codes
+    emitted_codes.update(direct_codes)
 
     # Every code in the registry must be covered by actual driven emission boundaries
     assert emitted_codes == set(REGISTRY.keys()), f"Uncovered registry codes: {set(REGISTRY.keys()) - emitted_codes}"
@@ -1339,7 +1358,7 @@ def test_oversized_prompt_guidance_preserves_sizes_and_recovery(tmp_path, monkey
     assert "[ask_prompt_too_large]" in captured.err
     assert f"prompt is {size} bytes" in captured.err and f"limit of {limit} bytes" in captured.err
     assert "split the prompt into parts under the limit (one ask each)" in captured.err
-    assert "send it to cc/cx instead (stdin, 1,000,000-byte maximum) on a separate stream" in captured.err
+    assert "send it to a stdin peer permitted by this workspace instead (1,000,000-byte maximum) on a separate stream" in captured.err
     assert "a changed prompt needs a new request-id" in captured.err
     assert "retry unchanged" not in captured.err
     if json_output:

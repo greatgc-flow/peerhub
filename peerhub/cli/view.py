@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import textwrap
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, cast
 
@@ -19,16 +19,12 @@ from peerhub.cli.quota_format import (
 from peerhub.core.quota_policy import format_pace
 from peerhub.core.text import strip_controls
 from peerhub.extensions.diag_read_model import (
-    PLAN_GATE_TAG,
-    PLAN_PACE_LEGEND,
     Obj,
     QuotaRow,
     as_object,
     dashboard_quota_rows,
     object_items,
     plan_budget,
-    plan_gaps,
-    plan_gate_reason,
     plan_pools,
     report_number,
     section_data,
@@ -102,97 +98,154 @@ def _quota_table(rows: list[QuotaRow], width: int, *,
         forecast = ellipsize(_forecast(row, now, tz, width < 100), forecast_w, False)
         fresh = _badge(row)
         out.append(lead + pad_cell(forecast, forecast_w) + " " + fresh)
+        if row.limited_by and f"(cap {row.limited_by})" not in forecast:
+            out.extend(_wrap(f"{row.peer} {row.pool} limited by {row.limited_by}", width))
     return out
 
 
-PLAN_FAST_TAG = "fast"
-PLAN_TAG_LEGEND = f"{PLAN_FAST_TAG}/{PLAN_GATE_TAG} tags"
-PLAN_BUDGET_COLUMN = "BUDGET%/h"
-_PLAN_COLUMNS = ("PEER", "POOL", "LEFT", "PACE(pp)", "EXH/RESET", PLAN_BUDGET_COLUMN, "ACTION", "REASON")
-_PLAN_TEXT_LEGEND = f"{PLAN_PACE_LEGEND}/early | blocked 0%/{{missing}}/? | - n/a | {PLAN_BUDGET_COLUMN} | {PLAN_TAG_LEGEND}"
+PLAN_BUDGET_COLUMN = "target to reset (%/h)"
 PLAN_EARLY_TAG = "!early"
 
 
-def _plan_cells(row: Obj, health: PoolHealth, *, unicode: bool) -> list[str]:
-    peer_pool = [str(row["peer"]), str(row["pool"])]
-    if row["action"] == "n/a":
-        return [*peer_pool, "-", "-", "-", "-", "-"]
+def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> str:
     left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode)
     pace = format_pool_pace(health["pace_pt"], unicode=unicode)
-    budget = plan_budget(health["left_pct"], health["reset_in_seconds"])
-    return [*peer_pool, left,
-            pace + ("!" if health["pace_band"] == "rest" else ""), format_exhaust_reset(health, unicode=unicode),
-            "?" if budget is None else f"{budget:.2f}", str(row["action"])]
+    exh, reset = health["exhaust_in_seconds"], health["reset_in_seconds"]
+    exh_text, _, reset_text = format_exhaust_reset(health, unicode=unicode).partition("/")
+    budget = plan_budget(health["left_pct"], reset)
+    target = f"{budget:.2f}" if budget is not None else "?"
+    line = (f"{label}  {row['action']}  {left}  {pace}  {target}"
+            + ("  EXH unknown" if exh is None else f"  EXH {exh_text}" if exh < 0 else f"  EXH in {exh_text}")
+            + (" | RESET unknown" if reset is None else f" | RESET in {reset_text}"))
+    if health["exhaust_before_reset"]:
+        line += f" {PLAN_EARLY_TAG}"
+    if row["limited_by"]:
+        line += f" | limited by {strip_controls(row['limited_by']).rsplit(':', 1)[-1]}"
+    return line
 
 
 def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None = None, store_path: str = "",
                 store_source: str = "", store_note: str = "", load: Mapping[str, Any] | None = None,
                 profiles_by_pool: Mapping[str, list[str]] | None = None, peers: frozenset[str] = frozenset(),
                 separate_observation_store: bool = False, unicode: bool = True,
-                usable: list[dict[str, Any]] | None = None) -> str:
-    from peerhub.extensions.pool_health import PACE_GAP_BASELINE
+                profile_facts: Mapping[str, dict[str, Any]] | None = None,
+                excluded: frozenset[str] = frozenset(), task_class: str | None = None) -> str:
+    from peerhub.core.load_limits import PLAN_NA_POOLS_LABEL, PLAN_NA_POOLS_LIMIT, format_load
+    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, PLAN_ORDER, plan_group, plan_pool_kind
 
-    width = max(1, width)
+    facts = profile_facts or {}
     when = _local(report.read_at, tz).strftime("%Y-%m-%d %H:%M%z")
-    lines = _wrap(f"PeerHub plan {strip_controls(report.status)} {when} {strip_controls(store_path)} ({strip_controls(store_source)})", width)
-    lines += _wrap(strip_controls(store_note), width) if store_note else []
+    lines = [f"PeerHub plan {report.status} | order: {PLAN_ORDER}" + (f" | class {task_class}" if task_class else ""),
+             " ".join(part for part in (when, strip_controls(store_path), f"({store_source})" if store_source else "") if part)]
+    if store_note:
+        lines.append(strip_controls(store_note))
     all_pools = plan_pools(report, profiles_by_pool=profiles_by_pool)
-    pools = [pool for pool in all_pools if not peers or pool[0] in peers]
-    cells = [_plan_cells(row, health, unicode=unicode) for _, row, health in pools]
-    head = _PLAN_COLUMNS[:-1]
-    widths = [max(visible_len(row[i]) for row in [head, *cells]) for i in range(len(head))]
-    def lead(row: Sequence[str]) -> str:
-        return " ".join(pad_cell(c, w) if i < 2 or i == 6 else " " * (w - visible_len(c)) + c
-                        for i, (c, w) in enumerate(zip(row, widths))) + " "
-    lines.append(ellipsize(lead(head) + _PLAN_COLUMNS[-1], width, False))
-    for row, (_, p, health) in zip(cells, pools):
-        reason = lead(row) + strip_controls(p["reason"])
-        tags = [PLAN_EARLY_TAG] if health["exhaust_before_reset"] else []
-        if health["state"] == "fast":
-            tags.append(f"({PLAN_FAST_TAG})")
-        tags.extend(f"({PLAN_GATE_TAG}: {strip_controls(gate['pool'])})" for gate in object_items(p["gates"])
-                    if gate["action"] in {"rest", "blocked"}
-                    and not str(p["reason"]).endswith(plan_gate_reason(gate["pool"], gate["reason"]))
-                    and not (p["limited_by"] and gate["pool"] == p["binding"] == p["parent"]))
-        lines.extend(_wrap(" ".join([reason, *tags]), width) if tags else [ellipsize(reason, width, False)])
-    if not pools:
-        lines.append("no quota evidence; next: peerhub observation refresh")
-    lines.extend(_wrap(_PLAN_TEXT_LEGEND.format(missing="—" if unicode else "-"), width))
-    applicable_pools = [p for _, p, _ in pools if p["action"] != "n/a"]
-    profile_groups = [f"{p['pool']} {','.join(cast(list[str], p['profiles']))}"
-                      for p in applicable_pools if p.get("profiles")]
-    if profile_groups:
-        lines.extend(_wrap(strip_controls("profiles: " + " | ".join(profile_groups)), width))
-    gaps = plan_gaps(pools)["pools"]
-    paced_pools = {str(row["pool"]) for _, row, health in pools if health["pace_pt"] is not None}
-    values = ", ".join(f"{name} {format_pool_pace(pace, unicode=unicode)}"
-                       for name, pace in gaps.items() if name in paced_pools)
-    if values:
-        lines.extend(_wrap(f"gap: vs {PACE_GAP_BASELINE} (pp): {values}", width))
+    groups: dict[tuple[str, ...], list[str]] = {}
+    collapsed: dict[str, list[str]] = {}
+    refresh: dict[str, set[str]] = {}
+    bans = sorted(excluded if not peers else excluded.intersection(peers))
+    if bans:
+        collapsed[EXCLUDED_LABEL] = bans
+    observed: set[tuple[str, str]] = set()
+    caveats: dict[str, list[str]] = {}
+    for subject, row, health in all_pools:
+        if peers and subject not in peers:
+            continue
+        peer, pool = str(row["peer"]), str(row["pool"])
+        names = tuple(sorted(cast(list[str], row.get("profiles") or [])))
+        observed.update((name, pool) for name in names)
+        group = plan_group(row, excluded)
+        label = f"{peer} {pool}"
+        if group == EXCLUDED_LABEL:
+            if peer not in collapsed.setdefault(group, []):
+                collapsed[group].append(peer)
+            continue
+        if group != "eligible":
+            if group in ("unknown", "stale", "blocked", "rest"):
+                for name in names:
+                    caveats.setdefault(name, []).append(f"{pool} {group}")
+            if group in ("unknown", "stale"):
+                refresh.setdefault(group, set()).add(plan_pool_kind(row))
+            parent = strip_controls(row["limited_by"]).rsplit(":", 1)[-1] if row["limited_by"] else None
+            if group == "blocked":
+                if parent and row["binding"] == parent and health["left_pct"] == 0:
+                    label += " LEFT 0%"
+                else:
+                    label += f" ({strip_controls(row['reason'])}" + (", LEFT 0%)" if health["left_pct"] == 0 else ")")
+            if group == "rest":
+                effective_left = health["left_pct"]
+                label += " " + (format_percent(effective_left / 100) if effective_left is not None else "LEFT unknown")
+                if row["binding"] not in (pool, parent):
+                    label += f" (gate: {row['binding']})"
+                if row["fast"]:
+                    label += " (fast)"
+            if group == "n/a":
+                reason = strip_controls(row["reason"]).removeprefix("n/a (").removesuffix(")")
+                label += f" ({reason})"
+            if parent:
+                label += f" limited by {parent}"
+            collapsed.setdefault(group, []).append(label)
+            continue
+        line = _plan_pool_line(label, row, health, unicode)
+        groups.setdefault(names, []).append(line)
+    if report.status == "OK":
+        for name, fact in facts.items():
+            kind = name.partition(".")[0]
+            if kind in excluded or (peers and kind not in peers):
+                continue
+            pools = cast(list[str], fact["pools"])
+            if not pools:
+                if f"{kind} (no mapped pool)" not in collapsed.setdefault("n/a", []):
+                    collapsed["n/a"].append(f"{kind} (no mapped pool)")
+            for pool in pools:
+                if (name, pool) not in observed:
+                    caveats.setdefault(name, []).append(f"{pool} unknown")
+                    label = f"{kind} {pool}"
+                    if label not in collapsed.setdefault("unknown", []):
+                        collapsed["unknown"].append(label)
+                    refresh.setdefault("unknown", set()).add(kind)
+    for group in (EXCLUDED_LABEL, "rest", "blocked", "stale", "unknown", "n/a"):
+        if labels := collapsed.get(group):
+            hint = " (refresh: peerhub observation refresh --peers " + " ".join(sorted(refresh[group])) + ")" if group in refresh else ""
+            lines.append(f"{group}{hint}: " + ", ".join(sorted(labels)))
+    if groups:
+        head = f"PEER POOL  ACTION  LEFT  PACE(pp)  {PLAN_BUDGET_COLUMN}  EXH / RESET"
+        if any(facts.get(name, {}).get("mapping") == "unverified" for names in groups for name in names):
+            head += "  (* pool mapping unverified)"
+        lines.append(head)
+    seen: set[str] = set()
+    for names, pool_lines in sorted(groups.items(), key=lambda item: min(item[1])):
+        lines.extend(sorted(pool_lines))
+        repeated = [name for name in names if name in seen]
+        if repeated:
+            lines.append("  also used by " + ", ".join(repeated))
+        for name in names:
+            if name.partition(".")[0] in excluded or name in seen:
+                continue
+            seen.add(name)
+            fact = facts.get(name, {})
+            card = fact.get("card")
+            text = ("fit unknown" if card is None else
+                    f"{card.get('use_for') or 'use not specified'} / avoid: {card.get('avoid_for') or 'not specified'}")
+            if name in caveats:
+                text += " | also uses " + ", ".join(sorted(caveats[name]))
+            if fact.get("mapping") == "unverified":
+                text += " *"
+            if task_class and "usable_pct" in fact:
+                text += f" | usable {fact['usable_pct']:.0f}% ({fact['finished']})"
+            lines.append(f"  {name} {text}")
+    if not all_pools:
+        lines.append(f"quota evidence unavailable: {report.error}" if report.error else "no quota evidence")
     if load is not None:
-        from peerhub.core.load_limits import PLAN_NA_POOLS_LABEL, PLAN_NA_POOLS_LIMIT, format_load
-        if separate_observation_store:
-            load_line = format_load(load)
-        else:
-            # Use the full plan's applicability for this store, independent of the peer filter.
-            pool_names = {str(p["pool"]) for _, p, _ in all_pools if p["action"] != "n/a"}
-            in_flight = as_object(load.get("by_pool"))
-            shown = {pool: count for pool, count in in_flight.items() if pool in pool_names}
-            load_line = format_load({**load, "by_pool": shown})
-            hidden = sorted(in_flight.keys() - pool_names)
+        load_line = format_load(load, for_plan=True)
+        if not separate_observation_store:
+            applicable = {str(row["pool"]) for _, row, _ in all_pools if row["action"] != "n/a"}
+            hidden = sorted(as_object(load.get("by_pool")).keys() - applicable)
             if hidden:
-                names = ", ".join(strip_controls(pool) for pool in hidden[:PLAN_NA_POOLS_LIMIT])
-                overflow = len(hidden) - PLAN_NA_POOLS_LIMIT
-                suffix = f" +{overflow}" if overflow > 0 else ""
-                load_line += f" | {PLAN_NA_POOLS_LABEL} {names}{suffix}"
-        lines.extend(_wrap(load_line, width))
-    if usable:  # cost per usable reply by profile, for routing the next ask (0.29.2)
-        from peerhub.cli.profile_stats import USABLE_LINE_BYTES, usable_line
-        from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
-
-        line = usable_line(usable, width=min(width, USABLE_LINE_BYTES), unicode=False, hours=RELIABILITY_WINDOW_HOURS)
-        lines.extend([line] if line else [])  # one line, within the terminal and the AI byte budget
-    return "\n".join(lines)
+                suffix = f" +{len(hidden) - PLAN_NA_POOLS_LIMIT}" if len(hidden) > PLAN_NA_POOLS_LIMIT else ""
+                load_line += f" | {PLAN_NA_POOLS_LABEL} {', '.join(hidden[:PLAN_NA_POOLS_LIMIT])}{suffix}"
+        lines.append(load_line)
+    return "\n".join(strip_controls(line) for line in lines)
 
 
 def _wrap(line: str, width: int) -> list[str]:
@@ -345,6 +398,9 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         lines.extend(_wrap(strip_controls(store_note), width))
     lines.extend(_wrap(alert, width))
     lines.extend(_quota_table(rows, width, now=report.read_at, tz=tz))
+    for row in rows:
+        if row.state == "STALE" and not row.na:
+            lines.extend(_wrap(f"{row.peer} {row.pool} last observed {human_duration(row.age)} ago; refresh: peerhub observation refresh --peers {row.peer}", width))
     for line in [*credits, *_ask_lines(report, items)]:
         lines.extend(_wrap(line, width))
     probe = _probe_line(items)

@@ -689,6 +689,71 @@
       ]
     },
     {
+      "command": "monitor abandon",
+      "options": [
+        {
+          "default": false,
+          "dest": "apply",
+          "flags": [
+            "--apply"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "ask",
+          "flags": [
+            "--ask"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "cause",
+          "flags": [
+            "--cause"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "queue",
+          "flags": [
+            "--queue"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "stream",
+          "flags": [
+            "--stream"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "monitor open",
       "options": [
         {
@@ -1585,6 +1650,16 @@
     {
       "command": "diag",
       "options": [
+        {
+          "default": null,
+          "dest": "plan_class",
+          "flags": [
+            "--class"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
         {
           "default": "==SUPPRESS==",
           "dest": "json",

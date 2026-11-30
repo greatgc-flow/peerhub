@@ -131,12 +131,14 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
     status = ("failed_not_started" if delivery["certainty"] == "NOT_STARTED" else "not_executed" if refused
               else stored["reason"] if incomplete else "recovered_terminal")
+    if delivery["certainty"] != "TERMINAL" and stored.get("reason") == "operator_closed":
+        status = stored["disposition"]
     result = asdict(CycleResult(status, delivery["record_id"], delivery["delivery_id"],
                                delivery["certainty"], delivery["response_record_id"], delivery["session_generation"],
                                session=stored.get("session")))
     # The private terminal payload may contain vendor/runner identity. Only the
     # final public envelope and allowlisted delivery fields cross the API boundary.
-    result.update({key: stored[key] for key in ("response", "session", "error", "task_outcome", "reason", "refusal_reason",
+    result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated",
                   "empty_response", "task_effects", "denied_actions", "env_scrubbed", "partial_response", "usage") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
@@ -297,7 +299,7 @@ def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, 
         result["stream_budget"] = {"resumed_turns": turns, "turn_budget": budget}
 
 
-_PER_ATTEMPT_METADATA = ("ask_workspace", "allow_heavy")  # facts of one attempt, not of the request's identity
+_PER_ATTEMPT_METADATA = ("ask_workspace", "ask_workspace_head", "allow_heavy")  # facts outside request identity
 
 
 def _refuse_heavy_resume(read_store: Callable[[], Any], target: RuntimeTarget, peer_id: str, sid: str,
@@ -428,7 +430,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             raise PrespawnError("account adapter and binding disagree")
                 elif tables:
                     raise StorageCorruptError("database does not contain the communication Core schema; v0 support is archived on branch legacy/v0-main-final")
+        from peerhub.extensions.adapters.profiles import dispatch_exclusions
+        from peerhub.extensions.dispatch_policy import check_dispatch
+
         kind = peer_kind(adapter_ref, peer_id)
+        exclusions = dispatch_exclusions(workspace)
+        check_dispatch(peer_id, kind, exclusions)
         target: RuntimeTarget
         execution_workspace: str | Path | None = None
         account: AccountRef | None = None
@@ -450,6 +457,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
             target = runtime
+            # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
+            check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
         key = f"{_ASK_KEY_PREFIX}{rid}"
@@ -515,16 +524,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()
-        if settled is None and not dry_run and not getattr(target, "stateless", False):
-            if previous is not None:  # a retry keeps the stored facts, so the record payload stays the same
-                stored = json.loads(previous["metadata_json"])
-                for fact in _PER_ATTEMPT_METADATA:
-                    if fact in stored:
-                        prompt_metadata[fact] = stored[fact]
-                    else:
-                        prompt_metadata.pop(fact, None)
-            else:  # where the ask ran: diag health reads its turn budget and its HEAD there (#522)
-                prompt_metadata["ask_workspace"] = str(Path(workspace or Path.cwd()).resolve())
+        if previous is None and not dry_run and not getattr(target, "stateless", False):
+            from peerhub.extensions.stream_health import workspace_head
+            prompt_metadata["ask_workspace"] = str(Path(workspace or Path.cwd()).resolve())
+            head = workspace_head(prompt_metadata["ask_workspace"])
+            if head is not None:
+                prompt_metadata["ask_workspace_head"] = head["head"]
         if (settled is None and previous is None and selector != "fresh" and not allow_heavy and has_store_data
                 and not getattr(target, "stateless", False)):
             _refuse_heavy_resume(read_store, target, peer_id, sid, identity_metadata["workspace_generation"], selector,
@@ -625,8 +630,15 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             except (accounts.AccountError, PrespawnError) as exc:
                 return _account_failure(rid, sid, peer_id, exc)
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            previous = conn.execute("SELECT created_at FROM records WHERE stream_id=? AND author_peer_id=? AND idempotency_key=?",
+            previous = conn.execute("SELECT created_at,metadata_json FROM records WHERE stream_id=? AND author_peer_id=? AND idempotency_key=?",
                                     (sid, author, key)).fetchone()
+            if previous is not None:  # a racing writer may have appended the prompt since our read-only preflight
+                recorded = json.loads(previous[1])
+                for name in _PER_ATTEMPT_METADATA:
+                    if name in recorded:
+                        prompt_metadata[name] = recorded[name]
+                    else:
+                        prompt_metadata.pop(name, None)
         def prompt_guard(conn: sqlite3.Connection, **scope: Any) -> None:
             if scope["stream_id"] != token.stream_id:
                 raise ClaimScopeError("prompt and delivery claim must share a Stream")
@@ -658,6 +670,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             _set_ask_error(failure)
             return failure
         ev = bridge.execution_evidence(rec.record_id, peer_id)
+        # A closure may have committed between the read-only idempotency check and acquiring this claim.
+        if any(BridgeLedger.operator_closed(d) for d in ev["deliveries"]):
+            with closing(open_ask_snapshot(db)) as conn:
+                closed = _settled_delivery(conn, sid, peer_id, rec.record_id)
+                assert closed is not None
+                return {**_read_delivery_result(conn, closed, peer_id), "request_id": rid, "stream_id": sid,
+                        "peer_id": peer_id, "requested_record_id": rec.record_id}
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
                         and bridge.delivery_details(d["delivery_id"]).get("task_outcome") == "NOT_EXECUTED"), None)

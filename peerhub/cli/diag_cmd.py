@@ -14,6 +14,8 @@ from peerhub.cli.output import emit
 from peerhub.cli.store_select import select_store
 from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
+from peerhub.core.peer_kinds import TASK_CLASSES
+from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -38,16 +40,17 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.description = "Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel work. Humans use `peerhub monitor`."
     diag_parser.add_argument("--json", action="store_true")
     diag_parser.add_argument("--plan", action="store_true",
-                             help="Per-pool spend/hold/rest/blocked with BUDGET%%/h (JSON target_pct_per_hour) and PACE(pp) (JSON pace_pt) "
-                                  "until reset, from stored observations only (no refresh; —/? marks unknown value, JSON action is effective "
-                                  "and health is pool's own state)")
+                             help="Decision facts from stored observations, in pool group, then profile id order. "
+                                  "Target to reset (%%/h) is JSON target_pct_per_hour. PACE(pp) is JSON pace_pt.")
+    diag_parser.add_argument("--class", dest="plan_class", choices=TASK_CLASSES,
+                             help=f"With --plan, show usable reply rates for this class at {PLAN_MIN_CLASS_SAMPLES} or more finished asks")
     diag_parser.add_argument("--peer", dest="plan_peers", action="append", metavar="PEER",
                              help="With --plan, show only these subjects (exact match, repeatable)")
     diag_parser.add_argument("--observation-db", dest="plan_obs_db", metavar="PATH",
                              help="With --plan, read observations from this other workspace database (read-only, never created). "
                                   "Load still comes from the selected store.")
     diag_parser.epilog = ("Examples: peerhub diag --plan | peerhub diag --json | peerhub monitor. "
-                          "Refresh quota separately with peerhub observation refresh --peers cc cx.")
+                          "Refresh a pool with peerhub observation refresh --peers <peer>.")
     diag_sub = diag_parser.add_subparsers(dest="action", required=False)
 
     d_health = diag_sub.add_parser("health", help="Inspect stream or store health (read-only)")
@@ -82,7 +85,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
             "UNKNOWN (missing/stale quota or unresolved stream), EXHAUSTED (0%% quota left before reset). "
             "NEXT remediation: ok (ready to ask), facts (run `peerhub observation refresh`), "
             "health (run `peerhub diag health --stream STREAM`), "
-            "refusal (inspect `peerhub diag quota`), wait (wait for pool reset)."
+            "refusal (inspect `peerhub diag quota`), consent (inspect execution policy), wait (wait for pool reset)."
         ),
     )
     d_readiness.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
@@ -169,19 +172,23 @@ def _nonnegative_seconds(value: str) -> int:
     return seconds
 
 
-def _diagnostic_profiles() -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
-    from peerhub.extensions.adapters.profiles import list_profiles
+def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
+    from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
 
     pools_of_profile: dict[str, list[str]] = {}
     profiles_by_pool: dict[str, list[str]] = {}
     try:
-        profiles = list_profiles(Path.cwd())
+        profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True)
+        registry = known_model_pools(Path.cwd())
     except Exception as exc:  # any broken profile config must not hide a healthy diagnostic report
         print(f"Warning: profiles unavailable ({type(exc).__name__}); run peerhub profile check.", file=sys.stderr, flush=True)
         return pools_of_profile, None  # #498: no profile map, so the scoped weekly cap follows pool refs
     for profile in profiles:
         name = str(profile["profile"])
-        pools = [str(pool) for pool in cast("list[object]", profile["fields"]["pools"]["value"] or [])]
+        refs, verified = profile_pool_mapping(profile["fields"], registry)
+        pools = [ref.rsplit(":", 1)[-1] for ref in refs]
+        if catalog is not None:
+            catalog.append({**profile, "mapped_pools": pools, "mapping": "verified" if verified else "unverified"})
         pools_of_profile[name] = pools
         for pool in pools:
             profiles_by_pool.setdefault(pool, []).append(name)
@@ -195,6 +202,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("--plan applies to diag without a subcommand")
     if not args.plan and (args.plan_peers is not None or args.plan_obs_db is not None):
         parser.error("diag --peer and --observation-db require --plan")
+    if args.plan_class and not args.plan:
+        parser.error("diag --class requires --plan")
     from peerhub.cli.store_select import env_override_note, report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -220,21 +229,38 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
         rep = diag_quota.read_quota_snapshot(obs_db or args.db, include_quota_samples=True)
         peers = frozenset(args.plan_peers or ())
-        pools_of_profile, profiles_by_pool = _diagnostic_profiles()
+        from peerhub.extensions.adapters.profiles import DispatchConfigError, dispatch_exclusions
+        from peerhub.extensions.diag_read_model import plan_profile_facts
+        from peerhub.extensions.profile_stats import read_profile_stats
+
+        try:
+            exclusions = dispatch_exclusions()
+        except DispatchConfigError as exc:
+            if args.json:
+                emit({"status": "ERROR", "error": {"code": exc.code, "message": str(exc)}}, True)
+            error_line(exc.code, str(exc), "peerhub explain profile_config_error")
+            return exc.exit_code
+        catalog: list[dict[str, Any]] = []
+        pools_of_profile, profiles_by_pool = _diagnostic_profiles(catalog)
+        stats: list[dict[str, Any]] = []
+        if args.plan_class:
+            try:
+                stats = read_profile_stats(args.db, Path.cwd(), catalog, task_class=args.plan_class)
+            except (OSError, ValueError, sqlite3.Error, SchemaVersionError):
+                pass
+        profile_facts = plan_profile_facts(catalog, stats)
         load = sample_load(args.db, pools_of_profile=pools_of_profile)
         if args.json:
-            data = plan_data(rep, store, load, profiles_by_pool, peers=peers)
+            data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_facts=profile_facts,
+                             exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
+                             task_class=args.plan_class)
             plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
-            from peerhub.extensions.profile_stats import usable_by_profile
-            try:
-                usable = usable_by_profile(args.db) if Path(args.db).is_file() else []
-            except (OSError, ValueError, sqlite3.Error, SchemaVersionError):
-                usable = []
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
                                       store_note=store_note, load=load, profiles_by_pool=profiles_by_pool,
                                       peers=peers, separate_observation_store=obs_db is not None and obs_db != args.db,
-                                      unicode=(sys.stdout.encoding or "").lower().startswith("utf"), usable=usable)
+                                      unicode=(sys.stdout.encoding or "").lower().startswith("utf"),
+                                      profile_facts=profile_facts, excluded=frozenset(exclusions), task_class=args.plan_class)
         print(plan_output, flush=True)
         return 6 if rep.error and rep.error.startswith("SchemaVersionError") else 0 if rep.status == "OK" else 4
     if args.action is None:

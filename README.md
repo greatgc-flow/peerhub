@@ -47,17 +47,17 @@ See [STATUS](docs/STATUS.md) for current source and release status. The public c
 
 ## First ask
 
-After installing and signing in to one peer's tool (table above), pick the store explicitly and ask:
+After installing and signing in to one peer's tool (table above), pick the store explicitly. Replace `<peer>` and `<profile>` with the peer and qualified profile you chose from `peerhub profile list`.
 
 ```powershell
-peerhub --db .peerhub/core.db ask cc "Reply OK" --profile cc.standard --stream smoke --request-id smoke-1
+peerhub --db .peerhub/core.db ask <peer> "Reply OK" --profile <profile> --stream smoke --request-id smoke-1
 ```
 
 The reply prints on stdout with a receipt line; use a new `--request-id` for every ask and a new `--stream` for every new task.
 
-- AI agents: `peerhub guide` (decisions, about 400 tokens), then `peerhub diag --plan` (quota pools, active asks, free RAM and CPU, about 350 tokens). [Guide and explain](docs/commands.md#guide-and-explain) shows how to find a lesson.
+- AI agents read `peerhub guide` once and `peerhub diag --plan` before each launch. See [guide and explain](docs/commands.md#guide-and-explain) for lesson lookup.
 - Shared stores: follow `peerhub explain caller-ownership` to export a unique `PEERHUB_OWNER` per lead session, a readable `PEERHUB_LEAD` and batch lane identifiers.
-- People: `peerhub monitor` is the human screen (quota, running asks, recent asks).
+- People use `peerhub monitor --snapshot` to read once or `peerhub monitor` for a live TTY watch with probes.
 - Something wrong: `peerhub explain report-issues` lists what to include before filing an issue.
 
 ## Core recipe
@@ -81,7 +81,7 @@ Keep the same body, timestamp, and idempotency key when retrying an append.
 
 ## Quick reference & guide
 
-Run `peerhub guide` (or bare `peerhub` with no arguments) for the decisions in at most 1600 bytes of UTF-8 text with LF line endings, offline: which peer, which tier, when to reuse a stream, fresh votes (one reviewer for a routine check, three independent peers for a consequential one, reply `VERDICT / BLOCKERS / NITS`), batch launch planning, the timeout and what to do when a result is uncertain. Models and tiers: `peerhub profile list`. The rare hazards, the store and upgrade steps, machine resource warnings and the discovery commands are topics of `peerhub explain <topic>` (`peerhub explain lessons` lists them). Run `peerhub explain <CODE>` for detailed recovery guidance on any ask outcome code:
+Run `peerhub guide` (or bare `peerhub`) for the offline quick reference in at most 1600 bytes. `peerhub explain lessons` lists topics, and `peerhub explain <code>` explains an ask outcome and its recovery steps.
 
 ```powershell
 peerhub guide
@@ -98,13 +98,13 @@ CLI output defaults to compact human text, including when redirected. Use `--jso
 
 ```powershell
 # Persist the prompt, execute one provider, and persist its response.
-peerhub ask cx "Summarize this repository" --stream review --request-id review-001
+peerhub ask <peer> "Summarize this repository" --stream review --request-id review-001
 
 # Explicit collection may contact provider CLIs.
-peerhub observation refresh --peers cx cc ag
-peerhub observation refresh --peers cc --system-dir D:\tools\portable  # explicit provider installation directory
+peerhub observation refresh --peers <peer>
+peerhub observation refresh --peers <peer> --system-dir D:\tools\portable  # explicit provider installation directory
 
-# AI agents read quota once per turn (pools, active asks, RAM and CPU). People use `peerhub monitor`.
+# AI agents read the plan each turn and before launch.
 peerhub diag --plan
 
 # Read committed observations without probing or writing.
@@ -134,7 +134,7 @@ peerhub monitor --snapshot --group capacity
 peerhub monitor --json --snapshot
 
 # Review with a second provider using a declared profile.
-peerhub ask cc "Explain the Core Peer, Stream, Record and Offset flow" --stream learning --request-id learning-001 --profile cc.standard --json
+peerhub ask <peer> "Explain the Core Peer, Stream, Record and Offset flow" --stream learning --request-id learning-001 --profile <profile> --json
 
 # Inspect stored profile measurements and installed model catalogs.
 peerhub profile stats
@@ -161,7 +161,7 @@ Builtin provider names are `cx/codex`, `cc/claude` and `ag/agy`, and the API pee
 
 `--writable` is off by default. It maps to cc `--permission-mode acceptEdits`, cx `-s workspace-write` (default `-s read-only`), and ag `--mode accept-edits`. Because the `agy` CLI does not enforce a read-only sandbox when `--mode accept-edits` is omitted, native `ag` execution fails closed pre-spawn unless `--writable` is explicitly passed (`#140`). cx resume passes `-c sandbox_mode="workspace-write"` (default `read-only`) because resume does not accept `-s`; writable mode is therefore part of the session binding, and changing it starts a fresh generation.
 
-Quota is collected separately from diagnostics. The default peers are shown in `peerhub observation refresh --peers cx cc ag`. Unmeasured values remain `UNKNOWN` or another explicit evidence state, and expired measurements become `STALE`.
+Quota is collected separately from diagnostics. Observation refresh defaults to `cx`, `cc`, and `ag`. Unmeasured values remain `UNKNOWN` or another explicit evidence state, and expired measurements become `STALE`.
 
 CLI dispatch for ag, cx and cc default accounts attempts a refresh when quota is missing or older than 15 minutes and waits at most one second for it.
 
@@ -281,7 +281,7 @@ colour while retaining supported cursor controls.
 
 ## API peers: ca, oa and ga
 
-`ca` (the Claude API), `oa` (the OpenAI Responses API) and `ga` (the Gemini API) answer one text question per ask. Use them for votes, text reviews and documentation checks when the text fits in the prompt, so that the subscription pools of cc, cx and ag are kept for work with tools and files. They are paid from API credits, not from a subscription pool: they have no POOLS row, and `diag readiness`, `observation refresh` and the accounts leave them out.
+`ca` (the Claude API), `oa` (the OpenAI Responses API) and `ga` (the Gemini API) answer one text question per ask. They spend API credits and have no subscription pool in `diag readiness`, `observation refresh` or the accounts view.
 
 Can PeerHub read the credit balance? No. None of the three APIs gives the balance to the login or key that PeerHub uses. The Claude cost and usage reports need an admin key and report spend, not the balance. The OpenAI cost report needs a key with a usage scope, and the credit grants are readable in the browser only. For a Gemini API key no balance endpoint is known. Read the balance in the console of each provider: the Claude Console, the OpenAI Platform and Google AI Studio. What the account-side answers mean and where to read the balance by hand: [API credits](docs/api-credits.md).
 
@@ -293,12 +293,10 @@ Setup:
 - An API key in the environment is visible to every peer process that PeerHub starts, except that an account-bound cc or cx peer gets no `OPENAI_*` variable ([accounts](docs/accounts.md)). With the Codex and agy CLIs logged in with an account, an invalid key in the environment did not change the answer (historical measurement with codex-cli 0.169.0 and agy 1.5.9; this does not tell "ignored" from "tried, then fell back"). Set the keys only where the API peers are used.
 
 ```powershell
-peerhub ask ca --query-file review.md --profile ca.effort                        # its own stream: peer:ca:<request-id>
-peerhub ask oa --query-file review.md --stream vote-oa-001 --profile oa.standard
-peerhub ask ga --query-file review.md --stream vote-ga-001 --profile ga.standard
+peerhub ask <peer> --query-file review.md --stream review-001 --profile <profile>
 ```
 
-Profiles: `ca.standard` (claude-haiku-5-5), `ca.effort` (claude-sonnet-5-5), `ca.deepthink` (claude-opus-5-5), `oa.standard` (gpt-6-luna), `oa.effort` (gpt-6.1-sol), `oa.deepthink` (gpt-6-astra), `ga.standard` (gemini-3.5-flash-lite), `ga.effort` (gemini-3.6-flash); `peerhub explain ca.standard` shows a card. `ga` has no deep profile: use a stronger model with `--model <id>` when the key has quota for it. `--model` must match `^claude-[a-z0-9.-]{1,64}$` for `ca`, `^gpt-[a-z0-9.-]{1,64}$` for `oa` and `^gemini-[a-z0-9.-]{1,64}$` for `ga`. A custom peer uses `--adapter ca`, `--adapter oa` or `--adapter ga`.
+`peerhub profile list` shows current API profiles and `peerhub explain <profile>` shows an individual card. With `--model`, the ID must match `^claude-[a-z0-9.-]{1,64}$` for `ca`, `^gpt-[a-z0-9.-]{1,64}$` for `oa` and `^gemini-[a-z0-9.-]{1,64}$` for `ga`. A custom peer uses `--adapter ca`, `--adapter oa` or `--adapter ga`.
 
 What they can and cannot do:
 
@@ -354,10 +352,10 @@ To continue an active multi-turn conversation with the same vendor session:
 
 ```powershell
 # Turn 1: Initial prompt on a dedicated stream
-peerhub ask cx "Explain the store schema" --stream convo-01 --request-id turn-001
+peerhub ask <peer> "Explain the store schema" --stream convo-01 --request-id turn-001
 
 # Turn 2: Continue using the native session
-peerhub ask cx "Now show an append example" --stream convo-01 --request-id turn-002
+peerhub ask <peer> "Now show an append example" --stream convo-01 --request-id turn-002
 ```
 
 The Bridge retains up to 20 non-tombstoned sessions per peer/Stream and expires
@@ -375,8 +373,8 @@ To create another generation on the same Stream, then return to the first
 session, copy its full handle from the first result:
 
 ```powershell
-peerhub ask cx "Start another conversation with Stream context" --stream convo-01 --request-id turn-003 --fresh
-peerhub ask cx "Continue the first conversation" --stream convo-01 --request-id turn-004 --session <handle-from-turn-001>
+peerhub ask <peer> "Start another conversation with Stream context" --stream convo-01 --request-id turn-003 --fresh
+peerhub ask <peer> "Continue the first conversation" --stream convo-01 --request-id turn-004 --session <handle-from-turn-001>
 ```
 
 Exact reuse includes intervening eligible Records, including the other
@@ -393,7 +391,7 @@ When a turn encounters a timeout, silence abort, or disconnect, the stream may e
 peerhub diag health --stream convo-01
 
 # Recover: include a short summary of the committed context in the new prompt
-peerhub ask cx "Context: We reviewed the Core schema; Peer, Stream, Record and Offset are the four primitives. Next, show an append example." --stream convo-02 --request-id rec-001
+peerhub ask <peer> "We reviewed the Core schema. Next, show an append example." --stream convo-02 --request-id rec-001
 ```
 
 A fresh stream cannot see the old stream's records. Replace the example context
@@ -418,7 +416,7 @@ peerhub diag running
 # Per-pool spend/hold/rest/blocked with target %/h until reset (stored observations only)
 peerhub diag --plan
 
-# Spread parallel work over the least quota: peerhub explain parallel-quota
+# Rank eligible pools by 7D PACE for parallel work: peerhub explain parallel-quota
 ```
 
 ### Upgrade
@@ -483,6 +481,7 @@ Observations are evidence, not policy: profile model and effort definitions requ
 ## Doc map
 
 See the [documentation map](docs/index.md) for all documentation.
+See the [usage and feedback loop](docs/feedback-loop.md) for policy, dispatch decisions and how to report what you learn.
 
 ## Limitations
 

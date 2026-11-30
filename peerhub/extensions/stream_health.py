@@ -12,6 +12,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
+from peerhub.core.shell import format_shell_command
+
 VERDICTS = ("OK", "HEAVY", "DRIFTED", "TAINTED", "UNKNOWN")
 
 
@@ -106,9 +108,21 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
             facts["peer_id"] = peer
         if peer is None:
             return unknown
+        closure_action = None
+        if {"bridge_evidence", "bridge_claims"} <= tables:
+            from peerhub.extensions.bridge_recovery import stranded
+            generation = Path(db_path).resolve().parent / "workspace.generation"
+            blocked = stranded(conn, stream_id, peer, generation.read_text(encoding="utf-8")) if generation.is_file() else None
+            if blocked is not None:
+                record = blocked["record_id"]
+                selector = [f"--stream={stream_id}"] if stream_id.startswith("-") else ["--stream", stream_id]
+                closure_action = format_shell_command(["peerhub", "--db", str(Path(db_path).resolve()), "monitor", "abandon",
+                                                       *selector, "--ask", record])
+                facts.update(record_id=record, delivery_id=blocked["delivery_id"])
+                unknown = {"verdict": "TAINTED", "reasons": ["blocked_uncertain"], "action": closure_action, "facts": facts}
         kind = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone() if "peers" in tables else None
         if (kind["adapter_ref"] if kind else peer) in API_TARGETS:
-            return {**unknown, "reasons": ["stateless_peer"]}
+            return unknown if closure_action else {**unknown, "reasons": ["stateless_peer"]}
         session = (conn.execute("SELECT session_handle, session_generation, state FROM bridge_session_history "
                                 "WHERE stream_id=? AND peer_id=? ORDER BY last_seen DESC, session_generation DESC LIMIT 1",
                                 (stream_id, peer)).fetchone() if "bridge_session_history" in tables else None)
@@ -144,6 +158,9 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
     if facts["head_at_last_turn"] and facts["head_now"] and facts["head_at_last_turn"] != facts["head_now"]:
         reasons.append("head_moved")
     verdict, action = _verdict(reasons)
+    if closure_action:
+        reasons.insert(0, "blocked_uncertain")
+        verdict, action = "TAINTED", closure_action
     return {"verdict": verdict, "reasons": reasons, "action": action, "facts": facts}
 
 

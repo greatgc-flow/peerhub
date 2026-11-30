@@ -79,7 +79,7 @@ use `peerhub record read --stream <stream> --json`.
 **Votes and reviews in one command**
 
 ```powershell
-peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.argon --class review --batch-id ID --max-parallel n --responses
+peerhub batch run --prompt-file review.md --to <peer-a>:<profile-a> --to <peer-b>:<profile-b> --class review --batch-id ID --max-parallel n --responses
 ```
 
 Each `--to PEER[:PROFILE]` becomes one fresh read-only task (task ID = the profile, else the peer) in its own empty
@@ -171,7 +171,7 @@ Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepth
    (formatting), `effort` (writing) or `deepthink` (technical claims); code = `effort`, escalate to
    `deepthink`; review = `deepthink` from an independent reviewer; design/debate = `deepthink` or an explicit top.
 2. Drop candidates with any applicable pool that has stale evidence (regardless of `STATE` shown, since a stale pool can display `low` or `fast`; check `AGE` and the `PEERS` `(aged)` tag) or is `?`, `aged`, `reset`, or under 5% LEFT, and prefer candidates without a `fast` pool (see `peerhub monitor`).
-3. Break ties across pool families by the highest `LEFT% / max(days_to_reset, 0.2)`. For a parallel wave, follow the [parallel wave procedure](#parallel-work-over-the-least-quota) and use the lowest 7D PACE first.
+3. Break ties across pool families by the highest `LEFT% / max(days_to_reset, 0.2)`. For a parallel wave, follow the [parallel wave procedure](#rank-eligible-pools-by-7d-pace-for-parallel-work) and use the lowest 7D PACE first.
 
 `ag.argon` and Flash draw from the same Gemini windows, `G-5H` and `G-7D`,
 shown in `peerhub diag --plan`. The legacy `A-7D` window shows `n/a` when omitted from a complete report.
@@ -199,18 +199,20 @@ under CPU pressure. Low RAM keeps bounded protection when other asks are active.
 
 If a provider throttles, reduce concurrency; do not reroute the same work to another peer.
 
-### Parallel work over the least quota
+<a id="parallel-work-over-the-least-quota"></a>
 
-Rule H ranks candidates for a single ask. Use the stored quota facts to order the pools and the load line to size the wave.
+### Rank eligible pools by 7D PACE for parallel work
 
-1. `peerhub diag --plan` shows pools from stored evidence and the `load:` line with active asks by peer and quota pool, free RAM, and CPU load and logical cores, sampled now. With `--json`, read the `load` object. `peerhub monitor` is the human screen. Use `spend` pools first, then `hold`. Missing or over-15-minute evidence can leave a pool unknown or stale. If refreshing it could change your choice, run `peerhub observation refresh --peers PEER ...`, then read the plan again. See [probe costs](implementation/OBSERVATION_PROBES.md) for when agy can consume model tokens.
-   A parent-limited child uses effective quota and time to reset for its displayed `BUDGET%/h`. Advice ranks the pool's own action, its effective parent action, and applicable gates for the same profile on the same account in order of `spend`, `hold`, `rest`, and `blocked`. The most restrictive action wins. A fresh zero for a shared pool can gate other configured pools on the same account even when another reporter supplied the displayed reading. When a gate wins, the reason and JSON `binding` name its pool, and an exhausted gate reports `gate: <pool> out`. A stale zero keeps its own refresh reason. It contributes no gate to another window, as with unknown and absent windows. In JSON, floats are rounded to two decimals; `target_pct_per_hour`, `left_pct`, `pace_pt` and `resets_in_seconds` describe the child's own window, `health` carries the pool's own state (with effective pace and reset after any scoped weekly parent cap), and `action` carries the effective gated action.
+Read owner exclusions first, then freshness and each profile card’s use and avoid guidance. Compare PACE among candidates that fit the task. The plan prints facts in pool group, then profile id order.
+
+1. `peerhub diag --plan` shows pools from stored evidence and the `load:` line with distinct active asks by peer, in-flight counts for each pool, free RAM, and CPU load and logical cores, sampled now. With `--json`, read the `load` object. `peerhub monitor` is the human screen. Use `spend` pools first, then `hold`. Missing or over-15-minute evidence needs a refresh before use. A pool’s own freshness limit can expire sooner. To refresh a candidate, run `peerhub observation refresh --peers <peer>`, then read the plan again. See [probe costs](implementation/OBSERVATION_PROBES.md) for when agy can consume model tokens.
+   A parent-limited child uses effective quota and time to reset for its displayed target to reset (%/h). The displayed action reflects the most restrictive applicable window for the same profile and account, from `spend` through `hold`, `rest` and `blocked`. A fresh zero for a shared pool can gate other configured pools on the same account even when another reporter supplied the displayed reading. When a gate wins, the reason and JSON `binding` name its pool, and an exhausted gate reports `gate: <pool> out`. A stale zero keeps its own refresh reason. It contributes no gate to another window, as with unknown and absent windows. In JSON, floats are rounded to two decimals; `target_pct_per_hour`, `left_pct`, `pace_pt` and `resets_in_seconds` describe the child's own window, `health` carries the pool's own state (with effective pace and reset after any scoped weekly parent cap), and `action` carries the effective gated action.
 2. Order usable pools by 7D PACE, lowest first; rank a family by its 7D parent; 5H only gates; skip pools under 5% and `fast` pools. Short windows that have reset show their own refresh advice. They contribute no weekly gate. JSON rows also include profiles, age_seconds, ttl_seconds, fast, family, and parent. A profile listed under several pools spends each of them.
 3. Split into independent tasks (no shared files, one workspace per writer, ag a private empty one), the lowest tier that fits, one fresh ask each with facts inline, a different model per vote.
 4. Start with the usable pools in order. Choose `n` based on their quota and the available machine resources, then run `peerhub batch run tasks.json --batch-id ID --max-parallel n`.
 5. After each wave, refresh only the providers whose pools you used or whose freshness could change the next launch. For a wave that used only Codex, run `peerhub observation refresh --peers cx` if you need a fresh reading. Read `peerhub diag --plan` again to check the next wave. Keep a margin for in-flight spend the readings do not show yet. A task refused for quota is reported per task and the rest of that manifest still runs. The same batch ID replays settled tasks. Drop pools that turn `rest` or `blocked` and defer if no usable pools remain.
    Parallel ag asks were seen to spike G-5H, so watch G-5H after each wave.
-   The load line lists in-flight counts for pools with applicable table rows. Its
+   The load line counts asks owned by another caller once, even if they use several pools. Its
    `in-flight n/a pools:` clause lists other mapped in-flight pools, with `+K` for any names
    beyond the display limit. Leave margin for in-flight and unmapped asks. JSON `load.by_pool` includes all mapped pools.
 6. After an uncertain ask, check `peerhub diag running` and `peerhub diag health --stream STREAM`, then reconcile the workspace before retrying.

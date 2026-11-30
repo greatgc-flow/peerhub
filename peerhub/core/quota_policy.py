@@ -12,6 +12,7 @@ LOW_QUOTA_FRACTION = 0.10  # a pool with this fraction left or less is LOW in th
 QUOTA_TTL_SECONDS = 300  # a quota reading is STALE (gray) at this age; the monitor refreshes before it, see MONITOR_REFRESH_LEAD_SECONDS
 PLAN_SPEND_PACE_PT = 10.0  # spend at or below the negative threshold
 PLAN_REST_PACE_PT = 20.0  # rest strictly above the positive threshold
+PLAN_MIN_CLASS_SAMPLES = 5  # finished asks of one class before displaying its usable rate
 PACE_BAND_ROUNDING_DIGITS = 9  # suppress floating-point noise in band comparisons only
 PACE_DECIMALS = 2  # displayed PACE digits: one step is ~10 min of a 7-day window (one digit was ~1h41m)
 
