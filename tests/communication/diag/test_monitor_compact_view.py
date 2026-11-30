@@ -83,8 +83,8 @@ def _solo(frame, drop=":G-7D", **kw):
 
 
 def test_pool_screen_layout_state_precedence_and_retired_reset(compact_frame):
-    # G4: POOLS uses the shared columns and includes the nonbinding short window.
-    screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=100)
+    # G4: POOLS uses the shared columns and includes the nonbinding short window. 0.29.2: FAMILY needs the 24-cell bar.
+    screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=120)
     assert screen.splitlines()[1] == "PeerHub Monitor 2026-11-08 10:48Z | DB:discovered | quota age 9m"
     assert "/work/.peerhub/core.db" not in screen
     assert "next: peerhub observation refresh" in screen
@@ -104,7 +104,7 @@ def test_pool_screen_layout_state_precedence_and_retired_reset(compact_frame):
         assert old not in screen
 
 
-@pytest.mark.parametrize("width", [80, 100])
+@pytest.mark.parametrize("width", [80, 120])
 @pytest.mark.parametrize("view,unicode_mode", [("plain", False), ("rich", True)])
 @pytest.mark.parametrize("pace,expected", [(19.4, "+19.40"), (-12.4, "-12.40"), (0, "0.00"), (-.1, "-0.10")])
 @pytest.mark.parametrize("aged", [False, True])
@@ -117,7 +117,7 @@ def test_compact_pace_cells_keep_signed_measurement_for_aged_rows(
     screen = _solo(compact_frame, width=width, view=view, unicode=unicode_mode)
     header = _header(screen)
     assert header.index("PACE(pp)") < header.index("EXH/RESET")
-    if width == 100 or "FAMILY" in header:
+    if width == 120 or "FAMILY" in header:
         assert header.index("EXH/RESET") < header.index("FAMILY")
     assert expected in _row(screen, "G-5H").split()
     assert left(.8) in _row(screen, "G-5H")
@@ -158,7 +158,7 @@ def test_exact_reset_hides_short_window_without_weekly_parent(compact_frame, wid
     assert "G-5H" not in screen and "PACE(pp)" not in screen
 
 
-@pytest.mark.parametrize("width", [60, 70])
+@pytest.mark.parametrize("width", [60, 70, 80])
 def test_narrow_pool_table_keeps_pace_and_quota_facts(compact_frame, width):
     row = compact_frame["groups"]["capacity"]["data"]["observations"][3]
     anchor_pool(row, NOW, 5)
@@ -167,8 +167,11 @@ def test_narrow_pool_table_keeps_pace_and_quota_facts(compact_frame, width):
     assert left(.8) in pool and "ok" in pool.split()
     cells = pool.split()
     header = _header(screen)
-    assert POOL_MARGIN_COLUMN in header
-    assert cells[cells.index("+5.00") + 1].startswith("-")
+    assert "+5.00" in cells and "PACE(pp)" in header
+    # 0.29.2: MARGIN goes before EXH/RESET, and both before PACE
+    assert (POOL_MARGIN_COLUMN in header) == (width >= 80) and ("EXH/RESET" in header) == (width >= 70)
+    if POOL_MARGIN_COLUMN in header:
+        assert cells[cells.index("+5.00") + 1].startswith("-")
     assert any(cell.endswith("/1h!") for cell in cells) == ("EXH/RESET" in header)
     assert all(cell_width(line) <= width for line in screen.splitlines())
 
@@ -240,11 +243,13 @@ def test_compact_legend_explains_states_and_fits_width(compact_frame, view, unic
     # M9/G8: both modes render the shared quota legend.
     legend = "ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | aged stale | reset passed | n/a plan no longer reports it (diag quota may keep an older value) | ? unknown"
     screen = render_grouped_frame(compact_frame, view=view, unicode=unicode_mode, width=width)
-    assert "ok enough" not in screen and POOL_LEGEND in " ".join(screen.split())
+    # 0.29.2: the POOL legend goes with the MARGIN column (gone at 48 columns)
+    assert "ok enough" not in screen
+    assert (POOL_LEGEND in " ".join(screen.split())) == (POOL_MARGIN_COLUMN in _header(screen).split()) == (width > 48)
     expanded = render_grouped_frame(compact_frame, view=view, unicode=unicode_mode, width=width, expand=True)
     flat = " ".join(expanded.split())
     assert (legend if view == "plain" else legend.replace(" | ", " · ")) in flat  # the rich view's separator
-    assert POOL_LEGEND in flat
+    assert (POOL_LEGEND in flat) == (width > 48)
     assert "the header time is the snapshot time" in flat
     assert "precedence:" not in screen
     assert all(cell_width(line) <= min(99, width - 1) for line in screen.splitlines())
@@ -300,17 +305,16 @@ def test_width_and_narrow_path_never_cut_numbers(compact_frame, width):
     compact_frame["configured_profiles"][0]["profile"] = "ag." + "long" * 60
     screen = render_grouped_frame(compact_frame, width=width, unicode=False)
     assert all(cell_width(line) <= width for line in screen.splitlines())
-    # #374: the footer with "details: --expand" left the compact frame; below 26 columns POOLS keeps POOL and STATE
-    # whole (LEFT drops as a column, never as a cut number).
+    # #374: the footer with "details: --expand" left the compact frame. 0.29.2: the bar is POOLS' first claim, so on
+    # the narrowest terminals POOLS keeps the pool name and the bar whole; LEFT drops as a column, never as a cut number.
     head = re.escape(FRAME_SECTIONS["pools"])
     pools = re.split(rf"\n(?:-- )?{head} ", screen, maxsplit=1)[1]  # P21: rich with ASCII glyphs draws a rule
     pools = pools.split("\nPACE(pp)=", 1)[0]
     hidden = re.search(r"(?m)^\+(\d+) pools", pools)
-    if width == 20:
-        assert {left(0) + "!", left(.01) + "!"} <= set(pools.split())
-        assert hidden and int(hidden[1]) == 6 - 3  # three visible rows, including their wrapped lines
+    if "LEFT" in pools.splitlines()[0].split():
+        assert left(.55) in pools and (left(.89) in pools or hidden)  # G4: LEFT stays whole.
     else:
-        assert left(.55) in pools and (left(.89) in pools or hidden)  # G4: LEFT stays.
+        assert width < 40 and "%" not in pools and not hidden  # every row fits: the name and the bar
     if width < 48:
         assert "PEER  POOL" not in screen  # labelled vertical pool rows on narrow terminals
 
@@ -597,11 +601,15 @@ def test_compact_and_expand_each_keep_their_pool_order(compact_frame):
 COMPACT_COLUMNS = ["STATE", "LEFT", "PACE(pp)", POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY"]
 
 
-@pytest.mark.parametrize("width", [40, 60, 80, 100])
-def test_g_pools_columns_drop_in_order_after_the_core_columns(compact_frame, width):
+@pytest.mark.parametrize("width", [40, 60, 80, 100, 120])
+def test_g_pools_columns_drop_static_facts_first(compact_frame, width):
     screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=width)
-    columns = _header(screen).partition("STATE")[2].removesuffix(POOLS_USE_FIRST_HINT).split()
-    assert columns == COMPACT_COLUMNS[1:len(columns) + 1] and len(columns) >= 2
+    columns = _header(screen).split()[2:]
+    columns = columns[:-len(POOLS_USE_FIRST_HINT.split())] if _header(screen).endswith(POOLS_USE_FIRST_HINT) else columns
+    # 0.29.2: display order kept; FAMILY, MARGIN, EXH/RESET, PACE(pp), STATE and LEFT go in that order
+    drop_order = ["FAMILY", POOL_MARGIN_COLUMN, "EXH/RESET", "PACE(pp)", "STATE", "LEFT"]
+    assert columns == [column for column in COMPACT_COLUMNS if column in columns]
+    assert set(columns) == set(drop_order[len(drop_order) - len(columns):]) and "LEFT" in columns
     assert f"{left(.55)} ~9m" in " ".join(screen.split())  # M9 badge stays with LEFT
     assert "Columns omitted" not in screen
 
@@ -647,10 +655,10 @@ def test_expand_and_compact_keep_the_column_priority_order(compact_frame):
     expanded = render_grouped_frame(compact_frame, view="plain", unicode=False, width=140, expand=True)
     header = next(line for line in expanded.splitlines() if line.startswith("PEER "))
     assert header.split()[2:2 + len(COMPACT_COLUMNS)] == COMPACT_COLUMNS  # G4
-    compact = _header(render_grouped_frame(compact_frame, view="plain", unicode=False, width=100))
+    compact = _header(render_grouped_frame(compact_frame, view="plain", unicode=False, width=120))
     assert compact.partition("STATE")[2].removesuffix(POOLS_USE_FIRST_HINT).split() == COMPACT_COLUMNS[1:]  # STATE directly after POOL (#374 F5)
 
 
 def test_wide_pools_table_keeps_every_column_and_prints_no_omission(compact_frame):
-    screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=100)
+    screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=120)  # 0.29.2: FAMILY from 110
     assert "Columns omitted" not in screen and "FAMILY" in _header(screen)

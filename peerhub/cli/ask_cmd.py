@@ -380,12 +380,14 @@ def run_ask(args: argparse.Namespace) -> int:
         if guidance_code:
             sid = result.get("stream_id") or getattr(args, "stream_id", None)
             denied = result.get("denied_actions")
-            ag_command_denied = (guidance_code == "ask_denied_empty" and isinstance(denied, list)
-                                 and "command" in denied and resolve_peer_kind(args.db, args.peer) == "ag")
+            ag_denied = (guidance_code == "ask_denied_empty" and isinstance(denied, list)
+                         and resolve_peer_kind(args.db, args.peer) == "ag")
+            ag_command_denied = ag_denied and "command" in cast(list[Any], denied)
+            ag_read_denied = ag_denied and "read_file" in cast(list[Any], denied)
             result["guidance"] = make_guidance_payload(guidance_code, db_path=args.db, stream_id=sid,
-                                                       ag_command_denied=ag_command_denied)
+                                                       ag_command_denied=ag_command_denied, ag_read_denied=ag_read_denied)
             guidance_entry = get_guidance(guidance_code, db_path=args.db, stream_id=sid,
-                                          ag_command_denied=ag_command_denied)
+                                          ag_command_denied=ag_command_denied, ag_read_denied=ag_read_denied)
     if isinstance(ask_id := result.get("requested_record_id"), str):
         from peerhub.cli.profile_stats import outcome_command
         result["outcome_command"] = outcome_command(ask_id, db=_explicit_db(args))  # how to record whether the result was used

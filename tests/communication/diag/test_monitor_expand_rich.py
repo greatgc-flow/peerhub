@@ -348,7 +348,7 @@ def test_quota_details_keep_notes_credits_and_accounts_and_name_dropped_columns(
     assert "cc.effort" in next(line for line in quota if " C-7D " in line)
     narrow = block(expand(detail_payload(), width=60), "capacity")
     assert next(line for line in narrow if "PEER POOL" in line).split()[:5] == ["PEER", "POOL", "STATE", "LEFT", "PACE(pp)"]
-    assert any("Columns omitted: age" in line for line in narrow)  # G4
+    assert any("Columns omitted: family age margin" in line for line in narrow)  # G4; 0.29.2: first dropped first
 
 
 def test_quota_details_take_their_colour_from_the_pool_colour():
@@ -511,7 +511,11 @@ def test_the_ascii_fallback_keeps_the_layout_with_ascii_decoration(width):
     if width == 100:
         assert "ctx #.... 106,137 of 1,000,000 model max (10%)" in screen and "ctx ----- 106,137 (window unknown)" in screen
         assert " gone: cc.fable activity-view | age 5m | high | a2" in lines
-    assert f"{A['fast']} fast" in " ".join(block(screen, "capacity")) and monitor_legend.POOL_LEGEND in " ".join(screen.split())  # G8 wraps the legend.
+    assert f"{A['fast']} fast" in " ".join(block(screen, "capacity"))
+    quota_head = next(line for line in block(screen, "capacity") if "PEER POOL" in line).split()
+    # G8 wraps the legend; 0.29.2: it goes with the MARGIN column (gone at 60 columns)
+    assert (monitor_legend.POOL_LEGEND in " ".join(screen.split())) == (monitor_legend.POOL_MARGIN_COLUMN in quota_head)
+    assert (monitor_legend.POOL_MARGIN_COLUMN in quota_head) == (width == 100)
     kept = expand(detail_payload(), unicode=False, width=width, text_encoding="utf-8")
     assert "결론: " in kept and "─" not in kept and "·" not in kept and "●" not in kept  # A5: text stays (cut at 60 columns)
     # the same layout line for line once the text has the same widths (without an encoding, Korean becomes `?`)
@@ -549,14 +553,16 @@ def test_a_bounded_height_keeps_the_top_and_ends_with_the_more_hint(width):
     assert unbounded[:len(whole) - 1] == whole[:-1] and unbounded[-1] == whole[-1] and len(unbounded) > len(whole)
     assert not any(line.startswith("ok enough") for line in whole) and any(line.startswith("ok enough") for line in unbounded)
     assert expand(payload, width=width, height=len(whole) + 1).splitlines() == whole
+    gap = any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in whole)  # 0.29.2: it goes with MARGIN
+    assert gap == (width > 60)
     for height in range(4, len(whole) + 1):
         screen = expand(payload, width=width, height=height)
         lines = screen.splitlines()
         assert len(lines) <= height - 1
         assert lines[:2] == whole[:2]
         shown = heads(screen)
-        if height == 5 + monitor_layout.FRAME_TRAILING_ROWS:
-            assert lines[-1].startswith(f"gap vs {PACE_GAP_BASELINE}")
+        if height == (5 if gap else 4) + monitor_layout.FRAME_TRAILING_ROWS:  # verdict, title, POOLS heading, row, gap
+            assert lines[-1].startswith(f"gap vs {PACE_GAP_BASELINE}" if gap else " cc C-7D ")
         else:
             assert "--expand | more" in screen
         assert shown == ORDER[:len(shown)]

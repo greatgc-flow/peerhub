@@ -15,6 +15,7 @@ from peerhub.core.connection import create_connection
 from peerhub.core.models import utc_now_iso
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors
+from peerhub.extensions.adapters.common import limit_reason
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
 from peerhub.extensions.schema_guard import refuse_future_schema
@@ -74,14 +75,23 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
                   "AND c.generation=d.claim_generation AND c.expires_at > (julianday('now') - 2440587.5) * 86400.0) AS live"
                   if {"stream_id", "peer_id", "generation", "expires_at"} <= claim_columns
                   and {"claim_generation", "stream_id", "peer_id"} <= columns else "0 AS live")
+    # a prompt not yet claimed into a delivery is still open while a live claim holds its stream for the peer
+    fields.append("EXISTS(SELECT 1 FROM bridge_claims c WHERE c.stream_id=r.stream_id "
+                  "AND c.peer_id=json_extract(r.targets_json,'$[0]') "
+                  "AND c.expires_at > (julianday('now') - 2440587.5) * 86400.0) AS stream_live"
+                  if {"stream_id", "peer_id", "expires_at"} <= claim_columns else "0 AS stream_live")
     if columns and "bridge_evidence" in tables:
         joins.append("LEFT JOIN bridge_evidence u ON u.seq=(SELECT seq FROM bridge_evidence WHERE delivery_id=d.delivery_id "
                      "AND kind='session_telemetry' ORDER BY seq DESC LIMIT 1)")
         joins.append("LEFT JOIN bridge_evidence t ON t.seq=(SELECT seq FROM bridge_evidence WHERE delivery_id=d.delivery_id "
                      "AND kind='terminal' AND certainty='TERMINAL' ORDER BY seq LIMIT 1)")
         fields.extend(("u.detail AS telemetry", "t.detail AS terminal"))
+        # the evidence a not-usable reply's cause is read from (reply_cause); NULL for a usable or open reply's cost
+        fields.extend(f"(SELECT detail FROM bridge_evidence WHERE delivery_id=d.delivery_id AND kind='{kind}' "
+                      f"ORDER BY seq DESC LIMIT 1) AS ev_{kind}" for kind in _CAUSE_EVIDENCE)
     else:
-        fields.extend(("NULL AS telemetry", "NULL AS terminal"))
+        fields.extend(("NULL AS telemetry", "NULL AS terminal", *(f"NULL AS ev_{kind}" for kind in _CAUSE_EVIDENCE)))
+    fields.append("d.certainty AS certainty" if "certainty" in columns else "NULL AS certainty")
     if "bridge_ask_pool_deltas" in tables and columns:
         joins.append("LEFT JOIN bridge_ask_pool_deltas p ON p.delivery_id=d.delivery_id")
         fields.extend(("p.delta_pp AS pool_delta_pp", "p.pool_id AS pool_id"))
@@ -108,6 +118,45 @@ def _timestamp(value: object) -> datetime | None:
     except (ValueError, OverflowError, OSError):
         pass
     return None
+
+
+_CAUSE_EVIDENCE = ("refusal_detected", "prespawn_failure", "runtime_error", "runtime_timeout", "processes_dead")
+REFUSED_CAUSES = ("no_delivery", "prespawn", "quota", "limit")  # the peer was not asked to work: no reply was spent
+FAILED_CAUSES = ("denied", "empty", "error", "quota", "config", "provider", "timeout", "process_lost", "no_result")
+_LIMIT_CAUSES = {"quota_exhausted": "quota", "usage_limit": "quota", "invalid_model": "config", "auth_failure": "config"}
+
+
+def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
+    """(state, cause) of one ask from stored evidence, derived when read so old rows classify too (R-reply-cause).
+
+    state is `usable`, `open`, `refused` (no peer spend: no delivery, a prespawn failure, a provider refusal before
+    work) or `failed`; cause is None for usable and open, else one of REFUSED_CAUSES or FAILED_CAUSES, first match wins.
+    A runtime error outranks `processes_dead`, which the reaper adds later to the same delivery."""
+    state = reply_state(row["terminal_at"], row["result"], row["live"])
+    if state != "failed":
+        return state, None
+    if row["delivery_id"] is None:
+        return ("open", None) if row["stream_live"] else ("refused", "no_delivery")
+    if row["ev_refusal_detected"] is not None:
+        reason = json_object(row["ev_refusal_detected"]).get("reason")
+        return "refused", "quota" if _LIMIT_CAUSES.get(str(reason)) == "quota" else "limit"
+    if row["ev_prespawn_failure"] is not None and row["certainty"] == "NOT_STARTED":
+        return "refused", "prespawn"
+    if row["terminal_at"] is not None:
+        stored = json_object(row["result"]) if isinstance(row["result"], str) else {}
+        reply = stored.get("response")
+        if not (isinstance(reply, str) and reply.strip()):
+            denied = json_object(row["terminal"]).get("denied_actions") or stored.get("denied_actions")
+            return "failed", "denied" if denied else "empty"
+        return "failed", "error"
+    if row["ev_runtime_error"] is not None:
+        error = json_object(row["ev_runtime_error"]).get("error")
+        return "failed", _LIMIT_CAUSES.get(limit_reason(str(error or "")) or "", "provider")
+    if row["ev_runtime_timeout"] is not None:
+        return "failed", "timeout"
+    if row["ev_processes_dead"] is not None:
+        return "failed", "process_lost"
+    return "failed", "no_result"  # started, no result and no claim: the caller or its process ended unrecorded
 
 
 def reply_state(terminal_at: object, result: object, live: object = False) -> str:
@@ -144,7 +193,7 @@ def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = 
                        mode=session.get("mode"), wall_seconds=elapsed / 1e9 if type(elapsed) is int and elapsed >= 0 else None,
                        **tokens, cache_read_pct=cache_share(tokens["cache_read_tokens"], tokens["prompt_tokens"]),
                        pool_delta_pp=row["pool_delta_pp"], pool_id=row["pool_id"], outcome=row["outcome"], measured_at=stamp,
-                       task_class=row["task_class"], reply=reply_state(row["terminal_at"], row["result"], row["live"]))
+                       task_class=row["task_class"], **dict(zip(("reply", "cause"), reply_cause(row))))
 
 
 def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -157,8 +206,13 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
     # the signal needs no mark: a usable reply counts unless the lead marked it rejected or retried
     usable = [r for r in rows if r.get("reply") == "usable" and r.get("outcome") not in ("rejected", "retried")]
     open_count = sum(r.get("reply") == "open" for r in rows)
-    finished = len(rows) - open_count
-    usable_deltas = [r["pool_delta_pp"] for r in rows if r.get("reply") != "open" and r.get("pool_delta_pp") is not None]
+    refused = [r for r in rows if r.get("reply") == "refused"]
+    finished = len(rows) - open_count - len(refused)  # a refusal spent no reply, so it is not a failure (R-reply-cause)
+    kept = {id(r) for r in usable}
+    failed_causes = Counter(r.get("cause") or "marked" for r in rows if r.get("reply") in ("usable", "failed")
+                            and id(r) not in kept)  # `marked`: a usable reply the lead marked rejected or retried
+    usable_deltas = [r["pool_delta_pp"] for r in rows if r.get("reply") in ("usable", "failed")
+                     and r.get("pool_delta_pp") is not None]
     return {
         "n": len(rows),
         "coverage_pct": {metric: 100 * len(values) / len(rows) if rows else None for metric, values in observed.items()},
@@ -168,7 +222,9 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "tokens_per_ask": {m: sum(observed[m]) / len(observed[m]) if observed[m] else None for m in TOKEN_METRICS},
         "pool_pct_per_accepted_answer": sum(deltas) / accepted if accepted and deltas else None,
         "outcomes": {outcome: outcome_counts[outcome] for outcome in ("unknown", *OUTCOMES)},
-        "replies": {"usable": len(usable), "failed": finished - len(usable), "open": open_count},
+        "replies": {"usable": len(usable), "failed": finished - len(usable), "open": open_count, "refused": len(refused)},
+        "failed_causes": dict(failed_causes.most_common()),
+        "refused_causes": dict(Counter(str(r.get("cause")) for r in refused).most_common()),
         "usable_pct": 100 * len(usable) / finished if finished else None,
         "pool_pct_per_usable_answer": sum(usable_deltas) / len(usable) if usable and usable_deltas else None,
     }
@@ -189,12 +245,13 @@ def usable_by_profile(db: str, *, now: datetime | None = None,
         summary = aggregate_profile(rows)
         replies = summary["replies"]
         finished = replies["usable"] + replies["failed"]
-        measured = [r["input_tokens"] for r in rows if r.get("reply") != "open" and r.get("input_tokens") is not None]
+        measured = [r["input_tokens"] for r in rows if r.get("reply") in ("usable", "failed")
+                    and r.get("input_tokens") is not None]
         # the input of every finished ask (failures cost too) per usable reply; an ask without telemetry counts at the
         # measured mean instead of zero, so missing telemetry cannot understate the cost
         cost = sum(measured) / len(measured) * finished / replies["usable"] if replies["usable"] and measured else None
         result.append(dict(profile=profile, n=finished, **replies, usable_pct=summary["usable_pct"],
-                           input_per_usable=cost))
+                           input_per_usable=cost, failed_causes=summary["failed_causes"]))
     return sorted(result, key=lambda item: (-item["n"], item["profile"]))
 
 

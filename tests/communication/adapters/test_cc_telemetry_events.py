@@ -47,7 +47,8 @@ def test_cc_rate_limit_event_keeps_usage_measured_and_shown():
     assert facts["reported"] == {"input_tokens": 2, "cache_read_input_tokens": 14180,
                                  "cache_creation_input_tokens": 10321, "output_tokens": 8}
     assert all(secret not in json.dumps(facts) for secret in ("sentinel", "five_hour", "allowed"))
-    assert _usage_row(facts) == "cc provider-reported tokens: 24,511 | sessions 1 with/0 without usage"
+    # 0.29.2: cc's cache reads (cache_read_input_tokens) give the cache share: 14,180 of 24,503 input tokens
+    assert _usage_row(facts) == "cc provider-reported tokens: 24,511 | sessions 1 with/0 without usage | cache 58%"
 
 
 def test_cc_result_without_usage_still_shows_unknown_tokens():

@@ -18,6 +18,14 @@ they do not claim new validation or publication evidence.
 - Monitor and `diag --plan`: a usable line per profile over 24 hours (usable rate, failed over finished asks, input per usable reply) for routing the next ask by cost per usable reply.
 - Monitor `--expand`: SESSIONS and USAGE are summarized per peer with the three most-used and heaviest sessions (the full list stays in `--json`), and the outcome syntax prints once below RECENT; about 160 lines instead of 371 on the shared store.
 - The plain-golden regeneration script takes `--all` for a deliberate view change.
+- Monitor: the pool bar is the highest-priority POOLS and QUOTA column. One declaration (`POOL_WIDTH_PRIORITY`) orders the width claims, so a narrowing terminal drops the most static facts first (FAMILY and its `use first` hint, AGE, the legend and gap lines, MARGIN, EXH/RESET, PACE, STATE, LEFT) until the pool name and the bar remain; the bar reaches 24 cells before FAMILY claims any width, and a column that does not fit leaves its width to the bar. Owner row R9 is restated from "drop columns from the right".
+- **Changed meaning:** `profile stats` separates refusals from failures. An ask that spent no reply (no delivery, a prespawn failure, a provider refusal before work) is `refused` (`replies.refused`, text column `REF`) and is no longer counted in `failed` or `usable_pct`. Every not-usable ask gets one cause, derived when read from stored evidence (`failed_causes`, `refused_causes`): `denied`, `empty`, `error`, `quota`, `config`, `provider`, `timeout`, `process_lost`, `no_result`; `no_delivery`, `prespawn`, `quota`, `limit`. The usable line names up to two failed causes per profile (`ag.argon 90% 1/10 (quota) 25k`) and drops them first when narrow.
+- USAGE: cc's cache share counts `cache_read_input_tokens`; the per-peer and heaviest-session lines wrap by whole fields instead of being cut at 60 columns; among equal ranks, the three heaviest or most-used sessions prefer a peer not yet shown.
+
+### Fixed
+
+- A provider quota refusal now gates the pool: when agy or another CLI reports a quota or usage limit with a relative reset (`Individual quota reached (Resets in 50m1s)`), `ask` records a zero-remaining reading of the profile's shortest covering pool, which `diag --plan` and the monitor show as blocked, and refuses later asks to a profile on that pool before any provider call (`quota_blocked`, exit 2) until the reset or a newer probe reading. On 2026-11-26 ten asks in an hour were refused by the provider one after another.
+- A new ask on a stream whose earlier turn is uncertain returns `blocked_uncertain` and stores no prompt. Before, each retry queued one more prompt behind the uncertain turn (12 orphan prompts in two seconds on 2026-11-29).
 
 ## [0.29.1] - 2026-11-30
 

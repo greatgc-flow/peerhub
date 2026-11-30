@@ -42,7 +42,7 @@ def test_aggregate_counts_usable_replies_and_marks_override_them() -> None:
         {"reply": "open", "outcome": "unknown", "pool_delta_pp": None},
     ]
     result = aggregate_profile(rows)
-    assert result["replies"] == {"usable": 2, "failed": 2, "open": 1}
+    assert result["replies"] == {"usable": 2, "failed": 2, "open": 1, "refused": 0}
     assert result["usable_pct"] == 50  # 2 usable of 4 finished asks; the open ask is not counted
     assert result["pool_pct_per_usable_answer"] == 4  # 8 pp over 2 usable answers
     assert result["outcomes"] == {"unknown": 3, "accepted": 1, "rejected": 1, "retried": 0}  # the marks themselves
@@ -62,7 +62,7 @@ def test_profile_stats_reports_usable_and_failed_replies_end_to_end(tmp_path: Pa
     capsys.readouterr()
     assert main(["--db", str(db), "profile", "stats", "--json"]) == 0
     row = next(r for r in json.loads(capsys.readouterr().out)["profiles"] if r["profile"] == "cx.standard")
-    assert row["n"] == 3 and row["replies"] == {"usable": 1, "failed": 2, "open": 0}
+    assert row["n"] == 3 and row["replies"] == {"usable": 1, "failed": 2, "open": 0, "refused": 0}
     assert row["usable_pct"] == pytest.approx(100 / 3)
     assert usable["response"] == "ok"
     assert main(["--db", str(db), "profile", "stats"]) == 0

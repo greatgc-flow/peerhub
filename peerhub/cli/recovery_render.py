@@ -58,6 +58,7 @@ def get_guidance(
     db_path: str | Path | None = None,
     stream_id: str | None = None,
     ag_command_denied: bool = False,
+    ag_read_denied: bool = False,
 ) -> GuidanceEntry | None:
     """Retrieve guidance entry by guidance code or result label, optionally instantiated with execution context."""
     canonical = _RESULT_GUIDANCE_CODES.get(code, code)
@@ -69,6 +70,12 @@ def get_guidance(
         purpose = (f"{step['purpose']}. If the task needs file reads, omit shell fallbacks and say "
                    '"use only your file read tool; if a file cannot be read, say so"')
         entry = replace(entry, recover=[dict(step, purpose=purpose), *entry.recover[1:]])
+    if ag_read_denied and canonical == "ask_denied_empty":
+        step = entry.recover[0]
+        purpose = (f"{step['purpose']}. A file read was denied: a path outside the ask's workspace (-w, which must be "
+                   "under agy trustedWorkspaces) or a binary or very large file; run from the folder that holds the "
+                   "files or pass the needed text inline")
+        entry = replace(entry, recover=[dict(step, purpose=purpose), *entry.recover[1:]])
     return _instantiate_entry(entry, db_path=db_path, stream_id=stream_id)
 
 
@@ -78,9 +85,11 @@ def make_guidance_payload(
     db_path: str | Path | None = None,
     stream_id: str | None = None,
     ag_command_denied: bool = False,
+    ag_read_denied: bool = False,
 ) -> dict[str, Any]:
     """Build additive top-level guidance dict for JSON responses."""
-    entry = get_guidance(code, db_path=db_path, stream_id=stream_id, ag_command_denied=ag_command_denied)
+    entry = get_guidance(code, db_path=db_path, stream_id=stream_id, ag_command_denied=ag_command_denied,
+                         ag_read_denied=ag_read_denied)
     if entry is None:
         return {}
     first_recover = entry.recover[0] if entry.recover else None

@@ -83,9 +83,13 @@ handle. The first delivery of a fresh session has no previous delivery and takes
 as they are, because the session starts at zero. A counter is unknown when either value is
 missing or the current value is lower, as can happen after compaction. `profile stats --class C` keeps only asks recorded with that task class (`ask --class`).
 Each ask also gets a reply state from its latest delivery: `usable` when the stored terminal reply is not empty and
-carries no error, `open` while a delivery without a result still holds a live claim, otherwise `failed` (an error, an
-empty reply, or an ask that ended without a result: a timeout, a refusal or a lost process). `replies` counts the three; `usable_pct` (text `OK%`) is usable
-replies over finished asks, where a reply the lead marked `rejected` or `retried` is not usable; and
+carries no error, `open` while a delivery without a result (or a prompt not yet delivered) still holds a live claim,
+`refused` when no reply was spent (no delivery, a prespawn failure, a provider refusal before work), otherwise `failed`.
+Each refused or failed ask has one cause, read from stored evidence (`refused_causes`: `no_delivery`, `prespawn`,
+`quota`, `limit`; `failed_causes`: `denied`, `empty`, `error`, `quota`, `config`, `provider`, `timeout`,
+`process_lost`, `no_result`, and `marked` for a usable reply the lead marked). `replies` counts the four states (text
+`REF` shows refusals); `usable_pct` (text `OK%`) is usable replies over usable plus failed (refusals are not counted),
+where a reply the lead marked `rejected` or `retried` is not usable; and
 `pool_pct_per_usable_answer` (text `POOL/OK`) divides the attributable pool points of finished asks by usable replies.
 So the lead marks only replies it did not use; `outcomes` still counts the marks themselves. Stats average each metric over asks with an attributable
 value. Zero counts toward coverage. Cache-read percentage divides the sum of per-ask

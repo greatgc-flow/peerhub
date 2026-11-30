@@ -133,7 +133,7 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
             {
                 "processed_status": "uncertain / blocked_uncertain",
                 "guidance_code": "ask_blocked_uncertain",
-                "meaning": "Earlier record ended in an uncertain state, blocking further progress on this stream.",
+                "meaning": "Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is not stored (prompt_stored: false).",
                 "safe_action": "Inspect stream via peerhub diag health --stream STREAM_ID. Abandon stream; start a new stream for subsequent work.",
             },
         ],
@@ -274,6 +274,28 @@ REGISTRY: dict[str, GuidanceEntry] = {
         exits=[
             {"code": 1, "context": "Session lost error (SessionLostError) when retained session continuity is broken."},
             {"code": 2, "context": "Selector syntax error, unsupported selector, conflicting flags, or session handle not found (session_unavailable status or invalid_arguments)."},
+        ],
+    ),
+    "quota_blocked": GuidanceEntry(
+        code="quota_blocked",
+        meaning="The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call.",
+        why="A provider quota refusal (`Individual quota reached (Resets in 50m)`) is recorded as a zero-remaining reading of the pool until its reset; every ask sent there before the reset would be refused again. Nothing was stored or started.",
+        recover=[
+            {
+                "argv": ["peerhub", "diag", "--plan"],
+                "purpose": "Pick a profile on a pool that is not blocked, or read when this one resets",
+                "prereqs": "None.",
+            },
+            {
+                "argv": ["peerhub", "observation", "refresh", "--peers", "PEER"],
+                "purpose": "Read the pool again; a newer probe reading replaces the refusal",
+                "prereqs": "The provider's quota probe works for the peer.",
+            },
+        ],
+        avoid="Do not retry the same profile before the reset; it spends nothing but delays the work.",
+        docs="docs/commands.md#ask",
+        exits=[
+            {"code": 2, "context": "A profile whose quota pool the provider refused, before its reset (quota_blocked), refused before any provider call."},
         ],
     ),
     "stream_heavy": GuidanceEntry(

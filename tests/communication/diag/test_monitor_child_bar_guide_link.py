@@ -130,8 +130,12 @@ def test_child_and_parent_bars_yield_then_grow_one_cell_at_a_time(unicode: bool)
     full, empty = ("█", "░") if unicode else ("#", ".")
     cfull, cempty = ("▬", "╌") if unicode else ("=", "-")
     lengths: list[int] = []
+    columns: list[int] = []
+    shown: list[int] = []
     for width in range(32, 145):
         screen = render(tree(), color=True, unicode=unicode, expand=True, width=width)
+        quota = next(line for line in ANSI_ESCAPE.sub("", screen).splitlines() if line.lstrip().startswith("PEER POOL"))
+        columns.append(len(quota.split()))  # QUOTA shows AGE, which both tables claim
         top = screen.split("\ngap vs ", 1)[0]
         child, parent = ANSI_ESCAPE.sub("", row(top, "C-5H")), ANSI_ESCAPE.sub("", row(top, "C-7D"))
         child_bar = re.findall(f"[{re.escape(cfull)}{re.escape(cempty)}]{{4,}}", child)
@@ -140,9 +144,17 @@ def test_child_and_parent_bars_yield_then_grow_one_cell_at_a_time(unicode: bool)
         assert len(child_bar) == len(parent_bar) <= 1, (width, child, parent)
         assert [len(bar) for bar in child_bar] == [len(bar) for bar in parent_bar]
         lengths.append(len(parent_bar[0]) if parent_bar else 0)
+        shown.append(len(parent.split()) and len(parent.strip()) - lengths[-1])  # the row's text beside the bar
         assert all(monitor_layout.cell_width(line) <= width - 1 for line in screen.splitlines())
-    assert lengths == sorted(lengths)
-    assert list(dict.fromkeys(lengths)) == [0, *range(monitor_format.BAR_CELLS, monitor_format.BAR_MAX_CELLS + 1)]
+    # 0.29.2: the bar is the first claim and takes the width left over; it yields only to a column that joins or to
+    # FAMILY showing more of its names (cells FAMILY claimed but could not fill go to the bar)
+    assert all(monitor_format.BAR_CELLS <= length <= monitor_format.BAR_MAX_CELLS for length in lengths)
+    for index in range(1, len(lengths)):
+        step = lengths[index] - lengths[index - 1]
+        assert step in (0, 1) or (step < 0 and (columns[index] > columns[index - 1] or shown[index] > shown[index - 1])), (
+            index + 32, lengths, columns)
+    assert set(lengths) == set(range(monitor_format.BAR_CELLS, monitor_format.BAR_MAX_CELLS + 1))
+    assert lengths[-1] == monitor_format.BAR_MAX_CELLS
 
 
 def test_expand_plain_quota_bar_distinguishes_child_from_parent() -> None:

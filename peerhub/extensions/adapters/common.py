@@ -176,3 +176,14 @@ def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: 
 
 def provider_excerpt(b: bytes, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
     return san.clean(decode_stderr(b), limit)
+
+
+def limit_reason(text: str) -> str | None:
+    """The refusal reason in a stored runtime error (`ag exited 1: ...`, `...; stderr: ...`), or None."""
+    for line in text.splitlines():
+        body = line.split(": ", 1)[1] if re.match(r"^(?:ag|cc|cx) exited", line) and ": " in line else line
+        for part in (body, body.rsplit("stderr: ", 1)[-1]):
+            found = classify_refusal_text(part) if part.strip() else None
+            if found is not None:
+                return str(found["reason"])
+    return None

@@ -7,7 +7,7 @@
  "R6": "PACE shows 0.00 for an unused window and uses two decimals.",
  "R7": "The RUNNING count equals the number of active asks.",
  "R8": "Expanded SESSIONS shows `uses N`.",
- "R9": "Narrow terminals drop columns from the right.",
+ "R9": "Narrow terminals drop POOLS columns by one priority: the more static a fact, the earlier it goes; the pool name and the bar stay last (owner, 2026-11-30).",
  "R10": "Confirmed dead workers release leases and clear gone alerts.",
  "R11": "An agy quota probe must spend zero model turns. The token guard rejects consumption.",
  "R12": "`peerhub diag --plan` is the AI view with pools, load and RAM.",

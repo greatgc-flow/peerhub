@@ -22,14 +22,14 @@ The table below maps actual result statuses (`result["status"]` returned by `pee
 
 ### `pending_earlier_record` Case Matrix
 
-When `peerhub ask` processes an earlier record instead of the requested prompt, it returns `pending_earlier_record` with exit 1. This does not by itself mean earlier work remains unfinished or uncertain: `processed_status` reports what happened to that earlier record during this cycle. The requested prompt remains queued. Guidance and safe recovery depend on that earlier outcome:
+When `peerhub ask` processes an earlier record instead of the requested prompt, it returns `pending_earlier_record` with exit 1. This does not by itself mean earlier work remains unfinished or uncertain: `processed_status` reports what happened to that earlier record during this cycle. The requested prompt remains queued, except behind an uncertain earlier record, where a new request's prompt is not stored (`prompt_stored: false`). Guidance and safe recovery depend on that earlier outcome:
 
 | Earlier `processed_status` | Guidance Code | Meaning | Safe Action |
 |---|---|---|---|
 | `delivered / recovered_terminal` | (none) | Earlier record delivered successfully; prompt was queued behind it and remains unexecuted in this cycle. | Retry peerhub ask on the same stream with the same request-id, prompt, binding and selector to advance the queued prompt; compatible retained sessions can be reused. |
 | `not_executed` | `ask_refusal` | Earlier record was refused by the provider (quota, auth, invalid model). | Inspect quota via peerhub diag quota or verify profile configuration. |
 | `failed_not_started` | `ask_prompt_too_large / ask_launch_failed / ask_delivery_failed` | Earlier record failed before execution started (prompt limit, missing executable or pre-spawn policy check). | For ask_prompt_too_large, split the prompt under the limit, or for an ag argv limit (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) use cc/cx on a separate stream, with a new request-id; otherwise inspect provider binary and PATH configuration via peerhub diag health. |
-| `uncertain / blocked_uncertain` | `ask_blocked_uncertain` | Earlier record ended in an uncertain state, blocking further progress on this stream. | Inspect stream via peerhub diag health --stream STREAM_ID. Abandon stream; start a new stream for subsequent work. |
+| `uncertain / blocked_uncertain` | `ask_blocked_uncertain` | Earlier record ended in an uncertain state, blocking further progress on this stream; a new request's prompt is not stored (prompt_stored: false). | Inspect stream via peerhub diag health --stream STREAM_ID. Abandon stream; start a new stream for subsequent work. |
 
 ## Guidance Registry & Outcome Codes
 
@@ -62,6 +62,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `invalid_manifest` | 1 | Batch validation failed before any worker was launched. | `peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run` (Correct the reported validation error and validate the manifest) | Do not change the batch identifier to bypass an uncertain earlier execution. |
 | `peer_not_found` | 1 | The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter). | `peerhub peer list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `profile_config_error` | 1 | The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry. | `peerhub profile list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `quota_blocked` | 2 | The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call. | `peerhub diag --plan` (Pick a profile on a pool that is not blocked, or read when this one resets) | Do not retry the same profile before the reset; it spends nothing but delays the work. |
 | `request_rejected` | 2 | An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent. | `peerhub explain PROFILE` (Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask) | Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery. |
 | `schema_version_error` | 6 | The selected store uses an unsupported schema version. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
@@ -332,6 +333,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub profile list`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+
+#### `quota_blocked`
+
+- **Exit Code**: 2
+- **Meaning**: The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call.
+- **Why**: A provider quota refusal (`Individual quota reached (Resets in 50m)`) is recorded as a zero-remaining reading of the pool until its reset; every ask sent there before the reset would be refused again. Nothing was stored or started.
+- **Safe Recovery Actions**:
+  1. `peerhub diag --plan`: Pick a profile on a pool that is not blocked, or read when this one resets (Prerequisites: None.)
+  2. `peerhub observation refresh --peers PEER`: Read the pool again; a newer probe reading replaces the refusal (Prerequisites: The provider's quota probe works for the peer.)
+- **Avoid**: Do not retry the same profile before the reset; it spends nothing but delays the work.
+- **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
 #### `request_rejected`
 

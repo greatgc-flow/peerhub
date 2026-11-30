@@ -222,7 +222,7 @@ def test_bounded_frame_evicts_gap_with_pools(expand: bool) -> None:
 
 
 @pytest.mark.parametrize("view", ["rich", "plain"])
-@pytest.mark.parametrize("width", [84, 120])  # 84: clear of the widths where FAMILY yields its count to the bar
+@pytest.mark.parametrize("width", [104, 120])  # 104: FAMILY (after the 24-cell bar, 0.29.2) cuts its names to +N
 def test_g_same_columns_and_cell_text_in_pools_and_quota(view: str, width: int) -> None:
     pool = "G-7D"
     data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.neon": [pool], "ag.quality": [pool]})
@@ -239,6 +239,7 @@ def test_g_same_columns_and_cell_text_in_pools_and_quota(view: str, width: int) 
         assert any("ag.neon" in cell for cell in quota)
     else:
         assert any(re.search(r" \+\d+$", cell) for cell in quota)
+    assert len(quota[1]) >= monitor_format.BAR_MIDDLE_CELLS  # FAMILY claims width only after the bar's middle stage
     for screen in (compact, expanded):
         assert all(name in screen for name in ("STATE", "LEFT", "PACE(pp)", "EXH/RESET", "FAMILY"))
         assert "RESET-IN" not in screen and "REM " not in screen
@@ -337,28 +338,29 @@ def test_m5_packaged_neon_profile_appears_in_both_tables(monkeypatch: pytest.Mon
     assert len(rows) == 2 and all(any(shown in cell for cell in cells) for cells in rows)
 
 
-def test_g_width_ladder_drops_details_but_keeps_core_columns() -> None:
+def test_g_width_ladder_drops_static_details_first_alike_in_both_tables() -> None:
     data = frame(reading("ag", "G-7D", .17, 3.8), profiles={"ag.neon": ["G-7D"]})
+    margin = monitor_legend.POOL_MARGIN_COLUMN
+    drop_order = ("FAMILY", "AGE", margin, "EXH/RESET", "PACE(pp)", "STATE", "LEFT")  # first dropped first (0.29.2)
     seen: set[str] = set()
-    margin_only = False
+    pair_only = False
     for width in range(36, 221):
         screen = mv.render_grouped_frame(data, view="plain", width=width, expand=True)
-        compact = next(line for line in screen.splitlines() if line.startswith("POOLS "))
-        quota = next(line for line in screen.splitlines() if line.startswith("PEER POOL"))
-        for column in ("STATE", "LEFT", "PACE(pp)", monitor_legend.POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY"):
-            assert (column in compact) == (column in quota)
+        compact = next(line for line in screen.splitlines() if line.startswith("POOLS ")).split()
+        quota = next(line for line in screen.splitlines() if line.startswith("PEER POOL")).split()
+        for column in drop_order:
+            assert column == "AGE" or (column in compact) == (column in quota)
             if column in quota:
                 seen.add(column)
             else:
                 assert column not in seen
-        assert all(name in compact for name in ("STATE", "LEFT", "PACE(pp)"))
-        assert "AGE" not in quota or "FAMILY" in quota
-        assert "FAMILY" not in quota or "EXH/RESET" in quota
-        assert "EXH/RESET" not in quota or monitor_legend.POOL_MARGIN_COLUMN in quota
-        margin_only |= monitor_legend.POOL_MARGIN_COLUMN in quota and "EXH/RESET" not in quota
-        if "EXH/RESET" in quota:
-            assert quota.index("PACE(pp)") < quota.index(monitor_legend.POOL_MARGIN_COLUMN) < quota.index("EXH/RESET")
-    assert margin_only and "EXH/RESET" in seen
+        shown = [column for column in drop_order if column in quota]
+        assert shown == list(drop_order[len(drop_order) - len(shown):]), width  # never a column before a more static one
+        assert "LEFT" in compact  # the pool name, the bar and LEFT stay longest
+        pair_only |= "EXH/RESET" in quota and margin not in quota
+        if margin in quota:
+            assert quota.index("PACE(pp)") < quota.index(margin) < quota.index("EXH/RESET")
+    assert pair_only and "FAMILY" in seen
 
 
 def test_m9_and_g_gap_order_and_single_legend_match_docs() -> None:
@@ -431,18 +433,21 @@ def test_missing_pool_cells_match_the_record_and_docs(unicode: bool) -> None:
     assert plan[4].startswith(f"{placeholder}/")
 
 
-def test_quota_bar_yields_before_age() -> None:
+def test_quota_age_yields_before_the_bar() -> None:
     pool = "G-7D"
     data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.neon": [pool]})
-    def quota(width: int) -> tuple[str, list[str]]:
+    def quota(width: int) -> tuple[list[str], list[str]]:
         screen = mv.render_grouped_frame(data, expand=True, width=width, view="plain", unicode=False)
-        return next(line for line in screen.splitlines() if line.startswith("PEER POOL")), pool_cells(screen, pool)[-1]
-    wide, full = quota(104)  # 0.29.2: the 24-cell middle bar and the one-decimal LEFT move AGE's first fit to 101
-    narrow, reduced = quota(75)
-    assert "AGE" in wide and "AGE" in narrow
-    assert len(full[1]) >= monitor_format.BAR_CELLS
-    assert not any("|" in cell for cell in reduced)
-    assert "AGE" not in quota(45)[0]
+        header = next(line for line in screen.splitlines() if line.startswith("PEER POOL"))
+        return header.split(), pool_cells(screen, pool)[-1]
+    wide, full = quota(104)
+    assert "AGE" in wide and len(full[1]) >= monitor_format.BAR_MIDDLE_CELLS
+    assert "AGE" not in quota(75)[0]  # 0.29.2: AGE goes before the bar gives up its middle stage
+    for width in range(45, 105):
+        header, cells = quota(width)
+        assert len(cells[1]) >= monitor_format.BAR_CELLS, width
+        if "AGE" in header:
+            assert len(cells[1]) >= monitor_format.BAR_MIDDLE_CELLS, width
 
 
 @pytest.mark.parametrize("view", ["plain", "rich"])
@@ -468,9 +473,10 @@ def test_pool_bars_grow_before_family_in_both_modes(view: str) -> None:
             bar = next((cell for cell in cells if re.fullmatch(r"[#.:=|-]+", cell)), "")
             if pool == parent:
                 lengths.append(len(bar))
-                if width >= 80:  # the compact view already had a bar at 80 and 100 columns
-                    assert len(bar) >= monitor_format.BAR_CELLS, (width, cells)
-                if width in (80, 100):
+                assert len(bar) >= monitor_format.BAR_CELLS, (width, cells)  # 0.29.2: the bar is never dropped
+                if width == 80:  # FAMILY comes after the 24-cell bar
+                    assert "FAMILY" not in header and not any(cell.startswith(FAMILIES["C"]) for cell in cells)
+                if width == 100:
                     assert family not in cells and any(cell.startswith(FAMILIES["C"]) for cell in cells)
                 if width >= 140:
                     assert family in cells
@@ -494,9 +500,12 @@ def test_pool_bars_grow_before_family_in_both_modes(view: str) -> None:
             for column in ("STATE", "PACE(pp)", monitor_legend.POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY"):
                 assert quota_row[header.index(column)] != " ", (width, column)
                 assert compact_row[pools_header.index(column)] != " ", (width, column)
-    assert lengths == sorted(lengths)
-    assert all(length == 0 or monitor_format.BAR_CELLS <= length <= monitor_format.BAR_MAX_CELLS for length in lengths)
-    assert lengths[0] == 0 and lengths[2] == monitor_format.BAR_MIDDLE_CELLS
+    # Below FAMILY the bar takes whatever width is left, so it may shrink when a column comes back; from FAMILY on
+    # (100 columns) it only grows.
+    # from the middle stage on, the bar never drops below it; FAMILY's names may take a few cells back as they appear
+    assert min(lengths[2:]) >= monitor_format.BAR_MIDDLE_CELLS
+    assert all(monitor_format.BAR_CELLS <= length <= monitor_format.BAR_MAX_CELLS for length in lengths)
+    assert lengths[2] == monitor_format.BAR_MIDDLE_CELLS
     assert lengths[3] < lengths[-1] == monitor_format.BAR_MAX_CELLS
 
 
