@@ -155,6 +155,20 @@ def test_direct_ask_refuses_before_building_adapter_or_creating_store(configs, m
     build.assert_not_called()
 
 
+def test_injected_runtime_of_an_excluded_kind_is_refused_for_an_unregistered_peer(configs):
+    """A library caller passing runtime= for an unregistered peer id must not bypass the ban (fail closed)."""
+    from peerhub.extensions import ask as ask_module
+
+    files, _, caller_file, _ = configs
+    files[caller_file] = _policy("cc")
+    runtime = Mock(runtime_kind="cc")
+    runtime.deliver.side_effect = AssertionError("unexpected provider")
+    db = Path(__file__) / "missing.db"
+    with pytest.raises(dispatch_policy.DispatchExcluded, match="adapter cc"):
+        ask_module.ask(db, "custom_reviewer", "review diff", runtime=runtime)
+    assert not db.exists()
+
+
 @pytest.mark.parametrize("command", ["ask", "batch"])
 def test_stale_pool_warning_allows_launch(configs, monkeypatch, capsys, command):
     from peerhub.extensions import ask as ask_module

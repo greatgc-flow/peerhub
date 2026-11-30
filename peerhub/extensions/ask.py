@@ -434,7 +434,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         from peerhub.extensions.dispatch_policy import check_dispatch
 
         kind = peer_kind(adapter_ref, peer_id)
-        check_dispatch(peer_id, kind, dispatch_exclusions(workspace))
+        exclusions = dispatch_exclusions(workspace)
+        check_dispatch(peer_id, kind, exclusions)
         target: RuntimeTarget
         execution_workspace: str | Path | None = None
         account: AccountRef | None = None
@@ -456,6 +457,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
             target = runtime
+            # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
+            check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
         key = f"{_ASK_KEY_PREFIX}{rid}"
