@@ -1347,7 +1347,7 @@ def test_oversized_prompt_guidance_preserves_sizes_and_recovery(tmp_path, monkey
     assert "[ask_prompt_too_large]" in captured.err
     assert f"prompt is {size} bytes" in captured.err and f"limit of {limit} bytes" in captured.err
     assert "split the prompt into parts under the limit (one ask each)" in captured.err
-    assert "send it to cc/cx instead (stdin, 1,000,000-byte maximum) on a separate stream" in captured.err
+    assert "send it to a stdin peer permitted by this workspace instead (1,000,000-byte maximum) on a separate stream" in captured.err
     assert "a changed prompt needs a new request-id" in captured.err
     assert "retry unchanged" not in captured.err
     if json_output:
