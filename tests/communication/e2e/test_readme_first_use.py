@@ -27,8 +27,9 @@ def _section(title: str) -> str:
 def test_first_ask_with_an_explicit_store_comes_before_the_core_recipe():
     assert README.index("## First ask") < README.index("## Core recipe")
     first = _section("## First ask")
-    assert 'peerhub --db .peerhub/core.db ask cc "Reply OK" --profile cc.standard --stream smoke --request-id smoke-1' in first
-    assert "peerhub diag --plan" in first and "peerhub monitor" in first and "human" in first
+    assert 'peerhub --db .peerhub/core.db ask <peer> "Reply OK" --profile <profile> --stream smoke --request-id smoke-1' in first
+    assert "peerhub diag --plan" in first and "People use `peerhub monitor --snapshot` to read once" in first
+    assert "`peerhub monitor` for a live TTY watch" in first
     assert "peerhub guide" in first and "peerhub explain report-issues" in first
 
 

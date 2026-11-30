@@ -8,7 +8,7 @@ import shlex
 
 import pytest
 
-from peerhub.cli.app import build_parser
+from peerhub.cli.app import build_parser, main
 from peerhub.cli.guide import render_guide
 
 PLACEHOLDERS = {"<topic>": "setup", "<code>": "setup", "n": "2"}
@@ -23,7 +23,7 @@ def guide_commands(text: str) -> list[list[str]]:
 def test_every_guide_command_parses_with_the_current_cli() -> None:
     commands = guide_commands(render_guide())
     consult = next(command for command in commands if command[:2] == ["batch", "run"])
-    assert [consult[i + 1] for i, word in enumerate(consult) if word == "--to"] == ["cx:cx.astra", "ag:ag.argon"]
+    assert consult.count("--to") == 2
     assert len(render_guide().encode("utf-8")) <= 1600
     parser = build_parser()
     for command in commands:
@@ -42,15 +42,38 @@ def test_the_extractor_reads_backticked_commands_and_a_stale_option_fails() -> N
         build_parser().parse_args(["batch", "run", "--no-such-option"])
 
 
-def test_guide_states_the_usable_rule_and_the_two_seat_consultation() -> None:
+def test_root_help_and_guide_use_neutral_examples(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--help"])
+    assert error.value.code == 0
+    epilogue = " ".join(capsys.readouterr().out.split()).split("Advanced: stream, record, offset.", 1)[1]
+    assert "peerhub ask <peer>" in epilogue and "--profile <profile>" in epilogue
+    assert main(["guide"]) == 0
+    guide = capsys.readouterr().out
+    assert "--to <peer1>:<profile1> --to <peer2>:<profile2>" in guide
+    for output in (epilogue, guide):
+        assert not re.search(r"\b[\w-]+\.[\w-]+\b", output), output
+        values = re.findall(r"(?:\bpeerhub (?:--db \S+ )?ask\s+|--(?:peer|peers|profile|to)[=\s]+)([^\s`]+)", output)
+        assert all(re.fullmatch(r"<\w+>(?::<\w+>)?", value) for value in values), values
+
+
+def test_marking_rule_agrees_in_the_guide_lessons_and_playbook() -> None:
+    from pathlib import Path
+
+    from peerhub.cli.lessons import lesson_by_id
+
     text = render_guide()
-    assert "OK%" in text and "mark only unusable replies" in text
+    root = Path(__file__).resolve().parents[3]
+    lesson_fixes = [lesson_by_id(topic)[0]["fix"] for topic in ("ask-metrics", "collaboration")]
+    for source in (text, *lesson_fixes, (root / "docs/collaboration.md").read_text(encoding="utf-8"),
+                   (root / "docs/feedback-loop.md").read_text(encoding="utf-8")):
+        assert "Mark a reply when you discard it as unusable. An unused but sound reply is not marked." in source
+        assert "upper bound on usefulness" in source and "cannot establish correctness" in source
+    assert "OK%" in text
     assert "unanimity" not in text and "3 independent peers" not in text
 
 
 def test_downstream_lessons_show_after_the_last_release(capsys) -> None:
-    from peerhub.cli.app import main
-
     assert main(["explain", "lessons", "--since", "0.29.1"]) == 0
     shown = capsys.readouterr().out
     for lesson in ("ag-recipe", "independent-peer-votes", "cc-allow-rules", "store-and-upgrade"):

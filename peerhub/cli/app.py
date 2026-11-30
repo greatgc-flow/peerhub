@@ -17,7 +17,7 @@ from peerhub.cli.guide import register_guide_parser, render_guide, run_guide
 from peerhub.cli.monitor import register_monitor_parser, run_monitor_command
 from peerhub.cli.store_select import DEFAULT_DB_PATH, report_missing_store, select_store
 from peerhub.cli.support import error_line
-from peerhub.cli.update import register_update_parser, run_update
+from peerhub.cli.update import register_update_parser, run_update, validate_update_args
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import (
     CasMismatchError,
@@ -32,7 +32,13 @@ __all__ = ["build_parser", "main", "with_writable"]
 
 def build_parser(prog: str = "peerhub") -> argparse.ArgumentParser:
     description = "PeerHub CLI"
-    parser = ArgumentParser(prog=prog, description=description, epilog="Advanced: stream, record, offset. Start: AI = peerhub guide, peerhub diag --plan | human = peerhub monitor | first ask: peerhub ask cc \"prompt\" --profile cc.standard --stream ID --request-id R1 | bugs: peerhub explain report-issues")
+    parser = ArgumentParser(
+        prog=prog, description=description,
+        epilog='Advanced: stream, record, offset. AI: peerhub guide, peerhub diag --plan | '
+               'human, read once: peerhub monitor --snapshot | live watch with TTY probes: peerhub monitor | '
+               'first ask: peerhub ask <peer> "prompt" --profile <profile> --stream ID --request-id R1 | '
+               'bugs: peerhub explain report-issues',
+    )
     parser.add_argument("--version", "-v", "-V", action="version", version=f"peerhub {__version__}")
     parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to SQLite database")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
@@ -127,6 +133,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             args.prompt = ask_cmd.read_ask_prompt(args)
             if args.prompt is None:
                 return INVALID_ARGUMENTS_EXIT
+        if args.subcommand == "update":
+            validate_update_args(args, parser)
         if hasattr(args, "db") and args.db and not getattr(args, "update_check", False):
             workspace = Path(args.workspace) if args.subcommand in ("ask", "profile") and getattr(args, "workspace", None) else None
             if args.subcommand == "ask" and args.dry_run:

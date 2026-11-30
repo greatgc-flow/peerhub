@@ -1,4 +1,4 @@
-"""`peerhub explain parallel-quota`: the loop an AI follows to spread parallel work over the least quota.
+"""`peerhub explain parallel-quota`: using quota evidence to plan parallel work.
 
 Hints only (no new command). Every number and direction is read from its one source, not retyped here.
 """
@@ -39,7 +39,10 @@ def test_topic_exists_and_is_named_by_the_guide(capsys):
 
 def test_topic_points_to_the_wave_procedure():
     text = _text()
-    steps = ["peerhub diag --plan", "lowest 7D PACE", "--max-parallel", "read the plan after each wave",
+    assert text.startswith("Rank eligible pools by 7D PACE for parallel work")
+    assert "Negative PACE means behind even burn" in text
+    steps = ["peerhub diag --plan", "workspace policy", "check freshness", "fit the task", "lowest 7D PACE",
+             "--max-parallel", "read the plan after each wave",
              "docs/batch.md#parallel-work-over-the-least-quota"]
     positions = [text.index(step) for step in steps]
     assert positions == sorted(positions), "read quota, pick pools, split, run a wave, re-read, defer when none"
@@ -106,8 +109,7 @@ def test_guide_batch_line_does_not_cap_parallel_work_at_a_fixed_number(capsys):
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
     batch = next(line for line in guide.splitlines() if line.startswith("Batch:"))
-    assert "at most" not in batch and "--max-parallel" in batch
-    assert "n at once" in batch and TOPIC in guide
+    assert "--max-parallel n = up to n at once" in batch and TOPIC in guide
 
 
 def test_batch_guide_covers_inflight_spend_mid_wave_refusal_and_replay():
@@ -151,26 +153,20 @@ def test_section_h_and_j_say_which_ranking_each_one_is_for():
     assert "Rule H" in j and "single ask" in j
 
 
-def test_guide_tells_what_to_do_with_stale_quota_and_a_caller_timeout(capsys):
+def test_guide_distinguishes_plan_reads_from_refreshes_and_points_to_recovery(capsys):
     assert main(["guide"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    quota = next(line for line in lines if line.startswith("Quota (AI):"))
-    uncertain = next(line for line in lines if line.startswith("Uncertain"))
-    assert "observation refresh" in quota and "diag running" in uncertain
+    guide = capsys.readouterr().out
+    refresh = "Refresh only the stale pool that would change the decision"
+    assert "AI: diag --plan | human, read once: monitor --snapshot | live watch with TTY probes: monitor" in guide
+    assert "Read the plan each turn and before launch" in guide and refresh in guide
+    assert refresh in lesson_by_id("instruction-diet")[0]["fix"] and refresh in _text()
+    assert "writes-and-uncertain" in guide and "diag running" in lesson_by_id("writes-and-uncertain")[0]["fix"]
 
 
 def test_batch_guide_has_the_throttle_rule_and_the_reconcile_steps():
     text = _batch_guide()
     assert "do not reroute" in text and "reduce concurrency" in text
     assert "diag health --stream" in text and "diag running" in text
-
-
-def test_batch_doc_lists_the_same_tops_as_the_guide(capsys):
-    assert main(["guide"]) == 0
-    guide = capsys.readouterr().out
-    tops = re.search(r"tops \(([^)]+)\)", guide).group(1).split(", ")
-    doc = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")
-    assert all(top in doc for top in tops), tops
 
 
 def test_readme_upgrade_makes_the_backup_a_checked_step_before_the_install():

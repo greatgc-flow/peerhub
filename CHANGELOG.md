@@ -8,6 +8,19 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+### Added
+
+- Document the usage and feedback loop for owner policy, dispatch, outcome marks and release feedback.
+
+### Changed
+
+- Use neutral examples and capability-based routing in help, the shorter guide and collaboration lessons.
+- Explain when to refresh evidence, how to use 7D PACE among eligible pools, and when to mark discarded replies.
+
+### Fixed
+
+- Bare `peerhub update` names both modes and exits with status 2.
+
 ## [0.29.2] - 2026-11-30
 
 ### Changed

@@ -345,6 +345,11 @@ def _plan(db: Path) -> tuple[dict[str, Any], int]:
                 next="Pause new asks and batches. Close listed blockers normally and rerun the plan just before upgrading."), 0
 
 
+def validate_update_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if not (args.update_check or args.plan):
+        parser.error("Choose a mode: peerhub update --check or peerhub update --plan")
+
+
 def run_update(args: argparse.Namespace) -> int:
     if args.update_check:
         report = _check()
@@ -391,9 +396,10 @@ def run_update(args: argparse.Namespace) -> int:
 def register_update_parser(subparsers: Subparsers) -> None:
     update_parser = subparsers.add_parser(
         "update", help="Check versions or print an upgrade plan (read-only)",
+        usage="%(prog)s [-h] (--check | --plan) [--json]",
         description="Check local versions, the bundled Codex catalog and public release metadata, or print a plan for the selected store. "
                     "With --plan, exit 1 if asks are running, 4 or 5 if the store cannot be read, and 6 for an unsupported store schema.",
     )
-    update_mode = update_parser.add_mutually_exclusive_group(required=True)
+    update_mode = update_parser.add_mutually_exclusive_group()
     update_mode.add_argument("--check", dest="update_check", action="store_true", help="Check versions and packaged model defaults")
     update_mode.add_argument("--plan", action="store_true", help="Show blocking processes, upgrade commands and resume hints")

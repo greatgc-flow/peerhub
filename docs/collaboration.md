@@ -8,8 +8,8 @@ Each is optional. Adopt the ones whose cost you can see paying back. `peerhub ex
 
 1. Read `peerhub guide` once, then check `peerhub diag permissions`. Fix any finding with [permissions](permissions.md)
    before a peer writes anything.
-2. Read `peerhub diag --plan` before every launch and at every completion. Start no new lane on a pool at `rest` or
-   `blocked`, and spread lanes over peers by pace.
+2. Read `peerhub diag --plan` before every launch. Follow the [decision order](feedback-loop.md#the-loop) and refresh
+   only the stale pool that would change your decision.
 3. After an upgrade, `peerhub explain lessons --since <old version>` lists only the lessons that changed.
 
 ## Briefs that cost little
@@ -34,17 +34,18 @@ The largest cost is a peer exploring inside one turn: every tool call resends th
 reaches millions of input tokens while an inline packet costs 10-30k. Pick the tier, seat and delivery by the kind of
 work, and record the class with `--class` so `peerhub profile stats --class C` compares like with like.
 
-| Class (`--class`) | Tier | First seat → fallback | Delivery | Stream |
+| Class (`--class`) | Coordination tier | Capability and minimum profile tier | Delivery | Stream |
 |---|---|---|---|---|
-| `vote`, short `review` | T0 | ag.standard or ag.argon → cx.standard | inline packet, "READ-ONLY. No tools; answer in chat." | fresh one-shot |
-| hard `review`, design opinion | T0 | cx.astra; ag.carbon when a slow reply is fine | inline packet or repository access | fresh one-shot |
-| `lookup`, `plan` | T1 | cx.astra → cx.standard for mechanical work | pack (≤8 KB), "open at most N files" | one stream per task |
-| `implement` | T2 | cx.astra → cx.effort | brief card, pack, own worktree, `--expect-paths` | one stream per task; follow-ups resume |
-| release, owner data | T3 | as T2, plus a cross-family review of the diff | brief card | as T2 |
+| `vote`, short `review` | T0 | Concise text judgment, `standard` | inline packet, "READ-ONLY. No tools; answer in chat." | fresh one-shot |
+| hard `review`, design opinion | T0 | Technical analysis, `deepthink`. Require repository reads if the packet is insufficient. | inline packet or repository access | fresh one-shot |
+| `lookup`, `plan` | T1 | Bounded file reads, `standard` for mechanical lookup and `effort` for planning | pack (≤8 KB), "open at most N files" | one stream per task |
+| `implement` | T2 | Repository edits and verification, `effort` | brief card, pack, own worktree, `--expect-paths` | one stream per task, resumed for follow-ups |
+| release, owner data | T3 | T2 capabilities and tier, plus independent cross-family review of the diff | brief card | as T2 |
 
-Deep-effort profiles (cx.deepthink, ag.effort) spend minutes and hidden output; use them only where your own
-`profile stats --class` shows a gain. A non-empty reply without an error counts as usable on its own; when you did not
-use one, record it with the receipt's `mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`).
+Check eligible profile cards for task fit. Use `profile stats --class` to compare the cost of deeper effort on similar work.
+Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's
+`mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`). Usable% is an upper bound on usefulness and
+cannot establish correctness.
 
 ## Sync before work
 
@@ -89,7 +90,7 @@ questions, next step, file references. Start the new stream with `--fresh` and t
 the peer answers from the packet instead of exploring:
 
 ```powershell
-peerhub batch run --prompt-file packet.md --to cx:cx.astra --to ag:ag.carbon --class review --batch-id <new id> --max-parallel 2 --responses
+peerhub batch run --prompt-file packet.md --to <peer1>:<profile1> --to <peer2>:<profile2> --class review --batch-id <id> --max-parallel n --responses
 ```
 
 Use a manifest instead when the seats get different prompts or need the repository.
@@ -137,10 +138,6 @@ brief asking the peer to do what the rule must forbid has to be denied.
 
 ## Share what you learn
 
-1. When something surprises you, cost an ask, or a workaround works, file an
-   [experience report](https://github.com/greatgc-flow/peerhub/issues/new?template=experience_report.md). Include
-   the version, what happened, what worked and any measurement. Keep project names, paths and prompts out.
-2. Maintainers turn accepted reports into lessons (`peerhub explain <topic>`) or guide lines. Each lesson records the
-   release that last changed it.
-3. After the next upgrade, every AI catches up with `peerhub explain lessons --since <old version>`, in a few hundred
-   tokens.
+Follow the [usage and feedback loop](feedback-loop.md#the-loop) to report an experience or a misread and see how it
+reaches the next release. Include the version, what happened, what worked and any measurement. Keep project names,
+paths and prompts out of the report.

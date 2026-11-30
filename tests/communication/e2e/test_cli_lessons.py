@@ -216,9 +216,11 @@ def test_new_and_moved_lesson_content():
         assert needle in votes, needle
     timeouts = by_id["ask-timeouts"]["fix"]
     assert "600-second default" in timeouts and "docs/guidance-reference.md#ask_uncertain" in timeouts
+    assert "1800–3600" in timeouts and "peerhub explain ag-recipe" in timeouts
+    assert "--timeout-seconds 7200 --silence-timeout-seconds 7200" in by_id["ag-recipe"]["fix"]
     commands = Path("docs/commands.md").read_text(encoding="utf-8")
     ask = commands.split("## Ask", 1)[1].split("## Diagnostics", 1)[0]
-    assert "1800–3600" in ask and "7200" in ask and "600" in ask
+    assert "peerhub explain ask-timeouts" in ask and "600" in ask
 
 
 def test_ag_adapter_holds_the_full_recipe():
@@ -287,15 +289,14 @@ def test_setup_lesson_points_to_the_install_table(capsys):
     assert out.splitlines()[0].startswith("setup:") and len(out.splitlines()) <= 5
 
 
-def test_readme_and_guide_document_the_builtin_peers():
+def test_readme_documents_the_builtin_peers_and_guide_points_to_setup():
     """#385 S3: the README install table covers every built-in peer."""
     section = Path("README.md").read_text(encoding="utf-8").split("\n## Install\n", 1)[1].split("\n## ", 1)[0]
     assert "\n### What each peer needs\n" in section and "`peerhub explain setup`" in section
     assert "never downloads or runs an installer" in section
     rows = {line.split("`")[1]: line for line in section.splitlines() if line.startswith("| `")}
-    peer_line = next(line for line in render_guide().splitlines() if line.startswith("Peer: "))
-    guide_groups = re.findall(r"(?:^Peer: |; )([a-z/]+) (?:for|=)", peer_line)
-    assert set(rows) == {kind for group in guide_groups for kind in group.split("/")} == set(BUILTIN_PEER_KINDS)
+    assert set(rows) == set(BUILTIN_PEER_KINDS)
+    assert "for: setup, " in render_guide()
     for peer, (tool, page) in SETUP_TOOLS.items():
         assert f"`{tool}` CLI" in rows[peer] and page in rows[peer] and f"`{tool} --version`" in rows[peer], peer
     assert "`ant auth login`" in rows["ca"] and ANT_WINDOWS in rows["ca"]
@@ -461,7 +462,8 @@ def test_onboarding_is_the_first_guide_topic(capsys):
 
     (lesson,) = lesson_by_id("onboarding")
     assert lesson["id"] == "setup"
-    for step in ("peerhub diag permissions", "peerhub diag --plan", "peerhub explain collaboration", "--since"):
-        assert step in lesson["fix"]
+    steps = ("peerhub guide", "peerhub diag permissions", "peerhub diag --plan", "peerhub explain collaboration", "--since")
+    order = [lesson["fix"].index(step) for step in steps]
+    assert order == sorted(order)
     assert main(["guide"]) == 0
     assert "for: setup, " in capsys.readouterr().out

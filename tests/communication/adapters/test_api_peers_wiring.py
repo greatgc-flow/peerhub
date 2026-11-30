@@ -317,18 +317,19 @@ def test_profile_list_and_explain_show_the_api_profiles(tmp_path, monkeypatch, c
     assert "unknown profile" in capsys.readouterr().err
 
 
-def test_guide_names_the_api_peers_and_points_to_their_topic(capsys):
-    """The guide names API peers and points to their lesson and the batch resource rule."""
+def test_guide_points_to_api_peer_facts_and_the_batch_resource_rule(capsys):
     from peerhub.cli.app import main
     from peerhub.cli.guide import GUIDE_MAX_BYTES
     from peerhub.cli.lessons import lesson_by_id
 
     assert main(["guide"]) == 0
     out = capsys.readouterr().out
-    assert "ca/oa/ga = API credits, text only" in out and "api-peers" in out
+    assert "api-peers" in out
     assert len(out.replace("\r\n", "\n").encode("utf-8")) <= GUIDE_MAX_BYTES
-    api_topic = " ".join(lesson_by_id("api-peers")[0]["fix"].split())
+    (api_lesson,) = lesson_by_id("api-peers")
+    api_topic = " ".join(api_lesson["fix"].split())
     assert "--query-file" in api_topic and "docs/api-credits.md" in api_topic
+    assert "ca, oa and ga: text-only asks on API credits" in api_lesson["title"]
     load_topic = " ".join(lesson_by_id("batch-and-load")[0]["fix"].split())
     assert "docs/batch.md" in load_topic
     batch = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")

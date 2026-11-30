@@ -39,6 +39,22 @@ def test_collaboration_lesson_routes_every_task_class() -> None:
         assert needle in fix, needle
 
 
+def test_feedback_loop_is_complete_and_reachable() -> None:
+    page = REPO / "docs/feedback-loop.md"
+    text = page.read_text(encoding="utf-8")
+    principles, loop = text.split("\n## The loop\n", 1)
+    assert re.findall(r"(?m)^- \*\*(P\d+)\.", principles) == [f"P{n}" for n in range(1, 7)]
+    assert re.findall(r"(?m)^(\d+)\. \*\*", loop) == [str(n) for n in range(1, 7)]
+    for source, section in (("README.md", "Doc map"), ("docs/index.md", None),
+                            ("docs/collaboration.md", "Share what you learn")):
+        path = REPO / source
+        body = path.read_text(encoding="utf-8")
+        if section:
+            body = body.split(f"\n## {section}\n", 1)[1].split("\n## ", 1)[0]
+        links = re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", body)
+        assert any((path.parent / link).resolve() == page for link in links if "://" not in link), source
+
+
 def test_ag_effort_card_avoids_short_votes() -> None:
     profiles = tomllib.loads((REPO / "peerhub/config_data/model-defaults.toml").read_text(encoding="utf-8"))["profiles"]
     card = profiles["ag.effort"]

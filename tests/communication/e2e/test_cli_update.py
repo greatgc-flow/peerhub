@@ -27,8 +27,13 @@ from peerhub.extensions.caller import host_id
 _PLAN_TIME = datetime(2026, 11, 22, 1, 2, 3, tzinfo=UTC)
 
 
-def test_update_requires_exactly_one_mode(capsys):
-    for flags, message in (([], "one of the arguments"), (["--check", "--plan"], "not allowed with argument")):
+def test_update_requires_exactly_one_mode(capsys, monkeypatch):
+    def unexpected_store(*args, **kwargs):
+        pytest.fail("An invalid update invocation must not discover a store")
+
+    monkeypatch.setattr("peerhub.cli.app.select_store", unexpected_store)
+    for flags, message in (([], "peerhub update --check or peerhub update --plan"),
+                           (["--check", "--plan"], "not allowed with argument")):
         with pytest.raises(SystemExit) as error:
             main(["update", *flags])
         assert error.value.code == 2
