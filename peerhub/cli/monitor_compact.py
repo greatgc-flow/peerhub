@@ -328,7 +328,8 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
         targets = sorted({f"{r['peer']}:{r['pool']}" for r in rows if r["needs_refresh"]}
                          | (set(consumers) - evidenced))
         peers_to_refresh = sorted({target.partition(":")[0] for target in targets})
-        affected = sorted({f"{r['peer']}:{r['pool']}" for r in rows if r["aged"] and r["needs_refresh"]})
+        affected = sorted({f"{r['peer']}:{r['pool']}" for r in rows
+                           if r["aged"] and r["needs_refresh"] and r["remaining"] is not None})
         header.extend(wrap_text("next: peerhub observation refresh --peers " + " ".join(peers_to_refresh)
                                 + (sep + "last observed: " + ", ".join(affected) if affected else ""), width))
     if rich:  # the pill's padding takes two cells; the time is that of line 2

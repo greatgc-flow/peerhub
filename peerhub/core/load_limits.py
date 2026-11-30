@@ -106,7 +106,7 @@ def format_active_split(counts: Mapping[str, int | None] | None) -> str:
     return " (" + ", ".join(f"{relation} {counts[relation]}" for relation in CALLER_RELATIONS) + ")"
 
 
-def format_load(load: Mapping[str, Any]) -> str:
+def format_load(load: Mapping[str, Any], *, for_plan: bool = False) -> str:
     """Show current lease counts and machine readings in one line."""
     def count(value: Any) -> str:
         return "?" if value is None else str(value)
@@ -116,13 +116,19 @@ def format_load(load: Mapping[str, Any]) -> str:
     cpu = "?" if load["cpu_busy_pct"] is None else f"{load['cpu_busy_pct']:.0f}%"
     pools = load.get("by_pool")
     unmapped = load.get("unmapped") or 0
-    flight_parts = ["in flight"]
+    flight_parts = ["per-pool asks in flight" if for_plan and pools else "in flight"]
     if pools:
         flight_parts.append(", ".join(f"{p} {n}" for p, n in sorted(pools.items())))
     if unmapped > 0:
         flight_parts.append(f"unmapped {unmapped}")
     flight = " ".join(flight_parts) + " | " if len(flight_parts) > 1 else ""
-    split = format_active_split(load.get("active_by_relation"))
-    return (f"load: active {count(load['active'])}{split} | {peers} | "
+    relations: Mapping[str, int | None] = load.get("active_by_relation") or {}
+    split = "" if for_plan else format_active_split(relations)
+    active_label = "active asks" if for_plan and load["active"] != 0 else "active"
+    ownership = ""
+    if for_plan and (relations.get(OTHER) or relations.get(UNKNOWN)):
+        ownership = (f" | asks owned by another caller {relations.get(OTHER) or 0}, "
+                     f"owner unknown {relations.get(UNKNOWN) or 0}")
+    return (f"load: {active_label} {count(load['active'])}{split} | {peers} | "
             f"{flight}free RAM {ram} GB (min {load['ram_min_gb']}) | "
-            f"CPU {cpu} of {count(load['cpu_logical_cores'])} (warn {load['cpu_busy_warn_pct']}) | sampled now")
+            f"CPU {cpu} of {count(load['cpu_logical_cores'])} (warn {load['cpu_busy_warn_pct']}) | sampled now{ownership}")

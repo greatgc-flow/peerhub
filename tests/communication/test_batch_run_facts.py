@@ -198,7 +198,7 @@ def test_dry_run_preserves_writer_reader_rejection(dry_run, capsys):
 
 
 def test_dry_run_shows_manifest_profile_and_resolved_workspaces(dry_run, capsys):
-    profile = batch._TASK_FIELDS["profile"]
+    profile = "cc.standard"
     workspace = Path("docs") / ".." / "tests"
     argv = dry_run([_task("configured", profile=profile, workspace=str(workspace)), _task("defaults")])
     assert main([*argv, "--dry-run", "--json"]) == 0

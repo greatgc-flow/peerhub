@@ -20,7 +20,7 @@ from peerhub.extensions.quota_windows import (
     quota_reset_at,
     FAMILIES,
     WEEK_SECONDS,
-    omitted_plan_windows,
+    quota_observations,
     parse_window,
     pool_family,
 )
@@ -435,27 +435,10 @@ def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
 
 
 def plan_observations(report: DiagnosticReport) -> list[Obj]:
-    from peerhub.extensions.observation_model import account_text
-
     data = section_data(report, "observations")
     # #504: a pool whose newest probe could not tell keeps its last conclusive reading as a candidate.
     items = object_items(data.get("items")) + object_items(data.get("conclusive_priors"))
-    plans: dict[str, str] = {}
-    quota: list[dict[str, Any]] = []
-    for item in items:
-        payload = as_object(item.get("payload"))
-        if item.get("kind") == "quota":
-            quota.append({**item, "peer_id": item.get("subject_ref"), "pool_ref": item.get("resource_pool_ref"),
-                          "reason": payload.get("reason")})
-        elif (item.get("kind") == "account" and item.get("stored_state", item.get("state")) == "MEASURED"
-              and item.get("state") in {"MEASURED", "STALE"}
-              and not item.get("plan_changed")
-              and payload.get("plan_status") == "reported" and (plan := account_text(payload.get("plan")))):
-            plans[str(item.get("subject_ref"))] = plan
-    omitted = omitted_plan_windows(quota, plans)
-    return [{**item, **retired, "payload": {"reason": retired["reason"]}}
-            if (retired := omitted.get((str(item["peer_id"]), str(item["pool_ref"])))) is not None else item
-            for item in quota]
+    return quota_observations(items)
 
 
 def _plan_gate_windows(own: list[_PlanWindow], consumers: Mapping[str, list[str]],

@@ -263,6 +263,14 @@ def test_old_disabled_fact_ages_to_stale_not_a_fresh_na(store, capsys):
     assert "n/a" not in line and format_left_percent(1.0) not in line
 
 
+def test_compact_refresh_hint_only_names_pools_with_a_last_reading():
+    disabled = dict(absent("ag", "3P-5H"), state="STALE", reason=DISABLED, age_seconds=3 * 3600)
+    measured = dict(pool("ag", "3P-7D", .42), state="STALE", age_seconds=3 * 3600)
+    payload = _payload([], [disabled, measured], selected_groups=["capacity"])
+    screen = render_grouped_frame(payload, view="plain", width=160)
+    assert "last observed: ag:3P-7D" in screen and "3P-5H" not in screen
+
+
 def test_disabled_pool_is_never_limiting_in_mapped_quota():
     from peerhub.extensions.monitor_quota import mapped_quota
     obs = [{"pool_ref": "quota:ag:3P-5H", "state": "ABSENT", "reason": DISABLED, "effective_at_us": 5},

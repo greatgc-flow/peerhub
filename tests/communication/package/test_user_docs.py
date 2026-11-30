@@ -67,7 +67,8 @@ def test_command_compatibility_matches_parser_and_profile_loader(monkeypatch):
     example, = re.findall(r"`([^`]+)`", short)
     qualified = qualified_profile("cc", example)
     assert qualified in {row["profile"] for row in profiles}
-    assert f"`{qualified}`" in rows[short]
+    assert qualified == f"cc.{example}"
+    assert rows[short] == "Qualified `<profile>` for the selected `<peer>`"
 
     export = "Python export `peerhub.cli.app.with_writable`"
     assert "with_writable" in app.__all__ and app.with_writable is ask_cmd.with_writable
