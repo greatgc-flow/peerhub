@@ -59,6 +59,7 @@ ALLOWED: dict[str, set[str]] = {
     "diag": {"billing_port", "delivery_reads", "observation_model"},
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "diag", "liveness"},
+    "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
     "diag_quota": {"diag", "observation_model", "quota_projection"},
     "diag_read_model": {"billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_windows"},
     "quota_projection": {"observation_model"},
@@ -154,7 +155,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes", "win_job",
           "quota_types", "diag", "diag_quota", "diag_readiness", "diag_running", "schema_guard", "adapters", "quota_projection", "bridge_registry", "session_receipts",
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
-          "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries",
+          "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
           "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health", "quota_refusal"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest"}

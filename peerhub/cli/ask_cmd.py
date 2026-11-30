@@ -152,14 +152,15 @@ def with_writable(argv: list[str]) -> list[str]:
     return [*argv, "--writable"]
 
 
-def resolve_peer_kind(db: str | None, peer: str, *, offline: bool = False) -> str | None:
+def resolve_peer_kind(db: str | None, peer: str, *, offline: bool = False, require_read: bool = False) -> str | None:
     """The provider kind of a peer by the rule `ask` uses: the adapter registered in `db` (read-only) decides, else
     the name of a builtin peer; None when it is not known. A store that cannot be read (missing, a directory, locked,
-    corrupt or not a database) counts as no registration."""
+    corrupt or not a database) counts as no registration for display. Dispatch policy requires a successful read
+    of existing registrations."""
     from peerhub.core.peer_kinds import peer_kind
 
     adapter_ref: str | None = None
-    if db:
+    if db and Path(db).is_file():
         try:
             if offline:
                 from peerhub.extensions.ask import open_ask_snapshot
@@ -167,13 +168,25 @@ def resolve_peer_kind(db: str | None, peer: str, *, offline: bool = False) -> st
             else:
                 conn = sqlite3.connect(Path(os.path.abspath(db)).as_uri() + "?mode=ro", uri=True)
             try:
-                row = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id = ?", (peer,)).fetchone()
-                adapter_ref = row[0] if row else None
+                if not require_read or conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='peers'").fetchone():
+                    row = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id = ?", (peer,)).fetchone()
+                    adapter_ref = row[0] if row else None
             finally:
                 conn.close()
         except sqlite3.DatabaseError:  # OperationalError (cannot open, locked) and a corrupt or foreign file
-            pass
+            if require_read:
+                raise
     return peer_kind(adapter_ref, peer)
+
+
+def resolve_dispatch_kind(db: str, peer: str, workspace: Path, *, offline: bool = False) -> str | None:
+    from peerhub.extensions.adapters.profiles import dispatch_exclusions
+    from peerhub.extensions.dispatch_policy import check_dispatch
+
+    exclusions = dispatch_exclusions(workspace)
+    kind = resolve_peer_kind(db, peer, offline=offline, require_read=bool(exclusions))
+    check_dispatch(peer, kind, exclusions)
+    return kind
 
 
 def _provider_limit(detail_error: str | None) -> dict[str, Any] | None:
@@ -297,7 +310,9 @@ def _explicit_db(args: argparse.Namespace) -> str | None:
 
 def run_ask(args: argparse.Namespace) -> int:
     from peerhub.cli.monitor_refresh import refresh_dispatch_quota
+    from peerhub.extensions.adapters.profiles import DispatchConfigError, qualified_profile
     from peerhub.extensions.ask import ask, open_ask_snapshot
+    from peerhub.extensions.dispatch_policy import DispatchExcluded, stale_pool_warning
 
     query_files: list[str] = args.query_file or []
     text_output = not (args.json or args.final_only)
@@ -327,6 +342,13 @@ def run_ask(args: argparse.Namespace) -> int:
             print(render_ask_receipt(ask_id, args.profile, metrics, db=_explicit_db(args)), file=sys.stderr)
 
     try:
+        workspace = Path(args.workspace or Path.cwd())
+        kind = resolve_dispatch_kind(args.db, args.peer, workspace, offline=args.dry_run)
+        if kind and args.profile:
+            warning = stale_pool_warning(args.db, [(args.peer, kind, qualified_profile(kind, args.profile), workspace)],
+                                         open_ask_snapshot)
+            if warning:
+                print(warning, file=sys.stderr)
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
                      profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir,
@@ -336,6 +358,15 @@ def run_ask(args: argparse.Namespace) -> int:
                      on_output=show_output if text_output else None, on_stream_budget=None,
                      launch_gate=_wait_for_ask_resources, before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices,
                      dry_run=bool(args.dry_run))
+    except (DispatchConfigError, DispatchExcluded) as exc:
+        if args.final_only:
+            _print_final_result({"status": "error", "session": None})
+        elif args.json:
+            from peerhub.cli.recovery_render import make_guidance_payload
+            print(json.dumps(dict(status="error", response=None, session=None, error=dict(code=exc.code, message=str(exc)),
+                                  guidance=make_guidance_payload(exc.code, db_path=_explicit_db(args)))))
+        error_line(exc.code, str(exc), f"peerhub explain {exc.code}")
+        return exc.exit_code
     except Exception:
         if has_streamed and not output_has_newline:
             print()

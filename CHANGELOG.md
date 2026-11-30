@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- `ask` enforces `[dispatch] exclude_peers` across global, caller and target workspace configuration before storing a prompt. The refusal names each source file and applies to registered aliases of the excluded adapter kind.
+- `batch run` checks every task's dispatch policy before launching the first worker. An excluded task refuses the batch with exit 2 and adds no failed asks.
+- `ask` and `batch run` report stale pool readings for selected profiles in one stderr warning with a scoped refresh command.
+
 ## [0.29.2] - 2026-11-30
 
 ### Changed

@@ -66,7 +66,7 @@ def _profile_notes(fields: dict[str, Any]) -> str:
 
 
 def run_profile(args: argparse.Namespace) -> int:
-    from peerhub.extensions.adapters.profiles import inspect_profile, known_model_pools, list_profiles
+    from peerhub.extensions.adapters.profiles import DispatchConfigError, inspect_profile, known_model_pools, list_profiles
 
     workspace = getattr(args, "workspace", None) or Path.cwd()
     use_json = args.json or getattr(args, "format", None) == "json"
@@ -116,7 +116,7 @@ def run_profile(args: argparse.Namespace) -> int:
         error = {"schema_version": "1.0", "status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
         if use_json:
             print(json.dumps(error, ensure_ascii=True, indent=2))
-        if isinstance(exc, (TOMLDecodeError, UnicodeDecodeError)):
+        if isinstance(exc, (DispatchConfigError, TOMLDecodeError, UnicodeDecodeError)):
             error_line("profile_config_error", str(exc), "peerhub explain profile_config_error")
             return 1
         error_line("invalid_arguments", str(exc))  # the message only: no Python class name (#401)

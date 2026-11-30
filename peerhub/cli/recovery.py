@@ -560,3 +560,14 @@ for _code, _exit, _meaning, _argv in (
         avoid="Do not blindly replay provider work whose execution may already have begun.",
         docs="docs/config-hierarchy.md", exits=[{"code": value, "context": _meaning} for value in ((4, 5) if _code == "diag_unavailable" else (_exit,))],
     )
+
+REGISTRY["dispatch_excluded"] = GuidanceEntry(
+    code="dispatch_excluded",
+    meaning="Owner policy excluded the resolved adapter kind before dispatch.",
+    why="A models.toml named in the error lists this adapter kind under dispatch.exclude_peers.",
+    recover=[{"argv": ["peerhub", "diag", "--plan"], "purpose": "Choose an eligible peer",
+              "prereqs": "Use the calling workspace and the intended store."}],
+    avoid="Retrying another profile of the excluded peer applies the same exclusion.",
+    docs="docs/config-hierarchy.md#dispatch-exclusions",
+    exits=[{"code": 2, "context": "An ask or a batch task targets an excluded adapter kind."}],
+)

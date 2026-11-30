@@ -1,0 +1,170 @@
+"""Owner policy stops dispatch before storage or launch. Pool freshness is advisory."""
+import io
+import json
+import sqlite3
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from peerhub.cli.app import main
+from peerhub.extensions import batch, dispatch_policy
+from peerhub.extensions.adapters.profiles import DISPATCH_KEY, dispatch_exclusions
+from peerhub.extensions.profile_stats import aggregate_profile, ask_measurements
+from tests.communication.diag.test_diag_plan_339 import DAY, HOUR, _item, _report
+
+
+@pytest.fixture
+def configs(monkeypatch):
+    """Supply the owner files in memory. Packaged profiles are read normally."""
+    root = Path.cwd()
+    global_file = root / "global" / "models.toml"
+    caller_file = root / ".peerhub" / "config" / "models.toml"
+    target_file = root / "tests" / ".peerhub" / "config" / "models.toml"
+    files = {path: "" for path in (global_file, caller_file, target_file)}
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(global_file.parent))
+    original_open = Path.open
+
+    def open_file(path, *args, **kwargs):
+        if path in files:
+            return io.BytesIO(files[path].encode())
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    return files, global_file, caller_file, target_file
+
+
+def _policy(*kinds):
+    return "[dispatch]\nexclude_peers = " + json.dumps(kinds)
+
+
+def test_exclusions_unite_all_sources(configs):
+    files, global_file, caller_file, target_file = configs
+    files.update({global_file: _policy("oa", "cc"), caller_file: _policy("cx", "cc"),
+                  target_file: _policy("ga", "cc", "cc")})
+    assert dispatch_exclusions(target_file.parents[2]) == {
+        "oa": [global_file], "cx": [caller_file], "ga": [target_file], "cc": [global_file, caller_file, target_file]}
+    assert dispatch_exclusions(Path.cwd())["cc"] == [global_file, caller_file]
+
+
+@pytest.mark.parametrize("target", ["cc", "claude"])
+def test_ask_enforces_exclusions(configs, target, capsys, monkeypatch):
+    files, global_file, caller_file, target_file = configs
+    for path in files:
+        files[path] = _policy("cc")
+    db = Path(__file__) / "missing.db"
+    spawn = Mock(side_effect=AssertionError("unexpected provider"))
+    monkeypatch.setattr("subprocess.Popen", spawn)
+    assert main(["--db", str(db), "ask", target, "hello", "-w", str(target_file.parents[2]), "--json"]) == 2
+    out = capsys.readouterr()
+    assert json.loads(out.out)["error"]["code"] == "dispatch_excluded"
+    assert all(str(source) in out.err for source in (global_file, caller_file, target_file))
+    assert DISPATCH_KEY in out.err and not db.exists()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ['dispatch = "cc"', '[dispatch]\nexclude_peers = "cc"',
+                                  _policy("cxx"), _policy("cx.standard"), _policy("codex"), _policy(1), '[dispatch'])
+@pytest.mark.parametrize("command", ["ask", "batch"])
+def test_invalid_policy_blocks_dispatch(configs, monkeypatch, value, command, capsys):
+    files, _, caller_file, _ = configs
+    files[caller_file] = value
+    db = Path(__file__) / "missing.db"
+    if command == "ask":
+        args = ["ask", "cx", "hello"]
+    else:
+        task = batch.Task("review", "cx", "hello", None, None, False, 30)
+        monkeypatch.setattr(batch, "load_manifest", lambda *a, **kw: [task])
+        args = ["batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "b"]
+    spawn = Mock(side_effect=AssertionError("unexpected provider"))
+    monkeypatch.setattr("subprocess.Popen", spawn)
+    assert main(["--db", str(db), *args, "--json"]) == 1
+    out = capsys.readouterr()
+    assert json.loads(out.out)["error"]["code"] == "profile_config_error"
+    assert str(caller_file) in out.err and DISPATCH_KEY in out.err
+    assert not db.exists()
+    spawn.assert_not_called()
+
+
+def test_mixed_batch_refuses_before_first_launch(configs, monkeypatch, capsys):
+    files, _, caller_file, _ = configs
+    files[caller_file] = _policy("cc")
+    db = Path(__file__) / "missing.db"
+    before = aggregate_profile(list(ask_measurements(str(db))))["replies"]
+    tasks = [batch.Task(name, peer, "hello", None, None, False, 30)
+             for name, peer in [("eligible-first", "cx"), ("excluded-second", "claude")]]
+    monkeypatch.setattr(batch, "load_manifest", lambda *a, **kw: tasks)
+    workers = Mock(side_effect=AssertionError("batch started"))
+    spawn = Mock(side_effect=AssertionError("unexpected provider"))
+    monkeypatch.setattr(batch, "run_batch", workers)
+    monkeypatch.setattr("subprocess.Popen", spawn)
+    assert main(["--db", str(db), "batch", "run", "tasks.json", "--max-parallel", "2",
+                 "--batch-id", "mixed", "--json"]) == 2
+    out = capsys.readouterr()
+    assert json.loads(out.out)["error"]["code"] == "dispatch_excluded"
+    assert "excluded-second" in out.err and str(caller_file) in out.err and DISPATCH_KEY in out.err
+    workers.assert_not_called()
+    spawn.assert_not_called()
+    assert not db.exists() and aggregate_profile(list(ask_measurements(str(db))))["replies"] == before
+
+
+def test_registered_alias_uses_its_adapter_and_preserves_store(tmp_path, configs, capsys, monkeypatch):
+    from peerhub.core.models import Peer
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.ask import ask
+    from tests.communication.e2e.test_usable_signal import ScriptedCodex
+
+    files, _, caller_file, _ = configs
+    files[caller_file] = _policy("oa")
+    db = tmp_path / "core.db"
+    empty = ScriptedCodex().script_deliver(("started", "a"), ("terminal", {"response": "", "empty_response": True}))
+    ask(db, "cx", "earlier", runtime=empty)
+    CoreStore(db).register_peer(Peer(peer_id="reviewer", display_name="reviewer", adapter_ref="oa"))
+    before = list(ask_measurements(str(db)))
+    assert aggregate_profile(before)["replies"]["failed"] == 1
+    spawn = Mock(side_effect=AssertionError("unexpected provider"))
+    monkeypatch.setattr("subprocess.Popen", spawn)
+    assert main(["--db", str(db), "ask", "reviewer", "hello", "-w", str(tmp_path), "--json"]) == 2
+    assert "adapter oa" in capsys.readouterr().err
+    packet = tmp_path / "packet.txt"
+    packet.write_text("hello", encoding="utf-8")
+    assert main(["--db", str(db), "batch", "run", "--prompt-file", str(packet), "--to", "cx",
+                 "--to", "reviewer:oa.standard", "--max-parallel", "2", "--batch-id", "mixed", "--json"]) == 2
+    assert "task oa.standard" in capsys.readouterr().err
+    spawn.assert_not_called()
+    assert list(ask_measurements(str(db))) == before
+
+
+def test_explain_dispatch_excluded(capsys):
+    assert main(["explain", "dispatch_excluded", "--json"]) == 0
+    entry = json.loads(capsys.readouterr().out)
+    assert entry["code"] == "dispatch_excluded" and entry["exit_code"] == 2
+
+
+@pytest.mark.parametrize("command", ["ask", "batch"])
+def test_stale_pool_warning_allows_launch(configs, monkeypatch, capsys, command):
+    from peerhub.extensions import ask as ask_module
+
+    db = Path(__file__).resolve()  # read seams supply the cache and never open this file as a store
+    report = _report(_item("cx", "X-7D", .6, span=7*DAY, elapsed=DAY, age=DAY, state="STALE"),
+                     _item("cx", "X-5H", .6, span=5*HOUR, elapsed=HOUR),
+                     _item("cc", "C-7D", .6, span=7*DAY, elapsed=DAY, age=DAY, state="STALE"))
+    monkeypatch.setattr(ask_module, "open_ask_snapshot", lambda path: sqlite3.connect(":memory:"))
+    monkeypatch.setattr(dispatch_policy.ReadonlyDiag, "render", lambda self, sections: report)
+    if command == "batch":
+        tasks = [batch.Task(task_id, "codex", "hello", None, "standard", False, 30) for task_id in ("one", "two")]
+        monkeypatch.setattr(batch, "load_manifest", lambda *a, **kw: tasks)
+        monkeypatch.setattr("peerhub.core.workspace.Workspace", lambda *args: None)
+        monkeypatch.setattr("peerhub.extensions.bridge_ledger.reap_dead_asks", lambda db: None)
+        launch = Mock(return_value={"tasks": [{"status": "COMPLETED"} for _ in tasks]})
+        monkeypatch.setattr(batch, "run_batch", launch)
+        args = ["batch", "run", "tasks.json", "--max-parallel", "2", "--batch-id", "stale"]
+    else:
+        launch = Mock(return_value={"status": "delivered", "response": "ok"})
+        monkeypatch.setattr(ask_module, "ask", launch)
+        args = ["ask", "codex", "hello", "-p", "standard"]
+    assert main(["--db", str(db), *args, "--json"]) == 0
+    launch.assert_called_once()
+    warning = capsys.readouterr().err
+    assert len(warning.splitlines()) == 1 and "stale pool reading: quota:cx:X-7D" in warning
+    assert "peerhub observation refresh --peers cx" in warning and "X-5H" not in warning and "C-7D" not in warning

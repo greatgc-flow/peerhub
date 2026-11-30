@@ -40,6 +40,24 @@ An explicit `--model` or `--effort` overrides the resolved profile defaults.
 Without `--profile`, the vendor CLI supplies its defaults unless explicitly
 overridden. Configuration does not prove model availability.
 
+### Dispatch exclusions
+
+The owner can exclude built-in adapter kinds with this setting in `models.toml`. Replace the placeholder with
+one of `cc`, `cx`, `ag`, `ca`, `oa` or `ga`.
+
+```toml
+[dispatch]
+exclude_peers = ["<peer>"]
+```
+
+`ask` and `batch run` combine the global file, the calling directory's workspace file and the target workspace file.
+An empty array in one file preserves exclusions from every other file. The policy applies to every profile and
+registered peer ID using the excluded adapter kind. An invalid value produces `profile_config_error`.
+
+`dispatch_excluded` (exit 2) names the source files before a prompt is stored. Batch checks all tasks before its
+first launch and names the offending task. A stale pool reading for a selected profile produces one advisory
+warning on stderr with the affected pools and a scoped refresh command.
+
 ### Profile cards
 
 Each packaged profile carries a short card for AIs choosing a profile: `use_for` and
