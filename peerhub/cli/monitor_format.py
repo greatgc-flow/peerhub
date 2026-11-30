@@ -26,6 +26,8 @@ from peerhub.cli.quota_format import (
     format_percent,
     format_pool_left,
     format_pool_pace,
+    LEFT_DECIMALS,
+    EIGHTHS,
     missing_pool_fact,
     pool_duration,
     quota_bar as _bar_quota,
@@ -37,7 +39,7 @@ from peerhub.extensions.quota_windows import (
 )
 
 
-BAR_MIDDLE_CELLS = 16
+BAR_MIDDLE_CELLS = 24
 BAR_MAX_CELLS = 40
 
 
@@ -265,7 +267,7 @@ def _pool_bar(row: dict[str, Any], cells: int, unicode: bool, child: bool = Fals
     facts: PoolHealth = row["health"]
     even_left = facts["even_left_pct"]
     remaining = row["remaining"] if _has_value(row) else None
-    return _bar_quota(remaining, cells, unicode, None if even_left is None else even_left / 100, child=child)[1:-1]
+    return _bar_quota(remaining, cells, unicode, None if even_left is None else even_left / 100, child=child, fine=True)[1:-1]
 
 
 def _pool_family_cell(row: dict[str, Any], width: int | None, unicode: bool, keep: str | None) -> str:
@@ -305,7 +307,7 @@ def _pool_cells(row: dict[str, Any], unicode: bool, glyph: bool, guide_url: str 
     cells: tuple[str, ...] = (
         f"{glyphs.get(state, glyphs['aged'])} {state_text}" if glyph else state_text,
         "",
-        format_pool_left(facts, age, unicode=unicode),
+        format_pool_left(facts, age, unicode=unicode, decimals=LEFT_DECIMALS),
         format_pool_pace(facts["pace_pt"], unicode=unicode) + ("!" if facts["pace_band"] == "rest" else ""),
         format_exhaust_margin(facts["exhaust_margin_seconds"], unicode=unicode),
         format_exhaust_reset(facts, unicode=unicode),
@@ -313,6 +315,21 @@ def _pool_cells(row: dict[str, Any], unicode: bool, glyph: bool, guide_url: str 
         missing_pool_fact(unicode) if age is None else compact_age(age),
     )
     return dict(zip(_POOL_COLUMNS, cells))
+
+
+_BAR_FILL = set("█▬#=") | set(EIGHTHS) | {"▏", ":"}
+
+
+def _paint_bar(text: str, colour: str) -> str:
+    """Colour a bar by spans: the fill in the pace or reserve colour, the even-burn tick bright, the empty track dim."""
+    roles = [colour if char in _BAR_FILL else "title" if char == "|" else "dim" for char in text]
+    out: list[str] = []
+    start = 0
+    for index in range(1, len(text) + 1):
+        if index == len(text) or roles[index] != roles[start]:
+            out.append(paint_text(text[start:index], RICH_SGR[roles[start]]))
+            start = index
+    return "".join(out)
 
 
 def _paint_pool_cell(column: str, text: str, row: dict[str, Any], *, highlight_left: bool = False) -> str:
@@ -324,7 +341,9 @@ def _paint_pool_cell(column: str, text: str, row: dict[str, Any], *, highlight_l
         return paint_text(amount, RICH_SGR[colour]) + gap + paint_text(age, RICH_SGR["dim"] if gap else None)
     if column == "STATE":
         colour = "bad" if row["reading"].get("state") == "ERROR" else _STATE_COLOURS.get(facts["state"], "dim")
-    elif column in {"BAR", "PACE(pp)"}:
+    elif column == "BAR":
+        return _paint_bar(text, "out" if reserve == "out" else _PACE_COLOURS.get(facts["pace_band"] or "", "dim"))
+    elif column == "PACE(pp)":
         colour = "out" if reserve == "out" else _PACE_COLOURS.get(facts["pace_band"] or "", "dim")
     elif column in {POOL_MARGIN_COLUMN, "EXH/RESET"} and facts["exhaust_before_reset"]:
         colour = "warn"

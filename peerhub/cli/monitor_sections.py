@@ -22,7 +22,7 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_legend import CONTEXT_ESTIMATE_LABEL, FRAME_DETAIL_ORDER, FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import quota_label, quota_rows
-from peerhub.cli.quota_format import format_percent, fraction_bar
+from peerhub.cli.quota_format import format_left_percent, fraction_bar
 from peerhub.core.monitor_groups import GROUP_IDS
 from peerhub.extensions.monitor_sessions import context_estimate_age
 
@@ -180,8 +180,8 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                     else:
                         pool_label = q_pool
                     pool_str = f" ({pool_label})" if pool_label else ""
-                    q_wide = f"{format_percent(q_rem)}{pool_str}{age_str}"
-                    q_narr = f"{format_percent(q_rem)}{pool_str}"
+                    q_wide = f"{format_left_percent(q_rem)}{pool_str}{age_str}"
+                    q_narr = f"{format_left_percent(q_rem)}{pool_str}"
 
             if p_obj is None:
                 p_wide = "unknown [unknown]"

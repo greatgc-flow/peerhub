@@ -25,6 +25,7 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_links import STATE_WORDS_ANCHOR, osc_link
+from peerhub.cli.quota_format import format_left_percent
 
 
 _ALERT_SOURCES = (("activity", "asks"), ("capacity", "quota"), ("accounts", "accounts"), ("facts", "facts"))
@@ -107,7 +108,9 @@ def verdict_line(payload: dict[str, Any], width: int, unicode: bool, keep: str |
         aged = " (aged)" if low.get("aged") is True and state != "aged" else ""  # A6: the pool's observation is stale
         if url := payload.get("_state_doc_url"):
             state = osc_link(f"{url.partition('#')[0]}#{STATE_WORDS_ANCHOR}", state)
-        right.append(f"min quota {format_count(low.get('left_pct'))}% {clean_text(low.get('pool') or '?')} {state}{aged}")
+        left = finite_number(low.get("left_pct"))
+        amount = "?%" if left is None else format_left_percent(left / 100)
+        right.append(f"min quota {amount} {clean_text(low.get('pool') or '?')} {state}{aged}")
     if not unicode:
         right = [ascii_text(item, keep) for item in right]
     if not alerts:

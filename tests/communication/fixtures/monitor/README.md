@@ -15,4 +15,5 @@ python -m tests.communication.fixtures.monitor.regenerate_plain_sections
 
 The script uses the same payloads and widths, heights, and encodings as the
 golden tests. It replaces, adds, or removes the POOLS block for each case and
-preserves the text and order of the other stored blocks.
+preserves the text and order of the other stored blocks. After a deliberate change to the view (glyphs,
+precision, column widths), add `--all` to refresh every block, then review the diff.

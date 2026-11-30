@@ -38,7 +38,7 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS, QUOTA_NA, RESET_PENDING_NOTE
-from peerhub.cli.quota_format import format_duration, format_percent
+from peerhub.cli.quota_format import format_duration, format_left_percent
 from peerhub.core.peer_kinds import ALIASES
 from peerhub.extensions.monitor_alerts import pool_out_alerts
 from peerhub.extensions.monitor_quota import peer_quota
@@ -366,7 +366,7 @@ def quota_label(status: str, group: dict[str, Any]) -> str:
             when = "past forecast" if exhaust <= 0 else f"in {format_duration(exhaust)}"
         else:
             continue
-        candidates.append((exhaust or 0, f"{row['peer']} {row['pool']} {format_percent(left / 100)} {when}"))
+        candidates.append((exhaust or 0, f"{row['peer']} {row['pool']} {format_left_percent(left / 100)} {when}"))
     return f"{label} | soonest exhaust: {min(candidates)[1]}" if candidates else label
 
 
