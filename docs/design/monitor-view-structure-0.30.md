@@ -59,3 +59,20 @@ Each step lands with the goldens unchanged, so a refactor cannot hide a visual c
   width handling for East-Asian terminals; the default answer is no new dependency.
 - How much of `diag --plan` should share the engine (it is AI-facing and byte-budgeted).
 - Target test size after migration (estimate: under half of today's 14,624 lines with the same coverage).
+
+## 6. One adaptive view instead of compact and expand (decided direction)
+
+The maintainer, 2026-11-30: 「compact/expand 구분을 없애는건 어떤가 싶어?」. Discussion (lead and cx.astra, ag pools on
+rest that day) agreed:
+
+- **One renderer, one section registry, one pool table** (AGE added when the width allows; the second QUOTA table goes).
+- **Height is claimed by decision value**: exhausted, low or stale pools and running asks first (ask IDs visible); then
+  the usable line and recent outcomes (where the next ask should go); then actionable execution or account problems;
+  then peers, accounts, sessions, usage and context detail; legends last. Evicted rows always leave `+N hidden`.
+- **The flagless interactive view is adaptive** (fills the terminal by that priority); piped output stays
+  deterministic and complete. `--compact` and `--expand` stay as detail preferences over the same renderer (short and
+  full), not separate code paths.
+- **Risks**: rows jumping between redraws and details disappearing silently; tests pin stable ordering, visible ask IDs,
+  hidden counts and the width and height limits.
+- **Order**: build the shared renderer inside the 0.30 restructure with today's output pinned by the goldens; switch the
+  default to the adaptive view in a separate change, so the routing experience is reviewed on its own.
