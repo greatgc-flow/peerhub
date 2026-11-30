@@ -12,7 +12,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## ag recipe for permissions, empty replies and long asks (`ag-recipe`)
 
 - Aliases: `ag-requires-writable`, `ag-silence-long-asks`, `ag-bulk-profile-heuristics`, `ag-empty-reply-causes`, `ag-permission-limit`
-- Updated: 0.29.2
+- Updated: 0.30.0
 - Keywords: ag, agy, recipe, permission, permissions, writable, read-only, sandbox, limit, failed_not_started, empty, reply, denied_empty, delivered, trustedWorkspaces, allow, allow-list, scope, glob, wildcard, grep, cat, inline, regex, command, files, binary, prompt, query-file, resume, pings, reviews, ask_delivery_failed, silence, silent, long, asks, timeout, uncertain, blocked, stream, profile, effort, flash, argon, bulk, image, WinError, 206, size
 - Symptom: ag needs write permission for a writing task, returns an empty reply after a denied tool, stalls on a long ask, or rejects a large prompt.
 - Fix: For votes and reviews, omit --writable: ag runs in agy's plan mode, which answers and asks for approval before edits or modifying commands (a provider policy, not a sandbox). Put the task text inline via --query-file and say "no tools" (answer in chat) in a private empty workspace (independent replies; batch counts every ag task as a writer for overlap). agy reads only the GEMINI.md of its -w folder. For repo work, ag reads files with its file reader when -w is under a folder in agy trustedWorkspaces, git worktrees included (measured 2026-11-27); files outside -w can be denied, so inline them. Pass the trusted project root with -w; for a writing task use --writable on every turn. After an empty or denied_empty reply, start a new stream with the content inlined. On Windows agy runs commands in cmd, not bash: a bash-shebang wrapper prints nothing and the seat then tries a command your rules deny, so allow `python <absolute script>` forms with absolute paths and no `cd`, `&&` or `cmd /c` (#516); agy keeps the transcript of a denied command under its brain folder. A headless seat composes its own helper commands (an existence check, a git log) when its rules list commands, and one denied command empties the whole reply: for reading tasks say "use ONLY your file read tool; run NO shell command", and diagnose a denied_empty from the brain transcript (.system_generated/logs/transcript.jsonl, field error), not by guessing. See [docs/adapters/ag.md#empty-responses-and-denied-tools](adapters/ag.md#empty-responses-and-denied-tools).
@@ -38,7 +38,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Ask receipts, outcomes, and profile measurements (`ask-metrics`)
 
-- Updated: 0.29.1
+- Updated: 0.30.0
 - Keywords: receipt, outcome, class, profile stats, profile check, measurement, coverage, stream budget, query file
 - Symptom: You want to compare profiles, mark an answer's outcome, or understand an ask receipt or a stream budget warning.
 - Fix: Run peerhub profile stats --json for stored measurements. Record the task class with ask --class (or a batch row class) and compare like with like with profile stats --class C. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's mark if unusable: command (or outcome_command in ask --json). OK% (usable%, the same value in diag --plan) is an upper bound on usefulness and cannot establish correctness. See [docs/config-hierarchy.md#profile-measurements-and-stream-budgets](config-hierarchy.md#profile-measurements-and-stream-budgets).
@@ -46,6 +46,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Explicit timeouts for implementer and review asks (`ask-timeouts`)
 
+- Updated: 0.30.0
 - Keywords: timeout, timeout-seconds, 600, implementer, review, writer, ask_uncertain, runtime_timeout, cc, cx
 - Symptom: A long implementer or review ask ends as ask_uncertain (evidence runtime_timeout) with partial edits in the workspace.
 - Fix: For long implementation or review asks, use --timeout-seconds 1800–3600 above the 600-second default. For ag's silence and timeout settings, see peerhub explain ag-recipe. Inspect the working tree after an uncertain result. See [docs/commands.md#ask](commands.md#ask) and [docs/guidance-reference.md#ask_uncertain](guidance-reference.md#ask_uncertain).
@@ -86,7 +87,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Collaboration playbook: route by task class, sync before work, role files, cross-family review (`collaboration`)
 
 - Aliases: `playbook`, `multi-ai`, `review-protocol`
-- Updated: 0.29.1
+- Updated: 0.30.0
 - Keywords: consult, consultation, health, heavy, collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback, class, route, routing, sync, tier, expect-paths, outcome
 - Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
 - Fix: Record the task class with --class and use the tier floors in [docs/collaboration.md#route-by-task-class](collaboration.md#route-by-task-class). Send votes and short reviews as fresh inline packets. Use a pack for lookups and plans, a separate worktree with a brief card, a sync turn and --expect-paths for implementation, and a cross-family review for releases. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's mark if unusable: command. Usable% (OK% in profile stats) is an upper bound on usefulness and cannot establish correctness.
@@ -111,7 +112,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Independent review votes (`independent-peer-votes`)
 
 - Aliases: `review-recipe`, `batch-review-and-verify`, `review-loop`, `review-scores-to-100`
-- Updated: 0.29.2
+- Updated: 0.30.0
 - Keywords: peer, vote, votes, author, independent, unanimity, review, self-vote, batch, responses, verdict, fresh, consequential, review-loop, review-scores-to-100, loop, score, round, brief, materiality, contract, narrow, defects, deduction, unverified, suite, targeted, ports, WinError, worktree, cross-family, final, tag, gitlink, findings, mechanical, sweep, draft, verify, script
 - Symptom: You need independent votes on a fixed diff, a complete sweep of findings, or a release review with deductions tied to defects.
 - Fix: Vote policy: routine check = ONE reviewer, FRESH. For consequential work (release, schema, deletion, public API), use two seats of different families in one command: `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to <peer2>:<profile2> --batch-id ID --max-parallel n --responses` (fresh, read-only, own empty folder). Use a new stream per voter because --fresh on a used stream can still include up to 100 earlier records (24 KB), even when a stream name is given. A named stream is for review rounds on one diff only. Choose eligible reviewers who did not author the document. There is no `vote` command. Use a manifest (peerhub batch run votes.json ...) for different prompts or repository access. In a manifest, cc/cx can use the repository workspace, not writable. An inline ag ask can use a private empty directory as workspace in plan mode. Keep prompts inline. Reply VERDICT / BLOCKERS / NITS (<= 300 tokens). See [docs/commands.md#ask](commands.md#ask).
@@ -128,6 +129,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Keep peer instructions, memory and quota spend small (`instruction-diet`)
 
+- Updated: 0.30.0
 - Keywords: instruction, diet, memory, quota, observation, refresh, snapshot, profile, ladder, pytest, launcher, allow, headless, cc, tokens, global, workspace, votes, deepthink
 - Symptom: Every peer ask re-reads a large memory index or instruction file, a per-turn observation refresh burns quota, headless cc cannot run pytest, or 60-word votes run on the heaviest profile.
 - Fix: For headless cc, allow a single repo-local pytest launcher that sets the environment and forwards arguments. Prefix rules miss environment-prefixed commands. Read peerhub diag --plan each turn. Refresh only the stale pool that would change the decision. Keep peer memory and instructions small and workspace-scoped. Keep global rules generic. See [docs/collaboration.md#route-by-task-class](collaboration.md#route-by-task-class) for tier floors.
@@ -160,6 +162,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Rank eligible pools by 7D PACE for parallel work (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
+- Updated: 0.30.0
 - Keywords: parallel, lane, lanes, brief, handoff, quota, pace, pools, batch, loop, distribute, minimal, ram, free, memory, slots, load, diag, plan, resource, resources, 429, reset, stream, pool, flash, workers, capacity, cx, ag, cc, consolidated, draft, timer, sleep, concurrency, balance, cancel, manifest, cost, side-effects, reuse, resume, session, context, tokens, vote
 - Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
 - Fix: Read peerhub diag --plan. Apply workspace policy, check freshness and choose profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first. Negative PACE means behind even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from the load line, which includes active asks from other sessions. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
@@ -211,6 +214,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Writes, uncertain results and secrets (`writes-and-uncertain`)
 
+- Updated: 0.30.0
 - Keywords: writes, uncertain, pending_earlier_record, secrets, blind-retry, partial, edits, claims
 - Symptom: A result is uncertain, a pending_earlier_record blocks a retry, or it is unclear which peers enforce read-only and what PeerHub stores.
 - Fix: Stop the stream after a timeout, uncertain empty reply or pending_earlier_record. Check peerhub diag running for an active ask, peerhub diag health for stream state and the working tree for partial edits. Reuse the same request ID only when the recovery guidance permits replay. Keep secrets out of prompts that persist in the store. See [docs/guidance-reference.md#ask_uncertain](guidance-reference.md#ask_uncertain) and [docs/adapters/peer-cli-reference.md#sandbox-and-event-limits](adapters/peer-cli-reference.md#sandbox-and-event-limits).

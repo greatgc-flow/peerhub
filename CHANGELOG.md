@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-01
+
+Breaking: `diag --plan` text is now a decision view (policy, then freshness, then eligible pools with profile cards; stale numbers withheld); its JSON keeps the earlier pool fields and adds decision groups. `ask` and `batch run` refuse peers excluded by `[dispatch] exclude_peers` (exit 2, `dispatch_excluded`).
+
 ### Added
 
 - `ask` enforces `[dispatch] exclude_peers` across global, caller and target workspace configuration before storing a prompt. The refusal names each source file and applies to registered aliases of the excluded adapter kind.

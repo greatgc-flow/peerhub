@@ -44,10 +44,11 @@ fix = """For votes and reviews, omit --writable: ag runs in agy's plan mode, whi
 - ag can stay silent until completion. If you set a silence timeout, make it at least as long as the total timeout. For long asks, use --timeout-seconds 7200 --silence-timeout-seconds 7200. Check for partial effects after an uncertain reply. See docs/guidance-reference.md#ask_uncertain.
 - Try flash-medium if flash-low returns an empty reply on bulk work. Prompts and catch-up history go over stdin up to 1,000,000 bytes. ag uses argv if agy lacks stream-json input or if PEERHUB_AG_TRANSPORT=argv is set. The argv limits are 30,000 bytes on Windows and 120,000 on POSIX. Inlining a file still counts toward the limit. Split an oversized prompt, or start a new stream if catch-up history pushed it over. Use a new request ID for a changed prompt. For an ag argv limit, cc/cx can use stdin on a separate stream. Cross-check dense numeric image tables."""
 issue = "#118, #140, #284, #287, #290, #300, #302, #309, #359, #391, #406, #512, #516; downstream lessons 2026-11-30"
-updated = "0.29.2"
+updated = "0.30.0"
 
 [[lessons]]
 id = "ask-timeouts"
+updated = "0.30.0"
 title = "Explicit timeouts for implementer and review asks"
 keywords = ["timeout", "timeout-seconds", "600", "implementer", "review", "writer", "ask_uncertain", "runtime_timeout", "cc", "cx"]
 symptom = "A long implementer or review ask ends as ask_uncertain (evidence runtime_timeout) with partial edits in the workspace."
@@ -73,7 +74,7 @@ fix = """Vote policy: routine check = ONE reviewer, FRESH. For consequential wor
 - Ask for the complete mechanical sweep in one list and compare identifiers with a small script before voting. Check drafts against files and command output, then have a second reviewer triage objections. Give editing lanes disjoint files, keep reviewers read-only, and give Git writes to one lead. See CONTRIBUTING.md#working-with-ai-peers.
 - Use the release bar in CONTRIBUTING.md#release-lessons. Paste this reviewer brief: "Score each item 0-100. Deduct only for a defect that violates a documented contract or is reachable from supported inputs. Label other findings as recommendations. For each deduction give the exact fix (file:line + change). Report unrun checks as NOT RUN." Re-review the exact shipped tag and confirm the final candidate with a reviewer from another model family. The coordinator runs the full suite once and shares the result. Reviewers run only targeted tests. Give them allow rules and run checks they could not. Record the commit and time for each live measurement. After two rounds finding new defects in one new component, narrow its contract (fail closed). Re-review rounds on one reused stream grew to 4.79M cumulative input over 7 rounds (ag 177k by round 6), while a fresh stream with a self-contained delta (the diff plus the previous findings) cost 16k for the same ag round: re-vote fresh, cap the rounds, and send rechecks to an effort-level seat with a short handoff (deep-effort seats re-read the whole packet each round). Avoid `git add -A` in a checkout with agent worktrees because it stages them as gitlinks."""
 issue = "#297, #298, #345, #366, 0.25.0 plan D6; downstream lessons 2026-11-30"
-updated = "0.29.2"
+updated = "0.30.0"
 
 [[lessons]]
 id = "store-missing"
@@ -113,6 +114,7 @@ issue = "#312"
 
 [[lessons]]
 id = "instruction-diet"
+updated = "0.30.0"
 title = "Keep peer instructions, memory and quota spend small"
 keywords = ["instruction", "diet", "memory", "quota", "observation", "refresh", "snapshot", "profile", "ladder", "pytest", "launcher", "allow", "headless", "cc", "tokens", "global", "workspace", "votes", "deepthink"]
 symptom = "Every peer ask re-reads a large memory index or instruction file, a per-turn observation refresh burns quota, headless cc cannot run pytest, or 60-word votes run on the heaviest profile."
@@ -160,6 +162,7 @@ updated = "0.28.4"
 
 [[lessons]]
 id = "writes-and-uncertain"
+updated = "0.30.0"
 guide_order = 4
 title = "Writes, uncertain results and secrets"
 keywords = ["writes", "uncertain", "pending_earlier_record", "secrets", "blind-retry", "partial", "edits", "claims"]
@@ -204,10 +207,11 @@ keywords = ["receipt", "outcome", "class", "profile stats", "profile check", "me
 symptom = "You want to compare profiles, mark an answer's outcome, or understand an ask receipt or a stream budget warning."
 fix = "Run peerhub profile stats --json for stored measurements. Record the task class with ask --class (or a batch row class) and compare like with like with profile stats --class C. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's mark if unusable: command (or outcome_command in ask --json). OK% (usable%, the same value in diag --plan) is an upper bound on usefulness and cannot establish correctness. See docs/config-hierarchy.md#profile-measurements-and-stream-budgets."
 issue = "0.25.0 plan M2; peer efficiency 2026-11-29"
-updated = "0.29.1"
+updated = "0.30.0"
 
 [[lessons]]
 id = "parallel-quota"
+updated = "0.30.0"
 guide_order = 6
 title = "Rank eligible pools by 7D PACE for parallel work"
 aliases = ["quota-aware-peer-runs", "multi-peer-quota-shaping", "batch-and-load", "stream-reuse-cost", "lane-briefs", "handoff", "lane-rules"]
@@ -260,4 +264,4 @@ fix = """Record the task class with --class and use the tier floors in docs/coll
 - Consult in one command with `peerhub batch run --prompt-file F --to <peer>:<profile>` (repeat `--to`). Before resuming a lane, read diag health --stream ID. A HEAVY resume is refused unless --allow-heavy.
 - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a brief names the role file and the task. Reviews: another model family, one frozen item, AGREE or OBJECT with one negative test, SAFETY versus EDGE, one round. See docs/collaboration.md."""
 issue = "#518; peer efficiency 2026-11-29"
-updated = "0.29.1"
+updated = "0.30.0"
