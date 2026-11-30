@@ -213,11 +213,9 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
     (t / "test_plain.py").write_text("def test_plain():\n    assert True\n", encoding="utf-8")
     # Exercise the repository defaults even if the invoking shell overrides them.
     monkeypatch.setenv("PYTEST_ADDOPTS", "-q -m live")
-    # Only the repository marker defaults and the reporting plugin participate in this synthetic suite.
-    env = pkg_env.clean_env({"PYTHONPATH": str(REPO / "tests"), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+    env = pkg_env.clean_env({"PYTHONPATH": str(REPO / "tests")})
     env.pop("PYTEST_ADDOPTS", None)
-    env.pop("PYTEST_PLUGINS", None)
-    base = [sys.executable, "-m", "pytest", "-q", "--noconftest", "-p", "no:cacheprovider",
+    base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
             "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t), str(t)]
 
     def run(label: str, *options: str):
@@ -231,15 +229,15 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
     live_nodeid = "test_live_gate.py::test_would_need_a_provider"
     default, report = run("default")
     assert default.returncode == 0, default.stdout + default.stderr
-    assert report["item_nodeids"] == [plain_nodeid], report
-    assert sorted(report["deselected_nodeids"]) == sorted([live_nodeid, "test_live_gate.py::test_would_soak"]), report
+    assert report["item_nodeids"] == [plain_nodeid]
+    assert sorted(report["deselected_nodeids"]) == sorted([live_nodeid, "test_live_gate.py::test_would_soak"])
     assert [(row["nodeid"], row["when"], row["outcome"]) for row in report["test_reports"]] == [
         (plain_nodeid, phase, "passed") for phase in ("setup", "call", "teardown")
     ]
 
     live, live_report = run("live", "-m", "live")
+    assert live_report["item_nodeids"] == [live_nodeid]
     assert live.returncode == 1 and "live test ran" in live.stdout, live.stdout + live.stderr
-    assert live_report["item_nodeids"] == [live_nodeid], live_report
 
 
 # ----------------------------------------------------------------------------- REL-006 (textual YAML mutations + gate DAG linkage)
