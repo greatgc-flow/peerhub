@@ -180,6 +180,13 @@ def _inventory_ask_path_emission_boundaries() -> tuple[set[str], set[str]]:
                         exceptions.add(node.exc.func.id)
 
     # 2. Raises from bridge_control.py, bridge_claims.py and the CLI provider adapters
+    # Operator dispositions are public ask statuses on a later lookup of the same record.
+    recovery_tree = ast.parse((extensions / "bridge_recovery.py").read_text(encoding="utf-8"))
+    for node in ast.walk(recovery_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_settle":
+            disposition = node.args[4]
+            assert isinstance(disposition, ast.Constant) and isinstance(disposition.value, str)
+            statuses.add(disposition.value)
     _extract_raises(control_file)
     _extract_raises(claims_file)
     _extract_raises(extensions / "quota_refusal.py")  # 0.29.2: refused before any provider call
@@ -229,6 +236,7 @@ STATUS_FALLBACK_ALLOWLIST: dict[str, str] = {
 }
 
 STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
+    "abandoned": [({"certainty": "STARTED", "reason": "operator_closed"}, "abandoned")],
     "denied_empty": [({}, "ask_denied_empty")],
     "uncertain": [
         ({}, "ask_uncertain"),

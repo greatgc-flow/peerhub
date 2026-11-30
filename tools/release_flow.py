@@ -11,15 +11,18 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError
+
+import psutil
+from filelock import FileLock
 
 from tools.ci_platform import version_changed
 from tools.live_gate import EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest
@@ -93,7 +96,7 @@ class State:
     head: str
     ci_run_id: int
     live_status: str = "pending"
-    evidence_sha256: dict[str, str] = field(default_factory=dict)
+    evidence_sha256: dict[str, str] = field(default_factory=dict[str, str])
     retry_requested: bool = False
     initial_ci_attempt: int = 1
 
@@ -163,6 +166,7 @@ class ReleaseFlow:
 
     def created_draft(self) -> dict[str, Any] | None:
         """Read the draft just created: the releases list can lag the create call, so poll before verifying."""
+        draft = None
         for poll in range(DRAFT_READ_POLLS):
             draft = self.release()
             if draft is not None and draft.get("draft") is True and draft.get("target_commitish") == self.head:
@@ -214,24 +218,48 @@ class ReleaseFlow:
         return release_notes((self.root / "CHANGELOG.md").read_text(encoding="utf-8"), self.version)
 
     @contextmanager
-    def lock(self) -> Iterator[None]:
+    def lock(self) -> Generator[None, None, None]:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        # Serialize inspection and replacement so two contenders cannot both reclaim a stale PID.
+        guard = FileLock(str(self.lock_path) + ".guard")
+        with guard:
+            while True:
+                try:
+                    lock = self.lock_path.open("x", encoding="ascii")  # compatible with existing exclusive-create writers
+                except FileExistsError:
+                    try:
+                        fields = self.lock_path.read_text(encoding="ascii", errors="replace").split()
+                    except FileNotFoundError:  # previous owner completed while we inspected
+                        continue
+                    owners = [owner for owner in fields if owner.isascii() and owner.isdecimal()
+                              and len(owner) <= 10 and 0 < int(owner) < 2**32]
+                    for owner in owners:
+                        if psutil.pid_exists(int(owner)):
+                            raise FlowError(f"release lock already exists at {self.lock_path} (PID {owner} is running)")
+                    print(f"Taking over stale release lock at {self.lock_path} (previous PID: {' '.join(owners) or 'unknown'}).",
+                          file=sys.stderr)
+                    self.lock_path.unlink()
+                    continue
+                with lock:
+                    lock.write(f"{os.getpid()}\n")
+                break
         try:
-            fd = os.open(self.lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-        except FileExistsError as exc:
-            pid = ""
-            with suppress(OSError):
-                pid = self.lock_path.read_text(encoding="ascii", errors="replace").strip()
-            owner = pid if pid.isascii() and pid.isdecimal() else "unknown"
-            raise FlowError(f"release lock already exists at {self.lock_path} (PID {owner}). "
-                            "If the previous flow and its live gate have stopped, delete that file and retry.") from exc
-        try:
-            with os.fdopen(fd, "w", encoding="ascii") as lock:
-                lock.write(f"{os.getpid()}\n")
             yield
         finally:
             if not self.keep_lock:
-                self.lock_path.unlink(missing_ok=True)
+                with guard:
+                    self.lock_path.unlink(missing_ok=True)
+
+    def _record_gate_owner(self, gate_pid: int) -> None:
+        # A live gate may outlive its release process. Replace the PID record atomically.
+        with NamedTemporaryFile(dir=self.lock_path.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+            stream.write(f"{os.getpid()}\n{gate_pid}\n".encode("ascii"))
+        try:
+            with FileLock(str(self.lock_path) + ".guard"):
+                tmp.replace(self.lock_path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def save_state(self, state: State) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -392,7 +420,9 @@ class ReleaseFlow:
         main = threading.current_thread() is threading.main_thread()
         previous = signal.getsignal(signal.SIGINT) if main else None
         if main:
-            signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
+            def interrupt(_signum: int, _frame: object) -> None:
+                interrupted.append(True)
+            signal.signal(signal.SIGINT, interrupt)
         try:
             args = [sys.executable, "-m", "tools.live_gate", "--yes", "--checkpoint", str(self.live_checkpoint)]
             if resume:
@@ -401,6 +431,7 @@ class ReleaseFlow:
             if isinstance(process, subprocess.CompletedProcess):
                 raise TypeError("expected an asynchronous live-gate process")
             self.live_process = process
+            self._record_gate_owner(process.pid)
         finally:
             if main:
                 signal.signal(signal.SIGINT, previous)  # type: ignore[arg-type]
@@ -455,7 +486,7 @@ class ReleaseFlow:
 
     def check_hashes(self, state: State) -> list[str]:
         hashes = state.evidence_sha256
-        if not isinstance(hashes, dict):
+        if not isinstance(cast(object, hashes), dict):  # state is loaded from JSON
             raise FlowError("state evidence_sha256 must map evidence names to their SHA-256")
         json_names = [name for name in hashes if evidence_json_name(name, self.version)]
         if missing := set(JUNIT_NAMES) - hashes.keys():
@@ -560,7 +591,7 @@ class ReleaseFlow:
         missing = [name for name in names if name not in present]
         if len(present) != len(asset_names) or present - set(names) or (missing and not repair):
             raise FlowError(f"draft verification failed: expected assets {', '.join(names)}; found {', '.join(asset_names)}")
-        corrupt = []
+        corrupt: list[str] = []
         for asset in assets:
             name = asset["name"]
             if mismatch := self.asset_mismatch(asset, state.evidence_sha256[name]):

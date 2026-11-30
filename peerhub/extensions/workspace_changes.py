@@ -9,6 +9,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, Sequence, cast
@@ -74,6 +75,28 @@ def _inside(root: str, path: Path) -> bool:
     """The real path stays under the root: a directory replaced by a link or junction is never followed."""
     real = os.path.realpath(path)
     return os.path.normcase(real).startswith(os.path.normcase(root.rstrip("\\/") + os.sep))
+
+
+def inspect_paths(workspace: str | None, recorded_head: str | None) -> dict[str, Any]:
+    """Recovery facts for a recorded workspace. A missing baseline leaves committed changes unknown."""
+    facts: dict[str, Any] = {"current_head": None, "working_tree_files": None, "committed_files_since_recorded_head": None}
+    if not workspace or not Path(workspace).is_absolute():
+        return facts
+    root = Path(workspace)
+    head = _git(root, "rev-parse", "--verify", "HEAD")
+    status = _git(root, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
+    if status is not None:
+        facts["working_tree_files"] = sorted({path.encode("utf-8", "backslashreplace").decode("utf-8")
+                                               for _, path in _status_paths(status)})
+    if head:
+        facts["current_head"] = head.decode("ascii").strip()
+        if recorded_head and re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", recorded_head):
+            delta = _git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", recorded_head,
+                         facts["current_head"], "--", ".")
+            if delta is not None:
+                facts["committed_files_since_recorded_head"] = [path.decode("utf-8", "backslashreplace")
+                                                               for path in delta.split(b"\0") if path]
+    return facts
 
 
 def _bounded_digest(path: Path, allowance: int) -> tuple[str | None, int]:

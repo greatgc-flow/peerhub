@@ -930,17 +930,32 @@ def test_rehashes_every_asset_after_preparing_notes_and_before_creating_draft(fa
     assert not fake.called("gh", "release", "create")
 
 
-def test_existing_lock_refuses_before_touching_evidence_and_explains_recovery(fake, capsys):
+@pytest.mark.parametrize("owners", [b"54321\n", b"45678\n54321\n"])
+def test_existing_lock_refuses_before_touching_evidence_and_explains_recovery(fake, capsys, monkeypatch, owners):
     fake.lock_path.parent.mkdir(parents=True)
-    fake.lock_path.write_bytes(b"54321\n")
+    fake.lock_path.write_bytes(owners)
+    monkeypatch.setattr(release_flow.psutil, "pid_exists", lambda pid: pid == 54321)
     assert fake.invoke() == 1
     output = capsys.readouterr()
     assert str(fake.lock_path) in output.err
     assert "PID 54321" in output.err
-    assert "delete that file and retry" in output.err
-    assert fake.lock_path.read_bytes() == b"54321\n"
+    assert "is running" in output.err
+    assert fake.lock_path.read_bytes() == owners
     assert not fake.calls
     assert not fake.evidence.exists()
+
+
+def test_dead_pid_lock_is_reported_and_reclaimed(fake, capsys, monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, fake.root, fake, fake.sleeps.append)
+    flow.lock_path.parent.mkdir(parents=True)
+    flow.lock_path.write_text("54321\n", encoding="ascii")
+    monkeypatch.setattr(release_flow.psutil, "pid_exists", lambda pid: pid == os.getpid())
+    with flow.lock():
+        assert "54321" in capsys.readouterr().err
+        assert flow.lock_path.read_text(encoding="ascii").strip() == str(os.getpid())
+        with pytest.raises(release_flow.FlowError, match="is running"), flow.lock():
+            pytest.fail("second owner acquired the lock")
+    assert not flow.lock_path.exists()
 
 
 def test_lock_records_current_pid_and_tolerates_a_missing_file_on_cleanup(fake):

@@ -11,6 +11,7 @@ from peerhub.cli.recovery import REGISTRY, GuidanceEntry
 
 # Result labels emitted by PeerHub can be explained directly.
 _RESULT_GUIDANCE_CODES: dict[str, str] = {
+    "monitor abandon": "abandoned",
     "uncertain": "ask_uncertain",
     "blocked_uncertain": "ask_blocked_uncertain",
     "pending_earlier_record": "ask_blocked_uncertain",

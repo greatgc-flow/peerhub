@@ -100,6 +100,11 @@ class BridgeLedger(BridgeControl):
     # ------------------------------------------------------------------ ledger primitives
 
     @staticmethod
+    def operator_closed(row: sqlite3.Row | Mapping[str, Any]) -> bool:
+        return bool(row["acked"] and row["certainty"] != TERMINAL and row["result_json"]
+                    and json.loads(row["result_json"]).get("reason") == "operator_closed")
+
+    @staticmethod
     def _evidence(conn: sqlite3.Connection, stream_id: str, peer_id: str, kind: str, delivery_id: str | None = None,
                   certainty: str | None = None, **detail: Any) -> None:
         conn.execute("INSERT INTO bridge_evidence (delivery_id, stream_id, peer_id, kind, certainty, detail) VALUES (?,?,?,?,?,?)",
@@ -123,6 +128,8 @@ class BridgeLedger(BridgeControl):
         if token is not None:
             cls._check_scope(row, token)  # BEFORE any mutation
         old_certainty = str(row["certainty"])
+        if cls.operator_closed(row):
+            raise IllegalCertaintyTransition("operator-closed delivery cannot change execution certainty")
         if to not in _ALLOWED.get(old_certainty, set()):
             raise IllegalCertaintyTransition(f"{row['certainty']} -> {to} is forbidden (TD-11/TD-26)")
         if to != row["certainty"]:
@@ -168,7 +175,7 @@ class BridgeLedger(BridgeControl):
             if row is None:
                 raise NoDeliveryError(delivery_id)
             self._check_scope(row, token)
-            if row["certainty"] != NOT_STARTED or self.open_invocation(conn, delivery_id) is not None:
+            if self.operator_closed(row) or row["certainty"] != NOT_STARTED or self.open_invocation(conn, delivery_id) is not None:
                 raise InvocationMarkerError(f"cannot mark an invocation for a {row['certainty']} delivery or one with an unresolved marker")
             n = conn.execute("SELECT COALESCE(MAX(invocation_no),0)+1 FROM bridge_invocations WHERE delivery_id=?", (delivery_id,)).fetchone()[0]
             conn.execute("INSERT INTO bridge_invocations (delivery_id, invocation_no, stream_id, peer_id, claim_generation, "
@@ -402,13 +409,13 @@ class BridgeLedger(BridgeControl):
             record = self._authentic_record(conn, token, record)
             last = conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
                                 "ORDER BY attempt DESC LIMIT 1", (s, p, record.record_id)).fetchone()
+            if last is not None and self.operator_closed(last):
+                raise IllegalCertaintyTransition("operator-closed prompt cannot be retried")
             if last is not None and last["certainty"] == NOT_STARTED and reconcile_of is None:
                 return last["delivery_id"]
             if last is not None and reconcile_of is None:
                 raise IllegalCertaintyTransition(f"record already has a {last['certainty']} attempt; replay needs reconcile.retry")
             attempt = 1 if last is None else last["attempt"] + 1
-            did = f"{s}:{p}:{record.record_id}:{attempt}"
-            seq = conn.execute("SELECT COALESCE(MAX(seq),0)+1 FROM bridge_deliveries").fetchone()[0]
             rec_rec = None
             if reconcile_of is not None:
                 auth = conn.execute("SELECT * FROM bridge_reconciliations WHERE delivery_id=?", (reconcile_of,)).fetchone()
@@ -416,16 +423,31 @@ class BridgeLedger(BridgeControl):
                     raise ReconcileRejectedError("no unconsumed reconcile.retry authorization for this delivery")
                 conn.execute("UPDATE bridge_reconciliations SET consumed_attempt=? WHERE delivery_id=?", (attempt, reconcile_of))
                 rec_rec = auth["reconcile_record_id"]
-            conn.execute(
-                "INSERT INTO bridge_deliveries (delivery_id, seq, stream_id, peer_id, record_id, record_position, attempt, certainty, "
-                "claim_generation, reconcile_record_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (did, seq, s, p, record.record_id, record.position, attempt, NOT_STARTED, token.generation, rec_rec))
-            inserted = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
-            assert inserted is not None
-            delivery_projections.record_delivery_created(conn, inserted)
-            self._evidence(conn, s, p, "attempt_created", did, NOT_STARTED, attempt=attempt, reconcile_record_id=rec_rec,
-                           claim_generation=token.generation)
-            return did
+            return self.insert_attempt(conn, token, record, attempt, rec_rec)
+
+    @classmethod
+    def insert_attempt(cls, conn: sqlite3.Connection, token: ClaimToken, record: PersistedRecord,
+                       attempt: int, reconcile_record_id: str | None = None) -> str:
+        """Insert an authenticated prompt's attempt and its projection within the caller's fenced transaction."""
+        s, p = token.stream_id, token.peer_id
+        did = f"{s}:{p}:{record.record_id}:{attempt}"
+        seq = conn.execute("SELECT COALESCE(MAX(seq),0)+1 FROM bridge_deliveries").fetchone()[0]
+        conn.execute(
+            "INSERT INTO bridge_deliveries (delivery_id, seq, stream_id, peer_id, record_id, record_position, attempt, certainty, "
+            "claim_generation, reconcile_record_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (did, seq, s, p, record.record_id, record.position, attempt, NOT_STARTED, token.generation, reconcile_record_id))
+        inserted = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
+        assert inserted is not None
+        delivery_projections.record_delivery_created(conn, inserted)
+        cls._evidence(conn, s, p, "attempt_created", did, NOT_STARTED, attempt=attempt, reconcile_record_id=reconcile_record_id,
+                      claim_generation=token.generation)
+        return did
+
+    @staticmethod
+    def operator_closed_records(conn: sqlite3.Connection, stream: str, peer: str) -> set[str]:
+        return {r[0] for r in conn.execute(
+            "SELECT d.record_id FROM bridge_evidence e JOIN bridge_deliveries d USING(delivery_id) "
+            "WHERE e.stream_id=? AND e.kind='operator_closed' AND e.peer_id=?", (stream, peer))}
 
     def _note(self, token: ClaimToken, delivery_id: str | None, kind: str, certainty: str | None = None, **detail: Any) -> None:
         with self.claims.fenced(token) as conn:

@@ -81,6 +81,7 @@ Use `peerhub observation refresh --peers cc cx` to update Claude and Codex quota
 | `monitor` | Watch the dashboard or read one frame with `--snapshot`. See the [monitor guide](monitor.md). |
 | `monitor open` | Read a stored prompt with the short ID from RUNNING, e.g. `peerhub monitor open ID`. |
 | `monitor repair` | Release dead leases and rebuild monitor projections from durable evidence. |
+| `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
 
 ## Accounts, profiles, and sessions
 

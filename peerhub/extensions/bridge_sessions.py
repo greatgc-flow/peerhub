@@ -22,7 +22,7 @@ from peerhub.extensions.bridge_errors import (
     SessionTombstonedError, SessionUnavailableError, SessionWorkspaceMismatchError,
 )
 from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, PersistedRecord
-from peerhub.extensions.catchup import CatchUpBudget, CatchUpProjection, ProjectedRecords, build_catch_up, project_catch_up
+from peerhub.extensions.catchup import CatchUpBudget, CatchUpProjection, ProjectedRecords, project_catch_up
 from peerhub.extensions.runtime_contract import RuntimeTarget
 
 DEFAULT_CATCH_UP_BYTES = 24_000
@@ -405,8 +405,9 @@ class BridgeSessions(BridgeLedger):
         def read_records(stream_id: str, after: int, limit: int) -> list[Record]:
             return CoreStore.read_records_from(conn, stream_id, after, limit)
 
+        closed = BridgeLedger.operator_closed_records(conn, stream, peer)
         candidates = (r for r in BridgeSessions._read_record_range(read_records, stream, mapping["context_watermark"], rec.position, page)
-                      if (r.kind != "control.redirect" or (not r.targets or peer in r.targets))
+                      if r.record_id not in closed and (r.kind != "control.redirect" or (not r.targets or peer in r.targets))
                       and not BridgeSessions._native_reply_seen(conn, r, mapping))
         # Native continuity is all-or-nothing; count limits belong to fresh bootstrap only.
         return project_catch_up(candidates, CatchUpBudget(max_bytes=budget.max_bytes, max_tokens=budget.max_tokens,
@@ -434,7 +435,7 @@ class BridgeSessions(BridgeLedger):
             return None
         represented = {r[0] for r in conn.execute("SELECT response_record_id FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND session_generation=? AND external_session_id=? AND certainty='TERMINAL'",
                                                  (stream, peer, gen, mapping["external_session_id"])) if r[0] is not None}
-        return after, represented
+        return after, represented | BridgeLedger.operator_closed_records(conn, stream, peer)
 
     @staticmethod
     def _project_local_delta(read_records: _RecordReader, budget: CatchUpBudget, mapping: Mapping[str, Any],
@@ -460,6 +461,12 @@ class BridgeSessions(BridgeLedger):
                 return json.loads(e["detail"])
         return {}
 
+    def _fresh_history(self, peer: str, stream: str, position: int) -> CatchUpProjection:
+        with self.claims.snapshot() as conn:
+            closed = self.operator_closed_records(conn, stream, peer)
+        records = (r for r in self._iter_records(stream, 0, position) if r.record_id not in closed)
+        return project_catch_up(records, self.catch_up_budget, before_position=position, pin=self._redirect_pin(peer))
+
     def _catch_up_for(self, token: ClaimToken, rec: Record, gen: int) -> list[Any]:
         peer, stream = token.peer_id, token.stream_id
         if not self._needs_catch_up(peer, stream, gen):
@@ -474,9 +481,7 @@ class BridgeSessions(BridgeLedger):
             out = ProjectedRecords(proj.records)
             out.boundary = {**proj.boundary(), "session_generation": gen, "mode": "resumed" if native else "resumed_unseen_redirects"}
             return out
-        after = 0  # D-W4-8b: the Offset governs DELIVERY only; a fresh generation is bootstrapped from the Stream history (TD-12 budget)
-        proj = build_catch_up(self.store, stream, self.catch_up_budget, after_position=after, before_position=rec.position,
-                              pin=self._redirect_pin(peer))  # a fresh session knows no redirect intent: pin ALL addressed ones
+        proj = self._fresh_history(peer, stream, rec.position)
         out = ProjectedRecords(proj.records)
         out.boundary = {**proj.boundary(), "session_generation": gen, "mode": "fresh_generation"}
         if gen > 1:
@@ -521,8 +526,7 @@ class BridgeSessions(BridgeLedger):
         at = self.store.read_records(stream, bp - 1, 1)
         if not at or at[0].position != bp:  # the delivered Record must really exist at that position
             return False
-        return cu == build_catch_up(self.store, stream, self.catch_up_budget, after_position=0, before_position=bp,
-                                    pin=self._redirect_pin(peer)).boundary()
+        return cu == self._fresh_history(peer, stream, bp).boundary()
 
     def _write_boundary(self, token: ClaimToken, gen: int, proj: CatchUpProjection) -> None:
         peer, stream = token.peer_id, token.stream_id
@@ -533,7 +537,7 @@ class BridgeSessions(BridgeLedger):
                 first = conn.execute("SELECT record_position FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND session_generation=? ORDER BY seq LIMIT 1",
                                      (stream, peer, gen)).fetchone()
             if first is not None:
-                proj = build_catch_up(self.store, stream, self.catch_up_budget, after_position=0, before_position=first[0], pin=self._redirect_pin(peer))
+                proj = self._fresh_history(peer, stream, first[0])
         try:
             self.store.append_record(
                 guard=self.claims.guard(token), stream_id=stream, author_peer_id=peer, kind="context.boundary",
