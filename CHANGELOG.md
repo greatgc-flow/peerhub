@@ -33,7 +33,7 @@ they do not claim new validation or publication evidence.
 ### Fixed
 
 - Bare `peerhub update` names both modes and exits with status 2.
-- Release flow reports and reclaims a dead PID's lock while preserving a running owner's lock (#532).
+- Release flow reclaims a lock left by one dead release PID when no live gate runs; a recorded gate PID, an unreadable lock or a running live gate still refuses with a manual-check hint (#532).
 
 ## [0.29.2] - 2026-11-30
 

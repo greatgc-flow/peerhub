@@ -76,6 +76,15 @@ class Runner(Protocol):
                  timeout: float | None = None) -> CommandResult: ...
 
 
+def _live_gate_running() -> bool:
+    """True when any process runs the live gate module; its PID may be missing from a lock (a kill before the record)."""
+    for proc in psutil.process_iter(["cmdline"]):
+        with suppress(psutil.Error):
+            if "tools.live_gate" in (proc.info.get("cmdline") or []):
+                return True
+    return False
+
+
 def is_windows() -> bool:
     return sys.platform == "win32"
 
@@ -236,7 +245,13 @@ class ReleaseFlow:
                     for owner in owners:
                         if psutil.pid_exists(int(owner)):
                             raise FlowError(f"release lock already exists at {self.lock_path} (PID {owner} is running)")
-                    print(f"Taking over stale release lock at {self.lock_path} (previous PID: {' '.join(owners) or 'unknown'}).",
+                    # Take over only a lock that names one dead release PID and no live gate: a recorded gate PID, an
+                    # unreadable lock or a running live gate can leave descendants spending provider quota.
+                    if len(owners) != 1 or len(fields) != 1 or _live_gate_running():
+                        raise FlowError(f"release lock at {self.lock_path} names {' '.join(fields) or 'no PID'}; "
+                                        "a live gate or its descendants may still run. Confirm that no tools.live_gate "
+                                        "or provider process from that release is running, then delete the lock and retry.")
+                    print(f"Taking over stale release lock at {self.lock_path} (previous PID: {owners[0]}).",
                           file=sys.stderr)
                     self.lock_path.unlink()
                     continue

@@ -958,6 +958,24 @@ def test_dead_pid_lock_is_reported_and_reclaimed(fake, capsys, monkeypatch):
     assert not flow.lock_path.exists()
 
 
+@pytest.mark.parametrize("content, gate_alive", [
+    ("54321\n65432\n", False),  # a recorded gate PID: its descendants may outlive it
+    ("garbage\n", False),       # unreadable owner
+    ("", False),                # empty lock (create-then-write window of an older writer)
+    ("54321\n", True),          # dead release PID, but a gate started before its PID was recorded
+])
+def test_lock_with_a_possible_live_gate_is_never_taken_over(fake, capsys, monkeypatch, content, gate_alive):
+    flow = release_flow.ReleaseFlow(VERSION, fake.root, fake, fake.sleeps.append)
+    flow.lock_path.parent.mkdir(parents=True)
+    flow.lock_path.write_text(content, encoding="ascii")
+    monkeypatch.setattr(release_flow.psutil, "pid_exists", lambda pid: False)
+    monkeypatch.setattr(release_flow, "_live_gate_running", lambda: gate_alive)
+    with pytest.raises(release_flow.FlowError, match="delete the lock"), flow.lock():
+        pytest.fail("a possibly live gate's lock was taken over")
+    assert flow.lock_path.read_text(encoding="ascii") == content
+    assert "Taking over" not in capsys.readouterr().err
+
+
 def test_lock_records_current_pid_and_tolerates_a_missing_file_on_cleanup(fake):
     flow = release_flow.ReleaseFlow(VERSION, fake.root, fake, fake.sleeps.append)
     with flow.lock():

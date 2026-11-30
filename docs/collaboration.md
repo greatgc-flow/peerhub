@@ -44,7 +44,7 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 
 Check eligible profile cards for task fit. Use `profile stats --class` to compare the cost of deeper effort on similar work.
 Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's
-`mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`). Usable% is an upper bound on usefulness and
+`mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`). Usable% (OK% in `profile stats`) is an upper bound on usefulness and
 cannot establish correctness.
 
 ## Sync before work
