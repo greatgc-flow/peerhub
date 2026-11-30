@@ -60,3 +60,42 @@ def test_expanded_sessions_and_usage_are_summarized_with_the_heaviest_three() ->
                            width=120, unicode=False, expand=True)
     heaviest = [row for row in usage if row.startswith("heaviest ")]
     assert [row.split()[2].rstrip(":") for row in heaviest] == ["sess_7", "sess_6", "sess_5"]
+
+
+def test_every_hyperlink_carries_a_stable_id_so_terminals_reuse_its_entry() -> None:
+    """A monitor left open for days rewrote linked rows every second; without an id, xterm.js (VS Code) kept a new
+    link entry per write and the terminal slowed down."""
+    from peerhub.cli.monitor_links import osc_link, osc_open
+
+    first, again = osc_link("https://x.test/docs#a", "A"), osc_link("https://x.test/docs#a", "again")
+    assert first.startswith("\x1b]8;id=ph") and first.split(";")[1] == again.split(";")[1]
+    assert osc_link("https://x.test/docs#b", "B").split(";")[1] != first.split(";")[1]
+    assert first == osc_open("https://x.test/docs#a") + "A\x1b]8;;\x1b\\"
+
+
+def test_an_exhausted_bar_stays_bold_red_without_a_filled_cell() -> None:
+    from peerhub.cli.monitor_format import _paint_bar  # pyright: ignore[reportPrivateUsage]
+    from peerhub.cli.monitor_layout import RICH_SGR
+
+    painted = _paint_bar("░░░░|░░░", "out")
+    assert f"\x1b[{RICH_SGR['out']}m░░░░\x1b[0m" in painted and f"\x1b[{RICH_SGR['dim']}m" not in painted
+
+
+def test_a_failed_usable_read_is_not_cached(monkeypatch, tmp_path) -> None:
+    from peerhub.cli import monitor
+    from peerhub.extensions import profile_stats
+
+    store = tmp_path / "core.db"
+    store.write_bytes(b"")
+    calls = []
+
+    def flaky(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise __import__("sqlite3").OperationalError("database is locked")
+        return [{"profile": "p"}]
+
+    monkeypatch.setattr(profile_stats, "usable_by_profile", flaky)
+    monitor._usable_rows_cached.cache_clear()  # pyright: ignore[reportPrivateUsage]
+    assert monitor._usable_rows(store) == []  # pyright: ignore[reportPrivateUsage]
+    assert monitor._usable_rows(store) == [{"profile": "p"}]  # pyright: ignore[reportPrivateUsage]

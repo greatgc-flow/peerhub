@@ -77,7 +77,10 @@ def test_d1_expanded_rows_remain_under_their_own_header(frame: dict[str, Any]) -
     peer_block = screen.split("PEERS [", 1)[1].split("-- ", 1)[0]
     assert all(f"{peer} " in peer_block for peer in ("ag", "cc", "cx")), screen
     session_block = screen.split("SESSIONS [", 1)[1].split("-- ", 1)[0]
-    assert "sess_cx_49" in session_block  # #412: a tall frame lists every session; a short one is cut from the bottom
+    # 0.29.2: --expand counts every session per peer, lists the three most-used and discloses the rest (in --json)
+    assert all(f"{peer}: 50 sampled" in session_block for peer in ("ag", "cc", "cx")), screen
+    assert sum("sess_" in line for line in session_block.splitlines()) == 3
+    assert "+147 sessions in --json" in session_block.splitlines()
 
 
 @pytest.mark.parametrize("width,height", [(60, 30), (80, 24), (100, 40)])
@@ -136,10 +139,10 @@ def test_d4_snapshot_tty_is_bounded_pipe_is_unbounded(
         assert len(screen.splitlines()) < 40
         assert "rows hidden" in screen and "all rows" in screen
         assert "peerhub monitor --snapshot --group all --expand | more" in screen
-    else:
-        assert len(screen.splitlines()) > 150 and "sess_cx_49" in screen
-        assert "rows hidden" not in screen
-        assert "with/" not in screen and "tok 1,000" not in screen
+    else:  # a pipe is unbounded: nothing is cut, the legend prints, the session list is disclosed as a count
+        assert "rows hidden" not in screen and "ok enough" in screen
+        assert "+147 sessions in --json" in screen and screen.count("heaviest ") == 3
+        assert "tok 1,000" not in screen  # the per-session usage field is the bounded frame's
 
 
 @pytest.mark.parametrize("expand", [False, True])
@@ -254,9 +257,13 @@ def test_all_measured_viewports_preserve_bounds_and_disclose_cuts(
     assert screen.splitlines()[1].startswith("PeerHub Monitor")
     assert len(screen.splitlines()) < height
     assert all(cell_width(line) < width for line in screen.splitlines())
-    if expand:
-        assert "hidden" in screen
-        assert "--expand" in screen
+    if expand:  # a cut is disclosed; a viewport tall enough for the whole frame (0.29.2: top three sessions) has none
+        whole = render_grouped_frame(frame, width=width, height=1000, view="plain", expand=True, unicode=False)
+        if screen == whole:
+            assert "hidden" not in screen
+        else:
+            assert "hidden" in screen
+            assert "--expand" in screen
 
 
 @pytest.fixture
@@ -324,8 +331,10 @@ def test_e1_e2_e4_e5_priority_and_whole_fields_at_fixed_viewports(
     for line in lines[1:]:  # line 1 joins its fields with " | " and drops whole fields, never cuts them
         if re.search(r" (?:\||·) ", line):
             assert "…" not in line and "~" not in line, line
-    if expand:
-        assert "rows hidden" in screen and "--expand" in screen, screen
+    if expand:  # a cut is disclosed; a viewport tall enough for the whole frame (0.29.2: top three sessions) has none
+        whole = render_grouped_frame(round2_frame, width=width, height=1000, view="plain", expand=True,
+                                     unicode=unicode_mode)
+        assert screen == whole or ("rows hidden" in screen and "--expand" in screen), screen
     assert not re.search(r"\+\d+r\b|\d+g hidden", screen)
 
 
@@ -476,10 +485,12 @@ def test_r3_height_3_through_60_sweep_has_exact_cuts_and_peer_priority(
             assert len(lines) < height and all(cell_width(line) < width for line in lines), (width, height, screen)
             shown = _data_rows(screen)
             assert not shown - all_rows, (width, height, shown - all_rows, screen)  # nothing is invented
-            # #412: the frame is cut from the bottom; the count is exactly the lines left out (the coverage line aside)
-            cut = next(((i, match) for i, line in enumerate(lines) if (match := re.match(r"\+(\d+) ", line))), None)
-            if cut is None:  # the final pool row and its gap take priority over the hint
-                assert len(lines) == height - FRAME_TRAILING_ROWS
+            # #412: the frame is cut from the bottom; the count is exactly the lines left out (the coverage line aside).
+            # `+N sessions in --json` is a SESSIONS data row (0.29.2: expand lists the top three), not a frame cut.
+            cut = next(((i, match) for i, line in enumerate(lines)
+                        if (match := re.match(r"\+(\d+) (?!sessions in --json$)", line))), None)
+            if cut is None:  # the final pool row and its gap take priority over the hint, or the whole frame fits
+                assert len(lines) == height - FRAME_TRAILING_ROWS or screen == roomy, (width, height, screen)
                 assert any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in lines)
             else:
                 assert "--expand | more" in screen

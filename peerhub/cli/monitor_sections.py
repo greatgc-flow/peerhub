@@ -417,7 +417,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 cache_part = f"{sep}cache {cached / inputs * 100:.0f}%" if inputs > 0 else ""
                 rows.append(f"{peer} provider-reported tokens: {format_count(sum(measured) if measured else None)}"
                             f"{sep}sessions {len(measured)} with/{len(values) - len(measured)} without usage{cache_part}")
-            if not bounded:  # the three heaviest sessions by provider input
+            if expand:  # the three heaviest sessions by provider input
                 heavy = sorted(((_usage_values(as_dict(item.get("telemetry")), _input_excludes_cache(item)), item)
                                 for item in sessions), key=lambda pair: (-(pair[0][1] or 0), clean_text(pair[1].get("handle") or "")))
                 for (_, inputs, cached), item in heavy[:3]:
@@ -425,8 +425,8 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                         share = f"{sep}cache {(cached or 0) / inputs * 100:.0f}%" if cached is not None else ""
                         rows.append(f"heaviest {peer_label(item)} {clean_text(item.get('handle') or '?')}: "
                                     f"input {format_count(inputs)}{share}")
-        elif sessions:
-            limit = len(sessions) if expand else min(2, len(sessions))
+        elif sessions:  # compact, unbounded: the first two sessions
+            limit = min(2, len(sessions))
             for session in sessions[:limit]:
                 telemetry = as_dict(session.get("telemetry"))
                 normalized = as_dict(telemetry.get("normalized"))

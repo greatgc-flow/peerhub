@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import zlib
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -56,9 +57,17 @@ def _guide_enabled(env: Mapping[str, str]) -> bool:
 
 
 def osc_link(url: str, label: str) -> str:
+    """An OSC 8 hyperlink with a stable `id` per URL. Without an id, a terminal such as xterm.js (the VS Code terminal)
+    registers a new link entry for every write and keeps it, so a monitor left open for days, rewriting its linked rows
+    every second, slowed the terminal; with the same id the entry is reused."""
     if not url.startswith(("file:///", "https://")) or not url.isascii() or not url.isprintable() or " " in url:
         return label
-    return f"\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\"
+    return f"{osc_open(url)}{label}\x1b]8;;\x1b\\"
+
+
+def osc_open(url: str) -> str:
+    """The opening sequence of a link to `url`, with its stable id."""
+    return f"\x1b]8;id=ph{zlib.crc32(url.encode()):08x};{url}\x1b\\"
 
 
 def link_pool_state(url: str, state: str) -> str:

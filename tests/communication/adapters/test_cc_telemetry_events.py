@@ -47,7 +47,7 @@ def test_cc_rate_limit_event_keeps_usage_measured_and_shown():
     assert facts["reported"] == {"input_tokens": 2, "cache_read_input_tokens": 14180,
                                  "cache_creation_input_tokens": 10321, "output_tokens": 8}
     assert all(secret not in json.dumps(facts) for secret in ("sentinel", "five_hour", "allowed"))
-    assert _usage_row(facts) == "cc provider-reported tokens: 24,511"
+    assert _usage_row(facts) == "cc provider-reported tokens: 24,511 | sessions 1 with/0 without usage"
 
 
 def test_cc_result_without_usage_still_shows_unknown_tokens():
@@ -55,7 +55,7 @@ def test_cc_result_without_usage_still_shows_unknown_tokens():
                                '"cache_creation_input_tokens": 10321, "output_tokens": 8, "service_tier": "standard"}', "")
     facts = parse_provider_usage("cc", stream)
     assert facts["coverage"] == {"state": "ABSENT", "reason": "usage_absent"}
-    assert _usage_row(facts) == "cc provider-reported tokens: ?"
+    assert _usage_row(facts) == "cc provider-reported tokens: ? | sessions 0 with/1 without usage"
 
 
 @pytest.mark.parametrize("kind,stdout", [

@@ -188,9 +188,13 @@ def usable_by_profile(db: str, *, now: datetime | None = None,
     for profile, rows in cohorts.items():
         summary = aggregate_profile(rows)
         replies = summary["replies"]
-        finished = [r["input_tokens"] for r in rows if r.get("reply") != "open" and r.get("input_tokens") is not None]
-        result.append(dict(profile=profile, n=len(rows), **replies, usable_pct=summary["usable_pct"],
-                           input_per_usable=sum(finished) / replies["usable"] if replies["usable"] and finished else None))
+        finished = replies["usable"] + replies["failed"]
+        measured = [r["input_tokens"] for r in rows if r.get("reply") != "open" and r.get("input_tokens") is not None]
+        # the input of every finished ask (failures cost too) per usable reply; an ask without telemetry counts at the
+        # measured mean instead of zero, so missing telemetry cannot understate the cost
+        cost = sum(measured) / len(measured) * finished / replies["usable"] if replies["usable"] and measured else None
+        result.append(dict(profile=profile, n=finished, **replies, usable_pct=summary["usable_pct"],
+                           input_per_usable=cost))
     return sorted(result, key=lambda item: (-item["n"], item["profile"]))
 
 

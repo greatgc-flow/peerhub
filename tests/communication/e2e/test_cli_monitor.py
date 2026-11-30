@@ -68,11 +68,13 @@ def test_query_file_links_from_a_separate_monitor_process(tmp_path, monkeypatch,
                                "--group", "activity", "--view", "rich", *options],
                               cwd=root, env=env, capture_output=True, encoding="utf-8", check=True, timeout=10).stdout
 
-    file_link = f"\x1b]8;;{query.resolve().as_uri()}\x1b\\"
+    from peerhub.cli.monitor_links import osc_open
+
+    file_link = osc_open(query.resolve().as_uri())
     db_target = Path(db).resolve().as_uri()
 
     def file_targets(screen):
-        return set(re.findall(r"\x1b\]8;;(file://[^\x1b]+)\x1b\\", screen))
+        return set(re.findall(r"\x1b\]8;id=[^;]*;(file://[^\x1b]+)\x1b\\", screen))
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending = executor.submit(main, [*ask_args, "--query-file", query.name])
@@ -1012,7 +1014,7 @@ def test_monitor_hides_unavailable_pools_in_human_frames_and_keeps_json_evidence
         assert payload["groups"]["capacity"]["data"]["observations"] == observations
 
 
-def test_monitor_expand_snapshot_human_renders_all_rows(tmp_path, capsys):
+def test_monitor_expand_snapshot_shows_top_sessions_and_discloses_the_rest(tmp_path, capsys):
     import sqlite3
     from peerhub.core.store import CoreStore
     from peerhub.extensions.bridge_claims import ClaimStore
@@ -1039,13 +1041,15 @@ def test_monitor_expand_snapshot_human_renders_all_rows(tmp_path, capsys):
     assert out.startswith("OK? (") and "sessions >=" not in out
     assert "sess_0001" not in out
 
-    # Snapshot with --expand: all 4 rows rendered with handle, no not shown
+    # Snapshot with --expand (0.29.2): a per-peer summary counts all 4, the three most-used sessions (ties by handle)
+    # show their handles and the rest is disclosed as a count in --json, so nothing is silently lost.
     code = main(["--db", str(db), "monitor", "--snapshot", "--expand", "--group", "sessions", "--view", "plain"])
     assert code == 0
     out = capsys.readouterr().out
     assert "not shown" not in out
-    assert "sess_0001" in out
-    assert "sess_0004" in out
+    assert "cx: 4 sampled | 3 resumed (gen > 1)" in out
+    assert all(f"sess_{i:04x}" in out for i in range(1, 4))
+    assert "sess_0004" not in out and "+1 sessions in --json" in out
 
 
 def test_monitor_expand_help_wording(capsys):

@@ -204,7 +204,7 @@ def test_every_topic_is_one_short_explain_entry(capsys):
 
 def test_guide_separates_batch_validation_from_quota_spend(capsys):
     line = next(line for line in _guide(capsys).splitlines() if line.startswith("Batch: "))
-    assert "--dry-run checks, no calls" in line
+    assert "--dry-run: no calls" in line
     assert "Execution spends quota" in line
 
 

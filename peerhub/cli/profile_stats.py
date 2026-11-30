@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from peerhub._console import visible_len
+
 
 def metric_cell(value: int | float | None, suffix: str = "") -> str:
     if value is None:
@@ -46,7 +48,7 @@ def _percent_cell(value: float | None) -> str:
 
 
 def render_profile_stats(stats: list[dict[str, Any]]) -> str:
-    from peerhub._console import format_text_cell, visible_len
+    from peerhub._console import format_text_cell
 
     if not stats:
         return "(no profiles)"
@@ -97,6 +99,7 @@ def outcome_command(ask_id: str, *, db: str | None = None) -> str:
 
 
 MARK_CHOICES = "<rejected|retried>"
+USABLE_LINE_BYTES = 200  # the most diag --plan spends on the usable line each AI turn (ASCII, so bytes = cells)
 
 
 def _compact_tokens(tokens: float | None) -> str:
@@ -107,18 +110,35 @@ def _compact_tokens(tokens: float | None) -> str:
     return f"{round(tokens / 1000)}k" if tokens >= 1000 else str(round(tokens))
 
 
+def _usable_parts(rows: list[dict[str, Any]]) -> list[str]:
+    return [f"{row['profile']} {round(row['usable_pct'])}% {row['failed']}/{row['usable'] + row['failed']} "
+            f"{_compact_tokens(row['input_per_usable'])}" for row in rows if row["usable"] + row["failed"]]
+
+
 def usable_line(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> str | None:
-    """`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M · ...`, cut at a profile boundary with an omitted count."""
-    finished = [row for row in rows if row["usable"] + row["failed"]]
-    if not finished:
+    """`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M · ...` in at most `width` cells, cut at a profile
+    boundary with an omitted count; None when nothing finished or not even the count fits."""
+    parts = _usable_parts(rows)
+    if not parts:
         return None
     sep = " · " if unicode else " | "
     head = f"usable {hours:g}h (failed/asks, in/ok): "
-    parts = [f"{row['profile']} {round(row['usable_pct'])}% {row['failed']}/{row['usable'] + row['failed']} "
-             f"{_compact_tokens(row['input_per_usable'])}" for row in finished]
-    for count in range(len(parts), 0, -1):
-        tail = f"{sep}+{len(parts) - count}" if count < len(parts) else ""
+    for count in range(len(parts), -1, -1):
+        tail = f"{sep if count else ''}+{len(parts) - count}" if count < len(parts) else ""
         line = head + sep.join(parts[:count]) + tail
-        if len(line) <= width:
+        if visible_len(line) <= width:
             return line
-    return head + f"+{len(parts)}"
+    return None
+
+
+def usable_lines(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> list[str]:
+    """Every profile, wrapped at profile boundaries (the expanded view has the room)."""
+    parts = _usable_parts(rows)
+    if not parts:
+        return []
+    sep = " · " if unicode else " | "
+    lines = [f"usable {hours:g}h (failed/asks, in/ok):"]
+    for part in parts:
+        candidate = f"{lines[-1]}{sep if lines[-1][-1] != ':' else ' '}{part}"
+        lines[-1:] = [candidate] if visible_len(candidate) <= width else [lines[-1], "  " + part]
+    return lines

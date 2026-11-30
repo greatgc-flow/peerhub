@@ -156,7 +156,7 @@ def _has_value(row: dict[str, Any]) -> bool:
 def display_min_quota(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Line 1's `min quota` from the rows POOLS draws (P9): the lowest 7-day pool that has a percent at the time of
     this redraw, with the state the table shows. The rule is monitor_quota.min_quota's."""
-    weekly = [(round(float(row["remaining"]) * 100), f"{row['peer']} {row['pool']}", row) for row in rows
+    weekly = [(round(float(row["remaining"]) * 100, LEFT_DECIMALS), f"{row['peer']} {row['pool']}", row) for row in rows
               if str(row["pool"]).rpartition("-")[1:] == ("-", "7D") and _has_value(row)]
     if not weekly:
         return None
@@ -322,7 +322,8 @@ _BAR_FILL = set("█▬#=") | set(EIGHTHS) | {"▏", ":"}
 
 def _paint_bar(text: str, colour: str) -> str:
     """Colour a bar by spans: the fill in the pace or reserve colour, the even-burn tick bright, the empty track dim."""
-    roles = [colour if char in _BAR_FILL else "title" if char == "|" else "dim" for char in text]
+    track = "out" if colour == "out" else "dim"  # an exhausted pool keeps its bold red, though nothing is filled
+    roles = [colour if char in _BAR_FILL else "title" if char == "|" else track for char in text]
     out: list[str] = []
     start = 0
     for index in range(1, len(text) + 1):

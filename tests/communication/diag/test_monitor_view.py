@@ -456,13 +456,13 @@ def test_plain_ascii_monitor_replaces_middle_dot_cleanly_without_question_marks(
             assert " ? " not in line
 
 
-def test_expand_renders_all_loaded_detail_rows_and_session_handle(frame):
+def test_expand_renders_loaded_detail_rows_and_discloses_sessions_beyond_the_top_three(frame):
     from peerhub.cli.monitor_layout import cell_width
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     # Add 4 sessions so total is 4 (exceeding 2-row cap)
     frame["groups"]["sessions"]["data"]["items"] = [
-        {"peer_id": "cx", "state": "ACTIVE", "generation": i, "resumable": True, "handle": f"sess_test_{i}",
+        {"peer_id": "cx", "state": "ACTIVE", "generation": i, "resumable": True, "handle": f"sess_test_{i}", "uses": i,
          "configured_binding": {"profile": "cx.standard", "model": "gpt-test", "effort": "medium"}}
         for i in range(1, 5)
     ]
@@ -494,11 +494,17 @@ def test_expand_renders_all_loaded_detail_rows_and_session_handle(frame):
     assert "1h" in default_rendered
     assert "4h" in default_rendered
 
-    # Expanded (expand=True): ALL rows rendered across all groups, no "+N not shown", session handle present
+    # Expanded (expand=True, 0.29.2): no "+N not shown"; SESSIONS gives a per-peer summary over all 4, then the three
+    # most-used sessions with their handles, and discloses the rest as a count in --json (nothing silently lost);
+    # USAGE sums all 4 sessions in one per-peer line.
     expanded_rendered = render_grouped_frame(frame, view="plain", unicode=False, width=80, expand=True)
     assert "not shown" not in expanded_rendered
-    assert "sess_test_1" in expanded_rendered
-    assert "sess_test_4" in expanded_rendered
+    assert "cx: 4 sampled | 3 resumed (gen > 1)" in expanded_rendered
+    assert all(f"sess_test_{i}" in expanded_rendered for i in (2, 3, 4))
+    assert "sess_test_1" not in expanded_rendered and "+1 sessions in --json" in expanded_rendered
+    shown = [line.split("sess_test_")[1][0] for line in expanded_rendered.splitlines() if "sess_test_" in line]
+    assert shown == ["4", "3", "2"]  # uses desc
+    assert "cx provider-reported tokens: 1,000 | sessions 4 with/0 without usage" in expanded_rendered
     # Widths must be <= width - 1 (79 columns)
     for line in expanded_rendered.splitlines():
         assert cell_width(line) <= 79, f"Line exceeds width - 1: {line}"

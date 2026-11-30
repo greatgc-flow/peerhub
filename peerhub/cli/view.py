@@ -187,11 +187,11 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
                 load_line += f" | {PLAN_NA_POOLS_LABEL} {names}{suffix}"
         lines.extend(_wrap(load_line, width))
     if usable:  # cost per usable reply by profile, for routing the next ask (0.29.2)
-        from peerhub.cli.profile_stats import usable_line
+        from peerhub.cli.profile_stats import USABLE_LINE_BYTES, usable_line
         from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
 
-        line = usable_line(usable, width=max(width, 200), unicode=False, hours=RELIABILITY_WINDOW_HOURS)
-        lines.extend(_wrap(line, width) if line else [])
+        line = usable_line(usable, width=min(width, USABLE_LINE_BYTES), unicode=False, hours=RELIABILITY_WINDOW_HOURS)
+        lines.extend([line] if line else [])  # one line, within the terminal and the AI byte budget
     return "\n".join(lines)
 
 

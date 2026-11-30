@@ -1,6 +1,6 @@
 # Feedback loop and monitor (0.29.2)
 
-Status: **DESIGN, checkpoint before implementation** (2026-11-30). Inputs: the efficiency review and the cross-review of the
+Status: **BUILT in 0.29.2** (2026-11-30); sections 7 and 8 record the review decisions and the progress. Inputs: the efficiency review and the cross-review of the
 AI feedback loop and the human monitor (cx.astra 68/64, ag.argon 78/71, 2026-11-30), the maintainer's requests of the same
 day, and a harvest of a downstream project's peer lessons (53 entries, 11 about PeerHub, 4 not yet in PeerHub's lessons).
 
@@ -118,7 +118,8 @@ second lesson store, whole-percent-to-decimal in `diag --plan`, per-session rows
 - Monitor tests pin many exact strings; each change updates its own snapshot tests, not unrelated ones.
 - Eighth blocks are ambiguous-width in some East-Asian terminals; plain view (`--view plain`, `PEERHUB_MONITOR_VIEW`)
   already exists for that and stays ASCII.
-- The reliability line reads the store each frame; it reuses the monitor's read snapshot and stays bounded by the window.
+- The usable line reads the store with its own window-bounded query, at most once a minute per store in the monitor (a
+  failed read is not cached) and once per `diag --plan` run.
 
 ## 7. Design review (2026-11-30) and decisions
 
@@ -159,7 +160,8 @@ Progress (resume here after a session break):
 |---|---|
 | Design, review (cx.astra 79, ag.argon 86), decisions | done (commits a3e239d4, 22432525) |
 | A1-A4 guide, parse test, lessons, lead rule | done (b53f7781) |
-| B1 bar (24-cell middle stage, eighth-block edge, span colours), B2 one-decimal LEFT, goldens `--all` | code done (e35f6665); string-pinned monitor tests being updated |
-| B4 reliability line, B5 compact `in` cell, B7 diag --plan line | next |
-| B3 expand density, B6 failed-state links | next |
+| B1 bar (24-cell middle stage, eighth-block edge, span colours), B2 one-decimal LEFT, goldens `--all` | done (e35f6665, 2022be1f) |
+| B4 usable line in both views, B7 diag --plan line | done (de4168b0) |
+| B3 expand: sessions and usage summaries, outcome syntax once | done (de4168b0); expand 371 -> 159 lines on the shared store |
+| B3 duplicate QUOTA table, B5 compact `in` cell, B6 failed-state links | moved to the 0.30 view restructure: column changes are cheap on the column-spec engine and expensive in today's string-pinned tests |
 | Eyeball (compact, expand, rich, plain at 80/100/140), full suite, release review (cx.astra, ag.argon, ag.carbon), release | last |

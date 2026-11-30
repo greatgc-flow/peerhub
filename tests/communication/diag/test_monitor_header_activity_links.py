@@ -50,7 +50,7 @@ def test_billing_header_shows_only_informative_peers(expand: bool, view: str, wi
         assert billing == []
 
 DOC_URL = "https://example.test/docs/monitor.md"
-OSC_LINK = re.compile(r"\x1b\]8;;([^\x1b]+)\x1b\\([^\x1b]+)\x1b\]8;;\x1b\\")
+OSC_LINK = re.compile(r"\x1b\]8;id=[^;]*;([^\x1b]+)\x1b\\([^\x1b]+)\x1b\]8;;\x1b\\")
 MONITOR_DOC = Path(__file__).resolve().parents[3] / monitor_links.GUIDE_DOC
 
 

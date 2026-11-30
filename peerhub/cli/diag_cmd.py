@@ -229,7 +229,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             from peerhub.extensions.profile_stats import usable_by_profile
             try:
                 usable = usable_by_profile(args.db) if Path(args.db).is_file() else []
-            except (OSError, ValueError, sqlite3.Error):
+            except (OSError, ValueError, sqlite3.Error, RuntimeError):  # RuntimeError: a store from a newer schema
                 usable = []
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
                                       store_note=store_note, load=load, profiles_by_pool=profiles_by_pool,

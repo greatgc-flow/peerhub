@@ -16,7 +16,7 @@ from tests.communication.diag.test_monitor_tree import frame_for
 
 ROOT = Path(__file__).resolve().parents[3]
 URL = "https://example.test/blob/vX/docs/monitor.md"
-OPEN = f"\x1b]8;;{URL}\x1b\\"
+OPEN = monitor_links.osc_open(URL)  # every link carries a stable id (a terminal reuses its entry)
 CLOSE = "\x1b]8;;\x1b\\"
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 OSC = re.compile(r"\x1b\]8;[^\x07\x1b]*(?:\x1b\\|\x07)")
@@ -270,7 +270,7 @@ def test_narrow_width_fits_the_status_around_the_whole_link(monkeypatch: pytest.
         base = [line for line in plain.splitlines() if not line.startswith(f"{monitor_links.GUIDE_TEXT}: ")]
         assert [line for i, line in enumerate(flat) if i != 1] == [line for i, line in enumerate(base) if i != 1], width
         assert title_line(linked).count(OPEN) == title_line(linked).count(CLOSE) == 1
-        assert linked.count("\x1b]8;;") == 2 * linked.count(CLOSE)
+        assert linked.count("\x1b]8;id=") == linked.count(CLOSE)
         assert flat[1].endswith(" " + monitor_links.GUIDE_TEXT)
         assert monitor_layout.cell_width(flat[1]) == (min(100, width) if not expand else width) - 1
 
@@ -298,7 +298,7 @@ def test_anchored_frame_output_rows_keep_alignment(monkeypatch: pytest.MonkeyPat
     assert all(visible_len(text) <= 99 for _, text in rows)
     assert visible_len(link_rows[0]) == 99
     assert written.count(OPEN) == 2
-    assert written.count("\x1b]8;;") == 2 * written.count(CLOSE)
+    assert written.count("\x1b]8;id=") == written.count(CLOSE)
 
 
 # ---- the doc ---------------------------------------------------------------------------------------------------------
