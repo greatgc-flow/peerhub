@@ -337,10 +337,11 @@ def test_m1_the_bar_colour_is_the_shared_pace_band(remaining, pace, colour):
     assert run, line
     spans = re.findall(rf"\x1b\[([0-9;]*)m([{cells}]+)\x1b\[0m", run[0])
     assert monitor_format.BAR_CELLS <= len("".join(text for _, text in spans)) <= monitor_format.BAR_MAX_CELLS, line
+    track = "out" if colour == "out" else "dim"  # an exhausted pool keeps its bold red on the empty track
     for code, text in spans:
-        roles = {"title" if char == "|" else "dim" if char == "░" else colour for char in text}
+        roles = {"title" if char == "|" else track if char == "░" else colour for char in text}
         assert len(roles) == 1 and code == sgr[roles.pop()], (code, text, line)
-    assert (sgr[colour] in {code for code, _ in spans}) == (remaining > 0)  # an empty bar has no fill to paint
+    assert (sgr[colour] in {code for code, _ in spans}) == (remaining > 0 or colour == "out")
 
 
 def test_an_aged_or_unknown_pool_is_dim_never_green():

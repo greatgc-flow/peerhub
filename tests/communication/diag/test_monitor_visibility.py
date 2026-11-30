@@ -72,7 +72,7 @@ def test_d1_expanded_rows_remain_under_their_own_header(frame: dict[str, Any]) -
             section = line.split()[1]
         if "quota:" in line or "latest session:" in line:
             assert section == "PEERS", screen
-        if "sess_" in line:
+        if "sess_" in line and not line.startswith("heaviest "):  # USAGE names its heaviest sessions
             assert section == "SESSIONS", screen
     peer_block = screen.split("PEERS [", 1)[1].split("-- ", 1)[0]
     assert all(f"{peer} " in peer_block for peer in ("ag", "cc", "cx")), screen

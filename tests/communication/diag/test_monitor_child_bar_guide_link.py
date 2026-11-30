@@ -100,8 +100,8 @@ def test_m1_rich_child_at_zero_percent_is_bold_red() -> None:
     child = row(render(frame, color=True, expand=True), "C-5H")
     bar = bars(child, "▬", "╌")
     out, dim = monitor_layout.RICH_SGR["out"], monitor_layout.RICH_SGR["dim"]
-    # The bar is painted by spans: with no fill left it is all empty track, which is dim; LEFT carries the red.
-    assert set(bar) == {"╌"} and f"\x1b[{dim}m{bar}\x1b[0m" in child
+    # With no fill left the bar is all empty track, painted in the exhausted pool's bold red, like LEFT.
+    assert set(bar) == {"╌"} and f"\x1b[{out}m{bar}\x1b[0m" in child and f"\x1b[{dim}m{bar}" not in child
     assert f"\x1b[{out}m{format_left_percent(0.0)}\x1b[0m" in child
 
 
