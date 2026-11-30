@@ -426,6 +426,8 @@ def _standalone_validation_error_codes() -> set[str]:
         assert not Path(missing).exists()
         config = Path(scratch) / ".peerhub" / "config" / "models.toml"
         config.parent.mkdir(parents=True)
+        config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
+        check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "dispatch_excluded")
         config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
         check(["profile", "show", "cx.effort", "--workspace", scratch, "--json"], "profile_config_error")
 

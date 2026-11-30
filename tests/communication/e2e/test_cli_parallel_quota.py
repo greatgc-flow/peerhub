@@ -130,7 +130,7 @@ def test_help_start_line_and_batch_doc_point_to_the_one_recipe(capsys):
     doc = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")
     section_h = doc[doc.index("**H. Balancing rule**"):doc.index("**I. Concurrency**")]
     assert f"peerhub explain {TOPIC}" in section_h
-    section_j = doc[doc.index("### Parallel work over the least quota"):]
+    section_j = doc[doc.index("### Rank eligible pools by 7D PACE for parallel work"):]
     assert "peerhub observation refresh" in section_j.split("5. After each wave")[1]
 
 
@@ -148,9 +148,9 @@ def test_batch_guide_says_the_json_rows_name_their_profiles():
 def test_section_h_and_j_say_which_ranking_each_one_is_for():
     doc = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")
     h = doc[doc.index("**H. Balancing rule**"):doc.index("**I. Concurrency**")]
-    j = doc[doc.index("### Parallel work over the least quota"):]
+    j = doc[doc.index("### Rank eligible pools by 7D PACE for parallel work"):]
     assert "wave" in h and "lowest 7D PACE" in h
-    assert "Rule H" in j and "single ask" in j
+    assert "Compare PACE among candidates that fit the task" in j and "freshness" in j
 
 
 def test_guide_distinguishes_plan_reads_from_refreshes_and_points_to_recovery(capsys):

@@ -57,10 +57,9 @@ def test_usable_line_fits_or_steps_aside_and_expand_wraps_every_profile() -> Non
     assert all(any(f"seat{i} 90% 1/10 1k" in line for line in wrapped) for i in range(4))
 
 
-def test_diag_plan_spends_one_line_within_the_byte_budget() -> None:
-    from peerhub.cli.profile_stats import USABLE_LINE_BYTES
+def test_monitor_usable_summary_fits_one_line() -> None:
 
     rows = [dict(profile=f"profile-{i}", n=10, usable=9, failed=1, open=0, usable_pct=90, input_per_usable=1.5e6) for i in range(12)]
     for width in (80, 100, 300):
-        line = usable_line(rows, width=min(width, USABLE_LINE_BYTES), unicode=False, hours=24)
-        assert line is not None and len(line.encode()) <= min(width, USABLE_LINE_BYTES) and "\n" not in line
+        line = usable_line(rows, width=width, unicode=False, hours=24)
+        assert line is not None and len(line.encode()) <= width and "\n" not in line

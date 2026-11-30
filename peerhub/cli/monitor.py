@@ -156,6 +156,14 @@ def _profile_fingerprints(workspace: Path) -> tuple[tuple[str, str, int, int], .
     return tuple(result)
 
 
+@lru_cache(maxsize=4)
+def _monitor_exclusions(fingerprints: tuple[tuple[str, str, int, int], ...]) -> str:
+    from peerhub.extensions.adapters.profiles import dispatch_exclusions
+    # The caller workspace and both owner files are part of the cache key.
+    peers = sorted(dispatch_exclusions())
+    return "excluded (workspace policy): " + ", ".join(peers) if peers else ""
+
+
 def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
                         height: int | None, color: bool, expand: bool = False,
                         links: bool = False,
@@ -182,7 +190,11 @@ def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
     except (OSError, ValueError):
         profiles = []
     nearest = select_store(DEFAULT_DB_PATH, use_env=False) if nearest_store is None else None
-    payload = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls,
+    try:
+        policy = _monitor_exclusions(_profile_fingerprints(Path.cwd()))
+    except (OSError, ValueError) as exc:
+        policy = f"profile_config_error: {exc}"
+    payload = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
                "_nearest_store_path": (nearest.path if nearest is not None and nearest.source == "discovered"
                                         else nearest_store),
                "_store_note": env_override_note(str(store_path), selection.get("source")),

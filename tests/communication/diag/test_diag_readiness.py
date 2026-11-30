@@ -366,8 +366,8 @@ def test_readiness_help_and_output_explain_states_next_and_human_durations(store
     pool["reset_in"] = 515019.0
     pool["age"] = 60.0
     text = format_readiness(rep)
-    assert "UNKNOWN/UNVERIFIED=uncached, not broken" in text
-    assert "STATE: READY=" in text and "NEXT: -=ready | facts->`peerhub observation refresh`" in text
+    assert text.startswith(f"cache read OK | READY {sum(p['state'] == 'READY' for p in rep['profiles'])}\n")
+    assert "STATE: READY=" in text and "NEXT: ok=ready | facts->`peerhub observation refresh`" in text
     assert "terminal@10d23h" in text and "950073s" not in text
     assert "reset=5d23h" in text and "515019s" not in text and "age=1m" in text
     assert len(text.split()) < 200

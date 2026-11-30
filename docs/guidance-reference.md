@@ -59,6 +59,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `cas_conflict` | 3 | The offset revision changed before the update. | `peerhub offset get --peer PEER --stream STREAM` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `delivery_failed` | 1 | The command failed before returning a usable result. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `diag_unavailable` | 4 or 5 (context-dependent) | Diagnostic evidence is unavailable or incomplete. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `dispatch_excluded` | 2 | Owner policy excluded the resolved adapter kind before dispatch. | `peerhub diag --plan` (Choose an eligible peer) | Retrying another profile of the excluded peer applies the same exclusion. |
 | `idempotency_conflict` | 2 | The request conflicts with an existing idempotency key. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `incomplete` | 1 | The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit; the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Read the reason, then rephrase or use another profile or peer on a new stream) | Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream. |
 | `invalid_arguments` | 2 | The command arguments were rejected. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
@@ -287,6 +288,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub diag health`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+
+#### `dispatch_excluded`
+
+- **Exit Code**: 2
+- **Meaning**: Owner policy excluded the resolved adapter kind before dispatch.
+- **Why**: A models.toml named in the error lists this adapter kind under dispatch.exclude_peers.
+- **Safe Recovery Actions**:
+  1. `peerhub diag --plan`: Choose an eligible peer (Prerequisites: Use the calling workspace and the intended store.)
+- **Avoid**: Retrying another profile of the excluded peer applies the same exclusion.
+- **Documentation**: [docs/config-hierarchy.md#dispatch-exclusions](config-hierarchy.md#dispatch-exclusions)
 
 #### `idempotency_conflict`
 

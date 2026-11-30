@@ -1651,6 +1651,16 @@
       "command": "diag",
       "options": [
         {
+          "default": null,
+          "dest": "plan_class",
+          "flags": [
+            "--class"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": "==SUPPRESS==",
           "dest": "json",
           "flags": [

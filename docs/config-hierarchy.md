@@ -40,6 +40,24 @@ An explicit `--model` or `--effort` overrides the resolved profile defaults.
 Without `--profile`, the vendor CLI supplies its defaults unless explicitly
 overridden. Configuration does not prove model availability.
 
+### Dispatch exclusions
+
+The owner can exclude built-in adapter kinds with this setting in `models.toml`. Replace the placeholder with
+one of `cc`, `cx`, `ag`, `ca`, `oa` or `ga`.
+
+```toml
+[dispatch]
+exclude_peers = ["<peer>"]
+```
+
+`ask` and `batch run` combine the global file, the calling directory's workspace file and the target workspace file.
+An empty array in one file preserves exclusions from every other file. The policy applies to every profile and
+registered peer ID using the excluded adapter kind. An invalid value produces `profile_config_error`.
+
+`dispatch_excluded` (exit 2) names the source files before a prompt is stored. Batch checks all tasks before its
+first launch and names the offending task. A stale pool reading for a selected profile produces one advisory
+warning on stderr with the affected pools and a scoped refresh command.
+
 ### Profile cards
 
 Each packaged profile carries a short card for AIs choosing a profile: `use_for` and
@@ -91,7 +109,9 @@ Each refused or failed ask has one cause, read from stored evidence (`refused_ca
 `REF` shows refusals); `usable_pct` (text `OK%`) is usable replies over usable plus failed (refusals are not counted),
 where a reply the lead marked `rejected` or `retried` is not usable; and
 `pool_pct_per_usable_answer` (text `POOL/OK`) divides the attributable pool points of finished asks by usable replies.
-So the lead marks only replies it did not use; `outcomes` still counts the marks themselves. Stats average each metric over asks with an attributable
+With `diag --plan --class <class>`, each eligible profile shows its usable percentage and finished-ask count once the class reaches `PLAN_MIN_CLASS_SAMPLES`. A delivered, nonempty reply with no error counts as usable until marked, so this rate is an upper bound on usefulness.
+
+Mark a reply when you discard it as unusable; an unused but sound reply is not marked. `outcomes` counts the marks themselves. Stats average each metric over asks with an attributable
 value. Zero counts toward coverage. Cache-read percentage divides the sum of per-ask
 cache reads by total prompt tokens over asks with both counters and a positive prompt
 total. Claude reports fresh input separately from its cache counters. Antigravity's input

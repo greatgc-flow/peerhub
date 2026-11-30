@@ -339,7 +339,7 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
             failure = (QUOTA_PROBE_LOAD_LABEL if reason == QUOTA_PROBE_LOAD_DELAY
                        else "timeout" if quota_probe_timed_out(reason)
                        else "incomplete" if failing.get("state") == "UNKNOWN" else "error")
-            notes.append(f"{clean_text(peer)} probe {failure} (value {int(min(ages) // 60)}m old)")
+            notes.append(f"{clean_text(peer)} probe {failure} (last observed {int(min(ages) // 60)}m ago)")
 
     if not notes:
         return payload
@@ -381,6 +381,7 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
     if observations:
         pool_rows = cast(dict[tuple[str, str], dict[str, Any]], data.get("_pool_rows") or {})
         probe_notes: dict[str, set[str]] = {}
+        stale_pools: dict[str, set[str]] = {}
         evidence_notes: list[str] = []
         aged_absence_notes: list[str] = []
         available: list[dict[str, Any]] = []
@@ -408,7 +409,7 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
                     why = f"{na_reason(row, reason)}, "
                     aged_absence_notes.append(f"{peer} {pool} ? {why}aged; next: peerhub observation refresh --peers {peer}")
             elif row["aged"]:
-                probe_notes.setdefault(peer, set()).add("STALE:window")
+                stale_pools.setdefault(peer, set()).add(pool)
             elif state != "MEASURED":
                 evidence_notes.append(f"{peer} {pool} evidence {state}; "
                                       f"next: peerhub observation refresh --peers {peer}")
@@ -436,6 +437,8 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
                 rows.extend(rendered_entry)
 
         table_size = len(rows)
+        for peer, pools in stale_pools.items():
+            probe_notes.setdefault(peer, set()).add(f"last observed {', '.join(sorted(pools))}; STALE:window")
         notes = [*aged_absence_notes, *evidence_notes,
                  *(f"{peer} {' '.join(sorted(codes))}; next: peerhub observation refresh --peers {peer}"
                    for peer, codes in probe_notes.items())]

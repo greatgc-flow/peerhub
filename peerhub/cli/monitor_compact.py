@@ -285,6 +285,8 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
                + paint_text(after, RICH_SGR["dim"] if after else None)] if paint else [title])
     if expand and store.get("path"):
         header.extend(location_lines(f"DB:{source} ({clean_text(store['path'])})", width, payload.get("_db_url")))
+    if policy := payload.get("_dispatch_policy"):
+        header.extend(wrap_text(clean_text(policy), width))
     if "peers" in selected_ids:
         peers = dict_items(as_dict(as_dict(groups.get("peers")).get("data")).get("peers"))
         billing = [f"{clean_text(peer['peer_id'])} {summary}" for peer in peers if (summary := billing_summary(peer))]
@@ -292,7 +294,7 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
             header.append(fit_text(sep.join(billing), width, unicode))
     if expand and payload.get("_store_note"):
         header.extend(wrap_text(str(payload["_store_note"]), width))
-    if (selected_ids & {"capacity", "peers"} or "_quota_age_readings" in payload) and (notice := quota_stale_line(age)):
+    if (selected_ids & {"capacity", "peers"} or "_quota_age_readings" in payload) and (notice := quota_stale_line(age, age_readings, elapsed=elapsed)):
         header.extend(wrap_text(notice, width))
     header.extend(part for note in cast(list[str], payload.get("_quota_probe_notes", []))
                   for part in wrap_text(note, width))
@@ -323,7 +325,12 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
     missing_pool = any(key not in evidenced for key in consumers)
     if (selected_ids & {"capacity", "peers"} and (missing_pool or any(row["needs_refresh"] for row in rows))
             and (rows or "capacity" not in selected_ids)):
-        header.append("next: peerhub observation refresh")
+        targets = sorted({f"{r['peer']}:{r['pool']}" for r in rows if r["needs_refresh"]}
+                         | (set(consumers) - evidenced))
+        peers_to_refresh = sorted({target.partition(":")[0] for target in targets})
+        affected = sorted({f"{r['peer']}:{r['pool']}" for r in rows if r["aged"] and r["needs_refresh"]})
+        header.extend(wrap_text("next: peerhub observation refresh --peers " + " ".join(peers_to_refresh)
+                                + (sep + "last observed: " + ", ".join(affected) if affected else ""), width))
     if rich:  # the pill's padding takes two cells; the time is that of line 2
         verdict = decorate_verdict(verdict_line(payload, max(1, width - 2), unicode, keep, sep,
                                                     prefer_running=focused), sep,

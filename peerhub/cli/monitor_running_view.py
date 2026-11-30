@@ -76,7 +76,7 @@ def running_head(data: dict[str, Any], running: list[dict[str, Any]], unicode: b
     return f"{FRAME_SECTIONS['running']} {total}" + (f" | {peers}" if peers and total else ""), total
 
 
-def _ask_fields(row: dict[str, Any], unicode: bool = True, keep: str | None = None) -> list[str]:
+def _ask_fields(row: dict[str, Any], unicode: bool = True, keep: str | None = None, sep: str = " | ") -> list[str]:
     """Every field of one ask row (#374 C): the expand view hides nothing the read model gives. Text is made plain-view
     safe here, before packing, so a replaced character can never widen a packed line (A5)."""
 
@@ -94,6 +94,8 @@ def _ask_fields(row: dict[str, Any], unicode: bool = True, keep: str | None = No
                   else "lease expired" if flag == "!overdue" else "caller process gone" if flag == "!gone"
                   else "provider process still alive" if flag == "!orphan"
                   else txt(row.get("alive_reason"), "liveness unknown") if flag == "?" else "caller alive")
+        if not flag and left is not None and left > 0:
+            reason = sep.join(("lease active", "caller alive", "provider liveness unknown"))
         fields.append(f"flag {flag or 'none'} ({reason})")
     fields.append(f"state {state}" + (f" {SUPERSEDED_MARK}" if row.get("superseded") else ""))
     if open_row:
@@ -130,7 +132,7 @@ def _ask_lines(row: dict[str, Any], fields_width: int, text_width: int, unicode:
                sep: str = " | ", *, links: bool = False) -> list[str]:
     """One ask without a mark: its fields packed to `fields_width`, then its reply (an ended ask) and its ask text
     wrapped to `text_width`."""
-    lines = pack_fields(_ask_fields(row, unicode, keep), max(1, fields_width), sep)
+    lines = pack_fields(_ask_fields(row, unicode, keep, sep), max(1, fields_width), sep)
     texts = [] if _is_open(row) else [("reply", row.get("reply_line_long"))]
     for label, text in [*texts, ("ask", row.get("ask_line_long"))]:
         wrapped = wrap_text(f"{label}: {cell_text(text, unicode, '-', keep)}", max(1, text_width))

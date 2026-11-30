@@ -471,7 +471,7 @@ def test_poolless_probe_does_not_poison_quota_age_or_refresh(compact_frame):
     assert len([line for line in screen.splitlines() if line.startswith(" ag ")]) == 1  # #374: one POOLS row, no PEERS line
     rows[1]["age_seconds"] = 30
     screen = render_grouped_frame(compact_frame, view="plain")
-    assert screen.count("probe error (value 1m old)") == 1
+    assert screen.count("probe error (last observed 1m ago)") == 1
     assert "quota age 1m" in screen and "next:" not in screen
 
 

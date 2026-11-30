@@ -17,6 +17,16 @@ from typing import Any, cast
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 
 
+DISPATCH_KEY = "dispatch.exclude_peers"
+
+
+class DispatchConfigError(ValueError):
+    """An owner configuration could not supply a valid dispatch policy."""
+
+    code = "profile_config_error"
+    exit_code = 1
+
+
 def _load_layer(path: Path | Traversable) -> dict[str, Any]:
     with path.open("rb") as handle:
         layer = tomllib.load(handle)
@@ -25,17 +35,49 @@ def _load_layer(path: Path | Traversable) -> dict[str, Any]:
         raise ValueError("model profile config schema_version must be 1")
     if not isinstance(layer.get("profiles", {}), dict):
         raise ValueError("model profile config [profiles] must be a table")
+    dispatch = layer.get("dispatch", {})
+    if not isinstance(dispatch, dict):
+        raise DispatchConfigError(f"{path}: {DISPATCH_KEY} requires [dispatch] to be a table")
+    excluded: object = cast(dict[str, Any], dispatch).get("exclude_peers", [])
+    if not isinstance(excluded, list):
+        raise DispatchConfigError(f"{path}: {DISPATCH_KEY} must be an array of built-in peer kinds")
+    for kind in cast(list[object], excluded):
+        if kind not in BUILTIN_PEER_KINDS:
+            raise DispatchConfigError(f"{path}: {DISPATCH_KEY} contains invalid kind {kind!r}; "
+                                      f"expected one of {', '.join(BUILTIN_PEER_KINDS)}")
     return layer
 
 
-def _load_layers(workspace: str | Path | None) -> list[tuple[str, dict[str, Any]]]:
-    packaged = resources.files("peerhub.config_data").joinpath("model-defaults.toml")
+def _config_paths(workspace: str | Path | None) -> list[tuple[str, Path]]:
     global_home = Path(os.environ.get("PEERHUB_CONFIG_HOME") or Path.home() / ".peerhub" / "config")
     paths = [("global", global_home / "models.toml")]
     if workspace is not None:
         paths.append(("workspace", Path(workspace) / ".peerhub" / "config" / "models.toml"))
+    return paths
+
+
+def dispatch_exclusions(workspace: str | Path | None = None) -> dict[str, list[Path]]:
+    """Every owner file excluding each kind, including the invoking workspace when -w differs."""
+    sources: dict[str, list[Path]] = {}
+    paths = [path.absolute() for _, path in (*_config_paths(Path.cwd()), *_config_paths(workspace))]
+    for path in dict.fromkeys(paths):
+        try:
+            layer = _load_layer(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except DispatchConfigError:
+            raise
+        except (ValueError, OSError) as exc:
+            raise DispatchConfigError(f"{path}: cannot read {DISPATCH_KEY}: {exc}") from exc
+        for kind in dict.fromkeys(cast(list[str], layer.get("dispatch", {}).get("exclude_peers", []))):
+            sources.setdefault(kind, []).append(path)
+    return sources
+
+
+def _load_layers(workspace: str | Path | None) -> list[tuple[str, dict[str, Any]]]:
+    packaged = resources.files("peerhub.config_data").joinpath("model-defaults.toml")
     layers = [("packaged", _load_layer(packaged))]
-    for name, path in paths:
+    for name, path in _config_paths(workspace):
         if path.exists():
             layers.append((name, _load_layer(path)))
     return layers
@@ -282,6 +324,24 @@ def known_model_pools(workspace: str | Path | None = None) -> dict[str, Any]:
     for _, layer in _load_layers(workspace):
         models.update(cast("dict[str, Any]", layer.get("exact_model_pools", {})))
     return dict(sorted(models.items()))
+
+
+def profile_pool_mapping(fields: dict[str, Any], registry: dict[str, Any]) -> tuple[list[str], bool]:
+    """Pool membership and its evidence must refer to the effective model."""
+    model = fields["model"]
+    exact = registry.get(model.get("value"))
+    if isinstance(exact, dict):
+        entry = cast(dict[str, Any], exact)
+        values = entry.get("pools")
+        if isinstance(values, list):
+            ids = [str(pool) for pool in cast(list[object], values)]
+            return ids, bool(ids and entry.get("pools_source") not in (None, "", "unverified"))
+    pools = fields["pools"]
+    if pools["source"] != model["source"]:
+        return [], False
+    provenance = fields["pools_source"]
+    verified = provenance["source"] == pools["source"] and provenance["value"] not in (None, "", "unverified")
+    return list(pools["value"] or []), bool(pools["value"] and verified)
 
 
 def resolve_model_pools(model: str, workspace: str | Path | None = None) -> list[str] | None:

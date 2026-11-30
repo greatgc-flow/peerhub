@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.load_limits import load_warnings
 from peerhub.cli.arguments import ArgumentParser
-from peerhub.cli.ask_cmd import resolve_peer_kind
+from peerhub.cli.ask_cmd import resolve_dispatch_kind
 from peerhub.cli.support import error_line, print_warnings
 from peerhub.core.peer_kinds import TASK_CLASSES
 
@@ -37,15 +37,15 @@ def register_batch_parser(subparsers: Subparsers) -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     batch_run.add_argument("manifest", nargs="?", help="Path to the JSON manifest (see the example below); or use --prompt-file with --to")
     batch_run.add_argument("--prompt-file", dest="prompt_file", metavar="PATH",
-                           help="One-command consultation: this prompt to every --to target, read-only, fresh")
+                           help="Inline the material in this prompt file: every --to target starts fresh in an empty folder")
     batch_run.add_argument("--to", dest="targets", action="append", default=[], metavar="PEER[:PROFILE]",
-                           help="A consultation target (repeatable); each runs in its own empty folder under the store")
+                           help="A consultation target (repeatable). Inline the material in --prompt-file; every target starts in an empty folder under the store")
     batch_run.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None, metavar="CLASS",
                            help=f"With --to: the task class of every task ({', '.join(TASK_CLASSES)}); review when unset")
     batch_run.add_argument("--timeout-seconds", dest="timeout_seconds", type=float, default=None,
                            help="With --to: seconds per task; unset keeps the task timeout")
     batch_run.add_argument("--batch-id", required=True, help="Batch ID; stream and request IDs derive from it")
-    batch_run.add_argument("--max-parallel", required=True, type=int, help="Caller-chosen maximum simultaneous tasks (integer >= 1)")
+    batch_run.add_argument("--max-parallel", required=True, type=int, help="Run up to N tasks simultaneously (N >= 1)")
     batch_run.add_argument("--dry-run", action="store_true", help="Validate the manifest and list the tasks without running them")
     batch_run.add_argument("--json", action="store_true")
     batch_run.add_argument("--responses", action="store_true", help="Include each completed task's reply text in the report")
@@ -82,15 +82,17 @@ def run_batch(args: argparse.Namespace) -> int:
     from functools import cache
 
     from peerhub.extensions import batch
-    from peerhub.extensions.ask import build_ask_target, read_replay_counts
+    from peerhub.extensions.adapters.profiles import DispatchConfigError
+    from peerhub.extensions.ask import build_ask_target, open_ask_snapshot, read_replay_counts
+    from peerhub.extensions.dispatch_policy import DispatchExcluded, stale_pool_warning
     from peerhub.extensions.runtime_contract import PrespawnError
 
     db = os.path.abspath(args.db)
     warnings: list[str] | None = [] if args.dry_run else None
 
     @cache
-    def kind_of(peer: str) -> str | None:
-        return resolve_peer_kind(db, peer)
+    def dispatch_kind(peer: str, workspace: Path) -> str | None:
+        return resolve_dispatch_kind(db, peer, workspace)
 
     @cache
     def resolved_profile(kind: str, workspace: str, profile: str | None, writable: bool) -> str | None:
@@ -100,14 +102,32 @@ def run_batch(args: argparse.Namespace) -> int:
     try:
         max_parallel = batch.check_max_parallel(args.max_parallel)
         tasks = _load_tasks(args, batch, db)
-        workspaces = batch.validate_tasks(tasks, kind_of=kind_of, warnings=warnings)
-        profiles: dict[str, str | None] = {}
+        kinds: dict[str, str | None] = {}
         for task in tasks:
-            kind = cast(str, kind_of(task.peer))  # validate_tasks checked every cached kind
             try:
-                profiles[task.task_id] = resolved_profile(kind, str(task.workspace or Path.cwd()), task.profile, task.writable)
+                kinds[task.peer] = dispatch_kind(task.peer, task.workspace or Path.cwd())
+            except (DispatchExcluded, DispatchConfigError) as exc:
+                message = f"task {task.task_id}: {exc}"
+                if args.json:
+                    print(json.dumps(dict(status="error", error=dict(code=exc.code, message=message))))
+                error_line(exc.code, message, f"peerhub explain {exc.code}")
+                return exc.exit_code
+        workspaces = batch.validate_tasks(tasks, kind_of=kinds.get, warnings=warnings)
+        profiles: dict[str, str | None] = {}
+        selected_profiles: set[tuple[str, str, str, Path]] = set()
+        for task in tasks:
+            kind = cast(str, kinds[task.peer])
+            workspace = task.workspace or Path.cwd()
+            try:
+                profile = resolved_profile(kind, str(workspace), task.profile, task.writable)
+                profiles[task.task_id] = profile
+                if profile:
+                    selected_profiles.add((task.peer, kind, profile, workspace))
             except (OSError, ValueError, PrespawnError) as exc:
                 raise batch.ManifestError(f"task {task.task_id}: invalid runtime settings: {exc}") from exc
+        warning = stale_pool_warning(db, selected_profiles, open_ask_snapshot)
+        if warning:
+            print(warning, file=sys.stderr)
         if warnings is not None:
             from peerhub.core.load_limits import format_load
 

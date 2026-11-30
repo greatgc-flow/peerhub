@@ -340,7 +340,7 @@ def test_quota_details_keep_notes_credits_and_accounts_and_name_dropped_columns(
     screen = expand(detail_payload(), width=140)
     quota = block(screen, "capacity")
     assert not any("X-30D" in line for line in quota)
-    for row in (" ag STALE:window; next: peerhub observation refresh --peers ag",
+    for row in (" ag last observed A-7D; STALE:window; next: peerhub observation refresh --peers ag",
                 " cc F-7D evidence UNKNOWN; next: peerhub observation refresh --peers cc",
                 " cx reset credits: 0 · soonest - [MEASURED]",
                 " ACCOUNTS (plan is display data; the expiry is the login token's, not billing)"):
@@ -394,11 +394,11 @@ def test_running_entries_start_with_the_compact_marker_and_keep_every_field():
     asks = [row for row in payload["groups"]["activity"]["data"]["asks"] if row["state"] in ("run", "overdue")]
     for row, ask_row in zip(rows, asks):
         text = flat(row)
-        for field in monitor_running_view._ask_fields(ask_row):
+        for field in monitor_running_view._ask_fields(ask_row, sep=" · "):
             assert field in text, field
         assert f"ask: {ask_row['ask_line_long']}" in text
         assert all(line.startswith("   ") and not line.startswith("    ") for line in row.splitlines()[1:])
-    assert rows[0].startswith(f" {U['run']} ID 000000000001 · flag none (caller alive) · state run · elapsed 16m · started 2026-11-14 23:30:40Z")
+    assert rows[0].startswith(f" {U['run']} ID 000000000001 · flag none (lease active · caller alive · provider liveness unknown) · state run")
     assert rows[1].startswith(f" {U['gone']} ID 000000000002 · flag !gone (caller process gone) · state run")
     assert rows[3].startswith(" ! ID 000000000004 · flag !overdue (lease expired 2m ago) · state overdue")
     painted = [line for line in screen.splitlines() if re.match(r"^ \x1b\[[0-9;]+m.\x1b\[0m ID ", line)]
@@ -651,7 +651,7 @@ def test_the_plain_expand_frame_has_the_one_order_of_the_compact_frame():
     assert lines[1].startswith("PeerHub Monitor 2026-11-14 23:46Z | DB:env | quota age")
     assert heads(screen) == ORDER
     assert any("PACE(pp)" in line and "EXH/RESET" in line for line in lines)  # G4
-    assert any(line.startswith("- ID 000000000001 | flag none (caller alive) | state run") for line in lines)  # RUNNING keeps every field
+    assert any(line.startswith("- ID 000000000001 | flag none (lease active | caller alive | provider liveness unknown) | state run") for line in lines)  # RUNNING keeps every field
     assert lines.index(DB_LINE) == 2
 
 

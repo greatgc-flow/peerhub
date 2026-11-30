@@ -430,7 +430,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             raise PrespawnError("account adapter and binding disagree")
                 elif tables:
                     raise StorageCorruptError("database does not contain the communication Core schema; v0 support is archived on branch legacy/v0-main-final")
+        from peerhub.extensions.adapters.profiles import dispatch_exclusions
+        from peerhub.extensions.dispatch_policy import check_dispatch
+
         kind = peer_kind(adapter_ref, peer_id)
+        check_dispatch(peer_id, kind, dispatch_exclusions(workspace))
         target: RuntimeTarget
         execution_workspace: str | Path | None = None
         account: AccountRef | None = None

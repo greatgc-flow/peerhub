@@ -52,7 +52,7 @@ def rule_head(line: str) -> str | None:
 
 def row_of(screen: str, needle: str) -> str:
     """The first line below line 1 that holds `needle` (line 1 names the min-quota pool too)."""
-    return next(line for line in screen.splitlines()[1:] if needle in line)
+    return next(line for line in screen.splitlines()[1:] if needle in line and "last observed:" not in line)
 
 
 def span(line: str, text: str) -> str | None:
@@ -134,7 +134,7 @@ def test_rich_frame_has_the_lines_and_rows_of_the_plain_frame(build, width):
                 for part in old.split(" | ")[1:]:
                     assert part.replace("~", "…") in new, (width, height, old, new)
             elif old.startswith(("+", "next:", "no quota evidence", "DB:")):
-                assert new == old
+                assert new.replace(" · ", " | ") == old
             elif old.startswith(" "):  # a data row: the same row (its first cells), whatever the decoration
                 cells = [cell.lstrip("!") for cell in old.split() if re.match(r"^!?[A-Za-z0-9]", cell)][:2]
                 shown = {cell.lstrip("!") for cell in new.split()}
