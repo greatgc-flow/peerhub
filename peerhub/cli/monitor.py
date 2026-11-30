@@ -113,6 +113,27 @@ def _cached_profiles(workspace: str, fingerprints: tuple[tuple[str, str, int, in
     return profiles
 
 
+@lru_cache(maxsize=4)
+def _usable_rows_cached(store: str, minute: int) -> tuple[dict[str, Any], ...]:
+    """The usable-reply rows of the window, read at most once a minute per store (the frame redraws every second).
+    A failed read raises, so it is not cached and the next frame tries again."""
+    from peerhub.extensions.profile_stats import usable_by_profile
+
+    del minute  # part of the cache key only
+    return tuple(usable_by_profile(store))
+
+
+def _usable_rows(store: Path) -> list[dict[str, Any]]:
+    from peerhub.core.schema_version import SchemaVersionError
+
+    if not store.is_file():
+        return []
+    try:
+        return list(_usable_rows_cached(str(store), int(monotonic() // 60)))
+    except (OSError, ValueError, sqlite3.Error, SchemaVersionError):  # storage errors are sqlite3.Error subclasses
+        return []
+
+
 def _profile_fingerprints(workspace: Path) -> tuple[tuple[str, str, int, int], ...]:
     global_root = Path(os.environ.get("PEERHUB_CONFIG_HOME") or Path.home() / ".peerhub/config")
     paths = [("packaged", Path(str(resources.files("peerhub.config_data").joinpath("model-defaults.toml")))),
@@ -156,7 +177,8 @@ def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
     payload = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls,
                "_nearest_store_path": (nearest.path if nearest is not None and nearest.source == "discovered"
                                         else nearest_store),
-               "_store_note": env_override_note(str(store_path), selection.get("source"))}
+               "_store_note": env_override_note(str(store_path), selection.get("source")),
+               "_usable_rows": _usable_rows(store_path)}
     return render_grouped_frame(payload, view="plain" if view == "plain" else "rich",
                                 color=color, unicode=unicode_ok, width=width,
                                 height=None if height is None else height + FRAME_TRAILING_ROWS,

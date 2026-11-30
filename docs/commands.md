@@ -51,7 +51,7 @@ CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota w
 
 ## Diagnostics and observation
 
-`peerhub diag` reads the store and committed evidence once. AI agents can run `peerhub diag --plan` once per turn. For a continuously updated terminal dashboard, use [monitor](monitor.md).
+`peerhub diag` reads the store and committed evidence once. AI agents can run `peerhub diag --plan` once per turn. When asks finished in the last 24 hours, its last line, `usable 24h (failed/asks, in/ok): ...` (one line, at most 200 bytes, cut at a profile boundary with `+N`), gives per profile the usable rate, failed over finished asks and input tokens per usable reply in the window, so the next ask can go to the seat with the best cost per usable reply (text only; `--json` is unchanged). For a continuously updated terminal dashboard, use [monitor](monitor.md).
 
 | Command | Reads |
 |---|---|

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from peerhub.cli.monitor_layout import cell_width
-from peerhub.cli.monitor_links import GUIDE_TEXT
+from peerhub.cli.monitor_links import GUIDE_TEXT, osc_open
 from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_recent_view import RECENT_CAP, RECENT_EXPAND
 from peerhub.cli.monitor_view import render_grouped_frame
@@ -57,9 +57,9 @@ def test_query_file_osc_is_gated_and_closed_at_narrow_widths(frame, monkeypatch,
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("PEERHUB_NO_LINKS", raising=False)
     monkeypatch.delenv("PEERHUB_MONITOR_TEXT", raising=False)
-    open_file = f"\x1b]8;;{query.as_uri()}\x1b\\"
+    open_file = osc_open(query.as_uri())
     close = "\x1b]8;;\x1b\\"
-    file_osc = re.compile(r"\x1b\]8;;file:[^\x1b]*\x1b\\([^\x1b]+)\x1b\]8;;\x1b\\")
+    file_osc = re.compile(r"\x1b\]8;id=[^;]*;file:[^\x1b]*\x1b\\([^\x1b]+)\x1b\]8;;\x1b\\")
     options = {"view": style, "unicode": style == "rich", "expand": expand, "color": style == "rich", "links": True}
     screen = render_grouped_frame(payload, width=100, **options)
     assert screen.count(open_file) == (2 if style == "rich" else 0)
@@ -69,7 +69,7 @@ def test_query_file_osc_is_gated_and_closed_at_narrow_widths(frame, monkeypatch,
         screen = render_grouped_frame(payload, width=width, **options)
         assert all(cell_width(line) <= width - 1 for line in screen.splitlines())
         assert screen.count(open_file) == len(file_osc.findall(screen))
-        assert screen.count("\x1b]8;;") == 2 * screen.count(close)
+        assert screen.count("\x1b]8;id=") == screen.count(close)
     assert open_file not in render_grouped_frame(payload, **(options | {"links": False}))
     for name in ("NO_COLOR", "PEERHUB_NO_LINKS", "PEERHUB_MONITOR_TEXT"):
         with monkeypatch.context() as m:

@@ -6,6 +6,7 @@ import re
 import pytest
 
 from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.quota_format import format_left_percent
 from tests.communication.diag.test_monitor_activity_view import pool
 from tests.communication.diag.test_monitor_expand_rich import strip
 from tests.communication.diag.test_monitor_plain_golden import _payload
@@ -33,7 +34,7 @@ def test_placeholder_row_follows_its_weekly_parent_without_bar_or_pace(view, uni
     assert re.fullmatch(rf"\s+{re.escape(branch)} G-5H reset {re.escape(dot)} refresh pending", lines[index])
     parent = next(i for i, line in enumerate(lines) if re.search(r"\bag\s+G-7D\b", line))
     assert index == parent + 1
-    assert "50%" in lines[parent] and "G-5H" not in lines[parent] and "limited by" not in lines[parent]
+    assert format_left_percent(.5) in lines[parent] and "G-5H" not in lines[parent] and "limited by" not in lines[parent]
     assert re.search(r"POOLS 2\b", screen)
     assert screen.count("G-5H") == 1
 
@@ -77,7 +78,7 @@ def test_reset_placeholder_matches_the_weekly_parents_account(expand):
     payload = _payload([], [child, other_parent, own_parent], selected_groups=["capacity"])
     lines = render_grouped_frame(payload, **options).splitlines()
     (index,) = [i for i, line in enumerate(lines) if "refresh pending" in line]
-    assert "80%" in lines[index - 2] and "50%" in lines[index - 1]
+    assert format_left_percent(.8) in lines[index - 2] and format_left_percent(.5) in lines[index - 1]
 
 
 @pytest.mark.parametrize("expand", [False, True])

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from peerhub.cli import monitor_layout, monitor_view as mv
+from peerhub.cli.quota_format import BAR_GLYPHS, EIGHTHS, format_left_percent
 from tests.communication.diag.test_monitor_activity_view import NOW, pool
 from tests.communication.diag.test_monitor_plain_golden import _payload
 
@@ -44,6 +45,14 @@ def pool_rows(screen: str, name: str) -> list[str]:
     return [line for line in text.splitlines() if re.match(pattern, line)]
 
 
+_BAR_CHARS = {glyph for glyphs in BAR_GLYPHS.values() for glyph in glyphs.values()} | set(EIGHTHS) | {"|", ":"}
+
+
+def without_bar(row: str) -> list[str]:
+    """The row's words without the bar, whose length follows the LEFT column width of the whole table."""
+    return [word for word in row.split() if not set(word) <= _BAR_CHARS]
+
+
 @pytest.mark.parametrize("view,expand", [("plain", False), ("rich", False), ("rich", True)])
 @pytest.mark.parametrize("unicode", [False, True])
 def test_fable_is_nested_and_blocked_by_fresh_common_pool_showing_the_parents_left_not_rewriting_the_payload(
@@ -54,10 +63,11 @@ def test_fable_is_nested_and_blocked_by_fresh_common_pool_showing_the_parents_le
     rows = pool_rows(screen, "F-7D")
     assert len(rows) == (2 if expand else 1)  # POOLS and QUOTA use the same dependency state
     # #394: effective left = the lower of the two (0% of the parent); the pool's own 26% stays in the POOLS note
-    assert all("blocked" in row.split() and "0%" in row.split() and "OUT/5h28m" in row.split() for row in rows)
+    assert all("blocked" in row.split() and format_left_percent(0) in row.split() and "OUT/5h28m" in row.split()
+               for row in rows)
     assert "(own 26%)" in rows[0]
     assert all(any(branch in row for branch in ("└─", "├─", "`-", "|-")) for row in rows)
-    assert all("0%" in row.split() and "out" in row.split() for row in pool_rows(screen, "C-7D"))
+    assert all(format_left_percent(0) in row.split() and "out" in row.split() for row in pool_rows(screen, "C-7D"))
     assert "C-7D out" in rows[0]
     if view == "rich":
         assert f"\x1b[{monitor_layout.RICH_SGR['out']}m{monitor_layout.RICH_GLYPHS[unicode]['blocked']} blocked" in screen
@@ -68,7 +78,7 @@ def test_fable_is_nested_and_blocked_by_fresh_common_pool_showing_the_parents_le
 def test_dependency_keeps_each_pools_own_state_and_remaining_when_not_a_parent_only_block(parent, child, child_state):
     frame = payload(parent, child)
     screen = mv.render_grouped_frame(frame, view="rich", expand=True, width=160)
-    assert all(child_state in row.split() and f"{round(child * 100)}%" in row.split()
+    assert all(child_state in row.split() and format_left_percent(child) in row.split()
                for row in pool_rows(screen, "F-7D"))
     assert "blocked" not in " ".join(pool_rows(screen, "F-7D"))
 
@@ -90,7 +100,7 @@ def test_ambiguous_or_noncurrent_parent_never_claims_a_current_block(case):
         parent["pool_ref"] = "quota:other:C-7D"
     screen = mv.render_grouped_frame(frame, view="rich", expand=True, width=160)
     rows = pool_rows(screen, "F-7D")
-    assert all("blocked" not in row and "26%" in row.split() for row in rows)
+    assert all("blocked" not in row and format_left_percent(.26) in row.split() for row in rows)
     if case in {"missing", "other_account"}:
         assert "cc F-7D" in rows[0]  # no invented parent in POOLS
 
@@ -160,7 +170,7 @@ def test_expanded_peer_quota_keeps_summary_without_unavailable_window_notes(view
         frame["_human_peer_pools"] = {"cc": ["C-5H"]}
     screen = mv.render_grouped_frame(frame, view=view, expand=True, width=200)
     peer_row = next(line for line in screen.splitlines() if "cc  quota:" in line)
-    assert ("26% (F-7D)" if measured else "? (not reported)") in peer_row
+    assert (f"{format_left_percent(.26)} (F-7D)" if measured else "? (not reported)") in peer_row
     assert "no 5h window" not in screen
 
 
@@ -181,7 +191,7 @@ def test_scoped_weekly_group_does_not_drop_an_observed_short_window_of_its_own()
     top = "\n".join(screen.split("\ngap vs ", 1)[0].splitlines()[3:])  # the POOLS rows: after line 1, the title and the DB line
     assert "F-5H" in top and "└─ F-5H" in top  # #400: the n/a C-5H is no sibling row, so F-7D is its parent's last child
     assert top.index("cc C-7D") < top.index("F-5H") < top.index("ag A-7D")
-    assert "5%" in next(line for line in top.splitlines() if "F-5H" in line)
+    assert format_left_percent(.05) in next(line for line in top.splitlines() if "F-5H" in line)
 
 
 def test_another_accounts_same_named_parent_does_not_break_the_cap():
@@ -204,7 +214,8 @@ def test_a_second_peer_reporting_the_same_parent_keeps_the_strictest_reading(ord
     observations.insert(0 if order == "strict_last" else 1, loose)
     screen = mv.render_grouped_frame(frame, view="rich", expand=True, width=160)
     assert all("blocked" in row.split() for row in pool_rows(screen, "F-7D"))
-    assert pool_rows(screen, "F-7D")[0] == pool_rows(base, "F-7D")[0]
+    # cc2's 80.0% widens the LEFT column, so the bar may be a cell shorter; every other fact is the same
+    assert without_bar(pool_rows(screen, "F-7D")[0]) == without_bar(pool_rows(base, "F-7D")[0])
 
 
 def test_the_consumers_of_every_report_establish_the_dependency_before_the_reading_is_picked():

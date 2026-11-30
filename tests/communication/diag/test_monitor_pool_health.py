@@ -9,6 +9,7 @@ import pytest
 
 from peerhub.cli import monitor, monitor_format, monitor_layout, monitor_legend, monitor_links, monitor_view as mv
 from peerhub.cli.monitor_legend import POOL_MARGIN_LEGEND
+from peerhub.cli.quota_format import format_left_percent
 from peerhub._console import ANSI_ESCAPE
 from peerhub.cli.view import PLAN_EARLY_TAG, render_plan
 from peerhub.extensions.diag_read_model import plan_data
@@ -77,8 +78,11 @@ def test_cross_view_health_equivalence() -> None:
     json_rows = {row["pool"]: row for row in rows}
     plan_rows = {cells[1]: cells[2:] for line in plan.splitlines()
                  if len(cells := line.split(maxsplit=7)) == 8 and cells[1] in json_rows}
-    for item, name, state, left in zip(items, (parent, child, expired, tiny),
-                                       ("out", "blocked", "reset", "low"), ("0%", "0%", "—", "<1%!")):
+    # diag --plan keeps whole percent; the monitor shows LEFT with LEFT_DECIMALS places
+    monitor_lefts = (format_left_percent(0), format_left_percent(0), "—", f"{format_left_percent(.004)}!")
+    for item, name, state, left, monitor_left in zip(items, (parent, child, expired, tiny),
+                                                     ("out", "blocked", "reset", "low"), ("0%", "0%", "—", "<1%!"),
+                                                     monitor_lefts):
         row = json_rows[name]
         effective = row["health"]
         assert effective["state"] == state
@@ -99,7 +103,7 @@ def test_cross_view_health_equivalence() -> None:
         for screen, count in ((compact, 1), (expanded, 2)):
             cells = pool_cells(screen, name)
             assert len(cells) == (0 if name == expired else count)
-            assert all((row_cells[0], row_cells[2:6]) == (state, [left, pace_cell, margin_cell, exhaust_cell])
+            assert all((row_cells[0], row_cells[2:6]) == (state, [monitor_left, pace_cell, margin_cell, exhaust_cell])
                        for row_cells in cells)
     child_json = json_rows[child]
     assert child_json["limited_by"] == exhausted["resource_pool_ref"]
@@ -134,12 +138,19 @@ def test_cross_view_health_equivalence() -> None:
 def test_even_burn_tick_replaces_filled_cell_on_collision() -> None:
     pool = "G-7D"
     data = frame(reading("ag", pool, LOW_QUOTA_FRACTION, 0))
-    compact, expanded = pool_cells(mv.render_grouped_frame(data, view="plain", unicode=False, expand=True), pool)
-    assert compact == expanded[:-1]
-    for cells in (compact, expanded):
-        bar = cells[1]
-        filled = int(LOW_QUOTA_FRACTION * len(bar) + .5)
-        assert bar == "#" * (filled - 1) + "|" + "." * (len(bar) - filled)
+    collisions = 0
+    for width in range(80, 121):  # every bar size from the narrow stage to BAR_MAX_CELLS
+        screen = mv.render_grouped_frame(data, view="plain", unicode=False, expand=True, width=width)
+        compact, expanded = pool_cells(screen, pool)
+        assert compact == expanded[:len(compact)]  # QUOTA adds AGE once it fits
+        for cells in (compact, expanded):
+            bar = cells[1]
+            filled, tick = int(LOW_QUOTA_FRACTION * len(bar) + .5), int(LOW_QUOTA_FRACTION * len(bar))
+            expected = list("#" * filled + "." * (len(bar) - filled))
+            expected[tick] = "|"
+            assert bar == "".join(expected), width
+        collisions += tick < filled  # the tick took a filled cell
+    assert collisions
 
 
 @pytest.mark.parametrize("exhaust_minutes,reset_minutes,flag", [(5, 40, "!"), (40, 5, "")])
@@ -211,7 +222,7 @@ def test_bounded_frame_evicts_gap_with_pools(expand: bool) -> None:
 
 
 @pytest.mark.parametrize("view", ["rich", "plain"])
-@pytest.mark.parametrize("width", [80, 120])
+@pytest.mark.parametrize("width", [84, 120])  # 84: clear of the widths where FAMILY yields its count to the bar
 def test_g_same_columns_and_cell_text_in_pools_and_quota(view: str, width: int) -> None:
     pool = "G-7D"
     data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.neon": [pool], "ag.quality": [pool]})
@@ -222,7 +233,7 @@ def test_g_same_columns_and_cell_text_in_pools_and_quota(view: str, width: int) 
     assert compact_cells == expanded_top
     header = next(line for line in expanded.splitlines() if line.lstrip().startswith("PEER POOL"))
     assert (quota[:-1] if "AGE" in header.split() else quota) == compact_cells
-    assert {"17%", "+3.80"} <= set(quota)
+    assert {format_left_percent(.17), "+3.80"} <= set(quota)
     assert "|" in quota[1]  # M3/G: the even-burn tick in both bars
     if width == 120:
         assert any("ag.neon" in cell for cell in quota)
@@ -246,11 +257,13 @@ def test_g_pace_precision_and_m1_independent_colours(pace: float, colour: str, s
     expected = format_pace(pace) + suffix
     assert all(expected in cells for cells in pool_cells(screen, pool))
     assert screen.count(f"\x1b[{monitor_layout.RICH_SGR[colour]}m{expected}\x1b[0m") == 2
-    assert re.findall(r"\x1b\[([0-9;]*)m17%", screen) == [monitor_layout.RICH_SGR["title"]]
+    left = re.escape(format_left_percent(.17))
+    assert re.findall(rf"\x1b\[([0-9;]*)m{left}", screen) == [monitor_layout.RICH_SGR["title"]]
 
 
 @pytest.mark.parametrize("age,state,left,exhaust", [
-    (0, "out", "0%", "OUT"), (QUOTA_TTL_SECONDS, "aged", f"0%! ~{QUOTA_TTL_SECONDS // 60}m", "—"),
+    (0, "out", format_left_percent(0), "OUT"),
+    (QUOTA_TTL_SECONDS, "aged", f"{format_left_percent(0)}! ~{QUOTA_TTL_SECONDS // 60}m", "—"),
 ])
 def test_c1_m4_m9_fresh_and_stale_zero(age: float, state: str, left: str, exhaust: str) -> None:
     pool = "G-7D"
@@ -270,7 +283,7 @@ def test_m4_compares_shared_forecast_with_its_reset(pace: float, flag: str) -> N
         [pair] = [cell for cell in cells if "/" in cell]
         assert pair == (f"{monitor_layout.format_duration(facts['exhaust_in_seconds']).removesuffix('00m')}/"
                         f"{monitor_layout.format_duration(facts['reset_in_seconds']).removesuffix('00m')}{flag}")
-        assert f"{LOW_QUOTA_FRACTION:.0%}!" in cells
+        assert f"{format_left_percent(LOW_QUOTA_FRACTION)}!" in cells
 
 
 @pytest.mark.parametrize("margin,expected", [
@@ -304,7 +317,7 @@ def test_m5_child_lists_configured_top_profiles_and_omitted_count() -> None:
     profiles = {"ag.neon": [parent, child], **{f"ag.zenith{i}": [parent, child] for i in range(15)}}
     data = frame(reading("ag", parent, .5, 0), reading("ag", child, .05, 5, span=5 * 3600),
                  profiles=profiles)
-    children = pool_cells(mv.render_grouped_frame(data, width=110, expand=True), child)
+    children = pool_cells(mv.render_grouped_frame(data, width=118, expand=True), child)  # 0.29.2: the 24-cell bar
     assert len(children) == 2
     for cells in children:
         assert any(re.fullmatch(r"flash: ag\.neon(?:,.*)? \+\d+", cell) for cell in cells)
@@ -424,8 +437,8 @@ def test_quota_bar_yields_before_age() -> None:
     def quota(width: int) -> tuple[str, list[str]]:
         screen = mv.render_grouped_frame(data, expand=True, width=width, view="plain", unicode=False)
         return next(line for line in screen.splitlines() if line.startswith("PEER POOL")), pool_cells(screen, pool)[-1]
-    wide, full = quota(100)
-    narrow, reduced = quota(74)
+    wide, full = quota(104)  # 0.29.2: the 24-cell middle bar and the one-decimal LEFT move AGE's first fit to 101
+    narrow, reduced = quota(75)
     assert "AGE" in wide and "AGE" in narrow
     assert len(full[1]) >= monitor_format.BAR_CELLS
     assert not any("|" in cell for cell in reduced)

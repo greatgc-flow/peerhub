@@ -169,7 +169,7 @@ def test_inconclusive_probe_keeps_a_prior_measurement_on_the_monitor_screen(tmp_
         version_checker=lambda kind: version)
     frame = render_monitor_frame(str(db), ["capacity"], human=True, read_at=2010)
     screen = render_grouped_frame(frame, view="plain", width=120, expand=True)
-    assert "40%" in next(line for line in screen.splitlines() if "X-7D" in line)
+    assert "40.0%" in next(line for line in screen.splitlines() if "X-7D" in line)
 
 
 def _poll(db, *readings):
@@ -202,7 +202,7 @@ def test_each_inconclusive_pool_keeps_its_measurement_whatever_its_siblings_did(
     _poll(db, _measured("X-5H", 1500, .4), _measured("X-7D", 1500, .6))
     _poll(db, _cx(EvidenceState.UNKNOWN, 1700, extra={"pool_scope": "X-5H", "reason": "usage_partial"}),
           _measured("X-7D", 1700, .55))  # the sibling is newer in capture order
-    assert "40%" in _screen_row(db, "X-5H", 1710)
+    assert "40.0%" in _screen_row(db, "X-5H", 1710)
 
 
 def test_a_disabled_bucket_never_brings_back_an_older_measurement(tmp_path):
@@ -219,4 +219,4 @@ def test_a_disabled_bucket_never_brings_back_an_older_measurement(tmp_path):
 
     # Within the disabled bucket's TTL it stays n/a (hidden); afterwards it is unknown, never the old 40%.
     assert not any("X-7D" in line for line in screen(1710).splitlines())
-    assert not any("X-7D" in line and "40%" in line for line in screen(1600 + 400).splitlines())
+    assert not any("X-7D" in line and "40.0%" in line for line in screen(1600 + 400).splitlines())

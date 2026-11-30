@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from peerhub.cli import monitor_legend, monitor_view as mv
+from peerhub.cli.quota_format import format_left_percent
 from tests.communication.diag.test_monitor_activity_view import NOW, pool
 from tests.communication.diag.test_monitor_expand_rich import block, detail_payload, eight_pools_payload, strip
 from tests.communication.diag.test_monitor_pool_dependencies import payload as cc_payload, pool_rows
@@ -158,13 +159,13 @@ def test_parent_lower_the_child_shows_the_parent_left_the_nearer_reset_and_the_w
     pools_shown = True  # #412: --expand (plain too) has POOLS on top of the QUOTA details
     assert len(rows) == (2 if expand else 1)
     for row in rows:
-        assert "8%!" in row and "26%" not in row  # effective left = the lower of the two
+        assert f"{format_left_percent(.08)}!" in row and format_left_percent(.26) not in row  # effective left = the lower of the two
         assert any(cell.rstrip("!").endswith("/5h28m") for cell in row) and not {"1d1h", "1d01h"} & set(row)  # the nearer reset: the parent's
         assert "low" in [word.lower() for word in row]  # the worse state of the two
     if pools_shown:
         assert "own 26%" in screen  # the pool's own number stays visible
     for row in cells(screen, "C-7D"):
-        assert "8%!" in row
+        assert f"{format_left_percent(.08)}!" in row
 
 
 @pytest.mark.parametrize("view,expand", [("plain", False), ("rich", True)])
@@ -179,7 +180,7 @@ def test_parent_higher_the_child_keeps_its_own_left_reset_and_state(view, expand
     frame = scoped(.80, .26, parent_reset=19680, child_reset=90000)
     screen = strip(mv.render_grouped_frame(frame, view=view, expand=expand, unicode=False, width=160))
     for row in cells(screen, "F-7D"):
-        assert "26%" in row and any(word.endswith("/1d01h") for word in row)
+        assert format_left_percent(.26) in row and any(word.endswith("/1d01h") for word in row)
         assert "ok" in [word.lower() for word in row] or "insuff" in [word.lower() for word in row]
     assert "own" not in " ".join(pool_rows(screen, "F-7D"))
 
@@ -197,7 +198,7 @@ def test_an_aged_parent_never_limits_the_child():
     frame = scoped(.08, .26)
     frame["_human_observations"][0].update(state="STALE", age_seconds=600)
     screen = strip(mv.render_grouped_frame(frame, view="plain", unicode=False, width=160))
-    assert all("26%" in row for row in cells(screen, "F-7D"))
+    assert all(format_left_percent(.26) in row for row in cells(screen, "F-7D"))
 
 
 def test_rendering_a_limited_child_does_not_change_the_payload():

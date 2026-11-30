@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from peerhub.cli.app import main
+from peerhub.cli.quota_format import format_left_percent
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions.monitor_read_model import render_monitor_frame
 from peerhub.extensions.observation import ObservationStore
@@ -249,7 +250,7 @@ def test_disabled_then_reenabled_is_measured_again(store, capsys):
     store.measured("ag", "3P-5H", age=5, remaining=0.8, source="agy_cli_usage", evidence_ref="probe:ag:usage")
     out = snapshot(store, capsys, "--expand")
     line = row_with(out, "3P-5H")
-    assert "80%" in line and "n/a" not in line
+    assert format_left_percent(0.8) in line and "n/a" not in line
 
 
 def test_old_disabled_fact_ages_to_stale_not_a_fresh_na(store, capsys):
@@ -259,7 +260,7 @@ def test_old_disabled_fact_ages_to_stale_not_a_fresh_na(store, capsys):
     assert item["state"] == "STALE" and item["stored_state"] == "ABSENT" and item["measurements"] is None
     assert "3P-5H" not in snapshot(store, capsys)  # #374: an aged 5-hour pool with no value never binds
     line = row_with(snapshot(store, capsys, "--expand"), "3P-5H")
-    assert "n/a" not in line and "100%" not in line
+    assert "n/a" not in line and format_left_percent(1.0) not in line
 
 
 def test_disabled_pool_is_never_limiting_in_mapped_quota():

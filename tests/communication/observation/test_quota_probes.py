@@ -277,13 +277,13 @@ def test_monitor_keeps_last_good_cc_pools_after_usage_timeout(tmp_path, monkeypa
     assert any(row["reason"] == "claude_usage_timeout" for row in rows)
     for view in ("plain", "rich"):
         compact = render_grouped_frame(frame, view=view, width=120, height=30)
-        assert "quota age 30s" in compact and "60%" in next(line for line in compact.splitlines() if "C-7D" in line)
+        assert "quota age 30s" in compact and "60.0%" in next(line for line in compact.splitlines() if "C-7D" in line)
         # #374: the AGE column and 5-hour rows that do not bind are --expand only
         text = render_grouped_frame(frame, view=view, width=120, height=30, expand=True)
         assert "AGE" in text
         lines = text.splitlines()
         table = next(i for i, line in enumerate(lines) if "QUOTA [" in line)  # the details table (rich: below POOLS)
-        for pool, percent in (("C-5H", "75%"), ("C-7D", "60%")):
+        for pool, percent in (("C-5H", "75.0%"), ("C-7D", "60.0%")):
             line = next(line for line in lines[table:] if pool in line and percent in line)  # tree rows show the peer label on their first row only
             assert percent in line and "30s" in line
 

@@ -13,7 +13,10 @@ from peerhub.cli import monitor, monitor_layout, monitor_view, monitor_refresh
 from peerhub.extensions import diag_quota, quota_capture
 from peerhub.cli.app import main
 from peerhub.extensions.diag_quota import format_quota_table
+from peerhub.cli.quota_format import format_left_percent
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_NOTICE_AGE_SECONDS
+
+LEFT_72 = format_left_percent(.72)  # the monitor shows remaining quota with LEFT_DECIMALS places
 
 
 def _reading(age, **fields):
@@ -54,7 +57,7 @@ def test_timeout_note_uses_recent_measured_pools(age, show_note, view, width, ex
     text = monitor_view.render_grouped_frame(_frame([reading, timeout]), view=view, width=width, expand=expand)
     if show_note:
         assert text.count(f"cc probe timeout (value {age // 60}m old)") == 1
-        assert "72%" in text and "cc probe error" not in text
+        assert LEFT_72 in text and "cc probe error" not in text
     else:
         assert "cc probe timeout (value" not in text
 
@@ -164,9 +167,9 @@ def test_newer_probe_failure_cannot_retain_a_relative_reading_past_its_reset(quo
          stamp, stamp, (now - 10) * 1_000_000),
     )
     snapshot = render_monitor_frame(__file__, ["capacity"], human=True, read_at=now)
-    assert "72%" in monitor_view.render_grouped_frame(snapshot, view="plain")
+    assert LEFT_72 in monitor_view.render_grouped_frame(snapshot, view="plain")
     redraw = {**snapshot, "display_elapsed_seconds": 6}
-    assert "72%" not in monitor_view.render_grouped_frame(redraw, view="plain")
+    assert LEFT_72 not in monitor_view.render_grouped_frame(redraw, view="plain")
 
 
 @pytest.mark.parametrize("weekly_age, expected_age, expected_notice", [
@@ -226,7 +229,7 @@ def test_scoped_timeout_uses_history_without_rewriting_the_snapshot(monkeypatch)
     assert latest["state"] == "ERROR" and latest["measurements"] is None
     for expand in (False, True):
         text = monitor_view.render_grouped_frame(snapshot, width=100, expand=expand)
-        assert "72%" in text and text.count("cc probe timeout (value 7m old)") == 1
+        assert LEFT_72 in text and text.count("cc probe timeout (value 7m old)") == 1
     assert latest["state"] == "ERROR" and latest["measurements"] is None
 
 

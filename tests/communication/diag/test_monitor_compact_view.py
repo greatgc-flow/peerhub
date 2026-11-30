@@ -20,6 +20,7 @@ from peerhub.cli.monitor_legend import (
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import POOLS_USE_FIRST_HINT
 from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.quota_format import format_left_percent as left
 from tests.communication.diag.test_monitor_activity_view import anchor_pool
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION
 
@@ -88,14 +89,14 @@ def test_pool_screen_layout_state_precedence_and_retired_reset(compact_frame):
     assert "/work/.peerhub/core.db" not in screen
     assert "next: peerhub observation refresh" in screen
     assert _header(screen).split() == ["POOLS", "6", *COMPACT_COLUMNS, *POOLS_USE_FIRST_HINT.split()]
-    for name, state, value in (("3P-5H", "low", "1%"), ("3P-7D", "aged", "0%!"),
-                                ("A-7D", "aged", "55%"), ("F-7D", "?", None),
-                                ("X-7D", "ok", "89%")):
+    for name, state, value in (("3P-5H", "low", left(.01)), ("3P-7D", "aged", left(0) + "!"),
+                                ("A-7D", "aged", left(.55)), ("F-7D", "?", None),
+                                ("X-7D", "ok", left(.89))):
         row = _row(screen, name)
         assert state in row.split()
         assert "%" not in row if value is None else value in row
     assert screen.index(_row(screen, "3P-7D")) < screen.index(_row(screen, "3P-5H")) < screen.index(_row(screen, "X-7D"))
-    assert "80%" in _row(screen, "G-5H")
+    assert left(.8) in _row(screen, "G-5H")
     assert "G-7D" not in screen and "X-5H" not in screen
     assert "claude-via-ag" in _row(screen, "3P-7D")
     for old in ("EXECUTION [", "SESSIONS [", "USAGE [", "EXHAUST-IN", "Columns omitted", "latest session:", "ok enough",
@@ -119,7 +120,7 @@ def test_compact_pace_cells_keep_signed_measurement_for_aged_rows(
     if width == 100 or "FAMILY" in header:
         assert header.index("EXH/RESET") < header.index("FAMILY")
     assert expected in _row(screen, "G-5H").split()
-    assert "80%" in _row(screen, "G-5H")
+    assert left(.8) in _row(screen, "G-5H")
 
 
 @pytest.mark.parametrize("width", [80, 100])
@@ -163,7 +164,7 @@ def test_narrow_pool_table_keeps_pace_and_quota_facts(compact_frame, width):
     anchor_pool(row, NOW, 5)
     screen = _solo(compact_frame, width=width, view="plain", unicode=False)
     pool = _row(screen, "G-5H")
-    assert "80%" in pool and "ok" in pool.split()
+    assert left(.8) in pool and "ok" in pool.split()
     cells = pool.split()
     header = _header(screen)
     assert POOL_MARGIN_COLUMN in header
@@ -306,10 +307,10 @@ def test_width_and_narrow_path_never_cut_numbers(compact_frame, width):
     pools = pools.split("\nPACE(pp)=", 1)[0]
     hidden = re.search(r"(?m)^\+(\d+) pools", pools)
     if width == 20:
-        assert {"0%!", "1%!"} <= set(pools.split())
+        assert {left(0) + "!", left(.01) + "!"} <= set(pools.split())
         assert hidden and int(hidden[1]) == 6 - 3  # three visible rows, including their wrapped lines
     else:
-        assert "55%" in pools and ("89%" in pools or hidden)  # G4: LEFT stays.
+        assert left(.55) in pools and (left(.89) in pools or hidden)  # G4: LEFT stays.
     if width < 48:
         assert "PEER  POOL" not in screen  # labelled vertical pool rows on narrow terminals
 
@@ -369,12 +370,19 @@ def test_human_only_last_measurements_are_read_only_and_json_bytes_unchanged(tmp
         wire = capsys.readouterr().out
         assert wire == expected_wire
     assert main(["--db", str(h.db_path), "monitor", "--snapshot", "--group", "capacity", "--view", "plain"]) == 0
-    assert "55%" in capsys.readouterr().out
+    assert left(.55) in capsys.readouterr().out
     assert h.db_path.read_bytes() == baseline
     from unittest.mock import patch
-    from peerhub.cli.monitor import _render_human_frame
+    from peerhub.cli.monitor import _render_human_frame, _usable_rows_cached
+    # The usable line reads the store at most once a minute per store (0.29.2); every other redraw in that minute is
+    # served from the payload and that cache, with no query.
+    monkeypatch.setattr("peerhub.cli.monitor.monotonic", lambda: 60.0 * 1_000_003)
+    _usable_rows_cached.cache_clear()
+    human = {**human, "store_selection": {"path": str(h.db_path), "source": "explicit"}}
+    assert left(.55) in _render_human_frame(human, view="plain", width=100, height=None, color=False)
     with patch("sqlite3.connect", side_effect=AssertionError("redraw queried the database")):
-        assert "55%" in _render_human_frame(human, view="plain", width=100, height=None, color=False)
+        assert left(.55) in _render_human_frame(human, view="plain", width=100, height=None, color=False)
+    assert h.db_path.read_bytes() == baseline
 
 
 
@@ -384,7 +392,7 @@ def test_unavailable_evidence_never_becomes_a_healthy_number(compact_frame, evid
     row.update(state=evidence, stored_state=evidence)
     screen = _solo(compact_frame, width=100)
     assert "?" in _row(screen, "G-5H").split()
-    assert "80%" not in _row(screen, "G-5H")
+    assert left(.8) not in _row(screen, "G-5H")
 
 
 @pytest.mark.parametrize("remaining", [None, float("nan"), float("inf"), False, -0.1, 1.1])
@@ -445,7 +453,7 @@ def test_absent_and_reset_windows_on_one_peer_are_both_hidden(compact_frame):
     compact_frame["groups"]["capacity"]["data"]["observations"] = [absent, reset]
     screen = render_grouped_frame(compact_frame, view="plain", width=100)
     assert "POOLS 0" in _header(screen)
-    assert "X-5H" not in screen and "X-7D" not in screen and "89%" not in screen
+    assert "X-5H" not in screen and "X-7D" not in screen and left(.89) not in screen
 
 
 def test_poolless_probe_does_not_poison_quota_age_or_refresh(compact_frame):
@@ -594,7 +602,7 @@ def test_g_pools_columns_drop_in_order_after_the_core_columns(compact_frame, wid
     screen = render_grouped_frame(compact_frame, view="plain", unicode=False, width=width)
     columns = _header(screen).partition("STATE")[2].removesuffix(POOLS_USE_FIRST_HINT).split()
     assert columns == COMPACT_COLUMNS[1:len(columns) + 1] and len(columns) >= 2
-    assert "55% ~9m" in " ".join(screen.split())  # M9 badge stays with LEFT
+    assert f"{left(.55)} ~9m" in " ".join(screen.split())  # M9 badge stays with LEFT
     assert "Columns omitted" not in screen
 
 

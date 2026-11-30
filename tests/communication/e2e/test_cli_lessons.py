@@ -212,7 +212,7 @@ def test_new_and_moved_lesson_content():
         assert needle in monitor, needle
     votes = by_id["independent-peer-votes"]["fix"]
     for needle in ("--max-parallel n --responses", "not writable", "private empty directory", "inline",
-                   "routine check = ONE reviewer, FRESH", "3 independent peers, unanimity", "VERDICT / BLOCKERS / NITS"):
+                   "routine check = ONE reviewer, FRESH", "two seats of different families", "VERDICT / BLOCKERS / NITS"):
         assert needle in votes, needle
     timeouts = by_id["ask-timeouts"]["fix"]
     assert "600-second default" in timeouts and "docs/guidance-reference.md#ask_uncertain" in timeouts

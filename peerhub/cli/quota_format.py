@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 
 
 BAR_CELLS = 8
+LEFT_DECIMALS = 1  # the monitor's remaining-quota precision; diag --plan keeps whole percent
+EIGHTHS = "▏▎▍▌▋▊▉"  # the filled edge of a parent bar in unicode, one eighth of a cell per step
 BAR_GLYPHS = {
     True: {"full": "█", "empty": "░", "cfull": "▬", "cempty": "╌", "none": "─"},
     False: {"full": "#", "empty": ".", "cfull": "=", "cempty": "-", "none": "-"},
@@ -31,13 +33,20 @@ def fraction_bar(used: float | None, cells: int, unicode: bool) -> str:
 
 
 def quota_bar(remaining: float | None, cells: int = BAR_CELLS, unicode: bool = True,
-              even_burn: float | None = None, *, child: bool = False) -> str:
-    """Draw remaining quota with an even-burn tick, including on the filled edge."""
+              even_burn: float | None = None, *, child: bool = False, fine: bool = False) -> str:
+    """Draw remaining quota with an even-burn tick, including on the filled edge.
+
+    `fine` (unicode parent rows) draws the filled edge in eighths of a cell; the tick wins a collision with it.
+    """
     glyphs = BAR_GLYPHS[unicode]
     if remaining is None or not 0 <= remaining <= 1:
         return f"[{glyphs['none'] * cells}]"
     full, empty = (glyphs["cfull"], glyphs["cempty"]) if child else (glyphs["full"], glyphs["empty"])
-    body = list(_bar_body(remaining, cells, full, empty))
+    if fine and unicode and not child:
+        whole, part = divmod(int(remaining * cells * 8 + 0.5), 8)
+        body = list(full * whole + (EIGHTHS[part - 1] if part and whole < cells else "") + empty * cells)[:cells]
+    else:
+        body = list(_bar_body(remaining, cells, full, empty))
     if remaining > 0 and cells > 0 and body[0] == empty:
         body[0] = full if child else ("▏" if unicode else ":")
     if even_burn is not None and cells > 0:
@@ -66,12 +75,20 @@ def format_pool_pace(pace: float | None, *, unicode: bool = True) -> str:
     return format_pace(pace)
 
 
-def format_pool_left(facts: PoolHealth, age: float | None, *, unicode: bool = True) -> str:
+def format_left_percent(fraction: float, decimals: int = LEFT_DECIMALS) -> str:
+    """Remaining quota with `decimals` places: `0.0%` at zero, `<0.1%` below the last place, `100.0%` at full."""
+    if decimals <= 0:
+        return format_percent(fraction)
+    step = 10 ** -decimals
+    return f"<{step:.{decimals}f}%" if 0 < fraction * 100 < step else f"{fraction * 100:.{decimals}f}%"
+
+
+def format_pool_left(facts: PoolHealth, age: float | None, *, unicode: bool = True, decimals: int = 0) -> str:
     left = facts["left_pct"]
     if left is None or facts["state"] == "reset":
         text = missing_pool_fact(unicode)
     else:
-        text = format_percent(left / 100) + ("!" if facts["reserve"] == "low" else "")
+        text = format_left_percent(left / 100, decimals) + ("!" if facts["reserve"] == "low" else "")
     if facts["stale"] and age is not None:
         text += f" ~{int(age // 60)}m"
     return text

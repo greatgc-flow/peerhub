@@ -128,7 +128,8 @@ def _plan_cells(row: Obj, health: PoolHealth, *, unicode: bool) -> list[str]:
 def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None = None, store_path: str = "",
                 store_source: str = "", store_note: str = "", load: Mapping[str, Any] | None = None,
                 profiles_by_pool: Mapping[str, list[str]] | None = None, peers: frozenset[str] = frozenset(),
-                separate_observation_store: bool = False, unicode: bool = True) -> str:
+                separate_observation_store: bool = False, unicode: bool = True,
+                usable: list[dict[str, Any]] | None = None) -> str:
     from peerhub.extensions.pool_health import PACE_GAP_BASELINE
 
     width = max(1, width)
@@ -185,6 +186,12 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
                 suffix = f" +{overflow}" if overflow > 0 else ""
                 load_line += f" | {PLAN_NA_POOLS_LABEL} {names}{suffix}"
         lines.extend(_wrap(load_line, width))
+    if usable:  # cost per usable reply by profile, for routing the next ask (0.29.2)
+        from peerhub.cli.profile_stats import USABLE_LINE_BYTES, usable_line
+        from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
+
+        line = usable_line(usable, width=min(width, USABLE_LINE_BYTES), unicode=False, hours=RELIABILITY_WINDOW_HOURS)
+        lines.extend([line] if line else [])  # one line, within the terminal and the AI byte budget
     return "\n".join(lines)
 
 

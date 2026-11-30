@@ -8,6 +8,17 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-11-30
+
+### Changed
+
+- `peerhub guide` is current again: consequential votes are two families in one fresh command (`batch run --prompt-file F --to cx:cx.astra --to ag:ag.argon ...`), a manifest only for different prompts or repository access, and one line on `OK%` and marking only unusable replies. A test parses every backticked guide command with the current CLI, so the next drift fails.
+- Lessons from a downstream project's peer log folded into `ag-recipe` (a seat's self-composed helper command empties the reply; diagnose from the brain transcript), `independent-peer-votes` (re-vote on a fresh stream with the diff and the previous findings: 16k instead of 177k), `cc-allow-rules` (cx sandbox: bash wrappers and 0o700 temp folders fail) and `store-and-upgrade` (probe a lane write after an upgrade); `explain lessons --since 0.29.1` lists them.
+- Monitor: the pool bar grows to 24 cells at its middle stage (was 16) and, in the rich view, draws its filled edge in eighths of a cell with the fill in the pace colour, a bright tick and a dim track; LEFT, `min quota` and the soonest-exhaust line show one decimal (`12.1%`); `diag --plan` keeps whole percent.
+- Monitor and `diag --plan`: a usable line per profile over 24 hours (usable rate, failed over finished asks, input per usable reply) for routing the next ask by cost per usable reply.
+- Monitor `--expand`: SESSIONS and USAGE are summarized per peer with the three most-used and heaviest sessions (the full list stays in `--json`), and the outcome syntax prints once below RECENT; about 160 lines instead of 371 on the shared store.
+- The plain-golden regeneration script takes `--all` for a deliberate view change.
+
 ## [0.29.1] - 2026-11-30
 
 ### Changed

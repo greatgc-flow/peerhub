@@ -68,11 +68,13 @@ def test_query_file_links_from_a_separate_monitor_process(tmp_path, monkeypatch,
                                "--group", "activity", "--view", "rich", *options],
                               cwd=root, env=env, capture_output=True, encoding="utf-8", check=True, timeout=10).stdout
 
-    file_link = f"\x1b]8;;{query.resolve().as_uri()}\x1b\\"
+    from peerhub.cli.monitor_links import osc_open
+
+    file_link = osc_open(query.resolve().as_uri())
     db_target = Path(db).resolve().as_uri()
 
     def file_targets(screen):
-        return set(re.findall(r"\x1b\]8;;(file://[^\x1b]+)\x1b\\", screen))
+        return set(re.findall(r"\x1b\]8;id=[^;]*;(file://[^\x1b]+)\x1b\\", screen))
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending = executor.submit(main, [*ask_args, "--query-file", query.name])
@@ -1012,7 +1014,7 @@ def test_monitor_hides_unavailable_pools_in_human_frames_and_keeps_json_evidence
         assert payload["groups"]["capacity"]["data"]["observations"] == observations
 
 
-def test_monitor_expand_snapshot_human_renders_all_rows(tmp_path, capsys):
+def test_monitor_expand_snapshot_shows_top_sessions_and_discloses_the_rest(tmp_path, capsys):
     import sqlite3
     from peerhub.core.store import CoreStore
     from peerhub.extensions.bridge_claims import ClaimStore
@@ -1039,13 +1041,15 @@ def test_monitor_expand_snapshot_human_renders_all_rows(tmp_path, capsys):
     assert out.startswith("OK? (") and "sessions >=" not in out
     assert "sess_0001" not in out
 
-    # Snapshot with --expand: all 4 rows rendered with handle, no not shown
+    # Snapshot with --expand (0.29.2): a per-peer summary counts all 4, the three most-used sessions (ties by handle)
+    # show their handles and the rest is disclosed as a count in --json, so nothing is silently lost.
     code = main(["--db", str(db), "monitor", "--snapshot", "--expand", "--group", "sessions", "--view", "plain"])
     assert code == 0
     out = capsys.readouterr().out
     assert "not shown" not in out
-    assert "sess_0001" in out
-    assert "sess_0004" in out
+    assert "cx: 4 sampled | 3 resumed (gen > 1)" in out
+    assert all(f"sess_{i:04x}" in out for i in range(1, 4))
+    assert "sess_0004" not in out and "+1 sessions in --json" in out
 
 
 def test_monitor_expand_help_wording(capsys):
@@ -1230,10 +1234,10 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
         lines = frame["text"].splitlines()
         if expand:  # the QUOTA table of --expand has no display state (a stale row has no REM); line 1 is ok or aged
             assert any(" X-7D " in line for line in lines[2:]), frame
-            assert lines[0].endswith(("min quota 12% cx X-7D ok", "min quota 12% cx X-7D aged")), frame
+            assert lines[0].endswith(("min quota 12.0% cx X-7D ok", "min quota 12.0% cx X-7D aged")), frame
             continue
         state = next(line for line in lines[2:] if " cx X-7D " in line).split()[2]
-        assert state in ("ok", "aged") and lines[0].endswith(f"min quota 12% cx X-7D {state}"), frame
+        assert state in ("ok", "aged") and lines[0].endswith(f"min quota 12.0% cx X-7D {state}"), frame
     # the pool passes its TTL (300 s) during the countdown: both lines turn to `aged` in the same redraw
     states = [frame["text"].splitlines()[0].rsplit(" ", 1)[1] for frame in countdown if frame["read"] == 2]
     assert states[0] == "ok" and states[-1] == "aged" and states == sorted(states, reverse=True)
@@ -1287,10 +1291,10 @@ def test_quota_plan_and_monitor_agree_on_a_short_window(tmp_path, monkeypatch, c
     monitor = [*args, "monitor", "--snapshot", "--group", "capacity"]
     assert main([*monitor, "--view", "rich"]) == 0
     text = ANSI_ESCAPE.sub("", capsys.readouterr().out)
-    assert "41%" in text and "X-7D" in text
+    assert "41.0%" in text and "X-7D" in text  # the monitor shows LEFT to one decimal
     assert ("X-5H" in text) is exhausted
     if exhausted:
-        assert any("X-5H" in line and "out" in line and "0%" in line for line in text.splitlines())
+        assert any("X-5H" in line and "out" in line and "0.0%" in line for line in text.splitlines())
 
     assert main([*monitor, "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)

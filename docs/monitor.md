@@ -139,8 +139,12 @@ PEERS and `peerhub diag quota`.
 
 - The filled part shows remaining quota. A positive reading reserves at least one fill cell before the tick is drawn.
 - The `|` tick marks even-burn remaining when that fact is available, including when it covers a filled cell.
+- In the rich view a parent bar draws its filled edge in eighths of a cell (`▏▎▍▌▋▊▉`), so a 24-cell bar resolves about
+  half a point; the tick wins where it meets that edge. The fill takes the pace or reserve colour, the tick is bright and
+  the empty track is dim. Child rows and the plain view keep whole cells. LEFT shows one decimal (`12.1%`, `<0.1%`);
+  `diag --plan` keeps whole percent.
 - POOLS and QUOTA right-align the LEFT value and left-align STATE, PACE(pp), MARGIN, EXH/RESET, and FAMILY. After the left data
-  columns fit, the bar grows from 8 to 16 cells while FAMILY uses its abbreviated form. FAMILY then expands to show
+  columns fit, the bar grows from 8 to 24 cells while FAMILY uses its abbreviated form. FAMILY then expands to show
   all profile IDs and inline parent-limit notes as space permits. Any remaining width grows
   the bar up to 40 cells. The tick scales with the bar, including on parent-limited child rows.
 - PACE and the bar use cyan for spend, green for ok and yellow for rest. Fresh zero uses bold red.
@@ -153,6 +157,15 @@ PEERS and `peerhub diag quota`.
 `RECENT n (k running)` lists finished asks by end time. Compact shows up to `RECENT_CAP` rows. Bounded `--expand`
 uses `RECENT_EXPAND` before fitting the terminal. Unbounded `--expand` shows up to `TEXT_NEWEST_ROWS` finished asks
 plus the superseded asks in the read model's `SUPERSEDED_CAP` sample. A running ask stays in RUNNING.
+
+Right under the heading, both views show the usable line, the same facts `diag --plan` gives the AI:
+`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.argon 93% 2/30 25k`. Per profile with finished asks in
+the window (`RELIABILITY_WINDOW_HOURS`): usable rate, failed over finished asks (an open ask is not counted) and input
+tokens per usable reply (the input of every finished ask, failures included, with an ask lacking telemetry counted at the
+measured mean), most finished asks first. Compact cuts it at a profile boundary with `+N`; unbounded expand wraps it
+so every profile shows. The definitions are those of
+`profile stats` (`OK%`). The store is read at most once a minute. Expanded entries end their first line with the ask ID,
+and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follows the list once.
 
 ```
  ● ok 3m cc.effort lead7 s-ab12 R u3 62k/6% c91% "reply"
@@ -243,8 +256,8 @@ unknown; `!` after the percentage means 80% or more (a mark, not an alert). The 
 | QUOTA | the same STATE, bar, LEFT, PACE(pp), MARGIN, EXH/RESET and FAMILY as POOLS, plus AGE when it fits. The bar uses the space left after the data columns. Reset credits and evidence notes follow. |
 | PEERS | per peer: its quota, profile, session reuse, context and the account plan (display text, not billing). Up to eight peers. |
 | EXECUTION | bridge delivery certainty (not started, may have started, started, terminal), session reuse and delivery latency. It measures delivery, not task success. |
-| SESSIONS | retained sessions: lifecycle, fresh or reused, profile, model, effort. |
-| USAGE | provider-reported token usage and how much of it is reported. |
+| SESSIONS | per peer: sessions sampled and how many were resumed (generation > 1); then the three most-used sessions (uses, then handle). The full list is in `--json`. |
+| USAGE | per peer: provider-reported tokens, sessions with and without usage, cache share; then the three heaviest sessions by provider input. |
 | CONTEXT | context occupancy; an estimate for `cc` asks says `est` and its age, and is not a live measurement. |
 
 The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The last line

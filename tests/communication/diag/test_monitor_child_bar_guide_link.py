@@ -11,11 +11,12 @@ import pytest
 
 from peerhub.cli import monitor_format, monitor_layout, monitor_links, monitor_view as mv
 from peerhub._console import ANSI_ESCAPE, FrameOutput, visible_len
+from peerhub.cli.quota_format import EIGHTHS, format_left_percent
 from tests.communication.diag.test_monitor_tree import frame_for
 
 ROOT = Path(__file__).resolve().parents[3]
 URL = "https://example.test/blob/vX/docs/monitor.md"
-OPEN = f"\x1b]8;;{URL}\x1b\\"
+OPEN = monitor_links.osc_open(URL)  # every link carries a stable id (a terminal reuses its entry)
 CLOSE = "\x1b]8;;\x1b\\"
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 OSC = re.compile(r"\x1b\]8;[^\x07\x1b]*(?:\x1b\\|\x07)")
@@ -98,7 +99,10 @@ def test_m1_rich_child_at_zero_percent_is_bold_red() -> None:
     frame["groups"]["capacity"]["data"]["observations"][0]["measurements"]["remaining_fraction"] = 0
     child = row(render(frame, color=True, expand=True), "C-5H")
     bar = bars(child, "▬", "╌")
-    assert set(bar) == {"╌"} and f"\x1b[{monitor_layout.RICH_SGR['out']}m{bar}\x1b[0m" in child
+    out, dim = monitor_layout.RICH_SGR["out"], monitor_layout.RICH_SGR["dim"]
+    # With no fill left the bar is all empty track, painted in the exhausted pool's bold red, like LEFT.
+    assert set(bar) == {"╌"} and f"\x1b[{out}m{bar}\x1b[0m" in child and f"\x1b[{dim}m{bar}" not in child
+    assert f"\x1b[{out}m{format_left_percent(0.0)}\x1b[0m" in child
 
 
 def test_g_rich_child_at_full_has_no_empty_cells() -> None:
@@ -131,7 +135,8 @@ def test_child_and_parent_bars_yield_then_grow_one_cell_at_a_time(unicode: bool)
         top = screen.split("\ngap vs ", 1)[0]
         child, parent = ANSI_ESCAPE.sub("", row(top, "C-5H")), ANSI_ESCAPE.sub("", row(top, "C-7D"))
         child_bar = re.findall(f"[{re.escape(cfull)}{re.escape(cempty)}]{{4,}}", child)
-        parent_bar = re.findall(f"[{re.escape(full)}{re.escape(empty)}]{{4,}}", parent)
+        edge = EIGHTHS if unicode else ""  # a unicode parent bar ends its fill in eighths of a cell
+        parent_bar = re.findall(f"[{re.escape(full)}{re.escape(edge)}{re.escape(empty)}]{{4,}}", parent)
         assert len(child_bar) == len(parent_bar) <= 1, (width, child, parent)
         assert [len(bar) for bar in child_bar] == [len(bar) for bar in parent_bar]
         lengths.append(len(parent_bar[0]) if parent_bar else 0)
@@ -265,7 +270,7 @@ def test_narrow_width_fits_the_status_around_the_whole_link(monkeypatch: pytest.
         base = [line for line in plain.splitlines() if not line.startswith(f"{monitor_links.GUIDE_TEXT}: ")]
         assert [line for i, line in enumerate(flat) if i != 1] == [line for i, line in enumerate(base) if i != 1], width
         assert title_line(linked).count(OPEN) == title_line(linked).count(CLOSE) == 1
-        assert linked.count("\x1b]8;;") == 2 * linked.count(CLOSE)
+        assert linked.count("\x1b]8;id=") == linked.count(CLOSE)
         assert flat[1].endswith(" " + monitor_links.GUIDE_TEXT)
         assert monitor_layout.cell_width(flat[1]) == (min(100, width) if not expand else width) - 1
 
@@ -293,7 +298,7 @@ def test_anchored_frame_output_rows_keep_alignment(monkeypatch: pytest.MonkeyPat
     assert all(visible_len(text) <= 99 for _, text in rows)
     assert visible_len(link_rows[0]) == 99
     assert written.count(OPEN) == 2
-    assert written.count("\x1b]8;;") == 2 * written.count(CLOSE)
+    assert written.count("\x1b]8;id=") == written.count(CLOSE)
 
 
 # ---- the doc ---------------------------------------------------------------------------------------------------------
