@@ -28,6 +28,7 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_legend import CONTEXT_ESTIMATE_LABEL, FRAME_SECTIONS, SUPERSEDED_MARK
 from peerhub.cli.monitor_links import link_query, query_painter
 from peerhub.cli.monitor_running_view import ask_split, running_total
+from peerhub.cli.profile_stats import MARK_CHOICES
 from peerhub.extensions.monitor_queries import TEXT_NEWEST_ROWS
 
 
@@ -289,7 +290,7 @@ def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool,
         lines.extend([" " + (f"{mark} " if mark else "") + first, *("   " + detail for detail in details)])
         if row.get("_ask_id"):
             lines.extend("   " + part for part in wrap_text(
-                f"peerhub outcome {row['_ask_id']} <accepted|rejected|retried>", inner))
+                f"peerhub outcome {row['_ask_id']} {MARK_CHOICES}", inner))
     return lines
 
 

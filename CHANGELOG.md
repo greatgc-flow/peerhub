@@ -8,6 +8,14 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-11-30
+
+### Changed
+
+- `peerhub profile stats` counts usable replies without a lead mark: each ask's latest delivery is `usable` (a stored reply that is not empty and has no error), `open` (still running under a live claim) or `failed` (an error, an empty reply, or no result: timeout, refusal, lost process). On the shared store this ranks ag.deepthink at 75% and cx profiles at 98-99%. JSON adds `replies`, `usable_pct` and `pool_pct_per_usable_answer`; the text table shows `OK%` and `POOL/OK` in place of `POOL/ACC`. A `rejected` or `retried` mark still makes a reply not usable, and `outcomes` still counts the marks. After 0.29.0 only 3 marks had been recorded in about 3,100 asks, so per-profile results could not be compared.
+- The receipt's hint reads `mark if unusable: peerhub outcome <id> <rejected|retried>` (also `outcome_command` in `ask --json` and the monitor's recent view); `accepted` is still recorded when given.
+- `batch run --prompt-file F --to ...` records class `review` when `--class` is not given (only 38% of asks since 0.29.0 carried a class); `--dry-run --json` shows the class.
+
 ## [0.29.0] - 2026-11-30
 
 ### Added

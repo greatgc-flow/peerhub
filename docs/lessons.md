@@ -38,10 +38,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 
 ## Ask receipts, outcomes, and profile measurements (`ask-metrics`)
 
-- Updated: 0.29.0
+- Updated: 0.29.1
 - Keywords: receipt, outcome, class, profile stats, profile check, measurement, coverage, stream budget, query file
 - Symptom: You want to compare profiles, mark an answer's outcome, or understand an ask receipt or a stream budget warning.
-- Fix: Run peerhub profile stats --json; record the task class with ask --class (or a batch row class) and compare like with like with profile stats --class C. Mark the result with the command on the receipt's mark: line (or outcome_command in ask --json). See [docs/config-hierarchy.md#profile-measurements-and-stream-budgets](config-hierarchy.md#profile-measurements-and-stream-budgets).
+- Fix: Run peerhub profile stats --json; record the task class with ask --class (or a batch row class) and compare like with like with profile stats --class C. A non-empty reply without an error counts as usable (OK%); mark only a reply you did not use, with the receipt's mark if unusable: command (or outcome_command in ask --json). See [docs/config-hierarchy.md#profile-measurements-and-stream-budgets](config-hierarchy.md#profile-measurements-and-stream-budgets).
 - Issue: 0.25.0 plan M2; peer efficiency 2026-11-29
 
 ## Explicit timeouts for implementer and review asks (`ask-timeouts`)
@@ -85,10 +85,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (f
 ## Collaboration playbook: route by task class, sync before work, role files, cross-family review (`collaboration`)
 
 - Aliases: `playbook`, `multi-ai`, `review-protocol`
-- Updated: 0.29.0
+- Updated: 0.29.1
 - Keywords: consult, consultation, health, heavy, collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback, class, route, routing, sync, tier, expect-paths, outcome
 - Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
-- Fix: Route by task class and record it with --class: votes and short reviews go as fresh inline packets to ag.standard or ag.argon; lookups and plans to cx.astra with a pack; implementation to cx.astra in its own worktree with a brief card, a sync turn first and --expect-paths; releases add a cross-family review of the diff. Mark writable and release results with the receipt's mark: command.
+- Fix: Route by task class and record it with --class: votes and short reviews go as fresh inline packets to ag.standard or ag.argon; lookups and plans to cx.astra with a pack; implementation to cx.astra in its own worktree with a brief card, a sync turn first and --expect-paths; releases add a cross-family review of the diff. Mark a result you did not use with the receipt's mark if unusable: command.
   - Consult in one command: batch run --prompt-file F --to PEER:PROFILE (repeatable). Before resuming a lane, read diag health --stream ID; a HEAVY resume is refused unless --allow-heavy.
   - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a brief names the role file and the task. Reviews: another model family, one frozen item, AGREE or OBJECT with one negative test, SAFETY versus EDGE, one round. See [docs/collaboration.md](collaboration.md).
 - Issue: #518; peer efficiency 2026-11-29

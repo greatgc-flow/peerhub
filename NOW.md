@@ -7,7 +7,7 @@ Updated: 2026-11-30
 
 ## State
 
-- Released: v0.29.0 (2026-11-30): task classes, outcome marks, `--expect-paths`, role files, collaboration routing, the one-command consultation (`batch run --to`), stream health in `diag health --stream`, the HEAVY resume guard, ag per-call context. The sync pilot (#525, 2026-11-30) found no gain over a readiness gate, so `ask --sync` is not built. Open items are classified in `docs/design/remaining-0.29-2026-11-29.md` (blocker: none, evidence, another party, decision). Branches: `main` and `feat/activity-export-v1-20261128` (#506, draft until the Engram WP6 receiver exists).
+- Released: v0.29.1 (2026-11-30): `profile stats` counts usable replies without marks (OK%, POOL/OK), the receipt asks to mark only unusable replies, and `batch run --to` defaults to class review. v0.29.0: task classes, outcome marks, `--expect-paths`, role files, collaboration routing, the one-command consultation (`batch run --to`), stream health in `diag health --stream`, the HEAVY resume guard, ag per-call context. The sync pilot (#525, 2026-11-30) found no gain over a readiness gate, so `ask --sync` is not built. Open items are classified in `docs/design/remaining-0.29-2026-11-29.md` (blocker: none, evidence, another party, decision). Branches: `main` and `feat/activity-export-v1-20261128` (#506, draft until the Engram WP6 receiver exists).
 
 ## Next (ordered)
 

@@ -66,6 +66,13 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None) -> Iterable[sqlite3.
     fields.append("d.delivery_id AS delivery_id" if "session_handle" in columns else "NULL AS delivery_id")
     fields.append("d.session_snapshot_json AS session" if "session_snapshot_json" in columns else "NULL AS session")
     fields.append("d.terminal_at AS terminal_at" if columns else "NULL AS terminal_at")
+    fields.append("d.result_json AS result" if "result_json" in columns else "NULL AS result")
+    # a delivery without a terminal result is still running only while its claim lease is live (epoch seconds)
+    claim_columns = {r[1] for r in conn.execute("PRAGMA table_info(bridge_claims)")}
+    fields.append("EXISTS(SELECT 1 FROM bridge_claims c WHERE c.stream_id=d.stream_id AND c.peer_id=d.peer_id "
+                  "AND c.generation=d.claim_generation AND c.expires_at > (julianday('now') - 2440587.5) * 86400.0) AS live"
+                  if {"stream_id", "peer_id", "generation", "expires_at"} <= claim_columns
+                  and {"claim_generation", "stream_id", "peer_id"} <= columns else "0 AS live")
     if columns and "bridge_evidence" in tables:
         joins.append("LEFT JOIN bridge_evidence u ON u.seq=(SELECT seq FROM bridge_evidence WHERE delivery_id=d.delivery_id "
                      "AND kind='session_telemetry' ORDER BY seq DESC LIMIT 1)")
@@ -99,6 +106,16 @@ def _timestamp(value: object) -> datetime | None:
     return None
 
 
+def reply_state(terminal_at: object, result: object, live: object = False) -> str:
+    """`usable` for a terminal non-empty reply without an error; `open` while a delivery without a result still holds a
+    live claim; otherwise `failed` (an error, an empty reply, or an ask that ended without a result: timeout, refusal)."""
+    if terminal_at is None:
+        return "open" if live else "failed"
+    stored = json_object(result) if isinstance(result, str) else {}
+    reply = stored.get("response")
+    return "usable" if isinstance(reply, str) and reply.strip() and stored.get("error") is None else "failed"
+
+
 def cache_share(read: int | None, prompt: int | None) -> float | None:
     return 100 * read / prompt if read is not None and prompt and 0 <= read <= prompt else None
 
@@ -123,7 +140,7 @@ def ask_measurements(db: str, ask_id: str | None = None) -> Iterable[dict[str, A
                        mode=session.get("mode"), wall_seconds=elapsed / 1e9 if type(elapsed) is int and elapsed >= 0 else None,
                        **tokens, cache_read_pct=cache_share(tokens["cache_read_tokens"], tokens["prompt_tokens"]),
                        pool_delta_pp=row["pool_delta_pp"], pool_id=row["pool_id"], outcome=row["outcome"], measured_at=stamp,
-                       task_class=row["task_class"])
+                       task_class=row["task_class"], reply=reply_state(row["terminal_at"], row["result"], row["live"]))
 
 
 def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -133,6 +150,11 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
     cache_rows = [r for r in rows if r.get("cache_read_pct") is not None]
     deltas = observed["pool_delta_pp"]
     tokens_measured = sum(row.get("input_tokens") is not None and row.get("output_tokens") is not None for row in rows)
+    # the signal needs no mark: a usable reply counts unless the lead marked it rejected or retried
+    usable = [r for r in rows if r.get("reply") == "usable" and r.get("outcome") not in ("rejected", "retried")]
+    open_count = sum(r.get("reply") == "open" for r in rows)
+    finished = len(rows) - open_count
+    usable_deltas = [r["pool_delta_pp"] for r in rows if r.get("reply") != "open" and r.get("pool_delta_pp") is not None]
     return {
         "n": len(rows),
         "coverage_pct": {metric: 100 * len(values) / len(rows) if rows else None for metric, values in observed.items()},
@@ -142,6 +164,9 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "tokens_per_ask": {m: sum(observed[m]) / len(observed[m]) if observed[m] else None for m in TOKEN_METRICS},
         "pool_pct_per_accepted_answer": sum(deltas) / accepted if accepted and deltas else None,
         "outcomes": {outcome: outcome_counts[outcome] for outcome in ("unknown", *OUTCOMES)},
+        "replies": {"usable": len(usable), "failed": finished - len(usable), "open": open_count},
+        "usable_pct": 100 * len(usable) / finished if finished else None,
+        "pool_pct_per_usable_answer": sum(usable_deltas) / len(usable) if usable and usable_deltas else None,
     }
 
 
