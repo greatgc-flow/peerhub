@@ -44,6 +44,8 @@ from peerhub.cli.monitor_quota_view import (
     selected_quota_readings,
 )
 from peerhub.cli.monitor_recent_view import expanded_recent
+from peerhub.cli.profile_stats import usable_line
+from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
 from peerhub.cli.monitor_running_view import ask_split
 from peerhub.cli.monitor_sections import billing_summary
 from peerhub.extensions.diag_quota import quota_stale_line
@@ -348,6 +350,13 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
         data = as_dict(as_dict(groups.get("activity")).get("data"))
         frame.recent, frame.recent_short = expanded_recent(data, groups, width, unicode, keep, bounded=height is not None,
                                                            rich=rich, paint=paint, links=links)
+    usable = payload.get("_usable_rows")
+    if frame.recent and isinstance(usable, list) and usable:
+        line = usable_line(cast(list[dict[str, Any]], usable), width=max(1, width - 1), unicode=unicode,
+                           hours=RELIABILITY_WINDOW_HOURS)
+        if line:
+            # right under the heading: when the frame trims RECENT, older rows go first
+            frame.recent = [frame.recent[0], paint_text(line, RICH_SGR["dim"]) if paint else line, *frame.recent[1:]]
     if "capacity" in selected_ids:
         profile_urls = as_dict(payload.get("_profile_urls"))
         if ordered_pools(rows, pending=True):

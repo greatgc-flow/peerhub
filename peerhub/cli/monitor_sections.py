@@ -356,9 +356,17 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
     elif group_id == "sessions":
         sessions = dict_items(data.get("items"))
         if sessions:
-            limit = len(sessions) if expand else min(2, len(sessions))
+            if expand:  # a summary per peer, then the three most-used sessions; the full list stays in --json
+                for peer in sorted({peer_label(item) for item in sessions}):
+                    mine = [item for item in sessions if peer_label(item) == peer]
+                    resumed = sum((finite_number(item.get("generation")) or 0) > 1 for item in mine)
+                    rows.append(f"{peer}: {len(mine)} sampled{sep}{resumed} resumed (gen > 1)")
+                shown_sessions = sorted(sessions, key=lambda item: (-(finite_number(item.get("uses")) or 0),
+                                                                    clean_text(item.get("handle") or "")))[:3]
+            else:
+                shown_sessions = sessions[:2]
             field_rows: list[list[str]] = []
-            for session in sessions[:limit]:
+            for session in shown_sessions:
                 binding = as_dict(session.get("configured_binding"))
                 profile = clean_text(binding.get("profile") or "profile unknown")
                 model = clean_text(binding.get("model") or "model unknown")
@@ -389,6 +397,8 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                                            and any(fields[i] for fields in field_rows)], width - 2))
             if not expand and len(sessions) > 2:
                 rows.append(f"+{len(sessions) - 2} sessions not shown")
+            elif expand and len(sessions) > 3:
+                rows.append(f"+{len(sessions) - 3} sessions in --json")
         else:
             rows.append(f"Retained sessions: {format_count(data.get('sample_size', 0))}")
         note = _coverage(data, unicode)
@@ -397,7 +407,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
 
     elif group_id == "usage":
         sessions = dict_items(data.get("sessions"))
-        if sessions and bounded:
+        if sessions and (bounded or expand):
             for peer in sorted({peer_label(item) for item in sessions}):
                 values = [_usage_values(as_dict(item.get("telemetry")), _input_excludes_cache(item))
                           for item in sessions if peer_label(item) == peer]
@@ -407,6 +417,14 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 cache_part = f"{sep}cache {cached / inputs * 100:.0f}%" if inputs > 0 else ""
                 rows.append(f"{peer} provider-reported tokens: {format_count(sum(measured) if measured else None)}"
                             f"{sep}sessions {len(measured)} with/{len(values) - len(measured)} without usage{cache_part}")
+            if not bounded:  # the three heaviest sessions by provider input
+                heavy = sorted(((_usage_values(as_dict(item.get("telemetry")), _input_excludes_cache(item)), item)
+                                for item in sessions), key=lambda pair: (-(pair[0][1] or 0), clean_text(pair[1].get("handle") or "")))
+                for (_, inputs, cached), item in heavy[:3]:
+                    if inputs:
+                        share = f"{sep}cache {(cached or 0) / inputs * 100:.0f}%" if cached is not None else ""
+                        rows.append(f"heaviest {peer_label(item)} {clean_text(item.get('handle') or '?')}: "
+                                    f"input {format_count(inputs)}{share}")
         elif sessions:
             limit = len(sessions) if expand else min(2, len(sessions))
             for session in sessions[:limit]:

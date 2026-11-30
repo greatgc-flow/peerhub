@@ -226,10 +226,15 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             data = plan_data(rep, store, load, profiles_by_pool, peers=peers)
             plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
+            from peerhub.extensions.profile_stats import usable_by_profile
+            try:
+                usable = usable_by_profile(args.db) if Path(args.db).is_file() else []
+            except (OSError, ValueError, sqlite3.Error):
+                usable = []
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
                                       store_note=store_note, load=load, profiles_by_pool=profiles_by_pool,
                                       peers=peers, separate_observation_store=obs_db is not None and obs_db != args.db,
-                                      unicode=(sys.stdout.encoding or "").lower().startswith("utf"))
+                                      unicode=(sys.stdout.encoding or "").lower().startswith("utf"), usable=usable)
         print(plan_output, flush=True)
         return 6 if rep.error and rep.error.startswith("SchemaVersionError") else 0 if rep.status == "OK" else 4
     if args.action is None:

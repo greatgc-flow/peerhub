@@ -1,0 +1,62 @@
+"""0.29.2 monitor visuals: one-decimal LEFT, finer bars, the usable line, a denser expand view."""
+from __future__ import annotations
+
+from copy import deepcopy
+
+from peerhub.cli import monitor_format
+from peerhub.cli.monitor_recent_view import _recent_expand_lines  # pyright: ignore[reportPrivateUsage]
+from peerhub.cli.monitor_sections import group_lines
+from peerhub.cli.monitor_view import render_grouped_frame
+from peerhub.cli.quota_format import BAR_CELLS, EIGHTHS, format_left_percent, quota_bar
+from tests.communication.diag.test_monitor_plain_golden import empty_payload, full_payload
+
+USABLE = [dict(profile="cx.effort", n=52, usable=51, failed=1, open=0, usable_pct=51 / 52 * 100, input_per_usable=1_900_000),
+          dict(profile="ag.argon", n=30, usable=28, failed=2, open=0, usable_pct=28 / 30 * 100, input_per_usable=25_400)]
+
+
+def test_left_has_one_decimal_with_named_boundaries_and_diag_plan_keeps_whole_percent() -> None:
+    assert [format_left_percent(value) for value in (0, 0.0004, 0.001, 0.1208, 0.99, 1)] == [
+        "0.0%", "<0.1%", "0.1%", "12.1%", "99.0%", "100.0%"]
+    assert format_left_percent(0.1208, decimals=0) == "12%"  # the diag --plan form
+
+
+def test_parent_bar_resolves_eighths_child_and_plain_keep_whole_cells() -> None:
+    assert monitor_format.BAR_MIDDLE_CELLS == 24 and BAR_CELLS == 8 and monitor_format.BAR_MAX_CELLS == 40
+    assert quota_bar(0.52, 24, True, fine=True) == "[" + "█" * 12 + "▌" + "░" * 11 + "]"
+    assert quota_bar(0.52, 24, True, 0.54, fine=True) == "[" + "█" * 12 + "|" + "░" * 11 + "]"  # the tick wins
+    assert not set(quota_bar(0.52, 24, True, child=True, fine=True)) & set(EIGHTHS)
+    assert quota_bar(0.52, 24, False, fine=True) == "[" + "#" * 12 + "." * 12 + "]"
+    assert quota_bar(1, 24, True, fine=True) == "[" + "█" * 24 + "]" and quota_bar(0, 24, True, fine=True) == "[" + "░" * 24 + "]"
+
+
+def test_both_views_show_the_usable_line_under_recent() -> None:
+    for expand, make in ((False, empty_payload), (True, full_payload)):  # payloads whose frames print RECENT
+        payload = deepcopy(make())
+        payload["_usable_rows"] = deepcopy(USABLE)
+        lines = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=expand).splitlines()
+        recent = next(index for index, line in enumerate(lines) if line.startswith("RECENT"))
+        assert lines[recent + 1] == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.argon 93% 2/30 25k", expand
+        assert not any(line.startswith("usable 24h") for line in
+                       render_grouped_frame(deepcopy(make()), view="plain", unicode=False, width=120,
+                                            expand=expand).splitlines())  # no rows, no line
+
+
+def test_expanded_recent_names_the_outcome_syntax_once_and_keeps_each_ask_id() -> None:
+    rows = [{"state": "ok", "peer": "cx", "name": f"s{index}", "_ask_id": f"rec-{index:04d}"} for index in range(3)]
+    lines = _recent_expand_lines(rows, 120, False, None)
+    assert sum("peerhub outcome" in line for line in lines) == 1
+    assert all(any(f"rec-{index:04d}" in line for line in lines) for index in range(3))
+
+
+def test_expanded_sessions_and_usage_are_summarized_with_the_heaviest_three() -> None:
+    sessions = [{"peer_id": "cx", "state": "ACTIVE", "handle": f"sess_{index}", "generation": 1 + index % 2, "uses": index,
+                 "telemetry": {"usage": {"normalized": {"provider_input_tokens": 1000 * index, "cached_input_tokens": 500 * index}}}}
+                for index in range(1, 8)]
+    rows, _ = group_lines("sessions", {"data": {"items": sessions}}, width=120, unicode=False, expand=True)
+    assert rows[0] == "cx: 7 sampled | 4 resumed (gen > 1)"
+    assert [row.split(" | ")[1] for row in rows[1:4]] == ["sess_7", "sess_6", "sess_5"] and rows[4] == "+4 sessions in --json"
+    usage, _ = group_lines("usage", {"data": {"sessions": [{"peer_id": "cx", "handle": item["handle"],
+                                                            "telemetry": item["telemetry"]["usage"]} for item in sessions]}},
+                           width=120, unicode=False, expand=True)
+    heaviest = [row for row in usage if row.startswith("heaviest ")]
+    assert [row.split()[2].rstrip(":") for row in heaviest] == ["sess_7", "sess_6", "sess_5"]

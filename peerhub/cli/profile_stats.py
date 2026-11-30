@@ -108,14 +108,14 @@ def _compact_tokens(tokens: float | None) -> str:
 
 
 def usable_line(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> str | None:
-    """`usable 24h: cx.effort 98% (1/52 failed) 1.9M in/ok · ...` cut at a profile boundary with an omitted count."""
+    """`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M · ...`, cut at a profile boundary with an omitted count."""
     finished = [row for row in rows if row["usable"] + row["failed"]]
     if not finished:
         return None
     sep = " · " if unicode else " | "
-    head = f"usable {hours:g}h: "
-    parts = [f"{row['profile']} {round(row['usable_pct'])}% ({row['failed']}/{row['usable'] + row['failed']} failed) "
-             f"{_compact_tokens(row['input_per_usable'])} in/ok" for row in finished]
+    head = f"usable {hours:g}h (failed/asks, in/ok): "
+    parts = [f"{row['profile']} {round(row['usable_pct'])}% {row['failed']}/{row['usable'] + row['failed']} "
+             f"{_compact_tokens(row['input_per_usable'])}" for row in finished]
     for count in range(len(parts), 0, -1):
         tail = f"{sep}+{len(parts) - count}" if count < len(parts) else ""
         line = head + sep.join(parts[:count]) + tail

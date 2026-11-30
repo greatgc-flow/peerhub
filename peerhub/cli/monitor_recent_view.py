@@ -248,7 +248,8 @@ def _recent_entry(row: dict[str, Any], width: int, unicode: bool, keep: str | No
         f"{timestamp_text(row.get('started_at'), '%H:%M')}-{timestamp_text(row.get('ended_at'), '%H:%M')}",
         f"({_duration(row.get('elapsed_s'))})", who, cell(as_dict(row.get("lead")).get("label")), cell(row.get("name")),
         "gen-" if facts["generation"] is None else f"gen{facts['generation']}", facts["mode"] or "-",
-        "u-" if facts["uses"] is None else f"u{facts['uses']}", f"ctx {ctx}", *(["now"] if joined else [])])
+        "u-" if facts["uses"] is None else f"u{facts['uses']}", f"ctx {ctx}", *(["now"] if joined else []),
+        *([cell(row["_ask_id"])] if row.get("_ask_id") else [])])  # the ID for `peerhub outcome`, named once below
     cache = [part for part in (None if facts["cache_read"] is None else f"r{_kilo(facts['cache_read'])}",
                                None if facts["cache_write"] is None else f"w{_kilo(facts['cache_write'])}",
                                None if facts["cache_pct"] is None else f"{facts['cache_pct']}%") if part]
@@ -278,7 +279,7 @@ def _recent_entry(row: dict[str, Any], width: int, unicode: bool, keep: str | No
 
 def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool, keep: str | None, *, rich: bool = False,
                          paint: bool = False, links: bool = False) -> list[str]:
-    """Expanded RECENT entries, with the outcome command below the ask and reply."""
+    """Expanded RECENT entries, then the outcome command once."""
     glyphs = RICH_GLYPHS[unicode]
     lines: list[str] = []
     for row in ended:
@@ -288,9 +289,10 @@ def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool,
         if mark and paint:
             mark = paint_text(mark, RICH_SGR[_RECENT_COLOURS.get(str(row.get("state")), "bad")])
         lines.extend([" " + (f"{mark} " if mark else "") + first, *("   " + detail for detail in details)])
-        if row.get("_ask_id"):
-            lines.extend("   " + part for part in wrap_text(
-                f"peerhub outcome {row['_ask_id']} {MARK_CHOICES}", inner))
+    asks = [row["_ask_id"] for row in ended if row.get("_ask_id")]
+    if asks:  # the syntax once below the list; each entry keeps its ask ID
+        lines.extend(" " + part for part in wrap_text(
+            f"mark if unusable: peerhub outcome {asks[0]} {MARK_CHOICES} (ask IDs above)", max(1, width - 1)))
     return lines
 
 
