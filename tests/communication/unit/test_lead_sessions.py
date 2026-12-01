@@ -927,6 +927,20 @@ def test_the_percentage_preserves_precision_and_caps_at_one_hundred(tmp_path: Pa
     assert one([tmp_path])["context_pct"] == min(100, 1110 * 100 / size)
 
 
+def test_oversized_context_token_count_does_not_discard_lead_folder(tmp_path: Path):
+    tokens = 10**400
+    write_session(tmp_path)
+    write_transcript(tmp_path, [assistant(usage={"input_tokens": tokens})])
+    write_catalog(tmp_path, [window("claude-fable-5-2", 1_000_000)])
+
+    sessions, state = read([tmp_path])
+
+    assert state == clean_read()
+    assert len(sessions) == 1
+    assert sessions[0]["context_tokens"] == tokens
+    assert sessions[0]["context_pct"] == 100
+
+
 def test_an_unknown_model_has_no_window(tmp_path: Path):
     write_session(tmp_path)
     write_transcript(tmp_path, [assistant(model="claude-new-9")])

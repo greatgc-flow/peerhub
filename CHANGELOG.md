@@ -12,6 +12,7 @@ they do not claim new validation or publication evidence.
 
 ### Fixed
 
+- Cap lead context tokens before percentage conversion so an oversized transcript count cannot hide the folder's lead sessions.
 - Preserve observed and derived numeric precision in AI-facing quota, plan, monitor, activity, resource and context JSON. Numeric fields retain their names and units, but may now contain more fractional digits.
 - Compare minimum reserves without display rounding; preserve tiny positive quotas and parent/child effective reserves. Monitor and diagnostic text show up to two decimal places for remaining quota, with `<0.01%` for a positive reserve below the visible precision.
 - Recover precise context percentages from validated token and window counts without changing the persisted receipt format. Keep provider resolution, decision thresholds, database schema and CLI options unchanged.
