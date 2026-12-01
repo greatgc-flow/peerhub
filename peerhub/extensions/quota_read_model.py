@@ -71,7 +71,7 @@ LastKnown = dict[str, tuple[float, float | None]]  # observation_id -> (validate
 
 def pool_states(observations: list[dict[str, Any]], last_known: LastKnown | None = None,
                 now: float | None = None, samples: dict[str, int] | None = None) -> list[dict[str, Any]]:
-    """Display state of every quota pool row and its rounded percent left. A fresh (MEASURED) row is out, low, fast, ok or
+    """Display state of every quota pool row and its unrounded percent left. A fresh (MEASURED) row is out, low, fast, ok or
     reset; a STALE row with a last-known fraction is `aged` (never out, low or fast, so a3 stays fresh-only), or `reset` once
     its resets_at passed; anything else is `?`. `fresh` marks a MEASURED row with a valid fraction; `na` marks a window the
     provider says it does not have or has disabled (ABSENT with one of ABSENT_FACT_REASONS, also when aged).
@@ -114,7 +114,7 @@ def pool_states(observations: list[dict[str, Any]], last_known: LastKnown | None
         else:
             state = shown = measured_pool_state(
                 remaining, stale=False, forecast=projection.get("state"), samples=count or 0)
-        pools.append({"pool": f"{item.get('peer_id')} {pool}", "left_pct": None if remaining is None else round(remaining * 100),
+        pools.append({"pool": f"{item.get('peer_id')} {pool}", "left_pct": None if remaining is None else remaining * 100,
                       "state": state, "shown": shown, "window": pool.rpartition("-")[2] if "-" in pool else "?",
                       "evidence": evidence, "fresh": fresh,
                       "na": evidence == "ABSENT" and str(item.get("reason") or "").startswith(ABSENT_FACT_REASONS)})

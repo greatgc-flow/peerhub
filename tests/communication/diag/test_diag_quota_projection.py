@@ -90,6 +90,9 @@ def test_weekly_cap_compares_unrounded_reserves(monkeypatch):
     monkeypatch.setattr(diag_quota.ReadonlyDiag, "render", lambda *args, **kwargs: report)
     result = diag_quota.quota_report(__file__, read_at=60)
     parent, child = (group["items"][0] for group in result["pools"])
-    assert parent["measurements"]["remaining_fraction"] == child["measurements"]["remaining_fraction"] == .1
+    assert parent["measurements"]["remaining_fraction"] == .10001
+    assert child["measurements"]["remaining_fraction"] == .10002
+    assert parent["derived"]["used_fraction"] == 1 - .10001
+    assert child["derived"]["used_fraction"] == 1 - .10002
     assert child["window"]["resets_at"] == 2000
-    assert child["effective"] == {"remaining_fraction": .1, "resets_at": 1000, "limited_by": parent_ref}
+    assert child["effective"] == {"remaining_fraction": .10001, "resets_at": 1000, "limited_by": parent_ref}

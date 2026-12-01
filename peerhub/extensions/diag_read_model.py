@@ -597,18 +597,6 @@ def plan_gaps(pools: list[_PlanPool]) -> PaceGaps:
     return pace_gaps({name: health for name, health in by_name.items() if health is not None})
 
 
-def _round_plan_floats(value: object) -> Any:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, float):
-        return round(value, 2)
-    if isinstance(value, Mapping):
-        return {k: _round_plan_floats(v) for k, v in cast(Mapping[str, object], value).items()}
-    if isinstance(value, list):
-        return [_round_plan_floats(v) for v in cast(list[object], value)]
-    return value
-
-
 def plan_profile_facts(catalog: list[dict[str, Any]], stats: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     by_profile = {row["profile"]: row for row in stats}
     result: dict[str, dict[str, Any]] = {}
@@ -663,10 +651,10 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
              if not peers or pool[0] in peers]
     data: dict[str, object] = {"schema_version": "1.0", "status": report.status, "read_at": report.read_at,
                                "store_selection": dict(store_selection)}
-    data.update(legend=PLAN_LEGEND, pools=[_round_plan_floats(row) for _, row, _ in pools],
-                gaps=_round_plan_floats(plan_gaps(pools)))
+    data.update(legend=PLAN_LEGEND, pools=[dict(row) for _, row, _ in pools],
+                gaps=plan_gaps(pools))
     if load is not None:
-        data["load"] = _round_plan_floats(dict(load))  # additive: sampled now, unlike the stored pools
+        data["load"] = dict(load)  # additive: sampled now, unlike the stored pools
     if profile_facts is not None:
         excluded = frozenset(exclusions or ())
         data.update(order=PLAN_ORDER, exclude_peers=dict(exclusions or {}), task_class=task_class,

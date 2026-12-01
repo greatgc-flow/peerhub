@@ -79,7 +79,9 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
                      and finite_number(sample_at, overflow_is_missing=True) is not None and finite_number(window_at, overflow_is_missing=True) is not None)
     has_context = any(detail.get(key) is not None for key in
                       ("last_input_tokens", "context_window", "context_pct", "context_sample"))
-    tokens, size, percent = estimate if estimate is not None and valid_context else (None, None, None)
+    tokens, size, _ = estimate if estimate is not None and valid_context else (None, None, None)
+    # Validate the stored v3 receipt against its legacy integer percentage, but expose the full ratio.
+    percent = tokens * 100 / size if tokens is not None and size is not None else None
     context = {"occupancy_tokens": tokens, "window_tokens": size, "percent": percent,
                "source": model(detail.get("source")),
                "observed_at": sample_at if valid_context else None,

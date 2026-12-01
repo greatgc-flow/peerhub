@@ -258,11 +258,11 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
             ended_at, ended_exact = terminal_at, True
         elif not live:  # the release time of the claim: exact for the claim that ran it, else the latest possible end
             ended_at, ended_exact = expires_at, gen_match
-    age_s = round(max(0.0, now - ended_at), 3) if ended_at is not None and ended_exact else None
+    age_s = max(0.0, now - ended_at) if ended_at is not None and ended_exact else None
     if open_row:
-        elapsed_s = None if started_at is None else round(max(0.0, now - started_at), 3)
+        elapsed_s = None if started_at is None else max(0.0, now - started_at)
     else:
-        elapsed_s = (round(max(0.0, ended_at - started_at), 3)
+        elapsed_s = (max(0.0, ended_at - started_at)
                      if started_at is not None and ended_at is not None and ended_exact else None)
     alive: bool | None = None
     alive_reason: str | None = None
@@ -298,7 +298,7 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
         "peer": peer, "profile": profile, "model": model, "effort": effort,
         "stream": stream, "name": name, "lead": lead,
         "started_at": started_at, "elapsed_s": elapsed_s, "ended_at": ended_at, "ended_exact": ended_exact, "age_s": age_s,
-        "lease_left_s": round(expires_at - now, 3) if open_row else None, "tokens": tokens,
+        "lease_left_s": expires_at - now if open_row else None, "tokens": tokens,
         "ask_line": lines["ask_line"], "reply_line": lines["reply_line"],
         "ask_line_long": lines["ask_line_long"], "reply_line_long": lines["reply_line_long"],
         "note": note, "reasons": reasons, "session": _ask_session(r),

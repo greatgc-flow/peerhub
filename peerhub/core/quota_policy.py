@@ -14,7 +14,19 @@ PLAN_SPEND_PACE_PT = 10.0  # spend at or below the negative threshold
 PLAN_REST_PACE_PT = 20.0  # rest strictly above the positive threshold
 PLAN_MIN_CLASS_SAMPLES = 5  # finished asks of one class before displaying its usable rate
 PACE_BAND_ROUNDING_DIGITS = 9  # suppress floating-point noise in band comparisons only
+QUOTA_PERCENT_DECIMALS = 2  # displayed reserve precision, never used for calculations
 PACE_DECIMALS = 2  # displayed PACE digits: one step is ~10 min of a 7-day window (one digit was ~1h41m)
+
+
+def format_quota_percent(fraction: float, *, decimals: int = QUOTA_PERCENT_DECIMALS, min_decimals: int = 0) -> str:
+    """Compact display only: preserve a positive reserve below the last visible place."""
+    percent = fraction * 100
+    step = 10 ** -decimals
+    if 0 < percent < step:
+        return f"<{step:.{decimals}f}%"
+    whole, _, tail = f"{percent:.{decimals}f}".partition(".")
+    tail = tail.rstrip("0").ljust(min_decimals, "0")
+    return f"{whole}.{tail}%" if tail else f"{whole}%"
 
 
 def format_pace(pace: float) -> str:

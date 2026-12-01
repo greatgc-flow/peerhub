@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.models import iso_timestamp
-from peerhub.core.quota_policy import human_duration
+from peerhub.core.quota_policy import format_quota_percent, human_duration
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.text import clean_text
 from peerhub.extensions.diag import DiagnosticReport, DiagReadOnlyError, ReadonlyDiag
@@ -65,17 +65,13 @@ def _classify(rep: DiagnosticReport, db: str) -> tuple[str, str | None]:
     return "OK", None
 
 
-def _round_num(v: Any) -> Any:
-    return round(v, 4) if isinstance(v, float) else v
-
-
 def _measurements(payload: dict[str, Any]) -> dict[str, Any]:
     return {k: payload[k] for k in sorted(payload) if k in MEASUREMENT_KEYS}
 
 
 def _derived(meas: dict[str, Any]) -> dict[str, Any]:
     used = quota_used_fraction(meas.get("remaining_fraction"))
-    return {"used_fraction": round(used, 4)} if used is not None else {}
+    return {"used_fraction": used} if used is not None else {}
 
 
 def _obs_order_key(it: dict[str, Any]) -> tuple[int, int]:
@@ -214,9 +210,6 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
     # A pool with filtered evidence must not be synthesized as a pool with no evidence.
     groups = {ref: items for ref, items in groups.items() if items}
     _limit_scoped(groups)
-    for items in groups.values():
-        for item in items:
-            item["measurements"] = {key: _round_num(value) for key, value in item["measurements"].items()}
     pools: list[dict[str, Any]] = [{"resource_pool_ref": k, "items": groups[k]} for k in sorted(groups, key=lambda x: (x is None, x or ""))]
     out["pools"] = pools
     out["reset_credits"] = resets
@@ -287,7 +280,7 @@ def _limit_scoped(groups: dict[str | None, list[dict[str, Any]]]) -> None:
             effective_left, effective_reset, limited = limit_by_parent(left, reset, parent_left,
                                                                        _num(parent["window"].get("resets_at")))
             if limited:
-                item["effective"] = {"remaining_fraction": _round_num(effective_left), "resets_at": effective_reset,
+                item["effective"] = {"remaining_fraction": effective_left, "resets_at": effective_reset,
                                      "limited_by": parent_ref}
 
 
@@ -329,10 +322,10 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
         lines.append(f"pool {g['resource_pool_ref'] or '(none)'}")
         for i in g["items"]:
             age = "-" if i["age_seconds"] is None else human_duration(i["age_seconds"])
-            meas = " ".join(f"{k}={_round_num(v)}" for k, v in i["measurements"].items()) or "(no measurement)"
-            der = " ".join(f"{k}={v:.4g} (derived)" for k, v in i["derived"].items())
+            meas = " ".join(f"{k}={v:.15g}" if isinstance(v, float) else f"{k}={v}" for k, v in i["measurements"].items()) or "(no measurement)"
+            der = " ".join(f"{k}={v:.15g} (derived)" for k, v in i["derived"].items())
             eff = i.get("effective")
-            limit = f" effective={eff['remaining_fraction']:.0%} (limited by {eff['limited_by']})" if eff else ""
+            limit = f" effective={format_quota_percent(eff['remaining_fraction'])} (limited by {eff['limited_by']})" if eff else ""
             state = QUOTA_PROBE_LOAD_LABEL if i.get("reason") == QUOTA_PROBE_LOAD_DELAY else i["state"]
             if i.get("historical_only"):
                 meas = "historical only; last observed " + meas

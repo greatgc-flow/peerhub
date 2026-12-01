@@ -14,10 +14,13 @@ USABLE = [dict(profile="cx.effort", n=52, usable=51, failed=1, open=0, usable_pc
           dict(profile="ag.argon", n=30, usable=28, failed=2, open=0, usable_pct=28 / 30 * 100, input_per_usable=25_400)]
 
 
-def test_left_has_one_decimal_with_named_boundaries_and_diag_plan_keeps_whole_percent() -> None:
+def test_left_uses_up_to_two_decimals_and_preserves_tiny_positive_reserves() -> None:
     assert [format_left_percent(value) for value in (0, 0.0004, 0.001, 0.1208, 0.99, 1)] == [
-        "0.0%", "<0.1%", "0.1%", "12.1%", "99.0%", "100.0%"]
-    assert format_left_percent(0.1208, decimals=0) == "12%"  # the diag --plan form
+        "0.0%", "0.04%", "0.1%", "12.08%", "99.0%", "100.0%"]
+    assert format_left_percent(0.1208, min_decimals=0) == "12.08%"
+    assert format_left_percent(0.12, min_decimals=0) == "12%"
+    assert format_left_percent(0.000001, min_decimals=0) == "<0.01%"
+    assert format_left_percent(0.0, min_decimals=0) == "0%"
 
 
 def test_parent_bar_resolves_eighths_child_and_plain_keep_whole_cells() -> None:

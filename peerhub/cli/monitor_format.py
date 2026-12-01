@@ -23,7 +23,7 @@ from peerhub.cli.monitor_links import link_profiles, link_pool_state
 from peerhub.cli.quota_format import (
     BAR_CELLS,
     format_exhaust_reset,
-    format_percent,
+    format_left_percent,
     format_pool_left,
     format_pool_pace,
     LEFT_DECIMALS,
@@ -174,7 +174,7 @@ def _has_value(row: dict[str, Any]) -> bool:
 def display_min_quota(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Line 1's `min quota` from the rows POOLS draws (P9): the lowest 7-day pool that has a percent at the time of
     this redraw, with the state the table shows. The rule is monitor_quota.min_quota's."""
-    weekly = [(round(float(row["remaining"]) * 100, LEFT_DECIMALS), f"{row['peer']} {row['pool']}", row) for row in rows
+    weekly = [(float(row["remaining"]) * 100, f"{row['peer']} {row['pool']}", row) for row in rows
               if str(row["pool"]).rpartition("-")[1:] == ("-", "7D") and _has_value(row)]
     if not weekly:
         return None
@@ -316,7 +316,7 @@ def _pool_dependency(row: dict[str, Any]) -> str:
         return f"needs {parent}"
     note = f"{parent} out" if row["state"] == "blocked" else f"limited by {parent}"
     own = facts["own_left_pct"]
-    return note if own is None else f"{note} (own {format_percent(own / 100)})"
+    return note if own is None else f"{note} (own {format_left_percent(own / 100, min_decimals=0)})"
 
 
 def _pool_left_value_width(cell: str) -> int:

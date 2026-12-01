@@ -82,7 +82,7 @@ Both views include reported short windows. Compact applies `POOLS_CAP`, and a bo
 | POOL | peer and pool, for example `cc C-7D`. A child pool is indented under its parent with `└─` / `├─` (ASCII `` `- `` / `\|-`). |
 | STATE | a glyph and the state word, see below. |
 | bar | remaining quota and its even-burn tick. See [Bar glyphs](#bar-glyphs). |
-| LEFT | remaining quota rounded to the nearest whole percent. Positive values that would round to zero show `<1%`. An actual zero in the sampled window shows `0%`. Missing values and readings from a window that has reset show `—` (ASCII `?`). A low reserve has a trailing `!`. Stale evidence has a `~Xm` badge. |
+| LEFT | remaining quota displayed with one or two decimal places. Positive values below the last place show `<0.01%`. An actual zero in the sampled window shows `0.0%`. Missing values and readings from a window that has reset show `—` (ASCII `?`). A low reserve has a trailing `!`. Stale evidence has a `~Xm` badge. |
 | PACE(pp) | percentage points ahead of (`+`) or behind (`-`) even burn. A trailing `!` marks the rest band. |
 | MARGIN | time from reset to forecast exhaustion. A negative duration (yellow with colour) means exhaustion is expected before reset, a positive duration means the pool is expected to last past reset, and `0` means the times coincide. Shows `—` (`?` in ASCII) when either time is unavailable. |
 | EXH/RESET | forecast time until exhaustion and time until reset. Different times that display the same way gain one unit of precision, for example `3d13h05m/3d13h40m!`. A `!` means the forecast is earlier than reset. When the displayed times still tie, the margin follows it (for example `!30s`). Either side can show `—` when unavailable (`?` in ASCII), as can a weekly pace gap. `OUT` marks a fresh zero and `past est.` marks a forecast that has already passed while measured quota remains positive. |
@@ -141,8 +141,7 @@ PEERS and `peerhub diag quota`.
 - The `|` tick marks even-burn remaining when that fact is available, including when it covers a filled cell.
 - In the rich view a parent bar draws its filled edge in eighths of a cell (`▏▎▍▌▋▊▉`), so a 24-cell bar resolves about
   half a point; the tick wins where it meets that edge. The fill takes the pace or reserve colour, the tick is bright and
-  the empty track is dim. Child rows and the plain view keep whole cells. LEFT shows one decimal (`12.1%`, `<0.1%`);
-  `diag --plan` keeps whole percent.
+  the empty track is dim. Child rows and the plain view keep whole cells. LEFT shows up to two decimals (`12.08%`, `<0.01%`); `diag --plan` uses the same precision with unnecessary trailing zeros omitted. JSON retains the original numeric precision.
 - POOLS and QUOTA right-align the LEFT value and left-align STATE, PACE(pp), MARGIN, EXH/RESET, and FAMILY. After the left data
   columns fit, the bar grows from 8 to 24 cells while FAMILY uses its abbreviated form. FAMILY then expands to show
   all profile IDs and inline parent-limit notes as space permits. Any remaining width grows

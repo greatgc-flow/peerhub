@@ -584,7 +584,7 @@ def test_min_quota_of_the_rows_mirrors_the_read_model_rule():
     payload = human_payload(*rows, min_quota=None)
     assert verdict(payload).endswith("| min quota 7.0% cx X-7D low")  # 7-day pools only; the 5-hour and 30-day rows do not count
     states = monitor_quota.pool_states([{**row, "kind": "quota", "reset_in_seconds": 86400.0} for row in rows], {}, NOW, {})
-    assert monitor_quota.min_quota(states) == {"pool": "cx X-7D", "left_pct": 7, "state": "low", "aged": False}
+    assert monitor_quota.min_quota(states) == {"pool": "cx X-7D", "left_pct": .07 * 100, "state": "low", "aged": False}
     tie = human_payload(pool("cx", "X-7D", .40), pool("ag", "G-7D", .40), min_quota=None)
     assert verdict(tie).endswith("| min quota 40.0% ag G-7D ok")  # a tie goes to the first name, as in the read model
 

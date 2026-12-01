@@ -113,7 +113,7 @@ def _estimate(context: dict[str, Any], now: float | None) -> str | None:
     if context.get("state") != "ESTIMATED" or percent is None or not 0 <= percent <= 100:
         return None
     age = context_estimate_age(finite_number(context.get("observed_at")), now)
-    return f"{percent:.0f}% {CONTEXT_ESTIMATE_LABEL}, " + (
+    return f"{int(percent)}% {CONTEXT_ESTIMATE_LABEL}, " + (
         "age ?" if age is None else f"{compact_age(age)} ago")
 
 

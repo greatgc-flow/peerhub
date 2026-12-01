@@ -401,7 +401,7 @@ def _row(item: dict[str, Any], alive: bool | None, active_at: float | None, fact
         "started_at": item["startedAt"] / 1000,
         "version": display_text(item.get("version"), 20, secrets),
         "active_at": active_at, "model": model, "context_tokens": tokens, "context_window": window,
-        "context_pct": min(100, tokens * 100 // window) if tokens and window else None,
+        "context_pct": min(tokens, window) * 100 / window if tokens and window else None,
         "context_at": context_at,
         "title": display_text(facts.get("title"), 80, secrets),
         "prompt_line": _line(facts.get("prompt"), last=False, secrets=secrets),

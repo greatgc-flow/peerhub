@@ -73,7 +73,7 @@ def mapped_quota(configured_pools: list[str], peer_observations: list[dict[str, 
         return {
             "pool_ref": best_obs.get("pool_ref") or best_obs.get("pool_kind"),
             "remaining_fraction": lowest_rem,
-            "percent": round(lowest_rem * 100),
+            "percent": lowest_rem * 100,
             "state": "MEASURED",
             "source": best_obs.get("source"),
             "age_seconds": best_obs.get("age_seconds"),
@@ -116,7 +116,7 @@ def peer_quota(peer_observations: list[dict[str, Any]], configured_pools: list[s
         q_data = {
             "pool_ref": best_obs.get("pool_ref") or best_obs.get("pool_kind"),
             "remaining_fraction": lowest_rem,
-            "percent": round(lowest_rem * 100),
+            "percent": lowest_rem * 100,
             "state": "MEASURED",
             "source": best_obs.get("source"),
             "age_seconds": best_obs.get("age_seconds"),
