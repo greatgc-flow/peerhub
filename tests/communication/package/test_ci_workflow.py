@@ -112,7 +112,7 @@ def test_windows_suite_skips_only_prose_and_runs_full_suite_for_code(monkeypatch
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="docs/m1_spec/contract.md\0"))
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
-    for changed in ("tools/ci_platform.py", "tests/conftest.py", "ci/platform_sensitive_tests.txt"):
+    for changed in ("tools/ci_platform.py", "tests/conftest.py", "ci/platform_sensitive_tests.txt", "docs/requirements.md"):
         monkeypatch.setattr(
             ci_platform.subprocess, "run",
             lambda *a, changed=changed, **k: SimpleNamespace(stdout=changed + "\0"),

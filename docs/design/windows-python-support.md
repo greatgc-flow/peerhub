@@ -10,7 +10,7 @@ The pure-Python distribution remains usable for future portability work.
 
 ## Verification
 
-Code pull requests run the full deterministic suite on Windows with Python 3.14,
+Code and requirements registry changes run the full deterministic suite on Windows with Python 3.14,
 including the platform-sensitive inventory and separate serial timing checks.
 The Python 3.15 install smoke catches packaging and startup regressions. Weekly
 source runs and release candidates exercise both Python minors. The package

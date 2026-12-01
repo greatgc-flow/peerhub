@@ -41,6 +41,8 @@ def windows_suite(event: str, base: str, head: str, force_full: bool = False, *,
         return "full"
     def prose_doc(path: str) -> bool:
         lowered = path.lower()
+        if lowered == "docs/requirements.md":
+            return False
         if lowered in {"readme.md", "contributing.md", "changelog.md", "now.md"}:
             return True
         return lowered.startswith("docs/") and lowered.endswith(".md") and not any(

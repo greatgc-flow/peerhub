@@ -44,7 +44,7 @@ serial reference command. CI runs the full deterministic suites with xdist
 and runs the latency checks separately. If a test is flaky under parallelism,
 rerun it serially before treating it as a bug.
 
-Code pull requests run the full deterministic suite, the reviewed platform-sensitive
+Code and requirements registry changes run the full deterministic suite, the reviewed platform-sensitive
 inventory and the serial latency checks on Windows with Python 3.14. Python 3.15
 has an installed-package smoke check. Prose-only pull requests skip the full
 suite. The [platform support decision](docs/design/windows-python-support.md)
