@@ -70,7 +70,7 @@ def test_an_ask_row_carries_cache_tokens_and_the_session_of_its_stream(db):
     row = recent(db)["s-one"]
     assert row["tokens"] == {"input": 41_000, "output": 2_000, "cache_read": 38_000, "cache_write": 3_000}
     assert row["session"]["generation"] == 2 and row["session"]["execution_mode"] == "reused" and row["session"]["uses"] == 3
-    assert row["session"]["context"]["percent"] == 6 and row["session"]["context"]["occupancy_tokens"] == 62_000
+    assert row["session"]["context"]["percent"] == 62_000 * 100 / 1_000_000 and row["session"]["context"]["occupancy_tokens"] == 62_000
     assert row["session"]["context"]["window_tokens"] == 1_000_000
 
 

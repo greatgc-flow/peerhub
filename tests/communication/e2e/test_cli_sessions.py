@@ -201,7 +201,7 @@ def test_session_context_projection_preserves_zero_and_unknown(provider, has_rec
         ).fetchone()
     session = _session_public_row(row, now=observed_at - 1)
     known = provider == "cc" and has_receipt
-    assert session["ctx_est_pct"] == (0 if known else None)
+    assert session["ctx_est_pct"] == (tokens * 100 / window if known else None)
     assert session["ctx_est_tokens"] == (tokens if known else None)
     assert session["ctx_age_seconds"] == (0 if known else None)
 

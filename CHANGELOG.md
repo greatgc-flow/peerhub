@@ -8,6 +8,14 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-01
+
+### Fixed
+
+- Preserve observed and derived numeric precision in AI-facing quota, plan, monitor, activity, resource and context JSON. Numeric fields retain their names and units, but may now contain more fractional digits.
+- Compare minimum reserves without display rounding; preserve tiny positive quotas and parent/child effective reserves. Monitor and diagnostic text show up to two decimal places for remaining quota, with `<0.01%` for a positive reserve below the visible precision.
+- Recover precise context percentages from validated token and window counts without changing the persisted receipt format. Keep provider resolution, decision thresholds, database schema and CLI options unchanged.
+
 ## [0.30.0] - 2026-12-01
 
 Breaking: `diag --plan` text is now a decision view (policy, then freshness, then eligible pools with profile cards; stale numbers withheld); its JSON keeps the earlier pool fields and adds decision groups. `ask` and `batch run` refuse peers excluded by `[dispatch] exclude_peers` (exit 2, `dispatch_excluded`).

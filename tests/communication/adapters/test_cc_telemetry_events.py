@@ -268,9 +268,9 @@ def test_a_cc_ask_ends_with_an_estimated_context_in_the_receipt_and_the_monitor(
     assert "contextWindow" not in stored and "provider_telemetry" not in stored
     frame = render_monitor_frame(bridge_h.db_path, ["context", "peers"], read_at=detail["observed_at"] + 60)
     assert frame["groups"]["context"]["data"]["sessions"][0]["context"] == {
-        "occupancy_tokens": 25_848, "window_tokens": 1_000_000, "percent": 2, "source": "cc.stream.context",
+        "occupancy_tokens": 25_848, "window_tokens": 1_000_000, "percent": 25_848 * 100 / 1_000_000, "source": "cc.stream.context",
         "observed_at": detail["observed_at"], "window_reported_at": detail["observed_at"],
         "state": "ESTIMATED", "reason": None}
     (peer,) = [item for item in frame["groups"]["peers"]["data"]["peers"] if item["peer_id"] == "b"]
-    assert peer["context"] == {"percent": 2, "occupancy_tokens": 25_848, "window_tokens": 1_000_000,
+    assert peer["context"] == {"percent": 25_848 * 100 / 1_000_000, "occupancy_tokens": 25_848, "window_tokens": 1_000_000,
                                "observed_at": detail["observed_at"], "state": "ESTIMATED"}
