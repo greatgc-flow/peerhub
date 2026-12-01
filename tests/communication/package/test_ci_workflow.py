@@ -27,32 +27,30 @@ SERIAL_TIMING_RUN = (
 def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = wf["jobs"]
-    assert {"plan", "ubuntu-full", "windows-platform", "compatibility-smoke", "pytest-oracle-compat", "full-matrix", "ci-pass"} <= set(jobs)
+    assert {"plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat", "full-matrix", "ci-pass"} <= set(jobs)
     triggers = wf.get("on", wf.get(True, {}))
     assert "schedule" in triggers and "workflow_dispatch" in triggers
     matrix = jobs["full-matrix"]["strategy"]["matrix"]
-    assert matrix == {"os": ["ubuntu-latest", "windows-latest"],
-                      "python-version": ["3.11", "3.12", "3.13", "3.14", "3.15"]}
+    assert matrix == {"os": ["windows-latest"],
+                      "python-version": ["3.14", "3.15"]}
     plan = jobs["plan"]
     route = next(step for step in plan["steps"] if step.get("id") == "route")
     assert route["env"]["DISPATCH_MATRIX"] == "${{ inputs.full_matrix || false }}"
     assert plan["outputs"]["full_matrix"] == "${{ steps.route.outputs.full_matrix }}"
     assert plan["outputs"]["windows_suite"] == "${{ steps.route.outputs.windows_suite }}"
-    for job in ("ubuntu-full", "windows-platform", "compatibility-smoke", "full-matrix"):
+    for job in ("windows-platform", "compatibility-smoke", "full-matrix"):
         assert jobs[job]["needs"] == "plan"
         flag = "true" if job == "full-matrix" else "false"
         assert f"needs.plan.outputs.full_matrix == '{flag}'" in jobs[job]["if"]
-    smoke = jobs["compatibility-smoke"]["strategy"]["matrix"]["include"]
-    assert len(smoke) == 6
-    assert {(cell["os"], cell["python-version"]) for cell in smoke} == {
-        (os_name, py) for os_name in ("ubuntu-latest", "windows-latest") for py in ("3.12", "3.13", "3.14")
-    }
+    smoke = jobs["compatibility-smoke"]
+    assert smoke["runs-on"] == "windows-latest"
+    assert any(step.get("with", {}).get("python-version") == "3.15" for step in smoke["steps"])
     oracle = jobs["pytest-oracle-compat"]
-    assert "if" not in oracle
-    assert oracle["strategy"]["matrix"] == {"pytest-version": ["8.0.0", "9.1.1"]}
+    assert "if" not in oracle and oracle["runs-on"] == "windows-latest"
+    assert oracle["strategy"]["matrix"] == {"pytest-version": ["8.4.2", "9.1.1"]}
     oracle_setup = next(step for step in oracle["steps"]
                         if step.get("uses", "").startswith("actions/setup-python@"))
-    assert oracle_setup["with"]["python-version"] == "3.11"
+    assert oracle_setup["with"]["python-version"] == "3.14"
     oracle_runs = "\n".join(step.get("run", "") for step in oracle["steps"])
     assert "pytest==" in oracle_runs and "test_rel005_oracle.py" in oracle_runs
     windows_run = "\n".join(step.get("run", "") for step in jobs["windows-platform"]["steps"])
@@ -64,16 +62,15 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     for step in windows_steps:
         if step.get("uses", "").startswith("actions/setup-python@") or step.get("name") == "Install dependencies":
             assert step.get("if") == "needs.plan.outputs.windows_suite != 'skip'"
-    ubuntu_steps = jobs["ubuntu-full"]["steps"]
-    reverse_check = next(i for i, step in enumerate(ubuntu_steps)
+    reverse_check = next(i for i, step in enumerate(windows_steps)
                          if "verify-marker-inventory" in step.get("run", ""))
-    full_suite = next(i for i, step in enumerate(ubuntu_steps)
+    full_suite = next(i for i, step in enumerate(windows_steps)
                       if "pytest -q" in step.get("run", ""))
     assert reverse_check < full_suite
     assert "refs/heads/main" in jobs["windows-platform"]["if"]
     assert "always()" in jobs["ci-pass"]["if"]
     assert set(jobs["ci-pass"]["needs"]) == {
-        "plan", "ubuntu-full", "windows-platform", "compatibility-smoke", "pytest-oracle-compat", "full-matrix"
+        "plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat", "full-matrix"
     }
     aggregate_run = "\n".join(step.get("run", "") for step in jobs["ci-pass"]["steps"])
     aggregate_env = next(step["env"] for step in jobs["ci-pass"]["steps"] if step.get("name") == "Verify required CI lanes")
@@ -81,7 +78,7 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert 'test "$PLAN_RESULT" = success' in aggregate_run and aggregate_env["PLAN_RESULT"] == "${{ needs.plan.result }}"
     assert "github.run_id" in wf["concurrency"]["group"]
     assert wf["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
-    for job_name in ("ubuntu-full", "windows-platform", "full-matrix"):
+    for job_name in ("windows-platform", "full-matrix"):
         steps = jobs[job_name]["steps"]
         checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
         assert checkout["with"].get("fetch-depth") == 0
@@ -102,19 +99,19 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert "-m live" not in text and "tools.live_gate" not in text
 
 
-def test_windows_suite_skips_only_prose_and_runs_platform_inventory_for_code(monkeypatch):
+def test_windows_suite_skips_only_prose_and_runs_full_suite_for_code(monkeypatch):
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="README.md\0docs/design/monitor.md\0"))
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "skip"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="peerhub/extensions/adapters/cli_runtime.py\0"))
-    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "targeted"
+    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="tests/communication/fault/test_flt_storage.py\0"))
-    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "targeted"
+    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="docs/m1_impl/catalog.json\0"))
-    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "targeted"
+    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="peerhub/README.md\0"))
-    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "targeted"
+    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="docs/m1_spec/contract.md\0"))
-    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "targeted"
+    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
     for changed in ("tools/ci_platform.py", "tests/conftest.py", "ci/platform_sensitive_tests.txt"):
         monkeypatch.setattr(
             ci_platform.subprocess, "run",
@@ -132,33 +129,12 @@ def test_windows_suite_escalates_main_and_scheduled_runs(monkeypatch):
     assert ci_platform.windows_suite("pull_request", "", "head", repo=ROOT) == "full"
 
 
-@pytest.mark.parametrize(("change", "expected"), [
-    ("routine", "targeted"), ("windows", "full"), ("invalid", "full"),
-])
-def test_windows_suite_compares_execution_settings_for_ci_workflow_edits(monkeypatch, change, expected):
-    source = (ROOT / ci_platform.CI_WORKFLOW).read_text(encoding="utf-8")
-    modified = {
-        "routine": source.replace("timeout-minutes: 35", "timeout-minutes: 36"),
-        "windows": source.replace("runs-on: windows-latest", "runs-on: windows-2025"),
-        "invalid": "jobs: [",
-    }[change]
-    assert modified != source
-
-    def git(_, *args):
-        if args[0] == "diff":
-            return ci_platform.CI_WORKFLOW + "\0"
-        return source if args[-1].startswith("base:") else modified
-
-    monkeypatch.setattr(ci_platform, "git_output", git)
-    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == expected
-
-
 @pytest.mark.parametrize(("event", "dispatch", "bump", "candidate", "matrix", "suite"), [
     ("push", False, True, "true", "true", "skip"),
     ("push", False, False, "false", "false", "full"),
-    ("pull_request", False, True, "false", "false", "targeted"),
+    ("pull_request", False, True, "false", "false", "full"),
     ("workflow_dispatch", True, False, "true", "true", "skip"),
-    ("workflow_dispatch", False, False, "false", "false", "targeted"),
+    ("workflow_dispatch", False, False, "false", "false", "full"),
     ("schedule", False, False, "false", "true", "skip"),
 ])
 def test_plan_routes_only_version_bumps_and_explicit_dispatches_to_candidate_ci(
@@ -204,18 +180,18 @@ def test_platform_marker_inventory_is_exact_and_fails_closed(monkeypatch, tmp_pa
 
 
 def test_aggregate_ci_result_requires_expected_lanes_and_accepts_only_intentional_doc_skip():
-    quick = {"ubuntu-full": "success", "windows-platform": "success",
+    quick = {"windows-platform": "success",
              "compatibility-smoke": "success", "pytest-oracle-compat": "success", "full-matrix": "skipped"}
-    ci_platform.verify_ci_results("pull_request", False, "targeted", quick)
+    ci_platform.verify_ci_results("pull_request", False, "full", quick)
     ci_platform.verify_ci_results("pull_request", False, "skip", quick)
     with pytest.raises(ValueError, match="unexpected Windows skip"):
         ci_platform.verify_ci_results("push", False, "skip", quick)
     for status in ("failure", "cancelled", "skipped", None):
         with pytest.raises(ValueError):
-            ci_platform.verify_ci_results("pull_request", False, "targeted",
+            ci_platform.verify_ci_results("pull_request", False, "full",
                                           {**quick, "windows-platform": status})
         with pytest.raises(ValueError):
-            ci_platform.verify_ci_results("pull_request", False, "targeted",
+            ci_platform.verify_ci_results("pull_request", False, "full",
                                           {**quick, "pytest-oracle-compat": status})
     ci_platform.verify_ci_results("schedule", False, "skip",
                                   {**quick, "full-matrix": "success"})
@@ -356,7 +332,6 @@ def test_ci_dispatch_stamps_and_uploads_source_reports_for_every_candidate_cell(
 
 
 @pytest.mark.parametrize("workflow, job, report", [
-    ("ci.yml", "ubuntu-full", "junit/ubuntu-full.xml"),
     ("ci.yml", "windows-platform", "junit/windows-full.xml"),
     ("ci.yml", "full-matrix", '"junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"'),
 ])

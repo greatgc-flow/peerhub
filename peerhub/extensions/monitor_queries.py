@@ -242,16 +242,29 @@ def _activity_params(now: float, workspace_generation: str | None, text_on: bool
 
 
 _OBSERVATION_TABLES = ("observations", "observation_rollups", "resource_pools")
+_BRIDGE_MONITOR_TABLES = ("bridge_claims", "bridge_session_history", "bridge_evidence",
+                          "bridge_session_monitor_stats", "bridge_session_monitor_scope",
+                          "bridge_monitor_delivery_scope", "bridge_monitor_delivery_day")
 
 
 def no_observation_tables(conn: sqlite3.Connection, exc: sqlite3.Error) -> bool:
     """True only when the capacity read failed because NONE of the observation tables exists (a store that never had a quota
     refresh). A missing table among existing ones, an unreadable table, a malformed row or a locked or corrupt store is False.
     PRAGMA table_info reads the schema without a SELECT, so the pinned statement caps are unchanged."""
-    if not isinstance(exc, sqlite3.OperationalError) or not str(exc).startswith("no such table:"):
+    return _no_tables(conn, exc, _OBSERVATION_TABLES)
+
+
+def no_bridge_monitor_tables(conn: sqlite3.Connection, exc: sqlite3.Error) -> bool:
+    """A core or quota-only store has no bridge activity or session schema yet."""
+    return _no_tables(conn, exc, _BRIDGE_MONITOR_TABLES)
+
+
+def _no_tables(conn: sqlite3.Connection, exc: sqlite3.Error, tables: tuple[str, ...]) -> bool:
+    message, _, name = str(exc).partition(": ")
+    if not isinstance(exc, sqlite3.OperationalError) or message != "no such table" or name not in tables:
         return False
     try:
-        return all(not conn.execute(f"PRAGMA table_info({name})").fetchall() for name in _OBSERVATION_TABLES)
+        return all(not conn.execute(f"PRAGMA table_info({name})").fetchall() for name in tables)
     except sqlite3.Error:
         return False
 

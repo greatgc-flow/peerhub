@@ -885,7 +885,8 @@ def test_guard_continue_with_flag(tmp_path, capsys):
          patch("peerhub.extensions.quota_capture.refresh_quota", fake_refresh), \
          patch("peerhub.extensions.monitor_read_model.render_monitor_frame", _spy_group_frame(calls)), \
          patch("peerhub.cli.monitor.sleep", lambda s: None):
-        assert _run(_db(tmp_path), "--cycles", "2", "--allow-agy-token-use") == 4
+        # The quota refresh is partial, while the core-only store itself reads successfully.
+        assert _run(_db(tmp_path), "--cycles", "2", "--allow-agy-token-use") == 1
     assert calls == ["refresh", "snapshot", "refresh", "snapshot"]
 
 

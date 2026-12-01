@@ -235,7 +235,7 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
         (plain_nodeid, phase, "passed") for phase in ("setup", "call", "teardown")
     ]
 
-    live, live_report = run("live", "-m", "live")
+    live, live_report = run("live", "-o", "addopts=", "-m", "live")
     assert live_report["item_nodeids"] == [live_nodeid]
     assert live.returncode == 1 and "live test ran" in live.stdout, live.stdout + live.stderr
 
