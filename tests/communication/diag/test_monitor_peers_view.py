@@ -694,7 +694,7 @@ def test_peers_view_mapped_model_selects_minimum_remaining_and_labels_pool(tmp_p
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
             "adapter_fingerprint,binding,resumable,state,last_seen,created_at"
             ") VALUES ('sess-ag', 's', 'ag', 'antigravity', 'ext-ag', 1, 'fp', "
-            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-3.8-flash-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
+            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-neon-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
         )
         conn.commit()
 
@@ -749,7 +749,7 @@ def test_peers_view_mapped_model_missing_or_stale_pool_renders_incomplete(tmp_pa
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
             "adapter_fingerprint,binding,resumable,state,last_seen,created_at"
             ") VALUES ('sess-ag', 's', 'ag', 'antigravity', 'ext-ag', 1, 'fp', "
-            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-3.8-flash-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
+            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-neon-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
         )
         conn.commit()
 

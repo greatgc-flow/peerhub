@@ -578,12 +578,20 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
         db = Path(args.db).resolve()
         if report_missing_store(str(db), json_output=args.json, selected=args.db_source in ("explicit", "env"), source=args.db_source):
             return 5
+        try:
+            generation = (db.parent / "workspace.generation").read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            raise ValueError("Cannot abandon an ask without workspace.generation beside the store") from exc
+        except (OSError, UnicodeError) as exc:
+            raise ValueError("Cannot read workspace.generation beside the store") from exc
+        if not generation.strip():
+            raise ValueError("Cannot abandon an ask with an empty workspace.generation")
         with closing(open_ask_snapshot(db)) as conn:
             conn.execute("BEGIN")
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version > SUPPORTED_SCHEMA_VERSION:
                 raise SchemaVersionError(future_schema_message(version, SUPPORTED_SCHEMA_VERSION))
-            inspection = preview(conn, args.stream, args.ask, (db.parent / "workspace.generation").read_text(encoding="utf-8"))
+            inspection = preview(conn, args.stream, args.ask, generation)
         # On apply, show the exact snapshot before entering the writer transaction. JSON stdout stays one document.
         if not args.apply or inspection["status"] == "preview":
             print(json.dumps(inspection, ensure_ascii=True, indent=None if args.json else 2),

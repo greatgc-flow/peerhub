@@ -67,16 +67,16 @@ def test_ag_override_applies_to_public_ask_and_only_annotates_when_used(tmp_path
     from tests.communication.live.conftest import _record_ag_model_override
     from tests.communication.live.live_support import lowest_profile
 
-    monkeypatch.setenv("PEERHUB_LIVE_AG_MODEL", "gemini-4-argon-medium")
+    monkeypatch.setenv("PEERHUB_LIVE_AG_MODEL", "gemini-4-neon-medium")
     properties = []
     _record_ag_model_override.__wrapped__(lambda key, value: properties.append((key, value)), monkeypatch)
     assert not properties
     assert "--model" not in ask_args("cc", tmp_path, "OK", "cc")
     assert not properties
     args = ask_args("ag", tmp_path, "OK", "ag")
-    assert args[args.index("--model") + 1] == "gemini-4-argon-medium"
-    assert lowest_profile("ag")["model"] == "gemini-4-argon-medium"
-    assert properties and all(key == "live_ag_model_override" and "gemini-4-argon-medium" in value
+    assert args[args.index("--model") + 1] == "gemini-4-neon-medium"
+    assert lowest_profile("ag")["model"] == "gemini-4-neon-medium"
+    assert properties and all(key == "live_ag_model_override" and "gemini-4-neon-medium" in value
                               for key, value in properties)
 
 

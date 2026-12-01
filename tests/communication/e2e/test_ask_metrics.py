@@ -376,6 +376,24 @@ def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, ca
     assert "cc.standard" in result["measurement_overdue"]
 
 
+def test_profile_check_reports_unknown_catalog_without_an_all_clear(monkeypatch, capsys):
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: None)
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
+        {"profile": p["profile"], "last_measured_at": "2099-01-01T00:00:00Z", "stale": False} for p in profiles
+    ])
+    assert main(["profile", "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["catalog_status"] == {"cx": "UNKNOWN", "ag": "UNKNOWN"}
+    assert result["missing_models"] == {}
+
+    assert main(["profile", "check"]) == 0
+    text = capsys.readouterr().out
+    assert "UNKNOWN" in text and "PARTIAL:" in text
+    assert "OK:" not in text
+
+
 def test_stats_marks_changed_bindings_and_reads_latest_benchmark(monkeypatch):
     from io import StringIO
     from pathlib import Path

@@ -358,7 +358,9 @@ def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], 
         measured = _timestamp(row["last_measured_at"])
         if row["stale"] or measured is None or measured < cutoff:
             overdue.append(row["profile"])
-    return {"schema_version": "1.0", "missing_models": missing, "measurement_overdue": overdue}
+    return {"schema_version": "1.0", "missing_models": missing, "measurement_overdue": overdue,
+            "catalog_status": {provider: "MEASURED" if models is not None else "UNKNOWN"
+                               for provider, models in catalogs.items()}}
 
 
 def read_receipt_measurements(db: str, ask_id: str) -> dict[str, Any]:

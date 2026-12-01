@@ -87,6 +87,8 @@ def ping_cx(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
 def ping_ag(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
     log = cwd / "agy.log"
     argv = ["agy.exe" if os.name == "nt" else "agy", "-p", PROMPT, "--model", model, "--output-format", "json", "--log-file", str(log)]
+    if effort:
+        argv += ["--effort", effort]
     out = json.loads(_run(argv, cwd).stdout)
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
     return out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", "")), model if model in text else "", \

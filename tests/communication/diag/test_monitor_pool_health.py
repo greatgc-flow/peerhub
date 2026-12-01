@@ -336,7 +336,7 @@ def test_m5_packaged_neon_profile_appears_in_both_tables(monkeypatch: pytest.Mon
     consumers = sorted(p["profile"] for p in data["configured_profiles"]
                        if "G-7D" in (p["fields"]["pools"]["value"] or []))
     assert "ag.neon" in consumers  # the packaged neon profile is a G-7D consumer (M5)
-    shown = f"ag.argon,ag.carbon +{len(consumers) - 2}"  # both tables list the first two and count the rest
+    shown = f"{consumers[0]} +{len(consumers) - 1}"  # this width fits one profile and the remaining count
     assert len(rows) == 2 and all(any(shown in cell for cell in cells) for cells in rows)
 
 

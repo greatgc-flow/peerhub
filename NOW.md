@@ -7,12 +7,12 @@ Updated: 2026-12-01
 
 ## State
 
-- Release candidate v0.30.1: numeric precision in monitor and diagnostic read models, with an overflow-safe lead context cap (#535). Pending final PR CI, main candidate matrix, local live gates and publication.
+- Release candidate v0.30.1: numeric precision and safe lead context cap (#535), refreshed CLI profiles and explicit unknown catalog evidence (#536). Pending final PR CI, main candidate matrix, local live gates and publication.
 - Released: v0.30.0: owner dispatch policy (`[dispatch] exclude_peers` in `models.toml`, enforced by `ask` and `batch run`), `diag --plan` as a decision view (no ranking; cards; stale withheld), neutral and shorter guidance, the usage and feedback loop (`docs/feedback-loop.md`), `monitor abandon` for stranded STARTED turns (#530), safe release-lock takeover (#532). v0.29.2 part two: bar-first monitor priority, failure causes, quota refusal gate; part one: current guide, finer bars, one-decimal LEFT, the usable line, a denser expand view. v0.29.1: usable replies without marks. v0.29.0: task classes, outcome marks, the one-command consultation, stream health, the HEAVY resume guard. Open items are classified in `docs/design/remaining-0.29-2026-11-29.md`. Branches: `main` and `feat/activity-export-v1-20261128` (#506, draft until the Engram WP6 receiver exists).
 
 ## Next (ordered)
 
-1. [#533](https://github.com/greatgc-flow/peerhub/issues/533) 0.30.0 review follow-ups (EDGE): `--peer` alias in the plan, abandon liveness and per-ask git cost, the REL-005 full-suite flake.
+1. [#533](https://github.com/greatgc-flow/peerhub/issues/533): plan peer aliases, abandon liveness, per-ask Git cost and the REL-005 flake. [#536](https://github.com/greatgc-flow/peerhub/issues/536): refusal settlement and timeout policy. [#537](https://github.com/greatgc-flow/peerhub/issues/537): task-scoped ag build/test permission design.
 2. Monitor view restructure (0.31.0): view model, column specs on one layout engine, one formatter and theme registry, fact and property tests instead of hand-pinned strings (`docs/design/monitor-view-structure-0.30.md`, draft; review first). Then the deferred view items: one QUOTA table in expand, a compact `in` cell, failed-state links.
 3. [#524](https://github.com/greatgc-flow/peerhub/issues/524) cx per-call context: needs a codex event that reports per-call usage; ag ships in 0.29.0.
 4. [#504](https://github.com/greatgc-flow/peerhub/issues/504) The agy refusal field still needs a versioned, redacted terminal sample.

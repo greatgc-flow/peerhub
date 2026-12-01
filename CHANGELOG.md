@@ -10,7 +10,14 @@ they do not claim new validation or publication evidence.
 
 ## [0.30.1] - 2026-12-01
 
+### Changed
+
+- Refresh the CLI profile catalog against [live model and effort checks](docs/model-profiles/live-check-2026-12-01.md). The packaged `ag.standard` and `ag.effort` profiles use Neon Low and Medium. The packaged `ag.argon` profile and stale direct model entries are retired. Choose `ag.neon` or `ag.carbon` explicitly. Orchestrator (Argon) remains a separate model selection (#536).
+
 ### Fixed
+
+- `profile check` reports unavailable model catalogs as `UNKNOWN` instead of showing an all-clear. The model ping tool forwards `--effort` to agy (#536).
+- `monitor abandon` reports a missing workspace generation marker and leaves the store alone (#533).
 
 - Cap lead context tokens before percentage conversion so an oversized transcript count cannot hide the folder's lead sessions.
 - Preserve observed and derived numeric precision in AI-facing quota, plan, monitor, activity, resource and context JSON. Numeric fields retain their names and units, but may now contain more fractional digits.
