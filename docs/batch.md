@@ -163,7 +163,7 @@ COMPLETED describes delivery.
 
 The caller selects the profile and decides how many tasks to run based on quota and machine resources.
 Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepthink` = quality,
-`<peer>.<top>` (`cx.astra`, `ag.neon`, `ag.argon`, `cc.fable`) = top: opt-in, never a default.
+`<peer>.<top>` (`cx.astra`, `ag.neon`, `ag.carbon`, `cc.fable`) = top: opt-in, never a default.
 
 **H. Balancing rule**
 
@@ -173,8 +173,8 @@ Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepth
 2. Drop candidates with any applicable pool that has stale evidence (regardless of `STATE` shown, since a stale pool can display `low` or `fast`; check `AGE` and the `PEERS` `(aged)` tag) or is `?`, `aged`, `reset`, or under 5% LEFT, and prefer candidates without a `fast` pool (see `peerhub monitor`).
 3. Break ties across pool families by the highest `LEFT% / max(days_to_reset, 0.2)`. For a parallel wave, follow the [parallel wave procedure](#rank-eligible-pools-by-7d-pace-for-parallel-work) and use the lowest 7D PACE first.
 
-`ag.argon` and Flash draw from the same Gemini windows, `G-5H` and `G-7D`,
-shown in `peerhub diag --plan`. The legacy `A-7D` window shows `n/a` when omitted from a complete report.
+The plan shows the Gemini windows `G-5H` and `G-7D` and labels unverified profile mappings.
+The legacy `A-7D` window shows `n/a` when omitted from a complete report.
 See [Antigravity quota pools](adapters/ag.md#quota-pools) and the
 [0.26.11 release notes](../CHANGELOG.md#02611---2026-11-25) for when Antigravity stopped reporting it.
 

@@ -582,6 +582,10 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
             generation = (db.parent / "workspace.generation").read_text(encoding="utf-8")
         except FileNotFoundError as exc:
             raise ValueError("Cannot abandon an ask without workspace.generation beside the store") from exc
+        except (OSError, UnicodeError) as exc:
+            raise ValueError("Cannot read workspace.generation beside the store") from exc
+        if not generation.strip():
+            raise ValueError("Cannot abandon an ask with an empty workspace.generation")
         with closing(open_ask_snapshot(db)) as conn:
             conn.execute("BEGIN")
             version = conn.execute("PRAGMA user_version").fetchone()[0]

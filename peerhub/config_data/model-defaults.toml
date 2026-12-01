@@ -76,9 +76,9 @@ checked = "2026-12-01"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "opt-in top tier for the hardest cx tasks"
-avoid_for = "routine work; ultra effort adds latency only"
-traits = ["6-astra: 45/45; ultra slower", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["docs/benchmarks/profiles-2026-11-08.md"]
+avoid_for = "routine work or tight deadlines at ultra"
+traits = ["6.2-astra ultra: one PONG timed out", "hard 2026-11-18: 2 of 6 valid, #398"]
+evidence = ["docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md"]
 card_checked = "2026-12-01"
 
 [profiles."cc.standard"]
@@ -149,7 +149,7 @@ pools_source = "unverified"
 use_for = "short read-only reviews, votes and lookups"
 avoid_for = "tasks requiring shell commands or writes in plan mode"
 traits = ["PONG and CLI-selected Neon Low verified", "pool mapping unverified"]
-evidence = ["docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+evidence = ["docs/model-profiles/live-check-2026-12-01.md", "ag-recipe"]
 card_checked = "2026-12-01"
 
 [profiles."ag.effort"]

@@ -99,14 +99,17 @@ def test_only_an_unsettled_started_prompt_is_a_closure_candidate():
             assert stranded(conn, "s", "p", "g") is None
 
 
-def test_abandon_refuses_missing_generation_without_creating_it(tmp_path, capsys):
+@pytest.mark.parametrize("apply", [[], ["--apply", "--cause", "caller lost", "--queue", "keep"]])
+@pytest.mark.parametrize("marker_text", [None, " \n"])
+def test_abandon_refuses_missing_or_empty_generation(tmp_path, capsys, apply, marker_text):
     db = tmp_path / "core.db"
     CoreStore(db)
     marker = tmp_path / "workspace.generation"
-    assert not marker.exists()
-    assert main(["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", "missing"]) == 2
-    assert "Cannot abandon an ask without workspace.generation" in capsys.readouterr().err
-    assert not marker.exists()
+    if marker_text is not None:
+        marker.write_text(marker_text, encoding="utf-8")
+    assert main(["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", "missing", *apply]) == 2
+    assert "Cannot abandon an ask" in capsys.readouterr().err
+    assert (marker.read_text(encoding="utf-8") if marker.exists() else None) == marker_text
 
 
 def test_explain_names_the_explicit_closure_controls(capsys):
