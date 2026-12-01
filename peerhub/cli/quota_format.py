@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-from peerhub.core.quota_policy import format_pace
+from peerhub.core.quota_policy import QUOTA_PERCENT_DECIMALS, format_pace, format_quota_percent
 from peerhub.core.text import format_duration as format_duration, human_duration as human_duration
 
 if TYPE_CHECKING:
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 
 BAR_CELLS = 8
-LEFT_DECIMALS = 1  # the monitor's remaining-quota precision; diag --plan keeps whole percent
+LEFT_DECIMALS = QUOTA_PERCENT_DECIMALS  # up to two places; retain one decimal in the monitor
 EIGHTHS = "▏▎▍▌▋▊▉"  # the filled edge of a parent bar in unicode, one eighth of a cell per step
 BAR_GLYPHS = {
     True: {"full": "█", "empty": "░", "cfull": "▬", "cempty": "╌", "none": "─"},
@@ -75,20 +75,19 @@ def format_pool_pace(pace: float | None, *, unicode: bool = True) -> str:
     return format_pace(pace)
 
 
-def format_left_percent(fraction: float, decimals: int = LEFT_DECIMALS) -> str:
-    """Remaining quota with `decimals` places: `0.0%` at zero, `<0.1%` below the last place, `100.0%` at full."""
+def format_left_percent(fraction: float, decimals: int = LEFT_DECIMALS, *, min_decimals: int = 1) -> str:
+    """Remaining quota with up to two places; use compact whole numbers in AI text."""
     if decimals <= 0:
         return format_percent(fraction)
-    step = 10 ** -decimals
-    return f"<{step:.{decimals}f}%" if 0 < fraction * 100 < step else f"{fraction * 100:.{decimals}f}%"
+    return format_quota_percent(fraction, decimals=decimals, min_decimals=min(min_decimals, decimals))
 
 
-def format_pool_left(facts: PoolHealth, age: float | None, *, unicode: bool = True, decimals: int = 0) -> str:
+def format_pool_left(facts: PoolHealth, age: float | None, *, unicode: bool = True, decimals: int = LEFT_DECIMALS, min_decimals: int = 1) -> str:
     left = facts["left_pct"]
     if left is None or facts["state"] == "reset":
         text = missing_pool_fact(unicode)
     else:
-        text = format_left_percent(left / 100, decimals) + ("!" if facts["reserve"] == "low" else "")
+        text = format_left_percent(left / 100, decimals, min_decimals=min_decimals) + ("!" if facts["reserve"] == "low" else "")
     if facts["stale"] and age is not None:
         text += f" ~{int(age // 60)}m"
     return text

@@ -44,7 +44,7 @@ def build_alerts(*, asks: list[dict[str, Any]] | None, pools: list[dict[str, Any
         elif state == "overdue":
             left = finite_number(row.get("lease_left_s"), overflow_is_missing=True)
             if left is not None and -left <= ALERT_WINDOW_S:
-                overdue.append(_alert("a2", "overdue", subject, round(max(0.0, -left), 3), "high"))
+                overdue.append(_alert("a2", "overdue", subject, max(0.0, -left), "high"))
         elif state in BAD_ASK_STATES and row.get("note") != "other generation":  # A4: no alert at all for another lineage
             ended = finite_number(row.get("ended_at"), overflow_is_missing=True)
             if ended is not None and now - ended <= ALERT_WINDOW_S:
@@ -58,7 +58,7 @@ def build_alerts(*, asks: list[dict[str, Any]] | None, pools: list[dict[str, Any
             continue
         expires = finite_number(account.get("login_token_expires_at"), overflow_is_missing=True)
         if expires is not None and expires <= now:
-            login.append(_alert("a5", "token_expired", peer, round(now - expires, 3), "high"))
+            login.append(_alert("a5", "token_expired", peer, now - expires, "high"))
         elif expires is not None and expires - now <= TOKEN_EXPIRY_WARN_S:
             expiring.append(_alert("a5", "token_expiring", peer, None, "low"))
     out_pools = pool_out_alerts(str(p["pool"]) for p in pools or [] if p.get("state") == "out")

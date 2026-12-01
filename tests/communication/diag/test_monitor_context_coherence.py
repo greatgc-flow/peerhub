@@ -123,7 +123,7 @@ def test_a_cc_estimate_is_exposed_with_its_time(tmp_path, change):
 
     assert _context_from_public_frame(tmp_path, patch_detail=patch) == {
         "occupancy_tokens": stored["last_input_tokens"], "window_tokens": stored["context_window"],
-        "percent": int(stored["context_pct"]), "source": "cc.stream.context", "observed_at": SAMPLE_AT,
+        "percent": int(stored["last_input_tokens"]) * 100 / int(stored["context_window"]), "source": "cc.stream.context", "observed_at": SAMPLE_AT,
         "window_reported_at": stored["window_reported_at"], "state": "ESTIMATED", "reason": None}
 
 

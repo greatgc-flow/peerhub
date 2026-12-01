@@ -189,9 +189,9 @@ def test_a_real_cc_ask_shows_its_estimate_in_expand_from_the_store_to_the_frame(
     (item,) = payload["groups"]["sessions"]["data"]["items"]
     assert (row["stream"], row["peer"]) == (item["stream_id"], item["peer_id"]) == ("s", "b")
     assert row["state"] == "ok" and row["started_at"] <= receipt["observed_at"] <= row["ended_at"]
-    assert item["telemetry"]["context"]["state"] == "ESTIMATED" and item["telemetry"]["context"]["percent"] == 2
+    assert item["telemetry"]["context"]["state"] == "ESTIMATED" and item["telemetry"]["context"]["percent"] == 25_848 * 100 / 1_000_000
     # #412: the ask row carries the session of its stream, read in the activity statement (not the SESSIONS sample)
-    assert row["session"]["generation"] == item["generation"] and row["session"]["context"]["percent"] == 2
+    assert row["session"]["generation"] == item["generation"] and row["session"]["context"]["percent"] == 25_848 * 100 / 1_000_000
     assert row["session"]["provider"] == "cc" and row["session"]["context"]["state"] == "ESTIMATED"
     lines = expanded(payload, width=160)
     ended = part(lines, "RECENT ", ("LEADS ",))

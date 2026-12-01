@@ -189,7 +189,7 @@ def test_rich_grouped_view_is_visual_and_never_dumps_json(frame):
         assert group_label in rendered
     assert "OVERVIEW [" not in rendered
     assert "cx.standard" in rendered
-    assert "75.0%" in rendered  # LEFT_DECIMALS: the monitor shows remaining quota to one decimal
+    assert "75.0%" in rendered  # LEFT_DECIMALS: the monitor shows remaining quota to up to two decimals
     assert "PACE(pp)" in rendered.split("QUOTA [")[1] and "30s" in rendered  # C1/G
     assert "SAFE" not in rendered and "[█" not in rendered  # no upper-case state and no 8-cell bar in the rich view
     assert "█" in rendered and "░" in rendered
@@ -641,7 +641,7 @@ def test_capacity_rows_stay_contiguous_under_capacity_heading_and_usage_fallback
 
     # Contiguous inside QUOTA before RUNTIME and STORE
     assert cap_idx < first_pool_idx < second_pool_idx < runtime_idx < store_idx
-    # 100% remaining has full # bar; 0% remaining has empty . bar (LEFT to one decimal)
+    # 100% remaining has full # bar; 0% remaining has empty . bar (LEFT to up to two decimals)
     assert "100.0%" in rendered and " 0.0%" in rendered
     assert "FAMILY" in rendered  # M5
     assert "2h05m" in rendered
@@ -871,8 +871,8 @@ def _frame(remaining, credits=None):
             "groups": {"capacity": {"status": "OK", "data": data}}}
 
 
-@pytest.mark.parametrize("remaining, shown", [(0.000001, "<0.1%"), (0.0009, "<0.1%"), (0.001, "0.1%"),
-                                             (0.0049, "0.5%"), (0.005, "0.5%"),
+@pytest.mark.parametrize("remaining, shown", [(0.000001, "<0.01%"), (0.0009, "0.09%"), (0.001, "0.1%"),
+                                             (0.0049, "0.49%"), (0.005, "0.5%"),
                                              (0.0, "0.0%"), (0.01, "1.0%"), (1.0, "100.0%")])
 def test_less_than_one_percent_is_never_shown_as_zero(remaining, shown):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
@@ -884,8 +884,8 @@ def test_less_than_one_percent_is_never_shown_as_zero(remaining, shown):
     assert pools[5].rstrip("!") == detail[5].rstrip("!") == shown
 
 
-@pytest.mark.parametrize("remaining,shown", [(0.0, "0.0%"), (0.000001, "<0.1%"), (0.0009, "<0.1%"),
-                                           (0.001, "0.1%"), (0.0049, "0.5%"), (1.0, "100.0%")])
+@pytest.mark.parametrize("remaining,shown", [(0.0, "0.0%"), (0.000001, "<0.01%"), (0.0009, "0.09%"),
+                                           (0.001, "0.1%"), (0.0049, "0.49%"), (1.0, "100.0%")])
 @pytest.mark.parametrize("width", [40, 80, 120])
 @pytest.mark.parametrize("unicode_mode", [False, True])
 def test_peer_and_capacity_remainders_agree_without_changing_raw_frame(remaining, shown, width, unicode_mode):
@@ -894,7 +894,7 @@ def test_peer_and_capacity_remainders_agree_without_changing_raw_frame(remaining
 
     frame = _frame(remaining)
     peer_group = {"data": {"peers": [{"peer_id": "ag", "quota": {
-        "state": "MEASURED", "remaining_fraction": remaining, "percent": round(remaining * 100),
+        "state": "MEASURED", "remaining_fraction": remaining, "percent": remaining * 100,
     }}]}}
     frame["groups"]["peers"] = peer_group
     before = copy.deepcopy(frame)

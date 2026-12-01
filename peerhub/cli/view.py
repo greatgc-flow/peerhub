@@ -10,7 +10,7 @@ from peerhub._console import ellipsize, pad_cell, visible_len
 from peerhub.cli.quota_format import (
     forecast_duration as _forecast_duration,
     format_exhaust_reset,
-    format_percent,
+    format_left_percent,
     format_pool_left,
     format_pool_pace,
     fraction_bar as bar,
@@ -82,16 +82,18 @@ def _quota_table(rows: list[QuotaRow], width: int, *,
     pool_w = max(5, max((visible_len(r.pool) for r in rows), default=5))
     reset_w = max(5, max((visible_len("-" if r.na else human_duration(r.left)) for r in rows), default=5))
     fresh_w = max(5, max((visible_len(_badge(r)) for r in rows), default=5))
+    left_w = max(4, max((len(format_left_percent(r.left_fraction, min_decimals=0))
+                         for r in rows if r.left_fraction is not None and not r.na), default=0))
     def prefix(peer: str, pool: str, usage: str, left: str, pace: str, reset: str) -> str:
         return (pad_cell(peer, peer_w) + " " + pad_cell(pool, pool_w) + " " +
-                f"{usage:<{cells + 2}} {left:>4} {pace:>8} " + pad_cell(reset, reset_w) + " ")
+                f"{usage:<{cells + 2}} {left:>{left_w}} {pace:>8} " + pad_cell(reset, reset_w) + " ")
     head_lead = prefix("PEER", "POOL", "USAGE-bar", "LEFT", "PACE(pp)", "RESET")
     forecast_w = max(0, width - visible_len(head_lead) - fresh_w - 1)
     head = head_lead + pad_cell(ellipsize("FORECAST", forecast_w, False), forecast_w) + " FRESH"
     out = [head]
     for row in rows:
         body = "-" * cells if row.na else bar(row.left_fraction, cells, False)
-        left = "-" if row.na else ("?" if row.left_fraction is None else format_percent(row.left_fraction, show_tiny=False))
+        left = "-" if row.na else ("?" if row.left_fraction is None else format_left_percent(row.left_fraction, min_decimals=0))
         pace = "-" if row.na else ("?" if row.diff is None else format_pace(row.diff))
         reset = "-" if row.na else human_duration(row.left)
         lead = prefix(row.peer, row.pool, f"[{body}]", left, pace, reset)
@@ -108,7 +110,7 @@ PLAN_EARLY_TAG = "!early"
 
 
 def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> str:
-    left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode)
+    left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode, min_decimals=0)
     pace = format_pool_pace(health["pace_pt"], unicode=unicode)
     exh, reset = health["exhaust_in_seconds"], health["reset_in_seconds"]
     exh_text, _, reset_text = format_exhaust_reset(health, unicode=unicode).partition("/")
@@ -174,7 +176,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
                     label += f" ({strip_controls(row['reason'])}" + (", LEFT 0%)" if health["left_pct"] == 0 else ")")
             if group == "rest":
                 effective_left = health["left_pct"]
-                label += " " + (format_percent(effective_left / 100) if effective_left is not None else "LEFT unknown")
+                label += " " + (format_left_percent(effective_left / 100, min_decimals=0) if effective_left is not None else "LEFT unknown")
                 if row["binding"] not in (pool, parent):
                     label += f" (gate: {row['binding']})"
                 if row["fast"]:

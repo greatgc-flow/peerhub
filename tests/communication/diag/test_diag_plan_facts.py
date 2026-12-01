@@ -328,7 +328,7 @@ def test_limited_child_budget_uses_effective_left_and_nearer_reset():
     assert f"cc {child_pool}" in next(line for line in text.splitlines() if line.startswith("rest:"))
     hrs = own["health"]["effective_reset_in_seconds"] / HOUR
     assert effective["left_pct"] < own["left_pct"]
-    assert own["target_pct_per_hour"] == round(own["left_pct"] / hrs, 2)
+    assert own["target_pct_per_hour"] == pytest.approx(own["left_pct"] / hrs)
     child_label = next(label for label in text.splitlines() if label.startswith("rest:")).split(f"cc {child_pool} ")[1]
     assert child_label == f"7% limited by {parent_pool}" and own["action"] == "rest"
 

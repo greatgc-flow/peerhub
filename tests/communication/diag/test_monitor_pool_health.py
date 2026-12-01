@@ -78,10 +78,10 @@ def test_cross_view_health_equivalence() -> None:
     json_rows = {row["pool"]: row for row in rows}
     def decision_line(pool):
         return next(line for line in plan.splitlines() if pool in line)
-    # diag --plan keeps whole percent; the monitor shows LEFT with LEFT_DECIMALS places
+    # Both text views preserve up to two places; the monitor retains one decimal.
     monitor_lefts = (format_left_percent(0), format_left_percent(0), "—", f"{format_left_percent(.004)}!")
     for item, name, state, left, monitor_left in zip(items, (parent, child, expired, tiny),
-                                                     ("out", "blocked", "reset", "low"), ("0%", "0%", "—", "<1%!"),
+                                                     ("out", "blocked", "reset", "low"), ("0%", "0%", "—", "0.4%!"),
                                                      monitor_lefts):
         row = json_rows[name]
         effective = row["health"]
@@ -96,7 +96,7 @@ def test_cross_view_health_equivalence() -> None:
             (row["exhaust_margin_seconds"], facts["exhaust_margin_seconds"]),
             (effective["effective_reset_in_seconds"], facts["reset_in_seconds"]),
         ):
-            assert actual == (None if expected is None else round(expected, 2))
+            assert actual == expected
         exhaust_cell = monitor_format.format_exhaust_reset(facts)
         margin_cell = monitor_format.format_exhaust_margin(facts["exhaust_margin_seconds"])
         line = decision_line(name)
@@ -116,7 +116,7 @@ def test_cross_view_health_equivalence() -> None:
     assert child_json["left_pct"] == child_json["own_left_pct"] == CHILD_LEFT * 100
     assert child_json["pace_pt"] != child_json["health"]["effective_pace_pt"]
     assert child_json["resets_in_seconds"] != child_json["health"]["effective_reset_in_seconds"]
-    assert child_json["target_pct_per_hour"] == round(CHILD_LEFT * 100 / (child_json["resets_in_seconds"] / HOUR), 2)
+    assert child_json["target_pct_per_hour"] == pytest.approx(CHILD_LEFT * 100 / (child_json["resets_in_seconds"] / HOUR))
     assert child_json["action"] == "blocked" and child_json["binding"] == parent
     assert child_json["reason"] == f"gate: {parent} out"
     assert f"{child} LEFT 0% limited by {parent}" in decision_line(child)
@@ -189,7 +189,7 @@ def test_early_burn_forecast_matches_monitor_and_plan() -> None:
     pools: Any = plan_data(report, {})["pools"]
     [row] = pools
     assert row["exhaust_before_reset"]
-    assert row["exhaust_margin_seconds"] == round(elapsed / .53 - WEEK, 2)
+    assert row["exhaust_margin_seconds"] == pytest.approx(elapsed / .53 - WEEK)
 
 
 def test_profile_added_in_models_toml_appears_in_both_family_cells(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -32,7 +32,7 @@ class ResourceSample:
     def facts(self) -> dict[str, Any]:
         ram = None if self.ram_available_bytes is None else self.ram_available_bytes / _GB
         return {
-            "ram_free_gb": None if ram is None else round(ram, 1),
+            "ram_free_gb": ram,
             "ram_min_gb": MIN_FREE_RAM_GB,
             "ram_ok": None if ram is None else ram >= MIN_FREE_RAM_GB,
             "cpu_busy_pct": self.cpu_busy_pct,

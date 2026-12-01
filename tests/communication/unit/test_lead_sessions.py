@@ -644,7 +644,7 @@ def test_a_confirmed_file_in_another_folder_replaces_an_unconfirmed_row_and_none
     write_catalog(a, [window("claude-fable-5-2", 1_000_000)])
     write_session(b, pid=2)  # no transcript and no catalog: every transcript field of this row is None
     old, alone = one([a]), one([b])
-    assert old["alive"] is None and old["title"] == "Old title" and old["context_pct"] == 0
+    assert old["alive"] is None and old["title"] == "Old title" and old["context_pct"] == 1110 * 100 / 1_000_000
     assert alone["alive"] is True and alone["context_tokens"] is None and alone["title"] is None
     assert read([b, a] if confirmed_first else [a, b]) == ([alone], clean_read())
 
@@ -882,7 +882,7 @@ def test_the_session_fields(tmp_path: Path):
         "key": digest, "id": digest[:8], "tool": "cc", "pid": 4242, "alive": True, "entry": "cli",
         "name": "docs-site-5a", "folder": "docs-site", "cwd": "D:/work/docs-site", "state": None,
         "state_since": NOW - 100, "started_at": STARTED, "version": "2.1.323", "active_at": NOW - 60,
-        "model": "claude-fable-5-2", "context_tokens": 1110, "context_window": 1_000_000, "context_pct": 0,
+        "model": "claude-fable-5-2", "context_tokens": 1110, "context_window": 1_000_000, "context_pct": 1110 * 100 / 1_000_000,
         "context_at": iso("2026-11-15T00:08:28Z"), "title": None, "prompt_line": None, "said_line": "Done."}
 
 
@@ -906,7 +906,7 @@ def test_the_newest_catalog_file_wins(tmp_path: Path):
     write_catalog(tmp_path, [window("claude-fable-5-2", 4_000)], name="new-cc.json", age=1)
     (tmp_path / "cache" / "model-catalog" / "notes.txt").write_text("{}", encoding="utf-8")
     session = one([tmp_path])
-    assert session["context_window"] == 4_000 and session["context_pct"] == 27
+    assert session["context_window"] == 4_000 and session["context_pct"] == 1110 * 100 / 4_000
 
 
 @pytest.mark.parametrize("value", [True, 0, -5, "1000000", 1e6, None])
@@ -919,13 +919,12 @@ def test_window_values_that_are_not_positive_ints_are_rejected(tmp_path: Path, v
     assert session["context_window"] is None and session["context_pct"] is None and session["context_tokens"] == 1110
 
 
-@pytest.mark.parametrize(("tokens", "size", "pct"), [(1110, 1_000_000, 0), (1110, 1111, 99), (1110, 1110, 100),
-                                                      (1110, 555, 100), (1110, 1387, 80)])
-def test_the_percentage_floors_and_caps_at_one_hundred(tmp_path: Path, tokens: int, size: int, pct: int):
+@pytest.mark.parametrize("size", [1_000_000, 1111, 1110, 555, 1387])
+def test_the_percentage_preserves_precision_and_caps_at_one_hundred(tmp_path: Path, size: int):
     write_session(tmp_path)
     write_transcript(tmp_path, [assistant()])
     write_catalog(tmp_path, [window("claude-fable-5-2", size)])
-    assert one([tmp_path])["context_pct"] == pct
+    assert one([tmp_path])["context_pct"] == min(100, 1110 * 100 / size)
 
 
 def test_an_unknown_model_has_no_window(tmp_path: Path):

@@ -39,7 +39,7 @@ def test_ram_unknown_and_low_and_checks_before_display_rounding():
     unknown = L.load_snapshot({}, L.ResourceSample())
     assert unknown["ram_free_gb"] is None and unknown["ram_ok"] is None
     low = L.load_snapshot({}, L.ResourceSample(L.MIN_FREE_RAM_GB * L._GB - 1))
-    assert low["ram_free_gb"] == L.MIN_FREE_RAM_GB and low["ram_ok"] is False
+    assert low["ram_free_gb"] == (L.MIN_FREE_RAM_GB * L._GB - 1) / L._GB and low["ram_ok"] is False
 
 
 def test_format_line_is_one_short_line():

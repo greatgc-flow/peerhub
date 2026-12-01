@@ -131,6 +131,30 @@ def test_pool_states_and_min_quota():
     assert monitor_quota.min_quota([]) is None
 
 
+def test_min_quota_compares_raw_sub_percent_reserves_instead_of_display_ties():
+    from peerhub.cli.monitor_format import display_min_quota
+
+    fractions = [("ag", "3P-7D", 0.0000121), ("cx", "X-7D", 0.0000119)]
+    observations = [{"peer_id": peer, "kind": "quota", "pool_ref": f"{peer}:{pool}",
+                     "state": "MEASURED", "measurements": {"remaining_fraction": fraction},
+                     "reset_in_seconds": 3600.0} for peer, pool, fraction in fractions]
+    pools = monitor_quota.pool_states(observations)
+    rows = [{"peer": peer, "pool": pool, "remaining": fraction, "state": "low", "aged": False}
+            for peer, pool, fraction in fractions]
+    expected = {"pool": "cx X-7D", "left_pct": fractions[1][2] * 100, "state": "low", "aged": False}
+    assert monitor_quota.min_quota(pools) == display_min_quota(rows) == expected
+    assert all(p["left_pct"] > 0 for p in pools)
+    assert not alerts(pools=pools)
+    for _, _, fraction in fractions:
+        item = {"pool_ref": "cx:X-7D", "state": "MEASURED",
+                "measurements": {"remaining_fraction": fraction}}
+        for mapping in (None, ["X-7D"]):
+            summary = monitor_quota.peer_quota([item], mapping, has_session=True)
+            assert summary is not None
+            assert summary["remaining_fraction"] == fraction
+            assert summary["percent"] == fraction * 100
+
+
 def test_two_sample_rule_reads_the_counts_of_the_human_path():
     item = {"observation_id": "x", "peer_id": "cx", "kind": "quota", "pool_ref": "cx:X-7D", "state": "MEASURED",
             "measurements": {"remaining_fraction": 0.42}, "projection": {"state": "threat"}, "reset_in_seconds": 100.0}
@@ -161,7 +185,7 @@ def test_stale_pools_are_aged_with_their_last_known_value_and_never_out_low_or_f
 def test_min_quota_of_a_stale_pool_shows_the_view_precedence(fraction, projection, samples, shown):
     item = {**stale("ag", "3P-7D", "o1"), "projection": projection, "projection_samples": samples}
     pools = monitor_quota.pool_states([item], {"o1": (fraction, None)}, NOW)
-    assert monitor_quota.min_quota(pools) == {"pool": "ag 3P-7D", "left_pct": round(fraction * 100), "state": shown, "aged": True}
+    assert monitor_quota.min_quota(pools) == {"pool": "ag 3P-7D", "left_pct": fraction * 100, "state": shown, "aged": True}
     assert pools[0]["state"] == "aged" and alerts(pools=pools) == []
 
 
@@ -249,7 +273,7 @@ def test_stale_value_is_the_checked_fraction_not_one_minus_used(tmp_path, fracti
     from tests.communication.harness.observation import T0
     out = mrm.render_monitor_frame(_quota_store(tmp_path, fraction).db_path, ["capacity"], read_at=T0 + 300)
     fresh = mrm.render_monitor_frame(_quota_store(tmp_path / "f", fraction).db_path, ["capacity"], read_at=T0 + 10)
-    assert out["min_quota"]["left_pct"] == fresh["min_quota"]["left_pct"] == round(fraction * 100)
+    assert out["min_quota"]["left_pct"] == fresh["min_quota"]["left_pct"] == fraction * 100
 
 
 @pytest.mark.parametrize("captures,shown", [(2, "fast"), (1, "ok")])
@@ -294,7 +318,7 @@ def test_a_malformed_older_sample_does_not_abort_the_human_export(tmp_path, has_
     assert item["last_measurements"] == {"remaining_fraction": fraction, **anchors}
     assert item["projection_samples"] == expected_samples
     assert out["errors"] == {} and out["min_quota"] == plain["min_quota"] == {
-        "pool": "cx X-7D", "left_pct": round(fraction * 100), "state": "ok", "aged": False}
+        "pool": "cx X-7D", "left_pct": fraction * 100, "state": "ok", "aged": False}
 
 
 def test_fresh_frame_reads_capacity_and_alerts_on_an_out_pool(tmp_path):
