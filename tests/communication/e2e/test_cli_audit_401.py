@@ -103,7 +103,11 @@ def test_help_profile_check_ok_and_uppercase_list_headers(tmp_path, monkeypatch,
     check_help = " ".join(capsys.readouterr().out.split())
     assert "Compare configured profile model IDs" in check_help
 
-    monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: None)
+    from peerhub.extensions.adapters.profiles import list_profiles
+
+    monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: {
+        p["fields"]["model"]["value"] for p in list_profiles(workspace) if p["profile"].startswith(provider + ".")
+    })
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2099-01-01T00:00:00Z", "stale": False} for p in profiles
     ])

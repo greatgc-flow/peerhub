@@ -59,6 +59,24 @@ def test_model_ping_exact_model_mismatch_fails(no_profiles, monkeypatch, capsys)
     assert "FAIL" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("effort", [None, "low", "high", "xhigh"])
+def test_ag_ping_forwards_the_requested_effort(tmp_path, monkeypatch, effort):
+    calls = []
+
+    def run(argv, cwd):
+        calls.append(argv)
+        (cwd / "agy.log").write_text("selected model gemini-4-neon-high", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"status": "SUCCESS", "response": "PONG"}), "")
+
+    monkeypatch.setattr(model_ping, "_run", run)
+    assert model_ping.ping_ag("gemini-4-neon-high", effort, tmp_path)[0]
+    argv, = calls
+    if effort is None:
+        assert "--effort" not in argv
+    else:
+        assert argv[argv.index("--effort") + 1] == effort
+
+
 @pytest.mark.parametrize("argv", [["--model", "m"], ["--model", "m", "--peer", "cc", "cc.standard"], ["--peer", "cc", "--effort", "high"]])
 def test_model_ping_model_option_validation(argv, no_profiles, monkeypatch, capsys):
     monkeypatch.setattr(model_ping, "PINGS", {"cc": lambda *a: pytest.fail("must not call CLI")})

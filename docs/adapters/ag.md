@@ -27,7 +27,7 @@ binding into CLI flags; it does not contain model-selection policy.
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
 `peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model (agy log), not the effort. Each profile has an evidence card: `peerhub explain ag.<profile>`.
 
-`ag.argon` selects `gemini-4-argon-medium` and draws from the shared Gemini quota. `ag.carbon` (opt-in, 0.28.4) selects `gemini-4-carbon-medium`: 100/100 on the hard benchmark like `-high`, but about 6 minutes per task; its G-pool draw was measured by quota drop.
+The direct Argon profile `ag.argon` was retired in 0.30.1 after agy rejected its model. Choose `ag.neon` or `ag.carbon` explicitly for a replacement task. Orchestrator (Argon) is a separate vendor selection with fixed effort. The [live check](../model-profiles/live-check-2026-12-01.md) records the catalog and probe results. `ag.carbon` scored 100/100 on the hard benchmark at medium and high, taking about six minutes per task. Its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared
 pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Registry completeness does
 not integrate arbitrary model selections into monitor/readiness. Unverified pool
@@ -44,8 +44,8 @@ native resume uses `--conversation SESSION_ID` for continuing asks by default.
 
 | Pool | What the provider reports |
 |---|---|
-| `G-7D` | Gemini Models weekly quota, shared by Flash and Argon. |
-| `G-5H` | Gemini Models five-hour quota, shared by Flash and Argon. |
+| `G-7D` | Gemini Models weekly quota. |
+| `G-5H` | Gemini Models five-hour quota. |
 | `3P-7D` | Claude and GPT models weekly quota. |
 | `3P-5H` | Claude and GPT models five-hour quota, reported as disabled in the 2026-11-24 check. |
 | `A-7D` | Legacy Argon weekly bucket. A complete report that omits it shows `n/a`. |

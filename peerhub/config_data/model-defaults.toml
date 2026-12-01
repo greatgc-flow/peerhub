@@ -7,12 +7,12 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-11-29.1"
-observed_at = "2026-11-29"
+defaults_revision = "2026-12-01.1"
+observed_at = "2026-12-01"
 
 [observed_versions]
 ag = "1.5.20"
-cc = "2.1.332"
+cc = "2.1.333"
 cx = "0.172.0"
 
 [stream_budget]
@@ -22,8 +22,8 @@ resumed_turns = 12
 selection_mode = "pinned"
 model = "gpt-6-luna"
 reasoning_effort = "low"
-source = "cli:codex debug models@0.172.0 2026-11-27"
-checked = "2026-11-27"
+source = "cli:codex debug models@0.172.0 2026-12-01"
+checked = "2026-12-01"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "cheap triage, text edits, simple checks"
@@ -36,8 +36,8 @@ card_checked = "2026-11-27"
 selection_mode = "pinned"
 model = "gpt-6.2-sol"
 reasoning_effort = "high"
-source = "cli:codex debug models@0.172.0 2026-11-27"
-checked = "2026-11-27"
+source = "cli:codex debug models@0.172.0 2026-12-01"
+checked = "2026-12-01"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "implementation and diff review under an enforced sandbox"
@@ -56,8 +56,8 @@ card_checked = "2026-11-27"
 alias_of = "cx.effort"
 effort_override = "xhigh"
 suggest = false
-source = "cli:codex debug models@0.172.0 2026-11-27"
-checked = "2026-11-27"
+source = "cli:codex debug models@0.172.0 2026-12-01"
+checked = "2026-12-01"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "deliberate escalation: hard review and debugging"
@@ -71,8 +71,8 @@ card_checked = "2026-11-27"
 selection_mode = "pinned"
 model = "gpt-6.2-astra"
 reasoning_effort = "high"
-source = "cli:codex debug models@0.172.0 2026-11-27"
-checked = "2026-11-27"
+source = "cli:codex debug models@0.172.0 2026-12-01"
+checked = "2026-12-01"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "opt-in top tier for the hardest cx tasks"
@@ -84,8 +84,8 @@ card_checked = "2026-11-27"
 [profiles."cc.standard"]
 selection_mode = "pinned"
 model = "claude-haiku-5-5"
-source = "known-id:claude --help aliases@2.1.332 2026-11-25"
-checked = "2026-11-18"
+source = "known-id:claude --help aliases@2.1.333 2026-12-01"
+checked = "2026-12-01"
 pools = ["C-5H", "C-7D"]
 pools_source = "unverified"
 use_for = "cheap triage, short summaries, simple lookups, self-contained code"
@@ -98,8 +98,8 @@ card_checked = "2026-11-18"
 selection_mode = "pinned"
 model = "claude-sonnet-5-5"
 reasoning_effort = "high"
-source = "known-id:claude --help aliases@2.1.332 2026-11-25"
-checked = "2026-11-18"
+source = "known-id:claude --help aliases@2.1.333 2026-12-01"
+checked = "2026-12-01"
 pools = ["C-5H", "C-7D"]
 pools_source = "unverified"
 use_for = "daily implementation, multi-file edits in the -w workspace"
@@ -113,8 +113,8 @@ selection_mode = "pinned"
 model = "claude-opus-5-5"
 reasoning_effort = "high"
 suggest = false
-source = "known-id:claude --help aliases@2.1.332 2026-11-25"
-checked = "2026-11-18"
+source = "known-id:claude --help aliases@2.1.333 2026-12-01"
+checked = "2026-12-01"
 pools = ["C-5H", "C-7D"]
 pools_source = "unverified"
 use_for = "design review, hard debugging, final verification"
@@ -129,8 +129,8 @@ card_checked = "2026-11-18"
 selection_mode = "pinned"
 model = "claude-fable-5-2"
 reasoning_effort = "high"
-source = "known-id:claude --help aliases@2.1.332 2026-11-25"
-checked = "2026-11-18"
+source = "known-id:claude --help aliases@2.1.333 2026-12-01"
+checked = "2026-12-01"
 pools = ["F-7D", "C-7D"]
 pools_source = "claude /usage weekly_scoped_shares (claude 2.1.322, 2026-11-10, #334)"
 use_for = "opt-in top tier: hardest reasoning while its pool has room"
@@ -141,35 +141,35 @@ card_checked = "2026-11-18"
 
 [profiles."ag.standard"]
 selection_mode = "pinned"
-model = "gemini-3.8-flash-low"
-source = "cli:agy.exe models@1.5.20 2026-11-29"
-checked = "2026-11-27"
+model = "gemini-4-neon-low"
+source = "cli:agy.exe models@1.5.20 2026-12-01"
+checked = "2026-12-01"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "small cheap drafts with all content inlined"
-avoid_for = "un-inlined file context; lists over ~25 items"
-traits = ["broke down at 25-150 items", "verify its claims", "hard 95/100, regex 111/115"]
-evidence = ["ag-bulk-profile-heuristics", "ag-recipe", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
-card_checked = "2026-11-27"
+use_for = "short read-only reviews, votes and lookups"
+avoid_for = "tasks requiring shell commands or writes in plan mode"
+traits = ["PONG and CLI-selected Neon Low verified", "pool mapping unverified"]
+evidence = ["docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+card_checked = "2026-12-01"
 
 [profiles."ag.effort"]
 selection_mode = "pinned"
-model = "gemini-3.8-flash-high"
+model = "gemini-4-neon-medium"
 suggest = false
-source = "cli:agy.exe models@1.5.20 2026-11-29"
-checked = "2026-11-27"
+source = "cli:agy.exe models@1.5.20 2026-12-01"
+checked = "2026-12-01"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "long drafts with the content inlined"
-avoid_for = "short votes (measured 25k hidden output); tool tasks; latency-bound work"
-traits = ["no write sandbox (#140)", "empty replies possible", "hard 100, regex 101; ~14-19x std time"]
-evidence = ["ag-recipe", "ag-bulk-profile-heuristics", "#299", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
-card_checked = "2026-11-27"
+use_for = "read-only analysis with the material inlined"
+avoid_for = "tasks requiring shell commands or writes in plan mode"
+traits = ["hard benchmark: 98/100 (one run)", "pool mapping unverified"]
+evidence = ["docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+card_checked = "2026-12-01"
 
 [profiles."ag.deepthink"]
 selection_mode = "pinned"
 model = "claude-sonnet-5-5-high"
-source = "cli:agy.exe models@1.5.20 2026-11-29"
+source = "cli:agy.exe models@1.5.20 2026-12-01"
 checked = "2026-11-27"
 pools = ["3P-5H", "3P-7D"]
 pools_source = "unverified"
@@ -179,24 +179,11 @@ traits = ["Claude Sonnet 5.5 high via agy", "no write sandbox (#140)"]
 evidence = ["ag-recipe", "docs/history/quota-efficiency-2026-11-10.md"]
 card_checked = "2026-11-27"
 
-[profiles."ag.argon"]
-selection_mode = "pinned"
-model = "gemini-4-argon-medium"
-source = "cli:agy.exe models@1.5.20 2026-11-29"  # benchmark tie rule kept medium: docs/benchmarks/profiles-2026-11-08.md
-checked = "2026-11-27"
-pools = ["G-5H", "G-7D"]
-pools_source = "agy /usage groups (agy 1.5.16) + ping measurement 2026-11-24"
-use_for = "opt-in top tier for hard reasoning on ag"
-avoid_for = "tool use (empty replies after tools, #195)"
-traits = ["45/45 at medium; high slower", "empty reply after tool use (#195)", "shares Gemini quota with Flash"]
-evidence = ["docs/benchmarks/profiles-2026-11-08.md", "#195", "ag-recipe", "docs/adapters/ag.md"]
-card_checked = "2026-11-27"
-
 [profiles."ag.neon"]
 selection_mode = "pinned"
 model = "gemini-4-neon-high"
-source = "cli:agy.exe models@1.5.20 2026-11-29"
-checked = "2026-11-27"
+source = "cli:agy.exe models@1.5.20 2026-12-01"
+checked = "2026-12-01"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 use_for = "opt-in strong reasoning on ag from the G pool"
@@ -208,8 +195,8 @@ card_checked = "2026-11-27"
 [profiles."ag.carbon"]
 selection_mode = "pinned"
 model = "gemini-4-carbon-medium"
-source = "cli:agy.exe models@1.5.20 2026-11-29"
-checked = "2026-11-29"
+source = "cli:agy.exe models@1.5.20 2026-12-01"
+checked = "2026-12-01"
 pools = ["G-5H", "G-7D"]
 pools_source = "agy /usage G-pool drop (agy 1.5.20) over two hard runs 2026-11-29; 3P unchanged"
 use_for = "opt-in careful reasoning on ag from the G pool when a slow reply is fine"
@@ -322,38 +309,6 @@ traits = ["4 of 4 calls answered; no API benchmark", "32,000 output tokens incl.
 evidence = ["#381"]
 card_checked = "2026-11-16"
 
-[exact_model_pools."gemini-4-argon-low"]
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-11-24"
-note = "Pools inferred from the measured Argon Medium variant."
-
-[exact_model_pools."gemini-4-argon-medium"]
-pools = ["G-5H", "G-7D"]
-pools_source = "agy /usage groups (agy 1.5.16) + ping measurement 2026-11-24"
-checked = "2026-11-24"
-
-[exact_model_pools."gemini-4-argon-high"]
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-11-24"
-note = "Pools inferred from the measured Argon Medium variant."
-
-[exact_model_pools."gemini-3.8-flash-low"]
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-10-20"
-
-[exact_model_pools."gemini-3.8-flash-medium"]
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-10-20"
-
-[exact_model_pools."gemini-3.8-flash-high"]
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-10-20"
-
 [exact_model_pools."claude-opus-5-5-low"]
 pools = ["3P-5H", "3P-7D"]
 pools_source = "unverified"
@@ -384,11 +339,6 @@ pools = ["3P-5H", "3P-7D"]
 pools_source = "unverified"
 checked = "2026-10-20"
 
-[exact_model_pools."gpt-oss-120b-medium"]
-pools = ["3P-5H", "3P-7D"]
-pools_source = "unverified"
-checked = "2026-10-20"
-
 [exact_model_pools."gemini-4-hydrogen-low"]
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
@@ -407,12 +357,6 @@ pools_source = "unverified"
 checked = "2026-11-18"
 note = "gemini-4-hydrogen-high 2026-11-13, one run each: hard (integer interpreter) 100/100 in 97 s, top (regex matcher) 18/115 in 252 s; pools inferred from agy 1.5.7 /usage group 'Gemini Models: Gemini Flash, Gemini Pro' (hydrogen is not named; not Argon, not Claude/GPT); no profile until a second run of each, a top run >= 100/115 and an idle-account /usage pool attribution"
 
-[exact_model_pools."gemini-pro-orchestrator-g1-pro"]
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-checked = "2026-11-18"
-note = "Scored 100/100 on the hard benchmark 2026-11-18 (one run). Catalog no longer lists this slug; Gemini pools are inferred."
-
 [exact_model_pools."gemini-4-hydrogen-xhigh"]
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
@@ -423,31 +367,31 @@ note = "inferred from the -high run; gemini-4-hydrogen-high 2026-11-13, one run 
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 checked = "2026-11-20"
-note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group; no profile yet"
+note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group"
 
 [exact_model_pools."gemini-4-neon-medium"]
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 checked = "2026-11-20"
-note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group; no profile yet"
+note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group"
 
 [exact_model_pools."gemini-4-neon-high"]
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 checked = "2026-11-20"
-note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group; no profile yet"
+note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group"
 
 [exact_model_pools."gemini-4-neon-xhigh"]
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 checked = "2026-11-20"
-note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group; no profile yet"
+note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group"
 
 [exact_model_pools."gemini-pro-orchestrator-neon"]
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 checked = "2026-11-20"
-note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group; no profile yet"
+note = "gemini-4-neon: new in agy 1.5.13; hard benchmark 2026-11-20 (one run each): medium 98/100, high 100/100, xhigh 100/100 (383 s); pools inferred from the G-pool quota drop of the ping (G-5H/G-7D), not from an /usage group"
 
 [exact_model_pools."gemini-4-carbon-low"]
 pools = ["G-5H", "G-7D"]

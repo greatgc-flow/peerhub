@@ -99,6 +99,16 @@ def test_only_an_unsettled_started_prompt_is_a_closure_candidate():
             assert stranded(conn, "s", "p", "g") is None
 
 
+def test_abandon_refuses_missing_generation_without_creating_it(tmp_path, capsys):
+    db = tmp_path / "core.db"
+    CoreStore(db)
+    marker = tmp_path / "workspace.generation"
+    assert not marker.exists()
+    assert main(["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", "missing"]) == 2
+    assert "Cannot abandon an ask without workspace.generation" in capsys.readouterr().err
+    assert not marker.exists()
+
+
 def test_explain_names_the_explicit_closure_controls(capsys):
     assert main(["explain", "monitor", "abandon", "--json"]) == 0
     entry = json.loads(capsys.readouterr().out)

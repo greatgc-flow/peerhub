@@ -105,7 +105,11 @@ def run_profile(args: argparse.Namespace) -> int:
                     overdue = ", ".join(findings["measurement_overdue"])
                     print("Missing from installed model lists | " + (missing or "-"))
                     print("No current measurement in 30 days | " + (overdue or "-"))
-                    if not missing and not overdue:
+                    print("Catalog evidence | " + "; ".join(f"{peer} {state}" for peer, state in findings["catalog_status"].items()))
+                    unknown = [peer for peer, state in findings["catalog_status"].items() if state == "UNKNOWN"]
+                    if unknown:
+                        print("PARTIAL: model catalog unavailable for " + ", ".join(unknown))
+                    elif not missing and not overdue:
                         print(f"OK: {len(profiles)} profiles checked; no missing models or overdue measurements.")
                 return 0
             excluded = dispatch_exclusions(workspace)

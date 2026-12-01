@@ -79,15 +79,26 @@ def test_every_profile_model_is_registered_or_peer_scoped():
             assert p["pools"] == registry[p["model"]]["pools"], pid
 
 
-def test_argon_profile_and_exact_models_share_the_gemini_quota():
+def test_neon_profiles_and_exact_models_share_the_gemini_quota():
     profiles = packaged_profiles()
-    argon = profiles["ag.argon"]
+    neon = profiles["ag.neon"]
     gemini_pools = profiles["ag.standard"]["pools"]
-    assert argon["pools"] == gemini_pools
-    argon_family = argon["model"].rsplit("-", 1)[0]
+    assert neon["pools"] == profiles["ag.effort"]["pools"] == gemini_pools
+    neon_family = neon["model"].rsplit("-", 1)[0]
     for model, entry in TOML["exact_model_pools"].items():
-        if model.startswith(f"{argon_family}-"):
+        if model.startswith(f"{neon_family}-"):
             assert entry["pools"] == gemini_pools, model
+
+
+def test_retired_direct_argon_does_not_resolve_or_hide_orchestrator(tmp_path, monkeypatch):
+    from peerhub.extensions.adapters.profiles import resolve_profile
+
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "empty"))
+    with pytest.raises(ValueError, match="unknown model profile"):
+        resolve_profile("ag", "ag.argon", tmp_path)
+    registry = TOML["exact_model_pools"]
+    assert not any(model.startswith("gemini-4-argon-") for model in registry)
+    assert "gemini-pro-orchestrator-argon" in registry
 
 
 def test_profile_source_matches_recipe_command_and_observation():
