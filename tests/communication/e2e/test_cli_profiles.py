@@ -97,7 +97,7 @@ def test_profile_list_is_read_only_and_lists_packaged_profiles(tmp_path, capsys,
     assert {item["profile"] for item in data["profiles"]} == set(PACKAGED["profiles"])
     for model, entry in PACKAGED["exact_model_pools"].items():
         assert data["known_models"][model]["pools"] == entry["pools"]
-    assert data["known_models"]["gpt-oss-120b-medium"]["pools_source"] == "unverified"
+    assert data["known_models"]["gemini-4-neon-low"]["pools_source"] == "unverified"
     assert not (tmp_path / "unused.db").exists()
 
 
@@ -107,7 +107,7 @@ def test_profile_list_table_shows_known_models_and_pool_evidence(tmp_path, capsy
     out = capsys.readouterr().out
     assert "Known models (pool)" in out
     assert all(model in out for model in PACKAGED["exact_model_pools"])
-    assert "gpt-oss-120b-medium" in out and "unverified" in out
+    assert "gemini-4-neon-low" in out and "unverified" in out
 
 
 @pytest.mark.parametrize("columns", [80, 240])
