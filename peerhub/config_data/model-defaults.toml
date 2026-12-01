@@ -30,7 +30,7 @@ use_for = "cheap triage, text edits, simple checks"
 avoid_for = "arithmetic or exact computed output"
 traits = ["failed both arithmetic tasks (0/4)", "fast (~5s)", "hard 34/100, regex 110/115"]
 evidence = ["docs/benchmarks/cx-terra-2026-10-29.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
-card_checked = "2026-11-27"
+card_checked = "2026-12-01"
 
 [profiles."cx.effort"]
 selection_mode = "pinned"
@@ -44,7 +44,7 @@ use_for = "implementation and diff review under an enforced sandbox"
 avoid_for = "machine-observing checks, git commit/push, network"
 traits = ["sandbox hides other processes", "sandbox network fails; no commit", "hard 2026-11-18: 2 of 6 valid, #398"]
 evidence = ["cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md"]
-card_checked = "2026-11-27"
+card_checked = "2026-12-01"
 
 # Deprecated alias (0.25.0 plan D11): the binding comes from cx.effort (model sol) with effort xhigh. It still works and
 # prints one stderr line when an ask uses it. Optional profile keys (all four are validated by the loader):
@@ -64,7 +64,7 @@ use_for = "deliberate escalation: hard review and debugging"
 avoid_for = "quick questions (slow: 40-48s on benchmark)"
 traits = ["6.1-sol: 45/45, 40-48s", "hard 2026-11-18: 2 of 6 valid, #398"]
 evidence = ["docs/benchmarks/profiles-2026-11-08.md", "docs/model-profiles/model-profiles.json"]
-card_checked = "2026-11-27"
+card_checked = "2026-12-01"
 
 # Top tier (opt-in, never a default): measured by docs/benchmarks/profiles-2026-11-08.md (45/45 at high, ultra adds latency only).
 [profiles."cx.astra"]
@@ -79,7 +79,7 @@ use_for = "opt-in top tier for the hardest cx tasks"
 avoid_for = "routine work; ultra effort adds latency only"
 traits = ["6-astra: 45/45; ultra slower", "hard 2026-11-18: 2 of 6 valid, #398"]
 evidence = ["docs/benchmarks/profiles-2026-11-08.md"]
-card_checked = "2026-11-27"
+card_checked = "2026-12-01"
 
 [profiles."cc.standard"]
 selection_mode = "pinned"
@@ -92,7 +92,7 @@ use_for = "cheap triage, short summaries, simple lookups, self-contained code"
 avoid_for = "design decisions, code review (not benchmarked)"
 traits = ["effort: CLI default (no flag)", "no gh/git or reads outside -w", "hard 100/100/98, regex 115/115"]
 evidence = ["docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
-card_checked = "2026-11-18"
+card_checked = "2026-12-01"
 
 [profiles."cc.effort"]
 selection_mode = "pinned"
@@ -106,7 +106,7 @@ use_for = "daily implementation, multi-file edits in the -w workspace"
 avoid_for = "final design arbitration (use deepthink)"
 traits = ["no gh/git or reads outside -w", "Bash allow rules match exact strings", "hard 100 x3, regex 115/115"]
 evidence = ["docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "cc-allow-rules", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
-card_checked = "2026-11-18"
+card_checked = "2026-12-01"
 
 [profiles."cc.deepthink"]
 selection_mode = "pinned"
@@ -121,7 +121,7 @@ use_for = "design review, hard debugging, final verification"
 avoid_for = "bulk or repetitive work (scarce, slower)"
 traits = ["45/45 benchmark, 14-15s", "no gh/git or reads outside -w", "hard 100 x3, regex 115/115"]
 evidence = ["docs/benchmarks/profiles-2026-11-08.md", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
-card_checked = "2026-11-18"
+card_checked = "2026-12-01"
 
 # Top tier (opt-in, never a default). F-7D is the Fable weekly window. Fable use is also counted in the weekly
 # all-models window C-7D (claude /usage payload weekly_scoped_shares: Fable used 5% of weekly, allowance 50%; 2026-11-10, #334).
@@ -137,7 +137,7 @@ use_for = "opt-in top tier: hardest reasoning while its pool has room"
 avoid_for = "routine work; Bash-heavy headless tasks"
 traits = ["45/45, hard 100, regex 115", "one headless Bash deny (#303, 5.1)", "regex run 946s vs 5.1 169s (1 run)"]
 evidence = ["docs/benchmarks/profiles-2026-11-08.md", "#303", "cc-allow-rules", "docs/history/quota-efficiency-2026-11-10.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
-card_checked = "2026-11-18"
+card_checked = "2026-12-01"
 
 [profiles."ag.standard"]
 selection_mode = "pinned"
@@ -190,7 +190,7 @@ use_for = "opt-in strong reasoning on ag from the G pool"
 avoid_for = "tool use (follow the ag recipe: inline content, no tools)"
 traits = ["hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
 evidence = ["docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
-card_checked = "2026-11-27"
+card_checked = "2026-12-01"
 
 [profiles."ag.carbon"]
 selection_mode = "pinned"
@@ -203,7 +203,7 @@ use_for = "opt-in careful reasoning on ag from the G pool when a slow reply is f
 avoid_for = "quick checks (about 6 min per hard task); tool use (follow the ag recipe)"
 traits = ["hard 2026-11-29: 100/100 (high 100)", "slow: about 6 min per hard task", "G pool measured by quota drop"]
 evidence = ["docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
-card_checked = "2026-11-29"
+card_checked = "2026-12-01"
 
 # API peers (#378, #381): one API call per ask, paid by API credits. No quota pool, so no `pools` and no CLI version in
 # [observed_versions]. `--model` must match the pattern of its peer:

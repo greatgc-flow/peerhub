@@ -12,7 +12,7 @@ Updated: 2026-12-01
 
 ## Next (ordered)
 
-1. [#533](https://github.com/greatgc-flow/peerhub/issues/533) 0.30.0 review follow-ups (EDGE): `--peer` alias in the plan, abandon liveness and per-ask git cost, the REL-005 full-suite flake.
+1. [#533](https://github.com/greatgc-flow/peerhub/issues/533): plan peer aliases, abandon liveness, per-ask Git cost and the REL-005 flake. [#536](https://github.com/greatgc-flow/peerhub/issues/536): refusal settlement and timeout policy. [#537](https://github.com/greatgc-flow/peerhub/issues/537): task-scoped ag build/test permission design.
 2. Monitor view restructure (0.31.0): view model, column specs on one layout engine, one formatter and theme registry, fact and property tests instead of hand-pinned strings (`docs/design/monitor-view-structure-0.30.md`, draft; review first). Then the deferred view items: one QUOTA table in expand, a compact `in` cell, failed-state links.
 3. [#524](https://github.com/greatgc-flow/peerhub/issues/524) cx per-call context: needs a codex event that reports per-call usage; ag ships in 0.29.0.
 4. [#504](https://github.com/greatgc-flow/peerhub/issues/504) The agy refusal field still needs a versioned, redacted terminal sample.
