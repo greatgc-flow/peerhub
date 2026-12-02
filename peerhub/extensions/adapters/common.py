@@ -142,6 +142,10 @@ class ProviderSpec:
         """True when one decoded stream event requests a background task the headless run cannot wait for."""
         return False
 
+    def normalize_denied_actions(self, items: list[Any]) -> list[Any]:
+        """Prepare stored tool denials for a public receipt."""
+        return items
+
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         """A provider refusal of the launch itself that proves no work began (`reason`, `reset_time`, `message`),
         decided from the exited process alone; None when the output does not prove it (#536)."""

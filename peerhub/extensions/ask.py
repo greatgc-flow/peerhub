@@ -129,7 +129,8 @@ def read_replay_counts(db: Path, requests: Iterable[tuple[str, str, str]]) -> di
     return {"settled": settled, "uncertain": uncertain} if settled or uncertain else None
 
 
-def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_id: str | None = None) -> dict[str, Any]:
+def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_id: str | None = None,
+                          kind: str | None = None) -> dict[str, Any]:
     stored = json.loads(delivery["result_json"])
     refused = stored.get("task_outcome") == "NOT_EXECUTED"
     incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
@@ -163,17 +164,19 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     if delivery["certainty"] == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
         result["empty_response"] = True
         result["task_effects"] = "unverified"
-    _mark_denied_empty(result, peer_id)
+    _mark_denied_empty(result, peer_id, kind)
     return result
 
 
-def _mark_denied_empty(result: dict[str, Any], peer_id: str | None = None) -> None:
+def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
     """An empty terminal reply with denied tool actions is not a usable answer (#300).
 
     Certainty stays TERMINAL: the turn ended. Only the public status changes, so callers cannot mistake it
     for a delivered answer. Idempotent.
     """
     denied = result.get("denied_actions")
+    if isinstance(denied, list) and kind is not None and (spec := SPECS.get(kind)) is not None:
+        denied = result["denied_actions"] = spec.normalize_denied_actions(cast(list[object], denied))
     if (result.get("status") in ("delivered", "recovered_terminal") and result.get("certainty") == "TERMINAL"
             and result.get("empty_response") is True and isinstance(denied, list) and denied):
         names = ", ".join(str(n) for n in cast(list[Any], denied))
@@ -573,7 +576,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     ):
                         raise IdempotencyConflictError(f"request {rid!r} conflicts with its stored identity")
                     if settled is not None and not dry_run:
-                        replay = _read_delivery_result(conn, settled, peer_id)
+                        replay = _read_delivery_result(conn, settled, peer_id, kind)
                         replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=previous["record_id"])
                         if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
                             replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
@@ -733,7 +736,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             with closing(open_ask_snapshot(db)) as conn:
                 closed = _settled_delivery(conn, sid, peer_id, rec.record_id)
                 assert closed is not None
-                return {**_read_delivery_result(conn, closed, peer_id), "request_id": rid, "stream_id": sid,
+                return {**_read_delivery_result(conn, closed, peer_id, kind), "request_id": rid, "stream_id": sid,
                         "peer_id": peer_id, "requested_record_id": rec.record_id}
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
@@ -779,7 +782,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 conn.row_factory = sqlite3.Row
                 delivered = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result["delivery_id"],)).fetchone()
                 if delivered is not None and delivered["acked"] and delivered["result_json"] and delivered["certainty"] in ("NOT_STARTED", "STARTED", "TERMINAL"):
-                    result.update(_read_delivery_result(conn, delivered, peer_id))
+                    result.update(_read_delivery_result(conn, delivered, peer_id, kind))
                     if not terminal and not refused and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
                         result["status"] = "delivered"
         _add_scope_breach(result, expect_paths)
@@ -801,7 +804,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if result.get("certainty") == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
             result["empty_response"] = True
             result["task_effects"] = "unverified"
-        _mark_denied_empty(result, peer_id)
+        _mark_denied_empty(result, peer_id, kind)
         _mark_progress(result, rec.record_id)
         _add_stream_budget(result, db, target, workspace or Path.cwd())
         if not terminal and not refused:

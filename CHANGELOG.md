@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Report sanitized ag tool denials alongside delivered replies in JSON and text, including on replay, and update guidance for empty replies with denials (#537).
+- Require the release SHA on the first-parent history of `origin/main` and accept candidate CI evidence only from `main`.
+- Discover the nearest workspace model config from subfolders and linked worktrees, enforce its dispatch exclusions, and show the config paths and existence in `diag --plan --json` (#533).
+
 ## [0.30.3] - 2026-12-03
 
 - `render_model_profiles --check` compares content, not line endings, so a Windows CRLF checkout is not reported stale; generated profile views are pinned to LF in `.gitattributes`.

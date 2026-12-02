@@ -26,9 +26,12 @@ packaged defaults (highest priority first):
 
 | Layer | File |
 |---|---|
-| Workspace | `<workspace>/.peerhub/config/models.toml` |
+| Workspace | Nearest `.peerhub/config/models.toml` in the workspace or its parents |
 | Global | `~/.peerhub/config/models.toml` |
 | Packaged | `peerhub/config_data/model-defaults.toml` |
+
+If the workspace and its parents have no file, a linked Git worktree also searches the main checkout and its parents.
+`diag --plan --json` lists the global and workspace candidates in `config_files`, with each layer, path and existence.
 
 Quota probes read `PEERHUB_CLAUDE_CONFIG_DIR` (the Claude configuration directory for the cc usage probe; else `CLAUDE_CONFIG_DIR`), `PEERHUB_SYS_DIR` (a portable installation directory, as `--system-dir`), `PEERHUB_NPM_GLOBAL_DIR` (where npm installed `claude` and `codex`), `PEERHUB_AG_BINARY`, `PEERHUB_CC_BINARY` and `PEERHUB_CX_BINARY` (the exact provider executable a probe runs) and `PEERHUB_AG_STATUSLINE_LOG` (an agy status-line log to read instead of starting agy).
 
@@ -112,7 +115,8 @@ python -m tools.profile_refresh apply refresh-plan.json --dry-run
 python -m tools.profile_refresh rollback refresh-plan.json --dry-run
 ```
 
-Use a new plan filename. Select `--scope global` to target the global file and still preview its effect in the
+Use a new plan filename. For a workspace edit, select the directory containing the workspace overlay with
+`--workspace` when discovery finds an inherited one. Select `--scope global` to target the global file and still preview its effect in the
 given workspace. The preview includes alias dependants, exact pool mapping, fallbacks, card values and winning
 layers. Resolve any workspace shadowing before verifying a global edit.
 
