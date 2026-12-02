@@ -18,6 +18,9 @@ from peerhub.extensions.adapters.common import CliVersion
 from peerhub.extensions.adapters.profiles import list_profiles
 from peerhub.extensions.adapters.registry import SPECS
 
+from tools.profile_evidence import EVIDENCE, read_evidence
+from tools.render_model_profiles import current_evidence
+
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULTS = "peerhub/config_data/model-defaults.toml"
 PACKAGED = tomllib.loads((ROOT / DEFAULTS).read_text(encoding="utf-8"))
@@ -39,25 +42,23 @@ def packaged_profiles(monkeypatch):
 def test_packaged_profile_bindings_have_dated_evidence(packaged_profiles):
     """An old PONG cannot satisfy a changed model or effort, including an alias target move."""
     assert packaged_profiles.keys() == PACKAGED["profiles"].keys()
+    probes = {profile["profile"]: row for profile, row in current_evidence(PACKAGED, read_evidence(EVIDENCE))}
     for pid, config in PACKAGED["profiles"].items():
         profile = packaged_profiles[pid]
         card = profile["card"]
         assert card and {"use_for", "avoid_for", "traits", "evidence", "card_checked", "effort_evidence"} <= card.keys(), pid
         assert date.fromisoformat(card["card_checked"]["value"]) >= date.fromisoformat(config["checked"]), pid
         paths = [ROOT / ref for ref in card["evidence"]["value"] if DATED_EVIDENCE.fullmatch(ref)]
-        assert paths and all(path.is_file() for path in paths), pid
+        assert all(path.is_file() for path in paths), pid
         model, effort = (profile["fields"][field]["value"] for field in ("model", "effort"))
         spec = SPECS.get(pid.partition(".")[0])
         if spec is not None:
             effort = spec.profile_effort(model, effort)
             if effort and not spec.catalog_args:
                 assert effort in (spec.supported_profile_efforts(model) or ()), (pid, model, effort)
-        binding = (pid, model, effort or "default", config["checked"])
-        results = {
-            row[4] for path in paths for row in BINDING_ROW.findall(path.read_text(encoding="utf-8"))
-            if row[:4] == binding
-        }
-        assert len(results) == 1, (binding, "cite one exact binding result: PONG or PONG pending")
+        probe = probes[pid]
+        assert probe["outcome"] in {"pass", "pending", "pending-quota"}, pid
+        assert probe["requested"]["model"] == model, pid
         if not card["effort_evidence"]["value"].casefold().startswith("unmeasured"):
             assert any(path.is_relative_to(ROOT / "docs/benchmarks") for path in paths), pid
 

@@ -84,6 +84,50 @@ See [model profiles](model-profiles/README.md) for packaged values and the refre
 [profiles.py](../peerhub/extensions/adapters/profiles.py) for the loader.
 Keep credentials with the vendor CLI's authentication mechanism.
 
+### Refresh a local overlay
+
+From a source checkout, put only the proposed values in a separate TOML file.
+For example, this proposal changes effort on one profile.
+
+```toml
+[profiles."cx.effort"]
+reasoning_effort = "low"
+```
+
+Use `[remove]` with entries such as `"cx.effort" = ["reasoning_effort"]` to remove an overlay field and inherit it
+from a lower layer. An empty profile table requests fresh verification of the existing effective binding.
+
+```powershell
+python -m tools.profile_refresh plan proposed.toml refresh-plan.json --scope workspace --workspace .
+python -m tools.profile_refresh apply refresh-plan.json --dry-run
+python -m tools.profile_refresh rollback refresh-plan.json --dry-run
+```
+
+Use a new plan filename. Select `--scope global` to target the global file and still preview its effect in the
+given workspace. The preview includes alias dependants, exact pool mapping, fallbacks, card values and winning
+layers. Resolve any workspace shadowing before verifying a global edit.
+
+After approving the diff and quota spend, run `verify` and then `apply`.
+
+```powershell
+python -m tools.profile_refresh verify refresh-plan.json --evidence refresh-probes.json
+python -m tools.profile_refresh apply refresh-plan.json --evidence refresh-probes.json
+python -m peerhub profile check --workspace .
+```
+
+`verify` checks the staged catalog and CLI version and probes each distinct effective binding once. Missing
+relevant evidence can hold verification even if `profile check` returns 0. A quota-pending probe leaves the
+previous binding active. `apply` rechecks both overlay revisions and the executable identity, replaces the
+target file atomically, and reads the effective profiles back. It preserves unrelated TOML values, including
+dispatch exclusions. The file is reserialized and comments and layout can change. Try the binding in a fresh
+ask after applying. Existing turns use their recorded binding.
+
+Keep the plan for `python -m tools.profile_refresh rollback refresh-plan.json`. Rollback checks the applied
+fields and their receipts before restoring just those fields. It preserves later edits to other fields and
+refuses conflicting changes. The overlay's `profile_refresh` table holds tool-owned verification receipts.
+After a PeerHub upgrade, `python -m tools.profile_refresh plan refresh-plan.json prune-plan.json --prune`
+previews removing tool-owned fields that still match their receipts and now match packaged defaults.
+
 ## Profile measurements and stream budgets
 
 `peerhub profile stats [--json]` reads the selected SQLite store on demand. Each stored
@@ -138,11 +182,13 @@ overlap, or missing pool evidence leaves that interval's delta unknown.
 A profile is stale when the effective model or effort differs from its latest measured
 binding. `profile list` still shows the catalog when telemetry cannot be read. It displays
 `unavailable` for stats and uses `null` for `stats.n` and `stats.stale` in JSON.
-`profile check` compares effective profiles with available catalogs and installed CLI versions with packaged
-`observed_versions`. It exits 1 with `status: FAIL` in JSON for a missing selectable model, unsupported effort,
-`version_drift` or an invalid or omitted fallback when an alternative seat exists. If no alternative seat exists,
-it warns. Unavailable evidence and measurements older than 30 days are advisory and yield `PARTIAL` when
-there are no confirmed failures. Exit 0 covers `OK` and `PARTIAL`. `--offline` skips all provider CLI processes.
+`profile check` reports the installed CLI version, the local verification revision for each profile with a receipt,
+and the packaged revision and observed CLI version. A receipt is current for its effective binding, executable
+identity and installed version. Packaged `version_drift` remains visible, and `unverified_version_drift` lists
+affected profiles without current verification. Unverified drift, missing selectable models, unsupported efforts
+and invalid fallbacks yield `FAIL` and exit 1. An omitted fallback also fails when an alternative seat exists.
+Packaged drift covered by local verification is advisory, as are unavailable evidence and stale measurements.
+Exit 0 covers `OK` and `PARTIAL`. `--offline` skips all provider CLI processes.
 
 Failed and empty catalogs report `UNKNOWN`. JSON `catalog_failures` and the text `PARTIAL` line name the cause per peer (`CLI not found`, `no answer in 30s`, `exit N`, `no model rows`, or the error type). `agy models` rows are read from stdout, then stderr. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
 workspace when available. A result line uses `profile`, `finished_at` (RFC 3339),

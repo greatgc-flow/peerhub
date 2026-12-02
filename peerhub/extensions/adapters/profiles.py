@@ -5,6 +5,8 @@ No profile is selected implicitly, and no wildcard invents a named profile.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import sys
@@ -30,6 +32,11 @@ class DispatchConfigError(ValueError):
 def _load_layer(path: Path | Traversable) -> dict[str, Any]:
     with path.open("rb") as handle:
         layer = tomllib.load(handle)
+    return validate_profile_layer(layer, str(path))
+
+
+def validate_profile_layer(layer: dict[str, Any], source: str) -> dict[str, Any]:
+    """Validate the common envelope for a loaded or staged layer."""
     version = layer.get("schema_version", 1)
     if type(version) is not int or version != 1:
         raise ValueError("model profile config schema_version must be 1")
@@ -37,18 +44,18 @@ def _load_layer(path: Path | Traversable) -> dict[str, Any]:
         raise ValueError("model profile config [profiles] must be a table")
     dispatch = layer.get("dispatch", {})
     if not isinstance(dispatch, dict):
-        raise DispatchConfigError(f"{path}: {DISPATCH_KEY} requires [dispatch] to be a table")
+        raise DispatchConfigError(f"{source}: {DISPATCH_KEY} requires [dispatch] to be a table")
     excluded: object = cast(dict[str, Any], dispatch).get("exclude_peers", [])
     if not isinstance(excluded, list):
-        raise DispatchConfigError(f"{path}: {DISPATCH_KEY} must be an array of built-in peer kinds")
+        raise DispatchConfigError(f"{source}: {DISPATCH_KEY} must be an array of built-in peer kinds")
     for kind in cast(list[object], excluded):
         if kind not in BUILTIN_PEER_KINDS:
-            raise DispatchConfigError(f"{path}: {DISPATCH_KEY} contains invalid kind {kind!r}; "
+            raise DispatchConfigError(f"{source}: {DISPATCH_KEY} contains invalid kind {kind!r}; "
                                       f"expected one of {', '.join(BUILTIN_PEER_KINDS)}")
     return layer
 
 
-def _config_paths(workspace: str | Path | None) -> list[tuple[str, Path]]:
+def profile_config_paths(workspace: str | Path | None) -> list[tuple[str, Path]]:
     global_home = Path(os.environ.get("PEERHUB_CONFIG_HOME") or Path.home() / ".peerhub" / "config")
     paths = [("global", global_home / "models.toml")]
     if workspace is not None:
@@ -59,7 +66,7 @@ def _config_paths(workspace: str | Path | None) -> list[tuple[str, Path]]:
 def dispatch_exclusions(workspace: str | Path | None = None) -> dict[str, list[Path]]:
     """Every owner file excluding each kind, including the invoking workspace when -w differs."""
     sources: dict[str, list[Path]] = {}
-    paths = [path.absolute() for _, path in (*_config_paths(Path.cwd()), *_config_paths(workspace))]
+    paths = [path.absolute() for _, path in (*profile_config_paths(Path.cwd()), *profile_config_paths(workspace))]
     for path in dict.fromkeys(paths):
         try:
             layer = _load_layer(path)
@@ -74,10 +81,14 @@ def dispatch_exclusions(workspace: str | Path | None = None) -> dict[str, list[P
     return sources
 
 
-def _load_layers(workspace: str | Path | None) -> list[tuple[str, dict[str, Any]]]:
+def packaged_profile_layer() -> dict[str, Any]:
     packaged = resources.files("peerhub.config_data").joinpath("model-defaults.toml")
-    layers = [("packaged", _load_layer(packaged))]
-    for name, path in _config_paths(workspace):
+    return _load_layer(packaged)
+
+
+def _load_layers(workspace: str | Path | None) -> list[tuple[str, dict[str, Any]]]:
+    layers = [("packaged", packaged_profile_layer())]
+    for name, path in profile_config_paths(workspace):
         if path.exists():
             layers.append((name, _load_layer(path)))
     return layers
@@ -302,7 +313,12 @@ def _inspect_profile(profile: str, layers: list[tuple[str, dict[str, Any]]], *, 
 
 def list_profiles(workspace: str | Path, *, include_pool_source: bool = False, include_meta: bool = False) -> list[dict[str, Any]]:
     """List the union of explicitly named profiles across the same resolver layers."""
-    layers = _load_layers(workspace)
+    return list_profiles_from_layers(_load_layers(workspace), include_pool_source=include_pool_source, include_meta=include_meta)
+
+
+def list_profiles_from_layers(layers: list[tuple[str, dict[str, Any]]], *, include_pool_source: bool = False,
+                              include_meta: bool = False) -> list[dict[str, Any]]:
+    """Resolve explicitly supplied layers with the same rules used by asks."""
     names: set[str] = set()
     for _, layer in layers:
         names.update(cast("dict[str, Any]", layer.get("profiles", {})))
@@ -312,8 +328,7 @@ def list_profiles(workspace: str | Path, *, include_pool_source: bool = False, i
 
 def packaged_defaults_meta() -> dict[str, Any]:
     """Read release-maintained revision and observation metadata from packaged defaults."""
-    packaged = resources.files("peerhub.config_data").joinpath("model-defaults.toml")
-    layer = _load_layer(packaged)
+    layer = packaged_profile_layer()
     return {
         "defaults_revision": str(layer.get("defaults_revision") or ""),
         "observed_at": str(layer.get("observed_at") or ""),
@@ -323,10 +338,41 @@ def packaged_defaults_meta() -> dict[str, Any]:
 
 def known_model_pools(workspace: str | Path | None = None) -> dict[str, Any]:
     """List exact model registry entries with the same layer precedence as pool resolution."""
+    return model_pools_from_layers(_load_layers(workspace))
+
+
+def model_pools_from_layers(layers: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
     models: dict[str, Any] = {}
-    for _, layer in _load_layers(workspace):
+    for _, layer in layers:
         models.update(cast("dict[str, Any]", layer.get("exact_model_pools", {})))
     return dict(sorted(models.items()))
+
+
+def profile_binding_digest(profile: dict[str, Any], registry: dict[str, Any]) -> str:
+    """Bind a local verification to the effective binding and its fallback."""
+    fields: dict[str, Any] = profile["fields"]
+    card: dict[str, Any] = profile["card"] or {}
+    effective = {key: fields[key] for key in ("selection_mode", "model", "effort", "pools", "pools_source", "alias_of")}
+    binding = [profile["profile"], effective, card.get("fallback"), profile_pool_mapping(fields, registry)]
+    return hashlib.sha256(json.dumps(binding, sort_keys=True).encode("ascii")).hexdigest()
+
+
+def local_profile_verifications(workspace: Path) -> dict[str, list[dict[str, str]]]:
+    """Verification candidates from owner overlays, in layer precedence order."""
+    candidates: dict[str, list[dict[str, str]]] = {}
+    for _, path in reversed(profile_config_paths(workspace)):
+        if not path.exists():
+            continue
+        receipts: object = _load_layer(path).get("profile_refresh")
+        if not isinstance(receipts, dict):
+            continue
+        for name, raw in cast(dict[str, object], receipts).items():
+            if isinstance(raw, dict):
+                receipt = cast(dict[str, object], raw)
+                keys = ("revision", "binding", "identity", "version", "attempt")
+                if all(isinstance(receipt.get(key), str) and receipt[key] for key in keys):
+                    candidates.setdefault(name, []).append({key: cast(str, receipt[key]) for key in keys})
+    return candidates
 
 
 def profile_pool_mapping(fields: dict[str, Any], registry: dict[str, Any]) -> tuple[list[str], bool]:

@@ -1,10 +1,11 @@
 # Model profiles: one source, one recipe
 
-`peerhub/config_data/model-defaults.toml` is the only store of packaged profiles, `exact_model_pools`,
+`peerhub/config_data/model-defaults.toml` stores the approved packaged profiles, `exact_model_pools`,
 `observed_at`, `observed_versions` and `defaults_revision`. See [profile configuration](../config-hierarchy.md#model-profiles) for overrides, effective profiles and cards.
 
 [`model-profiles.json`](model-profiles.json) (schema [`model-profiles.schema.json`](model-profiles.schema.json), `schema_version` 2) is only the refresh
-recipe: CLI `sources`, `tier_rules`, `update_targets` and `instructions`. It holds no profile values.
+recipe with CLI `sources`, `tier_rules`, `update_targets` and `instructions`.
+[Probe evidence](probe-evidence.json) records observations. The approved CLI binding matrix lives in the adapter tests.
 
 ## Add, change or delete a profile
 
@@ -17,12 +18,17 @@ For a deletion, remove the profile table and add its qualified ID to `retired_pr
 
 ## Profile change checklist
 
-- Run `python -m peerhub profile check` where provider CLI probes are allowed. Resolve missing IDs, unsupported efforts
-  and version drift. Investigate `UNKNOWN` results. Claude Code has no model catalog, so use its recorded answering
-  model evidence. Use `python -m peerhub profile check --offline` when no provider process may run.
-- Run `python -m tools.model_ping PROFILE` with quota approval for each new or changed binding. Add its exact model,
-  effort, date and `PONG` to the cited dated evidence table, or record `PONG pending`. Use
-  `python -m peerhub profile show PROFILE` to review the card, including the effort rationale or `Unmeasured`.
+- Run `python -m peerhub profile check` where provider CLI probes are allowed. Resolve missing models and unsupported
+  efforts. Review installed versions, locally verified revisions and packaged drift. Investigate `UNKNOWN` results.
+  Claude Code uses answering-model evidence. `python -m peerhub profile check --offline` skips provider processes.
+- With quota approval, run `python -m tools.model_ping PROFILE` for each changed binding from a clean config.
+  The probe appends a JSON attempt to [probe-evidence.json](probe-evidence.json). A selected model with a quota
+  refusal records `pending-quota` and exits 1. Codex can show observed effort. Claude Code and agy show observed
+  model selection and leave observed effort empty. Use `--evidence PATH` for local runs kept outside the checkout.
+- When recording a new packaged check, cite `docs/model-profiles/README.md` in the card and set `checked` to the
+  probe start date in UTC. The renderer matches the named profile, effective model, effort, alias target, date
+  and packaged CLI version. Review effort rationale in `python -m peerhub profile show PROFILE`.
+  Run `python -m tools.render_model_profiles` to generate the tables and repeat with `--check` in verification.
 - Run `python -m pytest -q -n 2 tests/communication/adapters tests/communication/package/test_profile_checklist.py`.
   This checks cards and binding evidence, one top-tier seat per CLI family, pool IDs and fallbacks,
   retired IDs, suggested-seat diversity and rendered guidance. Review any fallback warning from `profile check`.
@@ -63,5 +69,79 @@ integration remains out of scope (#194).
 
 ## Refresh from installed CLIs
 
-Follow the recipe's `instructions` in order and complete the checklist above. For one exact model without changing
-overlays, use `python -m tools.model_ping --peer cc --model MODEL [--effort EFFORT]` with quota approval.
+Use [the overlay workflow](../config-hierarchy.md#refresh-a-local-overlay) after manually upgrading a CLI. Run
+`tools.profile_refresh plan`, review the effective diff, and use `verify` with quota approval before `apply`.
+Keep the plan for `rollback`. Packaged changes follow the recipe and checklist above.
+
+For an exact model test, use `python -m tools.model_ping --peer cc --model MODEL [--effort EFFORT]` with quota
+approval. Exact-model attempts record delivery evidence without naming a profile. The packaged live-check table
+uses named attempts and the archived dated observations.
+
+## Packaged bindings
+
+<!-- BEGIN GENERATED bindings -->
+
+Defaults revision `2026-12-02.7`.
+
+| Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
+| --- | --- | --- | --- | --- | --- | --- |
+| ag.deepthink | gemini-4-neon-medium | medium | G-5H, G-7D (unverified) | - | - | - |
+| ag.effort | gemini-4-hydrogen-medium | medium | G-5H, G-7D (unverified) | - | - | - |
+| ag.hydrogen | gemini-4-hydrogen-high | high | G-5H, G-7D (unverified) | - | - | Yes |
+| ag.neon | gemini-4-neon-high | high | G-5H, G-7D (unverified) | - | - | - |
+| ag.opus | claude-opus-5-5-medium | medium | 3P-5H, 3P-7D (unverified) | - | ag.deepthink | - |
+| ag.sonnet | claude-sonnet-5-5-medium | medium | 3P-5H, 3P-7D (unverified) | - | ag.standard | - |
+| ag.standard | gemini-4-hydrogen-low | low | G-5H, G-7D (unverified) | - | - | - |
+| ca.deepthink | claude-opus-5-5 | default | - | - | - | - |
+| ca.effort | claude-sonnet-5-5 | default | - | - | - | - |
+| ca.standard | claude-haiku-5-5 | default | - | - | - | - |
+| cc.deepthink | claude-opus-5-5 | medium | C-5H, C-7D (unverified) | - | - | - |
+| cc.effort | claude-sonnet-5-5 | medium | C-5H, C-7D (unverified) | - | - | - |
+| cc.fable | claude-fable-5-2 | medium | F-7D, C-7D | - | - | Yes |
+| cc.standard | claude-haiku-5-5 | low | C-5H, C-7D (unverified) | - | - | - |
+| cx.astra | gpt-6.2-astra | medium | X-5H, X-7D (unverified) | - | - | Yes |
+| cx.deepthink | gpt-6.2-sol | high | X-5H, X-7D (unverified) | cx.effort | - | - |
+| cx.effort | gpt-6.2-sol | medium | X-5H, X-7D (unverified) | - | - | - |
+| cx.standard | gpt-6-luna | low | X-5H, X-7D (unverified) | - | - | - |
+| ga.effort | gemini-3.6-flash | default | - | - | - | - |
+| ga.standard | gemini-3.5-flash-lite | default | - | - | - | - |
+| oa.deepthink | gpt-6-astra | default | - | - | - | - |
+| oa.effort | gpt-6.1-sol | default | - | - | - | - |
+| oa.standard | gpt-6-luna | default | - | - | - | - |
+
+<!-- END GENERATED bindings -->
+
+## Current live check
+
+The evidence ID refers to the digest in [probe-evidence.json](probe-evidence.json). Archived rows retain the
+details recorded at the time. A dash means the source has no value for that field.
+
+<!-- BEGIN GENERATED live-check -->
+
+| Profile | Checked | CLI version | Observed | Probe | Cause | Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| ag.deepthink | 2026-12-02 | 1.5.22 | gemini-4-neon-medium | PONG | - | [b2ffba387c6f](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ag.effort | 2026-12-02 | 1.5.22 | gemini-4-hydrogen-medium | PONG | - | [7480ce14e96a](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ag.hydrogen | 2026-12-02 | 1.5.21 | gemini-4-hydrogen-high | PONG | - | [995287122776](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ag.neon | 2026-12-02 | 1.5.21 | gemini-4-neon-high | PONG | - | [f0fd538d4230](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ag.opus | 2026-12-02 | 1.5.22 | claude-opus-5-5-medium | PONG pending | RESOURCE_EXHAUSTED (429), Third-party quota reached | [48e20b5e01b6](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ag.sonnet | 2026-12-02 | - | - | PONG pending | - | [b7ec9bbe3f4f](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ag.standard | 2026-12-02 | 1.5.22 | gemini-4-hydrogen-low | PONG | - | [5f0e71bd865d](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
+| ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
+| ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
+| cc.deepthink | 2026-12-02 | - | - | PONG pending | - | [6f67d32f93c1](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cc.effort | 2026-12-02 | 2.1.334 | claude-sonnet-5-5 | PONG | - | [632b90e74027](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cc.fable | 2026-12-02 | 2.1.334 | claude-fable-5-2 | PONG | - | [288259f0df70](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cc.standard | 2026-12-02 | 2.1.334 | claude-haiku-5-5 | PONG | - | [8910e7ab362f](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cx.astra | 2026-12-02 | 0.173.0 | gpt-6.2-astra/medium | PONG | - | [a7444fac2405](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cx.deepthink | 2026-12-02 | 0.173.0 | gpt-6.2-sol/high | PONG | - | [6f844dfb54d9](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cx.effort | 2026-12-02 | 0.173.0 | gpt-6.2-sol/medium | PONG | - | [256c7c0746a0](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cx.standard | 2026-12-02 | 0.173.0 | gpt-6-luna/low | PONG | - | [fc8fb5da2059](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ga.effort | 2026-11-16 | - | - | PONG pending | - | [e04e4182f2a1](live-check-2026-11-16.md#packaged-binding-evidence) |
+| ga.standard | 2026-11-16 | - | - | PONG pending | - | [238ab84140dd](live-check-2026-11-16.md#packaged-binding-evidence) |
+| oa.deepthink | 2026-11-15 | - | - | PONG pending | - | [fe7cd6a3bdba](live-check-2026-11-16.md#packaged-binding-evidence) |
+| oa.effort | 2026-11-15 | - | - | PONG pending | - | [74b73a6b4ee0](live-check-2026-11-16.md#packaged-binding-evidence) |
+| oa.standard | 2026-11-15 | - | - | PONG pending | - | [78d75a9903b6](live-check-2026-11-16.md#packaged-binding-evidence) |
+
+<!-- END GENERATED live-check -->

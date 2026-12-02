@@ -316,6 +316,12 @@ def command_identity(base: list[str], env: Mapping[str, str], *, require_launche
         return None
 
 
+def executable_fingerprint(base: list[str], env: Mapping[str, str]) -> str | None:
+    """Identify the executable without retaining its machine-specific path in evidence."""
+    identity = command_identity(base, env, require_launcher_target=True)
+    return hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest() if identity else None
+
+
 def probe_cache_path(namespace: str, identity: CommandIdentity, env: Mapping[str, str]) -> Path:
     configured = env.get("PEERHUB_CONFIG_HOME", "").strip()
     root = Path(configured).expanduser() if configured else Path.home() / ".peerhub" / "cache"

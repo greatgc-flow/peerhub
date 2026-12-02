@@ -1,161 +1,342 @@
-"""Ping every effective profile (peerhub profile list: packaged plus workspace/global opt-ins) once and check WHICH model really answered.
-
-Direct one-shot CLI calls (uses a little quota), each in an empty temp directory:
-  cc  claude -p ... --output-format json   -> evidence: the `modelUsage` keys of the result
-  cx  codex exec --json ...                -> evidence: agent_message + turn.completed (no turn.failed/error), plus model/effort in the session log (CODEX_HOME/sessions)
-  ag  agy -p ... --output-format json      -> evidence: the selected-model line in the CLI log file
-Usage: python -m tools.model_ping [profile_id ...] [--peer cc|cx|ag]     (exit 1 when any profile fails or a different model answered)
-       python -m tools.model_ping --peer cc --model MODEL [--effort E]   (one exact model; reads and writes no profile or overlay)
-"""
+"""Probe one or more CLI model bindings for an exact PONG and record the evidence."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, cast
 
-ROOT = Path(__file__).resolve().parents[1]
+from peerhub.core.text import one_line_cause, strip_terminal_controls
+from peerhub.extensions.adapters.common import (
+    classify_refusal_text, executable_fingerprint, launch_environment, run_version_probe,
+)
+from peerhub.extensions.adapters.process import run_bounded
+from peerhub.extensions.adapters.profiles import list_profiles
+from peerhub.extensions.adapters.registry import SPECS
+from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
+from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
+from tools.profile_evidence import EVIDENCE, PROBE_VERSION, record_attempt
+
 PROMPT = "Reply with exactly: PONG"
 TIMEOUT_S = 240
+OUTPUT_LIMIT = 1024 * 1024
+CLI_PEERS = ("ag", "cc", "cx")
 
 
-def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    exe = shutil.which(argv[0])
-    if exe is None:
-        raise FileNotFoundError(f"{argv[0]} is not on PATH")
-    # R-cli-no-self-update: a provider CLI PeerHub launches runs with its self-update switched off.
-    from peerhub.extensions.adapters.common import launch_environment
-    from peerhub.extensions.adapters.registry import SPECS
-
-    spec = next(s for s in SPECS.values() if s.binary == Path(argv[0]).stem)
-    return subprocess.run([exe, *spec.launch_args, *argv[1:], *spec.turn_args], cwd=cwd, capture_output=True, text=True,
-                          timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, env=launch_environment(spec, os.environ, model_turn=True))
+@dataclass(frozen=True)
+class Observation:
+    model: str | None = None
+    effort: str | None = None
+    replied: bool = False
+    cause: str | None = None
+    quota: bool = False
+    conflicting_selection: bool = False
+    timed_out: bool = False
 
 
-def ping_cc(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
-    argv = ["claude", "-p", PROMPT, "--model", model, "--output-format", "json"] + (["--effort", effort] if effort else [])
-    out = json.loads(_run(argv, cwd).stdout)
-    used = sorted(out.get("modelUsage", {}))
-    if out.get("is_error"):  # e.g. 429 credits_required: the account cannot use this model, which is not a wrong profile
-        return False, "", f"API ERROR {out.get('api_error_status')} {out.get('api_error')}: {str(out.get('result'))[:80]}"
-    return "PONG" in str(out.get("result", "")), ",".join(used), "ok" if model in used else "MODEL MISMATCH"
+def _run(peer: str, command: list[str], args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    spec = SPECS[peer]
+    argv = [*command, *spec.launch_args, *args, *spec.turn_args]
+    result = run_bounded(argv, cwd=str(cwd), stdin=None, timeout_s=TIMEOUT_S, max_bytes=OUTPUT_LIMIT,
+                         env=launch_environment(spec, os.environ, model_turn=True))
+    if result.timed_out or result.drain_timed_out:
+        raise subprocess.TimeoutExpired(argv, TIMEOUT_S, output=result.stdout)
+    if result.output_exceeded or result.output_truncated or result.stdout_truncated:
+        return subprocess.CompletedProcess(argv, 1, "", "CLI output exceeded the probe limit")
+    return subprocess.CompletedProcess(argv, result.returncode if result.returncode is not None else 1,
+                                       result.stdout.decode("utf-8", errors="replace"),
+                                       result.stderr.decode("utf-8", errors="replace"))
+
+
+def _turn(peer: str, command: list[str], args: list[str], cwd: Path) -> tuple[subprocess.CompletedProcess[str], bool]:
+    try:
+        return _run(peer, command, args, cwd), False
+    except subprocess.TimeoutExpired as exc:
+        # Keep any selection evidence captured before the deadline. The partial reply cannot pass.
+        stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else _text(exc.stdout)
+        return subprocess.CompletedProcess(args, 1, stdout, ""), True
+
+
+def _object(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _json_object(text: str) -> dict[str, Any]:
+    try:
+        return _object(json.loads(text))
+    except ValueError:
+        return {}
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _token(value: object) -> str | None:
+    text = _text(value)
+    return text if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_:./-]{0,159}", text) else None
+
+
+def _error_lines(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, list):
+        return [line for item in cast(list[object], value) for line in _error_lines(item)]
+    if type(value) is int:
+        return [str(value)]
+    fields = _object(value)
+    return [line for key in ("message", "details", "error", "error_message", "status", "code") if key in fields
+            for line in _error_lines(fields[key])]
+
+
+def _is_quota(detail: str) -> bool:
+    if re.search(r"\b(?:429|RESOURCE_EXHAUSTED|credits_required)\b", detail, re.IGNORECASE):
+        return True
+    refusal = classify_refusal_text(detail)
+    return bool(refusal and refusal["reason"] in ("quota_exhausted", "usage_limit"))
+
+
+def _failure(proc: subprocess.CompletedProcess[str], *details: object) -> tuple[str, bool]:
+    lines = [line for detail in details for line in _error_lines(detail)
+             if line.strip().upper() not in {"ERROR", "FAIL", "FAILED", "FAILURE"}]
+    stderr = strip_terminal_controls(proc.stderr)
+    first_stderr = next((line.strip() for line in stderr.splitlines() if line.strip()), "")
+    if first_stderr:
+        lines.append(first_stderr)
+    for line in lines:
+        if _is_quota(line):
+            return line, True
+    return (lines[0] if lines else f"CLI exit {proc.returncode}" if proc.returncode else "NO EVIDENCE from CLI"), False
+
+
+def ping_cc(model: str, effort: str | None, cwd: Path, command: list[str]) -> Observation:
+    argv = ["-p", PROMPT, "--model", model, "--output-format", "json"]
+    if effort:
+        argv += ["--effort", effort]
+    proc, timed_out = _turn("cc", command, argv, cwd)
+    out = _json_object(proc.stdout)
+    used = _object(out.get("modelUsage"))
+    seen = _token(next(iter(used))) if len(used) == 1 else None
+    if timed_out:
+        return Observation(seen, timed_out=True)
+    if proc.returncode or out.get("is_error") or not out:
+        cause, quota = _failure(proc, _text(out.get("api_error")), str(out.get("api_error_status") or ""),
+                                out.get("error"), out.get("result") if out.get("is_error") else None)
+        return Observation(seen, cause=cause, quota=quota, conflicting_selection=len(used) > 1)
+    return Observation(seen, replied=_text(out.get("result")).strip() == "PONG",
+                       conflicting_selection=len(used) > 1)
 
 
 def _codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def ping_cx(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
-    argv = ["codex", "exec", "--json", "-m", model, "--skip-git-repo-check", "-s", "read-only"]
+def _codex_selection(thread: str) -> tuple[str | None, str | None]:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", thread):
+        return None, None
+    logs = list((_codex_home() / "sessions").rglob(f"*{thread}.jsonl"))
+    if len(logs) != 1:
+        return None, None
+    with logs[0].open(encoding="utf-8") as stream:
+        for line in stream:
+            event = _json_object(line)
+            if event.get("type") == "turn_context":
+                payload = _object(event.get("payload"))
+                return _token(payload.get("model")), _token(payload.get("effort"))
+    return None, None
+
+
+def ping_cx(model: str, effort: str | None, cwd: Path, command: list[str]) -> Observation:
+    argv = ["exec", "--json", "-m", model, "--skip-git-repo-check", "-s", "read-only"]
     if effort:
         argv += ["-c", f"model_reasoning_effort={effort}"]
-    proc = _run(argv + [PROMPT], cwd)
+    proc, timed_out = _turn("cx", command, [*argv, PROMPT], cwd)
     thread, reply = "", ""
-    completed, failed, message = False, False, ""
+    completed = False
+    failures: list[dict[str, Any]] = []
     for line in proc.stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if event.get("type") == "thread.started":
-            thread = event.get("thread_id", "")
-        if event.get("type") == "turn.completed":
+        event = _json_object(line)
+        kind = event.get("type")
+        if kind == "thread.started":
+            thread = _text(event.get("thread_id"))
+        elif kind == "turn.completed":
             completed = True
-        if event.get("type") in {"turn.failed", "error"}:
-            failed = True
-            error = event.get("error")
-            detail = error.get("message") if isinstance(error, dict) else error
-            detail = detail or event.get("message")
-            if isinstance(detail, str) and detail.strip():
-                message = detail
-        item = event.get("item") or {}
-        if item.get("type") == "agent_message":
-            reply = item.get("text", "")
-    if failed:
-        message = " ".join("".join(char if 32 <= ord(char) <= 126 else " " for char in message).split())[:160]
-        return False, "-", f"REJECTED: {message or 'provider turn failed'}"
-    if not completed or not reply.strip():
-        return False, "-", "NO EVIDENCE (requires agent_message and turn.completed)"
-    logs = list((_codex_home() / "sessions").rglob(f"*{thread}*.jsonl")) if thread else []
-    for line in (logs[0].read_text(encoding="utf-8").splitlines() if logs else []):
-        if '"turn_context"' in line:
-            payload = json.loads(line)["payload"]
-            seen = f"{payload.get('model')}/{payload.get('effort')}"
-            good = payload.get("model") == model and (effort is None or payload.get("effort") == effort)
-            return "PONG" in reply, seen, "ok" if good else "MODEL MISMATCH"
-    return "PONG" in reply, "", "NO EVIDENCE (session log not found)"
+        elif kind in ("turn.failed", "error"):
+            failures.append(event)
+        item = _object(event.get("item"))
+        if kind == "item.completed" and item.get("type") == "agent_message":
+            reply = _text(item.get("text"))
+    seen, seen_effort = _codex_selection(thread)
+    if timed_out:
+        return Observation(seen, seen_effort, timed_out=True)
+    if failures or proc.returncode:
+        cause, quota = _failure(proc, *failures)
+        return Observation(seen, seen_effort, cause=f"REJECTED: {cause}", quota=quota)
+    return Observation(seen, seen_effort, replied=completed and reply.strip() == "PONG",
+                       cause=None if completed and reply.strip() else "NO EVIDENCE of a completed reply")
 
 
-def ping_ag(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
+# The request also appears in the startup log. Only the selection and resolver records prove selection.
+_AG_SELECTION = re.compile(
+    r"^(?:selected model|I\d{4} \d{2}:\d{2}:\d{2}\.\d+[ \t]+\d+[ \t]+model_resolver\.go:\d+\] Resolving model)"
+    r"[ \t]+(\S[^\r\n]*?)[ \t]*$", re.MULTILINE,
+)
+
+
+def ping_ag(model: str, effort: str | None, cwd: Path, command: list[str]) -> Observation:
     log = cwd / "agy.log"
-    argv = ["agy.exe" if os.name == "nt" else "agy", "-p", PROMPT, "--model", model, "--output-format", "json", "--log-file", str(log)]
+    argv = ["-p", PROMPT, "--model", model, "--output-format", "json", "--log-file", str(log)]
     if effort:
         argv += ["--effort", effort]
-    out = json.loads(_run(argv, cwd).stdout)
-    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    # agy 1.5.21 logs a bare selection. In 1.5.22 the model resolver logs the slug used for the backend override.
-    # Match that source explicitly. The startup log also prints the requested slug, which is not selection evidence.
-    selections = re.findall(
-        r"^(?:selected model|I\d{4} \d{2}:\d{2}:\d{2}\.\d+[ \t]+\d+[ \t]+model_resolver\.go:\d+\] Resolving model)"
-        r"[ \t]+(\S[^\r\n]*?)[ \t]*$", text, re.MULTILINE,
-    )
-    selected = {token.strip(".") or token for token in selections}
-    replied = out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", ""))
-    if not selected:
-        return replied, "", "NO EVIDENCE (CLI log has no model selection)"
-    if len(selected) > 1:
-        return replied, "", "CONFLICTING model selections in CLI log"
-    seen, = selected
-    return replied, seen, "ok (log)" if seen == model else "MODEL MISMATCH"
+    proc, timed_out = _turn("ag", command, argv, cwd)
+    logged = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+    selections = {token.strip(".") or token for token in _AG_SELECTION.findall(logged)}
+    seen = _token(next(iter(selections))) if len(selections) == 1 else None
+    if timed_out:
+        return Observation(seen, timed_out=True)
+    out = _json_object(proc.stdout)
+    if proc.returncode or out.get("status") != "SUCCESS":
+        result = _object(out.get("result"))
+        cause, quota = _failure(proc, out, result)
+        return Observation(seen, cause=cause, quota=quota, conflicting_selection=len(selections) > 1)
+    return Observation(seen, replied=_text(out.get("response")).strip() == "PONG",
+                       conflicting_selection=len(selections) > 1)
 
 
 PINGS = {"cc": ping_cc, "cx": ping_cx, "ag": ping_ag}
 
 
-def _ping_one(peer: str, label: str, model: str, effort: str | None) -> int:
-    """Ping one model, print the result line, return 1 on failure (0 on pass)."""
-    with tempfile.TemporaryDirectory(prefix="model_ping_") as tmp:
-        try:
-            replied, seen, verdict = PINGS[peer](model, effort, Path(tmp))
-        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-            replied, seen, verdict = False, "", f"ERROR {type(exc).__name__}: {exc}"
-    good = replied and verdict.startswith("ok")
-    print(f"{'PASS' if good else 'FAIL'}  {label:<14} want={model}/{effort or '-'}  answered={seen or '?'}  {verdict}"
-          f"{'' if replied else '  (no PONG)'}")
-    return 0 if good else 1
+def _clean_cause(text: str, cwd: Path) -> str:
+    secrets = [*env_secrets(), *path_secrets(str(Path.home())), *path_secrets(str(Path.cwd())),
+               *path_secrets(str(cwd.absolute()))]
+    san = Sanitizer(secrets, (PROMPT,))
+    text = san.clean(strip_terminal_controls(san.clean(text)))
+    text = re.sub(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}", "[REDACTED]", text)
+    text = re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?[REDACTED]", text)
+    return one_line_cause(text.encode("ascii", errors="replace").decode("ascii"))
+
+
+def _classify(peer: str, model: str, effort: str | None, observed: Observation) -> tuple[str, str | None]:
+    if observed.timed_out:
+        return "timeout", f"No CLI reply in {TIMEOUT_S}s"
+    if observed.conflicting_selection:
+        return "mismatch", "CONFLICTING model selections"
+    if observed.model is not None and observed.model != model:
+        return "mismatch", observed.cause or "MODEL MISMATCH"
+    if observed.quota and observed.model == model:
+        return "pending-quota", observed.cause
+    if observed.cause is not None:
+        return "fail", observed.cause
+    if observed.model is None:
+        return "fail", "NO EVIDENCE of model selection"
+    if peer == "cx" and effort is not None and effort != observed.effort:
+        return ("fail", "NO EVIDENCE of effort") if observed.effort is None else ("mismatch", "EFFORT MISMATCH")
+    if not observed.replied:
+        return "fail", "Reply did not equal PONG"
+    return "pass", None
+
+
+def probe(peer: str, profile: str | None, model: str, effort: str | None) -> dict[str, Any]:
+    """Run one attempt on the same resolved executable used to collect its identity and version."""
+    now = datetime.now(timezone.utc)
+    observed = Observation()
+    identity = version = None
+    cwd = Path.cwd()
+    try:
+        if _token(model) is None or effort is not None and _token(effort) is None:
+            raise ValueError("invalid binding identifier")
+        with tempfile.TemporaryDirectory(prefix="model_ping_") as tmp:
+            cwd = Path(tmp)
+            command = real_command(peer, resolve_sys_dir())
+            if not command:
+                raise FileNotFoundError
+            spec = SPECS[peer]
+            env = launch_environment(spec, os.environ)
+            identity = executable_fingerprint(command, env)
+            version = run_version_probe([*command, *spec.launch_args], env=env, cwd=tmp, timeout_s=5,
+                                        max_bytes=4096).version
+            observed = PINGS[peer](model, effort, cwd, command)
+            outcome, cause = _classify(peer, model, effort, observed)
+            if identity and executable_fingerprint(command, env) != identity:
+                outcome, cause = "mismatch", "CLI executable changed during the probe"
+            elif outcome == "pass" and (identity is None or version is None):
+                outcome, cause = "fail", "NO EVIDENCE of CLI identity or version"
+    except subprocess.TimeoutExpired:
+        outcome, cause = "timeout", "CLI version probe timed out"
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+        outcome, cause = "fail", "CLI not found" if isinstance(exc, FileNotFoundError) else type(exc).__name__
+    sanitized = _clean_cause(cause, cwd) if cause else None
+    finished = datetime.now(timezone.utc)
+    return {"probe_version": PROBE_VERSION, "peer": peer, "profile": profile,
+            "requested": {"model": model, "effort": effort},
+            "observed": {"model": observed.model, "effort": observed.effort},
+            "cli": {"binary": SPECS[peer].binary, "identity": identity, "version": version},
+            "started_at": now.isoformat(), "finished_at": finished.isoformat(),
+            "outcome": outcome, "provider_cause": sanitized}
+
+
+def _ping_one(peer: str, profile: str | None, model: str, effort: str | None, evidence: Path,
+              alias: str | None = None) -> int:
+    attempt = probe(peer, profile, model, effort)
+    if alias is not None:
+        attempt["alias_of"] = alias
+    record_attempt(evidence, attempt)
+    observed = attempt["observed"]
+    answered = observed["model"] or "?"
+    if observed["effort"]:
+        answered += "/" + observed["effort"]
+    outcome = attempt["outcome"]
+    status = {"pass": "PASS", "pending-quota": "PENDING/QUOTA", "timeout": "TIMEOUT",
+              "mismatch": "MISMATCH", "fail": "FAIL"}[outcome]
+    cause = attempt["provider_cause"] or "PONG"
+    print(f"{status}  {profile or peer:<14} want={model}/{effort or '-'}  answered={answered}  {cause}")
+    return int(outcome != "pass")
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.partition("\n")[0] if __doc__ else None)
+    ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("profiles", nargs="*", help="profile ids such as cx.effort (default: all)")
-    ap.add_argument("--peer", choices=sorted(PINGS), help="only this peer")
+    ap.add_argument("--peer", choices=CLI_PEERS, help="only this peer")
     ap.add_argument("--model", help="ping exactly this model once (requires --peer; no profile or overlay is read or written)")
     ap.add_argument("--effort", help="reasoning effort for --model")
+    ap.add_argument("--workspace", type=Path, default=Path.cwd(), help="workspace for named profiles")
+    ap.add_argument("--evidence", type=Path, default=EVIDENCE, help="append attempts to this JSON evidence file")
     args = ap.parse_args(argv)
     if args.effort and not args.model:
         ap.error("--effort requires --model")
-    if args.model:
-        if not args.peer or args.profiles:
-            ap.error("--model requires --peer and no profile ids")
-        return _ping_one(args.peer, f"{args.peer}.{args.model}", args.model, args.effort)
-    from peerhub.extensions.adapters.profiles import list_profiles
+    if any(value is not None and _token(value) is None for value in (args.model, args.effort)):
+        ap.error("--model and --effort must be model and effort identifiers")
+    if args.model and (not args.peer or args.profiles):
+        ap.error("--model requires --peer and no profile ids")
+    try:
+        if args.model:
+            return _ping_one(args.peer, None, args.model, args.effort, args.evidence)
+        return _ping_profiles(ap, args)
+    except (OSError, ValueError) as exc:
+        print(f"model_ping: {type(exc).__name__}", file=sys.stderr)
+        return 1
 
-    profiles = {item["profile"]: item["fields"] for item in list_profiles(Path.cwd())}
+
+def _ping_profiles(ap: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    profiles = {item["profile"]: item["fields"] for item in list_profiles(args.workspace, include_meta=True)}
     unknown = sorted(set(args.profiles) - profiles.keys())
     if unknown:
         ap.error(f"unknown profile ids: {', '.join(unknown)}")
-    chosen = [p for p in profiles if (not args.profiles or p in args.profiles) and (not args.peer or p.startswith(args.peer + "."))]
+    chosen = [p for p in profiles if (not args.profiles or p in args.profiles)
+              and (not args.peer or p.startswith(args.peer + "."))]
     if not chosen:
         ap.error("no profiles selected")
     failed = 0
     ran = False
-    no_handler = []
-    no_pinned_model = []
+    no_handler: list[str] = []
+    no_pinned_model: list[str] = []
     for pid in chosen:
         peer = pid.partition(".")[0]
         if peer not in PINGS:
@@ -167,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
             no_pinned_model.append(pid)
             continue
         ran = True
-        failed += _ping_one(peer, pid, model, fields["effort"]["value"])
+        failed += _ping_one(peer, pid, model, fields["effort"]["value"], args.evidence, fields["alias_of"]["value"])
     if no_handler:
         print(f"SKIP  no CLI ping handler: {', '.join(no_handler)}")
     if no_pinned_model:

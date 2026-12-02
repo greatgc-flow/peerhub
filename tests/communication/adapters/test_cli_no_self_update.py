@@ -199,19 +199,20 @@ def test_the_version_probe_and_the_catalog_read_launch_with_the_switch(monkeypat
 
 
 def test_the_model_ping_tool_launches_with_the_switch(monkeypatch):
+    from peerhub.extensions.adapters.process import ProcessResult
     from tools import model_ping
 
     seen: list[tuple[list[str], dict[str, str]]] = []
 
     def run(command, **options):
         seen.append((list(command), options["env"]))
-        return subprocess.CompletedProcess(command, 0, "{}", "")
+        return ProcessResult(pid=1, returncode=0, stdout=b"{}", stderr=b"", timed_out=False,
+                             output_exceeded=False, duration_s=0)
 
-    monkeypatch.setattr(model_ping.shutil, "which", lambda name: name)
-    monkeypatch.setattr(model_ping.subprocess, "run", run)
+    monkeypatch.setattr(model_ping, "run_bounded", run)
     cwd = Path(__file__).parent
     for peer in ("cc", "cx", "ag"):
-        model_ping.PINGS[peer]("m-test", None, cwd)
+        model_ping.PINGS[peer]("m-test", None, cwd, [SPECS[peer].binary])
     ((cc, cc_env), (cx, _), (ag, _)) = seen
     assert cc[-2:] == ["--strict-mcp-config", "--disable-slash-commands"]
     assert {name: cc_env.get(name) for name in CC_TURN_ENV_NAMES} == dict.fromkeys(CC_TURN_ENV_NAMES, "1")

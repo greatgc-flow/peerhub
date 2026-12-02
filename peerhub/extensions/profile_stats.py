@@ -17,9 +17,11 @@ from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.common import (
-    cached_cli_version, launch_environment, limit_reason, read_cached_cli_version, run_version_probe,
+    cached_cli_version, executable_fingerprint, launch_environment, limit_reason, read_cached_cli_version, run_version_probe,
 )
-from peerhub.extensions.adapters.profiles import packaged_defaults_meta
+from peerhub.extensions.adapters.profiles import (
+    known_model_pools, local_profile_verifications, packaged_defaults_meta, profile_binding_digest,
+)
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
@@ -401,16 +403,54 @@ def fallback_findings(profiles: list[dict[str, Any]]) -> tuple[dict[str, str], d
     return invalid, warnings
 
 
+def _local_verification_status(profiles: list[dict[str, Any]], workspace: Path,
+                               installed: dict[str, tuple[str | None, str | None]]) -> dict[str, dict[str, str]]:
+    candidates = local_profile_verifications(workspace)
+    if not candidates:
+        return {}
+    registry = known_model_pools(workspace)
+    identities: dict[str, str | None] = {}
+    status: dict[str, dict[str, str]] = {}
+    for profile in profiles:
+        name: str = profile["profile"]
+        peer = name.partition(".")[0]
+        if name not in candidates or peer not in installed:
+            continue
+        version = installed[peer][0]
+        if version is not None and peer not in identities:
+            try:
+                command = real_command(peer, resolve_sys_dir())
+                identities[peer] = executable_fingerprint(command, os.environ) if command else None
+            except (OSError, ValueError, RuntimeError):
+                identities[peer] = None
+        binding = profile_binding_digest(profile, registry)
+        receipt = next((record for record in candidates[name] if record["binding"] == binding), None)
+        if receipt is None:
+            status[name] = {**candidates[name][0], "status": "binding-changed"}
+        elif version is None or not identities[peer]:
+            status[name] = {**receipt, "status": "unknown"}
+        elif version != receipt["version"] or identities[peer] != receipt["identity"]:
+            status[name] = {**receipt, "status": "executable-changed"}
+        else:
+            status[name] = {**receipt, "status": "verified"}
+    return status
+
+
 def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], workspace: Path, *,
-                   offline: bool = False) -> dict[str, Any]:
+                   offline: bool = False, peers: set[str] | None = None, check_local: bool = True) -> dict[str, Any]:
     catalogs: dict[str, tuple[dict[str, frozenset[str] | None], str | None]] = {
         peer: ({}, "offline") if offline else _installed_catalog(peer, workspace)
-        for peer, spec in SPECS.items() if spec.catalog_args
+        for peer, spec in SPECS.items() if spec.catalog_args and (peers is None or peer in peers)
     }
-    versions = packaged_defaults_meta()["observed_versions"]
+    packaged = packaged_defaults_meta()
+    versions: dict[str, str] = {peer: version for peer, version in packaged["observed_versions"].items()
+                                if peers is None or peer in peers}
     installed = {peer: (None, "offline") if offline else _installed_version(peer, workspace) for peer in versions}
     drift = {peer: {"expected": versions[peer], "installed": version}
              for peer, (version, _) in installed.items() if version is not None and version != versions[peer]}
+    local = _local_verification_status(profiles, workspace, installed) if check_local else {}
+    unverified = {name for row in profiles if (name := str(row["profile"])).partition(".")[0] in drift
+                  and local.get(name, {}).get("status") != "verified"}
     missing: dict[str, str] = {}
     unsupported: dict[str, str] = {}
     unknown_efforts: list[str] = []
@@ -442,14 +482,17 @@ def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], 
     invalid_fallbacks, warnings = fallback_findings(profiles)
     catalog_errors = {peer: failure for peer, (_, failure) in catalogs.items() if failure is not None}
     version_errors = {peer: failure for peer, (_, failure) in installed.items() if failure is not None}
-    failed = missing or drift or unsupported or invalid_fallbacks
-    partial = catalog_errors or version_errors or unknown_efforts or warnings or overdue
+    stale_local = {name for name, receipt in local.items() if receipt["status"] not in ("verified", "unknown")}
+    failed = missing or unverified or unsupported or invalid_fallbacks
+    partial = catalog_errors or version_errors or unknown_efforts or warnings or overdue or drift or stale_local
     return {"schema_version": "1.0", "status": "FAIL" if failed else "PARTIAL" if partial else "OK",
             "missing_models": missing, "measurement_overdue": overdue,
             "catalog_status": {peer: "MEASURED" if models else "UNKNOWN" for peer, (models, _) in catalogs.items()},
             "catalog_failures": catalog_errors, "observed_versions": versions,
             "installed_versions": {peer: version for peer, (version, _) in installed.items()},
             "version_failures": version_errors, "version_drift": drift, "unsupported_efforts": unsupported,
+            "packaged_revision": packaged["defaults_revision"], "local_verifications": local,
+            "unverified_version_drift": sorted(unverified),
             "unknown_efforts": unknown_efforts, "invalid_fallbacks": invalid_fallbacks, "fallback_warnings": warnings}
 
 

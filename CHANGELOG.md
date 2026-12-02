@@ -8,6 +8,9 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Record structured CLI binding probe attempts and distinguish confirmed selection with a quota refusal from a delivered PONG (#554).
+- Add verified local profile refresh plans with atomic apply, guarded rollback and separate local and packaged version evidence in `profile check`.
+- Generate packaged binding and live-check tables from defaults and probe evidence and check them against dated observations in the profile suite.
 - Disclose capped latest-session samples in monitor PEERS for non-provider peers.
 - Show recorded context estimates in monitor PEERS for sessions under non-provider peer IDs.
 - Cite the benchmark README that contains the patch-review paper in `cc.deepthink` card evidence.

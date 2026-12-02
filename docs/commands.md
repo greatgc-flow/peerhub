@@ -94,7 +94,7 @@ Refresh only the stale pool that would change your decision. Use the refresh com
 | `account list` | List account bindings. |
 | `account show` | Inspect one account binding. |
 | `profile` | Inspect [configured profiles and measurements](config-hierarchy.md#model-profiles). |
-| `profile check` | Check model and effort support, CLI version drift, fallback seats and measurement age. `--offline` skips provider CLI probes. |
+| `profile check` | Check models, efforts, fallback seats and measurement age. Report installed CLI versions with local and packaged profile revisions. `--offline` skips provider CLI probes. |
 | `profile list` | List effective profiles. |
 | `profile show` | Display one profile's resolved values and their sources. |
 | `profile stats` | Read stored ask measurements by profile (usable replies `OK%`, pool points per usable reply); `--class C` counts only asks of that task class. |
