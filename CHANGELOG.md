@@ -8,6 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Document the target release tracks and gates, including local profile refresh and promotion to packaged defaults.
 - Disclose capped latest-session samples in monitor PEERS for non-provider peers.
 - Show recorded context estimates in monitor PEERS for sessions under non-provider peer IDs.
 - Cite the benchmark README that contains the patch-review paper in `cc.deepthink` card evidence.

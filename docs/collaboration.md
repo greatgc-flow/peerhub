@@ -44,6 +44,8 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 
 ### Seats by stage (owner, 2026-12-02)
 
+See the [release workflow](release-workflow.md#3-stages-and-timing) for the target order and checks by release tier.
+
 One task passes through stages; each stage has one goal and a default seat. Escalate only on the trigger; spread work
 by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for work no other seat fits.
 

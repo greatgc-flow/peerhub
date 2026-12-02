@@ -63,5 +63,7 @@ integration remains out of scope (#194).
 
 ## Refresh from installed CLIs
 
+The [release workflow](../release-workflow.md#5-profile-track) describes the target overlay refresh and promotion to packaged defaults.
+
 Follow the recipe's `instructions` in order and complete the checklist above. For one exact model without changing
 overlays, use `python -m tools.model_ping --peer cc --model MODEL [--effort EFFORT]` with quota approval.
