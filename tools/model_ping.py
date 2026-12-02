@@ -233,14 +233,17 @@ def _classify(peer: str, model: str, effort: str | None, observed: Observation) 
         return "mismatch", "CONFLICTING model selections"
     if observed.model is not None and observed.model != model:
         return "mismatch", observed.cause or "MODEL MISMATCH"
+    check_effort = peer == "cx" and effort is not None
+    if check_effort and observed.effort is not None and effort != observed.effort:
+        return "mismatch", observed.cause or "EFFORT MISMATCH"
     if observed.quota and observed.model == model:
         return "pending-quota", observed.cause
     if observed.cause is not None:
         return "fail", observed.cause
     if observed.model is None:
         return "fail", "NO EVIDENCE of model selection"
-    if peer == "cx" and effort is not None and effort != observed.effort:
-        return ("fail", "NO EVIDENCE of effort") if observed.effort is None else ("mismatch", "EFFORT MISMATCH")
+    if check_effort and observed.effort is None:
+        return "fail", "NO EVIDENCE of effort"
     if not observed.replied:
         return "fail", "Reply did not equal PONG"
     return "pass", None

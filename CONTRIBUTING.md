@@ -47,7 +47,9 @@ rerun it serially before treating it as a bug.
 Code and requirements registry changes run the full deterministic suite, the
 reviewed platform-sensitive inventory and the serial latency checks on Windows
 with Python 3.14. Python 3.15 has an installed-package smoke check. Prose-only
-pull requests skip the full suite. The [platform support decision](docs/design/windows-python-support.md)
+pull requests skip the full suite. Changes under `docs/model-profiles/` and to
+`docs/lessons.md` run the full suite for their deterministic checks.
+The [platform support decision](docs/design/windows-python-support.md)
 records the temporary scope and restoration criteria.
 
 ## Quota forecast backtesting
@@ -277,6 +279,10 @@ spending quota, or `--dry-run` to print the plan. Use `--resume` after an interr
 or a live failure. It checks the recorded CI reports and the SHA, hashes and freshness
 of the completed live stages, then runs the remaining stages. If reports have expired,
 start a fresh flow with a current recovery run.
+If draft creation was sent and GitHub discovery cannot find the release, check
+the repository's GitHub releases page for the candidate tag. The flow records
+the create attempt before sending it. A later resume can adopt the draft once
+GitHub discovery returns it.
 Publishing the draft stays manual. After the publish workflow succeeds, verify
 PyPI as in step 4.
 

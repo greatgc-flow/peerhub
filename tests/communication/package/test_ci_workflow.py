@@ -122,6 +122,17 @@ def test_windows_suite_skips_only_prose_and_runs_full_suite_for_code(monkeypatch
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
 
 
+@pytest.mark.parametrize("paths", [
+    "docs/model-profiles/README.md\0",
+    "docs/model-profiles/live-check-2026-12-02.md\0",
+    "docs/lessons.md\0",
+    "docs/model-profiles/README.md\0docs/lessons.md\0",
+])
+def test_windows_suite_runs_full_suite_for_checked_docs(monkeypatch, paths):
+    monkeypatch.setattr(ci_platform, "git_output", lambda *args: paths)
+    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
+
+
 def test_windows_suite_escalates_main_and_scheduled_runs(monkeypatch):
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="README.md\0"))
     assert ci_platform.windows_suite("push", "base", "head", ref="refs/heads/main", repo=ROOT) == "full"
