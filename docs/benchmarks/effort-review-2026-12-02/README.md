@@ -73,6 +73,44 @@ decoys, the out-of-key findings above adjudicated into the key, and duplicates o
 false. Pairs limited to the decisions at stake: Sonnet medium vs high (cc.effort), Sol high vs xhigh (cx.deepthink),
 Opus high vs xhigh (cc.deepthink), Hydrogen medium vs high (ag.deepthink).
 
+### Stage 2 design (2026-12-02): why and how
+
+Research before stage 2 (sources read in full text; numbers quoted from the papers):
+
+| Source | What it shows | Used for |
+| --- | --- | --- |
+| PROBE, arXiv 2610.35987 | 2,457 real maintainer-fixed bugs in 20 repos: the best run reaches under 21% recall and at most 8.1% precision; only 57-63% of one run's findings recur in another run, while recall varies little across runs (SD 0.48-0.66 pp); GPT-5.6 Luna recall 5.3% at low effort vs 17.3% at xhigh ($8 vs $131), precision flat | real, non-local defects; many-to-many matching (duplicates count once); effort mainly moves recall |
+| CRBugBench, arXiv 2610.13668 | 1,000 historical bugs with their introducing PRs; best agent 71.9% within its top-5 comments; bugs visible in the diff are found far more often (OR 2.62); Luna detection about 36% at low vs 57% at max effort, at 23x the cost | non-local defects are the discriminating ones; cost per found defect |
+| SWR-Bench, arXiv 2509.01494 | 1,000 PRs with full repository context; runs of one model find different subsets; aggregating several reviews raises F1 by up to 43.67% | several runs per setting |
+| Shen et al., arXiv 2611.33639 | Effort levels on 90 patch reviews, preregistered: Opus 5.5 false success .67 at low vs .45 at high (exact McNemar p = .0009); medium non-inferior to high on false success (15 pp margin) and 20% cheaper (short of the preregistered 30%) | paired tests, non-inferiority margin, Holm correction |
+| Sun et al., arXiv 2610.34491 | Top effort costs up to 42x on tasks every level solves; escalating effort only after a verified failure matches or beats fixed top effort at lower cost for most, not all, models | a "start lower, escalate" policy is a valid outcome |
+| Just et al., FSE 2014 | 73% of real faults couple to common mutants; 27% do not | seeded defects follow real bug patterns, not single-token mutants |
+| SWE-Bench Illusion, arXiv 2506.12286; LiveCodeBench, arXiv 2403.07974 | Models recall buggy locations of published benchmarks; scores drop on problems after the training cutoff | tasks are fresh and kept private |
+
+Stage 1 saturated for the reasons these sources predict: small single-file modules, local defects, 18 binary items,
+and a reply format that announced the categories. Stage 2 therefore uses:
+
+- **Tasks**: new multi-file packages (3-6 files, 600-1,500 lines) with documented behaviour, 5-8 defects each, at
+  least 60% non-local (cross-function, stateful, concurrency, security, resource, error path), 3-5 decoys. Each defect
+  has a test that fails as shipped and passes with its minimal reference fix; each decoy has a passing test. Packages,
+  key and fixes live in a private repository (contamination); this folder keeps only the method, the tools and
+  aggregated results.
+- **Prompt**: no defect count and no categories; findings as `FINDING <file>:<line> <sentence>`.
+- **Grading**: location window first, then a semantic judge from a family not under test; one defect matched by
+  several findings counts once and the extra findings are not false. A finding outside the key counts as a real
+  defect only when a failing test is produced for it and a cross-family reviewer agrees; it is then added to the key
+  and every run is regraded.
+- **Pilot (now)**: 6 packages, 2 settings, 2 runs, to calibrate difficulty (target recall 30-70%) and measure how
+  often two settings disagree on a defect.
+- **Full run (after the quota windows reset)**: size from the pilot's disagreement rate (about 150 defects detect a
+  10 pp recall gain when about 20% of defects split the settings); 3 runs per setting; decision pairs Sonnet medium vs
+  high, Opus high vs xhigh, Sol high vs xhigh, Hydrogen medium vs high.
+- **Decision rule (preregistered)**: the higher effort helps when the 95% cluster-bootstrap CI (over packages) of its
+  paired recall gain lies above 0 with a point gain of at least 5 pp and its precision is non-inferior within 5 pp;
+  the lower effort suffices when its recall is non-inferior within 5 pp and it costs at least 30% less; otherwise the
+  result is inconclusive and the next step is more packages, not more runs. Holm correction across the pairs; exact
+  McNemar on each defect's majority result as a sensitivity check.
+
 ## Earlier evidence for the packaged efforts
 
 - Claude Code recorded Sonnet, Opus and Fable high runs in the [hard benchmark](../profiles-hard-2026-11-10/runs/results.txt) and [regex benchmark](../profiles-top-2026-11-10/runs/results.txt). The [December 1 live check](../../model-profiles/live-check-2026-12-01.md) records acceptance of the effort flag. The answering model is visible in `modelUsage`. The reasoning budget is unverified.
