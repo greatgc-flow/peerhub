@@ -6,13 +6,15 @@ PeerHub remains on 0.x; breaking changes are called out explicitly.
 Historical entries are reconstructed from Git tags, commit subjects and PR titles;
 they do not claim new validation or publication evidence.
 
-## [Unreleased]
+## [0.30.4] - 2026-12-03
 
 - Resolve ask and batch total and silence limits by task class, preserve their provenance across batch workers, and apply the policy to provider clocks and watchdogs (#536).
 - Include timeout policy and trigger evidence in ask and batch receipts, preserving the recorded policy across replay (#536).
 - Suggest and reserve downstream stream IDs after a blocked or tainted invocation has stopped, and record the predecessor in stream health and ask receipts (#536).
 - Report sanitized ag tool denials alongside delivered replies in JSON and text, including on replay, and update guidance for empty replies with denials (#537).
 - Require the release SHA on the first-parent history of `origin/main` and accept candidate CI evidence only from `main`.
+- Batch vote prompts use the reviewer role's AGREE/OBJECT verdict vocabulary.
+- Document the 0.30.4 release-path design and TDD plan (#562); the fast-forward and six-shard probes are recorded on the issue.
 - Discover the nearest workspace model config from subfolders and linked worktrees, enforce its dispatch exclusions, and show the config paths and existence in `diag --plan --json` (#533).
 
 ## [0.30.3] - 2026-12-03

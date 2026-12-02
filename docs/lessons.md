@@ -12,7 +12,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## ag recipe for permissions, empty replies and long asks (`ag-recipe`)
 
 - Aliases: `ag-requires-writable`, `ag-silence-long-asks`, `ag-bulk-profile-heuristics`, `ag-empty-reply-causes`, `ag-permission-limit`
-- Updated: 0.30.1
+- Updated: 0.30.4
 - Keywords: ag, agy, recipe, permission, permissions, writable, read-only, sandbox, limit, failed_not_started, empty, reply, denied_empty, delivered, trustedWorkspaces, allow, allow-list, scope, glob, wildcard, grep, cat, inline, regex, command, files, binary, prompt, query-file, resume, pings, reviews, ask_delivery_failed, silence, silent, long, asks, timeout, uncertain, blocked, stream, profile, effort, flash, argon, bulk, image, WinError, 206, size
 - Symptom: ag needs write permission for a writing task, returns an empty reply after a denied tool, stalls on a long ask, or rejects a large prompt.
 - Fix: For votes and reviews, omit --writable: ag runs in agy's plan mode, which answers and asks for approval before edits or modifying commands (a provider policy, not a sandbox). Put the task text inline via --query-file and say "no tools" (answer in chat) in a private empty workspace (independent replies; batch counts every ag task as a writer for overlap). agy reads only the GEMINI.md of its -w folder. For repo work, ag reads files with its file reader when -w is under a folder in agy trustedWorkspaces, git worktrees included (measured 2026-11-27); files outside -w can be denied, so inline them. Pass the trusted project root with -w; for a writing task use --writable on every turn. After an empty or denied_empty reply, start a new stream with the content inlined. On Windows agy runs commands in cmd, not bash: a bash-shebang wrapper prints nothing and the seat then tries a command your rules deny, so allow `python <absolute script>` forms with absolute paths and no `cd`, `&&` or `cmd /c` (#516); agy keeps the transcript of a denied command under its brain folder. A headless seat composes its own helper commands (an existence check, a git log) when its rules list commands, and one denied command empties the whole reply: for reading tasks say "use ONLY your file read tool; run NO shell command", and diagnose a denied_empty from the brain transcript (.system_generated/logs/transcript.jsonl, field error), not by guessing. See [docs/adapters/ag.md#empty-responses-and-denied-tools](adapters/ag.md#empty-responses-and-denied-tools).
@@ -47,7 +47,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Ask timeout policy by task class (`ask-timeouts`)
 
-- Updated: 0.30.0
+- Updated: 0.30.4
 - Keywords: timeout, timeout-seconds, 600, implementer, review, writer, ask_uncertain, runtime_timeout, cc, cx
 - Symptom: A long implementer or review ask ends as ask_uncertain (evidence runtime_timeout) with partial edits in the workspace.
 - Fix: Use --class implement for a packaged total of 3600 seconds, or --class vote, review or plan for 1800 seconds. Lookup, other and unclassified asks default to 600 seconds. The packaged silence limit is off. Use --dry-run to see the resolved policy and its sources. After losing the caller, check diag running in the same store before repeating the identical command and request ID. Inspect the workspace after an uncertain result. See [docs/commands.md#ask](commands.md#ask) and [docs/guidance-reference.md#ask_uncertain](guidance-reference.md#ask_uncertain).
