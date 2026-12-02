@@ -7,6 +7,7 @@ from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub._console import ellipsize, pad_cell, visible_len
+from peerhub.cli.monitor_legend import NO_VALUE_STATES
 from peerhub.cli.quota_format import (
     forecast_duration as _forecast_duration,
     format_exhaust_reset,
@@ -164,7 +165,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         label = f"{peer} {pool}"
         effective_left = health["left_pct"]
         step = health["remaining_step"]
-        if step is not None and effective_left is not None and (
+        if step is not None and effective_left is not None and health["state"] not in NO_VALUE_STATES and (
                 group in {"eligible", "rest"} or (group == "blocked" and effective_left == 0)):
             displayed_steps.append((pool, step))
         if group == EXCLUDED_LABEL:

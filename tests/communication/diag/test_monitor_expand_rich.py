@@ -454,7 +454,10 @@ def test_leads_entries_list_every_lead_with_a_context_meter():
     assert f"ctx \x1b[{monitor_layout.RICH_SGR['bad']}m■■■■□\x1b[0m 106,137" in screen  # 80% or more
     assert f"ctx \x1b[{monitor_layout.RICH_SGR['dim']}m─────\x1b[0m 106,137 (window unknown)" in screen  # no value: structure
     assert "ctx ■□□□□ 106,137" in screen  # below the mark: not painted
-    payload["groups"]["activity"]["data"]["leads"][0]["session"]["context_tokens"] = None
+    session = payload["groups"]["activity"]["data"]["leads"][0]["session"]
+    session["context_tokens"] = None  # a stored percent without a token count: shown like the compact cell
+    assert "ctx ■□□□□ 10% at" in strip(expand(payload, width=120))
+    session["context_pct"] = None  # neither: no value
     assert "ctx ───── ?" in strip(expand(payload, width=120))
 
 

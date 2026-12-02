@@ -31,6 +31,7 @@ they do not claim new validation or publication evidence.
 - Use the stored reserve to distinguish exhaustion from tiny positive quota in reports and backtests.
 - List quota reporting steps by displayed pool and update the legend as the monitor frame shrinks.
 - Preserve reported quota steps and relative resets in dashboard JSON.
+- Omit plan step legend entries for pools whose LEFT cell shows no value (reset, unknown or n/a).
 - Omit derived full usage for positive reserves, label elapsed estimates in bare diag, and keep report decisions and JSON metrics unrounded.
 - Show the capped context percentage in expanded monitor when context counts cannot be displayed.
 - Skip profiles without pinned models in model pings and fail explicit selections with zero runnable targets.

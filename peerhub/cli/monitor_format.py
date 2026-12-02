@@ -18,7 +18,7 @@ from peerhub.cli.monitor_layout import (
     paint_text,
     cell_width,
 )
-from peerhub.cli.monitor_legend import POOLS_HEADING, POOL_MARGIN_COLUMN, QUOTA_NA
+from peerhub.cli.monitor_legend import NO_VALUE_STATES, POOLS_HEADING, POOL_MARGIN_COLUMN, QUOTA_NA
 from peerhub.cli.monitor_links import link_profiles, link_pool_state
 from peerhub.cli.quota_format import (
     BAR_CELLS,
@@ -167,7 +167,7 @@ POOLS_USE_FIRST_ASCENDING = True
 
 
 def has_pool_value(row: dict[str, Any]) -> bool:
-    return row["state"] not in {QUOTA_NA, "?", "reset"} and finite_number(row["remaining"]) is not None
+    return row["state"] not in NO_VALUE_STATES and finite_number(row["remaining"]) is not None
 
 
 def display_min_quota(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
