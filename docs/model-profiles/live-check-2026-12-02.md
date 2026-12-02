@@ -17,3 +17,7 @@ The [hard profile benchmark](../benchmarks/profiles-hard-2026-11-10/task.md) ran
 | `gemini-pro-orchestrator-argon` (candidate) | 100/100 | 4 minutes |
 
 `ag.hydrogen` uses the Hydrogen High binding for independent votes and reviews. Its declared Gemini pool mapping is unverified. See the [benchmark results](../benchmarks/profiles-hard-2026-11-10/runs/results.txt) for the recorded Hydrogen run.
+
+## Codex 0.173.0 recheck (later the same day)
+
+Codex updated from 0.172.0 to 0.173.0. `codex debug models` still lists every configured cx model (`gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra`). `python -m tools.model_ping --peer cx` answered with the requested model and effort for `cx.standard` (gpt-6-luna/low), `cx.effort` (gpt-6.2-sol/high), `cx.deepthink` (gpt-6.2-sol/xhigh) and `cx.astra` (gpt-6.2-astra/high). Installed versions at this check: Claude Code 2.1.334, agy 1.5.21, Codex 0.173.0.

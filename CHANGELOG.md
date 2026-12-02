@@ -16,6 +16,7 @@ they do not claim new validation or publication evidence.
 - Settle an ag stream limit as `not_executed` when the terminal event names none but the first stderr line does (`Third-party quota reached`), and when agy exits nonzero with no stdout at all; the argv transport stays uncertain. Reworked test_19 c and d, test_17a and test_20 17a to the new rule.
 - Report a slow agy `--version` or `--help` probe with its wait and the way out, and a missing workspace as `workspace is not a directory (...)` instead of `could not start (NotADirectoryError ...)`.
 - Tell headless cc runs that the working directory is already the workspace and that a command starting with `cd` is denied by the allow rules (about 100 recorded denials in 3 days).
+- Model profiles: Codex CLI 0.173.0 measured (catalog and binding pings for every cx profile); observed versions are Claude Code 2.1.334, agy 1.5.21, Codex 0.173.0.
 
 - Resolve `diag --plan --peer` aliases and registered IDs for workspace exclusions, unknown pools and profile cards while keeping observations scoped to the requested subject (#533).
 - Pin the plan's LEFT-step legend wrapping to the requested width (#533).
