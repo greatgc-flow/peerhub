@@ -327,10 +327,12 @@ def test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text(tmp_path):
 
 
 # ---- prespawn: agy stdin probe ------------------------------------------------------------------------------------
-def test_a_slow_agy_probe_names_the_timeout_and_the_way_out(monkeypatch, tmp_path):
-    monkeypatch.setattr(common, "probe_cli", Probes(fail=("--version", "timed_out")))
-    undetermined = ag_transport._probe_transport(["agy"], {}, str(tmp_path), None)
+def test_a_slow_agy_probe_names_the_timeout_and_the_way_out(monkeypatch):
+    probes = Probes(fail=("--version", "timed_out"))
+    monkeypatch.setattr(common, "probe_cli", probes)
+    undetermined = ag_transport._detect_ag_transport(["agy"], {}, str(Path.cwd()))
     assert undetermined.transport == "undetermined"
+    assert probes.calls == ["--version"]
     assert undetermined.error == (
         "cannot determine agy stdin support: --version timed_out (no answer within 10 s); agy is slow or hung: retry when the "
         "machine is less busy, or set PEERHUB_AG_TRANSPORT=argv to skip detection")

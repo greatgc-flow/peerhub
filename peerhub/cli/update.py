@@ -95,6 +95,21 @@ def _local_output(command: list[str], *flags: str) -> str:
     return ""
 
 
+def _local_version(command: list[str]) -> str | None:
+    from peerhub.extensions.adapters.common import cached_cli_version, run_version_probe
+
+    if not command:
+        return None
+    try:
+        observed = cached_cli_version(
+            command, os.environ, lambda: run_version_probe(command, env=os.environ, cwd=os.getcwd(), timeout_s=3,
+                                                           max_bytes=_METADATA_LIMIT),
+            wait_s=3)
+        return _version(observed.version)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def _version_key(value: str) -> tuple[int, int, int, bool]:
     major, minor, patch = re.split(r"[-+]", value, maxsplit=1)[0].split(".")
     return int(major), int(minor), int(patch), "-" not in value.split("+", 1)[0]
@@ -104,7 +119,7 @@ def _check() -> dict[str, Any]:
     packaged = tomllib.loads(files("peerhub.config_data").joinpath("model-defaults.toml").read_text(encoding="utf-8"))
     observed = packaged["observed_versions"]
     commands = {tool: _local_command(tool) for tool in _PROVIDERS}
-    installed = {"peerhub": __version__, **{tool: _version(_local_output(cmd, "--version")) for tool, cmd in commands.items()}}
+    installed = {"peerhub": __version__, **{tool: _local_version(cmd) for tool, cmd in commands.items()}}
     versions: dict[str, Any] = {}
     for tool, local in installed.items():
         latest, baseline = _latest(tool), observed.get(_PROVIDERS.get(tool))

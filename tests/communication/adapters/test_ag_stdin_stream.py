@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -259,31 +260,50 @@ class Probes:
         return _probe_result(out)
 
 
-def test_06_cache_skips_both_probes_until_expiry_or_replacement(monkeypatch, tmp_path):
+def test_06_cache_shares_version_across_callers_and_reprobes_on_mtime_change(monkeypatch, tmp_path):
+    from peerhub.cli import update
+    from peerhub.extensions import quota_capture, quota_probes
+
     binary = tmp_path / "agy.exe"
     binary.write_bytes(b"one")
     probes = Probes()
     monkeypatch.setattr(common, "probe_cli", probes)
     command = [str(binary)]
-    env = {"PEERHUB_CONFIG_HOME": str(tmp_path)}
+    env = dict(os.environ)
+    monkeypatch.setattr(quota_probes, "real_command", lambda *args: command)
+
+    def probe_quota(argv, **kwargs):
+        probes.calls.append(argv[-1])
+        return subprocess.CompletedProcess(argv, 0, probes.version.decode(), "")
+
+    monkeypatch.setattr(quota_probes, "run_text_probe", probe_quota)
 
     def detect():
         return ag_transport._detect_ag_transport(command, env, str(tmp_path))
 
+    assert quota_capture._probe_cli_version("ag", None) == "1.5.9"
+    assert update._local_version(command) == "1.5.9"
+    discovery = CliRuntimeTarget("ag", tmp_path, command=command).discover()
+    assert discovery["version"] == discovery["version_line"] == "1.5.9"
     assert detect() == detect() == ag_transport.AgTransport("stream", "help", "1.5.9")
-    assert probes.calls == ["--version", "--help"]
-    identity = ag_transport._transport_identity(command, env)
-    assert identity is not None
-    cache_file = ag_transport._transport_cache_path(identity, env)
-    expired = time.time() - ag_transport._AG_TRANSPORT_MAX_AGE_S - 1
-    os.utime(cache_file, (expired, expired))
+    assert probes.calls == ["--version", "--help", "--help"]
+    probes.calls.clear()
+
+    stat = binary.stat()
+    os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
     probes.version = b"agy 1.6.0\n"
-    assert detect() == ag_transport.AgTransport("stream", "help", "1.6.0")
-    assert probes.calls[2:] == ["--version", "--help"]
-    binary.write_bytes(b"a different build")
     probes.help = b"usage: agy -p PROMPT\n"
     assert detect() == ag_transport.AgTransport("argv", "help", "1.6.0")
-    assert probes.calls[4:] == ["--version", "--help"]
+    assert quota_capture._probe_cli_version("ag", None) == "1.6.0"
+    assert probes.calls == ["--version", "--help"]
+    identity = common.command_identity(command, env)
+    assert identity is not None
+    cache_file = common.probe_cache_path("cli-version-v1", identity, env)
+    expired = time.time() - common.VERSION_CACHE_MAX_AGE_SECONDS - 1
+    os.utime(cache_file, (expired, expired))
+    probes.version = b"agy 1.7.0\n"
+    assert detect() == ag_transport.AgTransport("argv", "help", "1.7.0")
+    assert probes.calls[2:] == ["--version"]
 
 
 def test_06_wrappers_sharing_executable_and_version_probe_help_independently(monkeypatch):
@@ -303,21 +323,21 @@ def test_06_wrappers_sharing_executable_and_version_probe_help_independently(mon
                      for arg in ("--version", "--help")]
 
 
-def test_06a_busy_version_timeout_retries_once_with_scaled_deadline(monkeypatch):
+def test_06a_busy_help_timeout_retries_once_with_scaled_deadline(monkeypatch):
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: load_limits.BUSY_PROBE_TIMEOUT_FACTOR)
     deadlines = []
 
     def probe(base, args, *, timeout_s, **options):
         deadlines.append((args[0], timeout_s))
-        if len(deadlines) == 1:
+        if len(deadlines) == 2:
             return _probe_result(timed_out=True)
         return _probe_result(b"agy 1.5.17" if args[0] == "--version" else b"--input-format stream-json")
 
     monkeypatch.setattr(common, "probe_cli", probe)
-    result = ag_transport._detect_ag_transport([PY, FAKE], {}, str(Path.cwd()))
+    result = ag_transport._detect_ag_transport([PY, "-c", "pass"], {}, str(Path.cwd()))
     assert result.transport == "stream"
     assert deadlines == [(arg, ag_transport._AG_PROBE_TIMEOUT_S * load_limits.BUSY_PROBE_TIMEOUT_FACTOR)
-                         for arg in ("--version", "--version", "--help")]
+                         for arg in ("--version", "--help", "--help")]
 
 
 def test_06a_warm_detection_skips_the_load_sample(monkeypatch, tmp_path):
@@ -348,13 +368,13 @@ def test_cache_checks_the_launcher_target(monkeypatch):
     original_is_file = Path.is_file
     monkeypatch.setattr(Path, "open", open_script)
     monkeypatch.setattr(Path, "is_file", lambda p: True if p == executable else original_is_file(p))
-    monkeypatch.setattr(ag_transport, "_fingerprint",
-                        lambda p: (str(p), str(p), 0, 0, build if p == executable else 0, 0, 0))
-    monkeypatch.setattr(ag_transport, "_transport_cache_path", lambda identity, env: identity)
-    monkeypatch.setattr(ag_transport, "_transport_cache_lock", lambda *args: nullcontext(True))
+    monkeypatch.setattr(common, "_fingerprint",
+                        lambda p: (str(p), str(p), build if p == executable else 0, 0))
+    monkeypatch.setattr(common, "probe_cache_path", lambda namespace, identity, env: (namespace, identity))
+    monkeypatch.setattr(common, "probe_cache_lock", lambda *args, **kwargs: nullcontext("acquired"))
     cache = {}
-    monkeypatch.setattr(ag_transport, "_read_transport_cache", cache.get)
-    monkeypatch.setattr(ag_transport, "_write_transport_cache", lambda key, v, t: cache.update({key: ag_transport.AgTransport(t, "help", v)}))
+    monkeypatch.setattr(common, "read_probe_cache", cache.get)
+    monkeypatch.setattr(common, "write_probe_cache", lambda key, data: cache.update({key: (0, data)}))
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 2)
     probes = Probes()
     monkeypatch.setattr(common, "probe_cli", probes)
@@ -375,7 +395,7 @@ def test_concurrent_cold_detection_runs_one_pair_of_probes(monkeypatch, tmp_path
 
     probing, waiting, release = (threading.Event() for _ in range(3))
     probes = Probes()
-    try_lock = ag_transport._try_cache_lock
+    try_lock = common._try_cache_lock
 
     def lock(file):
         acquired = try_lock(file)
@@ -388,7 +408,7 @@ def test_concurrent_cold_detection_runs_one_pair_of_probes(monkeypatch, tmp_path
         assert release.wait(5)
         return probes(*args, **options)
 
-    monkeypatch.setattr(ag_transport, "_try_cache_lock", lock)
+    monkeypatch.setattr(common, "_try_cache_lock", lock)
     monkeypatch.setattr(common, "probe_cli", probe)
     args = ([PY], {"PEERHUB_CONFIG_HOME": str(tmp_path)}, str(tmp_path))
     with ThreadPoolExecutor(2) as executor:
@@ -418,13 +438,13 @@ def test_slow_preflight_renews_before_each_probe_and_retry(monkeypatch):
     def probe(base, args, **kwargs):
         nonlocal now
         now += 23 if now == 0 else 19
-        if len(renewals) == 1:
+        if len(renewals) == 2:
             return _probe_result(timed_out=True)
         return _probe_result(b"agy 1.5.17" if args[0] == "--version" else b"--input-format stream-json")
 
     monkeypatch.setattr(common, "probe_cli", probe)
     monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 2)
-    target = CliRuntimeTarget("ag", Path.cwd(), writable=True, command=[PY, FAKE])
+    target = CliRuntimeTarget("ag", Path.cwd(), writable=True, command=[PY, "-c", "pass"])
     assert target.execution_metadata(renew=renew)["ag_transport"] == "stream"
     assert renewals == [0, 23, 42]
     assert 60.1 < now < expires
@@ -433,7 +453,7 @@ def test_slow_preflight_renews_before_each_probe_and_retry(monkeypatch):
 @pytest.mark.parametrize("probe", ["--version", "--help"])
 @pytest.mark.parametrize("flag", ["stdout_truncated", "output_truncated", "timed_out", "drain_timed_out", "silence_timed_out",
                                   "aborted"])  # output_truncated alone = a truncated stderr, which the help is also read from
-def test_06b_unusable_probe_is_undetermined_and_never_cached(kit, bridge_h, monkeypatch, probe, flag):
+def test_06b_unusable_probe_is_undetermined_without_caching_bad_output(kit, bridge_h, monkeypatch, probe, flag):
     probes = Probes(fail=(probe, flag))
     monkeypatch.setattr(common, "probe_cli", probes)
     target = kit.target()
@@ -442,7 +462,7 @@ def test_06b_unusable_probe_is_undetermined_and_never_cached(kit, bridge_h, monk
         result = bridge_h.delivery_cycle("b", "s", target)
         assert result.status == "failed_not_started"
         assert _error(result).startswith("cannot determine agy stdin support: ")
-    times = 4 if probe == "--version" and flag in {"timed_out", "drain_timed_out", "silence_timed_out"} else 2
+    times = 2 if probe == "--version" and flag not in common.PROBE_TIMEOUT_FLAGS else 1
     assert probes.calls.count("--version") == times
     assert kit.launches == 0
 

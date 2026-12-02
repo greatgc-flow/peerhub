@@ -40,7 +40,6 @@
     "peerhub/extensions/profile_stats.py::check_profiles::iter-literal": 1,
     "peerhub/extensions/profile_stats.py::installed_models::compare": 2,
     "peerhub/extensions/quota_capture.py::_commit_quota::compare": 2,
-    "peerhub/extensions/quota_capture.py::_probe_cli_version::dict-key": 1,
     "peerhub/extensions/quota_capture.py::default_account_pollers::dict-key": 1,
     "peerhub/extensions/quota_capture.py::refresh_quota.collect::compare": 1,
     "peerhub/extensions/quota_capture.py::refresh_quota.collect::dict-key": 1,

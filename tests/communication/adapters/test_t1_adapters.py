@@ -249,8 +249,10 @@ def test_t1_sanitizer_redacts_before_truncating_and_keeps_innocent_text():
 # ---------------------------------------------------------------- discovery / capabilities (LIVE-004/005 offline twins)
 def test_t1_discovery_reports_observed_version_with_timestamp_not_hardcoded(mk):
     before = datetime.now(timezone.utc).replace(microsecond=0)
+    other_cli = mk.ws / "other-cli.py"
+    other_cli.write_bytes(Path(FAKE).read_bytes())
     d1 = mk("cc", env_extra={"FAKE_VERSION": "3.4.5"}).discover()
-    d2 = mk("cc", env_extra={"FAKE_VERSION": "7.8.9-beta.1"}).discover()
+    d2 = mk("cc", command=[sys.executable, str(other_cli)], env_extra={"FAKE_VERSION": "7.8.9-beta.1"}).discover()
     assert (d1["version"], d2["version"]) == ("3.4.5", "7.8.9-beta.1") and d1["available"] and d2["available"]
     assert before <= datetime.fromisoformat(d1["observed_at"]) <= datetime.now(timezone.utc)
     src = Path(cli_runtime.__file__).read_text(encoding="utf-8")

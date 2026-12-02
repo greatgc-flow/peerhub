@@ -53,7 +53,7 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_claims": {"schema_guard"},
     # M1 Observation
     "observation": {"schema_guard", "observation_model"},
-    "quota_capture": {"observation", "observation_model", "quota_probes", "quota_types"},
+    "quota_capture": {"adapters", "observation", "observation_model", "quota_probes", "quota_types"},  # adapters: shared CLI version cache
     "quota_probes": {"quota_types", "observation_model", "binary_resolution", "process_tree", "win_job"},
     "quota_types": {"observation_model"},
     # M1 Diag

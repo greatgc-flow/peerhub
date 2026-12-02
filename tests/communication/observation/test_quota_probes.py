@@ -1,6 +1,9 @@
+import json
+import os
 import shutil
 import subprocess
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -26,22 +29,23 @@ def test_provider_discovery_stub_leaves_system_executable_lookup_available():
     assert shutil.which(sys.executable) is not None
 
 
-def test_version_cache_uses_executable_and_script_identity_and_retries_failures(monkeypatch):
-    from types import SimpleNamespace
-
+def test_version_cache_uses_script_identity_and_retries_only_after_timeout_backoff(monkeypatch, tmp_path):
     from peerhub.extensions import quota_capture, quota_probes
+    from peerhub.extensions.adapters import CliRuntimeTarget, common as adapter_common
 
-    cmd = [sys.executable, __file__]
-    clock = 100.0
+    first, second = (tmp_path / name for name in ("first.py", "second.py"))
+    first.touch()
+    second.touch()
+    cmd = [sys.executable, str(first)]
     output = "codex-cli 1.2.3"
     calls = []
 
     def probe(command, **options):
         calls.append(command)
+        if output is None:
+            raise subprocess.TimeoutExpired(command, options["timeout"], output="codex-cli 8.8.8")
         return subprocess.CompletedProcess(command, 0, output, "")
 
-    monkeypatch.setattr(quota_capture, "_VERSION_CACHE", {})
-    monkeypatch.setattr(quota_capture, "time", SimpleNamespace(monotonic=lambda: clock))
     monkeypatch.setattr(quota_probes, "real_command", lambda *a: cmd)
     monkeypatch.setattr(quota_probes, "run_text_probe", probe)
 
@@ -50,25 +54,42 @@ def test_version_cache_uses_executable_and_script_identity_and_retries_failures(
 
     assert version() == version() == "1.2.3"
     assert calls == [[*cmd, "--version"]]
-    cmd = [sys.executable, common.__file__]
+    cmd = [sys.executable, str(second)]
     output = "codex-cli 2.3.4"
     assert version() == "2.3.4" and calls[-1] == [*cmd, "--version"]
-    clock += quota_capture.VERSION_CACHE_MAX_AGE_SECONDS
-    output = "version unavailable"
+
+    identity = adapter_common.command_identity(cmd, os.environ)
+    assert identity is not None
+    cache_file = adapter_common.probe_cache_path("cli-version-v1", identity, os.environ)
+    expired = time.time() - adapter_common.VERSION_CACHE_MAX_AGE_SECONDS - 1
+    os.utime(cache_file, (expired, expired))
+    output = None
     assert version() is None
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+        "failure": "timed_out", "timeout_s": quota_capture.VERSION_PROBE_TIMEOUT_SECONDS,
+    }
+
     output = "codex-cli 3.4.5"
+    assert version() is None
+    assert len(calls) == 3
+    monkeypatch.setattr(adapter_common, "probe_cli", lambda *args, **kwargs: pytest.fail("discovery re-probed during back-off"))
+    discovered = CliRuntimeTarget("cx", tmp_path, command=cmd).discover()
+    assert (discovered["available"], discovered["version"], discovered["reason"]) == (False, None, "timeout")
+
+    expired = time.time() - adapter_common.VERSION_PROBE_BACKOFF_SECONDS - 1
+    os.utime(cache_file, (expired, expired))
     assert version() == version() == "3.4.5"
     assert len(calls) == 4
 
 
 def test_command_identity_rejects_invalid_paths(monkeypatch):
-    from peerhub.extensions import quota_capture
+    from peerhub.extensions.adapters import common as adapter_common
 
     def invalid_path(*args, **kwargs):
         raise ValueError("invalid path")
 
     monkeypatch.setattr(Path, "resolve", invalid_path)
-    assert quota_capture._command_identity([sys.executable]) is None
+    assert adapter_common.command_identity([sys.executable], {}) is None
 
 
 def test_version_probe_handles_discovery_and_subprocess_errors(monkeypatch):

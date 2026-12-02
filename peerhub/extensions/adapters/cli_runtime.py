@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
-from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, ProcessResult,
+from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
                                                  SpawnFailure, WorkerStartFailure, check_argv)
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
@@ -168,12 +168,6 @@ class CliRuntimeTarget:
     def _base(self) -> list[str] | None:
         return list(self._command) if self._command is not None else registry.resolve_binary(self._spec)
 
-    def _run(self, args: list[str], timeout_s: float) -> ProcessResult:
-        base = self._base()
-        if base is None:
-            raise SpawnFailure(common.executable_not_found(self._spec.binary))
-        return common.probe_cli(base, args, env=self._env, cwd=self._workspace, timeout_s=timeout_s, max_bytes=self._max_bytes)
-
     def validate_execution_policy(self) -> None:
         """Fail closed before execution when the provider CLI cannot honour the requested write policy.
 
@@ -189,24 +183,32 @@ class CliRuntimeTarget:
         info: dict[str, Any] = {"provider": self.runtime_kind, "observed_at": _now(), "available": False, "version": None,
                                 "version_line": None, "reason": None}
         try:
-            r = self._run(["--version"], timeout_s)
+            base = self._base()
+            if base is None:
+                raise SpawnFailure(common.executable_not_found(self._spec.binary))
+            if not os.path.isdir(self._workspace):
+                raise SpawnFailure(common.WORKSPACE_NOT_A_DIRECTORY)
+            env = self._env
+            observed = common.cached_cli_version(
+                base, env, lambda: common.run_version_probe(base, env=env, cwd=self._workspace, timeout_s=timeout_s,
+                                                            max_bytes=self._max_bytes, san=self._san),
+                wait_s=timeout_s)
         except SpawnFailure as e:
             info["reason"] = self._san.clean(f"cannot spawn: {e}", common.EXCERPT_CHARS)
             info["capabilities"] = {c: {"status": "unavailable", "source": "discovery", "reason": "provider CLI not available"}
                                     for c in ("resume", *caps)}
             self._note("discover", available=False)
             return info
-        first = common.provider_excerpt(r.stdout or r.stderr, self._san, 120).strip().splitlines()[:1]
-        line = first[0] if first else ""
-        m = common.VERSION_RE.search(line)
-        ok = r.returncode == 0 and not r.timed_out
-        info.update(available=ok, version=m.group(0) if m else None, version_line=line or None)
+        line = self._san.clean(observed.line) if observed.line is not None else None
+        version = self._san.clean(observed.version) if observed.version is not None else None
+        ok = observed.failure is None
+        info.update(available=ok, version=version if version == observed.version else None, version_line=line)
         if not ok:
-            info["reason"] = "timeout" if r.timed_out else f"--version exit {r.returncode}"
+            info["reason"] = "timeout" if observed.failure in common.PROBE_TIMEOUT_FLAGS else f"--version {observed.failure}"
         cli_resume = "unavailable"
         if ok:
             try:
-                h = self._run(["--help"], timeout_s)
+                h = common.probe_cli(base, ["--help"], env=env, cwd=self._workspace, timeout_s=timeout_s, max_bytes=self._max_bytes)
                 cli_resume = "supported" if h.returncode == 0 and self._spec.resume_flag in (h.stdout + h.stderr).decode("utf-8", "replace") else "unsupported"
             except SpawnFailure:
                 cli_resume = "unavailable"

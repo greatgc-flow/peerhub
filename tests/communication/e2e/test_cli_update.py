@@ -50,6 +50,7 @@ def test_update_help_scopes_exit_1_to_plan(capsys):
 
 def fake_check(monkeypatch, *, offline):
     from peerhub.cli import update
+    from peerhub.extensions.adapters import common as adapter_common
     from peerhub.extensions.adapters import process
     from peerhub.extensions.quota_probes import common
 
@@ -68,8 +69,8 @@ def fake_check(monkeypatch, *, offline):
             ("ant", "--version"): "ant 1.2.3",
             ("codex", "debug", "models", "--bundled"): '{"models": [{"slug": "gpt-6.2-sol"}]}',
         }[tuple(argv)]
-        return SimpleNamespace(returncode=0 if output else 1, stdout=output.encode(), stderr=b"",
-                               timed_out=False, output_truncated=False, drain_timed_out=False)
+        return process.ProcessResult(pid=1, returncode=0 if output else 1, stdout=output.encode(), stderr=b"",
+                                     timed_out=False, output_exceeded=False, duration_s=0)
 
     def fetch(request, *, timeout):
         assert 0 < timeout <= 3
@@ -85,6 +86,7 @@ def fake_check(monkeypatch, *, offline):
         return io.BytesIO(json.dumps(payload).encode())
 
     monkeypatch.setattr(process, "run_bounded", run)
+    monkeypatch.setattr(adapter_common, "run_bounded", run)
     monkeypatch.setattr(update, "urlopen", fetch)
     return calls
 

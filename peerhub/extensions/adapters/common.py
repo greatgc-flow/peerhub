@@ -1,14 +1,22 @@
 """Contracts and helpers shared by the provider adapters."""
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
+import os
 import re
-from typing import Any, Mapping, cast
+import tempfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, cast
 
 from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
-from peerhub.extensions.adapters.sanitize import Sanitizer
+from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 
 MAX_PROMPT_BYTES = 1_000_000
 EXCERPT_CHARS = 300
@@ -16,7 +24,15 @@ TERMINAL_SUMMARY_CHARS = 200  # a provider's decoded terminal-error summary, bef
 WORKSPACE_NOT_A_DIRECTORY = "workspace is not a directory (the workspace path was removed, moved or names a file)"
 SETUP_HINT = "(peerhub explain setup)"  # the lesson `setup`: what each peer needs, the official page and the check (#385)
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
-VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
+VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._+-]+)?\b")
+VERSION_CACHE_MAX_AGE_SECONDS = 900.0
+VERSION_PROBE_BACKOFF_SECONDS = 300.0
+PROBE_TIMEOUT_FLAGS = ("timed_out", "silence_timed_out", "drain_timed_out")
+_FileIdentity = tuple[str, str, int, int]
+CommandIdentity = tuple[_FileIdentity, ...]
+_LAUNCHER_EXE = re.compile(r'^[ \t]*@?(?:call[ \t]+)?(?:"([^"\r\n]+\.exe)"|([^\s"]+\.exe))[ \t]+%\*[ \t]*\r?$',
+                           re.IGNORECASE | re.MULTILINE)
+_LAUNCHER_ENV = re.compile(r"%([^%]+)%")
 
 
 def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None) -> str:
@@ -213,8 +229,197 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
 
 def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str, timeout_s: float,
               max_bytes: int) -> ProcessResult:
-    """A 0-token CLI probe (`--version`, `--help`), shared by discover() and ag transport detection."""
+    """Run a bounded, zero-token CLI probe."""
     return run_bounded([*base, *args], stdin=None, cwd=cwd, env=env, timeout_s=timeout_s, max_bytes=max_bytes)
+
+
+def _fingerprint(path: Path) -> _FileIdentity:
+    real = path.resolve(strict=True)
+    stat = real.stat()
+    return os.path.normcase(str(path)), os.path.normcase(str(real)), stat.st_size, stat.st_mtime_ns
+
+
+def _launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
+    with launcher.open("rb") as script:
+        content = script.read(8193)
+    if len(content) > 8192:
+        return None
+    variables = {name.casefold(): value for name, value in env.items()}
+    candidates: set[Path] = set()
+    for match in _LAUNCHER_EXE.finditer(content.decode("utf-8-sig", errors="replace")):
+        raw = re.sub(r"%~dp0|%dp0%", lambda _: str(launcher.parent) + os.sep, match[1] or match[2], flags=re.IGNORECASE)
+        raw = _LAUNCHER_ENV.sub(lambda m: variables.get(m[1].casefold(), m[0]), raw)
+        exe = Path(raw)
+        if "%" not in raw and exe.is_absolute() and exe.is_file():
+            candidates.add(exe.resolve())
+    return candidates.pop() if len(candidates) == 1 else None
+
+
+def command_identity(base: list[str], env: Mapping[str, str], *, require_launcher_target: bool = False) -> CommandIdentity | None:
+    """Fingerprint resolved commands, including explicit script arguments and recognizable batch targets."""
+    paths = [Path(arg) for arg in base]
+    if not paths or any(not p.is_absolute() for p in paths):
+        return None  # PATH, cwd or non-file arguments can change the command's meaning.
+    try:
+        launcher = paths[0]
+        if launcher.suffix.lower() in (".cmd", ".bat"):
+            target = _launcher_target(launcher, env)
+            if target is not None:
+                paths.append(target)
+            elif require_launcher_target:
+                return None
+        return tuple(_fingerprint(p) for p in paths)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def probe_cache_path(namespace: str, identity: CommandIdentity, env: Mapping[str, str]) -> Path:
+    configured = env.get("PEERHUB_CONFIG_HOME", "").strip()
+    root = Path(configured).expanduser() if configured else Path.home() / ".peerhub" / "cache"
+    digest = hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest()
+    return root / namespace / f"{digest}.json"
+
+
+def _try_cache_lock(file: BinaryIO) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError as exc:
+        if os.name == "nt" and exc.errno in (errno.EACCES, errno.EDEADLK):
+            return False
+        raise
+    return True
+
+
+@contextmanager
+def probe_cache_lock(path: Path, wait_s: float, *, renew: Callable[[], None] | None = None,
+                     cancelled: Callable[[], bool] | None = None
+                     ) -> Generator[Literal["acquired", "busy", "unavailable"], None, None]:
+    """Pin one lock file per identity. Closing it releases the lock, including on process exit."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.with_suffix(".lock").open("a+b")
+    except OSError:
+        yield "unavailable"
+        return
+    with lock:
+        deadline = time.monotonic() + wait_s
+        next_renewal = time.monotonic()
+        while cancelled is None or not cancelled():
+            try:
+                acquired = _try_cache_lock(lock)
+            except OSError:
+                yield "unavailable"
+                return
+            if acquired:
+                yield "acquired"
+                return
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if renew is not None and now >= next_renewal:
+                renew()
+                next_renewal = now + 5.0
+            time.sleep(min(.1, deadline - now))
+        yield "busy"
+
+
+def read_probe_cache(path: Path) -> tuple[float, dict[str, object]] | None:
+    try:
+        with path.open(encoding="utf-8") as stream:
+            age = time.time() - os.fstat(stream.fileno()).st_mtime
+            data: object = json.loads(stream.read(512))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if age >= 0 and isinstance(data, dict):
+        return age, cast(dict[str, object], data)
+    return None
+
+
+def write_probe_cache(path: Path, data: dict[str, object]) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(data, stream)
+        temporary.replace(path)
+    except OSError:
+        pass  # A cache is optional on read-only hosts.
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@dataclass(frozen=True)
+class CliVersion:
+    version: str | None = None
+    line: str | None = None
+    failure: str | None = None
+    timeout_s: float | None = None
+
+
+def parse_cli_version(text: str) -> CliVersion:
+    lines = text.strip().splitlines()
+    line = lines[0] if lines else ""
+    match = VERSION_RE.search(line)
+    return CliVersion(match[0] if match else None, line or None)
+
+
+def run_version_probe(base: list[str], *, env: Mapping[str, str], cwd: str, timeout_s: float,
+                      max_bytes: int, san: Sanitizer | None = None) -> CliVersion:
+    result = probe_cli(base, ["--version"], env=env, cwd=cwd, timeout_s=timeout_s, max_bytes=max_bytes)
+    for flag in (*PROBE_TIMEOUT_FLAGS, "aborted", "stdout_truncated", "output_truncated"):
+        if getattr(result, flag):
+            return CliVersion(failure=flag, timeout_s=timeout_s if flag in PROBE_TIMEOUT_FLAGS else None)
+    if result.returncode != 0:
+        return CliVersion(failure=f"exit {result.returncode}")
+    return parse_cli_version(provider_excerpt(result.stdout or result.stderr, san or Sanitizer(env_secrets(env)), 120))
+
+
+def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[[], CliVersion], *,
+                       wait_s: float, renew: Callable[[], None] | None = None,
+                       cancelled: Callable[[], bool] | None = None) -> CliVersion:
+    """Read or probe a binary version under a cross-process lock. Timeout markers carry no output."""
+    identity = command_identity(base, env)
+    if identity is None:
+        return probe()
+    try:
+        path = probe_cache_path("cli-version-v1", identity, env)
+    except (OSError, RuntimeError, ValueError):
+        return probe()
+    with probe_cache_lock(path, wait_s, renew=renew, cancelled=cancelled) as lock:
+        if lock == "busy":
+            return CliVersion(failure="probe already in progress")
+        if lock == "unavailable":
+            return probe()
+        if identity != command_identity(base, env):
+            return CliVersion(failure="executable changed before probe")
+        cached = read_probe_cache(path)
+        if cached is not None:
+            age, data = cached
+            version, failure, timeout_s = data.get("version"), data.get("failure"), data.get("timeout_s")
+            if age < VERSION_CACHE_MAX_AGE_SECONDS and isinstance(version, str) and VERSION_RE.fullmatch(version):
+                return CliVersion(version, version)
+            if age < VERSION_PROBE_BACKOFF_SECONDS and isinstance(failure, str) and failure in PROBE_TIMEOUT_FLAGS:
+                duration = float(timeout_s) if isinstance(timeout_s, (float, int)) else None
+                return CliVersion(failure=failure, timeout_s=duration)
+        result = probe()
+        if identity == command_identity(base, env) and (cancelled is None or not cancelled()):
+            if result.version is not None and result.failure is None:
+                write_probe_cache(path, {"version": result.version})
+            elif result.failure in PROBE_TIMEOUT_FLAGS:
+                write_probe_cache(path, {"failure": result.failure, "timeout_s": result.timeout_s})
+        return result
 
 
 def provider_text(text: str, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
