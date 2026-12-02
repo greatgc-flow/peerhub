@@ -42,6 +42,25 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 | `implement` | T2 | Repository edits and verification, `effort` | brief card, pack, own worktree, `--expect-paths` | one stream per task, resumed for follow-ups |
 | release, owner data | T3 | T2 capabilities and tier, plus independent cross-family review of the diff | brief card | as T2 |
 
+### Seats by stage (owner, 2026-12-02)
+
+One task passes through stages; each stage has one goal and a default seat. Escalate only on the trigger; spread work
+by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for work no other seat fits.
+
+| Stage | Goal | Default seat | Escalate when |
+|---|---|---|---|
+| Analysis | Facts with sources, scope, risks, the open questions | `deepthink` of the family with most quota left | the decision is large or contested: one top-tier seat |
+| Design | Alternatives compared, one decision with its reasons | `deepthink` plus one seat of another family | two objections on the same mechanism: a top-tier seat or a new approach |
+| Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`) | repeated failure on the same step: `deepthink` |
+| Test | Regressions and edge cases found; the lead runs the full suite | `effort` | — |
+| Review | Independent defects found in the diff | the design stage's tier, another family; two seats of different families for a release | the final check before a release or merge: one top-tier seat |
+
+Review uses the **same tier as the design** (a weaker reviewer misses design intent and deep defects) but **another
+family or model** (one model shares its own blind spots: two runs of the same configuration repeat only 57-63% of their
+findings, and pooling reviews raises F1, see [the effort benchmark](benchmarks/effort-review-2026-12-02/README.md)).
+The design seat may check its own result for conformance to the design by resuming its stream (cheap, context kept),
+but that check never replaces the independent review.
+
 Check eligible profile cards for task fit. Use `profile stats --class` to compare the cost of deeper effort on similar work.
 Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's
 `mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`). Usable% (OK% in `profile stats`) is an upper bound on usefulness and
