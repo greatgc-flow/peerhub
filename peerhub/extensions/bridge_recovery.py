@@ -13,6 +13,24 @@ from peerhub.core.models import json_digest
 from peerhub.extensions import bridge_registry, session_receipts, workspace_changes
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
 from peerhub.extensions.bridge_ledger import BridgeLedger, PersistedRecord
+from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
+from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state
+
+
+class WorkspaceGenerationError(ValueError):
+    """Closure requires a readable workspace generation marker."""
+
+
+def read_abandon_generation(db: Path) -> str:
+    try:
+        generation = (db.parent / "workspace.generation").read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise WorkspaceGenerationError("Cannot abandon an ask without workspace.generation beside the store") from exc
+    except (OSError, UnicodeError) as exc:
+        raise WorkspaceGenerationError("Cannot read workspace.generation beside the store") from exc
+    if not generation.strip():
+        raise WorkspaceGenerationError("Cannot abandon an ask with an empty workspace.generation")
+    return generation
 
 
 def _open_delivery(conn: sqlite3.Connection, stream: str, peer: str) -> sqlite3.Row | None:
@@ -25,9 +43,21 @@ def _open_delivery(conn: sqlite3.Connection, stream: str, peer: str) -> sqlite3.
         "AND json_extract(detail,'$.task_outcome')='NOT_EXECUTED')", (stream, peer)).fetchone()
 
 
+def _invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
+    """Use the delivery's own evidence even after its lease expires or changes hands."""
+    evidence = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id "
+        "AND (m.seq IS NULL OR e.seq>m.seq) AND (e.kind='processes_dead' OR "
+        "(e.kind IN ('no_terminal','runtime_error') AND json_type(e.detail,'$.termination_confirmed')='true'))) AS stopped,"
+        + invocation_process_fields("d.delivery_id")
+        + "FROM bridge_deliveries d " + invocation_marker_join("d.delivery_id") + "WHERE d.delivery_id=?",
+        (delivery_id,)).fetchone()
+    return bool(evidence["stopped"]) or ask_process_state(evidence["caller_detail"], evidence["provider_detail"]) == PROCESSES_DEAD
+
+
 def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:
     row = _open_delivery(conn, stream, peer)
-    if row is None:
+    if row is None or not _invocation_stopped(conn, row["delivery_id"]):
         return None
     claim = ClaimStore.read_claim(conn, peer, stream)
     now = time.time()
@@ -58,7 +88,7 @@ def preview(conn: sqlite3.Connection, stream: str, record: str, generation: str)
         return {"status": "abandoned", **saved["closure"]}
     row = stranded(conn, stream, delivery["peer_id"], generation)
     if row is None or row["delivery_id"] != delivery["delivery_id"]:
-        raise ValueError("This ask has no stranded STARTED delivery available to close")
+        raise ValueError("This ask has no stranded STARTED delivery available to close with confirmed process cleanup")
     metadata = json.loads(row["metadata_json"])
     workspace = metadata.get("ask_workspace")
     head = conn.execute(
@@ -97,12 +127,15 @@ def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) 
             raise ValueError("This ask already has a different recorded closure")
         return inspection
     stream, peer = inspection["stream_id"], inspection["peer_id"]
-    claims = ClaimStore(db, generation=lambda: (db.parent / "workspace.generation").read_text(encoding="utf-8"))
-    generation = claims.workspace_generation()
+    generation = read_abandon_generation(db)
     if generation != inspection["workspace_generation"]:
         raise ValueError("Store generation changed since inspection")
+    claims = ClaimStore(db, generation=lambda: read_abandon_generation(db))
     now = claims.now()
     with claims.snapshot() as conn:
+        row = stranded(conn, stream, peer, generation)
+        if row is None or row["delivery_id"] != inspection["delivery_id"]:
+            raise ValueError("The inspected delivery is no longer stranded with confirmed process cleanup")
         rows = BridgeLedger.claim_activity(conn, generation, now, scope=(stream, peer)).fetchall()
     dead = BridgeLedger.dead_ask_candidates([r for r in rows if r["delivery_id"] == inspection["delivery_id"]], now)
     if dead:
@@ -113,7 +146,7 @@ def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) 
         with claims.fenced(token) as conn:
             return _close_in(conn, token, inspection, cause, queue, claims.now())
     finally:
-        with suppress(StaleClaimError):  # an expired claim may already belong to the next dispatch
+        with suppress(StaleClaimError, WorkspaceGenerationError):  # the claim or generation may already have changed
             claims.release(token)
 
 
@@ -125,6 +158,8 @@ def _close_in(conn: sqlite3.Connection, token: ClaimToken, inspection: dict[str,
     if (token.workspace_generation != inspection["workspace_generation"] or row is None or row["delivery_id"] != inspection["delivery_id"]
             or row["record_id"] != inspection["record_id"]):
         raise ValueError("Delivery changed since inspection")
+    if not _invocation_stopped(conn, row["delivery_id"]):
+        raise ValueError("Process cleanup could not be confirmed for the inspected delivery")
     queued = _queue(conn, row)
     if [r.record_id for r in queued] != inspection["queued_records"]:
         raise ValueError("Queued prompts changed since inspection")

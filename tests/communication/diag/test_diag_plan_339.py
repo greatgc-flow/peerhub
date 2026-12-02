@@ -248,6 +248,19 @@ def test_legend_fits_default_width():
     assert len(out.splitlines()[0]) <= 100 and "pool group, then profile id" in out.splitlines()[0]
 
 
+def test_plan_wraps_left_step_legend_at_requested_width():
+    rows = [_item(peer, pool, .8, span=7 * DAY, elapsed=DAY) for peer, pool in (("cc", "C-7D"), ("cx", "X-7D"))]
+    for row in rows:
+        row["payload"]["remaining_step"] = .01
+    report = _report(*rows)
+    wide = render_plan(report, width=120).splitlines()
+    narrow = render_plan(report, width=20).splitlines()
+    (legend,) = [line for line in wide if line.startswith("LEFT step")]
+    start = next(i for i, line in enumerate(narrow) if line.startswith("LEFT step"))
+    assert len(narrow[start:]) > 1 and all(len(line) <= 20 for line in narrow[start:])
+    assert " ".join(narrow[start:]) == legend
+
+
 def test_5h_never_drives_spend_over_a_holding_7d():
     rows = _by_pool(_report(_item("cc", "C-5H", .95, span=5 * HOUR, elapsed=4 * HOUR),
                             _item("cc", "C-7D", .50, span=7 * DAY, elapsed=3.5 * DAY)))

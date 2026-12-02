@@ -21,7 +21,7 @@ from tests.communication.fakes import FakeRuntimeTarget
 @pytest.mark.parametrize("queue", ["keep", "cancel"])
 def test_operator_closes_only_the_named_ask_and_handles_the_previewed_queue(tmp_path: Path, queue: str, capsys):
     db = tmp_path / "store" / "core.db"
-    runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1))
+    runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1, True))
     def turn(prompt: str, request: str):
         return ask(db, "worker", prompt, stream_id="work", request_id=request, workspace=tmp_path, runtime=runtime)
 
@@ -83,20 +83,101 @@ def test_only_an_unsettled_started_prompt_is_a_closure_candidate():
         conn.executescript("""
             CREATE TABLE records(record_id,kind,metadata_json);
             CREATE TABLE bridge_deliveries(delivery_id,record_id,stream_id,peer_id,seq,certainty,acked,result_json);
-            CREATE TABLE bridge_evidence(delivery_id,kind,detail);
+            CREATE TABLE bridge_evidence(seq INTEGER PRIMARY KEY,delivery_id,kind,detail);
             CREATE TABLE bridge_claims(stream_id,peer_id,workspace_generation,expires_at);
             INSERT INTO records VALUES ('r','prompt','{}');
             INSERT INTO bridge_deliveries VALUES ('d','r','s','p',1,'STARTED',0,NULL);
+            INSERT INTO bridge_evidence(delivery_id,kind,detail) VALUES ('d','no_terminal','{"termination_confirmed":true}');
         """)
         assert stranded(conn, "s", "p", "g")["record_id"] == "r"
         assert stranded(conn, "other", "p", "g") is None
-        conn.execute("INSERT INTO bridge_evidence VALUES ('d','refusal_detected',?)", ('{"task_outcome":"NOT_EXECUTED"}',))
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,kind,detail) VALUES ('d','refusal_detected',?)", ('{"task_outcome":"NOT_EXECUTED"}',))
         assert stranded(conn, "s", "p", "g") is None
-        conn.execute("DELETE FROM bridge_evidence")
+        conn.execute("DELETE FROM bridge_evidence WHERE kind='refusal_detected'")
         for certainty, acked, result in [("STARTED", 1, None), ("STARTED", 0, '{"reason":"incomplete"}'),
                                          ("MAY_HAVE_STARTED", 0, None), ("TERMINAL", 0, None)]:
             conn.execute("UPDATE bridge_deliveries SET certainty=?,acked=?,result_json=?", (certainty, acked, result))
             assert stranded(conn, "s", "p", "g") is None
+
+
+@pytest.mark.parametrize("process_state", ["alive", "orphan running", None, "gone, processes dead"])
+def test_expired_or_superseded_claim_checks_original_processes(monkeypatch, process_state):
+    from peerhub.extensions import bridge_recovery
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            CREATE TABLE records(record_id,kind,metadata_json);
+            CREATE TABLE bridge_deliveries(delivery_id,record_id,stream_id,peer_id,seq,certainty,acked,result_json);
+            CREATE TABLE bridge_evidence(seq INTEGER PRIMARY KEY,delivery_id,kind,detail);
+            CREATE TABLE bridge_claims(stream_id,peer_id,workspace_generation,expires_at);
+            INSERT INTO records VALUES ('r','prompt','{}');
+            INSERT INTO bridge_deliveries VALUES ('d','r','s','p',1,'STARTED',0,NULL);
+            INSERT INTO bridge_claims VALUES ('s','p','g',0);
+            INSERT INTO bridge_evidence VALUES
+                (1,'d','no_terminal','{"termination_confirmed":true}'),
+                (2,'d','about_to_invoke','{"caller":{"ask_pid":123},"invocation_no":2}'),
+                (3,'d','started','{"provider_pid":456,"invocation_no":2}');
+        """)
+
+        def process(caller, provider):
+            assert json.loads(caller) == {"ask_pid": 123}
+            assert json.loads(provider) == {"provider_pid": 456, "invocation_no": 2}
+            return process_state
+
+        monkeypatch.setattr(bridge_recovery, "ask_process_state", process)
+        assert (stranded(conn, "s", "p", "g") is not None) == (process_state == "gone, processes dead")
+        conn.execute("UPDATE bridge_claims SET workspace_generation='other',expires_at=1e20")
+        assert (stranded(conn, "s", "p", "g") is not None) == (process_state == "gone, processes dead")
+
+
+def test_ask_replays_closure_committed_between_preflight_and_claim(tmp_path, monkeypatch):
+    from peerhub.extensions.ask import open_ask_snapshot
+    from peerhub.extensions.bridge_claims import ClaimStore
+    from peerhub.extensions.bridge_recovery import apply_abandon, preview, read_abandon_generation
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1, True))
+    opts = dict(db_path=db, peer_id="worker", prompt="question", stream_id="work", request_id="same",
+                workspace=tmp_path, runtime=runtime)
+    first = ask(**opts)
+    assert first["status"] == "uncertain"
+    runtime.calls.clear()
+    acquisitions = []
+    acquire = ClaimStore.acquire
+
+    def track(self, peer_id, stream_id, owner_id, lease_sec, **kwargs):
+        acquisitions.append(owner_id.partition("-")[0])
+        return acquire(self, peer_id, stream_id, owner_id, lease_sec, **kwargs)
+
+    def close_between_reads(path):
+        with closing(open_ask_snapshot(path)) as conn:
+            inspection = preview(conn, "work", first["record_id"], read_abandon_generation(path))
+        assert apply_abandon(path, inspection, "stopped caller", "keep")["status"] == "abandoned"
+
+    monkeypatch.setattr(ClaimStore, "acquire", track)
+    replay = ask(**opts, before_claim=close_between_reads)
+    assert acquisitions == ["abandon", "ask"]
+    assert (replay["status"], replay["cause"], replay["requested_record_id"], replay["delivery_id"]) == (
+        "abandoned", "stopped caller", first["record_id"], first["delivery_id"])
+    assert runtime.calls == []
+
+
+def test_abandon_apply_reports_marker_lost_after_preview(monkeypatch):
+    from peerhub.extensions import bridge_recovery
+
+    def missing(self, **kwargs):
+        assert self.name == "workspace.generation"
+        raise FileNotFoundError(self)
+
+    def unexpected_claim(*args, **kwargs):
+        pytest.fail("opened claims without a generation marker")
+
+    monkeypatch.setattr(Path, "read_text", missing)
+    monkeypatch.setattr(bridge_recovery, "ClaimStore", unexpected_claim)
+    inspection = {"status": "preview", "stream_id": "work", "peer_id": "worker", "workspace_generation": "old"}
+    with pytest.raises(ValueError, match="without workspace.generation"):
+        bridge_recovery.apply_abandon(Path("core.db"), inspection, "stopped caller", "keep")
 
 
 @pytest.mark.parametrize("apply", [[], ["--apply", "--cause", "caller lost", "--queue", "keep"]])
@@ -147,7 +228,12 @@ def test_queue_cancellation_rolls_back_the_closure_on_partial_failure():
             conn.execute(statement)
         did = BridgeLedger.insert_attempt(conn, token, PersistedRecord("r1", 1), 1)
         conn.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id=?", (did,))
+        BridgeLedger._evidence(conn, "stream", "peer", "no_terminal", did, "STARTED", termination_confirmed=True)
         inspection = preview(conn, "stream", "r1", "generation")
+        BridgeLedger._evidence(conn, "stream", "peer", "about_to_invoke", did, "STARTED", invocation_no=2)
+        with pytest.raises(ValueError, match="Process cleanup could not be confirmed"):
+            _close_in(conn, token, inspection, "lost caller", "cancel", 1.0)
+        BridgeLedger._evidence(conn, "stream", "peer", "no_terminal", did, "STARTED", termination_confirmed=True)
         with pytest.raises(ValueError, match="Queued prompts changed"):
             _close_in(conn, token, {**inspection, "queued_records": []}, "lost caller", "cancel", 1.0)
         conn.execute("CREATE TRIGGER interrupt BEFORE INSERT ON bridge_deliveries WHEN NEW.record_id='r2' "

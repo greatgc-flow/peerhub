@@ -567,6 +567,7 @@ for _code, _exit, _meaning, _argv in (
     ("diag_unavailable", 5, "Diagnostic evidence is unavailable or incomplete.", ["peerhub", "diag", "health"]),
     ("schema_version_error", 6, "The selected store uses an unsupported schema version.", ["peerhub", "guide"]),
     ("storage_corrupt", 4, "The selected store could not complete a storage operation.", ["peerhub", "diag", "integrity"]),
+    ("storage_busy", 4, "The batch could not read a locked store to check dispatch policy. Retry after the lock clears.", ["peerhub", "diag", "health"]),
     ("idempotency_conflict", 2, "The request conflicts with an existing idempotency key.", ["peerhub", "diag", "health"]),
     ("cas_conflict", 3, "The offset revision changed before the update.", ["peerhub", "offset", "get", "--peer", "PEER", "--stream", "STREAM"]),
     ("delivery_failed", 1, "The command failed before returning a usable result.", ["peerhub", "diag", "health"]),

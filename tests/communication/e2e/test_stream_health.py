@@ -12,7 +12,7 @@ import pytest
 
 from peerhub.cli.app import main
 from peerhub.extensions.ask import ask
-from peerhub.extensions.stream_health import StreamHeavyError
+from peerhub.extensions.stream_health import StreamHeavyError, workspace_head
 from tests.communication.e2e.test_ask_metrics import ScriptedCodex
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -46,6 +46,22 @@ def _turn(runtime: ScriptedCodex, name: str) -> None:
     runtime.script_deliver(("started", name), ("terminal", {"response": "ok", "vendor_session": {"id": "native-1"}}))
 
 
+@pytest.mark.parametrize("discovery_error", [False, True])
+def test_workspace_head_skips_git_when_no_repository_is_visible(monkeypatch, discovery_error):
+    def git_marker_exists(path):
+        assert path.name == ".git"
+        if discovery_error:
+            raise PermissionError("repository marker unreadable")
+        return False
+
+    def unexpected_subprocess(*args, **kwargs):
+        pytest.fail("spawned Git outside a known worktree")
+
+    monkeypatch.setattr(Path, "exists", git_marker_exists)
+    monkeypatch.setattr(subprocess, "Popen", unexpected_subprocess)
+    assert workspace_head(Path.cwd()) is None
+
+
 def test_abandon_preview_shows_commits_and_working_tree_changes(repo: Path, tmp_path: Path, capsys):
     def change_workspace():
         (repo / "a.txt").write_text("committed\n", encoding="utf-8")
@@ -54,7 +70,7 @@ def test_abandon_preview_shows_commits_and_working_tree_changes(repo: Path, tmp_
 
     db = tmp_path / "store" / "core.db"
     runtime = ScriptedCodex()
-    runtime.script_deliver(("started", "turn"), ("call", change_workspace), ("timeout", 1))
+    runtime.script_deliver(("started", "turn"), ("call", change_workspace), ("timeout", 1, True))
     first = ask(db, "worker", "question", runtime=runtime, stream_id="work", workspace=repo)
     assert main(["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", first["record_id"], "--json"]) == 0
     preview = json.loads(capsys.readouterr().out)

@@ -670,6 +670,11 @@ PLAN_ORDER = "pool group, then profile id"
 EXCLUDED_LABEL = "excluded (workspace policy)"
 
 
+def plan_profile_kinds(peers: frozenset[str], resolved: frozenset[str] | None) -> frozenset[str]:
+    """Profile families for the selected subjects. Quota evidence stays scoped to the subjects themselves."""
+    return resolved if resolved is not None else frozenset(ALIASES.get(peer, peer) for peer in peers)
+
+
 def plan_pool_kind(row: Obj) -> str:
     """A shared pool can be reported by an alias of its collector."""
     peer = str(row["peer"])
@@ -696,7 +701,8 @@ def plan_group(row: Obj, excluded: frozenset[str]) -> str:
 def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
               load: Mapping[str, object] | None = None,
               profiles_by_pool: Mapping[str, list[str]] | None = None, *, peers: frozenset[str] = frozenset(),
-              profile_facts: Mapping[str, dict[str, Any]] | None = None, exclusions: Mapping[str, list[str]] | None = None,
+              profile_kinds: frozenset[str] | None = None, profile_facts: Mapping[str, dict[str, Any]] | None = None,
+              exclusions: Mapping[str, list[str]] | None = None,
               task_class: str | None = None) -> dict[str, object]:
     """Project the JSON plan from the stored snapshot."""
     pools = [pool for pool in plan_pools(report, profiles_by_pool=profiles_by_pool)
@@ -713,10 +719,11 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
         data["load"] = dict(load)  # additive: sampled now, unlike the stored pools
     if profile_facts is not None:
         excluded = frozenset(exclusions or ())
+        kinds = plan_profile_kinds(peers, profile_kinds)
         data.update(order=PLAN_ORDER, exclude_peers=dict(exclusions or {}), task_class=task_class,
                     min_class_samples=PLAN_MIN_CLASS_SAMPLES,
                     profiles={name: {**fact, "excluded": name.partition(".")[0] in excluded}
-                              for name, fact in profile_facts.items() if not peers or name.partition(".")[0] in peers})
+                              for name, fact in profile_facts.items() if not peers or name.partition(".")[0] in kinds})
         for row in cast(list[dict[str, Any]], data["pools"]):
             row["group"] = plan_group(row, excluded)
     return data

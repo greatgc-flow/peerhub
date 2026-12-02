@@ -208,15 +208,18 @@ def test_rel_005_broad_offline_sweep(tmp_path):
 def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_path, monkeypatch):
     t = tmp_path / "t"
     t.mkdir()
-    (t / "test_live_gate.py").write_text("import pytest\n\n@pytest.mark.live\ndef test_would_need_a_provider():\n    assert False, 'live test ran'\n\n"
-                                         "@pytest.mark.soak\ndef test_would_soak():\n    assert False, 'soak test ran'\n", encoding="utf-8")
-    (t / "test_plain.py").write_text("def test_plain():\n    assert True\n", encoding="utf-8")
-    # Exercise the repository defaults even if the invoking shell overrides them.
+    marked, plain = t / "test_live_gate.py", t / "test_plain.py"
+    marked.write_text("import pytest\n\n@pytest.mark.live\ndef test_would_need_a_provider():\n    assert False, 'live test ran'\n\n"
+                      "@pytest.mark.soak\ndef test_would_soak():\n    assert False, 'soak test ran'\n", encoding="utf-8")
+    plain.write_text("def test_plain():\n    assert True\n", encoding="utf-8")
+    # Exercise the repository defaults without inheriting parent plugins, options or conftest files.
     monkeypatch.setenv("PYTEST_ADDOPTS", "-q -m live")
-    env = pkg_env.clean_env({"PYTHONPATH": str(REPO / "tests")})
-    env.pop("PYTEST_ADDOPTS", None)
-    base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
-            "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t), str(t)]
+    monkeypatch.setenv("PYTEST_PLUGINS", "_rel005_missing_parent_plugin")
+    (tmp_path / "conftest.py").write_text("raise RuntimeError('parent conftest loaded')\n", encoding="utf-8")
+    env = {k: v for k, v in pkg_env.clean_env().items() if not k.upper().startswith("PYTEST_")}
+    env.update(PYTHONPATH=str(REPO / "tests"), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    base = [sys.executable, "-m", "pytest", "-q", "--noconftest", "-p", "no:cacheprovider",
+            "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t), str(marked), str(plain)]
 
     def run(label: str, *options: str):
         report_file = tmp_path / f"{label}.json"
@@ -227,17 +230,19 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
 
     plain_nodeid = "test_plain.py::test_plain"
     live_nodeid = "test_live_gate.py::test_would_need_a_provider"
+    soak_nodeid = "test_live_gate.py::test_would_soak"
     default, report = run("default")
     assert default.returncode == 0, default.stdout + default.stderr
     assert report["item_nodeids"] == [plain_nodeid]
-    assert sorted(report["deselected_nodeids"]) == sorted([live_nodeid, "test_live_gate.py::test_would_soak"])
+    assert sorted(report["deselected_nodeids"]) == sorted([live_nodeid, soak_nodeid]), report
     assert [(row["nodeid"], row["when"], row["outcome"]) for row in report["test_reports"]] == [
         (plain_nodeid, phase, "passed") for phase in ("setup", "call", "teardown")
     ]
 
     live, live_report = run("live", "-m", "live")
-    assert live_report["item_nodeids"] == [live_nodeid]
     assert live.returncode == 1 and "live test ran" in live.stdout, live.stdout + live.stderr
+    assert live_report["item_nodeids"] == [live_nodeid]
+    assert sorted(live_report["deselected_nodeids"]) == sorted([plain_nodeid, soak_nodeid]), live_report
 
 
 # ----------------------------------------------------------------------------- REL-006 (textual YAML mutations + gate DAG linkage)

@@ -461,7 +461,7 @@ def _abandon_effect(e):
     from tests.communication.fakes import FakeRuntimeTarget
 
     db = e.fresh(populate=False)
-    lost = ask(db, "worker", "question", stream_id="stream", runtime=FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 1)))
+    lost = ask(db, "worker", "question", stream_id="stream", runtime=FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 1, True)))
     args = ("monitor", "abandon", "--stream", "stream", "--ask", lost["record_id"])
     assert e.j(db, *args)["status"] == "preview"
     closed = e.j(db, *args, "--apply", "--cause", "lost caller", "--queue", "keep")

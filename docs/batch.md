@@ -15,6 +15,7 @@ absolute store path for every worker, including tasks with different workspaces.
 Both dry runs and execution resolve every task's effective profile in its workspace before starting workers or creating the store.
 Invalid local settings reject the entire manifest with `invalid_manifest` and exit 1. The error names the task.
 This validation runs offline and checks local configuration. Provider installation, login and quota are checked separately.
+When exclusions are active, `storage_busy` means a lock prevented the policy check and `storage_corrupt` means a storage error prevented it. Both exit 4 before any worker starts.
 `--batch-id` and `--max-parallel` are required. PeerHub does not cap the count.
 
 Dry-run warnings cover equal or nested workspaces for writable pairs

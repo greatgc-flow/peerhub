@@ -573,21 +573,14 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
         from peerhub.cli.store_select import report_missing_store
         from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
         from peerhub.extensions.ask import open_ask_snapshot
-        from peerhub.extensions.bridge_recovery import apply_abandon, preview
+        from peerhub.extensions.bridge_recovery import apply_abandon, preview, read_abandon_generation
 
         if args.apply and (not (args.cause or "").strip() or args.queue is None):
             raise ValueError("--apply requires --cause TEXT and --queue keep|cancel")
         db = Path(args.db).resolve()
         if report_missing_store(str(db), json_output=args.json, selected=args.db_source in ("explicit", "env"), source=args.db_source):
             return 5
-        try:
-            generation = (db.parent / "workspace.generation").read_text(encoding="utf-8")
-        except FileNotFoundError as exc:
-            raise ValueError("Cannot abandon an ask without workspace.generation beside the store") from exc
-        except (OSError, UnicodeError) as exc:
-            raise ValueError("Cannot read workspace.generation beside the store") from exc
-        if not generation.strip():
-            raise ValueError("Cannot abandon an ask with an empty workspace.generation")
+        generation = read_abandon_generation(db)
         with closing(open_ask_snapshot(db)) as conn:
             conn.execute("BEGIN")
             version = conn.execute("PRAGMA user_version").fetchone()[0]

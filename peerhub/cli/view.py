@@ -141,13 +141,15 @@ def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> 
 def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None = None, store_path: str = "",
                 store_source: str = "", store_note: str = "", load: Mapping[str, Any] | None = None,
                 profiles_by_pool: Mapping[str, list[str]] | None = None, peers: frozenset[str] = frozenset(),
+                profile_kinds: frozenset[str] | None = None,
                 separate_observation_store: bool = False, unicode: bool = True,
                 profile_facts: Mapping[str, dict[str, Any]] | None = None,
                 excluded: frozenset[str] = frozenset(), task_class: str | None = None) -> str:
     from peerhub.core.load_limits import PLAN_NA_POOLS_LABEL, PLAN_NA_POOLS_LIMIT, format_load
-    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, PLAN_ORDER, plan_group, plan_pool_kind
+    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, PLAN_ORDER, plan_group, plan_pool_kind, plan_profile_kinds
 
     facts = profile_facts or {}
+    kinds = plan_profile_kinds(peers, profile_kinds)
     when = _local(report.read_at, tz).strftime("%Y-%m-%d %H:%M%z")
     lines = [f"PeerHub plan {report.status} | order: {PLAN_ORDER}" + (f" | class {task_class}" if task_class else ""),
              " ".join(part for part in (when, strip_controls(store_path), f"({store_source})" if store_source else "") if part)]
@@ -157,7 +159,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     groups: dict[tuple[str, ...], list[str]] = {}
     collapsed: dict[str, list[str]] = {}
     refresh: dict[str, set[str]] = {}
-    bans = sorted(excluded if not peers else excluded.intersection(peers))
+    bans = sorted(excluded if not peers else excluded.intersection(kinds))
     if bans:
         collapsed[EXCLUDED_LABEL] = bans
     observed: set[tuple[str, str]] = set()
@@ -182,8 +184,9 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         if group != EXCLUDED_LABEL:
             displayed_steps.append((peer, pool, step if shows_step else None, qualifier))
         if group == EXCLUDED_LABEL:
-            if peer not in collapsed.setdefault(group, []):
-                collapsed[group].append(peer)
+            kind = plan_pool_kind(row)
+            if kind not in collapsed.setdefault(group, []):
+                collapsed[group].append(kind)
             continue
         if group != "eligible":
             if group in ("unknown", "stale", "blocked", "rest"):
@@ -216,7 +219,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     if report.status == "OK":
         for name, fact in facts.items():
             kind = name.partition(".")[0]
-            if kind in excluded or (peers and kind not in peers):
+            if kind in excluded or (peers and kind not in kinds):
                 continue
             pools = cast(list[str], fact["pools"])
             if not pools:

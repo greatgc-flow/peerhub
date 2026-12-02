@@ -223,12 +223,14 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     store_note = env_override_note(store["path"], store["source"])
     if args.plan:  # #339: read-only, stored observations only (no refresh, no provider call)
         from peerhub._console import FrameOutput
+        from peerhub.cli.ask_cmd import resolve_peer_kind
         from peerhub.cli.view import render_plan
         from peerhub.extensions.diag_read_model import plan_data
         from peerhub.extensions.diag_running import sample_load
 
         rep = diag_quota.read_quota_snapshot(obs_db or args.db, include_quota_samples=True)
         peers = frozenset(args.plan_peers or ())
+        profile_kinds = frozenset(kind for peer in peers if (kind := resolve_peer_kind(args.db, peer, offline=True)))
         from peerhub.extensions.adapters.profiles import DispatchConfigError, dispatch_exclusions
         from peerhub.extensions.diag_read_model import plan_profile_facts
         from peerhub.extensions.profile_stats import read_profile_stats
@@ -251,14 +253,16 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         profile_facts = plan_profile_facts(catalog, stats)
         load = sample_load(args.db, pools_of_profile=pools_of_profile)
         if args.json:
-            data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_facts=profile_facts,
+            data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_kinds=profile_kinds,
+                             profile_facts=profile_facts,
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
                              task_class=args.plan_class)
             plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
                                       store_note=store_note, load=load, profiles_by_pool=profiles_by_pool,
-                                      peers=peers, separate_observation_store=obs_db is not None and obs_db != args.db,
+                                      peers=peers, profile_kinds=profile_kinds,
+                                      separate_observation_store=obs_db is not None and obs_db != args.db,
                                       unicode=(sys.stdout.encoding or "").lower().startswith("utf"),
                                       profile_facts=profile_facts, excluded=frozenset(exclusions), task_class=args.plan_class)
         print(plan_output, flush=True)

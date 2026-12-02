@@ -8,6 +8,14 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Resolve `diag --plan --peer` aliases and registered IDs for workspace exclusions, unknown pools and profile cards while keeping observations scoped to the requested subject (#533).
+- Pin the plan's LEFT-step legend wrapping to the requested width (#533).
+- Report locked and corrupt dispatch-policy stores during `batch run` preflight as `storage_busy` and `storage_corrupt`, both exit 4 (#533).
+- Require confirmed process cleanup before previewing or applying an operator abandon, including after a claim expires or is superseded (#533).
+- Report an unavailable workspace generation marker during abandon, including when it disappears after preview (#533).
+- Keep ask-time HEAD inspection subprocess-free and treat an unreadable Git workspace marker as unavailable evidence (#533).
+- Cover replay of an operator closure committed between ask preflight and claim acquisition (#533).
+- Isolate the REL-005 marker-selection pytest from inherited plugins, options and conftest files (#533).
 - Show reset-credit counts, nearest expiry and the observed reset rule in `diag --plan`, with exact expiry timestamps in bare diagnostics and both monitor layouts (#546).
 - Show the latest early quota restart per pool for 24 hours in the plan, bare diagnostics and both monitor layouts. Filter scheduled rollovers, timestamp jitter and rolling idle estimates (#546).
 - Attribute early restarts to a credit drop across the surrounding quota captures, allowing for probe ordering (#546).

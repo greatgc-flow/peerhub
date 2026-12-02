@@ -27,7 +27,7 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_registry": {"delivery_projections", "session_receipts"},
     "ask_budgets": {"session_receipts"},
     "stream_health": {"adapters", "bridge_recovery"},
-    "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "session_receipts", "workspace_changes"},
+    "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
     "profile_stats": {"adapters", "ask_budgets", "quota_probes", "schema_guard", "session_receipts"},  # adapters: limit_reason
     "quota_refusal": {"adapters", "observation", "observation_model", "quota_windows"},  # 0.29.2: a refusal becomes quota evidence

@@ -55,7 +55,7 @@ CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota w
 
 | Command | Reads |
 |---|---|
-| `diag` | Read committed evidence. With `--plan`, show per-pool `spend` (PACE <= -10), `hold`, `rest` (PACE > +20 or forecast exhausts before reset) or `blocked`, with quota, pace, budget per hour, exhaustion/reset and live machine load. Decisions use unrounded PACE. Repeat `--peer PEER` to filter. The plan supports plain text and JSON. |
+| `diag` | Read committed evidence. With `--plan`, show per-pool `spend` (PACE <= -10), `hold`, `rest` (PACE > +20 or forecast exhausts before reset) or `blocked`, with quota, pace, budget per hour, exhaustion/reset and live machine load. Decisions use unrounded PACE. Repeat `--peer PEER` to match observation subjects exactly. Built-in aliases and adapters registered in the selected store determine which policies and profiles apply. The plan supports plain text and JSON. |
 | `diag quota` | Stored quota and rate-limit evidence, filtered by `--peer`, `--pool` or `--max-age-seconds`. Missing evidence is `UNKNOWN`. |
 | `diag health` | Store selection and health, or a stream's health. With `--stream ID`, `health` judges the session of the stream's latest peer (or `--peer PEER`): verdict `OK`, `HEAVY` (resumed turns at the budget), `DRIFTED` (the workspace HEAD moved since the session's last turn), `TAINTED` (the session was lost) or `UNKNOWN`, with reasons, an action (`resume`, `delta`, `handoff+fresh`, `fresh`) and the facts, including the last model call's context where the peer reports it (ag). Text adds one `health:` line. |
 | `diag permissions` | Static check of each peer CLI's tool rules (chainable agy command rules, readers that open any path, workspace outside agy `trustedWorkspaces`, network in writable Codex lanes, broad Claude allow rules). Never runs a provider; exit 4 when a peer has a finding. `--json` adds a `fixes` list per peer (replacement rule, deny rule, setting or rule to remove); `update --plan` runs it after an upgrade. See [permissions](permissions.md). |
@@ -83,7 +83,7 @@ Refresh only the stale pool that would change your decision. Use the refresh com
 | `monitor` | Watch the dashboard or read one frame with `--snapshot`. See the [monitor guide](monitor.md). |
 | `monitor open` | Read a stored prompt with the short ID from RUNNING, e.g. `peerhub monitor open ID`. |
 | `monitor repair` | Release dead leases and rebuild monitor projections from durable evidence. |
-| `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
+| `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. The store needs a readable generation marker and confirmed process cleanup. Claim expiry alone does not prove cleanup. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
 
 ## Accounts, profiles, and sessions
 

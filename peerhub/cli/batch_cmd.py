@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -13,6 +14,7 @@ from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import resolve_dispatch_kind
 from peerhub.cli.support import error_line, print_warnings
 from peerhub.core.peer_kinds import TASK_CLASSES
+from peerhub.core.store import classify_storage_error
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -106,12 +108,23 @@ def run_batch(args: argparse.Namespace) -> int:
         for task in tasks:
             try:
                 kinds[task.peer] = dispatch_kind(task.peer, task.workspace or Path.cwd())
-            except (DispatchExcluded, DispatchConfigError) as exc:
+            except (DispatchExcluded, DispatchConfigError, sqlite3.DatabaseError) as exc:
+                if isinstance(exc, sqlite3.DatabaseError):
+                    primary = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF
+                    if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        code = "storage_busy"
+                    elif classify_storage_error(exc) is not None:
+                        code = "storage_corrupt"
+                    else:
+                        raise
+                    exit_code = 4
+                else:
+                    code, exit_code = exc.code, exc.exit_code
                 message = f"task {task.task_id}: {exc}"
                 if args.json:
-                    print(json.dumps(dict(status="error", error=dict(code=exc.code, message=message))))
-                error_line(exc.code, message, f"peerhub explain {exc.code}")
-                return exc.exit_code
+                    print(json.dumps(dict(status="error", error=dict(code=code, message=message))))
+                error_line(code, message, f"peerhub explain {code}")
+                return exit_code
         workspaces = batch.validate_tasks(tasks, kind_of=kinds.get, traits_of=provider_traits, warnings=warnings)
         profiles: dict[str, str | None] = {}
         selected_profiles: set[tuple[str, str, str, Path]] = set()

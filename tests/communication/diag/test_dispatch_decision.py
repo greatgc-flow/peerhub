@@ -55,6 +55,47 @@ def test_plan_choice_uses_policy_freshness_cards_and_class(capsys, monkeypatch):
     assert "usable_pct" not in data["profiles"]["cx.z"]
 
 
+@pytest.mark.parametrize("peer", ["codex", "reviewer", "claude"])
+def test_plan_peer_filter_uses_builtin_or_registered_kind_for_policy_and_profiles(peer, capsys, monkeypatch):
+    import sqlite3
+
+    from peerhub.extensions import ask
+
+    def registration(_):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE peers(peer_id,adapter_ref)")
+        conn.executemany("INSERT INTO peers VALUES (?,?)", [("reviewer", "codex"), ("claude", "cx")])
+        return conn
+
+    def profile(kind, pool):
+        fields = {k: {"value": v, "source": "workspace"} for k, v in
+                  (("pools", [pool]), ("model", "fixture"), ("pools_source", "unverified"))}
+        return {"profile": f"{kind}.fixture", "fields": fields, "card": {"use_for": {"value": "review work"}}}
+
+    monkeypatch.setattr(ask, "open_ask_snapshot", registration)
+    monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles",
+                        lambda *a, **kw: [profile("cx", "X-7D"), profile("cc", "C-7D")])
+    monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", lambda *a, **kw: _report(
+        _item("cx", "X-7D", .8, span=7 * DAY, elapsed=DAY)))
+    exclusions = {}
+    monkeypatch.setattr("peerhub.extensions.adapters.profiles.dispatch_exclusions", lambda: exclusions)
+
+    args = ["--db", __file__, "diag", "--plan", "--peer", peer]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "unknown (refresh: peerhub observation refresh --peers cx): cx X-7D" in text
+    assert "cc C-7D" not in text
+    exclusions.update(cx=[Path("models.toml")], cc=[Path("models.toml")])
+    assert main(args) == 0
+    assert f"{EXCLUDED_LABEL}: cx" in capsys.readouterr().out.splitlines()
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["pools"] == []  # preserve exact account scoping
+    assert set(data["profiles"]) == {"cx.fixture"}
+    assert data["profiles"]["cx.fixture"]["excluded"] is True
+    assert data["profiles"]["cx.fixture"]["card"]["use_for"] == "review work"
+
+
 def test_profile_list_and_both_monitor_layouts_show_exclusions(capsys, monkeypatch):
     from peerhub.cli.monitor import _monitor_exclusions
 
