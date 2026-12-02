@@ -164,12 +164,13 @@ def render(root: Path, *, check: bool) -> list[Path]:
     changed: list[Path] = []
     for name, generated in blocks.items():
         path = directory / name
-        original = path.read_bytes()
-        text = original.decode("utf-8").replace("\r\n", "\n")
+        # Compare content, not line endings: a Windows checkout with core.autocrlf=true stores CRLF.
+        current = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        text = current
         for section, body in generated.items():
             text = _replace_block(text, section, body)
         updated = text.encode("utf-8")
-        if updated != original:
+        if text != current:
             changed.append(path)
             if not check:
                 atomic_write(path, updated)

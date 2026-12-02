@@ -64,3 +64,18 @@ def test_old_matching_probe_cannot_be_replayed_for_a_new_check():
     evidence["attempts"].append(sealed)
     selected = {profile["profile"]: chosen for profile, chosen in renderer.current_evidence(defaults, evidence)}
     assert selected[name] == sealed
+
+
+def test_generated_views_check_ignores_crlf_checkouts(monkeypatch):
+    """A Windows runner checks out with core.autocrlf=true; CRLF alone is not a stale view (0.30.3 PR CI)."""
+    readme = EVIDENCE.with_name("README.md")
+    original = type(readme).read_bytes
+
+    def crlf(path):
+        data = original(path)
+        if path.parent == readme.parent and path.suffix == ".md":
+            return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        return data
+
+    monkeypatch.setattr(type(readme), "read_bytes", crlf)
+    assert renderer.main(["--check"]) == 0

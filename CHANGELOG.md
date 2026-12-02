@@ -10,6 +10,7 @@ they do not claim new validation or publication evidence.
 
 ## [0.30.3] - 2026-12-03
 
+- `render_model_profiles --check` compares content, not line endings, so a Windows CRLF checkout is not reported stale; generated profile views are pinned to LF in `.gitattributes`.
 - Prose-only PRs run the documentation tests (selected from the test sources) instead of no tests; a pending-quota probe needs CLI identity and version; read-only option probes drop the writable-sandbox flag; duplicate-release errors include the recorded ID; repeated global profile assignments still report workspace shadowing.
 - Review fixes: `release_flow` never sends a second draft POST after a create whose response was lost; a known Codex effort mismatch wins over a quota refusal in `model_ping`; rollback requires receipts from the same plan revision; PRs touching `docs/model-profiles/` or `docs/lessons.md` run the full Windows suite. Tests no longer read the owner's config home.
 - Add the 2026-12-03 loop review (`docs/design/loop-review-2026-12-03.md`), the stalled-draft release intake rule, Claude Code plan-mode guidance in `docs/collaboration.md`, and outcome marking at issue triage.
