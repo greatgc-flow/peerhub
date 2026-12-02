@@ -188,8 +188,9 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
    `CHANGELOG.md` section. Set `Updated:` and `Released:` in [NOW.md](NOW.md)
    to the new version and record the release date. Before merging the release PR, run the full
    local suite (`python -m pytest -q -n 6`) and `python -m pyright` on the PR head. When both are green, merge
-   without waiting for PR CI (owner, 2026-12-02): candidate CI on the merged SHA (step 2) is the hosted gate before
-   anything is published, and a red candidate CI blocks the release until a fix PR lands.
+   once the light PR CI reports `ci-pass` (the `main-ci-pass` ruleset requires it on every PR to `main`).
+   Candidate CI on the merged SHA (step 2) remains the hosted gate before anything is published, and a red
+   candidate CI blocks the release until a fix PR lands.
    For a topic branch before opening its PR, ordinary hosted CI can be
    started directly with `gh workflow run ci.yml --ref <branch>`; ordinary
    branch pushes do not trigger `ci.yml`.
