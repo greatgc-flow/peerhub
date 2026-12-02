@@ -104,6 +104,17 @@ def test_plan_includes_aliases_and_workspace_shadow(example):
     assert row["before"]["fields"]["alias_of"]["value"] != row["after"]["fields"]["alias_of"]["value"]
 
 
+def test_repeat_global_assignment_still_reports_workspace_shadow(example):
+    paths, files = example
+    files[paths["global"]] += b'[profiles."cx.effort"]\nmodel="global-example"\n'
+    files[paths["workspace"]] = b'[profiles."cx.effort"]\nmodel="workspace-example"\n'
+    plan = _plan("global", {"cx.effort": {"model": "global-example"}})
+    assert plan["approval"]["previous"]["cx.effort"]["model"] == "global-example"
+    assert plan["approval"]["shadowed"] == {"cx.effort": ["model"]}
+    with pytest.raises(ValueError, match="shadows"):
+        profile_refresh._verify(plan, Path("unused.json"))
+
+
 def test_verify_holds_partial_catalog_with_successful_exit(example, monkeypatch):
     plan = _plan("global", {"cx.effort": {"model": "example"}})
     monkeypatch.setattr(profile_refresh, "check_profiles", lambda *args, **kwargs: _checks("PARTIAL", {"cx": "no model rows"}))

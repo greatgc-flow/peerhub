@@ -61,7 +61,7 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert targeted.get("env", {}).get("PEERHUB_CI_SERIAL_TIMING") is None
     for step in windows_steps:
         if step.get("uses", "").startswith("actions/setup-python@") or step.get("name") == "Install dependencies":
-            assert step.get("if") == "needs.plan.outputs.windows_suite != 'skip'"
+            assert "if" not in step
     reverse_check = next(i for i, step in enumerate(windows_steps)
                          if "verify-marker-inventory" in step.get("run", ""))
     full_suite = next(i for i, step in enumerate(windows_steps)
@@ -99,9 +99,9 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert "-m live" not in text and "tools.live_gate" not in text
 
 
-def test_windows_suite_skips_only_prose_and_runs_full_suite_for_code(monkeypatch):
+def test_windows_suite_routes_prose_to_doc_tests_and_code_to_full_suite(monkeypatch):
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="README.md\0docs/design/monitor.md\0"))
-    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "skip"
+    assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "docs"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="peerhub/extensions/adapters/cli_runtime.py\0"))
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="tests/communication/fault/test_flt_storage.py\0"))
@@ -131,6 +131,43 @@ def test_windows_suite_skips_only_prose_and_runs_full_suite_for_code(monkeypatch
 def test_windows_suite_runs_full_suite_for_checked_docs(monkeypatch, paths):
     monkeypatch.setattr(ci_platform, "git_output", lambda *args: paths)
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
+
+
+def test_docs_lane_runs_discovered_tests_after_installing_dependencies():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["windows-platform"]["steps"]
+    docs = next(step for step in steps if "tools.ci_platform doc-tests" in step.get("run", ""))
+    assert docs["if"] == "needs.plan.outputs.windows_suite == 'docs'"
+    assert "python -u -m pytest" in docs["run"] and "@docTests" in docs["run"]
+    install = next(step for step in steps if step.get("name") == "Install dependencies")
+    assert steps.index(install) < steps.index(docs)
+    assert "pip install" in install["run"] and "if" not in install
+    assert not docs.get("continue-on-error")
+
+
+def test_doc_tests_command_lists_repository_doc_checks(monkeypatch, capsys):
+    monkeypatch.chdir(ROOT)
+    assert ci_platform.main(["doc-tests"]) == 0
+    paths = capsys.readouterr().out.splitlines()
+    assert paths == sorted(set(paths))
+    package = "tests/communication/package/"
+    assert {package + name for name in (
+        "test_co_change.py", "test_now_file.py", "test_requirements_registry.py", "test_role_files.py",
+    )} <= set(paths)
+    assert package + "test_cli_option_probe.py" not in paths
+
+
+def test_doc_tests_discover_markdown_and_split_docs_paths(monkeypatch):
+    sources = {
+        ROOT / "tests/test_markdown.py": 'source = root / "NOTES.MD"',
+        ROOT / "tests/fixture_test.py": 'source = root / "docs" / "fixture.json"',
+        ROOT / "tests/test_unrelated.py": 'source = root / "data" / "fixture.json"',
+        ROOT / "tests/test_external.py": 'url = "https://example.invalid/docs/reference"',
+        ROOT / "tests/helper.py": 'source = root / "README.md"',
+    }
+    monkeypatch.setattr(Path, "rglob", lambda *args: iter(sources))
+    monkeypatch.setattr(Path, "read_text", lambda path, **kwargs: sources[path])
+    assert ci_platform.doc_tests(ROOT) == ["tests/fixture_test.py", "tests/test_markdown.py"]
 
 
 def test_windows_suite_escalates_main_and_scheduled_runs(monkeypatch):
@@ -190,13 +227,16 @@ def test_platform_marker_inventory_is_exact_and_fails_closed(monkeypatch, tmp_pa
         ci_platform.verify_marker_inventory(inventory, repo=tmp_path)
 
 
-def test_aggregate_ci_result_requires_expected_lanes_and_accepts_only_intentional_doc_skip():
+def test_aggregate_ci_result_requires_expected_lanes_and_only_skips_for_full_matrix():
     quick = {"windows-platform": "success",
              "compatibility-smoke": "success", "pytest-oracle-compat": "success", "full-matrix": "skipped"}
     ci_platform.verify_ci_results("pull_request", False, "full", quick)
-    ci_platform.verify_ci_results("pull_request", False, "skip", quick)
-    with pytest.raises(ValueError, match="unexpected Windows skip"):
-        ci_platform.verify_ci_results("push", False, "skip", quick)
+    ci_platform.verify_ci_results("pull_request", False, "docs", quick)
+    for event in ("pull_request", "push"):
+        with pytest.raises(ValueError, match="unexpected Windows skip"):
+            ci_platform.verify_ci_results(event, False, "skip", quick)
+    with pytest.raises(ValueError, match="unexpected Windows docs"):
+        ci_platform.verify_ci_results("push", False, "docs", quick)
     for status in ("failure", "cancelled", "skipped", None):
         with pytest.raises(ValueError):
             ci_platform.verify_ci_results("pull_request", False, "full",

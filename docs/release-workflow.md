@@ -71,7 +71,10 @@ ship, split or defer decision for each.
    reviews and required PR `ci-pass` together, as applicable. Use focused local
    tests for P/1/2 and the full local suite for full review or unhealthy main CI.
    Routine Tier 0 runs affected local checks, an independent review and light
-   PR CI. Guarded Tier 0 uses the full-review checks and CI for the affected
+   PR CI. Prose-only PRs run the Windows documentation tests discovered by
+   `python -m tools.ci_platform doc-tests`. Changes to the requirements registry,
+   model profile docs or generated lessons use the full Windows suite.
+   Guarded Tier 0 uses the full-review checks and CI for the affected
    boundary. Run CLI review when a repository-only change affects CLI capture
    or output evidence.
 6. **Integrate.** Once verification passes, the lead queues the fast-forward

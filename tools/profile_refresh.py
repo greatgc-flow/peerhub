@@ -163,8 +163,7 @@ def _compute(workspace: Path, scope: str, edits: dict[str, dict[str, Any]]) -> d
             card: dict[str, Any] = row["card"] or {}
             provenance: dict[str, Any] = {**row["fields"], **card, "reasoning_effort": row["fields"]["effort"],
                                           "effort_override": row["fields"]["effort"]}
-            keys = [key for key in fields if provenance.get(key, {}).get("source") == "workspace"
-                    and previous[name][key] != fields[key]]
+            keys = [key for key in fields if provenance.get(key, {}).get("source") == "workspace"]
             if keys:
                 shadowed[name] = keys
     raw_receipts: object = layer.get(RECEIPTS, {})

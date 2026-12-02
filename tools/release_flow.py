@@ -232,12 +232,11 @@ class ReleaseFlow:
             "-f", f"owner={owner}", "-f", f"name={name}")))
         ids.update(positive_id(row["databaseId"], "GitHub release") for page in graph
                    for row in page["data"]["repository"]["releases"]["nodes"] if row["tagName"] == self.tag)
-        recorded = None
-        if len(ids) <= 1 and release_id is not None:
-            recorded = self.release_by_id(release_id)
+        if release_id is not None:
             ids.add(release_id)
         if len(ids) > 1:
             raise FlowError(f"multiple GitHub releases match {self.tag}: {', '.join(map(str, sorted(ids)))}")
+        recorded = self.release_by_id(release_id) if release_id is not None else None
         if published := next((row for row in matches if row.get("draft") is False), None):
             return published
         if recorded is not None:

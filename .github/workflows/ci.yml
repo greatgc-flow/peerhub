@@ -61,12 +61,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        if: needs.plan.outputs.windows_suite != 'skip'
         with:
           python-version: "3.14"
           cache: pip
       - name: Install dependencies
-        if: needs.plan.outputs.windows_suite != 'skip'
         run: python -m pip install -e ".[dev]"
       - name: Verify platform-sensitive marker inventory
         if: needs.plan.outputs.windows_suite == 'full'
@@ -94,6 +92,12 @@ jobs:
       - name: Verify platform-sensitive inventory and reject skips
         if: needs.plan.outputs.windows_suite == 'full'
         run: python -m tools.ci_platform verify-junit junit/windows-platform.xml --inventory ci/platform_sensitive_tests.txt
+      - name: Run Windows documentation tests
+        if: needs.plan.outputs.windows_suite == 'docs'
+        run: |
+          $docTests = @(python -m tools.ci_platform doc-tests)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u -m pytest -q -n auto --junitxml=junit/windows-docs.xml @docTests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:

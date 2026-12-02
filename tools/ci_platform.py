@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -11,6 +12,7 @@ from pathlib import Path
 MAIN_REF = "refs/heads/main"
 FAST_LANES = ("compatibility-smoke", "windows-platform")
 CHECK_LANES = (*FAST_LANES, "full-matrix", "pytest-oracle-compat")
+DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
 
 
 def git_output(root: Path, *args: str) -> str:
@@ -50,7 +52,20 @@ def windows_suite(event: str, base: str, head: str, force_full: bool = False, *,
             part in {"m1_spec", "m1_impl", "schemas", "generated"}
             for part in lowered.split("/")
         )
-    return "skip" if paths and all(prose_doc(path) for path in paths) else "full"
+    return "docs" if paths and all(prose_doc(path) for path in paths) else "full"
+
+
+def doc_tests(repo: Path) -> list[str]:
+    """Select pytest modules that mention Markdown files or the repository docs directory."""
+    paths = [
+        path.relative_to(repo).as_posix()
+        for path in (repo / "tests").rglob("*.py")
+        if (path.name.startswith("test_") or path.name.endswith("_test.py"))
+        and DOC_REFERENCE.search(path.read_text(encoding="utf-8"))
+    ]
+    if not paths:
+        raise ValueError("no repository documentation tests found")
+    return sorted(paths)
 
 
 def plan(event: str, ref: str, base: str, head: str, dispatch_matrix: bool, *, repo: Path) -> dict[str, str]:
@@ -85,9 +100,11 @@ def verify_ci_results(event: str, full_matrix: bool, windows_suite: str, results
     expected = {"pytest-oracle-compat"} | ({"full-matrix"} if event == "schedule" or full_matrix else set(FAST_LANES))
     missing = sorted(expected - results.keys())
     bad = {name: results.get(name, "missing") for name in expected if results.get(name) != "success"}
-    if windows_suite == "skip" and event != "pull_request" and not (event == "schedule" or full_matrix):
-        bad["windows-platform-selection"] = "unexpected Windows skip outside pull requests"
-    if windows_suite not in {"full", "skip"}:
+    if windows_suite == "skip" and not (event == "schedule" or full_matrix):
+        bad["windows-platform-selection"] = "unexpected Windows skip without a full matrix"
+    if windows_suite == "docs" and (event != "pull_request" or full_matrix):
+        bad["windows-platform-selection"] = "unexpected Windows docs mode outside a non-matrix pull request"
+    if windows_suite not in {"full", "docs", "skip"}:
         bad["windows-platform-selection"] = f"invalid selection: {windows_suite}"
     if missing or bad:
         raise ValueError(f"CI results incomplete or unsuccessful: missing={missing}, results={bad}")
@@ -137,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     route.add_argument("--base", default="")
     route.add_argument("--head", required=True)
     route.add_argument("--dispatch-matrix", choices=("true", "false"), default="false")
+    sub.add_parser("doc-tests", help="list pytest files that reference repository documentation")
     verify = sub.add_parser("verify-junit")
     verify.add_argument("junit", type=Path)
     verify.add_argument("--inventory", type=Path, default=Path("ci/platform_sensitive_tests.txt"))
@@ -160,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
             for name, value in plan(args.event, args.ref, args.base, args.head,
                                     args.dispatch_matrix == "true", repo=Path.cwd()).items():
                 print(f"{name}={value}")
+        elif args.command == "doc-tests":
+            print(*doc_tests(Path.cwd()), sep="\n")
         elif args.command == "verify-junit":
             verify_junit(args.junit, args.inventory)
         elif args.command == "merge-junit":

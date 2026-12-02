@@ -990,6 +990,20 @@ def test_recorded_id_and_list_match_with_different_ids_are_ambiguous(monkeypatch
         flow.release(second_id)
 
 
+def test_duplicate_release_error_includes_recorded_id_when_discovery_finds_two():
+    fake = Fake(Path("."))
+    second_id = RELEASE_ID + 1
+    recorded_id = second_id + 1
+    fake.release = draft()
+    fake.extra_releases = [draft(release_id=second_id)]
+    flow = release_flow.ReleaseFlow(VERSION, fake.root, fake.api, fake.sleeps.append)
+    flow.repo, flow.head = REPO, SHA
+    with pytest.raises(release_flow.FlowError, match=fr"multiple GitHub releases match {TAG}: "
+                      fr"{RELEASE_ID}, {second_id}, {recorded_id}$"):
+        flow.release(recorded_id)
+    assert not fake.sleeps
+
+
 def test_only_http_404_is_treated_as_release_absence():
     def forbidden(cmd, *, cwd, log=None, timeout=None):
         return subprocess.CompletedProcess(cmd, 1, b"HTTP/2.0 403 Forbidden\n\r\n{}", b"gh: Forbidden (HTTP 403)")

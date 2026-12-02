@@ -47,8 +47,10 @@ rerun it serially before treating it as a bug.
 Code and requirements registry changes run the full deterministic suite, the
 reviewed platform-sensitive inventory and the serial latency checks on Windows
 with Python 3.14. Python 3.15 has an installed-package smoke check. Prose-only
-pull requests skip the full suite. Changes under `docs/model-profiles/` and to
-`docs/lessons.md` run the full suite for their deterministic checks.
+pull requests run the Windows documentation tests. CI discovers their pytest
+files with `python -m tools.ci_platform doc-tests` by scanning for Markdown
+references or references to the repository docs directory. Changes under
+`docs/model-profiles/` and to `docs/lessons.md` run the full suite.
 The [platform support decision](docs/design/windows-python-support.md)
 records the temporary scope and restoration criteria.
 

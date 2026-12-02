@@ -33,8 +33,9 @@ def _launch(peer: str, option: str, cwd: Path, prompt: str, *, writable: bool = 
     base = resolve_binary(spec)
     if base is None:
         raise ValueError("CLI not found")
-    options = frozenset({option, *(name for name, state in launch_option_states(peer, Path.cwd()).items()
-                                   if state == "on" and f"{peer}.{name}" not in PROBES)})
+    inherited = frozenset(name for name, state in launch_option_states(peer, Path.cwd()).items()
+                          if state == "on" and f"{peer}.{name}" not in PROBES)
+    options = spec.applicable_options(inherited, writable=writable, task_class=None) | {option}
     turn = spec.argv(None, None, prompt, writable, options=options)
     payload = prompt.encode("utf-8") if spec.stdin_prompt else None
     if peer == "ag":

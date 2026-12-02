@@ -89,6 +89,25 @@ def test_cx_quota_refusal_preserves_observed_effort_mismatch(monkeypatch, observ
     assert "Third-party quota reached" in attempt["provider_cause"]
 
 
+@pytest.mark.parametrize("identity,version,expected", [
+    (None, "1.2.3", "fail"),
+    ("test-executable", None, "fail"),
+    ("test-executable", "1.2.3", "pending-quota"),
+])
+def test_quota_pending_requires_cli_identity_and_version(monkeypatch, identity, version, expected):
+    monkeypatch.setattr(model_ping, "executable_fingerprint", lambda *args: identity)
+    monkeypatch.setattr(model_ping, "run_version_probe", lambda *args, **kwargs: CliVersion(version))
+    monkeypatch.setitem(model_ping.PINGS, "cx", lambda *args: model_ping.Observation(
+        "model-x", "high", quota=True, cause="429: Third-party quota reached",
+    ))
+
+    attempt = model_ping.probe("cx", None, "model-x", "high")
+    assert attempt["cli"]["identity"] == identity and attempt["cli"]["version"] == version
+    assert attempt["outcome"] == expected
+    if expected == "fail":
+        assert attempt["provider_cause"] == "NO EVIDENCE of CLI identity or version"
+
+
 @pytest.mark.parametrize("effort", [None, "low", "high", "xhigh"])
 def test_ag_ping_forwards_the_requested_effort(tmp_path, monkeypatch, effort):
     calls = []

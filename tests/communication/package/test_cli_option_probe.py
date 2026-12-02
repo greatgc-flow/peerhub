@@ -42,6 +42,23 @@ def test_restricted_uses_cli_tool_inventory_and_one_launch(monkeypatch, tools, p
     assert kwargs["stdin"] == probe.PONG.encode()
 
 
+@pytest.mark.parametrize("writable", [False, True])
+def test_cx_probe_inherits_only_options_applicable_to_its_sandbox(monkeypatch, writable):
+    monkeypatch.setattr(probe, "resolve_binary", lambda spec: [spec.binary + "-fake"])
+    monkeypatch.setattr(probe, "launch_option_states", lambda *args: {"disable_workspace_network": "on"})
+    launches = []
+
+    def run(argv, **kwargs):
+        launches.append(argv)
+        return result()
+
+    monkeypatch.setattr(probe, "run_bounded", run)
+    probe._launch("cx", "ephemeral", Path(__file__).parent, probe.PONG, writable=writable)
+    [argv] = launches
+    assert "--ephemeral" in argv
+    assert ("sandbox_workspace_write.network_access=false" in argv) is writable
+
+
 def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, capsys):
     monkeypatch.setattr(probe.tempfile, "TemporaryDirectory", lambda **_: nullcontext(str(Path(__file__).parent)))
     monkeypatch.setitem(probe.PROBES, "cc.restricted", lambda _cwd: "no shell tools")
