@@ -17,7 +17,8 @@ if TYPE_CHECKING:
 from peerhub.extensions import workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
-from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, peer_kind
+from peerhub.extensions.adapters.registry import SPECS
+from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits, peer_kind
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED
 from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX as _ASK_KEY_PREFIX
@@ -248,6 +249,9 @@ class _StreamBlocked(Exception):
 def _set_ask_error(result: dict[str, Any]) -> None:
     if "error" not in result:
         result["error"] = (result.get("detail", {}).get("error") if isinstance(result.get("detail"), dict) else None)
+        if (isinstance(result["error"], str) and result["error"].strip()
+                and result["status"] not in ("delivered", "recovered_terminal")):  # #544: a bridge failure stores its cause as text
+            result["error"] = dict(code="delivery_failed", message=result["error"])
         if not isinstance(result["error"], dict):
             result["error"] = None if result["status"] in ("delivered", "recovered_terminal") else dict(code="delivery_failed", message=f"Execution ended as {result['status']}.")
 
@@ -340,6 +344,12 @@ def _profile_pools(binding: object, workspace: str | Path) -> list[str]:
     except Exception:
         return []
     return [str(pool) for pool in cast(list[object], pools)] if isinstance(pools, list) else []
+
+
+def provider_traits(kind: str | None) -> ProviderTraits | None:
+    """The workspace facts of a built-in peer kind (a CLI spec or an API target class), or None for an unknown kind.
+    Shared code asks these instead of naming a provider (R-adapter-boundary)."""
+    return None if kind is None else SPECS.get(kind) or API_TARGETS.get(kind)
 
 
 def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | None = None,
@@ -535,7 +545,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             _refuse_heavy_resume(read_store, target, peer_id, sid, identity_metadata["workspace_generation"], selector,
                                  workspace or Path.cwd())
         quota_pools = (_profile_pools(prompt_metadata["binding"], workspace or Path.cwd())
-                       if settled is None and runtime is None and kind in ("ag", "cc", "cx") else [])
+                       if settled is None and runtime is None and kind in SPECS else [])  # a CLI peer has quota pools
         if not dry_run:  # R-quota-refusal-gate: a pool the provider refused stays refused until its reset
             from peerhub.extensions.quota_refusal import refuse_blocked_pool
             refuse_blocked_pool(db, kind or peer_id, quota_pools)
@@ -693,12 +703,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         else:
             if (before_dispatch is not None and runtime is None and account_binding is None
-                    and kind in ("ag", "cc", "cx") and peer_kind(None, peer_id) == kind):
+                    and kind in SPECS and peer_kind(None, peer_id) == kind):
                 try:
                     before_dispatch(db, kind)
                 except Exception:
                     pass  # Advisory collection must not strand the persisted prompt.
-            observe = writable and runtime is None and kind in ("ag", "cc", "cx") and execution_workspace is not None
+            traits = provider_traits(kind)  # a provider with a workspace gets its changes observed after a writable ask
+            observe = (writable and runtime is None and traits is not None and traits.workspace_access != "none"
+                       and execution_workspace is not None)
             before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
             result = asdict(bridge.run_cycle(token, target))
             if quota_pools and result.get("record_id") == rec.record_id:  # not an earlier queued ask's turn

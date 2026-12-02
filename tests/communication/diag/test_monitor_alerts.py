@@ -35,8 +35,9 @@ def test_window_constant():
 
 def test_alert_shape():
     (alert,) = alerts(asks=[ask("run", "gone-one", alive=False)])
-    assert alert == {"code": "a2", "kind": "gone", "subject": "cx.standard gone-one", "age_s": 41.0, "severity": "high"}
-    assert list(alert) == ["code", "kind", "subject", "age_s", "severity"]
+    assert alert == {"code": "a2", "kind": "gone", "subject": "cx.standard gone-one", "age_s": 41.0, "severity": "high",
+                     "id": "a2:cx.standard gone-one"}  # #544: the id is `code:ask-or-subject`; `ask` appears when the row has one
+    assert list(alert) == ["code", "kind", "subject", "age_s", "severity", "id"]
 
 
 def test_every_rule_in_order():

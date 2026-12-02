@@ -7,6 +7,8 @@ from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_
 class CxSpec(ProviderSpec):
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
+    workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
+    win_names, session_source = ("codex.cmd", "codex.exe"), "cx.thread.started"
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:

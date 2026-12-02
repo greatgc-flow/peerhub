@@ -99,6 +99,10 @@ elif mode == "huge":
     sys.stdout.flush()
 elif mode == "garbage":
     print("\x00\x01 not json at all {{{")
+elif mode == "background":  # cc: a tool call in the background, then the turn ends without a result (#545)
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}))
+    print(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pytest", "run_in_background": True}}]}}))
 elif mode == "nonzero":
     sys.stderr.write("boom: failure while handling: " + prompt + "\n")
     sys.exit(3)

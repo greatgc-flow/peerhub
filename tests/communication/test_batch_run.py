@@ -13,6 +13,7 @@ import pytest
 
 from peerhub.core.load_limits import ResourceSample
 from peerhub.extensions import batch
+from peerhub.extensions.ask import provider_traits
 from peerhub.extensions.batch import ManifestError, Task
 
 FAKE = str(Path(__file__).resolve().parent / "harness" / "fake_worker.py")
@@ -21,7 +22,7 @@ KINDS = {"cc": "cc", "cx": "cx", "ag": "ag", "claude": "cc"}
 
 def task(tid="t1", peer="cc", mode="ok", ws=None, writable=False, **kw):
     return Task(task_id=tid, peer=peer, prompt=f"mode:{mode}\n", workspace=ws, profile=None, writable=writable,
-                timeout_s=kw.pop("timeout_s", 30.0))
+                timeout_s=kw.pop("timeout_s", 30.0), overlap=kw.pop("overlap", None))
 
 
 def builder(outdir):
@@ -103,6 +104,8 @@ def test_manifest_loads_prompt_and_prompt_file(tmp_path):
     {"tasks": [{"task_id": "a", "peer": "cc", "prompt": "x", "timeout_s": float("inf")}]},
     {"tasks": [{"task_id": "a", "peer": "cc", "prompt": "x", "timeout_s": True}]},
     {"tasks": [{"task_id": "a", "peer": "cc", "prompt": "x", "writable": "yes"}]},
+    {"tasks": [{"task_id": "a", "peer": "cc", "prompt": "x", "overlap": "write"}]},
+    {"tasks": [{"task_id": "a", "peer": "cc", "prompt": "x", "overlap": "read", "writable": True}]},
     {"tasks": [{"task_id": "a b", "peer": "cc", "prompt": "x"}]},
 ])
 def test_manifest_rejects_invalid(tmp_path, doc):
@@ -158,12 +161,12 @@ def test_max_parallel_accepts_any_positive_integer():
 # ---- validation: peers and workspace overlap -------------------------------------------------------------------------
 def test_validate_rejects_unknown_peer(tmp_path):
     with pytest.raises(ManifestError, match="peer"):
-        batch.validate_tasks([task(peer="nobody", ws=tmp_path)], kind_of=KINDS.get)
+        batch.validate_tasks([task(peer="nobody", ws=tmp_path)], kind_of=KINDS.get, traits_of=provider_traits)
 
 
 def test_validate_requires_existing_workspace(tmp_path):
     with pytest.raises(ManifestError, match="workspace"):
-        batch.validate_tasks([task(ws=tmp_path / "missing")], kind_of=KINDS.get)
+        batch.validate_tasks([task(ws=tmp_path / "missing")], kind_of=KINDS.get, traits_of=provider_traits)
 
 
 def mk(tmp_path, *names):
@@ -177,35 +180,65 @@ def mk(tmp_path, *names):
 
 def test_overlap_two_readers_ok_writer_reader_rejected(tmp_path):
     (w,) = mk(tmp_path, "w")
-    batch.validate_tasks([task("a", ws=w), task("b", ws=w)], kind_of=KINDS.get)
+    batch.validate_tasks([task("a", peer="cx", ws=w), task("b", peer="cx", ws=w)], kind_of=KINDS.get, traits_of=provider_traits)  # cx: an OS read-only sandbox
     with pytest.raises(ManifestError, match="overlap"):
-        batch.validate_tasks([task("a", ws=w, writable=True), task("b", ws=w)], kind_of=KINDS.get)
+        batch.validate_tasks([task("a", ws=w, writable=True), task("b", peer="cx", ws=w)], kind_of=KINDS.get, traits_of=provider_traits)
 
 
 def test_overlap_ancestor_descendant_and_siblings(tmp_path):
     parent, child, sib = mk(tmp_path, "p", "p/c", "s")
     with pytest.raises(ManifestError, match="overlap"):
-        batch.validate_tasks([task("a", ws=parent, writable=True), task("b", ws=child, writable=True)], kind_of=KINDS.get)
-    batch.validate_tasks([task("a", ws=child, writable=True), task("b", ws=sib, writable=True)], kind_of=KINDS.get)
+        batch.validate_tasks([task("a", ws=parent, writable=True), task("b", ws=child, writable=True)], kind_of=KINDS.get, traits_of=provider_traits)
+    batch.validate_tasks([task("a", ws=child, writable=True), task("b", ws=sib, writable=True)], kind_of=KINDS.get, traits_of=provider_traits)
 
 
-def test_overlap_ag_counts_as_writer_even_if_not_flagged(tmp_path):
+@pytest.mark.parametrize("peer", ["ag", "cc"])
+def test_overlap_policy_only_read_only_counts_as_writer_unless_the_task_opts_in(tmp_path, peer):
+    """#544: a provider whose read-only mode is its own policy (ag plan mode, cc headless rules) is a writer by default;
+    the capability decides, and a task may accept the trade-off with `overlap: read`."""
     (w,) = mk(tmp_path, "w")
-    with pytest.raises(ManifestError, match="overlap"):
-        batch.validate_tasks([task("a", peer="ag", ws=w), task("b", ws=w)], kind_of=KINDS.get)
+    with pytest.raises(ManifestError, match=r'overlap.*"overlap": "read"'):
+        batch.validate_tasks([task("a", peer=peer, ws=w), task("b", peer="cx", ws=w)], kind_of=KINDS.get, traits_of=provider_traits)
+    batch.validate_tasks([task("a", peer=peer, ws=w, overlap="read"), task("b", peer="cx", ws=w)], kind_of=KINDS.get, traits_of=provider_traits)
+    batch.validate_tasks([task("a", peer=peer, ws=w, overlap="read"), task("b", peer=peer, ws=w, overlap="read")], kind_of=KINDS.get, traits_of=provider_traits)
+    with pytest.raises(ManifestError, match="overlap"):  # one opt-in does not cover the other task
+        batch.validate_tasks([task("a", peer=peer, ws=w, overlap="read"), task("b", peer=peer, ws=w)], kind_of=KINDS.get, traits_of=provider_traits)
+    with pytest.raises(ManifestError, match="overlap"):  # a real writer is never excused
+        batch.validate_tasks([task("a", peer="cx", ws=w, writable=True), task("b", peer=peer, ws=w, overlap="read")], kind_of=KINDS.get, traits_of=provider_traits)
+
+
+def test_overlap_read_is_a_manifest_field(tmp_path):
+    (w,) = mk(tmp_path, "w")
+    doc = {"tasks": [{"task_id": "a", "peer": "ag", "prompt": "x", "workspace": str(w), "overlap": "read"},
+                     {"task_id": "b", "peer": "cx", "prompt": "x", "workspace": str(w)}]}
+    a, b = batch.load_manifest(write(tmp_path, doc), batch_id="b1")
+    assert (a.overlap, b.overlap) == ("read", None)
+    batch.validate_tasks([a, b], kind_of=KINDS.get, traits_of=provider_traits)
+    assert '"overlap"' in batch.manifest_help()
+
+
+def test_the_overlap_rule_asks_the_adapter_not_a_provider_name():
+    """Every spec states how far it can reach and what keeps a read-only ask read-only (R-adapter-boundary)."""
+    from peerhub.extensions.adapters.registry import SPECS
+
+    assert {kind: (s.workspace_access, s.read_only_isolation) for kind, s in SPECS.items()} == {
+        "cc": ("write", "provider_policy"), "cx": ("write", "os_sandbox"), "ag": ("write", "provider_policy")}
+    for kind in ("ca", "oa", "ga"):
+        assert provider_traits(kind).workspace_access == "none"
+    assert provider_traits("nobody") is None and provider_traits(None) is None
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="case-insensitive paths")
 def test_overlap_casefold_on_windows(tmp_path):
     (w,) = mk(tmp_path, "Work")
     with pytest.raises(ManifestError, match="overlap"):
-        batch.validate_tasks([task("a", ws=w, writable=True), task("b", ws=Path(str(w).upper()), writable=True)], kind_of=KINDS.get)
+        batch.validate_tasks([task("a", ws=w, writable=True), task("b", ws=Path(str(w).upper()), writable=True)], kind_of=KINDS.get, traits_of=provider_traits)
 
 
 def test_overlap_default_workspace_is_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ManifestError, match="overlap"):
-        batch.validate_tasks([task("a", writable=True), task("b", writable=True)], kind_of=KINDS.get)
+        batch.validate_tasks([task("a", writable=True), task("b", writable=True)], kind_of=KINDS.get, traits_of=provider_traits)
 
 
 # ---- classification (default UNCERTAIN) ------------------------------------------------------------------------------

@@ -20,6 +20,8 @@ WRITABLE_MODE = "accept-edits"
 
 class AgSpec(common.ProviderSpec):
     can_resume = True
+    workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
+    win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
     max_prompt_bytes = 30_000 if sys.platform == "win32" else 120_000  # prompt travels in argv: CreateProcess ~32k chars / MAX_ARG_STRLEN
 

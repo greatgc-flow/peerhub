@@ -74,7 +74,10 @@ NEED[1]: <missing context>    (or NEED: NONE)
 
 The lead checks that SCOPE equals the grant and that every MUST-CITE dimension has a source, then reads STATE, PLAN,
 PROBE and the questions. It accepts, clarifies once on the same stream, or stops and rewrites the brief. An uncited
-line counts as a question. The work turn resumes the same stream, so the sync context is cached. A peer without tools
+line counts as a question. The work turn resumes the same stream, so the sync context is cached. Run the sync turn with
+the work turn's binding (same profile, workspace and `--writable`, `--expect-paths` as the work will use) and let the brief say
+"no edits this turn": a changed binding (read-only then writable) starts a new session and the sync context is lost
+(#545). A peer without tools
 answers the sync alone first and gets the work packet after acceptance. Why there is no hidden answer key:
 [design record](design/sync-before-work-2026-11-29.md). To compare sync with a gate you already use, run the
 [sync pilot](sync-pilot.md).

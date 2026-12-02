@@ -37,7 +37,7 @@ The UTF-8 JSON manifest contains only `tasks`, with at least one entry.
 ```
 
 Each task requires `task_id`, `peer`, and exactly one of `prompt` or `prompt_file`.
-Optional keys: `workspace`, `profile`, `writable` (default false), `class` (the task class passed as `ask --class`), `timeout_s`
+Optional keys: `workspace`, `profile`, `writable` (default false), `overlap` (`"read"`, see below), `class` (the task class passed as `ask --class`), `timeout_s`
 (finite positive seconds, default 600). Unknown keys, including `stream`, fail.
 Dry runs show the profile in the table and in JSON `profile_display`. Tasks without a
 manifest profile retain `null` in JSON `profile`. They display `(default: PROFILE)`
@@ -48,11 +48,19 @@ at most 1 MiB, and resolved relative to the manifest; workspaces must exist and
 relative workspace paths use the current directory. Peers must be builtin aliases
 or registered with a supported adapter. Prompts must contain non-whitespace text.
 
-An ag task without `writable` runs in agy's plan mode (#512); the overlap check still counts it as a writer.
+Workspace overlap asks the adapter, not the provider name (R-adapter-boundary). A task is a writer when it sets `writable`,
+or when its provider's read-only mode is not an OS sandbox (`read_only_isolation` is not `os_sandbox`) unless the task sets
+`"overlap": "read"`. Today cx is the only sandbox (`-s read-only`); ag (plan mode, #512) and cc (headless deny-by-default
+permission rules) enforce read-only by their own policy, so their read-only tasks count as writers, and API peers have no
+workspace and never overlap. `"overlap": "read"` (a manifest field; invalid with `writable`) accepts the trade-off for that
+task: a tool the provider's policy misses could still write, and equal or nested workspaces then run side by side. Use it for
+reviews of one checkout by cx and ag (or cc) together; leave it out when the workspace holds anything you cannot lose.
 If either task writes, equal or nested workspaces reject the entire batch.
 Streams and request IDs derive from the batch/task IDs; no stream override exists.
 
-Reports contain identities, sessions, elapsed seconds and statuses. A task whose ask reports denied tool actions
+Reports contain identities, sessions, elapsed seconds and statuses. A FAILED or UNCERTAIN task whose ask reports an error
+adds `cause` (the error message as one line, at most 200 characters; a `cause: ...` line in text), for example the adapter's
+spawn failure behind `not_started` (#544). A task whose ask reports denied tool actions
 (for example `reason: denied_empty` from an ag task) adds `denied_actions`, the denied tool names only, to its JSON
 row and a `denied: NAME, NAME` line under its row in text. The names tell an out-of-workspace read from a denied shell
 command. A writable task whose ask observed workspace changes adds `workspace_changes` to its JSON row and a
@@ -84,14 +92,14 @@ peerhub batch run --prompt-file review.md --to <peer-a>:<profile-a> --to <peer-b
 
 Each `--to PEER[:PROFILE]` becomes one fresh read-only task (task ID = the profile, else the peer) in its own empty
 folder `<store dir>/work/batch/<batch-id>/<task-id>`, created when missing; distinct folders pass the overlap check
-although ag counts as a writer. `--class` (default `review`) and `--timeout-seconds` apply to every task. It cannot be combined with a
+although ag and cc count as writers. `--class` (default `review`) and `--timeout-seconds` apply to every task. It cannot be combined with a
 manifest; a repeated target, an empty profile or a folder outside the store fails before anything is created. Use a
 manifest for different prompts, repository workspaces or writable tasks. The manual form:
 
 - cc and cx tasks: `workspace` = the repository, no `writable` (read-only).
 - ag task: `workspace` = a private EMPTY directory, no `writable`: it runs in agy's plan mode (#512).
-  The overlap check still counts every ag task as a writer (plan mode is not an OS sandbox), so the
-  empty directory passes it and keeps ag away from the repo.
+  The overlap check counts every ag task as a writer unless it sets `"overlap": "read"` (plan mode is not an OS sandbox), so
+  the empty directory passes it and keeps ag away from the repo.
 - Put every fact in each prompt; the empty-directory ag peer cannot read the repo.
 - `peerhub batch run votes.json --batch-id vote-001 --max-parallel n --responses`
 - Replies are in the report (before 0.24.13: `peerhub record read --stream <stream> --json`).

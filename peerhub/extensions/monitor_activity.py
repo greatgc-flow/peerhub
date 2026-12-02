@@ -305,6 +305,9 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
     }
     if state == PROCESSES_DEAD:
         row.update(certainty="UNKNOWN")
+    ask_id = r["record_id"]
+    if isinstance(ask_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", ask_id):
+        row["ask"] = ask_id  # #544: the ID `monitor open` reads, so an alert can name its ask
     if human:
         if text_on and r["want_text"] and caller is not None and isinstance(caller.get("query_file"), str):
             row["_caller_file"] = {key: caller.get(key) for key in ("query_file", "workspace", "host")}
@@ -312,9 +315,8 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
             lease = finite_number(r["lease_sec"], overflow_is_missing=True)
             row["_lease_age_s"] = (max(0.0, now - (expires_at - lease))
                                    if state == "run" and lease is not None and lease > 0 else None)
-        ask_id = r["record_id"]
-        if isinstance(ask_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", ask_id):
-            row["_ask_id"] = ask_id
+        if "ask" in row:
+            row["_ask_id"] = row["ask"]
     return row
 
 

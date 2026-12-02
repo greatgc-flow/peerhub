@@ -441,20 +441,21 @@ class CliRuntimeTarget:
                    termination_confirmed=res.termination_confirmed,
                    duration_s=round(res.duration_s, 3))
 
+        background = f" ({cc.BACKGROUND_CAUSE})" if parser.background_task else ""  # #545: name the cause of an uncertain end
         if res.aborted:
             raise RuntimeTargetError(f"{self.runtime_kind} delivery aborted by termination request",
                                      termination_confirmed=res.termination_confirmed)
         if res.silence_timed_out:
-            raise RuntimeTargetError(f"{self.runtime_kind} produced no stdout/stderr for {self._silence_timeout_s} seconds; process killed",
+            raise RuntimeTargetError(f"{self.runtime_kind} produced no stdout/stderr for {self._silence_timeout_s} seconds; process killed{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.timed_out:
             yield ("timeout", self._timeout_s, res.termination_confirmed)
             return
         if res.drain_timed_out:
-            raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate",
+            raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.parser_failed or parser.parser_failed:
-            raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate",
+            raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
         if not stream and stdin_payload is not None and res.stdin_state != "complete":
             raise RuntimeTargetError(
@@ -509,7 +510,7 @@ class CliRuntimeTarget:
                 term_err = san.clean(parser.terminal_error_summary, 200)
                 if term_err and term_err not in err_msg:
                     err_msg = f"{err_msg} ({term_err})"
-            raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}", common.EXCERPT_CHARS)) from e
+            raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}{background}", common.EXCERPT_CHARS)) from e
         cleaned_response = self._san.clean(text)
         payload: dict[str, Any] = {"response": cleaned_response}  # secrets redacted; the prompt may legitimately be quoted
         if self._account is not None:
@@ -553,7 +554,5 @@ class CliRuntimeTarget:
             payload["provider_telemetry"] = unknown_usage(stream_validation["reason"])
             payload["ag_stream_validation"] = stream_validation
         if vendor_session_id is not None:
-            source = {"cc": "cc.result.session_id", "cx": "cx.thread.started",
-                      "ag": "ag.conversation_id"}[self.runtime_kind]
-            payload["vendor_session"] = {"id": vendor_session_id, "source": source}
+            payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
         yield ("terminal", payload)

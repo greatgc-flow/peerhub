@@ -254,7 +254,8 @@ class BridgeDelivery(BridgeSessions):
         prepare_billing = getattr(runtime, "prepare_billing_delivery", None)
         if (runtime.runtime_kind in API_PEER_KINDS and callable(prepare_billing)
                 and (billing := billing_consumer()) is not None):
-            sign = billing.key_signer(self.claims.db_path, runtime.runtime_kind) if runtime.runtime_kind != "ca" else None
+            sign = (billing.key_signer(self.claims.db_path, runtime.runtime_kind)
+                    if getattr(runtime, "billing_signed", True) else None)
             scope, prepared_events = cast("tuple[object, Iterable[RuntimeEvent]]", prepare_billing(rec, catch_up, sign))
             billing_binding = {"billing_provider": runtime.runtime_kind,
                                "billing_account_scope": scope if billing.valid_fingerprint(scope) else None}

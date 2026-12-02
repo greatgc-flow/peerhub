@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 
 from peerhub.core import load_limits
 from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
-from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES
+from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits
 from peerhub.core.shell import format_shell_command
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
@@ -36,6 +36,7 @@ PROMPT_FILE_CAP = 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _PROMPT_KEY = "prompt"
 _PROMPT_FILE_KEY = "prompt_file"
+OVERLAP_READ = "read"
 _TASK_FIELDS = {
     "task_id": "review",
     "peer": "<peer>",
@@ -46,6 +47,7 @@ _TASK_FIELDS = {
     "writable": False,
     "timeout_s": DEFAULT_TIMEOUT_S,
     "class": "review",
+    "overlap": OVERLAP_READ,
 }
 _KEYS = _TASK_FIELDS.keys()
 _PROMPT_CHOICE = f"exactly one of {_PROMPT_KEY} or {_PROMPT_FILE_KEY}"
@@ -82,6 +84,7 @@ class Task:
     writable: bool
     timeout_s: float
     task_class: str | None = None
+    overlap: str | None = None  # "read": a read-only task whose provider has no OS sandbox counts as a reader (#544)
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -219,7 +222,10 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
         task_class = row.get("class")
         if "class" in row and task_class not in TASK_CLASSES:
             raise ManifestError(f"task {tid}: class must be one of {', '.join(TASK_CLASSES)}")
-        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout), task_class))
+        overlap = row.get("overlap")
+        if "overlap" in row and (overlap != OVERLAP_READ or writable):
+            raise ManifestError(f'task {tid}: overlap must be "{OVERLAP_READ}", and only for a task that is not writable')
+        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout), task_class, overlap))
     return tasks
 
 
@@ -232,19 +238,25 @@ def _related(a: str, b: str) -> bool:
 
 
 def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None],
+                   traits_of: Callable[[str | None], ProviderTraits | None],
                    warnings: list[str] | None = None) -> dict[str, str]:
-    """Validate the entire manifest and return the workspace paths used for overlap checks."""
+    """Validate the entire manifest and return the workspace paths used for overlap checks.
+    `traits_of(kind)` gives a provider's workspace facts (composed by the CLI, which knows the adapters)."""
     spaces: list[tuple[Task, str, bool]] = []
     for t in tasks:
         kind = kind_of(t.peer)
-        if kind is None:
+        traits = traits_of(kind)
+        if kind is None or traits is None:
             raise ManifestError(f"task {t.task_id}: unknown peer {t.peer!r} (register it with --adapter {BUILTIN_PEER_CHOICES})")
-        if t.writable and kind in ("ca", "oa", "ga"):
+        if t.writable and traits.workspace_access == "none":
             raise ManifestError(f"task {t.task_id}: {kind} has no workspace access; remove writable")
         if t.workspace is not None and not t.workspace.is_dir():
             raise ManifestError(f"task {t.task_id}: workspace {t.workspace} is not an existing directory")
-        # A read-only ag task runs in agy's plan mode, a provider policy rather than a sandbox: it still counts as a writer.
-        spaces.append((t, _real(t.workspace), t.writable or kind == "ag"))
+        # A read-only task is a reader only when the OS enforces it (a sandbox) or the task opts in with `"overlap": "read"`.
+        # A provider whose read-only mode is its own policy (plan mode, headless permission rules) counts as a writer:
+        # a tool the policy misses could still write (#544).
+        policy_only = traits.workspace_access != "none" and traits.read_only_isolation != "os_sandbox"
+        spaces.append((t, _real(t.workspace), t.writable or (policy_only and t.overlap != OVERLAP_READ)))
     workspaces = {task.task_id: path for task, path, _ in spaces}
     if not any(writable for _, _, writable in spaces):
         return workspaces
@@ -255,7 +267,8 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
                 continue
             if first_overlap is None:
                 first_overlap = (f"workspace overlap between tasks {ta.task_id} and {tb.task_id}: "
-                                 "a writer may not share or nest with another task")
+                                 "a writer may not share or nest with another task "
+                                 f'(a read-only task without an OS sandbox counts as a writer unless it sets "overlap": "{OVERLAP_READ}")')
                 if warnings is None:
                     raise ManifestError(first_overlap)
             if warnings is not None and wa and wb:
@@ -340,6 +353,19 @@ def _denied_action_names(denied: object) -> list[str]:
         if name and name not in names:
             names.append(name)
     return names
+
+
+CAUSE_CHARS = 200
+
+
+def _cause(result: Mapping[str, Any] | None) -> str | None:
+    """The ask's error message as one bounded line (#544): the pre-spawn cause a FAILED or UNCERTAIN row would otherwise lack."""
+    error = result.get("error") if result is not None else None
+    message = cast(dict[str, Any], error).get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str) or message.startswith("Execution ended as "):  # the generic fallback names no cause
+        return None
+    line = " ".join(message.split())
+    return (line if len(line) <= CAUSE_CHARS else line[:CAUSE_CHARS - 3] + "...") or None
 
 
 def _outcome_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
@@ -529,6 +555,9 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         denied = _denied_action_names(result.get("denied_actions") if result is not None else None)
         if denied:  # tool names only, no paths or command details (#371, #391, #493)
             out_row["denied_actions"] = denied
+        cause = _cause(result) if status != "COMPLETED" and not denied else None  # denied tool names already say why
+        if cause:
+            out_row["cause"] = cause
         changes: object = result.get("workspace_changes") if result is not None else None
         if isinstance(changes, dict) and cast(dict[str, Any], changes).get("status") == "observed":
             out_row["workspace_changes"] = changes  # #515
@@ -614,6 +643,8 @@ def render_text(report: Mapping[str, Any]) -> str:
     lines = [f"batch {report['batch_id']} max-parallel {report['max_parallel']}"]
     for r in report["tasks"]:
         lines.append(f"{r['task_id']:<24} {r['peer']:<8} {r['status']:<10} {r.get('reason') or ''}".rstrip())
+        if isinstance(r.get("cause"), str):
+            lines.append(f"    cause: {r['cause']}")
         denied = _denied_action_names(r.get("denied_actions"))
         if denied:
             lines.append(f"    denied: {', '.join(denied)}")

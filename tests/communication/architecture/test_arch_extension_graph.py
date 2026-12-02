@@ -143,7 +143,7 @@ def test_cli_adapter_layers_import_only_their_dependencies():
         "ag_transport": {"common", "process"},
         "cli_runtime": {"ag", "ag_transport", "cc", "common", "event_parser", "live_output", "process",
                         "profiles", "registry", "sanitize", "telemetry"},
-        "event_parser": {"common", "process", "telemetry"},
+        "event_parser": {"cc", "common", "process", "telemetry"},  # the cc decoder hook lives in cc.py (R-adapter-boundary)
         "live_output": {"common"},
         "registry": {"ag", "cc", "common", "cx"},
     }

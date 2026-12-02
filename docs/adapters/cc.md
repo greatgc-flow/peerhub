@@ -15,8 +15,18 @@ This page documents the current production contract. Historical migration notes 
 Create invocations are equivalent to:
 
 ```text
-claude.cmd -p - --output-format stream-json --verbose [--model MODEL] [--effort EFFORT]
+claude.cmd -p - --output-format stream-json --verbose [--model MODEL] [--effort EFFORT] [--permission-mode acceptEdits] --append-system-prompt NOTE
 ```
+
+`NOTE` (`cc.HEADLESS_NOTE`) tells the run that nothing wakes it after its turn ends: run every command in the foreground and
+never use `run_in_background` (#545). Verified with `claude --help` (2.1.x): there is no flag that withholds background tasks
+(`--bg` starts a background session) and `--disallowedTools` cannot deny the `run_in_background` parameter of Bash, so the
+rule travels in the system prompt. When a run still ends uncertain after a background tool call (a `run_in_background: true`
+tool use or `Monitor`), the failure text names it: "the run started a background task, and a headless turn cannot wait for it".
+
+Workspace facts (R-adapter-boundary): `workspace_access` = `write`, `read_only_isolation` = `provider_policy`. A read-only
+ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch` counts it as a writer unless the task sets
+`"overlap": "read"` ([batch](../batch.md)).
 
 PeerHub resolves model configuration centrally (workspace binding, then global
 configuration, then packaged defaults). The adapter only translates a resolved

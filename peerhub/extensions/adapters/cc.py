@@ -6,9 +6,33 @@ from typing import Any, cast
 from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
 
 
+# #545: claude -p has no flag that withholds background tasks (`--bg` starts a background SESSION; `--disallowedTools` cannot
+# deny the `run_in_background` parameter of Bash). Nothing re-invokes a headless run, so a lane that backgrounds a command
+# and "waits for the notification" ends its turn with the work undone. The launch states the rule in the system prompt.
+HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
+                 "never use run_in_background or wait for a background-task notification, and finish the work in this turn.")
+BACKGROUND_CAUSE = "the run started a background task, and a headless turn cannot wait for it"
+_BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
+
+
+def starts_background_task(event: dict[str, Any]) -> bool:
+    """True when an assistant message of the stream calls a tool in the background (`run_in_background: true`)."""
+    message = event.get("message")
+    content: Any = cast("dict[str, Any]", message).get("content") if event.get("type") == "assistant" and isinstance(message, dict) else None
+    for block in cast("list[Any]", content) if isinstance(content, list) else []:
+        if isinstance(block, dict) and cast("dict[str, Any]", block).get("type") == "tool_use":
+            tool_input: Any = cast("dict[str, Any]", block).get("input")
+            if cast("dict[str, Any]", block).get("name") in _BACKGROUND_TOOLS or (
+                    isinstance(tool_input, dict) and cast("dict[str, Any]", tool_input).get("run_in_background") is True):
+                return True
+    return False
+
+
 class CcSpec(ProviderSpec):
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
+    workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
+    win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
@@ -21,7 +45,7 @@ class CcSpec(ProviderSpec):
             a += ["--effort", effort]
         if writable:
             a += ["--permission-mode", "acceptEdits"]
-        return a
+        return [*a, "--append-system-prompt", HEADLESS_NOTE]
 
     def parse(self, stdout: str) -> str:
         results = [e for e in json_lines(stdout) if e.get("type") == "result"]

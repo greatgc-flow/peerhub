@@ -22,8 +22,10 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from tests.communication.test_batch_run import builder, write
 
 
-def _task(task_id, peer="cc", **fields):
-    return {"task_id": task_id, "peer": peer, "prompt": "mode:ok", **fields}
+def _task(task_id, peer="cc", *, excuse=None, **fields):
+    # `overlap: read`: cc's read-only mode is a policy, so without it these shared-workspace readers would count as writers (#544)
+    excuse = not fields.get("writable", False) if excuse is None else excuse
+    return {"task_id": task_id, "peer": peer, "prompt": "mode:ok", **({"overlap": "read"} if excuse else {}), **fields}
 
 
 def _argv(db, manifest, max_parallel=1):
@@ -173,7 +175,7 @@ def test_batch_docs_list_all_dry_run_warning_kinds():
 @pytest.mark.parametrize("peer", ["ag", "agy"])
 @pytest.mark.parametrize("second_workspace", [".", "docs"])
 def test_dry_run_shows_writer_overlap_and_preserves_rejection(dry_run, capsys, second_workspace, peer):
-    argv = dry_run([_task("agy-writer", peer, workspace=".", writable=False),
+    argv = dry_run([_task("agy-writer", peer, workspace=".", writable=False, excuse=False),
                     _task("explicit-writer", workspace=second_workspace, writable=True)])
     assert main([*argv, "--dry-run", "--json"]) == 1
     output = capsys.readouterr()
@@ -190,7 +192,7 @@ def test_dry_run_shows_writer_overlap_and_preserves_rejection(dry_run, capsys, s
 
 
 def test_dry_run_preserves_writer_reader_rejection(dry_run, capsys):
-    argv = dry_run([_task("writer", writable=True), _task("reader")])
+    argv = dry_run([_task("writer", writable=True), _task("reader", "cx")])  # cx: an OS sandbox, so a true reader
     assert main([*argv, "--dry-run", "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert "workspace overlap" in report["error"]["message"]
@@ -548,7 +550,8 @@ def test_batch_help_shows_a_valid_manifest_and_prompt_alternative(capsys, monkey
     (row,) = shape["tasks"]
     monkeypatch.setattr(Path, "read_text", lambda _path, **_kwargs: example[:end])
     tasks = batch.load_manifest("example.json", batch_id="help")
-    batch.validate_tasks(tasks, kind_of=lambda peer: peer)
+    from peerhub.extensions.ask import provider_traits
+    batch.validate_tasks(tasks, kind_of=lambda peer: "cx", traits_of=provider_traits)  # the example's peer is a placeholder
     assert set(row) == set(batch._KEYS) - {"prompt_file"}
     assert "or prompt_file instead of prompt" in help_text.splitlines()
 

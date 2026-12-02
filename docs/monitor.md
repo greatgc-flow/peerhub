@@ -196,7 +196,9 @@ normally, `!overdue` (the lease ran out), `!gone` / `×` (the caller is gone and
 `--expand` lists every field of each sampled running ask. Both layouts count running asks beyond the detail sample.
 
 Each row starts with the ask's 12-character record ID after the state flag. The RUNNING footer gives
-`peerhub monitor open ID` to print the stored prompt as a JSON string, including inline and file-backed asks.
+`peerhub monitor open ID` to print the stored prompt as a JSON string, including inline and file-backed asks. `ID` can also be
+an alert id (`alerts[].id` in `peerhub monitor --snapshot --json`, `code:ask-or-subject`, for example `a1:rec-0123456789ab`);
+it opens the alert's `ask`. A bare code such as `a1` names no single alert and returns `ask_not_found` with a hint (#544).
 An unknown ask ID returns `[ask_not_found]` and exit 1.
 Use the same global `--db PATH` when you selected the monitor store explicitly. The ID still works after the ask ends.
 A dash means the claim has no prompt record to open.
@@ -207,6 +209,8 @@ Full reads and quota probes keep their existing schedules. Scripted cycles still
 
 ## ALERTS
 
+In JSON the alerts are the top-level `alerts` list whatever `--group` selects (alerts about asks need the `activity` group).
+Each has a stable `id` (`code:ask-or-subject`), and an alert about an ask also has `ask`, the ID `monitor open` reads (#544).
 Alerts reach line 1 as `ATTN n` and are listed in the `--expand` frame under `ALERTS n`, most severe first. The window
 for an ended or overdue ask is 30 minutes.
 

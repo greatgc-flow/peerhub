@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any, Mapping, cast
 
+from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer
 
@@ -47,8 +48,14 @@ def executable_not_found(binary: str) -> str:
 
 
 class ProviderSpec:
+    """The one adapter interface (R-adapter-boundary): shared code asks these facts and never names a provider.
+    `workspace_access` and `read_only_isolation` are defined by `peerhub.core.peer_kinds.ProviderTraits`."""
     kind: str
+    workspace_access: WorkspaceAccess
+    read_only_isolation: ReadOnlyIsolation
     binary: str
+    win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
+    session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`
     resume_flag: str  # token looked up in `--help` output to report CLI-level resume support
     stdin_prompt: bool
     can_resume: bool = False

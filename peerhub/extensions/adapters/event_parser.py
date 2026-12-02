@@ -5,7 +5,7 @@ import json
 from collections import deque
 from typing import Any, cast
 
-from peerhub.extensions.adapters import common
+from peerhub.extensions.adapters import cc, common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
 from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES
 
@@ -67,6 +67,7 @@ class IncrementalEventParser:
         self._ag_raw_buf = bytearray()
         self._ag_parsed = False
         self.has_tool_calls = False
+        self.background_task = False  # cc: the run started a background task (#545)
         self.refusal_event: dict[str, Any] | None = None
         self.refusal_evidence_incomplete = False
         self.terminal_error_summary: str | None = None
@@ -290,6 +291,8 @@ class IncrementalEventParser:
         if self.kind == "cc":
             if event.get("type") not in CC_EVENT_TYPES:
                 self.refusal_evidence_incomplete = True
+            if cc.starts_background_task(event):
+                self.background_task = True
             if event.get("type") in ("tool_use", "tool_result"):
                 self.has_tool_calls = True
             if event.get("parent_tool_use_id") or event.get("tool_use_result"):

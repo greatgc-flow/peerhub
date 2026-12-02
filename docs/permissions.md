@@ -16,6 +16,8 @@ records later measurements.
 | `ag` | `--mode plan`: answers and reads; edits and modifying commands wait for an approval a headless run never gives (#512) | `--mode accept-edits` | agy's mode and `permissions` rules, not an OS sandbox |
 | `ca`, `oa`, `ga` | text only: no tools, files or shell | not available | the API |
 
+Every cc run also gets `--append-system-prompt` with the headless foreground rule (#545; [cc adapter](adapters/cc.md)).
+
 Whatever the rules allow, a started ask can have effects. After a `--writable` ask, read its `workspace_changes`
 (#515). Every cc, cx and ag delivery process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks
 can tell it from your session (#514); version, help, transport and quota probes and API peers do not. A peer inherits the environment of the process that runs

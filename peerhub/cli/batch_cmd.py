@@ -83,7 +83,7 @@ def run_batch(args: argparse.Namespace) -> int:
 
     from peerhub.extensions import batch
     from peerhub.extensions.adapters.profiles import DispatchConfigError
-    from peerhub.extensions.ask import build_ask_target, open_ask_snapshot, read_replay_counts
+    from peerhub.extensions.ask import build_ask_target, open_ask_snapshot, provider_traits, read_replay_counts
     from peerhub.extensions.dispatch_policy import DispatchExcluded, stale_pool_warning
     from peerhub.extensions.runtime_contract import PrespawnError
 
@@ -112,7 +112,7 @@ def run_batch(args: argparse.Namespace) -> int:
                     print(json.dumps(dict(status="error", error=dict(code=exc.code, message=message))))
                 error_line(exc.code, message, f"peerhub explain {exc.code}")
                 return exc.exit_code
-        workspaces = batch.validate_tasks(tasks, kind_of=kinds.get, warnings=warnings)
+        workspaces = batch.validate_tasks(tasks, kind_of=kinds.get, traits_of=provider_traits, warnings=warnings)
         profiles: dict[str, str | None] = {}
         selected_profiles: set[tuple[str, str, str, Path]] = set()
         for task in tasks:

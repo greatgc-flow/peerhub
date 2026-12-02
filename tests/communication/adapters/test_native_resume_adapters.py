@@ -10,7 +10,7 @@ from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.ag import AgSpec
-from peerhub.extensions.adapters.cc import CcSpec
+from peerhub.extensions.adapters.cc import HEADLESS_NOTE, CcSpec
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 
@@ -83,9 +83,10 @@ def test_cc_fresh_and_resume_argv(writable):
     if writable:
         common += ["--permission-mode", "acceptEdits"]
     prefix = ["-p", "-", "--output-format", "stream-json", "--verbose"]
-    assert spec.argv("m-test", "high", "question", writable) == prefix + common
+    tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
+    assert spec.argv("m-test", "high", "question", writable) == prefix + common + tail
     resumed = spec.argv("m-test", "high", "question", writable, "opaque.A_1:-")
-    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + common
+    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + common + tail
     assert "latest" not in resumed and "--last" not in resumed
 
 
