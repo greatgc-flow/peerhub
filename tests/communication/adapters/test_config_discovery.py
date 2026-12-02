@@ -1,0 +1,68 @@
+"""R-config-upward-discovery: owner configuration discovery and dispatch."""
+import json
+from pathlib import Path
+
+import pytest
+
+from peerhub.cli.app import main
+from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
+from peerhub.extensions.adapters.profiles import dispatch_exclusions, profile_config_paths
+
+
+def _write_policy(root: Path, peer: str) -> Path:
+    path = root / ".peerhub" / "config" / "models.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(f'[dispatch]\nexclude_peers = ["{peer}"]\n', encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["subfolder", "linked-worktree"])
+def test_ask_enforces_discovered_ban(tmp_path, monkeypatch, capsys, linked):
+    root = tmp_path / "main checkout"
+    owner_file = _write_policy(root, "cx")
+    checkout = root
+    if linked:
+        checkout = tmp_path / "linked checkout"
+        checkout.mkdir()
+        metadata = root / ".git" / "worktrees" / "linked"
+        metadata.mkdir(parents=True)
+        (checkout / ".git").write_text(f"gitdir: {metadata}\n", encoding="utf-8")
+        (metadata / "commondir").write_text("../..\n", encoding="utf-8")
+    subfolder = checkout / "src"
+    subfolder.mkdir()
+    monkeypatch.chdir(subfolder)
+
+    def forbid_process(*args, **kwargs):
+        pytest.fail("config discovery and a refused ask must not start a process")
+
+    monkeypatch.setattr("subprocess.Popen", forbid_process)
+    db = root / DEFAULT_DB_PATH
+    db.touch()
+    assert select_store(DEFAULT_DB_PATH, use_env=False, allow_process=False).path == str(db)
+    assert main(["--db", str(db), "ask", "cx", "hello", "--json"]) == 2
+    result = capsys.readouterr()
+    assert json.loads(result.out)["error"]["code"] == "dispatch_excluded"
+    assert str(owner_file) in result.err
+
+
+def test_nearest_workspace_file_wins(tmp_path, monkeypatch):
+    _write_policy(tmp_path, "cx")
+    nearest = _write_policy(tmp_path / "nested", "ag")
+    caller = tmp_path / "nested" / "src"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    assert profile_config_paths(caller)[1] == ("workspace", nearest)
+    assert dispatch_exclusions(caller) == {"ag": [nearest]}
+
+
+def test_missing_workspace_file_keeps_local_candidate(tmp_path, monkeypatch):
+    workspace = tmp_path / "empty"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    global_home = tmp_path / "global"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(global_home))
+    assert profile_config_paths(workspace) == [
+        ("global", global_home / "models.toml"),
+        ("workspace", workspace / ".peerhub" / "config" / "models.toml"),
+    ]
+    assert dispatch_exclusions(workspace) == {}

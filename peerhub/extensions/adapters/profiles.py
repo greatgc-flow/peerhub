@@ -11,15 +11,18 @@ import os
 import re
 import sys
 import tomllib
+from collections.abc import Iterator
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, cast
 
+from peerhub._worktree import main_worktree_from_files
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 
 
 DISPATCH_KEY = "dispatch.exclude_peers"
+WORKSPACE_PROFILE_CONFIG = Path(".peerhub/config/models.toml")
 
 
 class DispatchConfigError(ValueError):
@@ -59,10 +62,22 @@ def config_home() -> Path:
     return Path(os.environ.get("PEERHUB_CONFIG_HOME") or Path.home() / ".peerhub" / "config")
 
 
+def _workspace_config_roots(workspace: Path) -> Iterator[Path]:
+    yield workspace
+    yield from workspace.parents
+    main = main_worktree_from_files(workspace)
+    if main is not None and main != workspace and main not in workspace.parents:
+        yield main
+        yield from main.parents
+
+
 def profile_config_paths(workspace: str | Path | None) -> list[tuple[str, Path]]:
+    """Return the global and nearest workspace paths, with a local path on a miss."""
     paths = [("global", config_home() / "models.toml")]
     if workspace is not None:
-        paths.append(("workspace", Path(workspace) / ".peerhub" / "config" / "models.toml"))
+        base = Path(workspace).resolve()
+        candidates = (root / WORKSPACE_PROFILE_CONFIG for root in _workspace_config_roots(base))
+        paths.append(("workspace", next((path for path in candidates if path.is_file()), base / WORKSPACE_PROFILE_CONFIG)))
     return paths
 
 
