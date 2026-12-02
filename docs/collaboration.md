@@ -108,6 +108,26 @@ Use a manifest instead when the seats get different prompts or need the reposito
   `--expect-paths GLOB` (repeatable), files changed outside the task's globs come back as `scope_breach`.
 - Report "done" only after recounting the whole scope the task names, listing every exclusion and its reason.
 
+### A new request while a lane is working
+
+Headless adapters cannot steer or interrupt a running turn (only terminate), so an addition reaches a busy lane only
+as its next turn. Write the addition down when it arrives, then take the first rule that matches (three-seat
+discussion, 2026-12-02: cx and cc both chose the same-stream follow-up as the default):
+
+1. **Tiny and outside the lane's files** (a doc line, a ledger row, a test in an untouched file): the lead does it.
+2. **It contradicts the brief** (another design, scope or acceptance rule). Early in the lane, terminate, keep the
+   worktree, and start a fresh ask with the combined brief plus "a partial diff from the earlier attempt is present;
+   review it and continue" (a terminated session is tainted, so fresh by design). Late in the lane, let it finish and
+   send a correction delta as in rule 4.
+3. **Independent, urgent and on files the lane does not touch:** a second lane on its own worktree. Only the lead
+   edits shared files (CHANGELOG, shared modules) at merge time.
+4. **Everything else** (refines or extends the brief, overlaps the files in progress): the next turn on the same
+   stream once the lane ends, carrying what changed and the revised acceptance checks. Check `diag health --stream`
+   first. This keeps the context and the work, avoids a second writer, and the peer never acts on a stale brief.
+
+A file the running peer is told to re-read at checkpoints was rejected: nothing confirms the peer read it, and it
+can be read half-written or after the part it affects.
+
 ## Reviews and votes
 
 - The reviewer is from another model family than the writer. A fresh session of the same CLI is still the same family.
