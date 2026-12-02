@@ -836,6 +836,53 @@ def _step_rows(*, alt_step):
     return first, second
 
 
+@pytest.mark.parametrize("left,elapsed", [(0.23492063492063492, 523200), (0.26666666666666666, 504000)])
+def test_displayed_pace_never_contradicts_the_hold_decision(left, elapsed):
+    """Exact PACE is just above -10, so the plan holds; every PACE display takes the exact value and reads -9.99, not -10.00."""
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag.test_monitor_pool_health import frame
+
+    item = _item("cc", "C-7D", left, span=WEEK, elapsed=elapsed, age=0.0)
+    row = _rows(_report(item), None)[item["resource_pool_ref"]]
+    assert row["action"] == "hold" and row["health"]["pace_band"] == "ok" and row["pace_pt"] == -10.0
+    assert format_pace(row["pace_pt"]) == "-9.99"
+    text = render_plan(_report(item), width=120)
+    assert "-9.99" in text and "-10.00" not in text
+    for expand in (False, True):
+        screen = render_grouped_frame(frame(item), view="plain", unicode=False, width=120, expand=expand)
+        assert "-10.00" not in screen and "-9.99" in screen
+    assert format_pace(-10.0) == "-10.00"  # a plain float on the line is still what it prints as
+
+
+def test_step_legend_names_the_pool_ref_when_two_accounts_share_peer_and_pool():
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag.test_monitor_pool_health import frame
+
+    first, second = _step_rows(alt_step=False)
+    for item, account in ((first, "first"), (second, "second")):
+        item["subject_ref"], item["resource_pool_ref"] = "cx", f"quota:{account}:X-7D"
+    legend = "LEFT step 1%: first:X-7D"
+    plan = render_plan(_report(first, second), width=120)
+    assert legend in plan.splitlines()
+    # The rows carry the same qualifier as the legend, so a reader can match them; no row reads a bare `cx X-7D`.
+    assert "cx first:X-7D" in plan and "cx second:X-7D" in plan and "cx X-7D" not in plan
+    for expand in (False, True):
+        screen = render_grouped_frame(frame(first, second), view="plain", unicode=False, width=120, expand=expand)
+        assert legend in screen.splitlines() and "LEFT step 1%: cx X-7D" not in screen and "LEFT step 1%: X-7D" not in screen
+        assert "cx first:X-7D" in screen and "cx second:X-7D" in screen and "cx X-7D" not in screen
+
+
+def test_left_step_legend_qualifies_only_where_rows_repeat():
+    from peerhub.cli.quota_format import account_qualifiers, left_step_legend
+
+    assert account_qualifiers([("cx", "X-7D", "quota:a:X-7D"), ("cx", "X-7D", "quota:b:X-7D")]) == ["a:X-7D", "b:X-7D"]
+    assert account_qualifiers([("cx", "X-7D", "quota:cx:X-7D"), ("cc", "C-7D", "quota:cc:C-7D")]) == ["", ""]
+    assert account_qualifiers([("cx", "X-7D", "quota:\x9b31ma:X-7D"), ("cx", "X-7D", "quota:b:X-7D")]) == ["a:X-7D", "b:X-7D"]
+    assert left_step_legend([("cx", "X-7D", .01, "a:X-7D"), ("cx", "X-7D", None, "b:X-7D")]) == ["LEFT step 1%: a:X-7D"]
+    assert left_step_legend([("cx", "X-7D", .01, ""), ("cc", "C-7D", .01, "")]) == ["LEFT step 1%: C-7D, X-7D"]
+    assert left_step_legend([("cx", "X-7D", .01, ""), ("ag", "X-7D", None, "")]) == ["LEFT step 1%: cx X-7D"]
+
+
 @pytest.mark.parametrize("alt_step,legend", [
     (False, "LEFT step 1%: cx X-7D"),
     (True, "LEFT step 1%: cx X-7D, cx-alt X-7D"),

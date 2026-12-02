@@ -6,6 +6,7 @@ import re
 from typing import Any, Mapping, cast
 
 from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
+from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer
 
@@ -60,6 +61,11 @@ class ProviderSpec:
     stdin_prompt: bool
     can_resume: bool = False
     max_prompt_bytes: int = MAX_PROMPT_BYTES  # provider-specific inline limit (argv-borne prompts are far smaller)
+    background_cause: str | None = None  # failure-text cause when a stream event requests a background task (#545)
+
+    def requests_background_task(self, event: dict[str, Any]) -> bool:
+        """True when one decoded stream event requests a background task the headless run cannot wait for."""
+        return False
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
@@ -182,7 +188,10 @@ def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: 
 
 
 def provider_excerpt(b: bytes, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
-    return san.clean(decode_stderr(b), limit)
+    """Provider output as a bounded, redacted, control-free excerpt. Redact the original text first (a registered literal
+    that carries a control sequence is only found there), strip the controls, redact again (a literal the controls had
+    split is whole now), and truncate last."""
+    return san.clean(strip_terminal_controls(san.clean(decode_stderr(b))), limit)
 
 
 def limit_reason(text: str) -> str | None:

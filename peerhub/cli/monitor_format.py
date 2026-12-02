@@ -22,6 +22,7 @@ from peerhub.cli.monitor_legend import NO_VALUE_STATES, POOLS_HEADING, POOL_MARG
 from peerhub.cli.monitor_links import link_profiles, link_pool_state
 from peerhub.cli.quota_format import (
     BAR_CELLS,
+    account_qualifiers,
     format_exhaust_reset,
     format_left_percent,
     format_pool_left,
@@ -106,6 +107,9 @@ def quota_layout(rows: list[dict[str, Any]], unicode: bool, *,
     for row in rows:
         if not row.get("retired") and row["state"] != QUOTA_NA:
             by_peer.setdefault(str(row["peer"]), []).append(row)
+    every = [row for active in by_peer.values() for row in active]
+    qualifiers = dict(zip(map(id, every), account_qualifiers(  # two accounts of one peer and pool show the legend's name
+        (str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row in every)))
     for peer, active in sorted(by_peer.items(), key=lambda entry: (min(map(rank, entry[1])), entry[0])):
         by_account: dict[str, list[dict[str, Any]]] = {}
         for row in active:
@@ -122,7 +126,8 @@ def quota_layout(rows: list[dict[str, Any]], unicode: bool, *,
 
         def visit(row: dict[str, Any], prefix: str, continuation: str) -> None:
             nonlocal first_peer_row
-            result.append({**row, "display_pool": prefix + str(row["pool"]), "display_peer": peer if first_peer_row else ""})
+            result.append({**row, "display_pool": prefix + (qualifiers[id(row)] or str(row["pool"])), "display_child": bool(prefix),
+                           "display_peer": peer if first_peer_row else ""})
             first_peer_row = False
             siblings = children.get(id(row), [])
             for i, child in enumerate(siblings):

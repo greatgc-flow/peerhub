@@ -11,12 +11,13 @@ from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_
 # and "waits for the notification" ends its turn with the work undone. The launch states the rule in the system prompt.
 HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
                  "never use run_in_background or wait for a background-task notification, and finish the work in this turn.")
-BACKGROUND_CAUSE = "the run started a background task, and a headless turn cannot wait for it"
+BACKGROUND_CAUSE = "the run requested a background task (it may have been denied), and a headless turn cannot wait for one"
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 
 
-def starts_background_task(event: dict[str, Any]) -> bool:
-    """True when an assistant message of the stream calls a tool in the background (`run_in_background: true`)."""
+def requests_background_task(event: dict[str, Any]) -> bool:
+    """True when an assistant message of the stream requests a tool in the background (`run_in_background: true`).
+    The request is the evidence: the stream does not say whether the tool was allowed to start it."""
     message = event.get("message")
     content: Any = cast("dict[str, Any]", message).get("content") if event.get("type") == "assistant" and isinstance(message, dict) else None
     for block in cast("list[Any]", content) if isinstance(content, list) else []:
@@ -33,6 +34,11 @@ class CcSpec(ProviderSpec):
     can_resume = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
     win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
+
+    background_cause = BACKGROUND_CAUSE
+
+    def requests_background_task(self, event: dict[str, Any]) -> bool:
+        return requests_background_task(event)
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:

@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
-from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry
+from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, ProcessResult,
@@ -343,7 +343,7 @@ class CliRuntimeTarget:
         except ValueError as e:
             raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
 
-        parser = IncrementalEventParser(self.runtime_kind, max_bytes=self._max_bytes)
+        parser = IncrementalEventParser(self.runtime_kind, max_bytes=self._max_bytes, spec=self._spec)
         proc: BoundedProcess | None = None
 
         def mark_display_truncated() -> None:
@@ -441,15 +441,20 @@ class CliRuntimeTarget:
                    termination_confirmed=res.termination_confirmed,
                    duration_s=round(res.duration_s, 3))
 
-        background = f" ({cc.BACKGROUND_CAUSE})" if parser.background_task else ""  # #545: name the cause of an uncertain end
+        # #545: every uncertain or failed end after a background request names it (the request is the evidence)
+        background = f" ({self._spec.background_cause})" if parser.background_task and self._spec.background_cause else ""
         if res.aborted:
-            raise RuntimeTargetError(f"{self.runtime_kind} delivery aborted by termination request",
+            raise RuntimeTargetError(f"{self.runtime_kind} delivery aborted by termination request{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.silence_timed_out:
             raise RuntimeTargetError(f"{self.runtime_kind} produced no stdout/stderr for {self._silence_timeout_s} seconds; process killed{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.timed_out:
-            yield ("timeout", self._timeout_s, res.termination_confirmed)
+            if background:  # a fourth element carries the cause to the bridge's uncertain result
+                yield ("timeout", self._timeout_s, res.termination_confirmed,
+                       f"{self.runtime_kind} timed out after {self._timeout_s} seconds{background}")
+            else:
+                yield ("timeout", self._timeout_s, res.termination_confirmed)
             return
         if res.drain_timed_out:
             raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",
@@ -460,7 +465,7 @@ class CliRuntimeTarget:
         if not stream and stdin_payload is not None and res.stdin_state != "complete":
             raise RuntimeTargetError(
                 f"{self.runtime_kind} stdin write incomplete ({res.stdin_state}, "
-                f"{res.stdin_bytes_written}/{len(stdin_payload)})",
+                f"{res.stdin_bytes_written}/{len(stdin_payload)}){background}",
                 termination_confirmed=res.termination_confirmed)
         raw_text = res.stdout.decode("utf-8", "replace")
         # #503: a validated ag stream that hit a quota before any tool step is a refusal, not an uncertain run.
@@ -493,7 +498,7 @@ class CliRuntimeTarget:
                 term_err = san.clean(parser.terminal_error_summary, 200)
                 if term_err and term_err not in excerpt:
                     excerpt = san.clean(f"{term_err} | {excerpt}" if excerpt else term_err, common.EXCERPT_CHARS)
-            raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}: " + excerpt,
+            raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed)
         try:
             if res.stdout_truncated or parser.truncated or parser.oversized_count > 0:

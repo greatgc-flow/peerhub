@@ -200,7 +200,14 @@ def test_another_accounts_same_named_parent_does_not_break_the_cap():
     frame = payload()
     frame["_human_observations"].append({**frame["_human_observations"][0], "pool_ref": "quota:other:C-7D"})
     screen = mv.render_grouped_frame(frame, view="rich", expand=True, width=160)
-    assert pool_rows(screen, "F-7D")[0] == pool_rows(base, "F-7D")[0]
+    import re
+
+    # The second account's C-7D is shown as `other:C-7D`, which widens the name column and narrows the bar: compare the
+    # cells, not the padding or the bar.
+    def cells(rows):
+        return " ".join(re.sub(r"[╌█░▬▏▎▍▌▋▊▉─|]+", " ", rows[0]).split())
+
+    assert cells(pool_rows(screen, "F-7D")) == cells(pool_rows(base, "F-7D"))
 
 
 @pytest.mark.parametrize("order", ["strict_first", "strict_last"])

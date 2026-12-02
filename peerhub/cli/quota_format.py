@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from peerhub.core.quota_policy import format_left_percent as format_left_percent, format_pace
-from peerhub.core.text import format_duration as format_duration, human_duration as human_duration
+from peerhub.core.text import format_duration as format_duration, human_duration as human_duration, strip_terminal_controls
 
 if TYPE_CHECKING:
     from peerhub.extensions.pool_health import PoolHealth
@@ -70,17 +70,32 @@ def format_pool_pace(pace: float | None, *, unicode: bool = True) -> str:
     return format_pace(pace)
 
 
-def left_step_legend(rows: Iterable[tuple[str, str, float | None]]) -> list[str]:
-    """One line per reported LEFT resolution over the displayed pool rows `(peer, pool, step or None)`. A pool name shown
-    for more than one peer or account is qualified with the peer, so the line says which row its step belongs to."""
+def account_qualifiers(rows: Iterable[tuple[str, str, str]]) -> list[str]:
+    """For each pool row `(peer, pool, pool ref)` the account-qualified name (`first:X-7D`, the ref without `quota:`)
+    when another row has the same peer and pool, else "". The row and the LEFT step legend show this same text."""
+    shown = [(peer, pool, strip_terminal_controls(ref).removeprefix("quota:")) for peer, pool, ref in rows]
+    group: dict[tuple[str, str], set[str]] = {}
+    for peer, pool, ref in shown:
+        group.setdefault((peer, pool), set()).add(ref)
+    # The peer column already says the peer: drop it from the name unless that would make two names alike.
+    short = {key: {ref.removeprefix(f"{key[0]}:") for ref in refs} for key, refs in group.items()}
+    return ["" if len(group[(peer, pool)]) < 2 else
+            ref.removeprefix(f"{peer}:") if len(short[(peer, pool)]) == len(group[(peer, pool)]) else ref
+            for peer, pool, ref in shown]
+
+
+def left_step_legend(rows: Iterable[tuple[str, str, float | None, str]]) -> list[str]:
+    """One line per reported LEFT resolution over the displayed pool rows `(peer, pool, step or None, qualifier)`, where
+    the qualifier is the row's `account_qualifiers` text. A pool name shown for more than one peer is qualified with the
+    peer, and two rows of one peer and pool are named by their qualifier, exactly as the rows show them."""
     shown = list(rows)
     peers_by_pool: dict[str, set[str]] = {}
-    for peer, pool, _ in shown:
+    for peer, pool, _, _ in shown:
         peers_by_pool.setdefault(pool, set()).add(peer)
     by_step: dict[float, set[str]] = {}
-    for peer, pool, step in shown:
+    for peer, pool, step, qualifier in shown:
         if step is not None:
-            by_step.setdefault(step, set()).add(f"{peer} {pool}" if len(peers_by_pool[pool]) > 1 else pool)
+            by_step.setdefault(step, set()).add(qualifier or (f"{peer} {pool}" if len(peers_by_pool[pool]) > 1 else pool))
     return [f"LEFT step {format_left_percent(step)}: {', '.join(sorted(names))}"
             for step, names in sorted(by_step.items())]
 

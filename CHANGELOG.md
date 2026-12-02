@@ -16,6 +16,14 @@ they do not claim new validation or publication evidence.
 - Decide batch workspace overlap from adapter facts, not provider names: every spec states `workspace_access` and `read_only_isolation`. A read-only task counts as a writer unless its provider has an OS sandbox (cx) or the task sets `"overlap": "read"`. cc now counts as a writer by default like ag (#544).
 - Tell headless cc runs to stay in the foreground (`--append-system-prompt`) and name an uncertain end after a background task (#545).
 - Add the `R-adapter-boundary` ratchet: an AST test with a shrink-only allowlist of provider branches in shared code; move the Windows executable names, the vendor session source and the billing signature into the specs, and `required_quota_pools` iterates `QUOTA_CAPABLE_PEERS`.
+- Round-5 review fixes: classify PACE (plan action, band) on the exact decimal of the stored reserve (`PaceValue`), so 0.19999999999999998 left at 90% elapsed holds; JSON and display keep the float.
+- Name a headless cc run's background request on every uncertain end (nonzero exit, wall-clock and silence timeout, drain, parser failure) and reword it as a request that may have been denied; the detection moves behind `ProviderSpec.requests_background_task`.
+- Give a batch row only its own record's cause: a row waiting on an earlier record names that record instead of its adapter text; API tasks take no part in workspace overlap checks.
+- Strip every terminal control sequence (C0, C1 CSI, OSC, DCS) from batch causes, adapter stderr excerpts and model catalog slugs with one shared sanitiser (`strip_terminal_controls`).
+- Name two accounts of one peer and pool in the `LEFT step` legend by their pool ref; `monitor open <alert id>` reads the activity and capacity groups, so a non-ask alert says it names no ask.
+- Confirmation-round fixes: a terminated cc delivery keeps the background-request cause; the displayed PACE uses the same exact value as the decision (`PaceValue` moves to `core/quota_policy`), so a hold never prints -10.00; adapter stderr excerpts redact a registered prompt on the original text, then strip controls, then redact again, then truncate.
+- Show two accounts of one peer and pool by the same `account:pool` name in the plan rows, both monitor tables and the `LEFT step` legend; `PEERHUB_RATCHET_FREEZE=init` is refused once an allowlist exists, and no freeze mode raises a count or the escape budget.
+- Extend the `R-adapter-boundary` ratchet to typed constants, constant collections, comparisons against them and imports of per-provider modules; the freeze helper treats an absent key as 0 and never raises the escape budget.
 
 - Render oversized lead context counts safely in compact and expanded monitor.
 - Base measured quota exhaustion on the observed reserve, preserving positive values below display precision.

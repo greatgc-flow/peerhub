@@ -33,7 +33,7 @@ def pool_lines(screen: str) -> list[str]:
     """The pool lines of a frame; in an --expand frame the QUOTA details (below the compact POOLS block, #412)."""
     lines = screen.splitlines()
     start = next((i for i, line in enumerate(lines) if "QUOTA [" in line), 0)
-    return [line for line in lines[start:] if re.search(r"^\s*(?:\w+ +)?(?:[└├]─ |[`|]- )?(?:C|F|X)-\d+[HD] {2,}", ANSI_ESCAPE.sub("", line))
+    return [line for line in lines[start:] if re.search(r"^\s*(?:\w+ +)?(?:[└├]─ |[`|]- )?(?:[\w:-]+:)?(?:C|F|X)-\d+[HD] {2,}", ANSI_ESCAPE.sub("", line))  # a same-named row of another account reads `acct:C-7D`
             and not line.lstrip().startswith(("Columns", "STATE", "cc STALE"))]
 
 

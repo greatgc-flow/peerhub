@@ -316,8 +316,9 @@ def test_stale_duplicate_pool_names_keep_each_human_observations_state(unicode):
     expected = [[glyphs["low"], "low"], [glyphs["aged"], "aged"], [glyphs["aged"], "aged"]]
     for section in ("pools", "capacity"):
         states = [cells[at + 1:at + 3] for line in block(screen, section)[1:]
-                  if "C-7D" in (cells := line.split()) and "next:" not in line
-                  for at in [cells.index("C-7D")]]
+                  if "C-7D" in line and "next:" not in line  # two accounts of one peer read `one:C-7D` and `two:C-7D`
+                  for cells in [line.split()]
+                  for at in [next(i for i, cell in enumerate(cells) if cell.rpartition(":")[2] == "C-7D")]]
         assert states == expected, (section, states)
 
 

@@ -19,6 +19,19 @@ WHOLE_PERCENT_STEP = 0.01  # provider resolution expressed as a fraction
 PACE_DECIMALS = 2  # displayed PACE digits: one step is ~10 min of a 7-day window (one digit was ~1h41m)
 
 
+class PaceValue(float):
+    """A PACE (percentage points) that keeps its exact decimal. JSON sees the float; every decision and every display
+    (plan action, PACE band, `format_pace`) reads `.exact`, so a value one step inside a threshold is never moved across
+    it, and what is printed never contradicts what was decided."""
+
+    exact: Decimal
+
+    def __new__(cls, exact: Decimal) -> PaceValue:
+        value = super().__new__(cls, exact)
+        value.exact = exact
+        return value
+
+
 def format_left_percent(fraction: float) -> str:
     """Compact display only: preserve a positive reserve below the last visible place."""
     if fraction == 0:
@@ -33,7 +46,8 @@ def format_left_percent(fraction: float) -> str:
 def format_pace(pace: float) -> str:
     """Signed PACE text in percentage points, to the nearest hundredth but never on the other side of a plan threshold
     than the value itself (-9.996 is `hold`, so it reads -9.99, not -10.00); zero after rounding reads unsigned."""
-    exact, unit = Decimal(repr(float(pace))), Decimal(1).scaleb(-PACE_DECIMALS)
+    exact = pace.exact if isinstance(pace, PaceValue) else Decimal(repr(float(pace)))
+    unit = Decimal(1).scaleb(-PACE_DECIMALS)
     shown = exact.quantize(unit, rounding=ROUND_HALF_UP)
     spend, rest = Decimal(repr(PLAN_SPEND_PACE_PT)), Decimal(repr(PLAN_REST_PACE_PT))
     if exact > -spend and shown <= -spend:

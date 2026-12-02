@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Literal, TypedDict, cast
 
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
 from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON
 from peerhub.extensions.quota_projection import (
-    ProjectionState, exact_difference, limit_by_parent, observation_projection,
+    PaceValue, ProjectionState, exact_difference, limit_by_parent, observation_projection,
 )
 from peerhub.extensions.quota_windows import quota_reset_at
 
@@ -59,13 +60,18 @@ def _num(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
+_SPEND_PACE, _REST_PACE = Decimal(repr(PLAN_SPEND_PACE_PT)), Decimal(repr(PLAN_REST_PACE_PT))
+
+
 def pace_band(pace: float | None) -> PaceBand | None:
-    """Classify the unrounded PACE against the plan thresholds."""
+    """Classify the unrounded PACE against the plan thresholds, on decimals: the exact value a projected PACE carries,
+    else the float as it prints."""
     if pace is None:
         return None
-    if pace <= -PLAN_SPEND_PACE_PT:
+    exact = pace.exact if isinstance(pace, PaceValue) else Decimal(repr(float(pace)))
+    if exact <= -_SPEND_PACE:
         return "spend"
-    return "rest" if pace > PLAN_REST_PACE_PT else "ok"
+    return "rest" if exact > _REST_PACE else "ok"
 
 
 def _exhaust_margin(exhaust: float | None, reset: float | None) -> float | None:

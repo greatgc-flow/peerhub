@@ -45,6 +45,28 @@ def test_batch_row_shows_the_cause_and_bounds_it():
     assert f"    cause: {CAUSE}" in text.splitlines()
 
 
+def test_batch_cause_belongs_to_the_tasks_own_record():
+    error = {"code": "delivery_failed", "message": CAUSE}
+    own = {"status": "failed_not_started", "record_id": "rec-B", "requested_record_id": "rec-B", "error": error}
+    earlier = {"status": "pending_earlier_record", "processed_status": "failed_not_started", "record_id": "rec-A",
+               "requested_record_id": "rec-B", "error": error}
+    assert batch._cause(own) == CAUSE
+    assert batch._cause(earlier) == "waiting on earlier record rec-A of this stream"
+    assert CAUSE not in (batch._cause(earlier) or "")
+    other = {**own, "status": "uncertain", "record_id": "rec-A"}  # another ask's record without the progress marker
+    assert batch._cause(other) is None
+    assert batch._cause({"status": "pending_earlier_record", "error": error}) is None  # no record id to show
+
+
+def test_batch_cause_strips_every_terminal_control_sequence():
+    for dirty in ("configuration unreadable\x1b[2K", "configuration unreadable\x9b2K", "configuration\x9d0;title\x07 unreadable",
+                  "configuration\x00 unreadable\x08\x7f\x85"):
+        line = batch._cause({"error": {"message": dirty}})
+        assert line is not None and line.startswith("configuration") and not any(
+            ord(c) < 32 or 0x7f <= ord(c) <= 0x9f for c in line), dirty
+    assert batch._cause({"error": {"message": "configuration unreadable\x1b[2K"}}) == "configuration unreadable"
+
+
 def test_batch_worker_row_carries_the_cause(tmp_path):
     from tests.communication.test_batch_run import builder
     from peerhub.core.load_limits import ResourceSample
@@ -103,6 +125,25 @@ def test_monitor_open_resolves_an_alert_id_and_hints_for_a_bare_code(tmp_path, c
     assert main(["--db", str(db), "monitor", "open", bare]) == 1
     err = capsys.readouterr().err
     assert "ask_not_found" in err and "alert code" in err and "alerts[].id" in err
+
+
+def test_monitor_open_reads_the_alert_groups_so_a_non_ask_alert_names_no_ask(tmp_path, capsys, monkeypatch):
+    from peerhub.cli.app import main
+    from peerhub.extensions import monitor_read_model
+
+    db = tmp_path / "core.db"
+    _failed_ask(db, REPO)
+    pool_out = {"code": "a3", "kind": "pool_out", "subject": "X-7D", "age_s": None, "severity": "high", "id": "a3:X-7D"}
+    asked: list[list[str]] = []
+
+    def frame(db_path, groups, **_):
+        asked.append(list(groups))
+        return {"alerts": [pool_out] if "capacity" in groups else []}
+
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", frame)
+    assert main(["--db", str(db), "monitor", "open", "a3:X-7D"]) == 1
+    err = capsys.readouterr().err
+    assert "names no ask" in err and "no current alert" not in err and "capacity" in asked[0] and "activity" in asked[0]
 
 
 def _snapshot(db: Path, capsys) -> str:

@@ -249,6 +249,7 @@ class BridgeDelivery(BridgeSessions):
         refusal_payload: dict[str, Any] | None = None
         incomplete: dict[str, Any] | None = None
         last_termination_confirmed: bool | None = None
+        runtime_cause: str | None = None  # an adapter's text for why a timed-out run is uncertain (#545)
         prepared_events = None
         billing_binding: dict[str, str | None] = {}
         prepare_billing = getattr(runtime, "prepare_billing_delivery", None)
@@ -327,6 +328,8 @@ class BridgeDelivery(BridgeSessions):
                     break
                 else:  # timeout / disconnect / error: evidence only, certainty by durable start evidence
                     term_conf = ev[2] if len(ev) > 2 and (isinstance(ev[2], bool) or ev[2] is None) else None
+                    if len(ev) > 3 and isinstance(ev[3], str) and ev[3]:
+                        runtime_cause = ev[3]
                     if term_conf is not None:
                         last_termination_confirmed = term_conf
                         self._note(token, did, f"runtime_{kind}", STARTED if started else None, payload=list(ev[1:]),
@@ -405,6 +408,8 @@ class BridgeDelivery(BridgeSessions):
             no_term_detail["termination_confirmed"] = last_termination_confirmed
         self._note(token, did, "no_terminal", STARTED, **no_term_detail)
         self._mark_lost(token, "tainted")
+        if runtime_cause is not None:
+            no_term_detail["error"] = runtime_cause
         return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=no_term_detail)
 
     def _settle_refusal(self, token: ClaimToken, rec: Record, did: str, gen: int,

@@ -16,6 +16,19 @@ def strip_controls(value: object) -> str:
     return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(value))
 
 
+_TERMINAL_SEQUENCE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"  # CSI, introduced by ESC [ or the single C1 character
+    r"|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)"  # OSC, DCS, SOS, PM, APC up to their terminator
+    r"|\x1b[@-Z\\-_]?")  # any other escape
+_STRIPPED_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")  # every C0 and C1 control but tab, LF and CR
+
+
+def strip_terminal_controls(value: object) -> str:
+    """Remove every terminal control sequence (7-bit and C1 CSI, OSC, DCS and the like) and every other C0 or C1 control
+    from untrusted text before it is shown. Tab, LF and CR stay for the caller to fold. The one sanitiser for adapter text."""
+    return _STRIPPED_CONTROL.sub("", _TERMINAL_SEQUENCE.sub("", str(value)))
+
+
 def clean_text(value: object) -> str:
     """Normalize untrusted text to a single printable monitor label."""
     text = str(value).replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ")

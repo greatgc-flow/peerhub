@@ -40,6 +40,20 @@ def test_pace_band_uses_unrounded_shared_projection(pace, band):
     assert facts["even_left_pct"] == pytest.approx(facts["left_pct"] + facts["pace_pt"])
 
 
+@pytest.mark.parametrize("left,pace,band,action", [
+    (0.19999999999999998, -9.999999999999998, "ok", "hold"),  # 0.80000000000000002 used: one step inside hold
+    (0.2, -10.0, "spend", "spend"),
+    (0.20000000000000004, -10.000000000000004, "spend", "spend"),
+])
+def test_pace_threshold_uses_the_stored_reserve_not_a_rounded_used_share(left, pace, band, action):
+    from tests.communication.diag.test_diag_plan_339 import _by_pool, _report
+
+    item = _item("cc", "C-7D", left, span=WEEK, elapsed=WEEK * 9 // 10, age=0.0)  # exactly 90% elapsed
+    facts = health(item)
+    assert facts["pace_pt"] == pace and facts["pace_band"] == band
+    assert _by_pool(_report(item))[("cc", "C-7D")]["action"] == action
+
+
 def test_missing_pace_leaves_known_reserve_and_unavailable_projection():
     item = reading(HALF)
     del item["payload"]["window_started_at"]

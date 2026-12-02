@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 from peerhub.extensions.adapters import ag, cc, common, cx
-
 SPECS: dict[str, common.ProviderSpec] = {s.kind: s for s in (cc.CcSpec(), cx.CxSpec(), ag.AgSpec())}
 
 

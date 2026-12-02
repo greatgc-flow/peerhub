@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from decimal import Context, Decimal
 from typing import Literal, TypeGuard, TypedDict, cast
 
+from peerhub.core.quota_policy import PaceValue as PaceValue
+
 ProjectionState = Literal["unknown", "stale", "expired", "exhausted", "insufficient", "on_pace", "threat"]
 LONG_WINDOW_SECONDS = 86400.0
 MIN_ELAPSED_SHORT = 0.10
@@ -75,13 +77,26 @@ def exact_difference(left: float, right: float) -> float:
     return float(_EXACT.subtract(_exact(left), _exact(right)))
 
 
-def exact_pace_pt(used_fraction: float, window_start: float, measured_at: float, reset_at: float) -> float:
-    """PACE in percentage points = 100 * (used - elapsed/duration), computed on the printed decimals of its inputs so a
-    value exactly on a plan threshold (70% left at 40% elapsed = -10) is not moved across it by float rounding."""
+def exact_used_share(used_fraction: float, remaining_fraction: object = None) -> Decimal:
+    """The used share as an exact decimal: `1 - remaining` of the stored reserve when it is a usable fraction (so a
+    reserve of 0.19999999999999998 is 0.80000000000000002 used, not the float 0.8), else the printed used fraction."""
+    if _is_finite_num(remaining_fraction) and 0 <= remaining_fraction <= 1:
+        return _EXACT.subtract(Decimal(1), _exact(remaining_fraction))
+    return _exact(used_fraction)
+
+
+def exact_pace(used: Decimal, window_start: float, measured_at: float, reset_at: float) -> Decimal:
+    """PACE in percentage points = 100 * (used - elapsed/duration) on the printed decimals of its inputs, so a value
+    exactly on a plan threshold (70% left at 40% elapsed = -10) is not moved across it by float rounding."""
     elapsed = _EXACT.subtract(_exact(measured_at), _exact(window_start))
     duration = _EXACT.subtract(_exact(reset_at), _exact(window_start))
     share = _EXACT.divide(elapsed, duration)
-    return float(_EXACT.multiply(Decimal(100), _EXACT.subtract(_exact(used_fraction), share)))
+    return _EXACT.multiply(Decimal(100), _EXACT.subtract(used, share))
+
+
+def exact_pace_pt(used_fraction: float, window_start: float, measured_at: float, reset_at: float) -> float:
+    """`exact_pace` of a float used fraction, as a float for JSON and display."""
+    return float(exact_pace(_exact(used_fraction), window_start, measured_at, reset_at))
 
 
 def project_quota_payload(payload: Mapping[str, object], used_fraction: float | int | None, measured_at: float | None,
@@ -173,7 +188,7 @@ def project_exhaustion(
         consistent = math.isfinite(duration) and math.isfinite(elapsed) and duration > 0 and start <= meas < reset
         if consistent:
             result["anchor_basis"] = result["anchor_basis"] or "reset_minus_duration_inferred"
-            result["pace_pt"] = exact_pace_pt(u, start, meas, reset)
+            result["pace_pt"] = PaceValue(exact_pace(exact_used_share(u, remaining_fraction), start, meas, reset))
     if expired:
         return suppress("expired", "quota window has reset")
     if evidence_state == "STALE":
@@ -206,7 +221,7 @@ def project_exhaustion(
             elapsed_support = f"({elapsed_support} or >={MIN_EARLY_USED_FRACTION * 100:g} percentage points used)"
         return suppress("insufficient", f"not enough data: requires {elapsed_support} and "
                         f">={MIN_USED_FRACTION * 100:g} percentage points used")
-    pace, projected, exhaustion = exact_pace_pt(u, start, meas, reset), 100.0 * u / e, start + elapsed / u
+    pace, projected, exhaustion = result["pace_pt"] or 0.0, 100.0 * u / e, start + elapsed / u
     if not all(math.isfinite(v) for v in (pace, projected, exhaustion)):
         return suppress("unknown", "projection is not finite")
     result.update(pace_pt=pace, projected_at_reset=projected,

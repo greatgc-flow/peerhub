@@ -27,7 +27,7 @@ class ContextLostError(PrespawnError):
     """Adapter reports context/session loss (compaction, context limit) before the run began: safe NOT_STARTED retry on a fresh generation."""
 
 
-RuntimeEvent = tuple[str, Any] | tuple[str, Any, Any]  # ("started", exec_id[, process_identity]) | ("timeout", seconds) | ...
+RuntimeEvent = tuple[str, Any] | tuple[str, Any, Any] | tuple[str, Any, Any, Any]  # ("started", exec_id[, process_identity]) | ("timeout", seconds[, termination_confirmed[, cause]]) | ...
 
 
 class RuntimeTarget(Protocol):

@@ -16,6 +16,7 @@ from peerhub.cli.quota_format import (
     format_pool_pace,
     fraction_bar as bar,
     human_duration as human_duration,
+    account_qualifiers,
     left_step_legend,
 )
 from peerhub.core.quota_policy import format_pace
@@ -154,21 +155,25 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         collapsed[EXCLUDED_LABEL] = bans
     observed: set[tuple[str, str]] = set()
     caveats: dict[str, list[str]] = {}
-    displayed_steps: list[tuple[str, str, float | None]] = []
+    displayed_steps: list[tuple[str, str, float | None, str]] = []
+    shown_rows = [row for subject, row, _ in all_pools if not (peers and subject not in peers) and plan_group(row, excluded) != EXCLUDED_LABEL]
+    qualifiers = dict(zip(map(id, shown_rows), account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("resource_pool_ref") or ""))
+                                                                  for row in shown_rows)))  # two accounts of one peer and pool
     for subject, row, health in all_pools:
         if peers and subject not in peers:
             continue
         peer, pool = str(row["peer"]), str(row["pool"])
+        qualifier = qualifiers.get(id(row), "")
         names = tuple(sorted(cast(list[str], row.get("profiles") or [])))
         observed.update((name, pool) for name in names)
         group = plan_group(row, excluded)
-        label = f"{peer} {pool}"
+        label = f"{peer} {qualifier or pool}"
         effective_left = health["left_pct"]
         step = health["remaining_step"]
         shows_step = step is not None and effective_left is not None and health["state"] not in NO_VALUE_STATES and (
             group in {"eligible", "rest"} or (group == "blocked" and effective_left == 0))
         if group != EXCLUDED_LABEL:
-            displayed_steps.append((peer, pool, step if shows_step else None))
+            displayed_steps.append((peer, pool, step if shows_step else None, qualifier))
         if group == EXCLUDED_LABEL:
             if peer not in collapsed.setdefault(group, []):
                 collapsed[group].append(peer)

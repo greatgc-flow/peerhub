@@ -185,6 +185,20 @@ def test_overlap_two_readers_ok_writer_reader_rejected(tmp_path):
         batch.validate_tasks([task("a", ws=w, writable=True), task("b", peer="cx", ws=w)], kind_of=KINDS.get, traits_of=provider_traits)
 
 
+@pytest.mark.parametrize("api", ["oa", "ca", "ga"])
+def test_overlap_ignores_api_tasks_that_touch_no_workspace(tmp_path, api):
+    """A workspace-free API task shares the launch directory with a policy-only writer without a conflict (docs/batch.md)."""
+    from peerhub.core.peer_kinds import ALIASES
+
+    (w,) = mk(tmp_path, "w")
+    kinds = {**KINDS, **ALIASES}
+    paths = batch.validate_tasks([task("a", ws=w, writable=True), task("b", peer=api, ws=w)], kind_of=kinds.get, traits_of=provider_traits)
+    assert paths == {"a": paths["a"], "b": paths["a"]}  # still resolved, so the worker runs in its directory
+    batch.validate_tasks([task("a", ws=w), task("b", peer=api, ws=w), task("c", peer=api, ws=w)], kind_of=kinds.get, traits_of=provider_traits)
+    with pytest.raises(ManifestError, match="overlap"):  # positive control: the same cc task still conflicts with a real writer
+        batch.validate_tasks([task("a", ws=w), task("b", ws=w, writable=True)], kind_of=kinds.get, traits_of=provider_traits)
+
+
 def test_overlap_ancestor_descendant_and_siblings(tmp_path):
     parent, child, sib = mk(tmp_path, "p", "p/c", "s")
     with pytest.raises(ManifestError, match="overlap"):

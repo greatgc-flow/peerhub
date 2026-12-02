@@ -21,8 +21,10 @@ claude.cmd -p - --output-format stream-json --verbose [--model MODEL] [--effort 
 `NOTE` (`cc.HEADLESS_NOTE`) tells the run that nothing wakes it after its turn ends: run every command in the foreground and
 never use `run_in_background` (#545). Verified with `claude --help` (2.1.x): there is no flag that withholds background tasks
 (`--bg` starts a background session) and `--disallowedTools` cannot deny the `run_in_background` parameter of Bash, so the
-rule travels in the system prompt. When a run still ends uncertain after a background tool call (a `run_in_background: true`
-tool use or `Monitor`), the failure text names it: "the run started a background task, and a headless turn cannot wait for it".
+rule travels in the system prompt. When a run requested a background task (a `run_in_background: true` tool use or `Monitor`;
+the request is the evidence, it may have been denied) and then ends uncertain or failed (nonzero exit, either timeout, drain or
+parser failure), the failure text names it: "the run requested a background task (it may have been denied), and a headless turn
+cannot wait for one". The decoder is `CcSpec.requests_background_task`; shared code asks the spec.
 
 Workspace facts (R-adapter-boundary): `workspace_access` = `write`, `read_only_isolation` = `provider_policy`. A read-only
 ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch` counts it as a writer unless the task sets

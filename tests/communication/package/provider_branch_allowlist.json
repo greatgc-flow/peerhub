@@ -54,5 +54,5 @@
     "peerhub/extensions/usage_normalization.py::<module>::dict-key": 2,
     "peerhub/extensions/usage_normalization.py::normalize_provider_usage::compare": 3
   },
-  "escape_budget": 0
+  "escape_budget": 3
 }

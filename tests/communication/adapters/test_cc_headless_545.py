@@ -10,7 +10,7 @@ from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 from tests.communication.adapters.conftest import calls
-from tests.communication.adapters.test_t1_adapters import drain, rec
+from tests.communication.adapters.test_t1_adapters import bridge_cycle, drain, rec
 
 
 def _assistant(*blocks: dict) -> dict:
@@ -41,17 +41,28 @@ def test_every_headless_launch_carries_the_foreground_rule(writable):
     ({"type": "result"}, False),
 ])
 def test_the_cc_decoder_sees_a_background_tool_use(event, expected):
-    assert cc.starts_background_task(event) is expected
-    parser = IncrementalEventParser("cc")
+    assert cc.requests_background_task(event) is expected
+    assert SPECS["cc"].requests_background_task(event) is expected
+    parser = IncrementalEventParser("cc", spec=SPECS["cc"])
     parser.feed((json.dumps(event) + "\n").encode())
     parser.close()
     assert parser.background_task is expected
 
 
-def test_only_cc_streams_set_the_background_flag():
-    parser = IncrementalEventParser("cx")
-    parser.feed((json.dumps(_assistant(_tool("Bash", run_in_background=True))) + "\n").encode())
-    assert parser.background_task is False
+def test_only_a_provider_that_decodes_the_request_sets_the_background_flag():
+    line = (json.dumps(_assistant(_tool("Bash", run_in_background=True))) + "\n").encode()
+    for kind in ("cx", "ag"):  # their specs know no background request
+        parser = IncrementalEventParser(kind, spec=SPECS[kind])
+        parser.feed(line)
+        assert parser.background_task is False
+    bare = IncrementalEventParser("cc")  # shared parser code decodes nothing without a provider spec
+    bare.feed(line)
+    assert bare.background_task is False
+
+
+def test_the_cause_says_the_run_requested_a_background_task_never_that_it_started_one():
+    assert "requested" in cc.BACKGROUND_CAUSE and "denied" in cc.BACKGROUND_CAUSE and "started" not in cc.BACKGROUND_CAUSE
+    assert SPECS["cc"].background_cause == cc.BACKGROUND_CAUSE and SPECS["cx"].background_cause is None
 
 
 def test_an_uncertain_end_after_a_background_task_names_the_cause(mk):
@@ -61,6 +72,57 @@ def test_an_uncertain_end_after_a_background_task_names_the_cause(mk):
     with pytest.raises(RuntimeTargetError, match="unparseable cc output") as plain:
         drain(mk("cc", "incomplete").deliver("s", rec(), []))
     assert cc.BACKGROUND_CAUSE not in str(plain.value)  # no background tool call, no claim about one
+
+
+def test_a_nonzero_exit_after_a_background_request_keeps_the_cause(mk):
+    with pytest.raises(RuntimeTargetError, match="cc exited 1: command interrupted") as raised:
+        drain(mk("cc", "background_exit").deliver("s", rec(), []))
+    assert cc.BACKGROUND_CAUSE in str(raised.value)
+    with pytest.raises(RuntimeTargetError) as plain:
+        drain(mk("cc", "nonzero").deliver("s", rec(), []))
+    assert cc.BACKGROUND_CAUSE not in str(plain.value)
+
+
+def test_a_silence_timeout_after_a_background_request_keeps_the_cause(mk):
+    with pytest.raises(RuntimeTargetError, match="no stdout/stderr") as raised:
+        drain(mk("cc", "background_silent", silence_timeout_s=1).deliver("s", rec(), []))
+    assert cc.BACKGROUND_CAUSE in str(raised.value)
+
+
+def test_a_wall_clock_timeout_after_a_background_request_reaches_the_bridge_cause(tmp_path, mk):
+    events = drain(mk("cc", "background_hang", timeout_s=1).deliver("s", rec(), []))
+    timeout = events[-1]
+    assert timeout[0] == "timeout" and cc.BACKGROUND_CAUSE in timeout[3]
+    _, _, res = bridge_cycle(tmp_path, mk("cc", "background_hang", timeout_s=1))
+    assert res.status == "uncertain" and res.certainty == "STARTED" and cc.BACKGROUND_CAUSE in res.detail["error"]
+    _, _, plain = bridge_cycle(tmp_path / "plain", mk("cc", "hang", timeout_s=1))
+    assert plain.status == "uncertain" and "error" not in plain.detail
+
+
+def test_a_terminated_delivery_after_a_background_request_keeps_the_cause(tmp_path, mk):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    ready = tmp_path / "ready"
+    adapter = mk("cc", "background_hang", env_extra={"FAKE_READY": str(ready)}, timeout_s=60)
+    delivery = adapter.deliver("session", rec(), [])
+    assert next(delivery)[0] == "started"
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        outcome = worker.submit(lambda: list(delivery))
+        deadline = time.monotonic() + 15
+        while not ready.exists():
+            assert time.monotonic() < deadline, "the fake never wrote its request"
+            time.sleep(0.02)
+        time.sleep(1.0)  # the parser has read the request line
+        adapter.terminate("session")
+        with pytest.raises(RuntimeTargetError, match="aborted by termination request") as raised:
+            outcome.result(timeout=20)
+    assert cc.BACKGROUND_CAUSE in str(raised.value)
+
+
+def test_a_bridge_failure_after_a_background_request_stores_the_cause(tmp_path, mk):
+    _, _, res = bridge_cycle(tmp_path, mk("cc", "background_exit"))
+    assert res.status == "uncertain" and cc.BACKGROUND_CAUSE in res.detail["error"]
 
 
 def test_the_launch_passes_the_note_to_the_cli(mk):

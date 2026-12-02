@@ -104,8 +104,8 @@ class CompactFrame:
     pools_total: int = 0
     pools_header_lines: int = 1
     pool_row_sizes: list[int] = field(default_factory=lambda: list[int]())
-    pool_row_steps: dict[int, tuple[str, str, float | None]] = field(
-        default_factory=lambda: dict[int, tuple[str, str, float | None]]())
+    pool_row_steps: dict[int, tuple[str, str, float | None, str]] = field(
+        default_factory=lambda: dict[int, tuple[str, str, float | None, str]]())
 
 
 def fit_compact_frame(frame: CompactFrame, *, width: int, height: int | None, unicode: bool,

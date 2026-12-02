@@ -24,6 +24,7 @@ from peerhub.core import load_limits
 from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits
 from peerhub.core.shell import format_shell_command
+from peerhub.core.text import strip_terminal_controls
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
 
@@ -243,6 +244,7 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
     """Validate the entire manifest and return the workspace paths used for overlap checks.
     `traits_of(kind)` gives a provider's workspace facts (composed by the CLI, which knows the adapters)."""
     spaces: list[tuple[Task, str, bool]] = []
+    workspaces: dict[str, str] = {}
     for t in tasks:
         kind = kind_of(t.peer)
         traits = traits_of(kind)
@@ -255,9 +257,12 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
         # A read-only task is a reader only when the OS enforces it (a sandbox) or the task opts in with `"overlap": "read"`.
         # A provider whose read-only mode is its own policy (plan mode, headless permission rules) counts as a writer:
         # a tool the policy misses could still write (#544).
-        policy_only = traits.workspace_access != "none" and traits.read_only_isolation != "os_sandbox"
-        spaces.append((t, _real(t.workspace), t.writable or (policy_only and t.overlap != OVERLAP_READ)))
-    workspaces = {task.task_id: path for task, path, _ in spaces}
+        path = _real(t.workspace)
+        workspaces[t.task_id] = path
+        if traits.workspace_access == "none":
+            continue  # an API task touches no workspace: it takes no part in the overlap comparisons
+        policy_only = traits.read_only_isolation != "os_sandbox"
+        spaces.append((t, path, t.writable or (policy_only and t.overlap != OVERLAP_READ)))
     if not any(writable for _, _, writable in spaces):
         return workspaces
     first_overlap = None
@@ -360,11 +365,18 @@ CAUSE_CHARS = 200
 
 def _cause(result: Mapping[str, Any] | None) -> str | None:
     """The ask's error message as one bounded line (#544): the pre-spawn cause a FAILED or UNCERTAIN row would otherwise lack."""
-    error = result.get("error") if result is not None else None
+    if result is None:
+        return None
+    record, requested = result.get("record_id"), result.get("requested_record_id")
+    if result.get("status") == "pending_earlier_record":  # the error is the earlier record's, not this task's: name the record
+        return f"waiting on earlier record {record} of this stream" if isinstance(record, str) and record else None
+    if isinstance(record, str) and isinstance(requested, str) and record != requested:
+        return None  # the delivered record is another ask's: its error is not this task's cause
+    error = result.get("error")
     message = cast(dict[str, Any], error).get("message") if isinstance(error, dict) else None
     if not isinstance(message, str) or message.startswith("Execution ended as "):  # the generic fallback names no cause
         return None
-    line = " ".join(message.split())
+    line = " ".join(strip_terminal_controls(message).split())
     return (line if len(line) <= CAUSE_CHARS else line[:CAUSE_CHARS - 3] + "...") or None
 
 

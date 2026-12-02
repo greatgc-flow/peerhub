@@ -618,7 +618,8 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
             from peerhub.extensions.monitor_alerts import alert_ask
             from peerhub.extensions.monitor_read_model import render_monitor_frame
             try:
-                ask, why = alert_ask(render_monitor_frame(args.db, ["activity"])["alerts"], ask_id)
+                # The groups the alerts come from: ask alerts need activity, pool and account alerts need capacity.
+                ask, why = alert_ask(render_monitor_frame(args.db, ["activity", "capacity"])["alerts"], ask_id)
             except SchemaVersionError:
                 error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
                 return 6

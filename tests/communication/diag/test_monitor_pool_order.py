@@ -115,7 +115,8 @@ def test_quota_nests_same_named_windows_under_their_own_accounts(view: str) -> N
     payload = _payload([], observations)
     screen = mv.render_grouped_frame(payload, view=view, unicode=True, expand=True, width=140)
     pools, quota = screen.split("QUOTA [", 1)
-    pattern = r"(?m)^ *(?:cc +)?(└─ )?(C-(?:7D|5H)) +[^\n]*? (\d+(?:\.\d+)?)%"
+    # Rows of two accounts that share peer and pool carry the account (`a:C-7D`), as the LEFT step legend names them.
+    pattern = r"(?m)^ *(?:cc +)?(└─ )?(?:[a-z]+:)?(C-(?:7D|5H)) +[^\n]*? (\d+(?:\.\d+)?)%"
     expected = [("", "C-7D", "80"), ("└─ ", "C-5H", "40"), ("", "C-7D", "60"), ("└─ ", "C-5H", "20")]
     assert re.findall(pattern, pools) == expected
     assert re.findall(pattern, quota) == expected
