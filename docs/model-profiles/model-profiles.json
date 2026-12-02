@@ -8,7 +8,7 @@
     },
     "ag": {
       "command": "agy.exe models",
-      "parse": "Read '<slug><TAB><label>' rows and ignore the header and fetch message. A catalog with no model rows is UNKNOWN. The slug is the model id. The -low/-medium/-high suffix is the effort."
+      "parse": "Read '<slug><TAB><label>' rows from stdout or stderr and ignore the header and fetch message. A catalog with no model rows is UNKNOWN. Select the exact catalog slug, including its effort suffix when present."
     },
     "cc": {
       "command": null,
@@ -18,25 +18,28 @@
   "tier_rules": [
     "standard = cheap/fast triage (cc: haiku, cx: *-luna low, ag: verified Neon low).",
     "effort = daily driver (cc: newest sonnet high, cx: newest *-sol high, ag: verified Neon medium for read-only analysis).",
-    "deepthink = deliberate escalation (cc: newest opus high, cx: newest *-sol xhigh (cx.deepthink is an alias of cx.effort with effort_override xhigh since 0.25.0: refresh cx.effort only), ag: claude-sonnet-5-5 high until a Gemini pro model with a proven quota pool is available (gemini-4-hydrogen and gemini-pro-orchestrator-g1-pro scored 100/100 on the hard benchmark 2026-11-18 but their pool is unproven; re-decide when it is measured)).",
-    "top = opt-in, never a default: cc.fable, cx.astra or ag.hydrogen (see packaged pools and cards). Keep a top profile at the effort a benchmark showed no gain above (docs/benchmarks/profiles-2026-11-08.md).",
+    "deepthink = deliberate escalation (cc: Opus high, cx: Sol xhigh via the cx.effort alias target and effort_override, ag: Hydrogen Medium on the Gemini pool for deep read-only review).",
+    "Top tier = one opt-in final-check seat per CLI family. The card says final check and one seat. Use measured effort evidence for the exact binding or mark the choice unmeasured.",
     "max/ultra efforts are explicit per-call overrides, never a default tier.",
     "Never pick models with visibility 'hide'. Keep an effort only if the model lists it as supported.",
-    "Each packaged profile keeps a card (use_for, avoid_for, traits, evidence, card_checked) built only from evidence (benchmarks, lessons, issues, measured quota); when a profile's model or effort changes, re-check its card and set card_checked (docs/config-hierarchy.md#profile-cards)."
+    "Each packaged profile has a card with dated evidence and an effort rationale or an unmeasured marker. A pool the provider can disable needs a named fallback when another same-peer seat can take the work."
   ],
   "update_targets": [
     "peerhub/config_data/model-defaults.toml",
     "docs/adapters/ag.md",
     "docs/adapters/cc.md",
     "docs/adapters/cx.md",
-    "docs/adapters/peer-cli-reference.md"
+    "docs/adapters/peer-cli-reference.md",
+    "docs/model-profiles/README.md",
+    "docs/batch.md",
+    "CHANGELOG.md"
   ],
   "instructions": [
     "1. Run each sources[*].command (skip a peer whose CLI is absent) and read versions with '<cli> --version'.",
     "2. Compare the CLI output with the effective profiles ('peerhub profile list') using tier_rules; present a diff of proposed changes to the user and wait for approval. Observations are evidence, not policy: never change packaged defaults without approval.",
-    "3. After approval edit the packaged peerhub/config_data/model-defaults.toml, the only store of profiles, exact_model_pools, observed_at, observed_versions and defaults_revision (new revision YYYY-MM-DD.N). Adding, changing or deleting a profile is one [profiles.\"<peer>.<name>\"] table (plus an exact_model_pools entry for a new model). Rewrite each touched profile 'source' as 'cli:<sources command>@<observed version> <observed_at>' (cc: 'known-id:claude --help aliases@<version> <observed_at>'). Review the linked adapter docs for invocation or version changes. Keep files LF.",
-    "4. Run: python -m pytest -q tests/communication/adapters (test_model_profiles_manifest.py checks the toml invariants and this recipe against the documentation links).",
-    "5. Optional, ask first (uses a little quota): python -m tools.model_ping [profile_id ...] pings each effective profile once (workspace/global opt-ins included) and checks WHICH model answered (cc: modelUsage, cx: session log, ag: CLI log). Evidence strength: cx proves model and effort; cc and ag prove the model only. Advance a profile's 'checked' only after its ping passed; list pending or failed pings in CHANGELOG. Report failures verbatim.",
-    "6. Do not commit, push or release unless the user asks. Answer the user in their language; keep internal text English. Record dated observations in CHANGELOG.md, not here."
+    "3. After approval edit peerhub/config_data/model-defaults.toml and review the update targets. Keep checked dates, catalog provenance, observed versions and the defaults revision (YYYY-MM-DD.N) tied to the recorded evidence. Register removed IDs in retired_profiles. Keep files LF.",
+    "4. Follow 'Profile change checklist' in docs/model-profiles/README.md. Run the package tests and check the installed CLI facts.",
+    "5. With quota approval, use python -m tools.model_ping PROFILE for any added or changed binding. Cite a dated PONG or PONG pending row for the exact binding in its card. Codex records model and effort. Claude Code and agy confirm the model.",
+    "6. Record the changes and any pending probes under Unreleased in CHANGELOG.md."
   ]
 }

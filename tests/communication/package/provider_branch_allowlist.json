@@ -37,8 +37,6 @@
     "peerhub/extensions/monitor_quota.py::<module>::dict-key": 1,
     "peerhub/extensions/monitor_sessions.py::public_telemetry::compare": 1,
     "peerhub/extensions/process_tree.py::_is_provider::compare": 1,
-    "peerhub/extensions/profile_stats.py::check_profiles::iter-literal": 1,
-    "peerhub/extensions/profile_stats.py::installed_models::compare": 2,
     "peerhub/extensions/quota_capture.py::_commit_quota::compare": 2,
     "peerhub/extensions/quota_capture.py::default_account_pollers::dict-key": 1,
     "peerhub/extensions/quota_capture.py::refresh_quota.collect::compare": 1,

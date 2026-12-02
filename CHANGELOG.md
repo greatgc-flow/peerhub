@@ -8,6 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Add the profile change checklist and package gates for binding evidence, final-check seats, pools, retirements and seat diversity. `profile check` reports CLI version drift, effort support and fallbacks, exits 1 on confirmed failures and supports `--offline`.
 - Share provider `--version` results across processes by executable identity and wait five minutes before retrying a timed-out version probe.
 - Settle a cx content-filter refusal as `not_executed` (`content_filter`) when the nonzero exit has complete stdout with no events beyond thread setup. The batch cause names the filter. Turn or item events keep the result uncertain.
 - Skip the cc `system/init` event when choosing a nonzero-exit excerpt so the failure text is visible (#550).

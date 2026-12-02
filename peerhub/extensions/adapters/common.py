@@ -81,6 +81,24 @@ class ProviderSpec:
     reset_credit_rule: str | None = None  # optional quota capability and its observed rule
     max_prompt_bytes: int = MAX_PROMPT_BYTES  # provider-specific inline limit (argv-borne prompts are far smaller)
     background_cause: str | None = None  # failure-text cause when a stream event requests a background task (#545)
+    catalog_args: tuple[str, ...] = ()
+    optional_profile_pools: frozenset[str] = frozenset()
+
+    def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
+        """Map selectable models to advertised effort levels, or None for unreported levels."""
+        return {}
+
+    def profile_model_family(self, model: str) -> str:
+        """Return a model identity suitable for comparing seats."""
+        return model
+
+    def profile_effort(self, model: str, effort: str | None) -> str | None:
+        """Return the requested effort, including one encoded in the model ID."""
+        return effort
+
+    def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
+        """Return model-specific effort evidence known without an installed catalog."""
+        return None
 
     def requests_background_task(self, event: dict[str, Any]) -> bool:
         """True when one decoded stream event requests a background task the headless run cannot wait for."""
@@ -120,6 +138,15 @@ class ProviderSpec:
     def parse_usage(self, stdout: str) -> dict[str, int] | None:
         """Return reported request usage; absent counters stay unknown, never synthesized as zero."""
         return None
+
+
+def catalog_slug(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    slug = strip_terminal_controls(value).strip()
+    if re.fullmatch(r"[a-z0-9][a-z0-9._:-]*", slug) and slug not in {"model", "slug", "id"}:
+        return slug
+    return None
 
 
 def session_id(value: object) -> str | None:

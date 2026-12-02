@@ -1,7 +1,7 @@
 # Feedback loop and monitor (0.29.2)
 
 Status: **BUILT in 0.29.2** (2026-11-30); sections 7 and 8 record the review decisions and the progress. Inputs: the efficiency review and the cross-review of the
-AI feedback loop and the human monitor (cx.astra 68/64, ag.argon 78/71, 2026-11-30), the maintainer's requests of the same
+AI feedback loop and the human monitor (cx.astra 68/64, the former Argon seat 78/71, 2026-11-30), the maintainer's requests of the same
 day, and a harvest of a downstream project's peer lessons (53 entries, 11 about PeerHub, 4 not yet in PeerHub's lessons).
 
 The maintainer asked, 2026-11-30:
@@ -28,7 +28,7 @@ The maintainer asked, 2026-11-30:
 
 A1. `peerhub guide` (cap 1,600 bytes, unchanged):
 - `Votes:` -> "routine check = ONE reviewer; consequential (release, schema, deletion, public API) = two seats of different
-  families in one command: `batch run --prompt-file F --to cx:cx.astra --to ag:ag.argon` (fresh, read-only, own empty
+  families in one command: `batch run --prompt-file F --to cx:cx.astra --to ag:ag.neon` (fresh, read-only, own empty
   folder; class review). Reply VERDICT / BLOCKERS / NITS."
 - `Batch:` keeps the load and quota facts and drops the manifest-first example (a manifest only for different prompts or
   repository access).
@@ -81,7 +81,7 @@ B3. Expand density:
 - RECENT: the `peerhub outcome <id> <rejected|retried>` syntax once below the list, not under every ask; the ask IDs stay.
 - Target: about 150 lines instead of 371 on the same store.
 
-B4. Reliability in both views: one line under RECENT, `usable 24h: cx.effort 98% (1 failed) · ag.argon 94% (2) · ...`,
+B4. Reliability in both views: one line under RECENT, `usable 24h: cx.effort 98% (1 failed) · ag.neon 94% (2) · ...`,
 from the `profile stats` definitions (usable, failed, open), most failures first, window named once
 (`RELIABILITY_WINDOW_HOURS = 24`). Compact truncates by width; expand shows all profiles with asks in the window.
 
@@ -123,7 +123,7 @@ second lesson store, whole-percent-to-decimal in `diag --plan`, per-session rows
 
 ## 7. Design review (2026-11-30) and decisions
 
-cx.astra 79, ag.argon 86 (mean 82.5). Decisions taken into the build:
+cx.astra 79, the former Argon seat 86 (mean 82.5). Decisions taken into the build:
 
 | Finding | Decision |
 |---|---|
@@ -148,7 +148,7 @@ The maintainer, 2026-11-30: 「monitoring(AI/인간용) 목적은 비용 대비 
 reliability line serves both readers:
 
 B7. `peerhub diag --plan` (the AI view) gains one bounded line after the load line, from the same helper as B4:
-`usable 24h: cx.effort 98% 1.9M in/ok · ag.argon 94% 25k in/ok · ...` (usable rate and input tokens per usable reply per
+`usable 24h: cx.effort 98% 1.9M in/ok · ag.neon 94% 25k in/ok · ...` (usable rate and input tokens per usable reply per
 profile with asks in the window; at most the profiles that fit about 200 bytes, most used first). It lets the
 orchestrating AI pick the seat with the best cost per usable reply without reading `profile stats`.
 
@@ -158,7 +158,7 @@ Progress (resume here after a session break):
 
 | Step | State |
 |---|---|
-| Design, review (cx.astra 79, ag.argon 86), decisions | done (commits a3e239d4, 22432525) |
+| Design, review (cx.astra 79, the former Argon seat 86), decisions | done (commits a3e239d4, 22432525) |
 | A1-A4 guide, parse test, lessons, lead rule | done (b53f7781) |
 | B1 bar (24-cell middle stage, eighth-block edge, span colours), B2 one-decimal LEFT, goldens `--all` | done (e35f6665, 2022be1f) |
 | B4 usable line in both views, B7 diag --plan line | done (de4168b0) |

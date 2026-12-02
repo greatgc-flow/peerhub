@@ -48,7 +48,7 @@ From `profile stats` (the mix of tasks differs between profiles, so this is not 
 | cx.astra | 1M | 6k | 2m39s |
 | cx.standard | 118k | 1k | 11s |
 | ag.effort | 964k | 25k | 2m28s |
-| ag.argon | 183k | 3k | 23s |
+| former Argon seat | 183k | 3k | 23s |
 | ag.standard | 26k | 0.7k | 11s |
 
 The downstream benchmark ran the same tasks on several profiles:
@@ -141,8 +141,8 @@ The routing table goes into the `collaboration` lesson and the docs:
 
 | Task class | Tier | Seat (first choice → when unavailable) | Delivery | Stream |
 |---|---|---|---|---|
-| vote, short review | T0 | ag.standard / ag.argon → cx.standard | inline packet | fresh one-shot |
-| hard review, design opinion | T0 | cx.astra, ag.carbon (slow is fine) | inline packet or repository | fresh one-shot |
+| vote, short review | T0 | ag.standard, cx.standard | inline packet | fresh one-shot |
+| hard review, design opinion | T0 | cx.effort, ag.deepthink | inline packet or repository | fresh one-shot |
 | lookup, plan, analysis | T1 | cx.astra → cx.standard (mechanical) | pack, tool-call hint | one stream per task |
 | implement | T2 | cx.astra → cx.effort | brief card, pack, worktree | one stream per task, resume follow-ups |
 | release, owner data | T3 | T2, plus a cross-family review of the diff | brief card | as T2 |
@@ -192,7 +192,7 @@ budget (12) stays the guard.
 ### 3.6 L6 One-command consultation
 
 ```text
-peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.carbon --batch-id ID --responses
+peerhub batch run --prompt-file review.md --to cx:cx.effort --to ag:ag.deepthink --batch-id ID --responses
 ```
 
 This builds the manifest in memory: one fresh, read-only task per `--to`, each with a private empty workspace unless
@@ -294,7 +294,7 @@ will be drafted from that result.
 
 | Item | State | Next step |
 |---|---|---|
-| Sync design round-2 review | round 1: cx.astra 58, ag.carbon 74, fixes folded in | review again with this record after the pools reset; release bar mean ≥80 |
+| Sync design round-2 review | round 1: cx.astra 58, the former Carbon seat 74, fixes folded in | review again with this record after the pools reset; release bar mean ≥80 |
 | Slice A | designed here | implement when approved; it needs no peer quota beyond the review |
 | Downstream pilot (sync against the gate) | planned | after reset; the downstream project runs it, this repository supplies the templates |
 | Session health retro | blocked on per-call context (F5) | B4 spike |
@@ -309,7 +309,7 @@ will be drafted from that result.
 The maintainer asked on 2026-11-29: 「각 롤 별로 알아야 되는 내용이 다를 수 있을것 같고 사용자 요청사항들 중 공통, 롤별
 적용해야할 사항이 다른것 같은데 이부분에 대해서도 MECE하게 교차검토 해줘」.
 
-The lead drafted the split below. cx.astra and ag.carbon cross-checked it independently (fresh one-shot asks, inline
+The lead drafted the split below. cx.astra and the former Carbon seat cross-checked it independently (fresh one-shot asks, inline
 packet), and their corrections are folded in.
 
 ### 9.1 Axes

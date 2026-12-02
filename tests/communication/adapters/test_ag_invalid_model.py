@@ -19,7 +19,7 @@ from tests.communication.bridge_helpers import bseed, responses, sql
 from tests.communication.fakes import FakeRuntimeTarget
 from peerhub.extensions.adapters import ag_transport
 
-MODEL = "gemini-4-argon-medium"  # the packaged ag.argon model that agy 1.5.20 no longer lists (retired in 0.30.1)
+MODEL = "gemini-4-argon-medium"  # the former direct Argon model that agy 1.5.20 no longer lists (retired in 0.30.1)
 # Sanitized refusal shape. Source: the recorded agy refusal in tests/communication/test_provider_refusal.py
 # (AG_INVALID_MODEL_EXIT_1_OUTPUT) and the stored #536 runtime error in tests/communication/e2e/test_reply_causes.py
 # (`ag stream invalid (missing_init) (exit 1); stderr: error: invalid model selection (--model "m")`), with the

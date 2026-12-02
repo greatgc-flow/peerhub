@@ -1,10 +1,11 @@
 """Codex CLI arguments and terminal output."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, cast
 
-from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, consistent_session_id, json_lines, usage_fields
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
@@ -27,8 +28,28 @@ class CxSpec(ProviderSpec):
     can_resume = True
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
     win_names, session_source = ("codex.cmd", "codex.exe"), "cx.thread.started"
+    catalog_args = ("debug", "models")
     reset_credit_rule = ("Codex reset credit: a used credit restarts the window at use; "
                          "next reset = use time + window length (X-7D, 2026-12-01 capture, #546).")
+
+    def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
+        payload: object = json.JSONDecoder().raw_decode(stdout.lstrip())[0] if stdout.strip() else {}
+        entries = cast(dict[str, object], payload).get("models") if isinstance(payload, dict) else None
+        models: dict[str, frozenset[str] | None] = {}
+        for entry in cast(list[object], entries) if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            row = cast(dict[str, object], entry)
+            slug = catalog_slug(row.get("slug"))
+            if slug is None or row.get("visibility") == "hide":
+                continue
+            levels = row.get("supported_reasoning_levels")
+            efforts: set[str] = set()
+            for level in cast(list[object], levels) if isinstance(levels, list) else []:
+                if isinstance(level, dict) and isinstance(effort := cast(dict[str, object], level).get("effort"), str):
+                    efforts.add(effort)
+            models[slug] = frozenset(efforts) if efforts else None
+        return models
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:

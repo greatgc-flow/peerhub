@@ -9,6 +9,7 @@
 schema_version = 1
 defaults_revision = "2026-12-02.2"
 observed_at = "2026-12-02"
+retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
 [observed_versions]
 ag = "1.5.21"
@@ -29,8 +30,9 @@ pools_source = "unverified"
 use_for = "cheap triage, text edits, simple checks"
 avoid_for = "code writing (hard 34/100); arithmetic or exact computed output"
 traits = ["failed both arithmetic tasks (0/4)", "fast (~5s)", "hard 34/100, regex 110/115"]
-evidence = ["docs/benchmarks/cx-terra-2026-10-29.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/cx-terra-2026-10-29.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Unmeasured for Luna low across effort levels"
 
 [profiles."cx.effort"]
 selection_mode = "pinned"
@@ -43,8 +45,9 @@ pools_source = "unverified"
 use_for = "implementation and diff review under an enforced sandbox"
 avoid_for = "fresh clone, installers, hooks (git clone fails, #547); commit/push; network"
 traits = ["sandbox hides other processes", "Win sandbox: git clone fails (#547)", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md", "#547"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md", "#547", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Unmeasured comparison for Sol high"
 
 # Deprecated alias (0.25.0 plan D11): the binding comes from cx.effort (model sol) with effort xhigh. It still works and
 # prints one stderr line when an ask uses it. Optional profile keys (all four are validated by the loader):
@@ -63,8 +66,9 @@ pools_source = "unverified"
 use_for = "deliberate escalation: hard review and debugging"
 avoid_for = "quick questions (6.1-sol benchmark: 40-48s)"
 traits = ["gpt-6.1-sol xhigh: 45/45, 40-48s", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["docs/benchmarks/profiles-2026-11-08.md", "docs/model-profiles/model-profiles.json"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/model-profiles/model-profiles.json", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Unmeasured comparison for Sol xhigh"
 
 # Top tier (opt-in, never a default). The 2026-11-08 benchmark used gpt-6-astra.
 [profiles."cx.astra"]
@@ -78,8 +82,9 @@ pools_source = "unverified"
 use_for = "final check before a release or merge, one seat"
 avoid_for = "routine work; tight deadlines at ultra"
 traits = ["gpt-6-astra high and ultra: 45/45", "gpt-6.2-astra ultra: one PONG timeout", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "High passed the binding probe. Ultra timed out once."
 
 [profiles."cc.standard"]
 selection_mode = "pinned"
@@ -91,8 +96,9 @@ pools_source = "unverified"
 use_for = "cheap triage, short summaries, simple lookups, self-contained code"
 avoid_for = "design decisions, code review (not benchmarked)"
 traits = ["effort: CLI default (no flag)", "no gh/git or reads outside -w", "hard 100/100/98, regex 115/115"]
-evidence = ["docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 [profiles."cc.effort"]
 selection_mode = "pinned"
@@ -105,8 +111,9 @@ pools_source = "unverified"
 use_for = "daily implementation, multi-file edits in the -w workspace"
 avoid_for = "final design arbitration (use deepthink)"
 traits = ["no gh/git or reads outside -w", "Bash allow rules match exact strings", "hard 100 x3, regex 115/115"]
-evidence = ["docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "cc-allow-rules", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/model-profiles/model-profiles.json", "docs/adapters/peer-cli-reference.md", "cc-allow-rules", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Sonnet high has dated hard and regex benchmark runs"
 
 [profiles."cc.deepthink"]
 selection_mode = "pinned"
@@ -120,8 +127,9 @@ pools_source = "unverified"
 use_for = "design review, hard debugging"
 avoid_for = "bulk or repetitive work (scarce, slower)"
 traits = ["45/45 benchmark, 14-15s", "no gh/git or reads outside -w", "hard 100 x3, regex 115/115"]
-evidence = ["docs/benchmarks/profiles-2026-11-08.md", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Opus high has dated hard and regex benchmark runs"
 
 # Top tier (opt-in, never a default). F-7D is the Fable weekly window. Fable use is also counted in the weekly
 # all-models window C-7D (claude /usage payload weekly_scoped_shares: Fable used 5% of weekly, allowance 50%; 2026-11-10, #334).
@@ -136,8 +144,9 @@ pools_source = "claude /usage weekly_scoped_shares (claude 2.1.322, 2026-11-10, 
 use_for = "final check before a release or merge, one seat"
 avoid_for = "routine work; Bash-heavy headless tasks"
 traits = ["45/45, hard 100, regex 115", "one headless Bash deny (#303, 5.1)", "regex run 946s vs 5.1 169s (1 run)"]
-evidence = ["docs/benchmarks/profiles-2026-11-08.md", "#303", "cc-allow-rules", "docs/history/quota-efficiency-2026-11-10.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-2026-11-08.md", "#303", "cc-allow-rules", "docs/history/quota-efficiency-2026-11-10.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Fable 5.2 high has dated hard and regex benchmark runs"
 
 [profiles."ag.standard"]
 selection_mode = "pinned"
@@ -149,8 +158,9 @@ pools_source = "unverified"
 use_for = "short read-only reviews, votes and lookups"
 avoid_for = "tasks requiring shell commands or writes in plan mode"
 traits = ["PONG and CLI-selected Neon Low verified", "pool mapping unverified"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Unmeasured comparison for Neon low"
 
 [profiles."ag.effort"]
 selection_mode = "pinned"
@@ -163,8 +173,9 @@ pools_source = "unverified"
 use_for = "read-only analysis with the material inlined"
 avoid_for = "short votes, shell commands or writes in plan mode"
 traits = ["hard benchmark: 98/100 (one run)", "pool mapping unverified"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "docs/design/peer-efficiency-2026-11-29.md", "ag-recipe"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "docs/design/peer-efficiency-2026-11-29.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Neon Medium scored 98/100 on the hard benchmark"
 
 [profiles."ag.deepthink"]
 selection_mode = "pinned"
@@ -176,8 +187,9 @@ pools_source = "unverified"
 use_for = "deep read-only review on the Gemini pool (not a top tier)"
 avoid_for = "tool use (inline content, no tools); the final check (use a top tier)"
 traits = ["hard benchmark: 98/100, 58 s (1 run)", "PONG 2026-12-02", "pool mapping unverified"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Hydrogen Medium scored 98/100 in 58 s on the hard benchmark"
 
 [profiles."ag.neon"]
 selection_mode = "pinned"
@@ -189,8 +201,9 @@ pools_source = "unverified"
 use_for = "hard read-only review on the Gemini pool, a different model from ag.deepthink"
 avoid_for = "the final check (use ag.hydrogen); tool use (inline content, no tools)"
 traits = ["237 asks, OK 94%, P50 1m54s", "hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Neon High scored 100/100 on the hard benchmark"
 
 # The 3P pool (Claude through agy). Both cards wait for a PONG: the pool was out on 2026-12-02 (live-check note "3P catalog").
 [profiles."ag.sonnet"]
@@ -203,8 +216,10 @@ pools_source = "unverified"
 use_for = "review and vote seat on the 3P pool when cc's pool is low"
 avoid_for = "the same batch as a cc seat on Sonnet; tool-heavy work"
 traits = ["PONG pending (3P pool out 2026-12-02)", "Sonnet high via agy: 3 reviews, 100% OK", "no write sandbox (#140)"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Unmeasured for Sonnet Medium"
+fallback = "ag.standard"
 
 [profiles."ag.opus"]
 selection_mode = "pinned"
@@ -216,8 +231,10 @@ pools_source = "unverified"
 use_for = "hard read-only review on the 3P pool (not a top tier)"
 avoid_for = "routine work; the final check (use a top tier)"
 traits = ["PONG pending (3P pool out 2026-12-02)", "listed in the agy 1.5.21 catalog", "no write sandbox (#140)"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Unmeasured for Opus High"
+fallback = "ag.deepthink"
 
 [profiles."ag.hydrogen"]
 selection_mode = "pinned"
@@ -229,8 +246,9 @@ pools_source = "unverified"
 use_for = "final check before a release or merge, one seat"
 avoid_for = "routine work; tool use (follow the ag recipe: inline content, no tools)"
 traits = ["hard 2026-12-02: 100/100, ~1 min (1 run)", "top regex 18/115 (2026-11-13, 1 run)", "pool mapping unverified"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
+effort_evidence = "Hydrogen High scored 100/100 on the hard benchmark"
 
 # API peers (#378, #381): one API call per ask, paid by API credits. No quota pool, so no `pools` and no CLI version in
 # [observed_versions]. `--model` must match the pattern of its peer:
@@ -244,8 +262,9 @@ checked = "2026-11-15"
 use_for = "inline the text; ca reads no file; cheap votes and doc checks"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["no tools, no workspace, no session", "replies capped at 16,000 tokens", "needs ant auth login; API credits"]
-evidence = ["#378"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#378"]
 card_checked = "2026-11-15"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 [profiles."ca.effort"]
 selection_mode = "pinned"
@@ -256,8 +275,9 @@ checked = "2026-11-15"
 use_for = "inline the text; ca reads no file; text reviews and votes"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["no tools, no workspace, no session", "replies capped at 16,000 tokens", "needs ant auth login; API credits"]
-evidence = ["#378"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#378"]
 card_checked = "2026-11-15"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 [profiles."ca.deepthink"]
 selection_mode = "pinned"
@@ -268,8 +288,9 @@ checked = "2026-11-15"
 use_for = "inline the text; ca reads no file; design votes, hard text reviews"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["no tools, no workspace, no session", "replies capped at 16,000 tokens", "needs ant auth login; API credits"]
-evidence = ["#378"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#378"]
 card_checked = "2026-11-15"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 [profiles."oa.standard"]
 selection_mode = "pinned"
@@ -280,8 +301,9 @@ checked = "2026-11-15"
 use_for = "inline the text; oa reads no file; cheap votes and doc checks"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["no tools, no workspace, no session", "replies capped at 16,000 tokens", "needs OPENAI_API_KEY; no proxy"]
-evidence = ["#378"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#378"]
 card_checked = "2026-11-15"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 [profiles."oa.effort"]
 selection_mode = "pinned"
@@ -292,8 +314,9 @@ checked = "2026-11-15"
 use_for = "inline the text; oa reads no file; text reviews and votes"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["no tools, no workspace, no session", "replies capped at 16,000 tokens", "needs OPENAI_API_KEY; no proxy"]
-evidence = ["#378"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#378"]
 card_checked = "2026-11-15"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 [profiles."oa.deepthink"]
 selection_mode = "pinned"
@@ -304,8 +327,9 @@ checked = "2026-11-15"
 use_for = "inline the text; oa reads no file; design votes, hard text reviews"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["no tools, no workspace, no session", "replies capped at 16,000 tokens", "needs OPENAI_API_KEY; no proxy"]
-evidence = ["#378"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#378"]
 card_checked = "2026-11-15"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 # ga (#381): two profiles; each model answered real calls on 2026-11-16. No deep profile is packaged: use
 # `--model <id>` for a stronger model when the key has quota for it. Thinking counts against the 32,000 output tokens.
@@ -318,8 +342,9 @@ checked = "2026-11-16"
 use_for = "inline the text; ga reads no file; cheap votes and doc checks"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["no tools, no workspace, no session", "32,000 output tokens incl. thinking", "needs GEMINI_API_KEY; no proxy"]
-evidence = ["#381"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#381"]
 card_checked = "2026-11-16"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 # ga.effort is chosen by availability, not by a capability comparison: no benchmark exists through the API. Measured
 # on 2026-11-16 with one key: gemini-3.6-flash answered 4 of 4 calls (1.6 s to 17.5 s).
@@ -332,8 +357,9 @@ checked = "2026-11-16"
 use_for = "inline the text; ga reads no file; text reviews and votes"
 avoid_for = "tools, files, multi-turn work (one ask per stream)"
 traits = ["4 of 4 calls answered; no API benchmark", "32,000 output tokens incl. thinking", "needs GEMINI_API_KEY; no proxy"]
-evidence = ["#381"]
+evidence = ["docs/model-profiles/live-check-2026-11-16.md", "#381"]
 card_checked = "2026-11-16"
+effort_evidence = "Unmeasured. Uses the provider default."
 
 [exact_model_pools."claude-opus-5-5-low"]
 pools = ["3P-5H", "3P-7D"]

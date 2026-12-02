@@ -27,6 +27,7 @@ from .common import AccountObserved, ProbeCancellation
 
 _CODEX_CLIENT_INFO = {"name": "hub-credit", "version": "1.0"}
 _RATE_LIMITS_READ_METHOD = "account/rateLimits/read"
+CODEX_QUOTA_POOLS = ("X-5H", "X-7D")
 
 
 def _plan_label(value: object) -> str:
@@ -332,7 +333,7 @@ def poll_codex_usage(
 
         if isinstance(rate_limits_raw, dict) and not malformed:
             plan = _plan_label(cast(dict[str, Any], rate_limits_raw).get("planType"))
-            for pool_scope in (("X-5H", "X-7D") if configured_pools is None else configured_pools):
+            for pool_scope in (CODEX_QUOTA_POOLS if configured_pools is None else configured_pools):
                 if pool_scope in reported_labels:
                     continue
                 results.append(common.fail_closed(

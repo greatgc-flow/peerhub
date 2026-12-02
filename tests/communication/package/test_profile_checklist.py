@@ -1,0 +1,227 @@
+"""R-profile-checklist: keep packaged profiles aligned with evidence and caller guidance."""
+import json
+import os
+import re
+import subprocess
+import tomllib
+from collections import Counter
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from peerhub.cli.app import main
+from peerhub.cli.explain_cmd import render_guidance_reference
+from peerhub.core.peer_kinds import TASK_CLASSES
+from peerhub.extensions import profile_stats
+from peerhub.extensions.adapters.common import CliVersion
+from peerhub.extensions.adapters.profiles import list_profiles
+from peerhub.extensions.adapters.registry import SPECS
+
+ROOT = Path(__file__).resolve().parents[3]
+DEFAULTS = "peerhub/config_data/model-defaults.toml"
+PACKAGED = tomllib.loads((ROOT / DEFAULTS).read_text(encoding="utf-8"))
+MENTION = re.compile(r"`([a-z]+\.[a-z0-9.-]+)`")
+DATED_EVIDENCE = re.compile(r"docs/(?:model-profiles/live-check-\d{4}-\d\d-\d\d\.md|benchmarks/.*\d{4}-\d\d-\d\d.*)")
+BINDING_ROW = re.compile(
+    r"^\| ([a-z]+\.[\w.-]+) \| (\S+) \| (\S+) \| (\d{4}-\d\d-\d\d) \| (PONG(?: pending)?) \|$",
+    re.MULTILINE,
+)
+pytestmark = pytest.mark.package
+
+
+@pytest.fixture
+def packaged_profiles(monkeypatch):
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(ROOT / "peerhub/config_data"))
+    return {row["profile"]: row for row in list_profiles(ROOT / "docs", include_meta=True)}
+
+
+def test_packaged_profile_bindings_have_dated_evidence(packaged_profiles):
+    """An old PONG cannot satisfy a changed model or effort, including an alias target move."""
+    assert packaged_profiles.keys() == PACKAGED["profiles"].keys()
+    for pid, config in PACKAGED["profiles"].items():
+        profile = packaged_profiles[pid]
+        card = profile["card"]
+        assert card and {"use_for", "avoid_for", "traits", "evidence", "card_checked", "effort_evidence"} <= card.keys(), pid
+        assert date.fromisoformat(card["card_checked"]["value"]) >= date.fromisoformat(config["checked"]), pid
+        paths = [ROOT / ref for ref in card["evidence"]["value"] if DATED_EVIDENCE.fullmatch(ref)]
+        assert paths and all(path.is_file() for path in paths), pid
+        model, effort = (profile["fields"][field]["value"] for field in ("model", "effort"))
+        spec = SPECS.get(pid.partition(".")[0])
+        if spec is not None:
+            effort = spec.profile_effort(model, effort)
+            if effort and not spec.catalog_args:
+                assert effort in (spec.supported_profile_efforts(model) or ()), (pid, model, effort)
+        binding = (pid, model, effort or "default", config["checked"])
+        results = {
+            row[4] for path in paths for row in BINDING_ROW.findall(path.read_text(encoding="utf-8"))
+            if row[:4] == binding
+        }
+        assert len(results) == 1, (binding, "cite one exact binding result: PONG or PONG pending")
+        if not card["effort_evidence"]["value"].casefold().startswith("unmeasured"):
+            assert any(path.is_relative_to(ROOT / "docs/benchmarks") for path in paths), pid
+
+
+def test_single_final_check_seat_per_cli_family_matches_batch_guidance():
+    top = {pid for pid, card in PACKAGED["profiles"].items() if "final check" in card["use_for"].casefold()}
+    assert Counter(pid.partition(".")[0] for pid in top) == dict.fromkeys(SPECS, 1)
+    for pid in top:
+        assert "one seat" in PACKAGED["profiles"][pid]["use_for"].casefold(), pid
+    doc = (ROOT / "docs/batch.md").read_text(encoding="utf-8")
+    (tier_line,) = (line for line in doc.splitlines() if line.startswith("`<peer>.<top>`"))
+    assert set(MENTION.findall(tier_line)) == top
+
+
+def test_packaged_provider_optional_pool_fallbacks(packaged_profiles):
+    invalid, _ = profile_stats.fallback_findings(list(packaged_profiles.values()))
+    assert not invalid, invalid
+
+
+def test_suggested_batch_seats_have_distinct_families_and_models(packaged_profiles):
+    doc = (ROOT / "docs/batch.md").read_text(encoding="utf-8")
+    _, heading, section = doc.partition("### Suggested seats\n")
+    assert heading
+    classes = set()
+    for line in section.partition("\n**H.")[0].splitlines():
+        match = re.fullmatch(r"\| (\w+) \| (.+) \|", line)
+        if not match or match[1] == "Class":
+            continue
+        task_class, cell = match.groups()
+        assert task_class in TASK_CLASSES and task_class not in classes
+        classes.add(task_class)
+        seats = MENTION.findall(cell)
+        peers = {pid.partition(".")[0] for pid in seats}
+        assert len(peers) >= 2, (task_class, seats)
+        models = set()
+        for pid in seats:
+            model = packaged_profiles[pid]["fields"]["model"]["value"]
+            spec = SPECS.get(pid.partition(".")[0])
+            models.add(spec.profile_model_family(model) if spec else model)
+        if task_class in {"review", "vote"}:
+            assert None not in models and len(models) == len(seats), (task_class, seats)
+    assert {"review", "vote"} <= classes
+
+
+def test_retired_profile_ids_do_not_leak_into_active_files():
+    retired = PACKAGED["retired_profiles"]
+    assert retired and len(set(retired)) == len(retired)
+    assert set(retired).isdisjoint(PACKAGED["profiles"])
+    pattern = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, retired)) + r")(?![\w-]|\.[\w-])")
+    history = {
+        "CHANGELOG.md",
+        "docs/benchmarks/profiles-2026-11-08.md",
+        "docs/benchmarks/profiles-2026-11-08/results.txt",
+        "docs/benchmarks/profiles-2026-11-08/rerun-2026-11-09/bindings.json",
+    }
+    findings = []
+    for folder, dirs, files in os.walk(ROOT):
+        parent = Path(folder)
+        dirs[:] = [d for d in dirs if not parent.joinpath(d).is_symlink() and d != "__pycache__"
+                   and (not d.startswith(".") or d in {".claude", ".github"})
+                   and parent.joinpath(d).relative_to(ROOT).as_posix() not in {"docs/history", "docs/m1_spec"}]
+        for name in files:
+            path = parent / name
+            relative = path.relative_to(ROOT).as_posix()
+            if relative in history or path.is_symlink() or path.suffix not in {
+                ".md", ".py", ".toml", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".csv", ".rst",
+            }:
+                continue
+            for line, text in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if relative == DEFAULTS and text.startswith("retired_profiles = "):
+                    continue
+                if match := pattern.search(text):
+                    findings.append(f"{relative}:{line}: {match[0]}")
+    assert not findings, "\n".join(findings)
+
+
+def test_rendered_profile_guidance_is_current(packaged_profiles, capsys):
+    guidance = (ROOT / "docs/guidance-reference.md").read_text(encoding="utf-8")
+    assert guidance.strip() == render_guidance_reference().strip()
+    assert main(["profile", "list", "--workspace", str(ROOT / "docs"), "--json"]) == 0
+    rows = {row["profile"]: row for row in json.loads(capsys.readouterr().out)["profiles"]}
+    assert rows.keys() == packaged_profiles.keys()
+    for pid, row in rows.items():
+        assert row["card"] == packaged_profiles[pid]["card"], pid
+
+
+def _seat(profile, model, *, effort=None, pools=()):
+    return {"profile": profile, "card": {},
+            "fields": {"model": {"value": model}, "effort": {"value": effort}, "pools": {"value": pools}}}
+
+
+def test_profile_check_exits_one_for_confirmed_catalog_effort_and_version_findings(monkeypatch, capsys):
+    observed = PACKAGED["observed_versions"]
+    versions = {**observed, "cx": "0.0.1"}
+    profiles = [
+        _seat("cx.hidden", "hidden-model", effort="low"),
+        _seat("cx.unsupported", "visible-model", effort="xhigh"),
+        _seat("cx.unknown", "no-levels-model", effort="high"),
+        _seat("ag.conflicting", "gemini-model-xhigh", effort="high", pools=("G-7D",)),
+    ]
+    monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles", lambda *a, **kw: profiles)
+    monkeypatch.setattr(profile_stats, "real_command", lambda peer, _: [peer])
+    monkeypatch.setattr(profile_stats, "run_version_probe", lambda argv, **_: CliVersion(versions[argv[0]]))
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
+
+    def run(argv, **_):
+        if argv[0] == "cx":
+            catalog = {"models": [
+                {"slug": "hidden-model", "visibility": "hide"},
+                {"slug": "visible-model", "supported_reasoning_levels": [{"effort": "high"}]},
+                {"slug": "no-levels-model"},
+            ]}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(catalog) + "\ntrailing text", "")
+        return subprocess.CompletedProcess(argv, 0, "", "gemini-model-xhigh\tVisible\n")
+
+    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    args = ["--db", str(ROOT / "docs/missing.db"), "profile", "check", "--workspace", str(ROOT / "docs")]
+    assert main([*args, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out, captured.err
+    result = json.loads(captured.out)
+    assert result["status"] == "FAIL"
+    assert result["missing_models"] == {"cx.hidden": "hidden-model"}
+    assert result["unsupported_efforts"] == {
+        "cx.unsupported": "visible-model at xhigh (supported: high)",
+        "ag.conflicting": "gemini-model-xhigh at high (supported: xhigh)",
+    }
+    assert result["unknown_efforts"] == ["cx.unknown"]
+    assert result["version_drift"] == {"cx": {"expected": observed["cx"], "installed": versions["cx"]}}
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert "version_drift" in captured.out and "unsupported_effort" in captured.out and "OK:" not in captured.out
+    assert "[profile_check_failed]" in captured.err
+
+
+def test_profile_check_offline_warns_if_no_fallback_seat_exists(monkeypatch, capsys):
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("offline mode attempted to probe a CLI")
+
+    monkeypatch.setattr(profile_stats, "real_command", unexpected)
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
+    seat = _seat("ag.optional", "model-high", pools=("3P-7D",))
+    monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles", lambda *a, **kw: [seat])
+    args = ["profile", "check", "--offline"]
+    assert main([*args, "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "PARTIAL"
+    assert result["fallback_warnings"] == {"ag.optional": "no same-peer seat on a different pool"}
+    assert result["missing_models"] == result["version_drift"] == {}
+    assert main(args) == 0
+    assert "WARN: ag.optional: no same-peer seat on a different pool" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fallback", [None, "cc.other", "ag.overlap", "ag.missing"])
+def test_profile_check_rejects_missing_or_ineligible_named_fallback(fallback):
+    seat = _seat("ag.optional", "model-high", pools=("3P-7D",))
+    alternative = _seat("ag.other", "other-model", pools=("G-7D",))
+    overlapping = _seat("ag.overlap", "model-medium", pools=("3P-5H",))
+    overlapping["card"]["fallback"] = {"value": "ag.other"}
+    cross_peer = _seat("cc.other", "other-model", pools=("C-7D",))
+    if fallback is not None:
+        seat["card"]["fallback"] = {"value": fallback}
+    available = [seat, alternative, overlapping, cross_peer]
+    invalid, warnings = profile_stats.fallback_findings(available)
+    assert set(invalid) == {"ag.optional"} and not warnings
+    seat["card"]["fallback"] = {"value": "ag.other"}
+    assert profile_stats.fallback_findings(available) == ({}, {})

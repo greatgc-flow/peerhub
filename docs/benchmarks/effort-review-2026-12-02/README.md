@@ -1,0 +1,6 @@
+# Packaged profile effort review, 2026-12-02
+
+- Claude Code recorded Sonnet, Opus and Fable high runs in the [hard benchmark](../profiles-hard-2026-11-10/runs/results.txt) and [regex benchmark](../profiles-top-2026-11-10/runs/results.txt). The [December 1 live check](../../model-profiles/live-check-2026-12-01.md) records acceptance of the effort flag. The answering model is visible in `modelUsage`. The reasoning budget is unverified.
+- Codex completed turns at the packaged settings in the [December 2 live check](../../model-profiles/live-check-2026-12-02.md). GPT-6.2 Astra at ultra [timed out on one probe](../../model-profiles/live-check-2026-12-01.md). The published [November 8 comparisons](../profiles-2026-11-08.md) used earlier bindings.
+- The [hard benchmark](../profiles-hard-2026-11-10/runs/results.txt) records Neon Medium at 98/100 and High at 100/100, and Hydrogen Medium at 98/100 in 58 seconds and High at 100/100. Hydrogen High's [top regex run](../profiles-top-2026-11-10/runs/results.txt) scored 18/115. These samples cover the indicated tasks and bindings.
+- The ag Claude Sonnet Medium and Opus High choices remain unmeasured. The [December 2 catalog](../../model-profiles/live-check-2026-12-02.md#3p-catalog-claude-through-agy) lists both settings and records the 3P quota block.

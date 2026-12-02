@@ -590,3 +590,14 @@ REGISTRY["dispatch_excluded"] = GuidanceEntry(
     docs="docs/config-hierarchy.md#dispatch-exclusions",
     exits=[{"code": 2, "context": "An ask or a batch task targets an excluded adapter kind."}],
 )
+
+REGISTRY["profile_check_failed"] = GuidanceEntry(
+    code="profile_check_failed",
+    meaning="A model, effort, fallback or installed CLI version disagrees with the profile configuration.",
+    why="The effective binding or the packaged observed version disagrees with the check's evidence.",
+    recover=[{"argv": ["peerhub", "profile", "check", "--json"], "purpose": "Read the failing profile and evidence",
+              "prereqs": "Run from the workspace whose profile configuration you want to check."}],
+    avoid="Keep the observed version and card evidence tied to a real check.",
+    docs="docs/model-profiles/README.md#profile-change-checklist",
+    exits=[{"code": 1, "context": "At least one confirmed finding."}],
+)

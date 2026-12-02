@@ -175,6 +175,15 @@ Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepth
 `<peer>.<top>` (`cx.astra`, `ag.hydrogen`, `cc.fable`; one per family) = top: opt-in, never a default; use one seat for the final check before a release or merge, not for routine work.
 `ag.deepthink` (Hydrogen Medium) and `ag.neon` (Neon High) are hard read-only review on the Gemini pool, two different models for one batch. `ag.sonnet` and `ag.opus` seat Claude on the 3P pool (independent of cc's pool); never seat `ag.sonnet` beside a cc Sonnet seat in the same vote.
 
+### Suggested seats
+
+For independent replies with facts inline, start with these pairs. Check current availability with `peerhub diag --plan`.
+
+| Class | Profiles |
+| --- | --- |
+| vote | `ag.standard`, `cx.standard` |
+| review | `ag.deepthink`, `cx.effort` |
+
 **H. Balancing rule**
 
 1. Read `peerhub diag --plan` for owner exclusions, freshness and each pool's action. The plan derives its PACE thresholds from `PLAN_SPEND_PACE_PT` and `PLAN_REST_PACE_PT` in [quota policy](../peerhub/core/quota_policy.py).

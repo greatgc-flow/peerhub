@@ -455,7 +455,7 @@ def test_quota_age_yields_before_the_bar() -> None:
 @pytest.mark.parametrize("view", ["plain", "rich"])
 def test_pool_bars_grow_before_family_in_both_modes(view: str) -> None:
     parent, child = "C-7D", "F-7D"
-    profiles = {"cc.effort": [parent], "cc.fable": [parent, child], "cc.fast": [parent], "cc.pro": [parent]}
+    profiles = {"cc.effort": [parent], "cc.fable": [parent, child], "cc.fast": [parent], "cc.raw": [parent]}
     parent_left = .26
     parent_reading = reading("cc", parent, parent_left, 12)
     data = frame(parent_reading, reading("cc", child, .65, 0), profiles=profiles)

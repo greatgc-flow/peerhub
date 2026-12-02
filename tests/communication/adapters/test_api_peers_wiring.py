@@ -287,7 +287,7 @@ def test_packaged_api_profiles_have_their_tiers_a_card_and_no_pool():
         assert models[kind].fullmatch(profile["model"]), pid
         assert "pools" not in profile and "pools_source" not in profile, pid
         assert f"inline the text; {kind} reads no file" in profile["use_for"], pid
-        assert profile["evidence"] == (["#381"] if kind == "ga" else ["#378"]), pid
+        assert ("#381" if kind == "ga" else "#378") in profile["evidence"], pid
     assert {pid: API_PROFILES[pid]["model"] for pid in API_PROFILES if pid.startswith("ga.")} == {
         "ga.standard": "gemini-3.5-flash-lite", "ga.effort": "gemini-3.6-flash"}  # 3.6: it answered 4 of 4 calls (#381)
     effort = API_PROFILES["ga.effort"]

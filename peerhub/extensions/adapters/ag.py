@@ -17,6 +17,7 @@ from peerhub.extensions.runtime_contract import RuntimeTargetError
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
+_SLUG_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 # Provider-reported stops of a turn that are neither a refusal nor garbage: a transport break or a content stop
@@ -43,7 +44,32 @@ class AgSpec(common.ProviderSpec):
     workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
     win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
+    catalog_args = ("models",)
+    optional_profile_pools = frozenset({"3P-5H", "3P-7D"})
     max_prompt_bytes = 30_000 if sys.platform == "win32" else 120_000  # prompt travels in argv: CreateProcess ~32k chars / MAX_ARG_STRLEN
+
+    def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
+        for text in (stdout, stderr):
+            models: dict[str, frozenset[str] | None] = {}
+            for line in text.splitlines():
+                raw, tab, label = line.partition("\t")
+                if tab and label.strip() and (slug := common.catalog_slug(raw)):
+                    models[slug] = self.supported_profile_efforts(slug)
+            if models:
+                return models
+        return {}
+
+    def profile_model_family(self, model: str) -> str:
+        base, _, suffix = model.rpartition("-")
+        return base if suffix in _SLUG_EFFORTS else model
+
+    def profile_effort(self, model: str, effort: str | None) -> str | None:
+        suffix = model.rpartition("-")[2]
+        return effort if effort is not None else suffix if suffix in _SLUG_EFFORTS else None
+
+    def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
+        suffix = self.profile_effort(model, None)
+        return frozenset({suffix}) if suffix else None
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:

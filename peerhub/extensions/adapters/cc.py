@@ -40,6 +40,13 @@ class CcSpec(ProviderSpec):
 
     background_cause = BACKGROUND_CAUSE
 
+    def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
+        # The 2026-12-01 live check records flag acceptance on these models. The CLI does
+        # not attest to the actual budget used by a turn.
+        if model in {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"}:
+            return frozenset({"low", "medium", "high", "xhigh", "max"})
+        return None
+
     def requests_background_task(self, event: dict[str, Any]) -> bool:
         return requests_background_task(event)
 

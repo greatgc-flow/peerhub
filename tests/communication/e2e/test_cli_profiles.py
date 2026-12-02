@@ -44,7 +44,7 @@ def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_
     assert PACKAGED["exact_model_pools"][deepthink["model"]]["pools"] == deepthink["pools"]
     assert "deep read-only review" in deepthink["use_for"] and "not a top tier" in deepthink["use_for"]
     assert not any("3P" in pool for pool in deepthink["pools"]) and "claude" not in deepthink["model"]
-    assert "ag.carbon" not in profiles
+    assert not set(PACKAGED["retired_profiles"]) & profiles.keys()
     top = ("cc.fable", "cx.astra", "ag.hydrogen")  # one top seat per family
     assert {profiles[name]["use_for"] for name in top} == {"final check before a release or merge, one seat"}
     assert all("routine work" in profiles[name]["avoid_for"] for name in top)
@@ -110,6 +110,7 @@ def test_profile_check_treats_a_catalog_without_model_rows_as_unknown(monkeypatc
         return real_run(argv, **kwargs)
 
     monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -192,6 +193,7 @@ def test_profile_check_names_why_the_agy_catalog_is_unknown(monkeypatch, capsys,
 
     monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: None if provider == "ag" and outcome == "missing" else ["fake"])
     monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
     assert main(["profile", "check", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)

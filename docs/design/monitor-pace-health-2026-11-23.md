@@ -4,7 +4,7 @@ Status: implemented in PRs #460-#468 (scored in scoring/s1.md to s5.md)
 
 MARGIN amendment status: implemented in lane K (PR number pending).
 
-Three independent peers (cx.astra, ag.neon, ag.argon) signed the decision in round 9. The implementation order is at the end. See the archived [debate rounds](../history/design/monitor-pace-health-2026-11-23/rounds/) and [scoring rounds](../history/design/monitor-pace-health-2026-11-23/scoring/).
+Three independent peers (cx.astra, ag.neon, the former Argon seat) signed the decision in round 9. The implementation order is at the end. See the archived [debate rounds](../history/design/monitor-pace-health-2026-11-23/rounds/) and [scoring rounds](../history/design/monitor-pace-health-2026-11-23/scoring/).
 
 Owner questions answered: even burn missing (M3), remaining quota vs pace health (M1), a target pace per quota (M2), time to exhaustion in d/h (M4), family/profile labels from one source (M5), faster RUNNING (M6), the lost Guide help (M7), clickable details (M8), other status and risk facts (M9), and AIs mistaking whose process they see (M10). Everything applies to the compact and the `--expand` monitor alike; `peerhub diag --plan` (the AI view) is covered by C1 and the AI SURFACE section.
 

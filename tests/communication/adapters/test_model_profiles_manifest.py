@@ -1,7 +1,6 @@
 """One source for model profiles: the packaged toml holds profiles and pools; model-profiles.json holds the refresh recipe.
 
-Tests assert invariants of the toml and of the recipe, not packaged values, so adding, changing or
-deleting a profile only edits one toml table.
+The recipe and packaged configuration must agree on sources, provenance and pool mappings.
 """
 import json
 import re
@@ -61,13 +60,22 @@ def test_every_profile_id_names_a_peer_and_has_required_fields():
 def test_pool_ids_exist_in_probe_constants():
     from peerhub.extensions.quota_probes import AGY_QUOTA_FAMILIES
     from peerhub.extensions.quota_probes.claude import _CLAUDE_USAGE_SECTIONS
+    from peerhub.extensions.quota_probes.codex import CODEX_QUOTA_POOLS
 
-    known = {v for _, v in AGY_QUOTA_FAMILIES} | {v[0] for v in _CLAUDE_USAGE_SECTIONS.values()} | {"X-5H", "X-7D"}
-    entries = {**packaged_profiles(), **TOML.get("exact_model_pools", {})}
+    known = {"ag": {v for _, v in AGY_QUOTA_FAMILIES},
+             "cc": {v[0] for v in _CLAUDE_USAGE_SECTIONS.values()}, "cx": set(CODEX_QUOTA_POOLS)}
+    entries = {**TOML["profiles"], **TOML.get("exact_model_pools", {})}
     for name, p in entries.items():
         pools = p.get("pools")
+        if name in TOML["profiles"]:
+            peer_pools = known.get(name.partition(".")[0], set())
+            if not peer_pools:
+                assert not pools, f"{name} has pools without a quota probe"
+                continue
+        else:
+            peer_pools = set().union(*known.values())
         assert isinstance(pools, list) and pools, f"{name} missing pools"
-        assert set(pools) <= known, f"{name} pools {pools} not in known probe constants"
+        assert set(pools) <= peer_pools, f"{name} pools {pools} not in the peer's pool registry"
         assert p["pools_source"] == "unverified" or p["pools_source"].startswith(("agy /usage", "claude /usage")), f"{name} unknown pool evidence"
 
 

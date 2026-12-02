@@ -6,7 +6,7 @@ Each live probe asked for `PONG` once. Claude returned the answering model in `m
 | --- | --- |
 | Claude Code 2.1.334 | `cc.standard` (Haiku 5.5), `cc.effort` (Sonnet 5.5 high), `cc.deepthink` (Opus 5.5 high) and `cc.fable` (Fable 5.2 high) all returned PONG. |
 | Codex 0.172.0 | `cx.standard` (GPT-6 Luna low), `cx.effort` (GPT-6.2 Sol high), `cx.deepthink` (GPT-6.2 Sol xhigh) and `cx.astra` (GPT-6.2 Astra high) all returned PONG. The candidate `gpt-6.1-terra` at high also answered. |
-| agy 1.5.21 | `ag.standard` (Neon Low), `ag.effort` (Neon Medium), `ag.neon` (Neon High) and `ag.carbon` (Carbon Medium) all returned PONG. `ag.deepthink` (Claude Sonnet 5.5 High) got no PONG while the 3P pool was out. |
+| agy 1.5.21 | `ag.standard` (Neon Low), `ag.effort` (Neon Medium), `ag.neon` (Neon High) and Gemini 4 Carbon Medium all returned PONG. `ag.deepthink` (Claude Sonnet 5.5 High) got no PONG while the 3P pool was out. |
 | agy 1.5.21 candidates | `gemini-4-hydrogen-medium`, `gemini-4-hydrogen-high`, `gemini-pro-orchestrator-argon` and `gemini-pro-orchestrator` all returned PONG. |
 
 The [hard profile benchmark](../benchmarks/profiles-hard-2026-11-10/task.md) ran in agy plan mode without tools. Each candidate ran once. The timings describe these runs and do not rank the models.
@@ -16,7 +16,7 @@ The [hard profile benchmark](../benchmarks/profiles-hard-2026-11-10/task.md) ran
 | `gemini-4-hydrogen-high` | [100/100](../benchmarks/profiles-hard-2026-11-10/runs/ag-hydrogen-high-r2.md) | 1 minute |
 | `gemini-pro-orchestrator-argon` (candidate) | 100/100 | 4 minutes |
 
-`ag.hydrogen` uses the Hydrogen High binding for independent votes and reviews. Its declared Gemini pool mapping is unverified. See the [benchmark results](../benchmarks/profiles-hard-2026-11-10/runs/results.txt) for the recorded Hydrogen run.
+`ag.hydrogen` uses the Hydrogen High binding for one final-check seat before release or merge. Its declared Gemini pool mapping is unverified. See the [benchmark results](../benchmarks/profiles-hard-2026-11-10/runs/results.txt) for the recorded Hydrogen run.
 
 ## Codex 0.173.0 recheck (later the same day)
 
@@ -29,3 +29,26 @@ The installed agy 1.5.21 catalog lists `claude-opus-5-5` and `claude-sonnet-5-5`
 ## Profile stats, 2026-12-02
 
 `ag.neon` (`gemini-4-neon-high`): 237 asks, OK 94%, P50 1 min 54 s. Its hard benchmark scored a full 100 (see the [results](../benchmarks/profiles-hard-2026-11-10/runs/results.txt)).
+
+## Packaged binding evidence
+
+The current bindings below come from the probes above. The Hydrogen profiles use the exact
+candidate results. The effort column records the requested setting or the model slug's suffix.
+
+| Profile | Model | Effort | Checked | Probe |
+| --- | --- | --- | --- | --- |
+| cc.standard | claude-haiku-5-5 | default | 2026-12-02 | PONG |
+| cc.effort | claude-sonnet-5-5 | high | 2026-12-02 | PONG |
+| cc.deepthink | claude-opus-5-5 | high | 2026-12-02 | PONG |
+| cc.fable | claude-fable-5-2 | high | 2026-12-02 | PONG |
+| cx.standard | gpt-6-luna | low | 2026-12-02 | PONG |
+| cx.effort | gpt-6.2-sol | high | 2026-12-02 | PONG |
+| cx.deepthink | gpt-6.2-sol | xhigh | 2026-12-02 | PONG |
+| cx.astra | gpt-6.2-astra | high | 2026-12-02 | PONG |
+| ag.standard | gemini-4-neon-low | low | 2026-12-02 | PONG |
+| ag.effort | gemini-4-neon-medium | medium | 2026-12-02 | PONG |
+| ag.deepthink | gemini-4-hydrogen-medium | medium | 2026-12-02 | PONG |
+| ag.neon | gemini-4-neon-high | high | 2026-12-02 | PONG |
+| ag.hydrogen | gemini-4-hydrogen-high | high | 2026-12-02 | PONG |
+| ag.sonnet | claude-sonnet-5-5-medium | medium | 2026-12-02 | PONG pending |
+| ag.opus | claude-opus-5-5-high | high | 2026-12-02 | PONG pending |
