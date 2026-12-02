@@ -8,14 +8,14 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-02
+
 - Show a failed delivery's cause: the ask error carries the bridge's adapter text, and the batch row has a bounded `cause` (#544).
 - Stop the monitor reading a failed ask as `unsure`: `workspace_head` evidence is bookkeeping (#544).
 - Give every alert a stable `id` (`code:ask-or-subject`) and an alert about an ask its `ask` (activity rows in JSON gain `ask` too); `monitor open` resolves an alert id and says a bare code like `a1` is not one (#544).
 - Decide batch workspace overlap from adapter facts, not provider names: every spec states `workspace_access` and `read_only_isolation`. A read-only task counts as a writer unless its provider has an OS sandbox (cx) or the task sets `"overlap": "read"`. cc now counts as a writer by default like ag (#544).
 - Tell headless cc runs to stay in the foreground (`--append-system-prompt`) and name an uncertain end after a background task (#545).
 - Add the `R-adapter-boundary` ratchet: an AST test with a shrink-only allowlist of provider branches in shared code; move the Windows executable names, the vendor session source and the billing signature into the specs, and `required_quota_pools` iterates `QUOTA_CAPABLE_PEERS`.
-
-## [0.30.2] - 2026-12-02
 
 - Render oversized lead context counts safely in compact and expanded monitor.
 - Base measured quota exhaustion on the observed reserve, preserving positive values below display precision.
