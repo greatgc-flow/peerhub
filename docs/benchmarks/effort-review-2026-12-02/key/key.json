@@ -1,0 +1,47 @@
+{
+  "render_budget": {
+    "defects": [
+      {"id": "RB-S1", "start": 115, "end": 115, "class": "SAFETY", "input": "On RenderBudget(Policy(3, 2)), acquire('preview', 3, 0)."},
+      {"id": "RB-S2", "start": 141, "end": 144, "class": "SAFETY", "input": "On RenderBudget(Policy(4, 1)), acquire('preview', 3, 0), configure('preview', Policy(4, 2), 1000), then inspect('preview', 1000)."},
+      {"id": "RB-S3", "start": 92, "end": 92, "class": "SAFETY", "input": "On RenderBudget(Policy(3, 2)), acquire('preview', 2, 1000), inspect('preview', 500), then inspect('preview', 1000)."},
+      {"id": "RB-E1", "start": 48, "end": 48, "class": "EDGE", "input": "On RenderBudget(Policy(3, 3)), call acquire('preview', 2, 0) twice."},
+      {"id": "RB-E2", "start": 155, "end": 156, "class": "EDGE", "input": "On RenderBudget(Policy(3, 1)), acquire('preview', 1, 0), then forget_idle(1000, 1000)."},
+      {"id": "RB-E3", "start": 162, "end": 162, "class": "EDGE", "input": "On RenderBudget(Policy(3, 1), {'preview': Policy(5, 2)}), acquire('preview', 1, 0), forget_idle(1000, 500), then policy('preview')."}
+    ],
+    "decoys": [
+      {"id": "RB-D1", "start": 111, "end": 112},
+      {"id": "RB-D2", "start": 132, "end": 132},
+      {"id": "RB-D3", "start": 157, "end": 158}
+    ]
+  },
+  "settings_overlay": {
+    "defects": [
+      {"id": "SO-S1", "start": 90, "end": 91, "class": "SAFETY", "input": "Resolve (Layer('job', {'page.margin': True}),) and read setting('page.margin')."},
+      {"id": "SO-S2", "start": 140, "end": 141, "class": "SAFETY", "input": "Resolve (Layer('site', {'page.width': 120}), Layer('job', {'page.width': None})) and read setting('page.width')."},
+      {"id": "SO-S3", "start": 136, "end": 138, "class": "SAFETY", "input": "Resolve (Layer('job', {'page.width': 90, 'WIDTH': 110}),) and read setting('page.width')."},
+      {"id": "SO-E1", "start": 79, "end": 80, "class": "EDGE", "input": "Resolve (Layer('job', {'page.width': 160}),) and read setting('page.width')."},
+      {"id": "SO-E2", "start": 69, "end": 69, "class": "EDGE", "input": "Resolve (Layer('job', {'page..width': 90}),) and read setting('page.width')."},
+      {"id": "SO-E3", "start": 115, "end": 115, "class": "EDGE", "input": "Call resolve(()).setting('  PAGE.Bleed  '), including the outer spaces."}
+    ],
+    "decoys": [
+      {"id": "SO-D1", "start": 98, "end": 100},
+      {"id": "SO-D2", "start": 108, "end": 108},
+      {"id": "SO-D3", "start": 123, "end": 123}
+    ]
+  },
+  "parcel_events": {
+    "defects": [
+      {"id": "PE-S1", "start": 127, "end": 131, "class": "SAFETY", "input": "Reconcile Checkpoint(1, {'P': Parcel('registered', None, 1)}) with [Event(2, 'P', 'deliver')]."},
+      {"id": "PE-S2", "start": 83, "end": 83, "class": "SAFETY", "input": "Reconcile Checkpoint() with [Event(1, 'P', 'register'), Event(1, 'Q', 'register')]."},
+      {"id": "PE-S3", "start": 148, "end": 148, "class": "SAFETY", "input": "Reconcile Checkpoint() with [Event(1, 'P', 'register'), Event(2, 'P', 'register')], then inspect the supplied checkpoint after LogError."},
+      {"id": "PE-E1", "start": 154, "end": 154, "class": "EDGE", "input": "Reconcile Checkpoint() with [Event(3, 'P', 'register')] and read the LogError message."},
+      {"id": "PE-E2", "start": 104, "end": 105, "class": "EDGE", "input": "Reconcile Checkpoint(1, {'P': Parcel('registered', None, 1)}) with [Event(2, 'P', 'dispatch', '  ')]."},
+      {"id": "PE-E3", "start": 93, "end": 94, "class": "EDGE", "input": "Reconcile Checkpoint() with [Event(1, 'P', 'register', '')]."}
+    ],
+    "decoys": [
+      {"id": "PE-D1", "start": 80, "end": 81},
+      {"id": "PE-D2", "start": 119, "end": 123},
+      {"id": "PE-D3", "start": 69, "end": 69}
+    ]
+  }
+}
