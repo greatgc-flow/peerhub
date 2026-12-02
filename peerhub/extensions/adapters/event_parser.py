@@ -393,14 +393,18 @@ class IncrementalEventParser:
             if ev_type == "thread.started":
                 self.cx_candidate_thread_id = common.session_id(event.get("thread_id"))
             elif ev_type in ("turn.failed", "error"):
-                self.cx_errors.append(str(ev_type))
                 msg = event.get("message")
                 if not msg and isinstance(event.get("error"), dict):
                     msg = cast("dict[str, Any]", event["error"]).get("message")
+                # A retry notice (the provider's own spec decides) is progress, not a failure: only a later failure or a
+                # missing completion makes the run fail; the failure inside it is still read as a possible refusal.
+                notice = self._spec.retry_notice(msg) if ev_type == "error" and self._spec is not None and isinstance(msg, str) else None
+                if notice is None:
+                    self.cx_errors.append(str(ev_type))
                 if isinstance(msg, str):
                     if msg.strip():
                         self.terminal_error_summary = msg.strip()
-                    r = common.classify_refusal_text(msg)
+                    r = common.classify_refusal_text(msg if notice is None else notice)
                     if r is not None and not self.has_tool_calls and not self.refusal_event:
                         self.refusal_event = r
             elif ev_type == "item.completed":

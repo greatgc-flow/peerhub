@@ -1,0 +1,288 @@
+"""2026-12-02: every error class the shared store recorded, fed (sanitised, neutral) through the adapter path.
+
+A refusal before any work settles as NOT_EXECUTED with a precise reason; a transport break or a content stop carries
+its cause instead of "unparseable <peer> output"; a prespawn probe failure names the cause and the way out.
+Texts are the recorded provider texts with paths, ids and account names replaced.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, ag_transport, common
+from peerhub.extensions.adapters.common import classify_refusal_text
+from peerhub.extensions.adapters.process import decode_stderr
+from tests.communication.adapters.test_ag_stdin_stream import (CID, QUOTA_AFTER_TOOL, REAL_DETECT, Kit, Probes, _events, _nd,
+                                                                _quota_in_step_only, _with_status)
+from tests.communication.test_provider_refusal import AG_QUOTA_EXIT_3_OUTPUT as Q_STDERR
+from tests.communication.bridge_helpers import bseed
+from tests.communication.harness.bridge import BridgeHarness
+from tests.communication.helpers import STDIN_DRAIN
+
+PY = sys.executable
+
+
+@pytest.fixture(autouse=True)
+def _real_detection(monkeypatch):
+    monkeypatch.setattr(ag_transport, "_detect_ag_transport", REAL_DETECT)
+    monkeypatch.setattr(ag_transport, "probe_timeout_factor", lambda: 1.0)
+
+
+def _jsonl(*events: dict) -> str:
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def _cli(root: Path, kind: str, stdout: str, stderr: str | bytes = "", exit_code: int = 1) -> CliRuntimeTarget:
+    root.mkdir(parents=True, exist_ok=True)
+    out, err = stdout.encode("utf-8"), stderr.encode("utf-8") if isinstance(stderr, str) else stderr
+    (root / "provider.py").write_text(
+        STDIN_DRAIN + f"sys.stdout.buffer.write({out!r})\nsys.stderr.buffer.write({err!r})\nsys.exit({exit_code})\n",
+        encoding="utf-8", newline="\n")
+    return CliRuntimeTarget(kind, root, command=[PY, str(root / "provider.py")], timeout_s=15, writable=False)
+
+
+def _cycle(tmp_path: Path, target):
+    harness = BridgeHarness(tmp_path / "ws")
+    bseed(harness)
+    result = harness.delivery_cycle("b", "s", target)
+    return result, result.detail or {}
+
+
+def _error(detail: dict) -> str:
+    return str(detail.get("error", ""))
+
+
+# ---- recorded texts ---------------------------------------------------------------------------------------------
+CX_BREAK = ("stream disconnected before completion: An error occurred while processing your request. You can retry your "
+            "request, or contact us through our help center at help.openai.com if the error persists.")
+CX_RECONNECT = f"Reconnecting... 2/5 ({CX_BREAK})"
+CX_CAPACITY = "Reconnecting... 3/5 (Selected model is at capacity. Please try a different model.)"
+CX_UNSUPPORTED = "The 'gpt-6.9-astra' model is not supported when using Codex with a ChatGPT account."
+CX_USAGE = ("You’ve hit your usage limit. Upgrade to Pro (https://example.test/plans), visit https://example.test/credits "
+            "to purchase more credits or try again at 4:16 PM.")
+CX_HEAD = [{"type": "thread.started", "thread_id": "t1"}, {"type": "turn.started"}]
+CX_DONE = [{"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "OK"}},
+           {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}]
+CX_TOOL = {"type": "item.started", "item": {"id": "i0", "type": "command_execution", "command": "echo x", "status": "in_progress"}}
+
+
+def _err(message: str) -> dict:
+    return {"type": "error", "message": message}
+
+
+def _failed(message: str) -> dict:
+    return {"type": "turn.failed", "error": {"message": message}}
+
+
+def _cc(text: str, *before: dict) -> str:
+    init = {"type": "system", "subtype": "init", "cwd": "<path>", "session_id": "s1", "tools": ["Bash"]}
+    return _jsonl(init, *before,
+                  {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}, "error": "rate_limit"},
+                  {"type": "result", "subtype": "success", "is_error": True, "result": text, "session_id": "s1"})
+
+
+CC_TOOL = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}
+
+REFUSED = [  # (id, kind, stdout, stderr, expected reason, expected reset_time)
+    ("cx_model_at_capacity", "cx", _jsonl(*CX_HEAD, _err(CX_CAPACITY)), "", "model_capacity", None),
+    ("cx_model_not_supported_for_the_account", "cx", _jsonl(
+        {"type": "thread.started", "thread_id": "t1"},
+        {"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": "Model metadata for `gpt-6.9-astra` not found. Defaulting to fallback metadata."}},
+        {"type": "turn.started"}, _err(CX_UNSUPPORTED), _failed(CX_UNSUPPORTED)), "", "invalid_model", None),
+    ("cx_usage_limit_with_worker_noise", "cx", _jsonl(*CX_HEAD, _err(CX_USAGE), _failed(CX_USAGE)),
+     "2026-10-23T06:34:56.794638Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed\n", "usage_limit", "4:16 PM"),
+    ("cc_account_rate_limit", "cc", _cc("API Error: This request would exceed your account's rate limit. Please try again later."), "", "usage_limit", None),
+    ("cc_monthly_spend_limit", "cc", _cc("You've hit your monthly spend limit · raise it at https://example.test/limits · your weekly limit resets Nov 17, 10pm (Asia/Seoul)"), "", "usage_limit", None),
+    ("cc_weekly_limit", "cc", _cc("You've hit your weekly limit · resets Nov 17, 10pm (Asia/Seoul)"), "", "usage_limit", None),
+    ("cc_model_limit", "cc", _cc("You've reached your Fable limit. Switch to another model, or manage usage credits at https://example.test/credits to continue."), "", "usage_limit", None),
+]
+
+
+@pytest.mark.parametrize("name,kind,stdout,stderr,reason,reset", REFUSED, ids=[row[0] for row in REFUSED])
+def test_a_refusal_before_any_work_settles_as_not_executed_with_its_reason(tmp_path, name, kind, stdout, stderr, reason, reset):
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "p", kind, stdout, stderr))
+    assert (result.status, result.certainty) == ("not_executed", "STARTED")
+    assert (detail["task_outcome"], detail["reason"], detail.get("reset_time")) == ("NOT_EXECUTED", reason, reset)
+
+
+@pytest.mark.parametrize("kind,stdout", [
+    ("cx", _jsonl(*CX_HEAD, CX_TOOL, _err(CX_CAPACITY))),
+    ("cx", _jsonl(*CX_HEAD, CX_TOOL, _err(CX_UNSUPPORTED))),
+    ("cc", _cc("API Error: This request would exceed your account's rate limit. Please try again later.", CC_TOOL)),
+], ids=["capacity_after_tool", "unsupported_after_tool", "rate_limit_after_tool"])
+def test_a_refusal_text_after_a_tool_step_stays_uncertain(tmp_path, kind, stdout):
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "p", kind, stdout))
+    assert result.status == "uncertain" and "reason" not in detail
+
+
+# ---- transport breaks and content stops ---------------------------------------------------------------------------
+def test_a_cx_reconnect_notice_that_ends_the_run_names_the_broken_connection(tmp_path):
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "p", "cx", _jsonl(*CX_HEAD, _err(CX_RECONNECT)), exit_code=0))
+    assert result.status == "uncertain"
+    assert _error(detail).startswith("cx stopped: the provider connection broke and cx was still reconnecting at attempt 2 of 5 (provider text: Reconnecting... 2/5")
+    assert "unparseable" not in _error(detail)
+
+
+def test_a_cx_run_that_completes_after_a_reconnect_notice_is_delivered(tmp_path):
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "p", "cx", _jsonl(*CX_HEAD, _err(CX_RECONNECT), *CX_DONE), exit_code=0))
+    assert (result.status, result.certainty) == ("delivered", "TERMINAL") and "error" not in detail
+
+
+def test_a_cx_run_that_fails_after_a_reconnect_notice_still_fails(tmp_path):
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "p", "cx", _jsonl(*CX_HEAD, _err(CX_RECONNECT), _failed(CX_BREAK)), exit_code=1))
+    assert result.status == "uncertain"
+    assert _error(detail).startswith("cx exited 1 (the provider connection broke before the reply completed): ")
+
+
+def test_the_cx_spec_reads_a_retry_notice_and_nothing_else():
+    cx = SPECS["cx"]
+    assert cx.retry_notice(CX_RECONNECT) == CX_BREAK
+    assert cx.retry_notice("Reconnecting... 5/5") == ""
+    assert cx.retry_notice(CX_BREAK) is None and cx.retry_notice(CX_UNSUPPORTED) is None
+    assert cx.stop_cause(CX_UNSUPPORTED) is None and cx.stop_cause("") is None
+
+
+AG_STOPS = {
+    "token_limit": ("Your previous response was cut off because it exceeded the output token limit\nPlease continue from where you left off, "
+                    "keeping your response shorter\nRetries remaining: 3", "the model's output token limit cut the reply off"),
+    "interrupted": ("The stream was interrupted. Please continue the task you were working on.", "the provider stream was interrupted"),
+    "safety": ("Your previous response was blocked by content safety filters: The model output could not be generated. This output contains "
+               "sensitive words that violate the provider's prohibited use policy", "the provider's content safety filter blocked the reply"),
+}
+GOAWAY = ('error: agent executor error: generating and executing: stream reading error: http2: server sent GOAWAY and closed the connection; '
+          'LastStreamID=27, ErrCode=NO_ERROR, debug="server_shutting_down"\nAGY_ERROR: {"short_error":"agent executor error"}\n')
+GOAWAY_CAUSE = "the provider closed the connection with an http2 GOAWAY"
+
+
+@pytest.mark.parametrize("key", list(AG_STOPS))
+def test_an_ag_error_object_names_why_the_reply_stopped(tmp_path, key):
+    text, cause = AG_STOPS[key]
+    kit = Kit(tmp_path)
+    result, detail = _cycle(tmp_path, kit.replay(json.dumps({"error": text, "conversation_id": "c1"}), stream=False, writable=False))
+    assert result.status == "uncertain"
+    assert _error(detail).startswith(f"ag stopped: {cause} (provider text: ")
+    assert "unparseable" not in _error(detail)
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["stream", "argv"])
+def test_an_ag_http2_goaway_exit_names_the_closed_connection(tmp_path, stream):
+    result, detail = _cycle(tmp_path, Kit(tmp_path).replay("", exit_code=3, stderr=GOAWAY, stream=stream, writable=False))
+    assert result.status == "uncertain"
+    assert _error(detail).startswith(f"ag exited 3 ({GOAWAY_CAUSE}): error: agent executor error")
+
+
+@pytest.mark.parametrize("key", list(AG_STOPS))
+def test_an_ag_stream_terminal_error_names_why_the_reply_stopped(tmp_path, key):
+    text, cause = AG_STOPS[key]
+    stdout = _nd([_events()[0], {"event": "result", "result": {"conversation_id": CID, "status": "ERROR", "error": text}}])
+    result, detail = _cycle(tmp_path, Kit(tmp_path).replay(stdout, stream=True, writable=False, exit_code=0))
+    assert (result.status, _error(detail)) == ("uncertain", f"ag stream result ERROR ({cause}) (exit 0); stderr: ")
+
+
+# ---- ag quota on stderr -------------------------------------------------------------------------------------------
+QUOTA3 = ("error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. "
+          "Resets in 1h4m55s. (response may be truncated)\nAGY_ERROR: {\"short_error\":\"RESOURCE_EXHAUSTED (code 429): Third-party quota reached.\"}\n")
+QUOTA_EXIT3 = ("error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h28m24s.\n"
+               "AGY_ERROR: {\"short_error\":\"RESOURCE_EXHAUSTED (code 429): Individual quota reached.\"}\n")
+NO_MESSAGE_ERROR = _nd([_events()[0], {"event": "result", "result": {"conversation_id": CID, "status": "ERROR"}}])
+
+
+@pytest.mark.parametrize("stdout,stderr,exit_code,reset", [
+    (NO_MESSAGE_ERROR, QUOTA3, 0, "1h4m55s"),  # the recorded `ag stream result ERROR (exit 0); stderr: error: Third-party quota reached`
+    (_with_status("ERROR"), Q_STDERR, 3, "20h9m47s"),  # was test_19 d: a terminal ERROR that names no limit
+    (_quota_in_step_only(), Q_STDERR, 3, "20h9m47s"),  # was test_19 c: the limit text only in a step, never read from there
+], ids=["third_party_exit_0", "error_without_limit", "limit_only_in_a_step"])
+def test_an_ag_stream_error_without_a_limit_takes_it_from_the_first_stderr_line(tmp_path, stdout, stderr, exit_code, reset):
+    result, detail = _cycle(tmp_path, Kit(tmp_path).replay(stdout, exit_code=exit_code, stderr=stderr, stream=True, writable=False))
+    assert (result.status, detail["reason"], detail["reset_time"]) == ("not_executed", "quota_exhausted", reset)
+
+
+def test_an_ag_stream_that_never_opened_a_conversation_and_exits_on_a_quota_is_not_executed(tmp_path):
+    result, detail = _cycle(tmp_path, Kit(tmp_path).replay("", exit_code=3, stderr=QUOTA_EXIT3, stream=True, writable=False))
+    assert (result.status, detail["reason"], detail["reset_time"]) == ("not_executed", "quota_exhausted", "3h28m24s")
+
+
+@pytest.mark.parametrize("name,stdout,stderr,exit_code,stream", [
+    ("argv_empty_stdout_proves_nothing", "", QUOTA_EXIT3, 3, False),  # #512: agy prints JSON only at the end
+    ("stream_exit_zero", "", QUOTA_EXIT3, 0, True),
+    ("limit_not_on_the_first_line", "", "warning: retrying\n" + QUOTA_EXIT3, 3, True),
+    ("a_tool_step_ran", QUOTA_AFTER_TOOL, QUOTA3, 0, True),
+    ("a_conversation_began", _nd([_events()[0]]), QUOTA_EXIT3, 3, True),
+])
+def test_an_ag_limit_on_stderr_stays_uncertain_without_proof_of_no_work(tmp_path, name, stdout, stderr, exit_code, stream):
+    result, detail = _cycle(tmp_path, Kit(tmp_path).replay(stdout, exit_code=exit_code, stderr=stderr, stream=stream, writable=False))
+    assert result.status == "uncertain" and detail.get("reason") is None
+
+
+# ---- the shared classifier ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("text,reason", [
+    ("API Error: This request would exceed your account's rate limit. Please try again later.", "usage_limit"),
+    ("You've hit your monthly spend limit · raise it at https://example.test/limits", "usage_limit"),
+    ("You've reached your Fable limit. Switch to another model, or manage usage credits at https://example.test/credits", "usage_limit"),
+    ("You've hit your weekly limit · resets Nov 17, 10pm (Asia/Seoul)", "usage_limit"),
+    (CX_UNSUPPORTED, "invalid_model"),
+    ("Selected model is at capacity. Please try a different model.", "model_capacity"),
+    ("error: Third-party quota reached. Please switch to Gemini models. Resets in 1h4m55s.", "quota_exhausted"),
+])
+def test_the_recorded_refusal_texts_classify(text, reason):
+    found = classify_refusal_text(text)
+    assert found is not None and found["reason"] == reason
+
+
+@pytest.mark.parametrize("text", [
+    CX_BREAK, GOAWAY, AG_STOPS["interrupted"][0], "You've hit the ground running", "The model is not supported by this tool",
+    "Please select a model that is at capacity planning", "unrelated error: Selected model is at capacity",
+])
+def test_transport_breaks_and_unrelated_text_are_not_refusals(text):
+    assert classify_refusal_text(text) is None
+
+
+# ---- stderr in the OS code page ------------------------------------------------------------------------------------
+KO_MESSAGE = "'\"<path>\"'은(는) 내부 또는 외부 명령, 실행할 수 있는 프로그램, 또는\r\n배치 파일이 아닙니다.\r\n"
+
+
+def test_console_text_in_the_oem_code_page_is_decoded_readably():
+    assert decode_stderr(KO_MESSAGE.encode("cp949"), fallback_encoding="cp949") == KO_MESSAGE
+    assert "�" in KO_MESSAGE.encode("cp949").decode("utf-8", "replace")  # what a plain UTF-8 decode made of it
+
+
+def _oem_code_page() -> int:
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+    return int(ctypes.windll.kernel32.GetOEMCP())  # type: ignore[attr-defined]
+
+
+@pytest.mark.skipif(_oem_code_page() != 949, reason="needs a Korean OEM code page host")
+def test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text(tmp_path):
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "p", "cc", "", KO_MESSAGE.encode("cp949")))
+    assert result.status == "uncertain" and "�" not in _error(detail) and "은(는)" in _error(detail)
+
+
+# ---- prespawn: agy stdin probe ------------------------------------------------------------------------------------
+def test_a_slow_agy_probe_names_the_timeout_and_the_way_out(monkeypatch, tmp_path):
+    monkeypatch.setattr(common, "probe_cli", Probes(fail=("--version", "timed_out")))
+    undetermined = ag_transport._probe_transport(["agy"], {}, str(tmp_path), None)
+    assert undetermined.transport == "undetermined"
+    assert undetermined.error == (
+        "cannot determine agy stdin support: --version timed_out (no answer within 10 s); agy is slow or hung: retry when the "
+        "machine is less busy, or set PEERHUB_AG_TRANSPORT=argv to skip detection")
+
+
+def test_a_missing_workspace_is_reported_before_agy_is_probed(monkeypatch, tmp_path):
+    probes = Probes()
+    monkeypatch.setattr(common, "probe_cli", probes)
+    decision = ag_transport.select_transport(lambda: ["agy"], {}, str(tmp_path / "gone"), "agy")
+    assert decision.transport == "undetermined"
+    assert decision.error == f"cannot determine agy stdin support: {common.WORKSPACE_NOT_A_DIRECTORY}"
+    assert "not a directory" in decision.error and "NotADirectoryError" not in decision.error and probes.calls == []
+
+
+def test_a_cx_launch_in_a_missing_workspace_says_what_to_check(tmp_path):
+    target = CliRuntimeTarget("cx", tmp_path / "gone", command=[PY, "-c", "pass"], timeout_s=15)
+    result, detail = _cycle(tmp_path, target)
+    assert result.status == "failed_not_started"
+    assert _error(detail) == common.WORKSPACE_NOT_A_DIRECTORY

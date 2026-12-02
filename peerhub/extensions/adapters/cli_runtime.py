@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
-
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -322,7 +321,7 @@ class CliRuntimeTarget:
                                 f"(catch-up history is never truncated silently; lower the catch-up budget)")
         san = self._san.with_prompt(prompt)
         if not Path(self._workspace).is_dir():
-            raise PrespawnError("workspace is not a directory")
+            raise PrespawnError(common.WORKSPACE_NOT_A_DIRECTORY)
         base = self._base()
         if base is None:
             raise PrespawnError(common.executable_not_found(self._spec.binary))
@@ -497,11 +496,12 @@ class CliRuntimeTarget:
 
         if res.returncode != 0:
             excerpt = common.provider_excerpt(res.stderr or res.stdout, san)
+            cause = self._spec.stop_cause(parser.terminal_error_summary or "") or self._spec.stop_cause(excerpt)
             if parser.terminal_error_summary:
                 term_err = common.provider_text(parser.terminal_error_summary, san, common.TERMINAL_SUMMARY_CHARS)
                 if term_err and term_err not in excerpt:
                     excerpt = common.provider_text(f"{term_err} | {excerpt}" if excerpt else term_err, san, common.EXCERPT_CHARS)
-            raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}: " + excerpt + background,
+            raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}{f' ({cause})' if cause else ''}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed)
         try:
             if res.stdout_truncated or parser.truncated or parser.oversized_count > 0:
@@ -516,6 +516,10 @@ class CliRuntimeTarget:
             err_msg = str(e)
             if parser.terminal_error_summary:
                 term_err = common.provider_text(parser.terminal_error_summary, san, common.TERMINAL_SUMMARY_CHARS)
+                cause = self._spec.stop_cause(parser.terminal_error_summary)
+                if cause:  # a transport break or a content stop is a precise cause, not unparseable output
+                    raise RuntimeTargetError(common.provider_text(f"{self.runtime_kind} stopped: {cause} (provider text: {term_err}){background}",
+                                                                  san, common.EXCERPT_CHARS)) from e
                 if term_err and term_err not in err_msg:
                     err_msg = f"{err_msg} ({term_err})"
             raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}{background}", common.EXCERPT_CHARS)) from e

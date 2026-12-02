@@ -19,6 +19,25 @@ READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
 
 
+# Provider-reported stops of a turn that are neither a refusal nor garbage: a transport break or a content stop
+# (recorded 2026-12: http2 GOAWAY, "The stream was interrupted", the output token limit, the safety filter).
+_STOP_CAUSES = (
+    (re.compile(r"GOAWAY|server_shutting_down", re.IGNORECASE), "the provider closed the connection with an http2 GOAWAY"),
+    (re.compile(r"stream\s+was\s+interrupted|stream\s+reading\s+error", re.IGNORECASE), "the provider stream was interrupted"),
+    (re.compile(r"exceeded\s+the\s+output\s+token\s+limit", re.IGNORECASE), "the model's output token limit cut the reply off"),
+    (re.compile(r"blocked\s+by\s+content\s+safety\s+filters?", re.IGNORECASE), "the provider's content safety filter blocked the reply"),
+)
+
+
+def stop_cause(text: str) -> str | None:
+    return next((cause for pattern, cause in _STOP_CAUSES if pattern.search(text)), None)
+
+
+def _cause_part(text: str) -> str:
+    cause = stop_cause(text)
+    return f" ({cause})" if cause else ""
+
+
 class AgSpec(common.ProviderSpec):
     can_resume = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
@@ -55,6 +74,9 @@ class AgSpec(common.ProviderSpec):
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         return invalid_model_before_work(res, model)
+
+    def stop_cause(self, text: str) -> str | None:
+        return stop_cause(text)
 
     def parse(self, stdout: str) -> str:
         try:
@@ -507,6 +529,11 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     if res.stdout_truncated:
         return None
     term = terminal_result(res.stdout)
+    if term["observation"] == "absent" and term["reason"] == "no_output":
+        # No event at all: agy never opened a conversation, so no tool ran; a nonzero exit whose first stderr line is a
+        # limit is the refusal (the argv transport never reaches here: its empty stdout proves nothing, #512).
+        match = stderr_quota(res.stderr) if res.returncode else None
+        return None if match is None else _quota_refusal(match, san)
     if term["observation"] != "complete" or term["status"] == "SUCCESS" or term["validation"] is not None:
         return None
     steps = parse_ag_stream_json(res.stdout.decode("utf-8"))["steps"]
@@ -515,12 +542,27 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
         return None
     terminal = json.loads(term["terminal_line"])
     errors = {key: value for key, value in cast(dict[str, Any], terminal["result"]).items() if key != "response"}
-    match = terminal_quota(json.dumps({**terminal, "result": errors}))
-    if match is None:
-        return None
+    match = terminal_quota(json.dumps({**terminal, "result": errors})) or stderr_quota(res.stderr)
+    return None if match is None else _quota_refusal(match, san)
+
+
+def _quota_refusal(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
     reset = san.clean(match.reset_time) if match.reset_time else None
     trusted = reset is not None and len(reset) <= REFUSAL_RESET_CHARS and _RESET_VALUE.fullmatch(reset) is not None
     return {"reason": match.reason, "reset_time": reset if trusted else None, "message": _AG_LIMIT_SUMMARY[match.reason]}
+
+
+def stderr_quota(stderr: bytes) -> QuotaMatch | None:
+    """The limit the FIRST non-blank stderr line states (`error: Third-party quota reached ... Resets in 1h4m55s`), else None.
+
+    agy repeats a quota error on stderr and may leave the terminal event without a message; like the invalid-model
+    refusal, only the first line counts (a prompt or a tool output never reaches the start of agy's own stderr)."""
+    first = next((line.strip() for line in decode_stderr(stderr).split("\n") if line.strip()), "")
+    refusal = common.classify_refusal_text(first) if first else None
+    if refusal is None or refusal["reason"] not in ("quota_exhausted", "usage_limit"):
+        return None
+    m = common.reset_match(first)
+    return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, first)
 
 
 # #536: agy rejects an unknown `--model` while it validates its arguments, before it opens a conversation: exit 1,
@@ -582,12 +624,17 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
         raise fail(f"ag stream invalid ({term['reason']})" + tail)
     if term["observation"] == "absent":
         if rc != 0:
-            raise fail(f"ag exited {rc}: " + common.provider_excerpt(res.stderr, san))
+            excerpt = common.provider_excerpt(res.stderr, san)
+            raise fail(f"ag exited {rc}{_cause_part(excerpt)}: " + excerpt)
         raise fail(f"ag stream incomplete ({term['reason']})" + tail)
     status = term["status"]
     if status != "SUCCESS":
-        match = terminal_quota(term["terminal_line"])
-        raise fail(f"ag stream result {status}" + tail if match is None else _ag_quota_error(match, status, rc, san))
+        match = terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
+        if match is not None:
+            raise fail(_ag_quota_error(match, status, rc, san))
+        terminal = json.loads(term["terminal_line"])
+        errors = {key: value for key, value in terminal["result"].items() if key != "response"}  # never the reply text
+        raise fail(f"ag stream result {status}{_cause_part(json.dumps(errors) + ' ' + flat)}" + tail)
     if rc != 0:
         raise fail(f"ag stream SUCCESS but exited {rc}; stderr: {flat}")
     if res.stdin_state != "complete":

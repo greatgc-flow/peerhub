@@ -13,6 +13,7 @@ from peerhub.extensions.adapters.sanitize import Sanitizer
 MAX_PROMPT_BYTES = 1_000_000
 EXCERPT_CHARS = 300
 TERMINAL_SUMMARY_CHARS = 200  # a provider's decoded terminal-error summary, before it joins an excerpt or a parse error
+WORKSPACE_NOT_A_DIRECTORY = "workspace is not a directory (the workspace path was removed, moved or names a file)"
 SETUP_HINT = "(peerhub explain setup)"  # the lesson `setup`: what each peer needs, the official page and the check (#385)
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
@@ -72,6 +73,16 @@ class ProviderSpec:
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         """A provider refusal of the launch itself that proves no work began (`reason`, `reset_time`, `message`),
         decided from the exited process alone; None when the output does not prove it (#536)."""
+        return None
+
+    def retry_notice(self, message: str) -> str | None:
+        """The provider's own text inside a retry notice (an error event that says the run goes on and may still
+        complete), else None. Such a notice is neither a failure nor a completed run."""
+        return None
+
+    def stop_cause(self, text: str) -> str | None:
+        """A short, precise cause when provider-reported error text says the reply stopped: a transport break or a
+        content stop (no `: ` inside, the caller puts it before the provider's own text). None when it says neither."""
         return None
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
@@ -154,7 +165,7 @@ def extract_reset_time(text: str) -> str | None:
 
 def classify_refusal_text(text: str) -> dict[str, Any] | None:
     """Classify an explicit provider error field, never response or arbitrary log text."""
-    text = re.sub(r"^error:\s*", "", text.strip(), flags=re.IGNORECASE)
+    text = re.sub(r"^(?:(?:api\s+)?error:\s*)+", "", text.strip(), flags=re.IGNORECASE)
     # 1. Quota / resource exhausted
     if re.match(r"(?:(?:Individual|Third-party)\s+quota\s+reached|RESOURCE_EXHAUSTED)\b", text, re.IGNORECASE):
         reset = extract_reset_time(text)
@@ -164,7 +175,7 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
             "message": "Individual quota reached / resource exhausted",
         }
     # 2. Usage limit / rate limit (handles both ASCII and curly apostrophes)
-    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+hit\s+your\s+(?:(?:\w+|\d+-hour)\s+)?limit|(?:\d+-hour|weekly|session)\s+limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
+    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+(?:hit|reached)\s+your\s+(?:[\w-]+\s+){0,2}limit|(?:\d+-hour|weekly|session)\s+limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|this\s+request\s+would\s+exceed\s+your\s+(?:account['’]s\s+)?rate\s+limit|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
         reset = extract_reset_time(text)
         return {
             "reason": "usage_limit",
@@ -172,11 +183,19 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
             "message": "usage limit reached",
         }
     # 3. Invalid model selection
-    if re.match(r"(?:invalid\s+model\s+selection|model\s+.*?\s+is\s+not\s+recognized|model_not_found|model\s+.*?\s+does\s+not\s+exist)\b", text, re.IGNORECASE):
+    if re.match(r"(?:invalid\s+model\s+selection|model\s+.*?\s+is\s+not\s+recognized|model_not_found|model\s+.*?\s+does\s+not\s+exist"
+                r"|the\s+['\"`][^'\"`]+['\"`]\s+model\s+is\s+not\s+supported)\b", text, re.IGNORECASE):
         return {
             "reason": "invalid_model",
             "reset_time": None,
             "message": "invalid model selection",
+        }
+    # 3b. The chosen model is at capacity: nothing about the account or the model id is wrong; retry later or pick another
+    if re.match(r"selected\s+model\s+is\s+at\s+capacity\b", text, re.IGNORECASE):
+        return {
+            "reason": "model_capacity",
+            "reset_time": None,
+            "message": "model at capacity",
         }
     # 4. Auth failure
     if re.match(r"authentication_error\b|UNAUTHENTICATED\b|auth\s+failure\b|authentication\s+required\b|Please\s+run\s+`agy\s+login`|login\s+required\b|invalid\s+api\s+key\b|API\s+key\s+not\s+found\b", text, re.IGNORECASE):

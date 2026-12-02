@@ -19,7 +19,8 @@ claude.cmd -p - --output-format stream-json --verbose [--model MODEL] [--effort 
 ```
 
 `NOTE` (`cc.HEADLESS_NOTE`) tells the run that nothing wakes it after its turn ends: run every command in the foreground and
-never use `run_in_background` (#545). Verified with `claude --help` (2.1.x): there is no flag that withholds background tasks
+never use `run_in_background` (#545), and that the working directory is already the workspace, so no command starts with `cd`
+(a compound command does not match an allow rule and is denied; about 100 such denials in 3 days, 2026-12-02). Verified with `claude --help` (2.1.x): there is no flag that withholds background tasks
 (`--bg` starts a background session) and `--disallowedTools` cannot deny the `run_in_background` parameter of Bash, so the
 rule travels in the system prompt. When a run requested a background task (a `run_in_background: true` tool use or `Monitor`;
 the request is the evidence, it may have been denied) and then ends uncertain or failed (nonzero exit, either timeout, drain or

@@ -36,10 +36,16 @@ class AgTransport:
         return {"ag_transport": self.transport, "ag_transport_source": self.source, "ag_cli_version": self.version}
 
 
-def _probe_failure(probe: str, r: ProcessResult) -> str | None:
+_TIMEOUT_FLAGS = ("timed_out", "silence_timed_out", "drain_timed_out")
+
+
+def _probe_failure(probe: str, r: ProcessResult, timeout_s: float | None = None) -> str | None:
     # output_truncated covers stderr too: the help text is read from both streams.
     for flag in ("timed_out", "silence_timed_out", "aborted", "stdout_truncated", "output_truncated", "drain_timed_out"):
         if getattr(r, flag):
+            if flag in _TIMEOUT_FLAGS and timeout_s is not None:  # the cause and the way out, not a bare flag
+                return (f"{probe} {flag} (no answer within {timeout_s:g} s); agy is slow or hung: retry when the machine is "
+                        f"less busy, or set {AG_TRANSPORT_ENV}=argv to skip detection")
             return f"{probe} {flag}"
     return None if r.returncode == 0 else f"{probe} exit {r.returncode}"
 
@@ -215,13 +221,13 @@ def _probe_transport(base: list[str], env: Mapping[str, str], cwd: str,
         while True:
             if renew is not None:
                 renew()
+            timeout_s = _AG_PROBE_TIMEOUT_S * factor
             try:
-                r = common.probe_cli(base, [arg], env=env, cwd=cwd, timeout_s=_AG_PROBE_TIMEOUT_S * factor,
-                                     max_bytes=DEFAULT_MAX_BYTES)
+                r = common.probe_cli(base, [arg], env=env, cwd=cwd, timeout_s=timeout_s, max_bytes=DEFAULT_MAX_BYTES)
             except SpawnFailure as e:
                 return f"{arg} could not start ({e})"
             if not retry or not (r.timed_out or r.silence_timed_out or r.drain_timed_out) or r.aborted:
-                return _probe_failure(arg, r) or r
+                return _probe_failure(arg, r, timeout_s) or r
             retry = False
             factor = max(factor, probe_timeout_factor())
 
@@ -254,6 +260,8 @@ def select_transport(resolve_command: Callable[[], list[str] | None], env: Mappi
         return AgTransport("argv", "env", None)
     if forced:
         return AgTransport("invalid_config", "env", None, f"{AG_TRANSPORT_ENV} must be unset, empty or 'argv'")
+    if not os.path.isdir(cwd):  # every probe runs there: agy's `--version` would "could not start (NotADirectoryError ...)"
+        return AgTransport("undetermined", "help", None, f"cannot determine agy stdin support: {common.WORKSPACE_NOT_A_DIRECTORY}")
     base = resolve_command()
     if base is None:
         return AgTransport("undetermined", "help", None, f"cannot determine agy stdin support: {common.executable_not_found(binary)}")

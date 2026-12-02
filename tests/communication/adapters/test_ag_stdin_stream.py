@@ -659,7 +659,8 @@ def test_15_deadline_and_silence_timeout_are_uncertain_and_bounded(kit, bridge_h
 
 # ---- 17-19: quota cases, truncation, S3 negatives
 
-@pytest.mark.parametrize("stdout", ["", _nd(_events()[:1])], ids=["no_output", "init_only"])
+# An empty stdout (no conversation at all) is a not_executed refusal since 2026-12-02: test_recorded_error_classes.py.
+@pytest.mark.parametrize("stdout", [_nd(_events()[:1])], ids=["init_only"])
 def test_17a_absent_terminal_with_nonzero_exit_classifies_stderr(kit, bridge_h, stdout):
     result = _cycle(bridge_h, kit.replay(stdout, exit_code=3, stderr=Q_STDERR))
     assert result.status == "uncertain"
@@ -811,8 +812,8 @@ def _quota_in_step_only() -> str:
 NEGATIVES = {
     "a_success_quotes_quota": (_success_quoting_quota(), 0, Q_STDERR, None),
     "b_error_without_quota": (_with_status("ERROR"), 0, "", "ag stream result ERROR (exit 0); stderr: "),
-    "c_quota_only_in_step": (_quota_in_step_only(), 3, Q_STDERR, f"ag stream result ERROR (exit 3); stderr: {_flat_q()}"),
-    "d_error_without_quota_with_q": (_with_status("ERROR"), 3, Q_STDERR, f"ag stream result ERROR (exit 3); stderr: {_flat_q()}"),
+    # c (quota only in a step) and d (ERROR without a quota, limit on stderr) are not_executed since 2026-12-02: the first
+    # stderr line states the limit and no tool step ran (test_recorded_error_classes.py).
     "e_event_after_result": (_nd([*_events(), _events()[3]]), 3, Q_STDERR,
                              f"ag stream invalid (event_after_result) (exit 3); stderr: {_flat_q()}"),
     "g_cut_mid_json": (_nd(_events()[:1]) + '{"event":"step_update","step_up\n', 3, Q_STDERR,
@@ -869,7 +870,6 @@ SCENARIOS = {
     "12_missing_result": _replayed(_nd(_events()[:1])),
     "13_interrupted": _replayed(_with_status("INTERRUPTED")),
     "15_deadline": lambda kit, monkeypatch: kit.target("hang", timeout_s=3.0),
-    "17a_absent_quota": _replayed("", 3, Q_STDERR),
     "17b_terminal_quota": _replayed(QUOTA_AFTER_TOOL, 3, Q_STDERR),
     "17c_success_exit_1": _replayed(RECORDED, 1, Q_STDERR),
     "18a_recorded": _replayed(RECORDED, max_bytes=512),

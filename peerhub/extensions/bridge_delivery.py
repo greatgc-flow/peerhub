@@ -317,7 +317,8 @@ class BridgeDelivery(BridgeSessions):
                 elif kind == "refusal":
                     refusal_payload = cast("dict[str, Any]", ev[1]) if len(ev) > 1 and isinstance(ev[1], dict) else {}
                     if (not started or refusal_payload.get("outcome") != "NOT_EXECUTED"
-                            or refusal_payload.get("reason") not in ("quota_exhausted", "usage_limit", "invalid_model", "auth_failure")):
+                            or refusal_payload.get("reason") not in ("quota_exhausted", "usage_limit", "invalid_model", "auth_failure",
+                                                           "model_capacity")):
                         raise RuntimeTargetError("invalid provider refusal evidence")
                     have_refusal = True
                     break

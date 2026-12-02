@@ -1,7 +1,22 @@
 """Codex CLI arguments and terminal output."""
 from __future__ import annotations
 
+import re
+from typing import Any, cast
+
 from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
+
+# codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
+# notice, not the end: the turn may still complete, and when it does not the failure inside is the cause.
+_RECONNECT = re.compile(r"Reconnecting\.\.\.\s+(\d+)\s*/\s*(\d+)(?:\s+\((.*?)\)?)?\s*$", re.DOTALL)
+_CONNECTION_BREAK = re.compile(r"stream\s+disconnected|connection\s+(?:reset|closed|lost)|error\s+sending\s+request", re.IGNORECASE)
+
+
+def _error_message(event: dict[str, Any]) -> str | None:
+    msg: Any = event.get("message")
+    if not msg and isinstance(event.get("error"), dict):
+        msg = cast("dict[str, Any]", event["error"]).get("message")
+    return msg if isinstance(msg, str) else None
 
 
 class CxSpec(ProviderSpec):
@@ -26,10 +41,23 @@ class CxSpec(ProviderSpec):
             a += ["-c", f"model_reasoning_effort={effort}"]
         return a + ["--json", "-"]
 
+    def retry_notice(self, message: str) -> str | None:
+        found = _RECONNECT.match(message.strip())
+        return None if found is None else (found.group(3) or "").strip()
+
+    def stop_cause(self, text: str) -> str | None:
+        found = _RECONNECT.match(text.strip())
+        if found is not None:
+            return f"the provider connection broke and cx was still reconnecting at attempt {found.group(1)} of {found.group(2)}"
+        return "the provider connection broke before the reply completed" if _CONNECTION_BREAK.search(text) else None
+
     def parse(self, stdout: str) -> str:
         events = json_lines(stdout)
         for e in events:
             if e.get("type") in ("turn.failed", "error"):
+                message = _error_message(e)
+                if e.get("type") == "error" and message is not None and self.retry_notice(message) is not None:
+                    continue  # a retry notice: only what follows decides
                 raise ValueError(f"cx reported {e.get('type')}")
         activity_indices = [
             i for i, e in enumerate(events)

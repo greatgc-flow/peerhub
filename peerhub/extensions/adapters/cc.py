@@ -10,7 +10,9 @@ from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_
 # deny the `run_in_background` parameter of Bash). Nothing re-invokes a headless run, so a lane that backgrounds a command
 # and "waits for the notification" ends its turn with the work undone. The launch states the rule in the system prompt.
 HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
-                 "never use run_in_background or wait for a background-task notification, and finish the work in this turn.")
+                 "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
+                 "The working directory is already the workspace: start no command with `cd`, because the allow rules "
+                 "deny a compound command.")
 BACKGROUND_CAUSE = "the run requested a background task (it may have been denied), and a headless turn cannot wait for one"
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 

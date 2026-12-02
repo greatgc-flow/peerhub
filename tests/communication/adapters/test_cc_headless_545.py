@@ -28,6 +28,9 @@ def test_every_headless_launch_carries_the_foreground_rule(writable):
         assert argv[-2:] == ["--append-system-prompt", cc.HEADLESS_NOTE]
         assert argv.count("--append-system-prompt") == 1
     assert "foreground" in cc.HEADLESS_NOTE and "run_in_background" in cc.HEADLESS_NOTE
+    # 2026-12-02: ~100 recorded denials were commands that began with `cd "<workspace>"` (a compound command is denied).
+    assert "already the workspace" in cc.HEADLESS_NOTE and "`cd`" in cc.HEADLESS_NOTE
+    assert not set('&|<>^%"\r\n\0!') & set(cc.HEADLESS_NOTE)  # a .cmd wrapper rejects these (process.check_argv)
 
 
 @pytest.mark.parametrize("event,expected", [

@@ -80,6 +80,13 @@ rollover. The stream may remain quota-blocked after reset: inspect partial edits
 and `peerhub diag health`, then follow uncertain-stream recovery before continuing
 new work on a new stream. Never blindly replay the original work.
 
+A quota or usage limit settles as `not_executed` when the stream proves no work began: a validated stream without a tool
+step whose terminal event, or else the first non-blank stderr line, states the limit, or a nonzero exit with no stdout at
+all (agy never opened a conversation). The argv transport prints JSON only at the end, so its empty stdout proves nothing
+and stays uncertain. A turn that stops on a transport break or a content stop (http2 GOAWAY, "The stream was
+interrupted", the output token limit, the safety filter) stays uncertain and names that cause first. `peerhub` reports a
+`--version` or `--help` probe that timed out with the wait and the way out (retry, or `PEERHUB_AG_TRANSPORT=argv`).
+
 ## Empty responses and denied tools
 
 PeerHub's `--writable` flag and agy's tool permissions are separate. Reviews and votes need no `--writable`:
