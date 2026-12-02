@@ -543,10 +543,10 @@ class CliRuntimeTarget:
         if not cleaned_response.strip():
             payload["empty_response"] = True
             payload["task_effects"] = "unverified"
-            denied = ag.denied_action_names(stdout_text) if self.runtime_kind == "ag" else []
-            if denied:
+        if self.runtime_kind == "ag":
+            if denied := ag.denied_action_names(stdout_text):
                 payload["denied_actions"] = denied
-        if self.runtime_kind == "cc":
+        elif self.runtime_kind == "cc":
             # Redact first, then cut to 120 chars; surfaced even with reply text so allow-rule mismatches are never silent (#303).
             # The incrementally parsed final result survives stdout truncation (the retained window may have evicted it).
             cc_denied = [san.clean(d, cc.CC_DENIAL_CHARS) for d in cc.cc_result_denials(parser.cc_results[-1] if parser.cc_results else None)]

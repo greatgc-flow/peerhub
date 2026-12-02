@@ -78,6 +78,9 @@ class AgSpec(common.ProviderSpec):
                            file_only: bool = False) -> frozenset[str]:
         return options - {"sandbox_read_only" if writable else "sandbox_writable"}
 
+    def normalize_denied_actions(self, items: list[object]) -> list[str]:
+        return sanitize_denied_action_names(items)
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
              add_dirs: tuple[str, ...] = ()) -> list[str]:
@@ -157,15 +160,30 @@ def denied_action_names(stdout: str) -> list[str]:
     stdout the stream transport builds from its validated terminal's `result.denied_actions` (agy 1.5.9, #371).
     No other key is searched, so events and mentions in text never count.
     """
-    names: list[str] = []
-    for obj in common.json_lines(stdout):
-        denied: Any = obj.get("denied_actions") if "event" not in obj else None
-        items: list[Any] = cast("list[Any]", denied) if isinstance(denied, list) else []
-        for item in items:
-            name: Any = cast("dict[str, Any]", item).get("action") if isinstance(item, dict) else None
-            if isinstance(name, str) and name and name not in names:
-                names.append(name)
-    return names
+    try:
+        obj = _mapping(json.loads(stdout))
+    except ValueError:
+        return []
+    denied = obj.get("denied_actions") if obj is not None and "event" not in obj else None
+    names: list[object] = []
+    if isinstance(denied, list):
+        for item in cast(list[object], denied):
+            action = _mapping(item)
+            if action is not None and "action" in action:
+                names.append(action["action"])
+    return sanitize_denied_action_names(names)
+
+
+def sanitize_denied_action_names(items: list[object]) -> list[str]:
+    """Keep bounded identifiers and collapse malformed names before storage or replay."""
+    names: dict[str, None] = {}
+    for name in items:
+        if (isinstance(name, str) and 0 < len(name) <= MAX_UNKNOWN_NAME_CHARS
+                and not name[0].isdigit() and _UNSAFE_NAME_CHAR.search(name) is None):
+            names[name] = None
+        else:
+            names["<other>"] = None
+    return list(names)
 
 
 def read_only_refusal(res: ProcessResult, saw_stdout: bool, writable: bool) -> dict[str, Any] | None:
@@ -187,6 +205,7 @@ STATES = frozenset(("ACTIVE", "DONE", "ERROR"))  # ERROR: a failed (e.g. auto-de
 RESULT_STATUSES = frozenset(("SUCCESS", "ERROR", "CANCELED", "INTERRUPTED", "INVALID"))
 MAX_UNKNOWN_NAMES = 5
 MAX_UNKNOWN_NAME_CHARS = 40
+_UNSAFE_NAME_CHAR = re.compile(r"[^a-z0-9_]")
 
 
 class _DuplicateJsonKey(ValueError):
@@ -452,7 +471,7 @@ def _unknown_step_types(events: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(step_type, str) and step_type not in STEP_TYPES and step_type not in names:
             names[step_type] = None
             if len(shown) < MAX_UNKNOWN_NAMES:
-                shown[re.sub(r"[^a-z0-9_]", "_", step_type[:MAX_UNKNOWN_NAME_CHARS])] = None
+                shown[_UNSAFE_NAME_CHAR.sub("_", step_type[:MAX_UNKNOWN_NAME_CHARS])] = None
     return {"unknown_step_types": list(shown), "unknown_step_type_count": len(names)}
 
 

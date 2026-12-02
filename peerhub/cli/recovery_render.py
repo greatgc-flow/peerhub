@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shlex
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -60,22 +61,32 @@ def get_guidance(
     stream_id: str | None = None,
     ag_command_denied: bool = False,
     ag_read_denied: bool = False,
+    ag_denied_actions: Sequence[str] = (),
 ) -> GuidanceEntry | None:
     """Retrieve guidance entry by guidance code or result label, optionally instantiated with execution context."""
     canonical = _RESULT_GUIDANCE_CODES.get(code, code)
     entry = REGISTRY.get(canonical)
     if entry is None:
         return None
-    if ag_command_denied and canonical == "ask_denied_empty":
+    if canonical == "ask_denied_empty" and (ag_command_denied or ag_read_denied or ag_denied_actions):
         step = entry.recover[0]
-        purpose = (f"{step['purpose']}. If the task needs file reads, omit shell fallbacks and say "
-                   '"use only your file read tool; if a file cannot be read, say so"')
-        entry = replace(entry, recover=[dict(step, purpose=purpose), *entry.recover[1:]])
-    if ag_read_denied and canonical == "ask_denied_empty":
-        step = entry.recover[0]
-        purpose = (f"{step['purpose']}. A file read was denied: a path outside the ask's workspace (-w, which must be "
-                   "under agy trustedWorkspaces) or a binary or very large file; run from the folder that holds the "
-                   "files or pass the needed text inline")
+        purpose = step["purpose"]
+        if not ag_read_denied or ag_command_denied:
+            purpose = "Start a new stream with the brief via --query-file and do not resume this stream"
+        if ag_command_denied:
+            purpose += (
+                ". The accept-edits mode does not approve shell commands, so commands need an agy allow rule. "
+                "Edits may already have landed. Check the workspace_changes and scope_breach in the receipt. "
+                "If the ask ran without `--writable`, agy was in plan mode: edits and commands are denied; "
+                "re-run with `--writable` only if the brief grants WRITE; commands also need an allow rule"
+            )
+        if ag_read_denied:
+            purpose += (
+                ". A file read was denied. Check that -w is under agy trustedWorkspaces and contains the file. "
+                "For binary or very large files, pass the needed text inline"
+            )
+        if ag_denied_actions:
+            purpose = f"Denied tool actions: {', '.join(ag_denied_actions)}. {purpose}"
         entry = replace(entry, recover=[dict(step, purpose=purpose), *entry.recover[1:]])
     return _instantiate_entry(entry, db_path=db_path, stream_id=stream_id)
 
@@ -87,10 +98,11 @@ def make_guidance_payload(
     stream_id: str | None = None,
     ag_command_denied: bool = False,
     ag_read_denied: bool = False,
+    ag_denied_actions: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Build additive top-level guidance dict for JSON responses."""
     entry = get_guidance(code, db_path=db_path, stream_id=stream_id, ag_command_denied=ag_command_denied,
-                         ag_read_denied=ag_read_denied)
+                         ag_read_denied=ag_read_denied, ag_denied_actions=ag_denied_actions)
     if entry is None:
         return {}
     first_recover = entry.recover[0] if entry.recover else None
