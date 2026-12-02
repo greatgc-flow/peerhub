@@ -16,7 +16,10 @@ records later measurements.
 | `ag` | `--mode plan`: answers and reads; edits and modifying commands wait for an approval a headless run never gives (#512) | `--mode accept-edits` | agy's mode and `permissions` rules, not an OS sandbox |
 | `ca`, `oa`, `ga` | text only: no tools, files or shell | not available | the API |
 
-Every cc run also gets `--append-system-prompt` with the headless foreground rule (#545; [cc adapter](adapters/cc.md)).
+Every cc run gets the foreground reminder (#545). PeerHub disables background tasks, auto memory, configured
+MCP connectors and slash commands in cc asks. It disables apps, plugins, browser use, computer use, image generation
+and tool suggestions in cx asks, and slash-command and skill expansion in ag asks.
+See the [cc](adapters/cc.md), [cx](adapters/cx.md) and [ag](adapters/ag.md) adapter references.
 
 Whatever the rules allow, a started ask can have effects. After a `--writable` ask, read its `workspace_changes`
 (#515). Every cc, cx and ag delivery process an ask starts gets `PEERHUB_PEER` and `PEERHUB_STREAM`, so your own hooks

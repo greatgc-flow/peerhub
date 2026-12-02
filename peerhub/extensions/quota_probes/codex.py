@@ -1,7 +1,6 @@
 """Codex app-server usage, reset-credit and account probes."""
 import json
 import math
-import os
 import re
 import subprocess
 import sys
@@ -112,7 +111,7 @@ def poll_codex_usage(
     clock_fn = clock if clock else (lambda: datetime.now(timezone.utc).timestamp())
     observed_at = int(clock_fn())
 
-    codex_cmd = common.real_command("cx", resolved_sys)
+    codex_cmd = common.launch_command("cx", resolved_sys)
     if not codex_cmd:
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl, peer="cx"),)
 
@@ -126,6 +125,7 @@ def poll_codex_usage(
             stderr=subprocess.DEVNULL,
             text=True,
             cwd=str(workspace_root),
+            env=common.launch_env("cx"),
             start_new_session=sys.platform != "win32",
         )
 
@@ -380,10 +380,10 @@ def poll_codex_account(*, clock: Optional[Callable[[], float]] = None, deadline_
     ref, source = common.CODEX_ACCOUNT_REF, "codex_app_server"
     observed_at = int((clock if clock else (lambda: datetime.now(timezone.utc).timestamp()))())
     resolved_sys = common.resolve_sys_dir(sys_dir)
-    command = common.real_command("cx", resolved_sys)
+    command = common.launch_command("cx", resolved_sys)
     if not command:
         return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
-    env = os.environ.copy()
+    env = common.launch_env("cx")
     proc = None
     try:
         try:

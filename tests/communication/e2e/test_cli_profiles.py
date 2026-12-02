@@ -29,7 +29,7 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
 
 
 def test_live_cli_check_advances_verified_cards():
-    assert PACKAGED["observed_versions"] == {"ag": "1.5.21", "cc": "2.1.334", "cx": "0.173.0"}
+    assert PACKAGED["observed_versions"] == {"ag": "1.5.22", "cc": "2.1.334", "cx": "0.173.0"}
     assert PACKAGED["observed_at"] == "2026-12-02"
     assert PACKAGED["defaults_revision"].partition(".")[0] == PACKAGED["observed_at"]
     for name, profile in PACKAGED["profiles"].items():

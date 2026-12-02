@@ -202,11 +202,11 @@ def poll_claude_usage(
     clock_fn = clock if clock else (lambda: datetime.now(timezone.utc).timestamp())
     observed_at = int(clock_fn())
 
-    claude_cmd = common.real_command("cc", resolved_sys)
+    claude_cmd = common.launch_command("cc", resolved_sys)
     if not claude_cmd:
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl),)
 
-    env = os.environ.copy()
+    env = common.launch_env("cc")
     claude_cfg_dir = (
         os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR")
         or env.get("CLAUDE_CONFIG_DIR")
@@ -364,10 +364,10 @@ def poll_claude_account(*, clock: Optional[Callable[[], float]] = None, deadline
     ref, source = common.CLAUDE_ACCOUNT_REF, "claude_auth_status"
     observed_at = int((clock if clock else (lambda: datetime.now(timezone.utc).timestamp()))())
     resolved_sys = common.resolve_sys_dir(sys_dir)
-    command = common.real_command("cc", resolved_sys)
+    command = common.launch_command("cc", resolved_sys)
     if not command:
         return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
-    env = os.environ.copy()
+    env = common.launch_env("cc")
     root = os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR") or env.get("CLAUDE_CONFIG_DIR")
     if root:
         env["CLAUDE_CONFIG_DIR"] = root

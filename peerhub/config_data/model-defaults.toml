@@ -12,7 +12,8 @@ observed_at = "2026-12-02"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
 [observed_versions]
-ag = "1.5.21"
+# The 2026-12-02 live-check note records the agy 1.5.22 log evidence and pending pings.
+ag = "1.5.22"
 cc = "2.1.334"
 cx = "0.173.0"
 

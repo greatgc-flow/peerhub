@@ -46,6 +46,8 @@ class AgSpec(common.ProviderSpec):
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
     catalog_args = ("models",)
     optional_profile_pools = frozenset({"3P-5H", "3P-7D"})
+    launch_env = {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}  # R-cli-no-self-update (string in the agy binary beside its update check)
+    turn_args = ("--disable-slash-commands",)
     max_prompt_bytes = 30_000 if sys.platform == "win32" else 120_000  # prompt travels in argv: CreateProcess ~32k chars / MAX_ARG_STRLEN
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
@@ -74,7 +76,7 @@ class AgSpec(common.ProviderSpec):
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
         prompt = "\n" + prompt if prompt.startswith("-") else prompt
-        a = ["-p", prompt, "--output-format", "json"]
+        a = ["-p", prompt, "--output-format", "json", *self.turn_args]
         if model:
             a += ["--model", model]
         if effort:
@@ -84,11 +86,11 @@ class AgSpec(common.ProviderSpec):
             a += ["--conversation", vendor_session_id]
         return a
 
-    @staticmethod
-    def stream_argv(model: str | None, effort: str | None, writable: bool = False,
+    @classmethod
+    def stream_argv(cls, model: str | None, effort: str | None, writable: bool = False,
                     vendor_session_id: str | None = None) -> list[str]:
         """The prompt travels on stdin as one stream-json user line; `-p` consumes the next argument, hence `-p=`."""
-        a = ["--input-format", "stream-json", "--output-format", "stream-json"]
+        a = ["--input-format", "stream-json", "--output-format", "stream-json", *cls.turn_args]
         if model:
             a += ["--model", model]
         if effort:

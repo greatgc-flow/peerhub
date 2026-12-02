@@ -16,7 +16,7 @@ from peerhub.core.models import utc_now_iso
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors
 from peerhub.core.text import strip_terminal_controls
-from peerhub.extensions.adapters.common import limit_reason, run_version_probe
+from peerhub.extensions.adapters.common import launch_environment, limit_reason, run_version_probe
 from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
@@ -333,9 +333,9 @@ def _installed_catalog(provider: str, workspace: Path) -> tuple[dict[str, frozen
         command = real_command(provider, resolve_sys_dir())
         if command is None:
             return {}, "CLI not found"
-        result = subprocess.run([*command, *spec.catalog_args], cwd=workspace, stdin=subprocess.DEVNULL,
+        result = subprocess.run([*command, *spec.launch_args, *spec.catalog_args], cwd=workspace, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=CATALOG_TIMEOUT_SECONDS, encoding="utf-8",
-                                errors="replace", check=False)
+                                errors="replace", check=False, env=launch_environment(spec, os.environ))
         stdout, stderr = strip_terminal_controls(result.stdout or ""), strip_terminal_controls(result.stderr or "")
         models = spec.parse_model_catalog(stdout, stderr)
         if result.returncode:
@@ -361,8 +361,10 @@ def _installed_version(provider: str, workspace: Path) -> tuple[str | None, str 
         command = real_command(provider, resolve_sys_dir())
         if command is None:
             return None, "CLI not found"
-        result = run_version_probe(command, env=os.environ, cwd=str(workspace), timeout_s=VERSION_TIMEOUT_SECONDS,
-                                   max_bytes=4096)
+        spec = SPECS[provider]
+        env = launch_environment(spec, os.environ)
+        result = run_version_probe([*command, *spec.launch_args], env=env, cwd=str(workspace),
+                                   timeout_s=VERSION_TIMEOUT_SECONDS, max_bytes=4096)
         return result.version, result.failure or ("no version reported" if result.version is None else None)
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         return None, type(exc).__name__

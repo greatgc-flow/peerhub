@@ -28,7 +28,13 @@ def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     exe = shutil.which(argv[0])
     if exe is None:
         raise FileNotFoundError(f"{argv[0]} is not on PATH")
-    return subprocess.run([exe, *argv[1:]], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
+    # R-cli-no-self-update: a provider CLI PeerHub launches runs with its self-update switched off.
+    from peerhub.extensions.adapters.common import launch_environment
+    from peerhub.extensions.adapters.registry import SPECS
+
+    spec = next(s for s in SPECS.values() if s.binary == Path(argv[0]).stem)
+    return subprocess.run([exe, *spec.launch_args, *argv[1:], *spec.turn_args], cwd=cwd, capture_output=True, text=True,
+                          timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, env=launch_environment(spec, os.environ, model_turn=True))
 
 
 def ping_cc(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
@@ -92,9 +98,13 @@ def ping_ag(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
         argv += ["--effort", effort]
     out = json.loads(_run(argv, cwd).stdout)
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    # Every selection line counts, whatever characters its slug has: a second, differing one (`fallback_model`) must
-    # conflict, not vanish because the pattern only knew letters, digits, dots and hyphens.
-    selected = {token.strip(".") or token for token in re.findall(r"^selected model[ \t]+(\S.*?)[ \t]*$", text, re.MULTILINE)}
+    # agy 1.5.21 logs a bare selection. In 1.5.22 the model resolver logs the slug used for the backend override.
+    # Match that source explicitly. The startup log also prints the requested slug, which is not selection evidence.
+    selections = re.findall(
+        r"^(?:selected model|I\d{4} \d{2}:\d{2}:\d{2}\.\d+[ \t]+\d+[ \t]+model_resolver\.go:\d+\] Resolving model)"
+        r"[ \t]+(\S[^\r\n]*?)[ \t]*$", text, re.MULTILINE,
+    )
+    selected = {token.strip(".") or token for token in selections}
     replied = out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", ""))
     if not selected:
         return replied, "", "NO EVIDENCE (CLI log has no model selection)"
@@ -121,7 +131,7 @@ def _ping_one(peer: str, label: str, model: str, effort: str | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=__doc__.partition("\n")[0] if __doc__ else None)
     ap.add_argument("profiles", nargs="*", help="profile ids such as cx.effort (default: all)")
     ap.add_argument("--peer", choices=sorted(PINGS), help="only this peer")
     ap.add_argument("--model", help="ping exactly this model once (requires --peer; no profile or overlay is read or written)")

@@ -53,10 +53,11 @@ def test_version_cache_uses_script_identity_and_retries_only_after_timeout_backo
         return quota_capture._probe_cli_version("cx", None)
 
     assert version() == version() == "1.2.3"
-    assert calls == [[*cmd, "--version"]]
+    launch = ["-c", "check_for_update_on_startup=false"]
+    assert calls == [[*cmd, *launch, "--version"]]
     cmd = [sys.executable, str(second)]
     output = "codex-cli 2.3.4"
-    assert version() == "2.3.4" and calls[-1] == [*cmd, "--version"]
+    assert version() == "2.3.4" and calls[-1] == [*cmd, *launch, "--version"]
 
     identity = adapter_common.command_identity(cmd, os.environ)
     assert identity is not None

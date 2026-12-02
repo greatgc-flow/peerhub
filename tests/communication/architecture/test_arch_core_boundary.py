@@ -310,8 +310,14 @@ _ALLOWED_EXTENSION_IMPORTS = {"peerhub.extensions.observation", "peerhub.extensi
                               "peerhub.extensions.diag_quota", "peerhub.extensions.pool_health", "peerhub.extensions.quota_projection",
                               "peerhub.extensions.quota_read_model", "peerhub.extensions.quota_windows", DELIVERY_READS_MOD,
                               "peerhub.extensions.quota_restarts", BILLING_PORT_MOD}  # shared M1 readers and helpers
-# The plan reads the reset-credit capability a ProviderSpec declares (a lazy import of the adapter registry, #546).
-_ALLOWED_BY_FILE = {"diag_read_model.py": {"peerhub.extensions.adapters"}}
+_ALLOWED_BY_FILE = {
+    # The plan reads the reset-credit capability a ProviderSpec declares (#546).
+    "diag_read_model.py": {"peerhub.extensions.adapters"},
+    # Quota capture shares the adapter version cache and sanitizes version output before caching it.
+    "quota_capture.py": {"peerhub.extensions.adapters.common", "peerhub.extensions.adapters.sanitize"},
+    # Every provider probe uses the launch switches its ProviderSpec declares.
+    "quota_probes/common.py": {"peerhub.extensions.adapters"},
+}
 
 
 def _extension_imports(path):
@@ -332,6 +338,10 @@ def test_arch_observation_and_diag_do_not_import_the_bridge_or_m2_m3_extensions(
     root = Path(__file__).resolve().parents[3] / "peerhub" / "extensions"
     paths = [root / name for name in _OBSERVATION_DIAG]
     modules = [module for path in paths for module in (sorted(path.rglob("*.py")) if path.is_dir() else [path])]
-    bad = {str(path.relative_to(root)): sorted(_extension_imports(path) - _ALLOWED_EXTENSION_IMPORTS - _ALLOWED_BY_FILE.get(path.name, set()))
-           for path in modules}
-    assert {k: v for k, v in bad.items() if v} == {}  # e.g. quota_capture importing ask.ALIASES coupled Observation to the Bridge entry
+    bad = {}
+    for path in modules:
+        name = path.relative_to(root).as_posix()
+        imports = _extension_imports(path) - _ALLOWED_EXTENSION_IMPORTS - _ALLOWED_BY_FILE.get(name, set())
+        if imports:
+            bad[name] = sorted(imports)
+    assert bad == {}  # e.g. quota_capture importing ask.ALIASES coupled Observation to the Bridge entry

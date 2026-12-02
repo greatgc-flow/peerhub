@@ -29,6 +29,16 @@ class CxSpec(ProviderSpec):
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
     win_names, session_source = ("codex.cmd", "codex.exe"), "cx.thread.started"
     catalog_args = ("debug", "models")
+    # R-cli-no-self-update: the startup update check is a config key; `-c` overrides it for this launch only.
+    launch_args = ("-c", "check_for_update_on_startup=false")
+    turn_args = (
+        "--disable", "apps",
+        "--disable", "plugins",
+        "--disable", "browser_use",
+        "--disable", "computer_use",
+        "--disable", "image_generation",
+        "--disable", "tool_suggest",
+    )
     reset_credit_rule = ("Codex reset credit: a used credit restarts the window at use; "
                          "next reset = use time + window length (X-7D, 2026-12-01 capture, #546).")
 
@@ -63,7 +73,7 @@ class CxSpec(ProviderSpec):
             a += ["-m", model]
         if effort:
             a += ["-c", f"model_reasoning_effort={effort}"]
-        return a + ["--json", "-"]
+        return [*a, *self.turn_args, "--json", "-"]
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         if res.returncode is None or res.returncode <= 0 or res.output_truncated or res.stdout_truncated:

@@ -168,12 +168,13 @@ def test_03_stream_argv_is_exact_with_prompt_never_in_argv(kit):
     assert target.resume_session("ext-1", vendor_session_id="conv-1") == "ok"
     _drain(target, "-looks like a flag")
     (launch,) = _lines(kit.launch_log)
-    assert launch["argv"] == ["--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-neon",
-                              "--effort", "high", "--mode", "accept-edits", "--conversation", "conv-1", "-p="]
+    assert launch["argv"] == ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+                              "--model", "gemini-4-neon", "--effort", "high", "--mode", "accept-edits", "--conversation",
+                              "conv-1", "-p="]
     assert all("looks like" not in arg for arg in launch["argv"])
-    # The argv transport is unchanged.
-    assert AgSpec().argv("m", "high", "-x", True, "c1") == ["-p", "\n-x", "--output-format", "json", "--model", "m",
-                                                             "--effort", "high", "--mode", "accept-edits", "--conversation", "c1"]
+    assert AgSpec().argv("m", "high", "-x", True, "c1") == ["-p", "\n-x", "--output-format", "json", "--disable-slash-commands",
+                                                           "--model", "m", "--effort", "high", "--mode", "accept-edits",
+                                                           "--conversation", "c1"]
 
 
 # ---- 4-5: recorded stream and fail-closed mutations

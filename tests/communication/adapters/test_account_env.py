@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from peerhub.extensions import accounts
-from peerhub.extensions.adapters import CliRuntimeTarget
+from peerhub.extensions.adapters import SPECS, CliRuntimeTarget
 from peerhub.extensions.adapters import cli_runtime, common
 from peerhub.extensions.runtime_contract import PrespawnError
 from peerhub.extensions.diag_readiness import _matches_binding
@@ -122,6 +122,7 @@ def test_scrubbed_env_disclosure_parent_unchanged_and_sanitized(tmp_path, parent
     expected = {name: value for name, value in before.items() if name not in removed}
     expected[root_var] = str(root)
     expected["FAKE_MODE"] = "ok"
+    expected.update(SPECS[kind].launch_env)  # R-cli-no-self-update
     assert child == expected  # all unrelated variables retain their original values
     assert set(target.env_scrubbed) == removed
     assert len(target.env_scrubbed) == len(removed)
@@ -140,7 +141,7 @@ def test_scrubbed_env_disclosure_parent_unchanged_and_sanitized(tmp_path, parent
 def test_unbound_environment_golden(tmp_path, parent_env, kind):
     before = dict(parent_env)
     target = CliRuntimeTarget(kind, tmp_path, env_extra={"OPENAI_API_KEY": "explicit-override", "NEW": "extra"})
-    assert target._env == {**before, "OPENAI_API_KEY": "explicit-override", "NEW": "extra"}
+    assert target._env == {**before, "OPENAI_API_KEY": "explicit-override", "NEW": "extra", **SPECS[kind].launch_env}
     assert parent_env == before
 
 

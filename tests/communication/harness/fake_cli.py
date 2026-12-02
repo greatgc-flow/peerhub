@@ -11,6 +11,10 @@ import time
 mode = os.environ.get("FAKE_MODE", "ok")
 kind = os.environ.get("FAKE_KIND", "cc")
 args = sys.argv[1:]
+SELF_UPDATE_ENV = ("DISABLE_AUTOUPDATER", "AGY_CLI_DISABLE_AUTO_UPDATE")  # R-cli-no-self-update
+CX_SWITCH = ["-c", "check_for_update_on_startup=false"]
+lead = args[:2] if args[:2] == CX_SWITCH else []  # a launch argument of the provider, ahead of the subcommand
+args = args[len(lead):]
 
 
 def append(var, entry):
@@ -19,6 +23,9 @@ def append(var, entry):
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
 
+
+# Every launch, probes included, logs the self-update switches it received: leading argv and environment.
+append("FAKE_SWITCH_LOG", {"lead": lead, "args": args[:1], "env": {name: os.environ.get(name) for name in SELF_UPDATE_ENV}})
 
 if args[:1] in (["--version"], ["--help"]):
     append("FAKE_HELP_LOG", {"probe": args[0]})

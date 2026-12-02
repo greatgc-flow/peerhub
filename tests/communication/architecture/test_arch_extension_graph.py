@@ -54,7 +54,7 @@ ALLOWED: dict[str, set[str]] = {
     # M1 Observation
     "observation": {"schema_guard", "observation_model"},
     "quota_capture": {"adapters", "observation", "observation_model", "quota_probes", "quota_types"},  # adapters: shared CLI version cache
-    "quota_probes": {"quota_types", "observation_model", "binary_resolution", "process_tree", "win_job"},
+    "quota_probes": {"adapters", "quota_types", "observation_model", "binary_resolution", "process_tree", "win_job"},  # adapters: launch switches (R-cli-no-self-update)
     "quota_types": {"observation_model"},
     # M1 Diag
     "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},

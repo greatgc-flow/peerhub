@@ -99,6 +99,27 @@ def real_command(peer: str, sys_dir: Optional[Path] = None) -> Optional[list[str
     return [raw_bin]
 
 
+def launch_args(peer: str) -> list[str]:
+    """The provider's launch arguments (R-cli-no-self-update), placed right after the binary."""
+    from peerhub.extensions.adapters import SPECS
+
+    return list(SPECS[peer].launch_args)
+
+
+def launch_command(peer: str, sys_dir: Optional[Path] = None) -> Optional[list[str]]:
+    """`real_command` plus the launch arguments. Every probe or catalog read of a peer CLI starts from this (or composes
+    `real_command` with `launch_args` and `launch_env`); `peerhub update` keeps the plain `real_command`."""
+    command = real_command(peer, sys_dir)
+    return None if command is None else [*command, *launch_args(peer)]
+
+
+def launch_env(peer: str, env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """The environment of a launch of the peer CLI: `env` (default: this process's) with its self-update switch set."""
+    from peerhub.extensions.adapters import SPECS, launch_environment
+
+    return launch_environment(SPECS[peer], os.environ if env is None else env)
+
+
 PROBE_TREE_KILL_TIMEOUT_SECONDS = .25
 PROBE_EXIT_WAIT_SECONDS = .25
 _POPEN_TYPE = subprocess.Popen

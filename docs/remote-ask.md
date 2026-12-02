@@ -29,6 +29,9 @@ read. Read-only does not provide confidentiality.
 The default omits `--writable`. Codex enforces a read-only sandbox (`-s read-only`), and Claude headless mode withholds `acceptEdits`. `agy` has no OS read-only sandbox (#140), so a read-only native `ag` ask runs in agy's plan mode, which waits for approval before edits and modifying commands (`peerhub/extensions/adapters/ag.py`; issue `#512`). `--writable` selects Codex `workspace-write`, Claude `acceptEdits`, or agy `accept-edits`. The process inherits environment variables (`peerhub/extensions/adapters/cli_runtime.py`), with known secret patterns redacted from stored excerpts.
 Review finding (cx): these code references support the execution-boundary concerns.
 
+Remote asks use the launch switches of PeerHub on the target host. The permissions reference lists the features disabled on
+each CLI. [What PeerHub passes](permissions.md#what-peerhub-passes)
+
 Keep one local database per server; never share a SQLite file across machines.
 Pass global `--db` before `ask`, and make `-w` a path on the remote server.
 Explicit database selection takes precedence over workspace store selection

@@ -172,25 +172,28 @@ def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERS
     """Read a CLI version on a best-effort basis, propagating cancellation."""
     from peerhub.extensions.adapters.common import CliVersion, cached_cli_version, parse_cli_version, provider_text
     from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
-    from peerhub.extensions.quota_probes import real_command, resolve_sys_dir, run_text_probe
+    from peerhub.extensions.quota_probes import launch_args, launch_env, real_command, resolve_sys_dir, run_text_probe
 
     _check_cancelled(cancellation)
+    peer = ALIASES.get(kind, kind)
     try:
-        cmd = real_command(ALIASES.get(kind, kind), resolve_sys_dir(sys_dir))
+        cmd = real_command(peer, resolve_sys_dir(sys_dir))
         if not cmd:
             return None
+        launch = [*cmd, *launch_args(peer), "--version"]
+        env = launch_env(peer)
 
         def probe() -> CliVersion:
             _check_cancelled(cancellation)
             try:
-                proc = run_text_probe([*cmd, "--version"], timeout=timeout, cancellation=cancellation)
+                proc = run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env)
             except (subprocess.TimeoutExpired, TimeoutError):
                 return CliVersion(failure="timed_out", timeout_s=timeout)
             if proc.returncode != 0:
                 return CliVersion(failure=f"exit {proc.returncode}")
-            return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets()), 120))
+            return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), 120))
 
-        observed = cached_cli_version(cmd, os.environ, probe, wait_s=timeout,
+        observed = cached_cli_version(cmd, env, probe, wait_s=timeout,
                                       cancelled=cancellation.cancelled if cancellation is not None else None)
     except Exception:
         _check_cancelled(cancellation)

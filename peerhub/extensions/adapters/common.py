@@ -81,6 +81,15 @@ class ProviderSpec:
     reset_credit_rule: str | None = None  # optional quota capability and its observed rule
     max_prompt_bytes: int = MAX_PROMPT_BYTES  # provider-specific inline limit (argv-borne prompts are far smaller)
     background_cause: str | None = None  # failure-text cause when a stream event requests a background task (#545)
+    # R-cli-no-self-update: how this CLI's own self-update is turned off on every launch PeerHub makes (ask, probe,
+    # catalog read, quota read), never `peerhub update`. `launch_env` names set over the inherited environment;
+    # `launch_args` are global arguments placed right after the binary. Nothing is written to the user's own config.
+    launch_env: Mapping[str, str] = {}
+    launch_args: tuple[str, ...] = ()
+    # Model-turn switches apply to asks and model pings. Each adapter places its turn arguments.
+    turn_env: Mapping[str, str] = {}
+    turn_args: tuple[str, ...] = ()
+
     catalog_args: tuple[str, ...] = ()
     optional_profile_pools: frozenset[str] = frozenset()
 
@@ -252,6 +261,13 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
             "message": "authentication failure",
         }
     return None
+
+
+def launch_environment(spec: ProviderSpec, env: Mapping[str, str], *, model_turn: bool = False) -> dict[str, str]:
+    """`env` with the spec's launch switches set. A name is replaced whatever its case (Windows names are case-blind)."""
+    overrides = {**spec.launch_env, **spec.turn_env} if model_turn else spec.launch_env
+    names = {name.upper() for name in overrides}
+    return {**{k: v for k, v in env.items() if k.upper() not in names}, **overrides}
 
 
 def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str, timeout_s: float,

@@ -191,10 +191,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Setup and onboarding: first steps, peer prerequisites and tool permissions (`setup`)
 
 - Aliases: `onboarding`, `first-use`, `peer-permissions`
-- Updated: 0.28.4
+- Updated: 0.30.2
 - Keywords: onboarding, first, start, setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link, permissions, permission, allow, deny, sandbox, network, trustedWorkspaces, settings, since, upgrade
 - Symptom: An AI starts with PeerHub in a workspace, or an ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), 'set OPENAI_API_KEY' or 'set GEMINI_API_KEY'.
-- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (what each peer may do; fix findings with [docs/permissions.md](permissions.md)); peerhub diag --plan before each launch; peerhub explain collaboration before delegating. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
+- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (see [docs/permissions.md](permissions.md) for tool rules and per-ask switches); peerhub diag --plan before each launch; peerhub explain collaboration before delegating. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
   - Missing tool or key: install the CLI from its official page and sign in, or set OPENAI_API_KEY or GEMINI_API_KEY in PeerHub's environment, then retry. Keep keys off the command line and out of files. See [README.md#what-each-peer-needs](../README.md#what-each-peer-needs).
 - Issue: #385, #518
 

@@ -7,9 +7,8 @@ from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_
 from peerhub.extensions.adapters.process import ProcessResult
 
 
-# #545: claude -p has no flag that withholds background tasks (`--bg` starts a background SESSION; `--disallowedTools` cannot
-# deny the `run_in_background` parameter of Bash). Nothing re-invokes a headless run, so a lane that backgrounds a command
-# and "waits for the notification" ends its turn with the work undone. The launch states the rule in the system prompt.
+# #545: CLAUDE_CODE_DISABLE_BACKGROUND_TASKS removes run_in_background from Bash (Claude Code 2.1.334).
+# Keep the foreground reminder and background-request detection as backstops because nothing wakes an ended headless turn.
 HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
                  "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
                  "The working directory is already the workspace: start no command with `cd`, because the allow rules "
@@ -37,6 +36,9 @@ class CcSpec(ProviderSpec):
     can_resume = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
     win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
+    launch_env = {"DISABLE_AUTOUPDATER": "1"}  # R-cli-no-self-update (Claude Code env docs)
+    turn_env = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    turn_args = ("--strict-mcp-config", "--disable-slash-commands")
 
     background_cause = BACKGROUND_CAUSE
 
@@ -60,7 +62,7 @@ class CcSpec(ProviderSpec):
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
-        a = ["-p", "-", "--output-format", "stream-json", "--verbose"]
+        a = ["-p", "-", "--output-format", "stream-json", "--verbose", *self.turn_args]
         if vendor_session_id is not None:
             a += ["--resume", vendor_session_id]
         if model:

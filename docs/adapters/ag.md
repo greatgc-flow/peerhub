@@ -11,13 +11,15 @@ This page documents the current production contract. Historical migration notes 
 - Inline prompt limit: 1,000,000 UTF-8 bytes on the stdin transport; on the argv transport 30,000 on Windows and 120,000 elsewhere
 - Oversized evidence: rejected before spawn, including bounded catch-up
 - Artifact references: not supported
+- Self-update: off on every launch PeerHub makes (ask, transport probes, catalog and quota reads) by `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
+- Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode.
 
 Create invocations are equivalent to:
 
 ```text
-agy.exe --input-format stream-json --output-format stream-json [--model MODEL] [--effort EFFORT] --mode plan|accept-edits -p=
+agy.exe --input-format stream-json --output-format stream-json --disable-slash-commands [--model MODEL] [--effort EFFORT] --mode plan|accept-edits -p=
 # argv transport:
-agy.exe -p <prompt> --output-format json [--model MODEL] [--effort EFFORT] --mode plan|accept-edits
+agy.exe -p <prompt> --output-format json --disable-slash-commands [--model MODEL] [--effort EFFORT] --mode plan|accept-edits
 ```
 
 PeerHub resolves model configuration centrally (workspace binding, then global
@@ -25,7 +27,11 @@ configuration, then packaged defaults). The adapter only translates a resolved
 binding into CLI flags; it does not contain model-selection policy.
 
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
-`peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model (agy log), not the effort. Each profile has an evidence card: `peerhub explain ag.<profile>`.
+`peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them.
+`python -m tools.model_ping` checks the model selection in the per-run `--log-file`, an `agy.log` in its temporary
+workspace. It accepts the bare `selected model` line and the `Resolving model` record from `model_resolver.go`.
+agy also keeps its own CLI logs under `~/.gemini/antigravity-cli/log/`. Each profile has an evidence card
+available via `peerhub explain ag.<profile>`.
 
 The opt-in `ag.hydrogen` profile uses Gemini 4 Hydrogen High as a top tier for the final check before a release or merge. `ag.deepthink` uses Gemini 4 Hydrogen Medium (G pool) for deep read-only review; it no longer draws on the 3P pool. The [live check](../model-profiles/live-check-2026-12-02.md) records the probe and benchmark results. Gemini 4 Carbon scored 100/100 in a hard benchmark run at each of medium and high, but took about six minutes per run (Hydrogen High: about one minute), its usage stats (2026-12-02) showed 62% OK overall, 0% on implementation, a review P50 of 16 min 12 s and 3-4M input tokens per ask. Pass `--model gemini-4-carbon-medium` to use it explicitly. Its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared

@@ -82,7 +82,7 @@ def test_cc_fresh_and_resume_argv(writable):
     common = ["--model", "m-test", "--effort", "high"]
     if writable:
         common += ["--permission-mode", "acceptEdits"]
-    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose"]
+    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--disable-slash-commands"]
     tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
     assert spec.argv("m-test", "high", "question", writable) == prefix + common + tail
     resumed = spec.argv("m-test", "high", "question", writable, "opaque.A_1:-")
@@ -95,7 +95,10 @@ def test_cc_fresh_and_resume_argv(writable):
 def test_cx_fresh_and_resume_argv(writable, model, effort):
     spec = CxSpec()
     common = ["-m", model, "-c", f"model_reasoning_effort={effort}"] if model else []
-    common += ["--json", "-"]
+    common += [
+        "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
+        "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
+    ]
     fresh = ["exec", "--skip-git-repo-check", "-s", "workspace-write" if writable else "read-only"]
     assert spec.argv(model, effort, "question", writable) == fresh + common
     resumed = spec.argv(model, effort, "question", writable, "opaque.A_1:-")
@@ -108,13 +111,22 @@ def test_cx_fresh_and_resume_argv(writable, model, effort):
 @pytest.mark.parametrize("model,effort", [(None, None), ("m-test", "high")])
 def test_ag_fresh_and_resume_argv(writable, model, effort):
     spec = AgSpec()
-    fresh = ["-p", "question", "--output-format", "json"]
+    fresh = ["-p", "question", "--output-format", "json", "--disable-slash-commands"]
     if model:
         fresh += ["--model", model, "--effort", effort]
     fresh += ["--mode", "accept-edits" if writable else "plan"]  # #512: read-only asks use agy's plan mode
     assert spec.argv(model, effort, "question", writable) == fresh
     assert spec.argv(model, effort, "question", writable, "opaque.A_1:-") == (
         fresh + ["--conversation", "opaque.A_1:-"])
+
+
+@pytest.mark.parametrize("session", [None, "conv-1"])
+def test_ag_stream_fresh_and_resume_argv(session):
+    expected = ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+                "--model", "m-test", "--effort", "high", "--mode", "plan"]
+    if session is not None:
+        expected += ["--conversation", session]
+    assert AgSpec.stream_argv("m-test", "high", vendor_session_id=session) == [*expected, "-p="]
 
 
 @pytest.mark.parametrize("kind,sample,source", [("cc", CC, "cc.result.session_id"), ("cx", CX, "cx.thread.started"),
@@ -130,7 +142,9 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
         return SimpleNamespace(pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result)
 
     monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
-    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
+    turn_vars = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+    env_extra = {name.lower(): "0" for name in turn_vars} if kind == "cc" else None
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"), env_extra=env_extra)
     session = adapter.create_session()
     record = SimpleNamespace(body="question")
     first = list(adapter.deliver(session, record, []))
@@ -142,7 +156,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     assert actual == expected
     assert telemetry["schema_version"] == 1
     assert telemetry["scope"] == "session_cumulative"
-    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].argv(None, None, "question", writable=(kind == "ag"))]
+    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].launch_args, *SPECS[kind].argv(None, None, "question", writable=(kind == "ag"))]
     assert adapter.can_resume is True and adapter.resumable is True
     assert SPECS[kind].can_resume is True
     assert adapter.resume_session(session) == "missing"
@@ -151,12 +165,16 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     resumed = list(adapter.deliver(session, record, []))[-1][1]
     assert resumed.pop("provider_telemetry") == telemetry
     assert resumed == expected
-    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].argv(
+    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].launch_args, *SPECS[kind].argv(
         None, None, "question", writable=(kind == "ag"), vendor_session_id="opaque.A_1:-")]
     assert invocations[-1][1]["stdin"] == (None if kind == "ag" else b"question")
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))
     assert invocations[-1][0] == invocations[0][0]
+    if kind == "cc":
+        for _, options in invocations:
+            child_env = options["env"]
+            assert {key: value for key, value in child_env.items() if key.upper() in turn_vars} == dict.fromkeys(turn_vars, "1")
 
 
 @pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX), ("ag", AG)])
