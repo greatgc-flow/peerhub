@@ -157,19 +157,62 @@ Captured **2026-12-03** against `claude 2.1.334`, `codex-cli 0.173.0`, `agy 1.5.
 
 ## 4. Owner decisions (2026-12-03)
 
-Accepted, each behind a named launch option that is recorded per ask so it can be switched off later when the
-recorded data shows no effect:
+The packaged table is `[launch_options.<peer>]` in `model-defaults.toml`. Each row below names its key and default.
+The equivalents column refers to the captured inventory. An existing related mode is listed with the difference
+that matters for peer asks.
 
-| Option | Applies to | Gate |
-|---|---|---|
-| User settings scope off (`--setting-sources project,local`) | cc; the equivalent for cx and ag where one exists | one verification probe |
-| Restricted read-only reviews and votes (`--restricted`) | cc lanes that run no tests or git; equivalents for cx and ag | one verification probe |
-| No auto-loaded lead instruction files (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`) | cc; equivalents for cx and ag | one verification probe; lane briefs carry the role file |
-| No session persistence for votes (`--no-session-persistence`, `--ephemeral`) | cc and cx votes; ag if an equivalent exists | one verification probe |
-| Bounded reconnect retries (`--disable unbounded_connection_retries`) | cx | one verification probe |
-| `--sandbox` | ag, read-only first, then writable | one verification probe per mode |
-| `--add-dir` | cc and ag | adapter support plus tests |
+| Named option | Default | Scope and provider switch | Equivalents |
+|---|---|---|---|
+| `cc.no_chrome` | on | Model turns use `--no-chrome`. | cx already disables `browser_use`; ag has no equivalent. |
+| `cx.disable_analytics` | on | Asks and probes pass `-c analytics.enabled=false`. | cc has separate telemetry settings; ag's `acp --disable-telemetry` is ACP-only, with no ask equivalent. |
+| `cx.disable_workspace_network` | on | Writable asks pass `-c sandbox_workspace_write.network_access=false`. | cc and ag have no equivalent network switch in the inventory. |
+| `cc.setting_sources` | probe | Model turns use `--setting-sources project,local` when restricted mode is inactive. | cx `--ignore-user-config` is broader and is skipped per §1.2. ag has no equivalent. |
+| `cc.restricted` | probe | Eligible read-only asks use `--restricted` (rule below). | cx `-s read-only` and ag `--mode plan` are already used for read-only asks. Neither is a shell-tool removal flag. |
+| `cc.disable_claude_mds` | probe | Model turns set `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`. Lane briefs supply the role instructions. | cx and ag have no equivalent instruction-file switch in the inventory. |
+| `cc.no_session_persistence`, `cx.ephemeral` | probe | Votes use `--no-session-persistence` or `--ephemeral`, respectively. They start fresh and provide no native resume handle. | ag has no equivalent. |
+| `cx.bounded_retries` | probe | Asks use `--disable unbounded_connection_retries`. | cc's `CLAUDE_CODE_MAX_RETRIES` is a binary-only general retry cap, with no verified reconnect equivalent. ag has no equivalent. |
+| `ag.sandbox_read_only`, `ag.sandbox_writable` | probe | ag uses `--sandbox` with plan or accept-edits mode, independently verified. | cx already uses its OS sandbox. cc uses permission policy and has no equivalent terminal-sandbox flag in the inventory. |
+| `cc.add_dir`, `ag.add_dir`, `cx.add_dir` | on | An explicit `--add-dir DIR` adds an existing directory using the native flag. cx requires `--writable` and uses writable-roots config on native resume. | All three CLI adapters support additional roots. |
 
-Kept as is: `--fallback-model` (it breaks profile and pool attribution). Adopted directly: cc `--no-chrome`, cx
-`-c analytics.enabled=false`, cx `-c sandbox_workspace_write.network_access=false` on writable asks.
-An option that fails its probe on one CLI stays off for that CLI and the gap is listed here.
+The restriction applies to cc asks without `--writable` when the recorded class is `vote`, or when the recorded
+class is `review` and the brief contains the standalone line `READ-ONLY. No tools; answer in chat.` from the
+[inline reviewer packet](../collaboration.md). Matching is case-insensitive. A review that needs Git or pytest
+omits that line and keeps its usual read-only permission policy. The read-only flag alone cannot tell the two
+kinds of review apart. Restricted mode ignores project and local settings, so the two settings-scope switches
+are never counted together.
+
+To switch an option off, add or change its key in the [workspace or global models.toml](../config-hierarchy.md#launch-options).
+For example, to stop passing `--no-chrome` in one workspace:
+
+```toml
+[launch_options.cc]
+no_chrome = "off"
+```
+
+`on` applies an option whenever its scope matches. `off` overrides any saved verification. `probe` requires a
+saved PASS for that exact peer and option. Missing, failed or malformed evidence leaves that option off.
+For `add_dir`, `off` rejects an explicit `--add-dir` ask before launch. These switches apply to new attempts.
+Use `peerhub profile stats --json [--class CLASS]` and each profile's `launch_option_cohorts` to compare
+recorded outcomes and costs. An empty array means the adapter selected zero named switches. JSON `null`
+means the latest attempt has no recorded option set.
+
+### Lead verification
+
+```powershell
+python -m tools.cli_option_probe --live --ag-workspace <trusted-parent>
+```
+
+The tool runs one real launch per selected option and writes each PASS or FAIL with its evidence to
+`launch-option-probes.json` in the global PeerHub configuration directory. Use `--only PEER.OPTION`,
+repeatable, to verify or rerun one option. The Antigravity read-only probe runs first when both are requested.
+The disposable ag workspaces must be trusted under the specified parent, with the provider's normal, narrow
+permission for `git status --short`. Both ag checks require observed terminal work, and the writable check also
+requires an exact edit in the fixture. These checks measure compatibility with each launch mode.
+The Claude scope probe uses a local, nonexistent remote and dry-run push, the restricted probe checks the
+init tool inventory, and the instruction-file probe checks a disposable marker. The vote checks look for the
+emitted ID under the selected CLI's session directories. The reconnect check uses a disposable Codex home and a
+loopback Responses endpoint that closes every stream, so the retry count and terminal cause are observable.
+The command exits 1 for a failed check or 2 when it cannot save a result. Run it again after changing the installed CLI
+or its relevant permissions. The saved results are local; report any verified gap here.
+
+`--fallback-model` remains omitted so the recorded profile and pool retain their original attribution.

@@ -89,6 +89,35 @@ class ProviderSpec:
     # Model-turn switches apply to asks and model pings. Each adapter places its turn arguments.
     turn_env: Mapping[str, str] = {}
     turn_args: tuple[str, ...] = ()
+    option_launch_args: Mapping[str, tuple[str, ...]] = {}
+    option_turn_args: Mapping[str, tuple[str, ...]] = {}
+    option_turn_env: Mapping[str, Mapping[str, str]] = {}
+    ping_option_names: frozenset[str] = frozenset()
+    nonpersistent_option: str | None = None
+    add_dir_needs_write = False
+
+    def launch_prefix(self, workspace: str | Path | None = None, *, options: frozenset[str] | None = None) -> list[str]:
+        """Arguments between the executable and its subcommand, including probe-wide options."""
+        if not self.option_launch_args:
+            return list(self.launch_args)
+        if options is None:
+            from peerhub.extensions.adapters.profiles import enabled_launch_options
+            options = enabled_launch_options(self.kind, workspace)
+        return [*self.launch_args, *self._option_args(self.option_launch_args, options)]
+
+    @staticmethod
+    def _option_args(flags: Mapping[str, tuple[str, ...]], options: frozenset[str]) -> list[str]:
+        return [arg for name, args in flags.items() if name in options for arg in args]
+
+    @classmethod
+    def model_turn_args(cls, options: frozenset[str]) -> list[str]:
+        return [*cls.turn_args, *cls._option_args(cls.option_turn_args, options)]
+
+    def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
+                           file_only: bool = False) -> frozenset[str]:
+        if self.nonpersistent_option is not None and task_class != "vote":
+            return options - {self.nonpersistent_option}
+        return options
 
     catalog_args: tuple[str, ...] = ()
     optional_profile_pools: frozenset[str] = frozenset()
@@ -133,7 +162,8 @@ class ProviderSpec:
         return res.stderr or res.stdout
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
-             vendor_session_id: str | None = None) -> list[str]:
+             vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
+             add_dirs: tuple[str, ...] = ()) -> list[str]:
         raise NotImplementedError
 
     def parse(self, stdout: str) -> str:
@@ -263,10 +293,18 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
     return None
 
 
-def launch_environment(spec: ProviderSpec, env: Mapping[str, str], *, model_turn: bool = False) -> dict[str, str]:
+def launch_environment(spec: ProviderSpec, env: Mapping[str, str], *, model_turn: bool = False,
+                       options: frozenset[str] = frozenset()) -> dict[str, str]:
     """`env` with the spec's launch switches set. A name is replaced whatever its case (Windows names are case-blind)."""
-    overrides = {**spec.launch_env, **spec.turn_env} if model_turn else spec.launch_env
-    names = {name.upper() for name in overrides}
+    overrides = dict(spec.launch_env)
+    managed: set[str] = set()
+    if model_turn:
+        overrides.update(spec.turn_env)
+        for option, values in spec.option_turn_env.items():
+            managed.update(values)
+            if option in options:
+                overrides.update(values)
+    names = {name.upper() for name in (*managed, *overrides)}
     return {**{k: v for k, v in env.items() if k.upper() not in names}, **overrides}
 
 

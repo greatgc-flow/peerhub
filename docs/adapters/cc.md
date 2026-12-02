@@ -12,12 +12,13 @@ This page documents the current production contract. Historical migration notes 
 - Inline prompt limit: 1,000,000 UTF-8 bytes
 - Oversized evidence: rejected before spawn
 - Self-update: off on every launch PeerHub makes (ask, probes, quota and account reads) by `DISABLE_AUTOUPDATER=1` in the child environment (Claude Code's documented environment variable; `CcSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `claude` sessions are untouched; update by hand.
+- [Named launch options](cli-options.md#4-owner-decisions-2026-12-03) default to `--no-chrome`, support explicit `--add-dir` roots, and gate settings, restricted tools, startup instructions and vote persistence on verification.
 - Fresh and resumed asks and model pings set `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, and pass `--strict-mcp-config` and `--disable-slash-commands`. In a 2026-12-02 Claude Code 2.1.334 comparison with `claude -p --output-format stream-json`, the model reported that Bash lost `run_in_background` (#545), strict MCP with no `--mcp-config` reduced the init event's `mcp_servers` from 2 to 0, and the slash-command switch reduced `slash_commands` from 73 to 0 and `skills` from 37 to 0. Skill was the only tool removed by the slash-command switch, and input for the same one-line prompt fell from 31.3K to 29.1K tokens. The binary-verified, vendor-documented auto-memory switch disables loading and writing auto memory. The comparison did not measure its effect separately.
 
 Create invocations are equivalent to:
 
 ```text
-claude.cmd -p - --output-format stream-json --verbose --strict-mcp-config --disable-slash-commands [--model MODEL] [--effort EFFORT] [--permission-mode acceptEdits] --append-system-prompt NOTE
+claude.cmd -p - --output-format stream-json --verbose --strict-mcp-config --disable-slash-commands --no-chrome [--model MODEL] [--effort EFFORT] [--permission-mode acceptEdits] --append-system-prompt NOTE
 ```
 
 `NOTE` (`cc.HEADLESS_NOTE`) keeps the foreground rule as a backstop (#545) because nothing wakes the run after its turn ends.

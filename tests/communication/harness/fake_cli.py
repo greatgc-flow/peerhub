@@ -15,6 +15,9 @@ SELF_UPDATE_ENV = ("DISABLE_AUTOUPDATER", "AGY_CLI_DISABLE_AUTO_UPDATE")  # R-cl
 CX_SWITCH = ["-c", "check_for_update_on_startup=false"]
 lead = args[:2] if args[:2] == CX_SWITCH else []  # a launch argument of the provider, ahead of the subcommand
 args = args[len(lead):]
+if args[:2] == ["-c", "analytics.enabled=false"]:
+    lead += args[:2]
+    args = args[2:]
 
 
 def append(var, entry):

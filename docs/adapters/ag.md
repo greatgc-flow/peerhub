@@ -12,6 +12,7 @@ This page documents the current production contract. Historical migration notes 
 - Oversized evidence: rejected before spawn, including bounded catch-up
 - Artifact references: not supported
 - Self-update: off on every launch PeerHub makes (ask, transport probes, catalog and quota reads) by `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
+- Both transports accept explicit `--add-dir` roots, and [named launch options](cli-options.md#4-owner-decisions-2026-12-03) gate `--sandbox` separately for plan and accept-edits mode.
 - Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode.
 
 Create invocations are equivalent to:

@@ -80,7 +80,8 @@ def run_profile(args: argparse.Namespace) -> int:
             from peerhub.extensions.profile_stats import check_profiles, read_profile_stats
             profiles = list_profiles(workspace, include_meta=True)
             try:
-                stats = read_profile_stats(args.db, workspace, profiles, task_class=getattr(args, "task_class", None))
+                stats = read_profile_stats(args.db, workspace, profiles, task_class=getattr(args, "task_class", None),
+                                           include_launch_options=args.action == "stats" and use_json)
             except (sqlite3.Error, SchemaVersionError, OSError, ValueError):
                 if args.action != "list":
                     raise

@@ -40,6 +40,15 @@ An explicit `--model` or `--effort` overrides the resolved profile defaults.
 Without `--profile`, the vendor CLI supplies its defaults unless explicitly
 overridden. Configuration does not prove model availability.
 
+### Launch options
+
+The packaged `[launch_options.<peer>]` table lists the available CLI switches.
+Set the same key in global or workspace `models.toml` to override it. Workspace
+values win per key. An ask uses its target workspace. A standalone quota or account
+probe uses the invoking directory. Values are `on`, `off`, and `probe`. The latter
+requires a PASS with evidence in `launch-option-probes.json` in the global config
+directory. See the [option list and lead verification command](adapters/cli-options.md#4-owner-decisions-2026-12-03).
+
 ### Dispatch exclusions
 
 The owner can exclude built-in adapter kinds with this setting in `models.toml`. Replace the placeholder with
@@ -124,6 +133,11 @@ averages (using `k` and `M`), and the latest benchmark date. `TOK%` is the share
 with both input and output counts. Missing values appear as `-`. JSON retains the
 per-metric coverage and full measurement values, with `null` for unknowns and
 `token_coverage_pct` for the table's token coverage.
+For each profile, `launch_option_cohorts` groups these measurements and outcomes by
+the sorted `launch_options` recorded for each ask's latest delivery attempt.
+`[]` means a known empty set. `null` covers older asks, API peers and asks without
+recorded launch evidence. The selected set is recorded before spawn, so an
+attempt can have a set and still be refused. Replays reuse the saved attempt.
 
 Outcomes start as `unknown`. `peerhub outcome <ask-id> accepted|rejected|retried`
 appends a correction. The ask ID is `requested_record_id` in `ask --json` and the

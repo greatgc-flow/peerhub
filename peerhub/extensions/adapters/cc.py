@@ -39,8 +39,25 @@ class CcSpec(ProviderSpec):
     launch_env = {"DISABLE_AUTOUPDATER": "1"}  # R-cli-no-self-update (Claude Code env docs)
     turn_env = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
     turn_args = ("--strict-mcp-config", "--disable-slash-commands")
+    nonpersistent_option = "no_session_persistence"
+    option_turn_args = {
+        "no_chrome": ("--no-chrome",),
+        "setting_sources": ("--setting-sources", "project,local"),
+        "restricted": ("--restricted",),
+        nonpersistent_option: ("--no-session-persistence",),
+    }
+    option_turn_env = {"disable_claude_mds": {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}}
+    ping_option_names = frozenset({"no_chrome"})
 
     background_cause = BACKGROUND_CAUSE
+
+    def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
+                           file_only: bool = False) -> frozenset[str]:
+        options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
+        if writable or not (task_class == "vote" or (task_class == "review" and file_only)):
+            return options - {"restricted"}
+        # Restricted mode ignores project/local settings, so record only the switch that takes effect.
+        return options - {"setting_sources"} if "restricted" in options else options
 
     def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
         # The 2026-12-01 live check records flag acceptance on these models. The CLI does
@@ -61,8 +78,9 @@ class CcSpec(ProviderSpec):
         return source
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
-             vendor_session_id: str | None = None) -> list[str]:
-        a = ["-p", "-", "--output-format", "stream-json", "--verbose", *self.turn_args]
+             vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
+             add_dirs: tuple[str, ...] = ()) -> list[str]:
+        a = ["-p", "-", "--output-format", "stream-json", "--verbose", *self.model_turn_args(options)]
         if vendor_session_id is not None:
             a += ["--resume", vendor_session_id]
         if model:
@@ -71,6 +89,8 @@ class CcSpec(ProviderSpec):
             a += ["--effort", effort]
         if writable:
             a += ["--permission-mode", "acceptEdits"]
+        for directory in add_dirs:
+            a += ["--add-dir", directory]
         return [*a, "--append-system-prompt", HEADLESS_NOTE]
 
     def parse(self, stdout: str) -> str:
