@@ -231,15 +231,20 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         rep = diag_quota.read_quota_snapshot(obs_db or args.db, include_quota_samples=True)
         peers = frozenset(args.plan_peers or ())
         profile_kinds = frozenset(kind for peer in peers if (kind := resolve_peer_kind(args.db, peer, offline=True)))
-        from peerhub.extensions.adapters.profiles import DispatchConfigError, dispatch_exclusions
+        from peerhub.extensions.adapters.profiles import DispatchConfigError, dispatch_exclusions, profile_config_paths
         from peerhub.extensions.diag_read_model import plan_profile_facts
         from peerhub.extensions.profile_stats import read_profile_stats
 
+        config_files = [
+            {"layer": layer, "path": str(path.absolute()), "exists": path.exists()}
+            for layer, path in profile_config_paths(Path.cwd())
+        ] if args.json else []
         try:
             exclusions = dispatch_exclusions()
         except DispatchConfigError as exc:
             if args.json:
-                emit({"status": "ERROR", "error": {"code": exc.code, "message": str(exc)}}, True)
+                emit({"status": "ERROR", "error": {"code": exc.code, "message": str(exc)},
+                      "config_files": config_files}, True)
             error_line(exc.code, str(exc), "peerhub explain profile_config_error")
             return exc.exit_code
         catalog: list[dict[str, Any]] = []
@@ -257,6 +262,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                              profile_facts=profile_facts,
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
                              task_class=args.plan_class)
+            data["config_files"] = config_files
             plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],

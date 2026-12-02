@@ -24,6 +24,7 @@ def configs(monkeypatch):
     files = {path: "" for path in (global_file, caller_file, target_file)}
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(global_file.parent))
     original_open = Path.open
+    original_is_file = Path.is_file
 
     def open_file(path, *args, **kwargs):
         if path in files:
@@ -31,6 +32,7 @@ def configs(monkeypatch):
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(Path, "is_file", lambda path: path in files or original_is_file(path))
     return files, global_file, caller_file, target_file
 
 
