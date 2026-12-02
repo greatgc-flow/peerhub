@@ -8,6 +8,7 @@ import textwrap
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.cc import cc_permission_denials
 from tests.communication.bridge_helpers import FAKE_CLI_DELIVERY_TIMEOUT_S, bseed, sql
+from tests.communication.helpers import drain_stdin
 
 PY = sys.executable
 
@@ -40,11 +41,10 @@ def test_cc_permission_denials_reads_only_the_final_result_event():
 
 
 def _script(stdout: str) -> str:
-    return textwrap.dedent(f"""
-        import sys
+    return drain_stdin(textwrap.dedent(f"""
         sys.stdout.write({stdout!r})
         sys.stdout.flush()
-    """)
+    """))
 
 
 def _deliver_terminal(bridge_h, stream: str, target: CliRuntimeTarget):
@@ -124,7 +124,7 @@ def test_cc_denials_survive_stdout_truncation(bridge_h, tmp_path):
     """)
     ws = tmp_path / "ws_trunc"
     ws.mkdir()
-    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", script],
+    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", drain_stdin(script)],
                               timeout_s=FAKE_CLI_DELIVERY_TIMEOUT_S, max_bytes=100_000)
     stored = _deliver_terminal(bridge_h, "s_den_trunc", target)
     assert stored["denied_actions"] == ["Bash: peerhub --version"]

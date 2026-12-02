@@ -946,16 +946,16 @@ def test_scenario_refusal_and_cached_replay(tmp_path, monkeypatch, capsys):
     from peerhub.cli.app import main
     from peerhub.extensions.adapters import CliRuntimeTarget
     from peerhub.extensions import ask as ask_mod
+    from tests.communication.helpers import drain_stdin
 
     db = tmp_path / "core.db"
     ws = tmp_path / "ws_refusal"
     ws.mkdir()
     script = tmp_path / "refuse.py"
-    script.write_text(textwrap.dedent("""
-        import sys
+    script.write_text(drain_stdin(textwrap.dedent("""
         sys.stdout.write('{"type":"error","message":"You\\'ve hit your usage limit. You can continue with a smaller model, or try again at 12:24 PM."}\\n')
         sys.exit(1)
-    """), encoding="utf-8")
+    """)), encoding="utf-8")
     target = CliRuntimeTarget("cx", ws, command=[sys.executable, str(script)], timeout_s=15.0)
     real_ask = ask_mod.ask
     monkeypatch.setattr(ask_mod, "ask", lambda *a, **kw: real_ask(*a, **kw, runtime=target))

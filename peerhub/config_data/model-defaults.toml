@@ -41,9 +41,9 @@ checked = "2026-12-02"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "implementation and diff review under an enforced sandbox"
-avoid_for = "machine-observing checks, git commit/push, network"
-traits = ["sandbox hides other processes", "sandbox network fails; no commit", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md"]
+avoid_for = "fresh clone, installers, hooks (use an unsandboxed seat); commit/push; network"
+traits = ["sandbox hides other processes", "Win sandbox: git clone fails (#547)", "hard 2026-11-18: 2 of 6 valid, #398"]
+evidence = ["cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md", "#547"]
 card_checked = "2026-12-02"
 
 # Deprecated alias (0.25.0 plan D11): the binding comes from cx.effort (model sol) with effort xhigh. It still works and

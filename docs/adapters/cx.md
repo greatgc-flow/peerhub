@@ -59,6 +59,8 @@ Python 3.15). cx runs the other targeted tests and reports `tmp_path` tests as
 NOT RUN; the moderator runs those tests outside the restricted session. Never
 add shims or temporary folders to the repository.
 
+`git clone` fails in this sandbox (exit 128, Git `sh.exe`: `CreateFileMapping ... access denied`, also from a Python `subprocess`; observed with peerhub 0.30.1 on Windows 11 and Git for Windows, #547). The same command works outside the sandbox, including `--no-hardlinks` and `--shared`. A check that needs a fresh Git-backed clone, an installer drill or a hook therefore stays UNKNOWN in cx; route it to an unsandboxed seat or the lead's shell, and let cx judge the design and the logs.
+
 Run process and scheduled-task checks in the lead's shell when the sandbox cannot enumerate them. If a cx lane cannot open the store, launch reader asks from the lead. For long asks, request checkpoint receipts and check the working tree for partial edits after a runtime error.
 
 Start a query file with the actual task. Tell an implementer to do the work directly, without forwarding the prompt, running PeerHub or checking quota. Tell cx these constraints in the task prompt: cx edits files and runs focused

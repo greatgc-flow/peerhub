@@ -34,6 +34,7 @@ from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, r
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 from tests.communication.bridge_helpers import bseed, records, responses
 from tests.communication.harness.bridge import BridgeHarness
+from tests.communication.helpers import drain_stdin
 
 PY = sys.executable
 
@@ -224,7 +225,7 @@ def test_stdout_flood_with_valid_completion_settles_terminal(tmp_path, bridge_h)
     target = CliRuntimeTarget(
         "cc",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
         max_bytes=100_000,  # 100KB retained cap, total output ~1.2MB
     )
@@ -279,7 +280,7 @@ def test_completion_beyond_cap_incremental_parsing(tmp_path):
     target = CliRuntimeTarget(
         "cx",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
         max_bytes=100_000,
     )
@@ -315,7 +316,7 @@ def test_refusal_beyond_cap_classified(tmp_path, bridge_h):
     target = CliRuntimeTarget(
         "cx",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
         max_bytes=100_000,
     )
@@ -348,7 +349,7 @@ def test_parser_bounds_oversized_events(tmp_path):
     target = CliRuntimeTarget(
         "cc",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
         max_bytes=100_000,
     )
@@ -371,13 +372,33 @@ def test_malformed_event_fails_safely(tmp_path):
     target = CliRuntimeTarget(
         "cc",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=10.0,
         max_bytes=50_000,
     )
     sess = target.create_session()
     with pytest.raises(RuntimeTargetError, match="unparseable cc output"):
         _drain(target.deliver(sess, _record(), []))
+
+
+def test_fake_cli_must_drain_stdin_before_the_output_under_test(tmp_path):
+    """#539: a fake that exits without reading its stdin loses the race to the prompt write; `drain_stdin` pins it.
+
+    A prompt larger than any pipe buffer makes the race deterministic: the undrained fake exits while the writer is
+    still blocked, so the adapter keeps its incomplete-stdin certainty failure instead of the output under test.
+    """
+    ws = tmp_path / "ws_drain"
+    ws.mkdir()
+    script = 'import sys\nsys.stdout.write("not json\\n")\n'
+    big = _record(body="x" * 600_000)
+
+    undrained = CliRuntimeTarget("cc", ws, command=[PY, "-c", script], timeout_s=10.0, max_bytes=50_000)
+    with pytest.raises(RuntimeTargetError, match=r"cc stdin write incomplete \((broken|short|error), \d+/\d+\)"):
+        _drain(undrained.deliver(undrained.create_session(), big, []))
+
+    drained = CliRuntimeTarget("cc", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=10.0, max_bytes=50_000)
+    with pytest.raises(RuntimeTargetError, match="unparseable cc output"):
+        _drain(drained.deliver(drained.create_session(), big, []))
 
 
 # =====================================================================
@@ -444,7 +465,7 @@ def test_stream_stdout_pending_capped_on_newline_free_output(tmp_path):
     target = CliRuntimeTarget(
         "cc",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
         max_bytes=1024,  # 1 KiB cap vs 100KB output
         on_output=received_stream_chunks.append,
@@ -487,7 +508,7 @@ def test_display_failure_isolated_from_evidence_parsing(tmp_path, bridge_h):
     target = CliRuntimeTarget(
         "cc",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
         max_bytes=50_000,
         on_output=failing_display,
@@ -528,7 +549,7 @@ def test_oversized_record_invalidates_earlier_success(tmp_path):
         sys.stdout.write('{"type": "error", "data": "' + ("X" * 300_000) + '"}\\n')
         sys.stdout.flush()
     """)
-    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", script], timeout_s=10.0, max_bytes=50_000)
+    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=10.0, max_bytes=50_000)
     sess = target.create_session()
     with pytest.raises(RuntimeTargetError, match="unparseable cc output"):
         _drain(target.deliver(sess, _record(), []))
@@ -557,7 +578,7 @@ def test_ag_stderr_overflow_preserves_multiline_json_completion(tmp_path, bridge
         ''')
         sys.stdout.flush()
     """)
-    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=50_000, writable=True)
+    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=50_000, writable=True)
     (rec,) = bseed(bridge_h, stream="s_ag_stderr")
     res = bridge_h.delivery_cycle("b", "s_ag_stderr", target)
 
@@ -662,7 +683,7 @@ def test_ag_invalid_toplevel_array_rejected_after_truncation(tmp_path):
         sys.stdout.write("P" * 50_000)
         sys.stdout.flush()
     """)
-    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=1024, writable=True)
+    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=1024, writable=True)
     sess = target.create_session()
     # Must raise RuntimeTargetError and must NEVER yield a terminal event or bind untrusted session ID
     with pytest.raises(RuntimeTargetError, match="unparseable ag output"):
@@ -763,7 +784,7 @@ def test_ag_nested_response_in_wrapper_rejected_after_truncation(tmp_path):
         sys.stdout.write(" " * 50_000)
         sys.stdout.flush()
     """)
-    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=1024, writable=True)
+    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=1024, writable=True)
     sess = target.create_session()
     with pytest.raises(RuntimeTargetError, match="unparseable ag output"):
         list(target.deliver(sess, _record(), []))
@@ -880,7 +901,7 @@ def test_parser_exception_latched_makes_outcome_indeterminate_never_terminal(tmp
         sys.stdout.write("P" * 50_000)
         sys.stdout.flush()
     """)
-    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=1024)
+    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=1024)
     sess = target.create_session()
     # Must raise RuntimeTargetError (uncertain outcome); must NEVER yield a terminal success with "early success"
     with pytest.raises(RuntimeTargetError, match="parser failed"):
@@ -937,7 +958,7 @@ def test_ask_slow_display_queue_overflow_propagates_display_truncated(tmp_path):
         displayed.append(text)
         time.sleep(0.05)  # slow display causes display queue to overflow
 
-    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=1024, on_output=slow_display)
+    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=1024, on_output=slow_display)
     events = list(target.deliver(target.create_session(), _record(), []))
     assert any(ev[0] == "terminal" for ev in events)
     term_payload = next(ev[1] for ev in events if ev[0] == "terminal")
@@ -973,7 +994,7 @@ def test_display_event_exceeding_max_bytes_sets_display_truncated(tmp_path):
         sys.stdout.flush()
     """)
     streamed: list[str] = []
-    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=1000, on_output=streamed.append)
+    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=1000, on_output=streamed.append)
     sess = target.create_session()
     events = list(target.deliver(sess, _record(), []))
     assert any(ev[0] == "terminal" for ev in events)
@@ -1007,7 +1028,7 @@ def test_display_event_newline_free_overflow_sets_display_truncated(tmp_path):
         sys.stdout.flush()
     """)
     streamed: list[str] = []
-    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=1000, on_output=streamed.append)
+    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=1000, on_output=streamed.append)
     sess = target.create_session()
     events = list(target.deliver(sess, _record(), []))
     assert any(ev[0] == "terminal" for ev in events)
@@ -1073,7 +1094,7 @@ def test_cli_app_ask_prints_final_answer_when_display_thread_slow(tmp_path, monk
             if orig_on_output is not None:
                 orig_on_output(text)
 
-    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", script], timeout_s=15.0, max_bytes=50_000, on_output=slow_on_output)
+    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=50_000, on_output=slow_on_output)
     real_ask = ask_mod.ask
 
     def fake_ask(*args, **kwargs):

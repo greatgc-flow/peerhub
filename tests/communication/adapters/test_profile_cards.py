@@ -34,6 +34,20 @@ def test_every_packaged_profile_has_a_complete_card():
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.get("card_checked", "")), pid
 
 
+def test_cx_card_lesson_and_doc_state_the_sandbox_git_clone_failure():
+    """#547: machine-observing checks (fresh clone, installer drill, hooks) stay UNKNOWN in cx on Windows; route them away."""
+    card = PACKAGED["cx.effort"]
+    assert "git clone fails" in " ".join(card["traits"]) and "#547" in card["evidence"]
+    assert "unsandboxed seat" in card["avoid_for"] and "installers" in card["avoid_for"]
+    from peerhub.cli.lessons import lesson_by_id
+
+    (lesson,) = lesson_by_id("cx-sandbox-and-prompt-hygiene")  # alias of cc-allow-rules, the card's evidence
+    fix = " ".join(lesson["fix"].split())
+    doc = " ".join((REPO / "docs" / "adapters" / "cx.md").read_text(encoding="utf-8").split())
+    for text in (fix, doc):
+        assert "git clone" in text and "CreateFileMapping" in text and "unsandboxed seat" in text, text[:80]
+
+
 def test_packaged_card_evidence_resolves():
     for pid, p in PACKAGED.items():
         for ref in p["evidence"]:

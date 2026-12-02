@@ -20,6 +20,7 @@ from tests.communication.adapters.conftest import FAKE, calls
 from tests.communication.bridge_helpers import bseed, delivery_rows, kinds, offset_row, responses, sql
 from tests.communication.control_helpers import ctl, running
 from tests.communication.harness.bridge import BridgeHarness
+from tests.communication.helpers import drain_stdin
 
 pytestmark = [pytest.mark.integration, pytest.mark.bridge, pytest.mark.security, pytest.mark.platform_sensitive]
 KINDS = ["cc", "cx", "ag"]
@@ -523,7 +524,7 @@ def test_native_delivery_cc_oversized_tool_event_before_result_delivers(tmp_path
         "sys.stdout.write(json.dumps({'type': 'result', 'is_error': False, 'result': 'ok'}) + '\\n'); "
         "sys.exit(0)"
     )
-    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", script], max_bytes=1_000_000)
+    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", drain_stdin(script)], max_bytes=1_000_000)
     events = list(target.deliver("sess-1", rec("hello"), []))
     assert events[-1][0] == "terminal"
     assert events[-1][1]["response"] == "ok"
@@ -601,7 +602,7 @@ def test_native_delivery_cx_newer_activity_after_completion_rejected(tmp_path):
         "sys.stdout.write(json.dumps({'type': 'turn.started'}) + '\\n'); "
         "sys.exit(0)"
     )
-    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", script])
+    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", drain_stdin(script)])
     with pytest.raises(RuntimeTargetError, match="no turn.completed after the latest activity"):
         list(target.deliver("sess-1", rec("hello"), []))
 
@@ -652,7 +653,7 @@ emit({"type": "result", "is_error": False, "subtype": "success",
 if kind == "after_result":
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": big}]}})
 """
-    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", script, oversized_kind], max_bytes=max_bytes)
+    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", drain_stdin(script), oversized_kind], max_bytes=max_bytes)
     bseed(h)
     result = h.delivery_cycle("b", "s", target)
     if oversized_kind == "tool":
@@ -685,7 +686,7 @@ emit({"type": "turn.completed", "padding": "OVERSIZED_PRIVATE" * 20000 if kind =
 if kind == "after_completion":
     emit({"type": "error", "message": "OVERSIZED_PRIVATE" * 20000})
 """
-    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", script, oversized_kind], max_bytes=max_bytes)
+    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", drain_stdin(script), oversized_kind], max_bytes=max_bytes)
     bseed(h)
     result = h.delivery_cycle("b", "s", target)
     if oversized_kind == "tool":

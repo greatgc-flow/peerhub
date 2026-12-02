@@ -11,6 +11,7 @@ from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.telemetry import parse_provider_usage
 from peerhub.extensions.usage_normalization import unknown_usage
 from tests.communication.bridge_helpers import FAKE_CLI_DELIVERY_TIMEOUT_S, bseed
+from tests.communication.helpers import STDIN_DRAIN
 
 
 pytestmark = pytest.mark.unit
@@ -103,7 +104,7 @@ def test_both_parsers_read_the_one_shared_cc_event_list(monkeypatch):
 
 def _cc_target(tmp_path, stdout: str, exit_code: int) -> CliRuntimeTarget:
     script = tmp_path / "provider.py"
-    script.write_text(f"import sys\nsys.stdout.buffer.write({stdout.encode('utf-8')!r})\nsys.exit({exit_code})\n",
+    script.write_text(f"{STDIN_DRAIN}sys.stdout.buffer.write({stdout.encode('utf-8')!r})\nsys.exit({exit_code})\n",
                       encoding="utf-8", newline="\n")
     return CliRuntimeTarget("cc", tmp_path, command=[sys.executable, str(script)],
                             timeout_s=FAKE_CLI_DELIVERY_TIMEOUT_S)
