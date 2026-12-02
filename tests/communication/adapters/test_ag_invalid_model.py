@@ -3,12 +3,14 @@ names its blocking turn without holding up a new stream (R-ag-invalid-model-refu
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from peerhub.core.shell import format_shell_command
 from peerhub.extensions.adapters.ag import invalid_model_before_work
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.ask import ask
@@ -66,7 +68,12 @@ def test_an_unknown_model_refusal_is_not_executed_and_frees_the_stream(kit, brid
     (_nd([_events()[0]]), REFUSAL_STDERR, MODEL, 1),  # a conversation began (init)
     ('{"conversation_id":"c1","error":"x"}\n', REFUSAL_STDERR, MODEL, 1),
     ("not json\n", REFUSAL_STDERR, MODEL, 1),
-], ids=["other_model", "no_model", "exit_0", "not_first_line", "quoted", "no_echo", "init_event", "conversation_id", "plain_stdout"])
+    ('{"response":"done","session_id":"s"}\n', REFUSAL_STDERR, MODEL, 1),  # a parsable response: the work may have run
+    ('{"event":["x"]}\n', REFUSAL_STDERR, MODEL, 1),  # unhashable event name: normal path, never TypeError
+    ('{"event":"error","message":"m","conversation_id":"c1"}\n', REFUSAL_STDERR, MODEL, 1),
+    ('{"event":"warning","message":"m"}\n', REFUSAL_STDERR, MODEL, 1),  # an unrecognised JSON shape
+], ids=["other_model", "no_model", "exit_0", "not_first_line", "quoted", "no_echo", "init_event", "conversation_id", "plain_stdout",
+        "parsable_response", "unhashable_event", "error_with_conversation", "unrecognised_shape"])
 def test_anything_short_of_the_launch_refusal_stays_uncertain(kit, bridge_h, stdout, stderr, model, exit_code):
     target = kit.replay(stdout, exit_code=exit_code, stderr=stderr, model=model)
     bseed(bridge_h)
@@ -89,6 +96,106 @@ def test_truncated_output_cannot_prove_the_refusal():
     assert invalid_model_before_work(_res(stdout=b"\xff"), MODEL) is None
 
 
+@pytest.mark.parametrize("stdout", [
+    b'{"response":"done"}', b'{"event":["x"]}', b'{"event":{"a":1}}', b'{"event":"error","message":3}', b'{"event":"error"}',
+    b'[1]', b'{"event":"error","message":"m"}\n{"event":"result"}', b'{"a":1,"a":2}', b'"text"'])
+def test_only_empty_or_startup_error_stdout_can_prove_the_refusal(stdout):
+    assert invalid_model_before_work(_res(stdout=stdout), MODEL) is None  # never raises, never classifies
+
+
+def test_empty_and_startup_error_stdout_prove_the_refusal():
+    for stdout in (b"", b"\n", NO_CONVERSATION_STDOUT.encode(), NO_CONVERSATION_STDOUT.encode() * 2):
+        assert invalid_model_before_work(_res(stdout=stdout), MODEL) is not None
+
+
+def _health_command(db: Path, stream: str) -> str:
+    """The way on, from argv: the store this ask used and the stream id, each quoted for the platform shell."""
+    selector = [f"--stream={stream}"] if stream.startswith("-") else ["--stream", stream]
+    return format_shell_command(["peerhub", "--db", os.path.abspath(db), "diag", "health", *selector])
+
+
+BACKGROUND = "the run requested a background task, which was denied; it ended without a result"
+
+
+def _timed_out(db: Path, stream: str) -> dict:
+    lost = FakeRuntimeTarget().script_deliver(("started", "exec-1"), ("timeout", "run timed out", None, BACKGROUND))
+    return ask(db, "cc", "first task", stream_id=stream, request_id="R1", runtime=lost)
+
+
+def _blocked_message(db: Path, stream: str) -> str:
+    blocked = ask(db, "cc", "second task", stream_id=stream, request_id="R2", runtime=FakeRuntimeTarget())
+    return blocked["error"]["message"]
+
+
+def test_the_background_timeout_cause_is_stored_with_the_evidence_and_named_by_the_follow_up(tmp_path: Path):
+    db = tmp_path / "core.db"
+    assert _timed_out(db, "lane-bg")["status"] == "uncertain"
+    with closing(sqlite3.connect(db)) as conn:
+        stored = [json.loads(row[0]) for row in conn.execute("SELECT detail FROM bridge_evidence WHERE kind='no_terminal'")]
+    assert [detail.get("error") for detail in stored] == [BACKGROUND]  # written with no_terminal, not only returned
+    assert BACKGROUND in _blocked_message(db, "lane-bg")
+
+
+def _forge_stored_evidence(db: Path, statement: str) -> None:
+    """Rewrite stored evidence the way an older release or a damaged store would have left it (the trigger blocks UPDATE)."""
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("DROP TRIGGER bridge_evidence_no_update")
+        conn.execute(statement)
+
+
+def _forge_stored_evidence_rows(db: Path, detail: str) -> None:
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("DROP TRIGGER IF EXISTS bridge_evidence_no_update")
+        conn.execute("UPDATE bridge_evidence SET detail=? WHERE kind IN ('no_terminal','runtime_timeout')", (detail,))
+
+
+def test_a_record_stored_before_the_cause_had_its_own_field_still_names_it(tmp_path: Path):
+    db = tmp_path / "core.db"
+    _timed_out(db, "lane-old")
+    _forge_stored_evidence(db, "UPDATE bridge_evidence SET detail=json_remove(detail, '$.error') WHERE kind='no_terminal'")
+    assert BACKGROUND in _blocked_message(db, "lane-old")  # read from the earlier runtime_timeout payload
+
+
+def test_unreadable_evidence_detail_never_breaks_the_blocked_receipt(tmp_path: Path):
+    from peerhub.extensions.ask import _blocked_error  # pyright: ignore[reportPrivateUsage]
+    from peerhub.extensions.bridge_ledger import CycleResult
+
+    db = tmp_path / "core.db"
+    first = _timed_out(db, "lane-bad")
+    blocked = CycleResult("uncertain", first["record_id"], first["delivery_id"], "STARTED")
+    for damaged in ("{not json", "[1, 2]", "null", ""):
+        _forge_stored_evidence_rows(db, damaged)
+        message = _blocked_error(db, "lane-bad", blocked)["message"]
+        assert "no_terminal" in message and _health_command(db, "lane-bad") in message
+
+
+def test_one_cause_length_bounds_the_receipt_and_the_batch_row(tmp_path: Path):
+    from peerhub.core import text
+    from peerhub.extensions import batch
+
+    assert batch.CAUSE_CHARS == text.CAUSE_CHARS
+    long = "line one\n\x1b[31m  line two " + "x" * 500
+    shown = text.one_line_cause(long)
+    assert len(shown) == text.CAUSE_CHARS and shown.endswith("...") and "\n" not in shown and "\x1b" not in shown
+    assert batch._cause({"error": {"message": long}}) == shown  # pyright: ignore[reportPrivateUsage]
+    db = tmp_path / "core.db"
+    ask(db, "cc", "first task", stream_id="lane-long", request_id="R1",
+        runtime=FakeRuntimeTarget().script_deliver(("started", "exec-1"), ("timeout", "run timed out", None, long)))
+    assert f": {shown}. Nothing was stored" in _blocked_message(db, "lane-long")
+
+
+@pytest.mark.parametrize("stream", ["lane 09'01", "-lane-dash"])
+def test_the_health_command_quotes_the_stream_and_names_the_store(tmp_path: Path, stream):
+    db = tmp_path / "with space" / "core.db"
+    db.parent.mkdir()
+    _timed_out(db, stream)
+    message = _blocked_message(db, stream)
+    command = _health_command(db, stream)
+    assert command in message and os.path.abspath(db) in command and "--db" in command
+    assert command != f"peerhub --db {os.path.abspath(db)} diag health --stream {stream}"  # quoted, not pasted
+    assert (f"--stream={stream}" in command) == stream.startswith("-")  # a leading dash cannot be read as an option
+
+
 def _uncertain_invalid_model(db: Path, stream: str) -> dict:
     """A turn stored before #536: agy's refusal recorded as a runtime error after start, so the stream is blocked."""
     lost = FakeRuntimeTarget().script_deliver(
@@ -109,7 +216,7 @@ def test_a_blocked_stream_names_its_turn_and_does_not_hold_up_a_new_stream(tmp_p
     message = blocked["error"]["message"]
     assert blocked["record_id"] == first["record_id"] and first["record_id"] in message
     assert "invalid model selection" in message  # the blocking turn's stored cause
-    assert "peerhub diag health --stream lane-0901" in message and "new, unique --stream" in message
+    assert _health_command(db, "lane-0901") in message and "new, unique --stream" in message
 
     fresh_runtime = FakeRuntimeTarget().script_deliver(("started", "exec-2"), ("terminal", {"response": "OK"}))
     fresh = ask(db, "ag", "second task", stream_id="lane-0901-b7f3", request_id="R3", runtime=fresh_runtime)

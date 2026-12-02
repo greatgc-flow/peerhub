@@ -385,7 +385,7 @@ def test_a_store_that_never_had_a_quota_refresh_is_not_a_store_failure(tmp_path,
     assert out["errors"] == {} and out["status"] == "OK"
     if "capacity" in groups:
         assert out["groups"]["capacity"] == {
-            "status": "OK", "data": {"observations": [], "reset_credits": [], "sample_size": 0, "truncated": False},
+            "status": "OK", "data": {"observations": [], "reset_credits": [], "early_restarts": [], "sample_size": 0, "truncated": False},
             "coverage": {"read": "complete", "sample_size": 0, "truncated": False, "reason": None}}
     assert out["groups"]["activity"]["status"] == "OK" and len(out["groups"]["activity"]["data"]["asks"]) == 1
     assert out["min_quota"] is None

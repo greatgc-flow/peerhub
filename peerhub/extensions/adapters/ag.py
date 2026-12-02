@@ -5,6 +5,7 @@ import json
 import math
 import re
 import sys
+from collections.abc import Mapping
 from typing import Any, NamedTuple, cast
 
 from peerhub.extensions.adapters import common
@@ -526,15 +527,20 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
 # no `init` event, and stderr `error: invalid model selection (--model "<id>" --effort "<e>"): ...`
 # (docs/model-profiles/live-check-2026-12-01.md). The echoed id must be the one PeerHub passed.
 _INVALID_MODEL = re.compile(r'error:\s*invalid\s+model\s+selection\s+\(--model\s+"([^"\r\n]*)"', re.IGNORECASE)
-_CONVERSATION_EVENTS = frozenset(("init", "step_update", "result"))
+_STARTUP_ERROR_KEYS = ("event", "message")
+
+
+def _is_startup_error(event: Mapping[str, Any]) -> bool:
+    """The one recognised stdout shape of a launch that failed before a conversation: `{"event":"error","message":str}`."""
+    return sorted(event) == list(_STARTUP_ERROR_KEYS) and event["event"] == "error" and isinstance(event["message"], str)
 
 
 def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str, Any] | None:
     """An invalid-model refusal that proves no conversation began, else None (either transport).
 
-    Every condition is required: a model was passed, a non-zero exit, no output was truncated, stdout holds no
-    conversation (empty, or JSON objects none of which is an `init`, `step_update` or `result` event or carries a
-    `conversation_id`), and the first non-blank stderr line starts with the refusal echoing exactly that model.
+    Every condition is required: a model was passed, a non-zero exit, no output was truncated, stdout is empty or
+    holds only recognised startup-error objects (any parsable response or other JSON shape stays on the normal
+    path), and the first non-blank stderr line starts with the refusal echoing exactly that model.
     A prompt never reaches that line's start, and without a conversation agy runs no tool.
     """
     if not model or not res.returncode or res.output_truncated or res.stdout_truncated:
@@ -545,8 +551,7 @@ def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str
         return None
     if text.strip():
         reason, events = _split_events(text)
-        if reason is not None or any(event.get("event") in _CONVERSATION_EVENTS or "conversation_id" in event
-                                     for event in events):
+        if reason is not None or not all(_is_startup_error(event) for event in events):
             return None
     first = next((line.strip() for line in decode_stderr(res.stderr).split("\n") if line.strip()), "")
     found = _INVALID_MODEL.match(first)

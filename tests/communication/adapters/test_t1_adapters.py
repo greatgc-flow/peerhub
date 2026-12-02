@@ -226,6 +226,18 @@ def test_t1_secret_in_failure_text_is_redacted_via_env_and_patterns(mk):
     assert "plainvalue99" not in str(ei2.value) and "abcdefghijkl1234" not in str(ei2.value)
 
 
+@pytest.mark.parametrize("mode", ["terminal_error_split", "terminal_error_split_exit0"], ids=["nonzero_exit", "unparseable"])
+def test_a_decoded_terminal_error_is_redacted_stripped_and_redacted_again(mk, mode):
+    """The provider's decoded error text carries the registered secret split by a control sequence."""
+    a = mk("cc", mode, env_extra={"PH_TEST_API_KEY": SECRET, "FAKE_SECRET": SECRET})
+    with pytest.raises(RuntimeTargetError) as raised:
+        drain(a.deliver("s", rec(), []))
+    message = str(raised.value)
+    assert "auth failed: [REDACTED] end" in message  # the summary joined the message redacted, whole and control-free
+    assert SECRET not in message and "\x1b" not in message
+    assert SECRET not in json.dumps(list(a.evidence))
+
+
 def test_t1_sanitizer_redacts_before_truncating_and_keeps_innocent_text():
     s = Sanitizer(secrets=[SECRET])
     out = s.clean("y" * 90 + SECRET + "tail", limit=100)

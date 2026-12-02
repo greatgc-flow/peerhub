@@ -264,7 +264,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
             lines.append(f"  {name} {text}")
     if not all_pools:
         lines.append(f"quota evidence unavailable: {report.error}" if report.error else "no quota evidence")
-    credits, rules = plan_reset_credits(report, peers, profile_facts)
+    credits, rules = plan_reset_credits(report, peers, profile_facts, profile_kinds)
     for credit in credits:
         payload = as_object(credit["payload"])
         lines.append(format_reset_credits(credit["subject_ref"], payload.get("available_count"),

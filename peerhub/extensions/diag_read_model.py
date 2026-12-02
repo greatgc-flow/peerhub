@@ -304,8 +304,10 @@ def _serialize_obs_item(item: object, read_at: float) -> dict[str, object]:
 
 
 def plan_reset_credits(report: DiagnosticReport, peers: frozenset[str],
-                       profile_facts: Mapping[str, dict[str, Any]] | None) -> tuple[list[dict[str, object]], list[str]]:
-    """Build one credit row per reporting peer and provider with this capability."""
+                       profile_facts: Mapping[str, dict[str, Any]] | None,
+                       profile_kinds: frozenset[str] | None = None) -> tuple[list[dict[str, object]], list[str]]:
+    """Build one credit row per reporting peer and provider with this capability. A configured family without a
+    reading gets an `unknown` row when the selected peers (aliases resolved) include it."""
     from peerhub.extensions.adapters import SPECS
 
     pools = object_items(section_data(report, "resource_pools").get("pools"))
@@ -331,7 +333,7 @@ def plan_reset_credits(report: DiagnosticReport, peers: frozenset[str],
     reported = {provider for _, provider in rows}
     configured = {name.partition(".")[0] for name, fact in (profile_facts or {}).items() if fact.get("pools")}
     configured.update(str(pool["provider"]) for pool in pools if pool.get("kind") == "QUOTA" and pool.get("provider"))
-    for subject in sorted(configured & peers if peers else configured):
+    for subject in sorted(configured & plan_profile_kinds(peers, profile_kinds) if peers else configured):
         spec = SPECS.get(peer_kind(None, subject) or "")
         if spec is not None and spec.reset_credit_rule is not None and spec.kind not in reported:
             rows[subject, spec.kind] = {"subject_ref": subject, "provider": spec.kind, "state": "UNKNOWN", "payload": {}}
@@ -711,7 +713,7 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
                                "store_selection": dict(store_selection)}
     data.update(legend=PLAN_LEGEND, pools=[dict(row) for _, row, _ in pools],
                 gaps=plan_gaps(pools), early_restarts=diagnostic_early_restarts(report, peers))
-    credits, credit_rules = plan_reset_credits(report, peers, profile_facts)
+    credits, credit_rules = plan_reset_credits(report, peers, profile_facts, profile_kinds)
     data["reset_credits"] = credits
     if credit_rules:
         data["reset_credit_legend"] = credit_rules

@@ -445,7 +445,7 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                 # No observation table at all is a capacity group read with nothing in it (as when the tables are
                 # empty), not an error: the human frame and the JSON agree, and `alert_sources` says `no_evidence`.
                 output["capacity"] = ({"status": "OK", "data": {"observations": [], "reset_credits": [],
-                                                                "sample_size": 0, "truncated": False}}
+                                                                "early_restarts": [], "sample_size": 0, "truncated": False}}
                                       if capacity_never_refreshed else {"status": "ERROR", "data": None})
     return QuotaSnapshot(observations, accounts, latest_facts_report, capacity_truncated,
                          accounts_truncated, capacity_never_refreshed, last_known, sample_counts)

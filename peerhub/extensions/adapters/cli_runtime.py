@@ -498,9 +498,9 @@ class CliRuntimeTarget:
         if res.returncode != 0:
             excerpt = common.provider_excerpt(res.stderr or res.stdout, san)
             if parser.terminal_error_summary:
-                term_err = san.clean(parser.terminal_error_summary, 200)
+                term_err = common.provider_text(parser.terminal_error_summary, san, common.TERMINAL_SUMMARY_CHARS)
                 if term_err and term_err not in excerpt:
-                    excerpt = san.clean(f"{term_err} | {excerpt}" if excerpt else term_err, common.EXCERPT_CHARS)
+                    excerpt = common.provider_text(f"{term_err} | {excerpt}" if excerpt else term_err, san, common.EXCERPT_CHARS)
             raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed)
         try:
@@ -515,7 +515,7 @@ class CliRuntimeTarget:
         except ValueError as e:
             err_msg = str(e)
             if parser.terminal_error_summary:
-                term_err = san.clean(parser.terminal_error_summary, 200)
+                term_err = common.provider_text(parser.terminal_error_summary, san, common.TERMINAL_SUMMARY_CHARS)
                 if term_err and term_err not in err_msg:
                     err_msg = f"{err_msg} ({term_err})"
             raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}{background}", common.EXCERPT_CHARS)) from e

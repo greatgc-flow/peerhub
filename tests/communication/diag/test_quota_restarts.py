@@ -59,12 +59,22 @@ def store():
         yield writer, return_diag
 
 
+LIVE_UNTIL = epoch("2027-01-01T00:00:00Z")
+
+
+def credit_payload(count, *, status="available", expires_at=LIVE_UNTIL, labels=None, extra=()):
+    """The stored reset-credit payload: `count` credits with that status, plus any `extra` (label, status, expires_at)."""
+    entries = [(label, status, expires_at) for label in (labels or [f"c{i}" for i in range(count)])] + list(extra)
+    return {"available_count": count, "credits": [
+        {"id_ref": label, "status": state, "granted_at": PRIOR_START, "expires_at": until} for label, state, until in entries]}
+
+
 def captured(conn, at, *, start, left, credits=None, peer="cx", quota_state=EvidenceState.MEASURED,
              pool=QUOTA, span=WEEK, source=SOURCE):
     quota = {"window_started_at": start, "resets_at": start + span, "remaining_fraction": left}
     save(conn, at, peer, "quota", pool, quota if quota_state == EvidenceState.MEASURED else {}, quota_state, source=source)
     if credits is not None:
-        save(conn, at, peer, "reset_credit", CREDIT, credits if isinstance(credits, dict) else {"available_count": credits})
+        save(conn, at, peer, "reset_credit", CREDIT, credits if isinstance(credits, dict) else credit_payload(credits))
 
 
 _IDS = count()
@@ -97,6 +107,13 @@ def monitor(conn, now):
     return {"read_at": now, "groups": groups, "selected_groups": ["capacity"]}
 
 
+def restart_row(rendered):
+    """The one early-restart row. The compact monitor wraps a fact at its fixed width, so a wrapped tail is rejoined."""
+    rows = [row.strip() for row in rendered.splitlines()]
+    index, = [i for i, row in enumerate(rows) if "restarted early" in row]
+    return rows[index] if rows[index].endswith("Z") else f"{rows[index]} {rows[index + 1]}"
+
+
 @pytest.mark.parametrize("credit_probe_offset", [0, -12, 12])
 def test_observed_restarts_match_plan_dashboard_and_both_monitor_views(store, credit_probe_offset):
     conn, diag = store
@@ -104,8 +121,8 @@ def test_observed_restarts_match_plan_dashboard_and_both_monitor_views(store, cr
     first_post = epoch("2026-12-01T08:37:37Z")
     captured(conn, last_pre, start=PRIOR_START, left=0)
     captured(conn, first_post, start=REDEEMED, left=1)
-    save(conn, last_pre + credit_probe_offset, "cx", "reset_credit", CREDIT, {"available_count": 1})
-    save(conn, first_post + credit_probe_offset, "cx", "reset_credit", CREDIT, {"available_count": 0})
+    save(conn, last_pre + credit_probe_offset, "cx", "reset_credit", CREDIT, credit_payload(1))
+    save(conn, first_post + credit_probe_offset, "cx", "reset_credit", CREDIT, credit_payload(0))
     captured(conn, epoch("2026-12-01T08:41:07Z"), start=REDEEMED + 19, left=1, credits=0)
     captured(conn, epoch("2026-12-01T08:43:01Z"), start=REDEEMED + 18, left=1, credits=0)
     captured(conn, epoch("2026-12-01T08:53:33Z"), start=REDEEMED + 19, left=1, credits=0)
@@ -117,7 +134,7 @@ def test_observed_restarts_match_plan_dashboard_and_both_monitor_views(store, cr
         (epoch("2026-12-01T08:53:43Z"), REDEEMED, PRIOR_START + WEEK, "credit_used", 1,
          "cx X-7D restarted early 12-01 08:37:38Z (credit used); next reset 12-08 08:37:38Z"),
         (epoch("2026-12-02T04:50:34Z"), WITHOUT_CREDIT, REDEEMED + 18 + WEEK, "unexplained", 0,
-         "cx X-7D restarted early 12-02 04:45:22Z (no credit used); next reset 12-09 04:45:22Z"),
+         "cx X-7D restarted early 12-02 04:45:22Z (zero available in both captures); next reset 12-09 04:45:22Z"),
     ):
         report = snapshot(diag, now)
         frame = monitor(conn, now)
@@ -130,11 +147,11 @@ def test_observed_restarts_match_plan_dashboard_and_both_monitor_views(store, cr
         assert dashboard_data(report)["early_restarts"] == expected
         assert frame["groups"]["capacity"]["data"]["early_restarts"] == expected
         for rendered in (
-            render_plan(report, tz=timezone.utc), render_view(report, tz=timezone.utc),
+            render_plan(report, tz=timezone.utc), render_view(report, tz=timezone.utc, width=110),  # the zero-credit line is 103 columns
             render_grouped_frame(frame, view="plain", width=110, expand=False),
             render_grouped_frame(frame, view="rich", width=110, expand=True),
         ):
-            assert [row.strip() for row in rendered.splitlines() if "restarted early" in row] == [line]
+            assert restart_row(rendered) == line
     assert "cx reset credits: 0 available" in render_plan(report)
     assert plan_data(report, {}, peers=frozenset({"cc"}))["early_restarts"] == []
     assert EARLY_RESTART_VISIBLE_SECONDS == 24 * 60 * 60
@@ -158,6 +175,20 @@ def test_plan_reports_unknown_without_credit_data_for_the_selected_family(store)
     assert "cx reset credits: 2 available (nearest expiry unknown)" in render_plan(report)
     assert "reset_credit_legend" not in plan_data(report, {}, peers=frozenset({"cc"}))
     assert "restarts the window at use" not in render_plan(report, peers=frozenset({"cc"}))
+
+
+@pytest.mark.parametrize("peers", [frozenset({"codex"}), frozenset({"cx"})], ids=["alias", "kind"])
+def test_a_configured_family_selected_by_its_alias_keeps_its_unknown_credit_row(store, peers):
+    from peerhub.extensions.diag_read_model import plan_reset_credits
+
+    conn, diag = store
+    captured(conn, REDEEMED, start=PRIOR_START, left=.5, peer="cc", pool=C_WEEK)  # no cx reading at all
+    report = snapshot(diag, REDEEMED)
+    facts = {"cx.effort": {"pools": ["X-7D"]}}
+    row = {"subject_ref": "cx", "provider": "cx", "state": "UNKNOWN", "payload": {}}
+    assert plan_reset_credits(report, peers, facts)[0] == [row]  # `codex` is the alias of the configured kind `cx`
+    assert plan_reset_credits(report, peers, facts, frozenset({"cx"}))[0] == [row]
+    assert plan_reset_credits(report, frozenset({"claude"}), facts)[0] == []  # another family's selection adds none
 
 
 def test_plan_preserves_credit_expiry_order_and_sanitized_fields(store):
@@ -199,14 +230,13 @@ def test_plan_preserves_credit_expiry_order_and_sanitized_fields(store):
 def test_credit_use_requires_consecutive_matching_captures(store):
     conn, diag = store
     before = WITHOUT_CREDIT - EARLY_RESTART_VISIBLE_SECONDS - 30
-    save(conn, before - RESTART_PROBE_ORDER_TOLERANCE_SECONDS - 1, "cx", "reset_credit", CREDIT,
-         {"available_count": 2})
+    save(conn, before - RESTART_PROBE_ORDER_TOLERANCE_SECONDS - 1, "cx", "reset_credit", CREDIT, credit_payload(2))
     captured(conn, before, start=PRIOR_START, left=.79, credits=1)
-    save(conn, WITHOUT_CREDIT + 60, "cx", "reset_credit", CREDIT, {"available_count": 0}, source="other-probe")
-    save(conn, WITHOUT_CREDIT + 60, "worker", "reset_credit", CREDIT, {"available_count": 0})
+    save(conn, WITHOUT_CREDIT + 60, "cx", "reset_credit", CREDIT, credit_payload(0), source="other-probe")
+    save(conn, WITHOUT_CREDIT + 60, "worker", "reset_credit", CREDIT, credit_payload(0))
     captured(conn, WITHOUT_CREDIT + 60, start=WITHOUT_CREDIT, left=1)
     out_of_range = WITHOUT_CREDIT + 60 + RESTART_PROBE_ORDER_TOLERANCE_SECONDS + 1
-    save(conn, out_of_range, "cx", "reset_credit", CREDIT, {"available_count": 0})
+    save(conn, out_of_range, "cx", "reset_credit", CREDIT, credit_payload(0))
     report = snapshot(diag, out_of_range + 1)
     event, = plan_data(report, {})["early_restarts"]
     assert event["cause"] == "unexplained" and event["credit_count_before"] == 1 and event["credit_count_after"] is None
@@ -232,6 +262,38 @@ def test_rolling_idle_anchor_requires_a_credit_drop_to_show_a_restart(store):
     captured(conn, REDEEMED + advance, start=REDEEMED + advance, left=1, credits=0)
     event, = plan_data(snapshot(diag, REDEEMED + advance), {})["early_restarts"]
     assert event["restarted_at"] == REDEEMED + advance and event["cause"] == "credit_used"
+
+
+@pytest.mark.parametrize(("before", "after", "cause", "text"), [
+    (credit_payload(1), credit_payload(0, extra=[("c0", "redeemed", LIVE_UNTIL)]), "credit_used", "credit used"),
+    (credit_payload(1), credit_payload(0), "credit_used", "credit used"),  # gone while its expiry was still ahead
+    (credit_payload(1, expires_at=WITHOUT_CREDIT - 100), credit_payload(0, extra=[("c0", "expired", WITHOUT_CREDIT - 100)]),
+     "unexplained", "count fell, no redemption seen"),  # the credit expired: a count drop, not a redemption
+    (credit_payload(1, expires_at=WITHOUT_CREDIT - 100), credit_payload(0), "unexplained", "count fell, no redemption seen"),
+    ({"available_count": 1}, {"available_count": 0}, "unexplained", "count fell, no redemption seen"),  # a count alone is no evidence
+    (credit_payload(0), credit_payload(0), "unexplained", "zero available in both captures"),
+], ids=["redeemed_status", "gone_before_expiry", "expired_status", "expired_absent", "count_only", "zero_zero"])
+def test_a_credit_drop_is_used_only_with_redemption_evidence(store, before, after, cause, text):
+    conn, diag = store
+    captured(conn, WITHOUT_CREDIT - 300, start=PRIOR_START, left=.5, credits=before)
+    captured(conn, WITHOUT_CREDIT + 20, start=WITHOUT_CREDIT, left=1, credits=after)
+    report = snapshot(diag, WITHOUT_CREDIT + 30)
+    event, = plan_data(report, {})["early_restarts"]
+    assert event["cause"] == cause
+    assert f"({text})" in render_plan(report)
+
+
+def test_an_interleaved_source_does_not_hide_a_restart_seen_by_another(store):
+    conn, diag = store
+    now = WITHOUT_CREDIT + 3600
+    # Source A saw the restart; source B reported in between each of A's captures and has not seen it yet.
+    captured(conn, now - 25 * 3600, start=PRIOR_START, left=.5, source="probe-a")
+    captured(conn, now - 24 * 3600 - 1800, start=PRIOR_START, left=.5, source="probe-b")
+    captured(conn, now - 1800, start=WITHOUT_CREDIT, left=1, source="probe-a")
+    captured(conn, now - 1200, start=PRIOR_START, left=.4, source="probe-b")
+    event, = plan_data(snapshot(diag, now), {})["early_restarts"]
+    assert event["restarted_at"] == WITHOUT_CREDIT and event["next_resets_at"] == WITHOUT_CREDIT + WEEK
+    assert monitor(conn, now)["groups"]["capacity"]["data"]["early_restarts"] == [event]
 
 
 @pytest.mark.parametrize(("pool", "span", "captures"), [

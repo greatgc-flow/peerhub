@@ -437,6 +437,18 @@ def _standalone_validation_error_codes() -> set[str]:
         config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
         check(["profile", "show", "cx.effort", "--workspace", scratch, "--json"], "profile_config_error")
 
+        # A locked store while the batch checks dispatch policy (#533): the batch command's own preflight code.
+        import sqlite3
+        from peerhub.extensions import batch as batch_mod
+
+        busy = sqlite3.OperationalError("store read failed")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY  # type: ignore[attr-defined]
+        task = batch_mod.Task("proof", "cx", "hello", None, None, False, 30)
+        with patch("peerhub.cli.batch_cmd.resolve_dispatch_kind", side_effect=busy), \
+                patch.object(batch_mod, "load_manifest", return_value=[task]), \
+                patch.object(batch_mod, "run_batch", side_effect=AssertionError("batch started")):
+            check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy"], "storage_busy")
+
         # Inject storage/dispatch faults at the command boundary, keeping the
         # real top-level exception translation and stderr renderer under test.
         for exc, expected in (

@@ -20,9 +20,19 @@ they do not claim new validation or publication evidence.
 - Show the latest early quota restart per pool for 24 hours in the plan, bare diagnostics and both monitor layouts. Filter scheduled rollovers, timestamp jitter and rolling idle estimates (#546).
 - Attribute early restarts to a credit drop across the surrounding quota captures, allowing for probe ordering (#546).
 - Tests: every fake CLI that exits on malformed output, a refusal or a bare result now drains its stdin first (`drain_stdin`), so the prompt write can no longer race the exit; a regression test pins the race with an oversized prompt (#539).
-- State in the cx profile card, the `cc-allow-rules` lesson and `docs/adapters/cx.md` that `git clone` fails in the cx Windows sandbox (`sh.exe` `CreateFileMapping` access denied), so fresh-clone, installer and hook checks route to an unsandboxed seat (#547).
+- State in the cx profile card, the `cc-allow-rules` lesson and `docs/adapters/cx.md` that `git clone` fails in the cx Windows sandbox (`sh.exe` `CreateFileMapping` access denied), so fresh-clone, installer and hook checks stay UNKNOWN in cx until they run where the clone works; the lesson is marked 0.30.2 with #547 in its metadata, and the text prescribes no seat (#547).
 - Settle an agy launch refused for an unknown model as `not_executed` (reason `invalid_model`) instead of `uncertain`, on the stream and argv transports, when agy exits non-zero before opening a conversation and its first stderr line echoes the model PeerHub passed. The stream stays usable (#536).
 - An ask refused by a blocked stream names the blocking record and its stored cause, and points to `peerhub diag health --stream` and a new, unique stream for new work (#536).
+- agy invalid-model refusal: only empty stdout or an explicit `{"event":"error","message":...}` startup-error shape can prove that no conversation began; a parsable response or any other JSON shape stays on the normal path and never raises `TypeError` (#536).
+- A reset credit that expires is no longer reported as `credit_used`: a count drop needs a stored credit that was `available` and then disappeared or changed status before its expiry. Early-restart causes read `zero available in both captures` (0 and 0) and `count fell, no redemption seen` (#546).
+- Compare early-restart captures per source, so another source reporting in between no longer hides a restart (#546).
+- Decoded provider error summaries get the same redact, strip, redact sequence as stderr before they are stored or truncated; their 200-character limit is `common.TERMINAL_SUMMARY_CHARS`.
+- Store the cc background-request cause with the `no_terminal` evidence, so the blocked-stream receipt names it; the receipt reads older records from their timeout payload, survives unreadable evidence detail, and builds its health command from argv with the selected `--db` and a shell-quoted stream id (#536, #545).
+- One `CAUSE_CHARS` (`peerhub.core.text`) bounds the blocked-stream receipt and the batch row cause.
+- An unterminated OSC or DCS control string now ends at its line instead of swallowing the text that follows.
+- Account-qualified pool names lead with the peer (`cx first:X-7D`) whenever the pool name appears for more than one peer, in the rows and in the LEFT step legend.
+- `diag --plan --peer ALIAS` keeps the `unknown` reset-credit row of a configured family selected by its alias.
+- Tests: the recovery inventory drives `storage_busy`; the 0.30.1 snapshots and the guidance reference follow #546's absolute credit expiry.
 
 ## [0.30.2] - 2026-12-02
 

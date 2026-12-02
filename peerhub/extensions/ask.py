@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import time
 import uuid
@@ -29,6 +30,8 @@ from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError
 from peerhub.core.models import Peer, Stream, utc_now_iso
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
+from peerhub.core.shell import format_shell_command
+from peerhub.core.text import one_line_cause
 from peerhub.core.store import AlreadyExistsError, CoreStore, IdempotencyConflictError, StorageCorruptError, storage_errors
 from peerhub.core.workspace import Workspace
 
@@ -263,29 +266,42 @@ def _mark_progress(result: dict[str, Any], requested_record_id: str | None) -> N
         result["status"] = "pending_earlier_record"
 
 
-BLOCKED_CAUSE_CHARS = 200
+def _stored_cause_text(detail: str | None) -> str:
+    """The cause text one evidence row stores: its `error`, else (a timeout stored before the cause had its own field)
+    the last text of its `payload` list. Unreadable detail has none."""
+    try:
+        value: object = json.loads(detail or "{}")
+    except ValueError:
+        return ""
+    if not isinstance(value, dict):
+        return ""
+    stored = cast(dict[str, Any], value)
+    error = stored.get("error")
+    if isinstance(error, str) and error.strip():
+        return error
+    payload = stored.get("payload")
+    texts = [item for item in cast(list[Any], payload) if isinstance(item, str) and item.strip()] if isinstance(payload, list) else []
+    return texts[-1] if texts else ""
 
 
 def _blocked_error(db: Path, sid: str, blocked: CycleResult) -> dict[str, Any]:
     """#536: the receipt of an ask refused by an uncertain earlier turn names that turn, its stored cause and the way on."""
-    from peerhub.core.text import strip_terminal_controls
-    cause = "no cause recorded"
+    rows: list[Any] = []
     try:
         with closing(open_ask_snapshot(db)) as conn:
-            row = conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
-                               "('runtime_error','runtime_timeout','no_terminal','processes_dead') ORDER BY seq DESC LIMIT 1",
-                               (blocked.delivery_id,)).fetchone()
+            rows = conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
+                                "('runtime_error','runtime_timeout','no_terminal','processes_dead') ORDER BY seq DESC",
+                                (blocked.delivery_id,)).fetchall()
     except sqlite3.Error:
-        row = None
-    if row is not None:
-        detail: object = json.loads(row[1] or "{}")
-        text = cast(dict[str, Any], detail).get("error") if isinstance(detail, dict) else None
-        cause = " ".join(strip_terminal_controls(text).split()) if isinstance(text, str) and text.strip() else str(row[0])
-        if len(cause) > BLOCKED_CAUSE_CHARS:
-            cause = cause[:BLOCKED_CAUSE_CHARS - 3] + "..."
+        rows = []
+    # The newest row that stored a cause names it; else the newest evidence kind; else nothing was recorded.
+    cause = next((one_line_cause(text) for text in (_stored_cause_text(row[1]) for row in rows) if text.strip()),
+                 "") or (str(rows[0][0]) if rows else "no cause recorded")
+    selector = [f"--stream={sid}"] if sid.startswith("-") else ["--stream", sid]
+    health = format_shell_command(["peerhub", "--db", os.path.abspath(db), "diag", "health", *selector])
     return dict(code="delivery_failed", message=(
         f"stream {sid} is blocked by earlier record {blocked.record_id} ({blocked.certainty}): {cause}. "
-        f"Nothing was stored or launched for this prompt. Inspect it with `peerhub diag health --stream {sid}` and the "
+        f"Nothing was stored or launched for this prompt. Inspect it with `{health}` and the "
         f"workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one)."))
 
 
@@ -603,7 +619,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             failure = asdict(blocked)
                             failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None)
                             _mark_progress(failure, previous["record_id"] if previous is not None else None)
-                            _set_ask_error(failure)
+                            failure["error"] = _blocked_error(db, sid, blocked)  # the same receipt as the real ask
                             return failure
                         if not preflight_exact:
                             session_handle = Bridge.preview_session(conn, tables, target, peer_id, sid, generation, selector, previous)

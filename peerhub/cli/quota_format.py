@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING
 
 from peerhub.core.quota_policy import format_left_percent as format_left_percent, format_pace
 from peerhub.core.text import format_duration as format_duration, human_duration as human_duration, strip_terminal_controls
-from peerhub.extensions.observation_model import valid_epoch_seconds
-from peerhub.extensions.quota_restarts import available_credit_count, visible_early_restart
 
 if TYPE_CHECKING:
     from peerhub.extensions.pool_health import PoolHealth
@@ -24,6 +22,8 @@ BAR_GLYPHS = {
 
 
 def quota_fact_stamp(value: object, tz: tzinfo | None = timezone.utc, *, full_date: bool = False) -> str | None:
+    from peerhub.extensions.observation_model import valid_epoch_seconds  # lazy: this module loads with extensions disabled
+
     if not isinstance(value, (int, float)) or not valid_epoch_seconds(value):
         return None
     try:
@@ -39,6 +39,8 @@ def quota_fact_stamp(value: object, tz: tzinfo | None = timezone.utc, *, full_da
 
 
 def format_reset_credits(peer: object, count: object, expiry: object, state: object) -> str:
+    from peerhub.extensions.quota_restarts import available_credit_count
+
     prefix = f"{strip_terminal_controls(peer or '?')} reset credits: "
     available = available_credit_count(count) if state == "MEASURED" else None
     if available is None:
@@ -50,6 +52,9 @@ def format_reset_credits(peer: object, count: object, expiry: object, state: obj
 
 
 def early_restart_lines(events: Iterable[Mapping[str, object]], now: float, tz: tzinfo | None = timezone.utc) -> list[str]:
+    from peerhub.extensions.observation_model import valid_epoch_seconds
+    from peerhub.extensions.quota_restarts import visible_early_restart
+
     lines: list[str] = []
     for event in events:
         start = event.get("restarted_at")
@@ -59,12 +64,13 @@ def early_restart_lines(events: Iterable[Mapping[str, object]], now: float, tz: 
         next_reset = quota_fact_stamp(event.get("next_resets_at"), tz)
         if restarted is None or next_reset is None:
             continue
+        before, after = event.get("credit_count_before"), event.get("credit_count_after")
         if event.get("cause") == "credit_used":
             cause = "credit used"
-        elif event.get("credit_count_before") == event.get("credit_count_after") == 0:
-            cause = "no credit used"
-        elif event.get("credit_count_before") is not None and event.get("credit_count_after") is not None:
-            cause = "no credit drop"
+        elif before == after == 0:
+            cause = "zero available in both captures"
+        elif isinstance(before, int) and isinstance(after, int):
+            cause = "count fell, no redemption seen" if after < before else "no credit drop"
         else:
             cause = "cause unknown"
         peer, pool = strip_terminal_controls(event.get("peer") or "?"), strip_terminal_controls(event.get("pool") or "?")
@@ -124,16 +130,21 @@ def format_pool_pace(pace: float | None, *, unicode: bool = True) -> str:
 
 def account_qualifiers(rows: Iterable[tuple[str, str, str]]) -> list[str]:
     """For each pool row `(peer, pool, pool ref)` the account-qualified name (`first:X-7D`, the ref without `quota:`)
-    when another row has the same peer and pool, else "". The row and the LEFT step legend show this same text."""
-    shown = [(peer, pool, strip_terminal_controls(ref).removeprefix("quota:")) for peer, pool, ref in rows]
+    when another row has the same peer and pool, else "". A pool name that more than one peer shows leads the
+    qualifier with its peer (`cx first:X-7D`), as the LEFT step legend names an unqualified one. The row and the legend
+    show this same text."""
+    shown = [(strip_terminal_controls(peer), pool, strip_terminal_controls(ref).removeprefix("quota:")) for peer, pool, ref in rows]
     group: dict[tuple[str, str], set[str]] = {}
+    peers_by_pool: dict[str, set[str]] = {}
     for peer, pool, ref in shown:
         group.setdefault((peer, pool), set()).add(ref)
+        peers_by_pool.setdefault(pool, set()).add(peer)
     # The peer column already says the peer: drop it from the name unless that would make two names alike.
     short = {key: {ref.removeprefix(f"{key[0]}:") for ref in refs} for key, refs in group.items()}
-    return ["" if len(group[(peer, pool)]) < 2 else
-            ref.removeprefix(f"{peer}:") if len(short[(peer, pool)]) == len(group[(peer, pool)]) else ref
-            for peer, pool, ref in shown]
+    names = ["" if len(group[(peer, pool)]) < 2 else
+             ref.removeprefix(f"{peer}:") if len(short[(peer, pool)]) == len(group[(peer, pool)]) else ref
+             for peer, pool, ref in shown]
+    return [f"{peer} {name}" if name and len(peers_by_pool[pool]) > 1 else name for (peer, pool, _), name in zip(shown, names)]
 
 
 def left_step_legend(rows: Iterable[tuple[str, str, float | None, str]]) -> list[str]:

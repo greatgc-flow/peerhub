@@ -12,6 +12,7 @@ from peerhub.extensions.adapters.sanitize import Sanitizer
 
 MAX_PROMPT_BYTES = 1_000_000
 EXCERPT_CHARS = 300
+TERMINAL_SUMMARY_CHARS = 200  # a provider's decoded terminal-error summary, before it joins an excerpt or a parse error
 SETUP_HINT = "(peerhub explain setup)"  # the lesson `setup`: what each peer needs, the official page and the check (#385)
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
@@ -193,11 +194,16 @@ def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: 
     return run_bounded([*base, *args], stdin=None, cwd=cwd, env=env, timeout_s=timeout_s, max_bytes=max_bytes)
 
 
+def provider_text(text: str, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
+    """Provider-supplied text as a bounded, redacted, control-free string. Redact the original text first (a registered
+    literal that carries a control sequence is only found there), strip the controls, redact again (a literal the
+    controls had split is whole now), and truncate last."""
+    return san.clean(strip_terminal_controls(san.clean(text)), limit)
+
+
 def provider_excerpt(b: bytes, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
-    """Provider output as a bounded, redacted, control-free excerpt. Redact the original text first (a registered literal
-    that carries a control sequence is only found there), strip the controls, redact again (a literal the controls had
-    split is whole now), and truncate last."""
-    return san.clean(strip_terminal_controls(san.clean(decode_stderr(b))), limit)
+    """Provider output (bytes) as a bounded, redacted, control-free excerpt; see `provider_text`."""
+    return provider_text(decode_stderr(b), san, limit)
 
 
 def limit_reason(text: str) -> str | None:

@@ -70,6 +70,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `request_rejected` | 2 | An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent. | `peerhub explain PROFILE` (Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask) | Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery. |
 | `schema_version_error` | 6 | The selected store uses an unsupported schema version. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `storage_busy` | 4 | The batch could not read a locked store to check dispatch policy. Retry after the lock clears. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `storage_corrupt` | 4 | The selected store could not complete a storage operation. | `peerhub diag integrity` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `store_missing` | 5 | The selected database does not exist. | `peerhub explain store-missing` (Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe) | Do not create a substitute store when you intend to use existing data. |
 | `stream_heavy` | 2 | The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call. | `peerhub diag health --stream STREAM` (Read the session's verdict, resumed turns and drift) | Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded. |
@@ -397,6 +398,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The selected store, command arguments or persisted state did not satisfy the operation's requirements.
 - **Safe Recovery Actions**:
   1. `peerhub session list`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
+- **Avoid**: Do not blindly replay provider work whose execution may already have begun.
+- **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+
+#### `storage_busy`
+
+- **Exit Code**: 4
+- **Meaning**: The batch could not read a locked store to check dispatch policy. Retry after the lock clears.
+- **Why**: The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
 

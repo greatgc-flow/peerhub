@@ -181,7 +181,7 @@ def test_arch_003_no_vendor_peer_cardinality_ceiling(harness):
 DIAG_MOD = "peerhub.extensions.diag"
 DELIVERY_READS_MOD = "peerhub.extensions.delivery_reads"
 BILLING_PORT_MOD = "peerhub.extensions.billing_port"
-DIAG_ALLOWED_INTERNAL = {"peerhub.extensions.observation_model", DELIVERY_READS_MOD, BILLING_PORT_MOD,
+DIAG_ALLOWED_INTERNAL = {"peerhub.extensions.observation_model", "peerhub.extensions.quota_restarts", DELIVERY_READS_MOD, BILLING_PORT_MOD,
                          "peerhub.core.models", "peerhub.core.peer_kinds", "peerhub.core.schema_version", "peerhub.core.read_only_probe"}
 DIAG_BANNED_STDLIB = {"subprocess", "socket", "shutil", "multiprocessing", "threading", "os", "tempfile", "ctypes", "http", "urllib",
                       "asyncio", "signal", "pty", "webbrowser", "smtplib", "ftplib", "pickle", "shelve"}
@@ -309,7 +309,9 @@ _ALLOWED_EXTENSION_IMPORTS = {"peerhub.extensions.observation", "peerhub.extensi
                               "peerhub.extensions.binary_resolution", "peerhub.extensions.process_tree", "peerhub.extensions.win_job",
                               "peerhub.extensions.diag_quota", "peerhub.extensions.pool_health", "peerhub.extensions.quota_projection",
                               "peerhub.extensions.quota_read_model", "peerhub.extensions.quota_windows", DELIVERY_READS_MOD,
-                              BILLING_PORT_MOD}  # shared M1 readers and helpers
+                              "peerhub.extensions.quota_restarts", BILLING_PORT_MOD}  # shared M1 readers and helpers
+# The plan reads the reset-credit capability a ProviderSpec declares (a lazy import of the adapter registry, #546).
+_ALLOWED_BY_FILE = {"diag_read_model.py": {"peerhub.extensions.adapters"}}
 
 
 def _extension_imports(path):
@@ -330,6 +332,6 @@ def test_arch_observation_and_diag_do_not_import_the_bridge_or_m2_m3_extensions(
     root = Path(__file__).resolve().parents[3] / "peerhub" / "extensions"
     paths = [root / name for name in _OBSERVATION_DIAG]
     modules = [module for path in paths for module in (sorted(path.rglob("*.py")) if path.is_dir() else [path])]
-    bad = {str(path.relative_to(root)): sorted(_extension_imports(path) - _ALLOWED_EXTENSION_IMPORTS)
+    bad = {str(path.relative_to(root)): sorted(_extension_imports(path) - _ALLOWED_EXTENSION_IMPORTS - _ALLOWED_BY_FILE.get(path.name, set()))
            for path in modules}
     assert {k: v for k, v in bad.items() if v} == {}  # e.g. quota_capture importing ask.ALIASES coupled Observation to the Bridge entry

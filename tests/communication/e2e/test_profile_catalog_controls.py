@@ -21,6 +21,11 @@ CONTROLS = [
     ("\x9d0;title\x9cred", "red"),
     ("\x1b]8;;https://example.invalid\x1b\\red\x1b]8;;\x1b\\", "red"),
     ("\x1bPdata\x1b\\red", "red"),
+    ("\x1b]0;never ends\nred", "\nred"),  # an unterminated OSC or DCS string stops at its line end
+    ("\x1bPnever ends\r\nred", "\r\nred"),
+    ("\x9d0;never ends\nred\x07", "\nred"),
+    ("red\x1b]0;never ends", "red"),  # ... or at the end of the text
+    ("\x1b]0;one\x07\x1b]0;two\nred", "\nred"),
     ("r\x00e\x08d\x7f\x85", "red"),
     ("a\tb\nc", "a\tb\nc"),  # tab, LF and CR stay for the caller to fold
 ]

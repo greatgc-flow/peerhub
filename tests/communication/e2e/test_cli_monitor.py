@@ -1107,8 +1107,8 @@ def test_json_monitor_agrees_on_a_store_that_never_had_a_quota_refresh(tmp_path,
     for payload in (frame.get("snapshot", frame) for frame in frames):
         assert payload["status"] == "OK" and payload["errors"] == {}
         assert payload["groups"]["capacity"]["status"] == "OK"
-        assert payload["groups"]["capacity"]["data"] == {"observations": [], "reset_credits": [], "sample_size": 0,
-                                                         "truncated": False}
+        assert payload["groups"]["capacity"]["data"] == {"observations": [], "reset_credits": [], "early_restarts": [],
+                                                         "sample_size": 0, "truncated": False}
         assert payload["alert_sources"]["capacity"] == "no_evidence"
         assert payload["alert_sources"]["reasons"] == {"capacity": "no quota evidence"}
         assert payload["alerts"] == [] and payload["min_quota"] is None

@@ -151,9 +151,14 @@ window whose start tracks the probe clock has a rolling reset estimate. Its firs
 move that estimate without establishing an early restart.
 
 `credit_used` means consecutive credit readings for the same peer and source show a drop during the bracket from
-the last pre-restart quota capture to the first post-restart capture. A 30-second allowance on each end accounts
-for probe ordering and clock skew. Other restarts are `unexplained`. The `early_restarts` JSON entries include
-the previous reset, the restart and the next reset as epoch seconds, along with both counts when measured.
+the last pre-restart quota capture to the first post-restart capture, and the stored credit list shows a redemption:
+a credit that was `available` in the earlier reading is gone or no longer `available` in the later one while its
+expiry was still ahead. A credit that expired is not a redemption, and a count alone is not evidence. A 30-second
+allowance on each end accounts for probe ordering and clock skew. Other restarts are `unexplained`; the line says
+`zero available in both captures`, `count fell, no redemption seen`, `no credit drop` or `cause unknown`. Captures
+are compared per source, so another source reporting between two captures does not hide a restart. The
+`early_restarts` JSON entries include the previous reset, the restart and the next reset as epoch seconds, along with
+both counts when measured.
 
 ### Bar glyphs
 

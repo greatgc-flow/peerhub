@@ -56,9 +56,10 @@ def early_restart_sql(peer: str, pool: str) -> str:
             SELECT * FROM observations WHERE {scope}
             AND effective_at_us > :restart_after_us AND effective_at_us <= :restart_read_us
             UNION ALL
-            SELECT * FROM observations WHERE capture_seq=(
-                SELECT capture_seq FROM observations WHERE {scope} AND effective_at_us <= :restart_after_us
-                ORDER BY effective_at_us DESC, capture_seq DESC LIMIT 1
+            SELECT * FROM observations WHERE {scope} AND capture_seq IN (
+                SELECT (SELECT capture_seq FROM observations WHERE {scope} AND source=sources.source
+                        AND effective_at_us <= :restart_after_us ORDER BY effective_at_us DESC, capture_seq DESC LIMIT 1)
+                FROM (SELECT DISTINCT source FROM observations WHERE {scope}) AS sources
             )
         ), windows AS (
             SELECT source, effective_at_us, capture_seq, payload_json,
@@ -67,9 +68,8 @@ def early_restart_sql(peer: str, pool: str) -> str:
             FROM captures
         ), pairs AS (
             SELECT *, lag(started) OVER w AS prior_start, lag(resets) OVER w AS prior_reset,
-                   lag(source) OVER w AS prior_source, lag(effective_at_us) OVER w AS prior_capture,
-                   lag(payload_json) OVER w AS prior_payload
-            FROM windows WINDOW w AS (ORDER BY effective_at_us, capture_seq)
+                   lag(effective_at_us) OVER w AS prior_capture, lag(payload_json) OVER w AS prior_payload
+            FROM windows WINDOW w AS (PARTITION BY source ORDER BY effective_at_us, capture_seq)
         )
         SELECT json_group_array(json_array(prior_payload, payload_json, prior_capture, effective_at_us, json((
             SELECT json_group_array(json_array(credit_at_us, credit_payload)) FROM (
@@ -82,7 +82,7 @@ def early_restart_sql(peer: str, pool: str) -> str:
             )
         ))))
         FROM pairs
-        WHERE source=prior_source AND prior_start >= 1
+        WHERE prior_start >= 1
           AND started > prior_start + {tolerance} AND prior_reset <= {MAX_EPOCH_SECONDS}
           AND prior_reset > MAX(started, effective_at_us / {_US_PER_SECOND}.0) + {tolerance}
           AND resets > started AND resets <= {MAX_EPOCH_SECONDS}
@@ -92,20 +92,52 @@ def early_restart_sql(peer: str, pool: str) -> str:
     """
 
 
-def _credit_count(payload: str | None) -> int | None:
+_CreditEntries = dict[str, tuple[object, object]]  # id_ref -> (status, expires_at)
+_CreditSample = tuple[int | None, _CreditEntries | None]  # (available_count, stored credits; None when not stored)
+
+
+def _credit_sample(payload: str | None) -> _CreditSample:
     credit: object = json.loads(payload) if payload is not None else None
-    return available_credit_count(cast(dict[str, object], credit).get("available_count")) if isinstance(credit, dict) else None
+    if not isinstance(credit, dict):
+        return None, None
+    body = cast(dict[str, object], credit)
+    items = body.get("credits")
+    entries: _CreditEntries | None = None
+    if isinstance(items, list):
+        entries = {}
+        for item in cast(list[object], items):
+            if isinstance(item, dict) and isinstance(cast(dict[str, object], item).get("id_ref"), str):
+                entry = cast(dict[str, object], item)
+                entries[cast(str, entry["id_ref"])] = (entry.get("status"), entry.get("expires_at"))
+    return available_credit_count(body.get("available_count")), entries
+
+
+def _redeemed(previous: _CreditEntries | None, current: _CreditEntries | None, at_seconds: float) -> bool:
+    """Redemption evidence: a credit stored as `available` earlier is gone or no longer `available` in the later
+    reading while its stored expiry was still ahead. A credit that reached its expiry is not a redemption."""
+    if previous is None or current is None:
+        return False
+    for ref, (status, expires_at) in previous.items():
+        if status != "available" or current.get(ref, (None, None))[0] == "available":
+            continue
+        if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool) and expires_at > at_seconds:
+            return True
+    return False
 
 
 def _credit_evidence(rows: list[tuple[int, str | None]], before: int, after: int) -> tuple[int | None, int | None, bool]:
-    samples: list[tuple[int, int | None]] = []
+    stored: list[tuple[int, int | None, _CreditEntries | None]] = []
     for at, captures in groupby(rows, key=lambda row: row[0]):
-        # Identical captures can repeat. Conflicting counts at the same instant cannot establish a drop.
-        counts = {_credit_count(payload) for _, payload in captures}
-        samples.append((at, counts.pop() if len(counts) == 1 else None))
-    for (_, previous), (_, current) in pairwise(samples):
-        if previous is not None and current is not None and current < previous:
+        # Identical captures can repeat. Conflicting readings at the same instant cannot establish a drop.
+        parsed = [_credit_sample(payload) for _, payload in captures]
+        distinct = [sample for index, sample in enumerate(parsed) if sample not in parsed[:index]]
+        count, entries = distinct[0] if len(distinct) == 1 else (None, None)
+        stored.append((at, count, entries))
+    for (_, previous, before_entries), (at, current, after_entries) in pairwise(stored):
+        if (previous is not None and current is not None and current < previous
+                and _redeemed(before_entries, after_entries, at / _US_PER_SECOND)):
             return previous, current, True
+    samples = [(at, count) for at, count, _ in stored]
     if not samples:
         return None, None, False
     prior_at, prior = min(samples, key=lambda row: abs(row[0] - before))

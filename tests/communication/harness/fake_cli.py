@@ -118,6 +118,12 @@ elif mode == "nonzero":
 elif mode == "secret_fail":
     sys.stderr.write(f"auth error token={secret} Bearer abcdefghijkl1234\n")
     sys.exit(2)
+elif mode in ("terminal_error_split", "terminal_error_split_exit0"):
+    # cc: a terminal error whose decoded text carries the secret split by a terminal control sequence (exit 1 or 0)
+    split = secret[:len(secret) // 2] + "\x1b[31m" + secret[len(secret) // 2:]
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}))
+    print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": f"auth failed: {split} end"}))
+    sys.exit(0 if mode.endswith("exit0") else 1)
 elif mode == "secret_echo":
     emit(f"here is {secret}")
 elif mode == "vendor_error":

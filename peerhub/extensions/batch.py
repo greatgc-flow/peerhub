@@ -24,7 +24,7 @@ from peerhub.core import load_limits
 from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits
 from peerhub.core.shell import format_shell_command
-from peerhub.core.text import strip_terminal_controls
+from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
 
@@ -360,9 +360,6 @@ def _denied_action_names(denied: object) -> list[str]:
     return names
 
 
-CAUSE_CHARS = 200
-
-
 def _cause(result: Mapping[str, Any] | None) -> str | None:
     """The ask's error message as one bounded line (#544): the pre-spawn cause a FAILED or UNCERTAIN row would otherwise lack."""
     if result is None:
@@ -376,8 +373,7 @@ def _cause(result: Mapping[str, Any] | None) -> str | None:
     message = cast(dict[str, Any], error).get("message") if isinstance(error, dict) else None
     if not isinstance(message, str) or message.startswith("Execution ended as "):  # the generic fallback names no cause
         return None
-    line = " ".join(strip_terminal_controls(message).split())
-    return (line if len(line) <= CAUSE_CHARS else line[:CAUSE_CHARS - 3] + "...") or None
+    return one_line_cause(message) or None
 
 
 def _outcome_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:

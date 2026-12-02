@@ -883,6 +883,18 @@ def test_left_step_legend_qualifies_only_where_rows_repeat():
     assert left_step_legend([("cx", "X-7D", .01, ""), ("ag", "X-7D", None, "")]) == ["LEFT step 1%: cx X-7D"]
 
 
+def test_an_account_qualifier_names_its_peer_when_the_pool_name_repeats_across_peers():
+    from peerhub.cli.quota_format import account_qualifiers, left_step_legend
+
+    rows = [("cx", "X-7D", "quota:a:X-7D"), ("cx", "X-7D", "quota:b:X-7D"),
+            ("cc", "X-7D", "quota:a:X-7D"), ("cc", "X-7D", "quota:b:X-7D"), ("ag", "X-7D", "quota:ag:X-7D"), ("ga", "G-5H", "quota:ga:G-5H")]
+    qualifiers = account_qualifiers(rows)
+    assert qualifiers == ["cx a:X-7D", "cx b:X-7D", "cc a:X-7D", "cc b:X-7D", "", ""]  # cc a and cx a are told apart
+    legend = left_step_legend([(peer, pool, .01, name) for (peer, pool, _), name in zip(rows, qualifiers)])
+    assert legend == ["LEFT step 1%: G-5H, ag X-7D, cc a:X-7D, cc b:X-7D, cx a:X-7D, cx b:X-7D"]
+    assert account_qualifiers([("cx", "X-7D", "quota:a:X-7D"), ("cx", "X-7D", "quota:b:X-7D")]) == ["a:X-7D", "b:X-7D"]  # one peer: unchanged
+
+
 @pytest.mark.parametrize("alt_step,legend", [
     (False, "LEFT step 1%: cx X-7D"),
     (True, "LEFT step 1%: cx X-7D, cx-alt X-7D"),

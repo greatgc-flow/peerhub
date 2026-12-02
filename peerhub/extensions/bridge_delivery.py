@@ -406,10 +406,10 @@ class BridgeDelivery(BridgeSessions):
         no_term_detail: dict[str, Any] = {}
         if last_termination_confirmed is not None:
             no_term_detail["termination_confirmed"] = last_termination_confirmed
+        if runtime_cause is not None:  # stored with the evidence, so a later reader of the blocked stream sees the cause
+            no_term_detail["error"] = runtime_cause
         self._note(token, did, "no_terminal", STARTED, **no_term_detail)
         self._mark_lost(token, "tainted")
-        if runtime_cause is not None:
-            no_term_detail["error"] = runtime_cause
         return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=no_term_detail)
 
     def _settle_refusal(self, token: ClaimToken, rec: Record, did: str, gen: int,

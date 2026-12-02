@@ -273,7 +273,7 @@ def test_all_alerts_retained_with_dated_etas_and_long_path(width):
         assert f"{peer}/{pool}" in before_table
     alerts = " ".join(before_table.split())
     assert "7 threats - earliest" in alerts and "exhausted cx/X-7D;" in alerts
-    assert "credit expiry<72h cx 09:52 in 1h00m" in alerts
+    assert "credit expiry<72h cx 2026-10-12 09:52:46+0900 in 1h00m" in alerts
     assert "x exhausted" in out and "Tue" in out
     assert max(map(visible_len, out.splitlines())) <= width
 
@@ -472,7 +472,7 @@ cc   C-5H  [######..]    76%   -26.39 2h28m = on pace                     *1m13s
 cc   C-7D  [#.......]    17%    +4.02 1d11h ! exh Tue 13:51 (1d03h)       *1m13s
 cx   X-5H  [##......]    27%   +25.99 2h38m ! exh 11:33 (51m)             *1m17s
 cx   X-7D  [#######.]    84%    +3.28 6d02h : not enough data             *1m17s
-Credits cx:2 available; expiry Fri 10-30 03:52 (in 17d17h)
+Credits cx:2 available; expiry 2026-10-30 03:52:46+0900 (in 17d17h)
 Asks ag delivered 1h03m ago, took 14m
 Asks cx delivered 1m47s ago, took 4m
 Probes ag:OK cc:OK cx:OK
@@ -488,7 +488,7 @@ cc   C-5H  [########..]    76%   -26.39 2h28m = on pace                         
 cc   C-7D  [##........]    17%    +4.02 1d11h ! exhausts Tue 13:51 (in 1d03h)                 *1m13s
 cx   X-5H  [###.......]    27%   +25.99 2h38m ! exhausts 11:33 (in 51m)                       *1m17s
 cx   X-7D  [########..]    84%    +3.28 6d02h : not enough data                               *1m17s
-Credits cx:2 available; expiry Fri 10-30 03:52 (in 17d17h)
+Credits cx:2 available; expiry 2026-10-30 03:52:46+0900 (in 17d17h)
 Asks ag delivered 1h03m ago, took 14m
 Asks cx delivered 1m47s ago, took 4m
 Probes ag:OK cc:OK cx:OK
@@ -504,7 +504,7 @@ cc   C-5H  [########..]    76%   -26.39 2h28m = on pace                         
 cc   C-7D  [##........]    17%    +4.02 1d11h ! exhausts Tue 13:51 (in 1d03h)                                     *1m13s
 cx   X-5H  [###.......]    27%   +25.99 2h38m ! exhausts 11:33 (in 51m)                                           *1m17s
 cx   X-7D  [########..]    84%    +3.28 6d02h : not enough data                                                   *1m17s
-Credits cx:2 available; expiry Fri 10-30 03:52 (in 17d17h)
+Credits cx:2 available; expiry 2026-10-30 03:52:46+0900 (in 17d17h)
 Asks ag delivered 1h03m ago, took 14m
 Asks cx delivered 1m47s ago, took 4m
 Probes ag:OK cc:OK cx:OK
