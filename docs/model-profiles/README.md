@@ -69,8 +69,6 @@ integration remains out of scope (#194).
 
 ## Refresh from installed CLIs
 
-The [release workflow](../release-workflow.md#5-profile-track) describes the target overlay refresh and promotion to packaged defaults.
-
 Use [the overlay workflow](../config-hierarchy.md#refresh-a-local-overlay) after manually upgrading a CLI. Run
 `tools.profile_refresh plan`, review the effective diff, and use `verify` with quota approval before `apply`.
 Keep the plan for `rollback`. Packaged changes follow the recipe and checklist above.
@@ -79,6 +77,70 @@ For an exact model test, use `python -m tools.model_ping --peer cc --model MODEL
 approval. Exact-model attempts record delivery evidence without naming a profile. Model pings resolve launch
 options from `--workspace`, which defaults to the invoking directory. The packaged live-check table uses named
 attempts and the archived dated observations.
+
+## Profile refresh and release
+
+### Apply now through the overlay
+
+The target is **4–10 minutes** after a manual CLI upgrade for one to a few
+bindings. Larger refreshes need their own measurements. The refresh advisory
+supplies these target minutes per step.
+
+1. **Discover (1–2).** Resolve the intended executable, installed version and
+   catalog. Resolve affected profiles and alias dependants in each target
+   workspace. Workspace fields take precedence over global fields and explicit
+   ask flags win over the resolved profile.
+2. **Plan (1–2).** Show the effective before/after model, effort, pools, fallback,
+   card and winning layer. Binding changes can drop inherited cards. Record
+   owner approval of the effective delta, target scope and probe spend.
+3. **Verify (1–4).** Stage the overlay and use fresh probes for each distinct
+   changed binding, including affected bindings on a changed executable. Run
+   scoped online `profile check`. Inspect `PARTIAL` and `UNKNOWN` findings even
+   when the command exits successfully. Evaluate each binding against the
+   evidence rules below.
+4. **Apply (1–2).** Apply the approved fields atomically against the checked
+   overlay revision. Preserve unrelated fields, including dispatch exclusions.
+   Re-read from the intended workspace and exercise the effective binding in
+   a fresh ask. The change applies in that scope to new turns. If the readback
+   or ask contradicts the receipt, roll back the applied fields.
+
+### Promote to packaged defaults
+
+Batch owner-approved deltas. Copy the approved fields to packaged defaults and
+regenerate the current views and card status from the approved matrix and
+structured probe evidence. Preserve dated evidence. Resolve the packaged values
+in a clean configuration without personal overlays. Check alias resolution and
+launch arguments against the independently approved effective matrix.
+
+Apply the [release tier rules](../release-workflow.md#2-tiers) to the cumulative
+diff and run the normal release gates. Updates to existing bindings can enter
+under the Tier 1 approved-data criterion. Preserve frozen owner rows and obtain
+an explicit owner decision superseding an incompatible dated decision before
+promotion.
+
+### Drift, rollback and evidence
+
+- Show the current installed version, locally verified revision and packaged
+  revision together. `profile check` resolves effective bindings and compares
+  installed versions to packaged `observed_versions`. A verified overlay can
+  coexist with packaged `version_drift`. Monitor can display drift from current
+  executable-keyed cache evidence. Missing or stale version evidence stays
+  unknown. Only a fresh probe renews local verification after an executable or
+  effective-binding change.
+- Roll back only the tool-owned fields that still match the apply receipt.
+  Check the current revision before writing, hold for conflicting edits and
+  preserve unrelated changes. After upgrading PeerHub,
+  offer to prune only fields that still match the apply receipt and now match
+  the packaged values.
+- Record the approved delta, executable identity and version, probe version,
+  time, requested and observed binding, outcome and sanitized provider cause
+  with an attempt digest. Verify trusted producer provenance at promotion.
+  An exact PONG plus matching observable selection proves delivery and
+  observed selection. Record effort observation only where the provider exposes
+  it. A recommended effort needs benchmark evidence or an explicit `Unmeasured`
+  rationale. A quota refusal can show selection and still leave PONG pending.
+  Keep the last verified working default active while a replacement is pending,
+  and keep the documented fallback for an explicitly quota-pending seat.
 
 ## Packaged bindings
 
