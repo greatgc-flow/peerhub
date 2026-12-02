@@ -22,6 +22,7 @@ SHA = "a" * 40
 OTHER_SHA = "b" * 40
 REPO = "owner/peerhub"
 RUN_ID = 42
+RELEASE_ID = 217
 RUN_URL = f"https://github.com/{REPO}/actions/runs/{RUN_ID}"
 FETCH_MAIN = ("git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", "--tags")
 NOW = datetime(2026, 11, 21, 4, 5, 6, 500, tzinfo=timezone.utc)
@@ -37,8 +38,8 @@ def job(name, conclusion="success"):
             "conclusion": conclusion}
 
 
-def draft(target=SHA, *, is_draft=True, names=NAMES, tag=TAG):
-    return {"tag_name": tag, "draft": is_draft, "target_commitish": target,
+def draft(target=SHA, *, is_draft=True, names=NAMES, tag=TAG, release_id=RELEASE_ID):
+    return {"id": release_id, "tag_name": tag, "draft": is_draft, "target_commitish": target,
             "assets": [{"name": name} for name in names]}
 
 
@@ -96,8 +97,12 @@ class Fake:
         self.remote_tag_on_read = 1
         self.release = None
         self.created_release = draft()
-        self.hidden_release_reads = 0  # #486: list reads that do not show a just-created draft yet
-        self.create_exit = 0
+        self.extra_releases = []
+        self.omit_release_list = False
+        self.omit_release_graph = False
+        self.hidden_id_reads = 0
+        self.initial_upload = False
+        self.fail_initial_upload = None
         self.omit_digests = set()
         self.initial_upload_bytes = {}
         self.repair_upload_bytes = {}
@@ -239,22 +244,53 @@ class Fake:
         assert cwd == self.root
         assert cmd[2:4] == ["--hostname", "github.com"]
         base = f"repos/{REPO}/actions/runs/{RUN_ID}"
-        if cmd[-1] == f"repos/{REPO}/releases":
+        if cmd[-1] == f"repos/{REPO}/releases" and cmd[4:6] == ["--method", "POST"]:
+            assert cmd[6:-1] == ["-f", f"tag_name={TAG}", "-f", f"target_commitish={SHA}", "-f", f"name={TAG}",
+                                 "-F", "draft=true", "-F", f"body=@{self.evidence / 'notes.md'}"]
+            assert (self.evidence / "notes.md").read_bytes() == self.notes
+            assert self.release is None
+            self.initial_upload = True
+            self.release = self.created_release | {"assets": []}
+            out = self.release
+        elif cmd[-1] == f"repos/{REPO}/releases":
             assert cmd[4:-1] == ["--paginate", "--slurp"]
-            visible = self.release is not None and not (self.release["draft"] and self.hidden_release_reads)
-            if self.release is not None and self.release["draft"] and self.hidden_release_reads:
-                self.hidden_release_reads -= 1
-            out = [[draft(tag="v1.2.2", is_draft=False)], [self.release] if visible else []]
+            out = [[draft(tag="v1.2.2", is_draft=False, release_id=1)],
+                   self.releases() if not self.omit_release_list else []]
+        elif cmd[-1] == "graphql":
+            assert cmd[4:-1] == ["--paginate", "--slurp", "-f", f"query={release_flow.RELEASES_QUERY}",
+                                 "-f", "owner=owner", "-f", "name=peerhub"]
+            rows = self.releases() if not self.omit_release_graph else []
+            out = [{"data": {"repository": {"releases": {"nodes": [
+                {"databaseId": row["id"], "tagName": row["tag_name"]} for row in page]}}}}
+                   for page in (rows[:1], rows[1:])]
+        elif cmd[-1] == f"repos/{REPO}/releases/tags/{TAG}":
+            published = next((row for row in self.releases() if row["tag_name"] == TAG and not row["draft"]), None)
+            return self.release_response(cmd, published)
+        elif cmd[-1].startswith(f"https://uploads.github.com/repos/{REPO}/releases/"):
+            return self.receive_asset(cmd)
         elif cmd[-1] == f"repos/{REPO}/{candidate_runs_endpoint(SHA)}":
             assert cmd[4:-1] == ["--paginate", "--slurp"]
             self.discovery_reads += 1
             out = [{"workflow_runs": self.listed_runs if self.discovery_reads > self.push_visible_after else []}]
         elif cmd[-1].startswith(f"repos/{REPO}/releases/assets/"):
-            assert cmd[4:-1] == ["-H", "Accept: application/octet-stream"]
             asset_id = int(cmd[-1].rsplit("/", 1)[-1])
+            if cmd[4:-1] == ["--method", "DELETE"]:
+                assert self.release["draft"]
+                assets = self.release["assets"]
+                assert any(asset["id"] == asset_id for asset in assets)
+                assets[:] = [asset for asset in assets if asset["id"] != asset_id]
+                return subprocess.CompletedProcess(cmd, 0, b"")
+            assert cmd[4:-1] == ["-H", "Accept: application/octet-stream"]
             if self.asset_download_exit:
                 return subprocess.CompletedProcess(cmd, self.asset_download_exit, b"", b"asset unavailable")
             return subprocess.CompletedProcess(cmd, 0, self.asset_bytes[asset_id])
+        elif cmd[-1].startswith(f"repos/{REPO}/releases/"):
+            release_id = int(cmd[-1].rsplit("/", 1)[-1])
+            if self.hidden_id_reads:
+                self.hidden_id_reads -= 1
+                return self.release_response(cmd, None)
+            release = next((row for row in self.releases() if row["id"] == release_id), None)
+            return self.release_response(cmd, release)
         elif cmd[-1] == base:
             self.run_reads += 1
             if self.live_started and not self.ci_polled:
@@ -281,6 +317,39 @@ class Fake:
             assert cmd[4:-1] == ["--paginate", "--slurp"]
             out = [{"jobs": self.jobs[attempt][:3]}, {"jobs": self.jobs[attempt][3:]}]
         return subprocess.CompletedProcess(cmd, 0, json.dumps(out).encode())
+
+    def releases(self):
+        return ([self.release] if self.release is not None else []) + self.extra_releases
+
+    @staticmethod
+    def release_response(cmd, release):
+        assert cmd[4:-1] == ["--include"]
+        if release is None:
+            return subprocess.CompletedProcess(cmd, 1, b"HTTP/2.0 404 Not Found\n\r\n{}", b"gh: Not Found (HTTP 404)")
+        return subprocess.CompletedProcess(cmd, 0, b"HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n"
+                                           + json.dumps(release).encode())
+
+    def receive_asset(self, cmd):
+        name = cmd[-1].split("?name=", 1)[1]
+        release_id = self.release["id"]
+        assert self.release["draft"] and self.state()["release_id"] == release_id
+        assert cmd[-1] == f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?name={name}"
+        assert cmd[4:-1] == ["--method", "POST", "--input", str(self.evidence / name),
+                             "-H", "Content-Type: application/octet-stream"]
+        assets = self.release["assets"]
+        assert all(asset["name"] != name for asset in assets)
+        if self.initial_upload:
+            if name == self.fail_initial_upload:
+                self.initial_upload = False
+                return subprocess.CompletedProcess(cmd, 1, b"", b"upload failed")
+            requested = next((asset for asset in self.created_release["assets"] if asset["name"] == name), None)
+            if requested is not None:
+                assets.append(self.upload_asset(name, self.initial_upload_bytes) | requested)
+            if name == NAMES[-1]:
+                self.initial_upload = False
+        else:
+            assets.append(self.upload_asset(name, self.repair_upload_bytes))
+        return subprocess.CompletedProcess(cmd, 0, b"")
 
     def upload_asset(self, name, overrides):
         data = overrides.get(name, (self.evidence / name).read_bytes())
@@ -314,29 +383,6 @@ class Fake:
                     return subprocess.CompletedProcess(cmd, self.rerun_exit, b"", b"rerun rejected")
                 self.rerun_requested = True
                 return subprocess.CompletedProcess(cmd, 0, b"")
-            case ["release", "create", tag, "--draft", "--target", target, "--title", title,
-                  "--notes-file", "notes.md", *names] if tag == title == TAG:
-                assert cwd == self.evidence
-                assert target == SHA
-                assert tuple(names) == NAMES
-                assert (cwd / "notes.md").read_bytes() == self.notes
-                assets = [self.upload_asset(asset["name"], self.initial_upload_bytes) | asset
-                          for asset in self.created_release["assets"]]
-                self.release = self.created_release | {"assets": assets}
-                return subprocess.CompletedProcess(cmd, self.create_exit, b"", b"upload failed")
-            case ["release", "upload", tag, *files] if tag == TAG:
-                assert cwd == self.evidence and self.release["draft"]
-                assert files
-                assets = self.release["assets"]
-                if files[-1] == "--clobber":
-                    name, _ = files
-                    assert any(asset["name"] == name for asset in assets)
-                    assets[:] = [asset for asset in assets if asset["name"] != name]
-                    files = [name]
-                for name in files:
-                    assert all(asset["name"] != name for asset in assets)
-                    assets.append(self.upload_asset(name, self.repair_upload_bytes))
-                return subprocess.CompletedProcess(cmd, 0, b"")
             case _:
                 pytest.fail(f"Unexpected gh command {cmd}")
 
@@ -347,6 +393,18 @@ class Fake:
 
     def called(self, *prefix):
         return [call for call in self.calls if call[:len(prefix)] == prefix]
+
+    def create_calls(self):
+        return [call for call in self.called("gh", "api")
+                if call[4:6] == ("--method", "POST") and call[-1] == f"repos/{REPO}/releases"]
+
+    def uploaded_names(self):
+        return [call[-1].split("?name=", 1)[1] for call in self.called("gh", "api")
+                if call[-1].startswith("https://uploads.github.com/")]
+
+    def deleted_assets(self):
+        return [int(call[-1].rsplit("/", 1)[-1]) for call in self.called("gh", "api")
+                if call[4:6] == ("--method", "DELETE") and "/releases/assets/" in call[-1]]
 
     def state(self):
         return json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -386,10 +444,11 @@ def test_happy_path_binds_evidence_and_runs_ci_concurrently(fake, capsys):
     fake.overlap = True
     assert fake.invoke() == 0
     assert fake.calls[0] == FETCH_MAIN
-    assert len(fake.called("gh", "release", "create")) == 1
+    assert len(fake.create_calls()) == 1
     assert f"{PUBLISH} --repo github.com/{REPO}" in capsys.readouterr().out
     assert fake.state() == {
         "head": SHA, "ci_run_id": RUN_ID, "live_status": "passed", "retry_requested": False, "initial_ci_attempt": 1,
+        "release_id": RELEASE_ID,
         "evidence_sha256": {name: hashlib.sha256((fake.evidence / name).read_bytes()).hexdigest() for name in NAMES},
     }
 
@@ -484,9 +543,10 @@ def test_dispatch_without_one_matching_url_fails_closed(fake, capsys, stdout):
 
 def test_release_lookup_uses_paginated_rest_for_preflight_and_verification(fake):
     assert fake.invoke("--ci-first") == 0
-    lookups = [call for call in fake.called("gh", "api") if call[-1] == f"repos/{REPO}/releases"]
-    assert len(lookups) == 3
-    assert all(call[4:-1] == ("--paginate", "--slurp") for call in lookups)
+    assert sum(call[4:] == ("--paginate", "--slurp", f"repos/{REPO}/releases")
+               for call in fake.called("gh", "api")) == 3
+    assert sum(call[4:] == ("--include", f"repos/{REPO}/releases/{RELEASE_ID}")
+               for call in fake.called("gh", "api")) == 2
 
 
 def test_draft_notes_are_extracted_in_process_as_utf8(fake):
@@ -555,7 +615,7 @@ def test_failed_or_ambiguous_job_prevents_retry(fake, capsys, name, conclusion):
     assert f"{name}={conclusion}" in capsys.readouterr().err
     assert not fake.rerun_requested
     assert not fake.live_started
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
 
 
 @pytest.mark.parametrize(("name", "conclusion"), [
@@ -670,7 +730,7 @@ def test_external_attempt_started_after_green_ci_blocks_draft(fake, capsys):
     fake.run_overrides[3] = {"run_attempt": 2, "status": "in_progress"}
     assert fake.invoke("--ci-first") == 1
     assert "changed after verification" in capsys.readouterr().err
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
 
 
 def test_live_gate_nonzero_writes_log_and_no_draft(fake, capsys):
@@ -678,7 +738,7 @@ def test_live_gate_nonzero_writes_log_and_no_draft(fake, capsys):
     assert fake.invoke() == 1
     assert "live gate exited 5" in capsys.readouterr().err
     assert fake.state()["live_status"] == "failed"
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
     assert (fake.evidence / "release-flow-live.log").read_bytes() == b"Live gate output\n"
 
 
@@ -686,7 +746,7 @@ def test_live_gate_refuses_wrong_junit_sha(fake, capsys):
     fake.live_sha = OTHER_SHA
     assert fake.invoke() == 1
     assert "bound to a different candidate: source_revision" in capsys.readouterr().err
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
 
 
 def test_live_gate_does_not_accept_existing_json_without_an_update(fake, capsys):
@@ -695,7 +755,7 @@ def test_live_gate_does_not_accept_existing_json_without_an_update(fake, capsys)
     fake.write_json = False
     assert fake.invoke() == 1
     assert "live gate did not complete all three stages" in capsys.readouterr().err
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
 
 
 @pytest.mark.parametrize("existing_draft", [False, True])
@@ -705,10 +765,13 @@ def test_resume_reuses_verified_ci_and_evidence(fake, capsys, existing_draft):
     fake.calls.clear()
     if not existing_draft:
         fake.release = None
+        state = fake.state()
+        del state["release_id"]  # Legacy state from a flow that stopped before draft creation.
+        fake.state_path.write_text(json.dumps(state), encoding="utf-8")
     assert fake.invoke("--resume") == 0
     assert not fake.called("gh", "workflow", "run")
     assert not fake.called(sys.executable, "-m", "tools.live_gate")
-    assert bool(fake.called("gh", "release", "create")) is not existing_draft
+    assert bool(fake.create_calls()) is not existing_draft
     assert PUBLISH in capsys.readouterr().out
 
 
@@ -734,7 +797,7 @@ def test_resume_refuses_tampered_evidence_and_names_file(fake, capsys, name):
     assert fake.invoke("--resume") == 1
     output = capsys.readouterr()
     assert f"SHA-256 mismatch for {name}" in output.err
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
     assert PUBLISH not in output.out
 
 
@@ -759,22 +822,128 @@ def test_resume_refuses_sha_mismatches(fake, capsys, mismatch, message):
 
 
 def test_a_draft_missing_from_the_first_reads_after_create_is_still_verified(fake, capsys):
-    # #486: the releases list lagged `gh release create` and a correct draft failed verification.
-    fake.hidden_release_reads = 2
+    fake.hidden_id_reads = 2
+    fake.omit_release_list = True
+    fake.omit_release_graph = True
     assert fake.invoke("--ci-first") == 0
     assert PUBLISH in capsys.readouterr().out
     assert fake.sleeps.count(release_flow.DRAFT_READ_SECONDS) == 2
 
 
 def test_a_draft_that_never_appears_fails_after_bounded_reads(fake, capsys):
-    fake.hidden_release_reads = release_flow.DRAFT_READ_POLLS
+    fake.hidden_id_reads = release_flow.DRAFT_READ_POLLS
     assert fake.invoke("--ci-first") == 1
     output = capsys.readouterr()
     assert "draft verification failed" in output.err and PUBLISH not in output.out
     assert fake.sleeps.count(release_flow.DRAFT_READ_SECONDS) == release_flow.DRAFT_READ_POLLS - 1
+    assert fake.state()["release_id"] == RELEASE_ID
+    assert not fake.uploaded_names()
 
 
-@pytest.mark.parametrize("created", [draft(names=NAMES[:-1]), draft("main"), draft(is_draft=False)])
+@pytest.mark.parametrize("resume", [False, True])
+def test_recorded_draft_blocks_another_create_while_unreadable(fake, capsys, resume):
+    fake.omit_release_list = True
+    fake.omit_release_graph = True
+    fake.hidden_id_reads = release_flow.DRAFT_READ_POLLS
+    assert fake.invoke("--ci-first") == 1
+    assert fake.state()["release_id"] == RELEASE_ID
+    fake.hidden_id_reads = release_flow.DRAFT_READ_POLLS
+    capsys.readouterr()
+    fake.calls.clear()
+
+    assert fake.invoke(*(["--resume"] if resume else [])) == 1
+    assert f"release ID {RELEASE_ID} for {TAG} is not readable" in capsys.readouterr().err
+    assert not fake.create_calls()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_legacy_draft_hidden_from_rest_list_is_discovered(fake, capsys, resume):
+    assert fake.invoke("--ci-first") == 0
+    legacy_state = fake.state()
+    del legacy_state["release_id"]
+    fake.state_path.write_text(json.dumps(legacy_state), encoding="utf-8")
+    fake.calls.clear()
+    capsys.readouterr()
+    fake.omit_release_list = True
+
+    assert fake.invoke(*(["--resume"] if resume else [])) == (0 if resume else 1)
+    assert not fake.create_calls()
+    output = capsys.readouterr()
+    if resume:
+        assert fake.state()["release_id"] == RELEASE_ID
+        assert PUBLISH in output.out
+    else:
+        assert f"release {TAG} already exists" in output.err
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_published_release_visible_only_by_tag_blocks_creation(fake, capsys, resume):
+    fake.release = draft(is_draft=False)
+    fake.omit_release_list = True
+    fake.omit_release_graph = True
+
+    assert fake.invoke(*(["--resume"] if resume else [])) == 1
+    assert f"release {TAG} already exists" in capsys.readouterr().err
+    assert not fake.create_calls()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_duplicate_draft_ids_are_reported_before_creation(fake, capsys, resume):
+    fake.release = draft()
+    fake.extra_releases = [draft(release_id=RELEASE_ID + 1)]
+    fake.omit_release_list = True
+
+    assert fake.invoke(*(["--resume"] if resume else [])) == 1
+    assert f"multiple GitHub releases match {TAG}: {RELEASE_ID}, {RELEASE_ID + 1}" in capsys.readouterr().err
+    assert not fake.create_calls()
+
+
+@pytest.mark.parametrize("source", ["id", "list", "graphql", "tag"])
+def test_release_discovery_checks_each_source(source):
+    fake = Fake(Path("."))
+    fake.release = draft(is_draft=source != "tag")
+    fake.omit_release_list = source != "list"
+    fake.omit_release_graph = source != "graphql"
+    fake.hidden_id_reads = 2 if source == "id" else 0
+    flow = release_flow.ReleaseFlow(VERSION, fake.root, fake.api, fake.sleeps.append)
+    flow.repo, flow.head = REPO, SHA
+
+    assert flow.release(RELEASE_ID if source == "id" else None) == fake.release
+    assert fake.sleeps == ([release_flow.DRAFT_READ_SECONDS] * 2 if source == "id" else [])
+
+
+def test_recorded_id_and_list_match_with_different_ids_are_ambiguous(monkeypatch):
+    fake = Fake(Path("."))
+    fake.release = draft()
+    fake.omit_release_graph = True
+    second_id = RELEASE_ID + 1
+    flow = release_flow.ReleaseFlow(VERSION, fake.root, fake.api, fake.sleeps.append)
+    flow.repo, flow.head = REPO, SHA
+    read_release = flow.read_release
+
+    def read_hidden_draft(endpoint):
+        if endpoint == f"releases/{second_id}":
+            return draft(release_id=second_id)
+        return read_release(endpoint)
+
+    monkeypatch.setattr(flow, "read_release", read_hidden_draft)
+    with pytest.raises(release_flow.FlowError, match=fr"multiple GitHub releases match {TAG}: {RELEASE_ID}, {second_id}"):
+        flow.release(second_id)
+
+
+def test_only_http_404_is_treated_as_release_absence():
+    def forbidden(cmd, *, cwd, log=None, timeout=None):
+        return subprocess.CompletedProcess(cmd, 1, b"HTTP/2.0 403 Forbidden\n\r\n{}", b"gh: Forbidden (HTTP 403)")
+
+    sleeps = []
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), forbidden, sleeps.append)
+    flow.repo = REPO
+    with pytest.raises(release_flow.FlowError, match="Forbidden"):
+        flow.release_by_id(RELEASE_ID)
+    assert not sleeps
+
+
+@pytest.mark.parametrize("created", [draft(names=NAMES[:-1]), draft("main"), draft(is_draft=False), draft(tag="v9.9.9")])
 def test_bad_draft_never_prints_publish_command(fake, capsys, created):
     fake.created_release = created
     assert fake.invoke() == 1
@@ -797,12 +966,12 @@ def test_wrong_remote_asset_size_blocks_fresh_publish_and_is_repaired_on_resume(
     output = capsys.readouterr()
     if resume:
         assert PUBLISH in output.out
-        upload, = fake.called("gh", "release", "upload")
-        assert upload[3:-2] == (TAG, name, "--clobber")
+        assert fake.uploaded_names() == [name]
+        assert len(fake.deleted_assets()) == 1
     else:
         assert f"{name} size mismatch" in output.err
         assert PUBLISH not in output.out
-        assert not fake.called("gh", "release", "upload")
+        assert not fake.deleted_assets()
         assert len(fake.called("git", "ls-remote")) == 2
 
 
@@ -815,6 +984,7 @@ def test_draft_verification_requires_uploaded_state_and_matching_digest(fake, ca
     if resume:
         assert fake.invoke("--ci-first") == 0
         capsys.readouterr()
+        fake.calls.clear()
         assets = fake.release["assets"]
     else:
         assets = fake.created_release["assets"]
@@ -824,12 +994,12 @@ def test_draft_verification_requires_uploaded_state_and_matching_digest(fake, ca
     output = capsys.readouterr()
     if repairing:
         assert PUBLISH in output.out
-        upload, = fake.called("gh", "release", "upload")
-        assert upload[3:-2] == (TAG, JSON_NAME, "--clobber")
+        assert fake.uploaded_names() == [JSON_NAME]
+        assert len(fake.deleted_assets()) == 1
     else:
         assert f"{JSON_NAME} {message}" in output.err
         assert PUBLISH not in output.out
-        assert not fake.called("gh", "release", "upload")
+        assert not fake.deleted_assets()
 
 
 def test_missing_remote_digests_download_and_verify_each_asset(fake, capsys):
@@ -854,8 +1024,9 @@ def test_downloaded_asset_with_wrong_bytes_and_matching_size_blocks_publish(fake
 
 
 def test_resume_retries_partial_create_without_overwriting_verified_assets(fake, capsys):
-    fake.created_release = draft(names=NAMES[:2])
-    fake.create_exit = 1
+    fake.fail_initial_upload = NAMES[2]
+    fake.omit_release_list = True
+    fake.omit_release_graph = True
     assert fake.invoke("--ci-first") == 1
     output = capsys.readouterr()
     assert "upload failed" in output.err
@@ -864,10 +1035,10 @@ def test_resume_retries_partial_create_without_overwriting_verified_assets(fake,
     fake.calls.clear()
 
     assert fake.invoke("--resume") == 0
-    upload, = fake.called("gh", "release", "upload")
-    assert upload[3:-2] == (TAG, *NAMES[2:])
+    assert fake.uploaded_names() == list(NAMES[2:])
+    assert not fake.deleted_assets()
     assert fake.release["assets"][:2] == retained
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
     assert not fake.called(sys.executable, "-m", "tools.live_gate")
     assert PUBLISH in capsys.readouterr().out
 
@@ -887,11 +1058,11 @@ def test_resume_replaces_only_mismatched_download_and_verifies_replacement(fake,
 
     assert fake.invoke("--resume") == (0 if repair_succeeds else 1)
     output = capsys.readouterr()
-    upload, = fake.called("gh", "release", "upload")
-    assert upload[3:-2] == (TAG, JSON_NAME, "--clobber")
+    assert fake.uploaded_names() == [JSON_NAME]
+    assert fake.deleted_assets() == [old_id]
     assert fake.release["assets"][:-1] == retained
     new_id = fake.release["assets"][-1]["id"]
-    downloads = [call[-1] for call in fake.called("gh", "api") if "/releases/assets/" in call[-1]]
+    downloads = [call[-1] for call in fake.called("gh", "api") if call[4:6] == ("-H", "Accept: application/octet-stream")]
     assert downloads == [f"repos/{REPO}/releases/assets/{asset_id}" for asset_id in (old_id, new_id)]
     assert (PUBLISH in output.out) is repair_succeeds
     if not repair_succeeds:
@@ -907,7 +1078,7 @@ def test_resume_leaves_existing_asset_alone_if_download_errors(fake, capsys):
     assert fake.invoke("--resume") == 1
     output = capsys.readouterr()
     assert "asset unavailable" in output.err
-    assert not fake.called("gh", "release", "upload")
+    assert not fake.uploaded_names()
     assert PUBLISH not in output.out
 
 
@@ -927,7 +1098,7 @@ def test_rehashes_every_asset_after_preparing_notes_and_before_creating_draft(fa
     output = capsys.readouterr()
     assert f"SHA-256 mismatch for {name}" in output.err
     assert PUBLISH not in output.out
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
 
 
 @pytest.mark.parametrize("owners", [b"54321\n", b"45678\n54321\n"])
@@ -1016,7 +1187,7 @@ def test_main_moving_before_draft_creation_is_refused(fake, capsys):
     output = capsys.readouterr()
     assert "origin/main" in output.err
     assert PUBLISH not in output.out
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
 
 
 class AbortValidation(BaseException):
@@ -1065,7 +1236,7 @@ def test_parallel_interruption_stops_live_tree_saves_state_and_releases_lock(fak
     output = capsys.readouterr()
     assert "interrupted" in output.err
     assert PUBLISH not in output.out
-    assert not fake.called("gh", "release", "create")
+    assert not fake.create_calls()
 
 
 def test_interrupt_during_timed_live_wait_after_green_ci_stops_the_tree(fake, capsys):
@@ -1207,7 +1378,7 @@ def test_failed_live_resume_keeps_run_and_completed_stage(fake, capsys, bad_repo
     if bad_report:
         assert "missing" in output.err and fake.bad_ci_report in output.err
         assert not fake.called(sys.executable, "-m", "tools.live_gate")
-        assert not fake.called("gh", "release", "create")
+        assert not fake.create_calls()
     else:
         assert fake.resuming_live
         assert PUBLISH in output.out
