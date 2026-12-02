@@ -201,7 +201,7 @@ pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 use_for = "independent votes and reviews on a second Gemini model (G pool)"
 avoid_for = "tool use (follow the ag recipe: inline content, no tools)"
-traits = ["hard 2026-12-02: 100/100, ~1 min (1 run)", "pool mapping unverified"]
+traits = ["hard 2026-12-02: 100/100, ~1 min (1 run)", "top regex 18/115 (2026-11-13, 1 run)", "pool mapping unverified"]
 evidence = ["docs/model-profiles/live-check-2026-12-02.md"]
 card_checked = "2026-12-02"
 

@@ -154,7 +154,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         collapsed[EXCLUDED_LABEL] = bans
     observed: set[tuple[str, str]] = set()
     caveats: dict[str, list[str]] = {}
-    displayed_steps: list[tuple[str, float]] = []
+    displayed_steps: list[tuple[str, str, float | None]] = []
     for subject, row, health in all_pools:
         if peers and subject not in peers:
             continue
@@ -165,9 +165,10 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         label = f"{peer} {pool}"
         effective_left = health["left_pct"]
         step = health["remaining_step"]
-        if step is not None and effective_left is not None and health["state"] not in NO_VALUE_STATES and (
-                group in {"eligible", "rest"} or (group == "blocked" and effective_left == 0)):
-            displayed_steps.append((pool, step))
+        shows_step = step is not None and effective_left is not None and health["state"] not in NO_VALUE_STATES and (
+            group in {"eligible", "rest"} or (group == "blocked" and effective_left == 0))
+        if group != EXCLUDED_LABEL:
+            displayed_steps.append((peer, pool, step if shows_step else None))
         if group == EXCLUDED_LABEL:
             if peer not in collapsed.setdefault(group, []):
                 collapsed[group].append(peer)

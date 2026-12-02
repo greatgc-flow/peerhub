@@ -368,7 +368,8 @@ def test_limited_child_left_and_step_follow_the_same_reporter(whole_percent_repo
     for expand in (False, True):
         screen = render_grouped_frame(report_for_monitor, view="plain", width=120, expand=expand)
         assert any("7%!" in cells for cells in pool_cells(screen, "F-7D"))
-        assert ("LEFT step 1%: C-7D, F-7D" in screen) == (effective_step is not None)
+        # C-7D is shown for cc-alt and cc, so the step that belongs to the cc-alt row names its peer.
+        assert ("LEFT step 1%: F-7D, cc-alt C-7D" in screen) == (effective_step is not None)
         assert ("LEFT step" in screen) == (effective_step is not None)
 
 
@@ -675,16 +676,41 @@ def test_relative_reset_samples_only_count_within_one_window(window_offset, earl
 
 
 def test_plan_and_health_agree_when_display_rounds_up_to_spend_boundary():
-    pool = "C-7D"
-    left = .45
-    elapsed = WEEK * (1 - left + PLAN_SPEND_PACE_PT / 100)
-    item = _item("cc", pool, left, span=WEEK, elapsed=elapsed, age=0)
+    """The name is pinned by R-view-only-rounding: the display now stays at -9.99 instead of rounding up to -10.00."""
+    pool, left = "C-7D", .45
+    boundary = WEEK * (1 - left + PLAN_SPEND_PACE_PT / 100)
+    item = _item("cc", pool, left, span=WEEK, elapsed=boundary - 1, age=0)  # one second short of -10
     report = _report(item)
     row = _rows(report)[item["resource_pool_ref"]]
-    assert -PLAN_SPEND_PACE_PT < row["pace_pt"] < -9.999999999
+    assert -PLAN_SPEND_PACE_PT < row["pace_pt"] < -9.999
     assert row["health"]["pace_band"] == "ok" and row["action"] == "hold"
     text = render_plan(report, width=120)
-    assert "cc C-7D  hold" in text and f"  {format_pace(-PLAN_SPEND_PACE_PT)}  " in text
+    assert "cc C-7D  hold" in text and "  -9.99  " in text and "-10.00" not in text
+    exact = _item("cc", pool, left, span=WEEK, elapsed=boundary, age=0)
+    on_boundary = _rows(_report(exact))[exact["resource_pool_ref"]]
+    assert on_boundary["pace_pt"] == -PLAN_SPEND_PACE_PT and on_boundary["action"] == "spend"
+    assert on_boundary["reason"] == "10.00pp above even share"
+
+
+@pytest.mark.parametrize("pool,span,left,elapsed_share,action", [
+    ("X-7D", WEEK, .70, .40, "spend"),  # PACE is exactly -10: the inclusive spend boundary
+    ("X-5H", 5 * HOUR, .72, .08, "hold"),  # PACE is exactly +20: rest needs strictly more
+])
+def test_pace_on_a_plan_threshold_is_not_moved_across_it_by_float_noise(pool, span, left, elapsed_share, action):
+    item = _item("cx", pool, left, span=span, elapsed=span * elapsed_share, age=0)
+    row = _rows(_report(item))[item["resource_pool_ref"]]
+    assert row["pace_pt"] in (-10.0, 20.0)
+    assert row["action"] == action
+    assert row["health"]["pace_band"] == ("spend" if action == "spend" else "ok")
+
+
+@pytest.mark.parametrize("pace,shown", [
+    (-9.996, "-9.99"), (-9.9951, "-9.99"), (-9.994, "-9.99"), (-10.0, "-10.00"), (-10.004, "-10.00"),
+    (20.0, "+20.00"), (19.996, "+20.00"), (20.004, "+20.01"), (20.006, "+20.01"), (12.345, "+12.35"),
+    (-0.004, "0.00"), (0.0, "0.00"),
+])
+def test_format_pace_stays_on_the_decisions_side_of_each_plan_threshold(pace, shown):
+    assert format_pace(pace) == shown
 
 
 @pytest.mark.parametrize("state, reason, age, action", [
@@ -784,3 +810,42 @@ def test_a_relative_reset_that_passed_never_wins_as_the_stricter_one():
     old["payload"] = {"remaining_fraction": 0.0, "reset_in_seconds": 10}
     new = _item("cc", "C-7D", .95, span=WEEK, elapsed=HOUR, age=30)  # newer than the expired reading
     assert _rows(_report(old, new))["quota:cc:C-7D"]["left_pct"] == 95
+
+
+def test_parent_cap_compares_stored_fractions_not_scaled_percentages():
+    from peerhub.extensions.pool_health import pool_health
+
+    parent = _item("cc", "C-7D", .35, span=WEEK, elapsed=WEEK / 2)
+    parent["payload"]["remaining_step"] = .01
+    child = _item("cc", "F-7D", .35000000000000003, span=WEEK, elapsed=WEEK / 2)
+    assert .35 * 100 == .35000000000000003 * 100  # scaled first, the two reserves collapse into one
+    facts = pool_health(child, parent, NOW)
+    assert facts["limited_by"] == parent["resource_pool_ref"] and facts["remaining_fraction"] == .35
+    assert facts["remaining_step"] == .01 and facts["own_left_pct"] == .35000000000000003 * 100
+    row = _rows(_report(parent, child), WEEKLY_PROFILES)[child["resource_pool_ref"]]
+    assert row["limited_by"] == parent["resource_pool_ref"] and row["effective_remaining_step"] == .01
+    assert "remaining_step" not in row
+
+
+def _step_rows(*, alt_step):
+    first = _item("cx", "X-7D", .6, span=WEEK, elapsed=HOUR)
+    second = _item("cx-alt", "X-7D", .6002, span=WEEK, elapsed=HOUR)
+    first["payload"]["remaining_step"] = .01
+    if alt_step:
+        second["payload"]["remaining_step"] = .01
+    return first, second
+
+
+@pytest.mark.parametrize("alt_step,legend", [
+    (False, "LEFT step 1%: cx X-7D"),
+    (True, "LEFT step 1%: cx X-7D, cx-alt X-7D"),
+])
+def test_step_legend_names_the_peer_when_a_pool_name_repeats_across_peers(alt_step, legend):
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag.test_monitor_pool_health import frame
+
+    first, second = _step_rows(alt_step=alt_step)
+    assert legend in render_plan(_report(first, second), width=120).splitlines()
+    for expand in (False, True):
+        screen = render_grouped_frame(frame(first, second), view="plain", unicode=False, width=120, expand=expand)
+        assert legend in screen.splitlines()

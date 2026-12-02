@@ -70,10 +70,17 @@ def format_pool_pace(pace: float | None, *, unicode: bool = True) -> str:
     return format_pace(pace)
 
 
-def left_step_legend(pools: Iterable[tuple[str, float]]) -> list[str]:
+def left_step_legend(rows: Iterable[tuple[str, str, float | None]]) -> list[str]:
+    """One line per reported LEFT resolution over the displayed pool rows `(peer, pool, step or None)`. A pool name shown
+    for more than one peer or account is qualified with the peer, so the line says which row its step belongs to."""
+    shown = list(rows)
+    peers_by_pool: dict[str, set[str]] = {}
+    for peer, pool, _ in shown:
+        peers_by_pool.setdefault(pool, set()).add(peer)
     by_step: dict[float, set[str]] = {}
-    for pool, step in pools:
-        by_step.setdefault(step, set()).add(pool)
+    for peer, pool, step in shown:
+        if step is not None:
+            by_step.setdefault(step, set()).add(f"{peer} {pool}" if len(peers_by_pool[pool]) > 1 else pool)
     return [f"LEFT step {format_left_percent(step)}: {', '.join(sorted(names))}"
             for step, names in sorted(by_step.items())]
 

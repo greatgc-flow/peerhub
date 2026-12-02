@@ -176,4 +176,5 @@ def test_gaps_use_each_weekly_parent_and_keep_fixed_order():
     })
     assert gaps["baseline"] == "X-7D"
     assert list(gaps["pools"]) == ["C-7D", "G-7D", "A-7D", "3P-7D"]
-    assert list(gaps["pools"].values()) == [other["pace_pt"] - base["pace_pt"], 0, None, None]
+    assert list(gaps["pools"].values()) == [pytest.approx(other["pace_pt"] - base["pace_pt"], abs=1e-12), 0, None, None]
+    assert gaps["pools"]["C-7D"] == 2.222  # the printed decimals subtract exactly, with no binary float residue

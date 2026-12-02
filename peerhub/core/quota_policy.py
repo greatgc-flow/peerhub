@@ -7,6 +7,7 @@ it must stay importable when the first-party extensions are disabled (core-only 
 from __future__ import annotations
 
 import math
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 
 LOW_QUOTA_FRACTION = 0.10  # a pool with this fraction left or less is LOW in the monitor and diag (one source)
 QUOTA_TTL_SECONDS = 300  # a quota reading is STALE (gray) at this age; the monitor refreshes before it, see MONITOR_REFRESH_LEAD_SECONDS
@@ -30,8 +31,16 @@ def format_left_percent(fraction: float) -> str:
 
 
 def format_pace(pace: float) -> str:
-    """Signed PACE text in percentage points; exact zero after rounding reads unsigned."""
-    return f"{pace:+.{PACE_DECIMALS}f}" if round(pace, PACE_DECIMALS) else f"{0:.{PACE_DECIMALS}f}"
+    """Signed PACE text in percentage points, to the nearest hundredth but never on the other side of a plan threshold
+    than the value itself (-9.996 is `hold`, so it reads -9.99, not -10.00); zero after rounding reads unsigned."""
+    exact, unit = Decimal(repr(float(pace))), Decimal(1).scaleb(-PACE_DECIMALS)
+    shown = exact.quantize(unit, rounding=ROUND_HALF_UP)
+    spend, rest = Decimal(repr(PLAN_SPEND_PACE_PT)), Decimal(repr(PLAN_REST_PACE_PT))
+    if exact > -spend and shown <= -spend:
+        shown = exact.quantize(unit, rounding=ROUND_DOWN)
+    elif exact > rest and shown <= rest:
+        shown = exact.quantize(unit, rounding=ROUND_UP)
+    return f"{shown:+.{PACE_DECIMALS}f}" if shown else f"{0:.{PACE_DECIMALS}f}"
 
 
 def format_duration(seconds: float, *, extra_unit: bool = False) -> str:

@@ -97,6 +97,10 @@ def test_ag_ping_requires_the_entire_selected_model_token(monkeypatch, selected,
     ("requested model gemini-4-hydrogen-high\nselected model gemini-4-neon-high", "MODEL MISMATCH"),
     ("selection audit: requested selected model gemini-4-hydrogen-high", "NO EVIDENCE"),
     ("selected model gemini-4-hydrogen-high\nselected model gemini-4-neon-high", "CONFLICTING"),
+    ("selected model gemini-4-hydrogen-high\nselected model fallback_model", "CONFLICTING"),
+    ("selected model fallback_model\nselected model gemini-4-hydrogen-high", "CONFLICTING"),
+    ("selected model gemini-4-hydrogen-high\nselected model fallback model (retry)", "CONFLICTING"),
+    ("selected model fallback_model", "MODEL MISMATCH"),
     ("selected model gemini-4-hydrogen-high\nselected model gemini-4-hydrogen-high", "ok"),
     ("selected model .gemini-4-hydrogen-high.\nselected model gemini-4-hydrogen-high", "ok"),
     ("selected model gemini-4-hydrogen-high.other.", "MODEL MISMATCH"),
@@ -137,6 +141,8 @@ def test_default_ping_skips_profiles_without_cli_handlers(monkeypatch, capsys):
 @pytest.mark.parametrize("requested,exit_code,called", [
     ([], 0, ["cx.standard"]),
     (["ag.default"], 1, []),
+    (["--peer", "ag"], 1, []),  # an explicit peer with nothing runnable is a failed request, not a pass
+    (["--peer", "cx"], 0, ["cx.standard"]),
     (["oa.standard"], 1, []),
     (["ag.default", "cx.standard"], 0, ["cx.standard"]),
 ])

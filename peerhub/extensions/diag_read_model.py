@@ -185,8 +185,7 @@ def quota_rows(items: list[Obj], pools: list[Obj], read_at: float, *,
         row.exhaustion_at = None if exhaust is None else read_at + exhaust
         if health["limited_by"] is not None:
             row.limited_by = strip_controls(health["limited_by"]).rsplit(":", 1)[-1]
-            left_pct = health["left_pct"]
-            row.left_fraction = None if left_pct is None else left_pct / 100
+            row.left_fraction = health["remaining_fraction"]
     return rows
 
 
@@ -404,7 +403,7 @@ def plan_action(left_pct: float | None, pace_pt: float | None, forecast: str) ->
     if band == "rest":
         return "rest", stale + f"PACE {format_pace(pace_pt)} > {PLAN_REST_PACE_PT:+.0f}"
     if band == "spend":
-        return "spend", stale + f"{-pace_pt:.0f}pp above even share"
+        return "spend", stale + f"{format_pace(pace_pt).lstrip('-')}pp above even share"
     return "hold", stale + "on pace"
 
 
@@ -480,7 +479,7 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
 
     # When the parent only changes the state, the effective pace is still the child's.
     # The parent's own reading votes through the gate list in that case.
-    effective_parent_ref = facts["limited_by"] if facts["left_pct"] != left else None
+    effective_parent_ref = facts["limited_by"] if facts["remaining_fraction"] != own_health["remaining_fraction"] else None
     applicable = [entry for entry in windows if entry[0].ref in exhausted
                   or (entry[0].ref != effective_parent_ref and entry[2] != "blocked")]
     gate = max(applicable, key=lambda entry: (_PLAN_RANK[entry[2]], entry[0].span), default=None)

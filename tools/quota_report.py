@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from peerhub.extensions.quota_projection import project_exhaustion
+from peerhub.extensions.quota_projection import exact_pace_pt, project_exhaustion, quota_used_fraction
 
 CLASSES = ("threat&exhausted", "threat&ok (FALSE ALARM)",
            "quiet&exhausted (MISSED)", "quiet&ok")
@@ -65,7 +65,7 @@ def read_samples(db: Path) -> list[dict[str, Any]]:
             remaining = _number(payload.get("remaining_fraction"))
             samples.append(dict(pool=pool, state=state, measured_at=measured.timestamp(),
                                 remaining_fraction=remaining,
-                                used_fraction=None if remaining is None else 1 - remaining,
+                                used_fraction=quota_used_fraction(remaining),
                                 window_start=payload.get("window_started_at"),
                                 resets_at=payload.get("resets_at"), anchor_basis=payload.get("anchor_basis")))
         except (ValueError, TypeError, OverflowError):
@@ -115,7 +115,12 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
         if completed:
             label = CLASSES[(0 if threat else 2) + (0 if exhausted_at is not None else 1)]
             counts[label] += 1
-        windows.append(dict(pool=pool, resets_at=reset, samples=len(series), max_used_fraction=maximum,
+        # A used value of 1.0 beside a positive stored reserve is the complement losing that reserve: report the
+        # reserve instead (the diag_quota `_derived` rule).
+        lost = any(s["used_fraction"] == 1 and s["remaining_fraction"] != 0 for s in series)
+        usage = ({"min_remaining_fraction": min(s["remaining_fraction"] for s in series)} if lost
+                 else {"max_used_fraction": maximum})
+        windows.append(dict(pool=pool, resets_at=reset, samples=len(series), **usage,
                             threat=threat, exhausted=exhausted_at is not None if completed else None,
                             scored=completed, classification=label,
                             projection_states=dict(Counter(p["state"] for p in replay))))
@@ -197,7 +202,7 @@ def _open(pool: str, series: list[dict[str, Any]], now: float) -> dict[str, Any]
                 "reason": f"first sampled exhausted {_ts(zero['measured_at'])}, {seconds / H:.1f}h before reset"}
     if not isinstance(start, (int, float)) or not start < last["measured_at"] < reset:
         return {**row, "pace_state": "UNKNOWN", "reason": "no valid window anchor"}
-    pace = 100 * (last["used_fraction"] - (last["measured_at"] - start) / (reset - start))
+    pace = exact_pace_pt(last["used_fraction"], start, last["measured_at"], reset)
     state = "fast" if pace > PACE_PP else "slow" if pace < -PACE_PP else "on-pace"
     return {**row, "pace_pp": pace, "pace_state": state}
 

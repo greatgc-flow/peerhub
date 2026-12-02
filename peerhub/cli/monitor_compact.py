@@ -104,7 +104,8 @@ class CompactFrame:
     pools_total: int = 0
     pools_header_lines: int = 1
     pool_row_sizes: list[int] = field(default_factory=lambda: list[int]())
-    pool_row_steps: dict[int, tuple[str, float]] = field(default_factory=lambda: dict[int, tuple[str, float]]())
+    pool_row_steps: dict[int, tuple[str, str, float | None]] = field(
+        default_factory=lambda: dict[int, tuple[str, str, float | None]]())
 
 
 def fit_compact_frame(frame: CompactFrame, *, width: int, height: int | None, unicode: bool,
@@ -164,7 +165,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
         if key == "running" and rows and frame.running_hint:
             extra.append(fit(frame.running_hint))
         if key == "pools":
-            steps = left_step_legend(step for index, step in frame.pool_row_steps.items() if index < rows) if pool_legend else []
+            steps = left_step_legend(row for index, row in frame.pool_row_steps.items() if index < rows) if pool_legend else []
             step_lines = [fit(part) for line in steps for part in wrap_text(line, width)]
             return [*lines, *extra, *pool_gap, *pool_legend, *step_lines]
         return [*lines, *extra]

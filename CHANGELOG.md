@@ -21,6 +21,13 @@ they do not claim new validation or publication evidence.
 - Cite the evidence for short-vote guidance on `ag.effort` and name the tested model versions on the Codex cards.
 - Label the G quota family `gemini` and refresh monitor examples and fixtures.
 - Rename the parallel-quota lesson to reflect decision order and point batch guidance to the named plan thresholds.
+- Compute the used share, PACE and PACE gaps on exact decimals so a value on a plan threshold (70% left at 40% elapsed) no longer flips its band; keep displayed PACE on the decision's side of each threshold.
+- Cap a scoped child by comparing stored fractions, so a parent that is lower by one float step still caps it and supplies its step.
+- Qualify the LEFT step legend with the peer when a pool name is shown for more than one peer, in plan and monitor.
+- Fail the agy model ping on any second differing `selected model` line, and fail `--peer P` when no profile of P can run.
+- Omit the derived full-use value from backtest JSON when a positive reserve is stored and report the reserve instead.
+- Strip every terminal CSI sequence from installed-model catalog slugs.
+- Record the adverse regex benchmark on the `ag.hydrogen` card.
 - Align adapter and command documentation with the Carbon pool evidence, UNKNOWN catalog status and JSON precision.
 - Compute Claude and Codex reserves from decimal percentages before float conversion.
 - Expose effective LEFT and its reporting step in plan JSON, and attribute capped readings to their source in text.

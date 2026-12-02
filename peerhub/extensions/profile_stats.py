@@ -319,10 +319,13 @@ def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
     return result
 
 
+_CATALOG_ESCAPE = re.compile(ANSI_ESCAPE.pattern + r"|\x1b\[[0-?]*[ -/]*[@-~]")  # SGR, OSC 8 and every other CSI
+
+
 def _catalog_slug(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    slug = ANSI_ESCAPE.sub("", value).strip()
+    slug = _CATALOG_ESCAPE.sub("", value).strip()
     if re.fullmatch(r"[a-z0-9][a-z0-9._:-]*", slug) and slug not in {"model", "slug", "id"}:
         return slug
     return None
@@ -336,7 +339,7 @@ def installed_models(provider: str, workspace: Path) -> set[str] | None:
         tail = ["debug", "models"] if provider == "cx" else ["models"]
         result = subprocess.run([*command, *tail], cwd=workspace, stdin=subprocess.DEVNULL, capture_output=True,
                                 timeout=15, encoding="utf-8", errors="replace", check=True)
-        stdout = ANSI_ESCAPE.sub("", result.stdout)
+        stdout = _CATALOG_ESCAPE.sub("", result.stdout)
         if provider == "cx":
             payload: object = json.JSONDecoder().raw_decode(stdout.lstrip())[0]
             entries: object = cast(dict[str, Any], payload).get("models") if isinstance(payload, dict) else None

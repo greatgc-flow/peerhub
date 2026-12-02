@@ -20,6 +20,7 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert "independent votes and reviews" in hydrogen["use_for"]
     assert "inline content, no tools" in hydrogen["avoid_for"]
     assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
+    assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
     assert main(["profile", "show", "ag.hydrogen"]) == 0
     assert all("orchestrator" not in profile.get("model", "") for profile in profiles.values())
     evidence = Path(hydrogen["evidence"][0]).read_text(encoding="utf-8")
@@ -93,6 +94,10 @@ def test_profile_check_treats_a_catalog_without_model_rows_as_unknown(monkeypatc
                                    {"slug": "bad slug"}, {"slug": "model"}, {"slug": "-----"}]}),
      {"gpt-6.2-sol", "x:fast"}),
     ("cx", json.dumps({"models": [{"slug": "\t  "}, {"slug": "-----"}, {"slug": "id"}]}), None),
+    # Every CSI sequence is a terminal control, not part of the slug: erase-line, cursor hide and show.
+    ("cx", json.dumps({"models": [{"slug": "\x1b[2Kgpt-6.2-sol\x1b[?25h"}, {"slug": "\x1b[?25lx:fast"}]}),
+     {"gpt-6.2-sol", "x:fast"}),
+    ("ag", "\x1b[2K\x1b[?25lfamily.v2_next:fast-3\x1b[K\tDisplay\n", {"family.v2_next:fast-3"}),
 ])
 def test_installed_model_catalog_validates_normalized_slugs(monkeypatch, provider, stdout, expected):
     import subprocess

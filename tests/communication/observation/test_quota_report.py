@@ -3,6 +3,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
+from peerhub.extensions.quota_projection import quota_used_fraction
 from tools.quota_report import (
     ACCURACY_NOTICE,
     CLASSES,
@@ -20,7 +21,7 @@ D7 = 7 * 24 * H
 
 
 def s(pool, t, left, reset, start=None, state="MEASURED"):
-    return dict(pool=pool, state=state, measured_at=t, used_fraction=1 - left, remaining_fraction=left,
+    return dict(pool=pool, state=state, measured_at=t, used_fraction=quota_used_fraction(left), remaining_fraction=left,
                 window_start=start if start is not None else reset - (D7 if pool.endswith("7D") else 5 * H),
                 resets_at=reset)
 
@@ -114,7 +115,7 @@ def test_quota_report_uses_unrounded_early_threshold_and_json_metrics():
 
     now = reset - D7 / 2
     raw = json.loads(json.dumps(build_report([s("quota:cx:X-7D", now, .398765, reset)], now=now)))
-    assert raw["open_7d"][0]["pace_pp"] == 100 * ((1 - .398765) - .5)
+    assert raw["open_7d"][0]["pace_pp"] == 10.1235  # exact decimal arithmetic: 60.1235% used at 50% elapsed
     assert " | 10.1 | fast | " in render_markdown(raw)
 
 
@@ -224,6 +225,22 @@ def test_backtest_uses_stored_reserve_to_distinguish_exhaustion(monkeypatch):
     assert windows["positive"]["projection_states"] == {"insufficient": 4, "threat": 1}
     assert windows["zero"]["exhausted"] is True
     assert windows["zero"]["projection_states"] == {"insufficient": 4, "exhausted": 1}
+    # A computed used value of 1.0 beside a positive stored reserve would claim an exhaustion that never happened:
+    # the window reports the observed reserve instead and omits the lost complement (the diag_quota `_derived` rule).
+    assert "max_used_fraction" not in windows["positive"] and windows["positive"]["min_remaining_fraction"] == 1e-18
+    assert windows["zero"]["max_used_fraction"] == 1.0 and "min_remaining_fraction" not in windows["zero"]
+
+
+def test_open_window_pace_on_the_inclusive_boundary_is_on_pace():
+    reset = 10 * D7
+    for left, elapsed_tenths, pace, state in ((.8, 3, -10.0, "on-pace"),  # 20% used at 30% elapsed
+                                              (.7, 2, 10.0, "on-pace"),  # 30% used at 20% elapsed
+                                              (.7, 3, 0.0, "on-pace")):
+        now = reset - D7 * (10 - elapsed_tenths) / 10
+        row = build_report([s("quota:cx:X-7D", now, left, reset)], now=now)["open_7d"][0]
+        assert (row["pace_pp"], row["pace_state"]) == (pace, state)
+    now = reset - D7 * 7 / 10
+    assert build_report([s("quota:cx:X-7D", now, .8000001, reset)], now=now)["open_7d"][0]["pace_state"] == "slow"
 
 
 def test_read_only_store_and_json_cli(tmp_path, monkeypatch, capsys):

@@ -92,8 +92,9 @@ def ping_ag(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
         argv += ["--effort", effort]
     out = json.loads(_run(argv, cwd).stdout)
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    selected = {model_id for token in re.findall(r"^selected model[ \t]+([a-zA-Z0-9.-]+)[ \t]*$", text, re.MULTILINE)
-                if (model_id := token.strip("."))}
+    # Every selection line counts, whatever characters its slug has: a second, differing one (`fallback_model`) must
+    # conflict, not vanish because the pattern only knew letters, digits, dots and hyphens.
+    selected = {token.strip(".") or token for token in re.findall(r"^selected model[ \t]+(\S.*?)[ \t]*$", text, re.MULTILINE)}
     replied = out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", ""))
     if not selected:
         return replied, "", "NO EVIDENCE (CLI log has no model selection)"
@@ -161,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"SKIP  no CLI ping handler: {', '.join(no_handler)}")
     if no_pinned_model:
         print(f"SKIP  no pinned model: {', '.join(no_pinned_model)}")
-    return 1 if failed or (args.profiles and not ran) else 0
+    return 1 if failed or ((args.profiles or args.peer) and not ran) else 0
 
 
 if __name__ == "__main__":

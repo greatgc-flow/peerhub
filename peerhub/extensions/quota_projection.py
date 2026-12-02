@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from decimal import Context, Decimal
 from typing import Literal, TypeGuard, TypedDict, cast
 
 ProjectionState = Literal["unknown", "stale", "expired", "exhausted", "insufficient", "on_pace", "threat"]
@@ -54,8 +55,33 @@ def _is_finite_num(val: object) -> TypeGuard[int | float]:
         return False
 
 
+_EXACT = Context(prec=80)  # wide enough that subtracting two repr-exact floats loses nothing
+
+
+def _exact(value: float | int) -> Decimal:
+    """The decimal a float prints as (its shortest round-trip form), so 0.7 is 7/10, not 0.6999999999999999556."""
+    return Decimal(repr(float(value)))
+
+
 def quota_used_fraction(remaining: object) -> int | float | None:
-    return 1 - remaining if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) else None
+    """`1 - remaining` without binary float noise: 0.7 left is exactly 0.3 used, not 0.30000000000000004."""
+    if not isinstance(remaining, (int, float)) or isinstance(remaining, bool):
+        return None
+    return float(_EXACT.subtract(Decimal(1), _exact(remaining)))
+
+
+def exact_difference(left: float, right: float) -> float:
+    """`left - right` on the printed decimals of both, for percentage-point gaps shown beside exact PACE values."""
+    return float(_EXACT.subtract(_exact(left), _exact(right)))
+
+
+def exact_pace_pt(used_fraction: float, window_start: float, measured_at: float, reset_at: float) -> float:
+    """PACE in percentage points = 100 * (used - elapsed/duration), computed on the printed decimals of its inputs so a
+    value exactly on a plan threshold (70% left at 40% elapsed = -10) is not moved across it by float rounding."""
+    elapsed = _EXACT.subtract(_exact(measured_at), _exact(window_start))
+    duration = _EXACT.subtract(_exact(reset_at), _exact(window_start))
+    share = _EXACT.divide(elapsed, duration)
+    return float(_EXACT.multiply(Decimal(100), _EXACT.subtract(_exact(used_fraction), share)))
 
 
 def project_quota_payload(payload: Mapping[str, object], used_fraction: float | int | None, measured_at: float | None,
@@ -147,7 +173,7 @@ def project_exhaustion(
         consistent = math.isfinite(duration) and math.isfinite(elapsed) and duration > 0 and start <= meas < reset
         if consistent:
             result["anchor_basis"] = result["anchor_basis"] or "reset_minus_duration_inferred"
-            result["pace_pt"] = 100.0 * u - 100.0 * (elapsed / duration)
+            result["pace_pt"] = exact_pace_pt(u, start, meas, reset)
     if expired:
         return suppress("expired", "quota window has reset")
     if evidence_state == "STALE":
@@ -180,7 +206,7 @@ def project_exhaustion(
             elapsed_support = f"({elapsed_support} or >={MIN_EARLY_USED_FRACTION * 100:g} percentage points used)"
         return suppress("insufficient", f"not enough data: requires {elapsed_support} and "
                         f">={MIN_USED_FRACTION * 100:g} percentage points used")
-    pace, projected, exhaustion = 100.0 * u - 100.0 * e, 100.0 * u / e, start + elapsed / u
+    pace, projected, exhaustion = exact_pace_pt(u, start, meas, reset), 100.0 * u / e, start + elapsed / u
     if not all(math.isfinite(v) for v in (pace, projected, exhaustion)):
         return suppress("unknown", "projection is not finite")
     result.update(pace_pt=pace, projected_at_reset=projected,

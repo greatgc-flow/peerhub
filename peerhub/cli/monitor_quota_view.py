@@ -124,7 +124,7 @@ def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool,
 def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: str | None = None, *,
                   rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
                  profile_urls: Mapping[str, Any] | None = None
-                 ) -> tuple[list[str], int, int, list[int], bool, dict[int, tuple[str, float]]]:
+                 ) -> tuple[list[str], int, int, list[int], bool, dict[int, tuple[str, str, float | None]]]:
     """Render reported pools and reset placeholders."""
     ordered = ordered_pools(rows, pending=True)
     head = pool_heading(len(ordered))
@@ -150,9 +150,12 @@ def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: st
     lines = [line for entry in table.rows for line in entry]
     headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family),
                 *table.headers[1:]]
-    steps = {index: (str(row["pool"]), step) for index, (_, row, _, _) in enumerate(entries)
-             if table.notes and "left" not in table.omitted and row and has_pool_value(row)
-             and (step := row["remaining_step"]) is not None}
+    # Every shown row, so the legend can tell which peer a repeated pool name belongs to; the step only where displayed.
+    shows_steps = bool(table.notes) and "left" not in table.omitted
+    steps: dict[int, tuple[str, str, float | None]] = {}
+    for index, ((_, row, _, _), (source, _)) in enumerate(zip(entries, shown)):
+        step = row["remaining_step"] if shows_steps and row and has_pool_value(row) else None
+        steps[index] = (str(source["peer"]), str(source["pool"]), step)
     return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table.rows], table.notes, steps
 
 

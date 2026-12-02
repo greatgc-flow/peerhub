@@ -8,7 +8,9 @@ from typing import Literal, TypedDict, cast
 
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
 from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON
-from peerhub.extensions.quota_projection import ProjectionState, limit_by_parent, observation_projection
+from peerhub.extensions.quota_projection import (
+    ProjectionState, exact_difference, limit_by_parent, observation_projection,
+)
 from peerhub.extensions.quota_windows import quota_reset_at
 
 PoolState = Literal["n/a", "?", "reset", "out", "blocked", "low", "fast", "aged", "ok"]
@@ -35,6 +37,7 @@ class PoolHealth(TypedDict):
     limited_by: str | None
     own_left_pct: float | None
     left_pct: float | None
+    remaining_fraction: float | None  # the stored reserve; pools are compared by it, never by the scaled left_pct
     remaining_step: float | None
     pace_pt: float | None
     reset_in_seconds: float | None
@@ -127,6 +130,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
         exhaust_before_reset=margin is not None and margin < 0,
         forecast=proj["state"],
         stale=stale and state != "n/a", limited_by=None, own_left_pct=None, left_pct=left,
+        remaining_fraction=remaining,
         remaining_step=step if step is not None and 0 < step <= 1 else None,
         pace_pt=pace, reset_in_seconds=reset, measured=measured,
     )
@@ -139,8 +143,8 @@ def can_limit(health: PoolHealth) -> bool:
 
 def parent_strictness(health: PoolHealth) -> tuple[bool, float]:
     """Prefer a parent that can cap, then the lowest unrounded remaining share."""
-    left = health["left_pct"]
-    return not can_limit(health), left if left is not None else 101.0
+    remaining = health["remaining_fraction"]
+    return not can_limit(health), remaining if remaining is not None else 1.01
 
 
 def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -> PoolHealth:
@@ -148,8 +152,10 @@ def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -
     if not can_limit(own) or not can_limit(parent):
         return own
 
-    left, reset, lower = limit_by_parent(own["left_pct"], own["reset_in_seconds"],
-                                         parent["left_pct"], parent["reset_in_seconds"])
+    # Compare the stored fractions: scaled by 100 first, 0.35 and 0.35000000000000003 collapse to one percentage.
+    fraction, reset, lower = limit_by_parent(own["remaining_fraction"], own["reset_in_seconds"],
+                                             parent["remaining_fraction"], parent["reset_in_seconds"])
+    left = None if fraction is None else fraction * 100
     worse = _STATE_SEVERITY[parent["state"]] > _STATE_SEVERITY[own["state"]]
     if not (lower or worse):
         return own
@@ -161,7 +167,7 @@ def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -
     early = margin is not None and margin < 0
     forecast = "on_pace" if source["forecast"] == "threat" and not early else source["forecast"]
     return {
-        **source, "state": state, "left_pct": left, "reset_in_seconds": reset,
+        **source, "state": state, "left_pct": left, "remaining_fraction": fraction, "reset_in_seconds": reset,
         "limited_by": parent_ref if isinstance(parent_ref, str) else None, "own_left_pct": own["left_pct"],
         "exhaust_margin_seconds": margin, "exhaust_before_reset": early, "forecast": forecast,
     }
@@ -185,5 +191,5 @@ def pace_gaps(healths: Mapping[str, PoolHealth]) -> PaceGaps:
     gaps: dict[str, float | None] = {}
     for name in PACE_GAP_POOLS:
         pace = usable_pace(name)
-        gaps[name] = None if baseline is None or pace is None else pace - baseline
+        gaps[name] = None if baseline is None or pace is None else exact_difference(pace, baseline)
     return {"baseline": None if baseline is None else PACE_GAP_BASELINE, "pools": gaps}
