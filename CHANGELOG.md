@@ -8,6 +8,8 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Settle a cx content-filter refusal as `not_executed` (`content_filter`) when the nonzero exit has complete stdout with no events beyond thread setup. The batch cause names the filter. Turn or item events keep the result uncertain.
+- Skip the cc `system/init` event when choosing a nonzero-exit excerpt so the failure text is visible (#550).
 - Settle cc, cx and ag limits that recorded as uncertain as `not_executed`: the cc account rate limit, monthly spend limit and per-model limit (`usage_limit`), the cx `model is not supported ... ChatGPT account` refusal (`invalid_model`) and a cx `Selected model is at capacity` retry notice (new reason `model_capacity`). A refusal text after a tool step stays uncertain.
 - Deliver a cx run that completes after a `Reconnecting... n/m (...)` retry notice instead of discarding it as `unparseable cx output`; a notice that ends the run reports `cx stopped: the provider connection broke ...`.
 - Name the cause of a provider transport break or content stop (http2 GOAWAY, "The stream was interrupted", the output token limit, the safety filter) before the provider text instead of `unparseable ag output`; the adapter owns the wording through `ProviderSpec.stop_cause` and `retry_notice`.

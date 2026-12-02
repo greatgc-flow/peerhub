@@ -467,7 +467,7 @@ class CliRuntimeTarget:
                 f"{res.stdin_bytes_written}/{len(stdin_payload)}){background}",
                 termination_confirmed=res.termination_confirmed)
         raw_text = res.stdout.decode("utf-8", "replace")
-        # #536: a launch the provider refused before any work (an unknown model); #503: a validated ag stream that hit
+        # #536: a launch the provider refused before any work; #503: a validated ag stream that hit
         # a quota before any tool step. Either is a refusal, not an uncertain run.
         refusal: dict[str, Any] | None = self._spec.refusal_before_work(res, self._model)
         if refusal is None and stream:
@@ -495,7 +495,7 @@ class CliRuntimeTarget:
             return
 
         if res.returncode != 0:
-            excerpt = common.provider_excerpt(res.stderr or res.stdout, san)
+            excerpt = common.provider_excerpt(self._spec.exit_excerpt_source(res), san)
             cause = self._spec.stop_cause(parser.terminal_error_summary or "") or self._spec.stop_cause(excerpt)
             if parser.terminal_error_summary:
                 term_err = common.provider_text(parser.terminal_error_summary, san, common.TERMINAL_SUMMARY_CHARS)

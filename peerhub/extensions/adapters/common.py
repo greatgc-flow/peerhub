@@ -85,6 +85,10 @@ class ProviderSpec:
         content stop (no `: ` inside, the caller puts it before the provider's own text). None when it says neither."""
         return None
 
+    def exit_excerpt_source(self, res: ProcessResult) -> bytes:
+        """Raw output for a nonzero exit. The caller redacts and bounds the excerpt."""
+        return res.stderr or res.stdout
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
         raise NotImplementedError

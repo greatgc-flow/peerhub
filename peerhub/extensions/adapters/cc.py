@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.process import ProcessResult
 
 
 # #545: claude -p has no flag that withholds background tasks (`--bg` starts a background SESSION; `--disallowedTools` cannot
@@ -41,6 +42,14 @@ class CcSpec(ProviderSpec):
 
     def requests_background_task(self, event: dict[str, Any]) -> bool:
         return requests_background_task(event)
+
+    def exit_excerpt_source(self, res: ProcessResult) -> bytes:
+        source = super().exit_excerpt_source(res)
+        first, _, rest = source.lstrip().partition(b"\n")
+        events = json_lines(first.decode("utf-8", "replace"))
+        if events and events[0].get("type") == "system" and events[0].get("subtype") == "init":
+            return rest.lstrip()
+        return source
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:

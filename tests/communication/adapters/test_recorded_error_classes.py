@@ -9,12 +9,16 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from peerhub.extensions import batch
 from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, ag_transport, common
 from peerhub.extensions.adapters.common import classify_refusal_text
 from peerhub.extensions.adapters.process import decode_stderr
+from peerhub.extensions.ask import ask
+from peerhub.extensions.runtime_contract import RuntimeTargetError
 from tests.communication.adapters.test_ag_stdin_stream import (CID, QUOTA_AFTER_TOOL, REAL_DETECT, Kit, Probes, _events, _nd,
                                                                 _quota_in_step_only, _with_status)
 from tests.communication.test_provider_refusal import AG_QUOTA_EXIT_3_OUTPUT as Q_STDERR
@@ -35,13 +39,21 @@ def _jsonl(*events: dict) -> str:
     return "".join(json.dumps(event) + "\n" for event in events)
 
 
+def _provider_script(stdout: str, stderr: str | bytes, exit_code: int) -> str:
+    out, err = stdout.encode("utf-8"), stderr.encode("utf-8") if isinstance(stderr, str) else stderr
+    return STDIN_DRAIN + f"sys.stdout.buffer.write({out!r})\nsys.stderr.buffer.write({err!r})\nsys.exit({exit_code})\n"
+
+
 def _cli(root: Path, kind: str, stdout: str, stderr: str | bytes = "", exit_code: int = 1) -> CliRuntimeTarget:
     root.mkdir(parents=True, exist_ok=True)
-    out, err = stdout.encode("utf-8"), stderr.encode("utf-8") if isinstance(stderr, str) else stderr
-    (root / "provider.py").write_text(
-        STDIN_DRAIN + f"sys.stdout.buffer.write({out!r})\nsys.stderr.buffer.write({err!r})\nsys.exit({exit_code})\n",
-        encoding="utf-8", newline="\n")
+    (root / "provider.py").write_text(_provider_script(stdout, stderr, exit_code), encoding="utf-8", newline="\n")
     return CliRuntimeTarget(kind, root, command=[PY, str(root / "provider.py")], timeout_s=15, writable=False)
+
+
+def _replay_exit(kind: str, stdout: str, stderr: str = "", *, max_bytes: int = 1_000_000):
+    target = CliRuntimeTarget(kind, Path(__file__).parent, command=[PY, "-c", _provider_script(stdout, stderr, 1)],
+                              timeout_s=15, max_bytes=max_bytes, writable=False)
+    return target.deliver(target.create_session(), SimpleNamespace(body="question"), [])
 
 
 def _cycle(tmp_path: Path, target):
@@ -63,6 +75,11 @@ CX_CAPACITY = "Reconnecting... 3/5 (Selected model is at capacity. Please try a 
 CX_UNSUPPORTED = "The 'gpt-6.9-astra' model is not supported when using Codex with a ChatGPT account."
 CX_USAGE = ("You’ve hit your usage limit. Upgrade to Pro (https://example.test/plans), visit https://example.test/credits "
             "to purchase more credits or try again at 4:16 PM.")
+CX_FILTER_STDERR = ("This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing "
+                    "your request. If you're doing authorized security work that requires more cyber permissive safeguards, "
+                    "app...[truncated]")
+CX_FILTER_STDOUT = '{"type":"thread.started","thread_id":"<id>"}\n'
+CX_FILTER_CAUSE = "the provider's content filter blocked the request"
 CX_HEAD = [{"type": "thread.started", "thread_id": "t1"}, {"type": "turn.started"}]
 CX_DONE = [{"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "OK"}},
            {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}]
@@ -119,6 +136,53 @@ def test_a_refusal_text_after_a_tool_step_stays_uncertain(tmp_path, kind, stdout
 
 
 # ---- transport breaks and content stops ---------------------------------------------------------------------------
+@pytest.mark.parametrize("stdout", [CX_FILTER_STDOUT, ""], ids=["thread-started", "empty-stdout"])
+def test_cx_content_filter_before_a_turn_reports_a_refusal(stdout):
+    events = list(_replay_exit("cx", stdout, CX_FILTER_STDERR))
+    assert [event[0] for event in events] == ["started", "refusal"]
+    assert events[1][1]["reason"] == "content_filter"
+    assert events[1][1]["message"] == CX_FILTER_CAUSE
+
+
+@pytest.mark.parametrize("following,max_bytes", [
+    (_jsonl({"type": "turn.started"}), 1_000_000),
+    (_jsonl(_failed(CX_FILTER_STDERR)), 1_000_000),
+    (_jsonl(CX_TOOL), 1_000_000),
+    (_jsonl(CX_DONE[0]), 1_000_000),
+    ('{"type":"turn.started"\n', 1_000_000),
+    ("\n" * 500 + _jsonl(CX_TOOL) + "\n" * 500, 500),  # The retained head and tail lose the tool event.
+], ids=["turn-started", "turn-failed", "tool-item", "message-item", "malformed-stdout", "truncated-stdout"])
+def test_cx_content_filter_with_activity_or_incomplete_stdout_stays_uncertain(following, max_bytes):
+    events = _replay_exit("cx", CX_FILTER_STDOUT + following, CX_FILTER_STDERR, max_bytes=max_bytes)
+    assert next(events)[0] == "started"
+    with pytest.raises(RuntimeTargetError, match=r"cx exited 1 \(the provider's content filter blocked the request\)"):
+        next(events)
+
+
+def test_cx_content_filter_refusal_settles_with_a_batch_cause(tmp_path):
+    workspace = tmp_path / "p"
+    provider = _cli(workspace, "cx", CX_FILTER_STDOUT, CX_FILTER_STDERR)
+    result = ask(tmp_path / "core.db", "cx", "question", workspace=workspace, runtime=provider)
+    assert (result["status"], result["reason"], result["error"]["message"]) == (
+        "not_executed", "content_filter", CX_FILTER_CAUSE)
+    status, reason = batch.classify_worker(1, json.dumps(result))
+    assert (status, reason) == ("FAILED", "not_executed:content_filter")
+    report = {"batch_id": "b", "max_parallel": 1, "tasks": [
+        {"task_id": "t", "peer": "cx", "status": status, "reason": reason, "cause": batch._cause(result)}]}
+    assert f"    cause: {CX_FILTER_CAUSE}" in batch.render_text(report).splitlines()
+
+
+def test_cc_nonzero_exit_excerpt_skips_the_system_init_event():
+    init = ('{"type":"system","subtype":"init","cwd":"<path>","session_id":"<id>","tools":['
+            + ",".join(json.dumps(f"tool_{i}") for i in range(40)) + "]}\n")
+    error = "Error: Request failed before a reply was produced."
+    events = _replay_exit("cc", init + error + "\n")
+    assert next(events)[0] == "started"
+    with pytest.raises(RuntimeTargetError) as exc:
+        next(events)
+    assert str(exc.value).strip() == f"cc exited 1: {error}"
+
+
 def test_a_cx_reconnect_notice_that_ends_the_run_names_the_broken_connection(tmp_path):
     result, detail = _cycle(tmp_path, _cli(tmp_path / "p", "cx", _jsonl(*CX_HEAD, _err(CX_RECONNECT)), exit_code=0))
     assert result.status == "uncertain"

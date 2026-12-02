@@ -5,11 +5,14 @@ import re
 from typing import Any, cast
 
 from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
 # notice, not the end: the turn may still complete, and when it does not the failure inside is the cause.
 _RECONNECT = re.compile(r"Reconnecting\.\.\.\s+(\d+)\s*/\s*(\d+)(?:\s+\((.*?)\)?)?\s*$", re.DOTALL)
 _CONNECTION_BREAK = re.compile(r"stream\s+disconnected|connection\s+(?:reset|closed|lost)|error\s+sending\s+request", re.IGNORECASE)
+_CONTENT_FILTER_PREFIX = "This content was flagged for possible cybersecurity risk."
+_CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
 
 
 def _error_message(event: dict[str, Any]) -> str | None:
@@ -41,11 +44,29 @@ class CxSpec(ProviderSpec):
             a += ["-c", f"model_reasoning_effort={effort}"]
         return a + ["--json", "-"]
 
+    def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
+        if res.returncode is None or res.returncode <= 0 or res.output_truncated or res.stdout_truncated:
+            return None
+        if not decode_stderr(res.stderr).lstrip().startswith(_CONTENT_FILTER_PREFIX):
+            return None
+        try:
+            stdout = res.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        events = json_lines(stdout)
+        # A thread announcement only sets up the session. Any other or unreadable output leaves work uncertain.
+        if len(events) != sum(bool(line.strip()) for line in stdout.split("\n")) or any(
+                event.get("type") != "thread.started" for event in events):
+            return None
+        return {"reason": "content_filter", "reset_time": None, "message": _CONTENT_FILTER_CAUSE}
+
     def retry_notice(self, message: str) -> str | None:
         found = _RECONNECT.match(message.strip())
         return None if found is None else (found.group(3) or "").strip()
 
     def stop_cause(self, text: str) -> str | None:
+        if text.lstrip().startswith(_CONTENT_FILTER_PREFIX):
+            return _CONTENT_FILTER_CAUSE
         found = _RECONNECT.match(text.strip())
         if found is not None:
             return f"the provider connection broke and cx was still reconnecting at attempt {found.group(1)} of {found.group(2)}"

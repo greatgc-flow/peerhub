@@ -48,6 +48,11 @@ Environment restrictions still apply.
 Authentication, quotas, network access, and model availability also remain
 vendor-owned.
 
+A nonzero exit with the provider's cybersecurity content-filter refusal and
+complete stdout showing only thread setup or no events settles as `not_executed`
+with reason `content_filter`. The batch cause names the provider's filter. A turn
+or item event, or incomplete stdout, keeps the result `uncertain`.
+
 ## Windows sandbox workflow
 
 In restricted unelevated Windows environments, `ask cx --writable` can block
