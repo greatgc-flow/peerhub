@@ -82,7 +82,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
             "Read-only check of cached profile readiness (never probes providers; delivery certainty only). "
             "UNKNOWN and UNVERIFIED mean a check is uncached or stale, not that the profile is broken. "
             "STATE: READY (cached criteria satisfied), UNVERIFIED (no cached terminal ask), "
-            "UNKNOWN (missing/stale quota or unresolved stream), EXHAUSTED (0%% quota left before reset). "
+            "UNKNOWN (missing/stale quota or unresolved stream), EXHAUSTED (0% quota left before reset). "
             "NEXT remediation: ok (ready to ask), facts (run `peerhub observation refresh`), "
             "health (run `peerhub diag health --stream STREAM`), "
             "refusal (inspect `peerhub diag quota`), consent (inspect execution policy), wait (wait for pool reset)."

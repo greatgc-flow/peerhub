@@ -229,7 +229,7 @@ def test_bounded_frame_evicts_gap_with_pools(expand: bool) -> None:
 @pytest.mark.parametrize("width", [104, 120])  # 104: FAMILY (after the 24-cell bar, 0.29.2) cuts its names to +N
 def test_g_same_columns_and_cell_text_in_pools_and_quota(view: str, width: int) -> None:
     pool = "G-7D"
-    data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.neon": [pool], "ag.quality": [pool]})
+    data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.effort": [pool], "ag.quality": [pool]})
     compact = mv.render_grouped_frame(data, view=view, width=width)
     expanded = mv.render_grouped_frame(data, view=view, width=width, expand=True)
     [compact_cells] = pool_cells(compact, pool)
@@ -240,7 +240,7 @@ def test_g_same_columns_and_cell_text_in_pools_and_quota(view: str, width: int) 
     assert {format_left_percent(.17), "+3.80"} <= set(quota)
     assert "|" in quota[1]  # M3/G: the even-burn tick in both bars
     if width == 120:
-        assert any("ag.neon" in cell for cell in quota)
+        assert any("ag.effort" in cell for cell in quota)
     else:
         assert any(re.search(r" \+\d+$", cell) for cell in quota)
     assert len(quota[1]) >= monitor_format.BAR_MIDDLE_CELLS  # FAMILY claims width only after the bar's middle stage
@@ -319,13 +319,13 @@ def test_margin_matches_all_four_views(margin: float, expected: str, monkeypatch
 
 def test_m5_child_lists_configured_top_profiles_and_omitted_count() -> None:
     parent, child = "G-7D", "G-5H"
-    profiles = {"ag.neon": [parent, child], **{f"ag.zenith{i}": [parent, child] for i in range(15)}}
+    profiles = {"ag.effort": [parent, child], **{f"ag.zenith{i}": [parent, child] for i in range(15)}}
     data = frame(reading("ag", parent, .5, 0), reading("ag", child, .05, 5, span=5 * 3600),
                  profiles=profiles)
     children = pool_cells(mv.render_grouped_frame(data, width=118, expand=True), child)  # 0.29.2: the 24-cell bar
     assert len(children) == 2
     for cells in children:
-        assert any(re.fullmatch(r"gemini: ag\.neon(?:,.*)? \+\d+", cell) for cell in cells)
+        assert any(re.fullmatch(r"gemini: ag\.effort(?:,.*)? \+\d+", cell) for cell in cells)
 
 
 def test_m5_packaged_neon_profile_appears_in_both_tables(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,13 +337,13 @@ def test_m5_packaged_neon_profile_appears_in_both_tables(monkeypatch: pytest.Mon
     rows = pool_cells(screen, "G-7D")
     consumers = sorted(p["profile"] for p in data["configured_profiles"]
                        if "G-7D" in (p["fields"]["pools"]["value"] or []))
-    assert "ag.neon" in consumers  # the packaged neon profile is a G-7D consumer (M5)
+    assert "ag.effort" in consumers  # the packaged Neon Medium profile is a G-7D consumer (M5)
     shown = f"{consumers[0]} +{len(consumers) - 1}"  # this width fits one profile and the remaining count
     assert len(rows) == 2 and all(any(shown in cell for cell in cells) for cells in rows)
 
 
 def test_g_width_ladder_drops_static_details_first_alike_in_both_tables() -> None:
-    data = frame(reading("ag", "G-7D", .17, 3.8), profiles={"ag.neon": ["G-7D"]})
+    data = frame(reading("ag", "G-7D", .17, 3.8), profiles={"ag.effort": ["G-7D"]})
     margin = monitor_legend.POOL_MARGIN_COLUMN
     drop_order = ("FAMILY", "AGE", margin, "EXH/RESET", "PACE(pp)", "STATE", "LEFT")  # first dropped first (0.29.2)
     seen: set[str] = set()
@@ -437,7 +437,7 @@ def test_missing_pool_cells_match_the_record_and_docs(unicode: bool) -> None:
 
 def test_quota_age_yields_before_the_bar() -> None:
     pool = "G-7D"
-    data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.neon": [pool]})
+    data = frame(reading("ag", pool, .17, 3.8), profiles={"ag.effort": [pool]})
     def quota(width: int) -> tuple[list[str], list[str]]:
         screen = mv.render_grouped_frame(data, expand=True, width=width, view="plain", unicode=False)
         header = next(line for line in screen.splitlines() if line.startswith("PEER POOL"))

@@ -28,7 +28,7 @@ The maintainer asked, 2026-11-30:
 
 A1. `peerhub guide` (cap 1,600 bytes, unchanged):
 - `Votes:` -> "routine check = ONE reviewer; consequential (release, schema, deletion, public API) = two seats of different
-  families in one command: `batch run --prompt-file F --to cx:cx.astra --to ag:ag.neon` (fresh, read-only, own empty
+  families in one command: `batch run --prompt-file F --to cx:cx.astra --to ag:ag.deepthink` (fresh, read-only, own empty
   folder; class review). Reply VERDICT / BLOCKERS / NITS."
 - `Batch:` keeps the load and quota facts and drops the manifest-first example (a manifest only for different prompts or
   repository access).
@@ -81,7 +81,7 @@ B3. Expand density:
 - RECENT: the `peerhub outcome <id> <rejected|retried>` syntax once below the list, not under every ask; the ask IDs stay.
 - Target: about 150 lines instead of 371 on the same store.
 
-B4. Reliability in both views: one line under RECENT, `usable 24h: cx.effort 98% (1 failed) · ag.neon 94% (2) · ...`,
+B4. Reliability in both views: one line under RECENT, `usable 24h: cx.effort 98% (1 failed) · ag.effort 94% (2) · ...`,
 from the `profile stats` definitions (usable, failed, open), most failures first, window named once
 (`RELIABILITY_WINDOW_HOURS = 24`). Compact truncates by width; expand shows all profiles with asks in the window.
 
@@ -148,7 +148,7 @@ The maintainer, 2026-11-30: 「monitoring(AI/인간용) 목적은 비용 대비 
 reliability line serves both readers:
 
 B7. `peerhub diag --plan` (the AI view) gains one bounded line after the load line, from the same helper as B4:
-`usable 24h: cx.effort 98% 1.9M in/ok · ag.neon 94% 25k in/ok · ...` (usable rate and input tokens per usable reply per
+`usable 24h: cx.effort 98% 1.9M in/ok · ag.effort 94% 25k in/ok · ...` (usable rate and input tokens per usable reply per
 profile with asks in the window; at most the profiles that fit about 200 bytes, most used first). It lets the
 orchestrating AI pick the seat with the best cost per usable reply without reading `profile stats`.
 

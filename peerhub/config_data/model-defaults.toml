@@ -7,9 +7,9 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-02.4"
+defaults_revision = "2026-12-02.5"
 observed_at = "2026-12-02"
-retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
+retired_profiles = ["ag.argon", "ag.carbon", "ag.neon", "ag.pro", "cc.pro", "cx.pro"]
 
 [observed_versions]
 # The 2026-12-02 live-check note records the agy 1.5.22 log evidence and pending pings.
@@ -171,12 +171,12 @@ source = "cli:agy.exe models@1.5.20 2026-12-01"
 checked = "2026-12-02"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "read-only analysis with the material inlined"
+use_for = "lower-cost read-only review and analysis with the material inlined"
 avoid_for = "short votes, shell commands or writes in plan mode"
-traits = ["hard benchmark: 98/100 (one run)", "pool mapping unverified"]
+traits = ["stage 1: 18/18 defects, score 100", "Neon High used 2.2x the output tokens", "pool mapping unverified"]
 evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "docs/design/peer-efficiency-2026-11-29.md", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
-effort_evidence = "Neon Medium scored 98/100 on the hard benchmark"
+effort_evidence = "Stage 1: same score and recall as Neon High, with fewer output tokens"
 
 [profiles."ag.deepthink"]
 selection_mode = "pinned"
@@ -191,20 +191,6 @@ traits = ["hard benchmark: 98/100, 58 s (1 run)", "PONG 2026-12-02", "pool mappi
 evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
 effort_evidence = "Hydrogen Medium scored 98/100 in 58 s on the hard benchmark"
-
-[profiles."ag.neon"]
-selection_mode = "pinned"
-model = "gemini-4-neon-high"
-source = "cli:agy.exe models@1.5.20 2026-12-01"
-checked = "2026-12-02"
-pools = ["G-5H", "G-7D"]
-pools_source = "unverified"
-use_for = "hard read-only review on the Gemini pool, a different model from ag.deepthink"
-avoid_for = "the final check (use ag.hydrogen); tool use (inline content, no tools)"
-traits = ["237 asks, OK 94%, P50 1m54s", "hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe", "docs/benchmarks/effort-review-2026-12-02/README.md"]
-card_checked = "2026-12-02"
-effort_evidence = "Neon High scored 100/100 on the hard benchmark"
 
 # The 3P pool (Claude through agy). Both cards wait for a PONG: the pool was out on 2026-12-02 (live-check note "3P catalog").
 [profiles."ag.sonnet"]

@@ -463,7 +463,7 @@ SNAPSHOTS: dict[int, str] = {
     80: """PeerHub OK 2026-10-12 10:42+0900 C:\\example\\workspace\\my-app\\.peerhub\\core.db
 (explicit)
 Threats: 2 threats - earliest cx/X-5H 11:33 (in 51m); cc/C-7D
-PEER POOL  USAGE-bar    LEFT PACE(pp) RESET FORECAST                      FRESH
+PEER POOL  LEFT-bar     LEFT PACE(pp) RESET FORECAST                      FRESH
 ag   3P-5H [########]   100%     0.00 4h59m : not enough data             *59s
 ag   3P-7D [##......] 26.44%    +1.23 1d22h = on pace                     *59s
 ag   G-5H  [#######.] 83.56%   -28.73 2h44m = on pace                     *59s
@@ -479,7 +479,7 @@ Probes ag:OK cc:OK cx:OK
 PACE + = faster than even | forecasts are conditional window-average""",
     100: """PeerHub OK 2026-10-12 10:42:24+0900 C:\\example\\workspace\\my-app\\.peerhub\\core.db (explicit)
 Threats: 2 threats - earliest cx/X-5H 11:33 (in 51m); cc/C-7D
-PEER POOL  USAGE-bar      LEFT PACE(pp) RESET FORECAST                                        FRESH
+PEER POOL  LEFT-bar       LEFT PACE(pp) RESET FORECAST                                        FRESH
 ag   3P-5H [##########]   100%     0.00 4h59m : not enough data                               *59s
 ag   3P-7D [###.......] 26.44%    +1.23 1d22h = on pace                                       *59s
 ag   G-5H  [########..] 83.56%   -28.73 2h44m = on pace                                       *59s
@@ -495,7 +495,7 @@ Probes ag:OK cc:OK cx:OK
 PACE + = faster than even | forecasts are conditional window-average""",
     120: """PeerHub OK 2026-10-12 10:42:24+0900 C:\\example\\workspace\\my-app\\.peerhub\\core.db (explicit)
 Threats: 2 threats - earliest cx/X-5H 11:33 (in 51m); cc/C-7D
-PEER POOL  USAGE-bar      LEFT PACE(pp) RESET FORECAST                                                            FRESH
+PEER POOL  LEFT-bar       LEFT PACE(pp) RESET FORECAST                                                            FRESH
 ag   3P-5H [##########]   100%     0.00 4h59m : not enough data                                                   *59s
 ag   3P-7D [###.......] 26.44%    +1.23 1d22h = on pace                                                           *59s
 ag   G-5H  [########..] 83.56%   -28.73 2h44m = on pace                                                           *59s

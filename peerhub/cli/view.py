@@ -96,10 +96,10 @@ def _quota_table(rows: list[QuotaRow], width: int, *,
     fresh_w = max(5, max((visible_len(_badge(r)) for r in rows), default=5))
     left_w = max(4, max((len(format_left_percent(r.left_fraction))
                          for r in rows if r.left_fraction is not None and not r.na), default=0))
-    def prefix(peer: str, pool: str, usage: str, left: str, pace: str, reset: str) -> str:
+    def prefix(peer: str, pool: str, left_bar: str, left: str, pace: str, reset: str) -> str:
         return (pad_cell(peer, peer_w) + " " + pad_cell(pool, pool_w) + " " +
-                f"{usage:<{cells + 2}} {left:>{left_w}} {pace:>8} " + pad_cell(reset, reset_w) + " ")
-    head_lead = prefix("PEER", "POOL", "USAGE-bar", "LEFT", "PACE(pp)", "RESET")
+                f"{left_bar:<{cells + 2}} {left:>{left_w}} {pace:>8} " + pad_cell(reset, reset_w) + " ")
+    head_lead = prefix("PEER", "POOL", "LEFT-bar", "LEFT", "PACE(pp)", "RESET")
     forecast_w = max(0, width - visible_len(head_lead) - fresh_w - 1)
     head = head_lead + pad_cell(ellipsize("FORECAST", forecast_w, False), forecast_w) + " FRESH"
     out = [head]

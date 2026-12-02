@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Retire the packaged `ag.neon` profile (defaults revision `2026-12-02.5`). Stage 1 found the same defects and score for Neon High and Medium, with 2.2× the output tokens at High. `ag.deepthink` is the Gemini hard-review seat and `ag.effort` is its lower-cost review seat. The exact Neon High model remains available through `--model`.
+- Count normalized provider input, including Claude cache reads and writes, in profile stats and monitor's usable-reply cost.
+- Omit non-provider peers from the monitor's quota rows and keep provider aliases separated from the quota label.
+- Fix readiness percent help, alias usage in `peer show --help`, the monitor coverage footer and the diagnostic LEFT-bar header.
 - Compare monitor and profile-check CLI versions using the same executable-keyed cache. An unavailable version is unknown, and old quota snapshots cannot raise a current version-drift alert.
 - Hold stale quota headroom for refresh in `diag --plan`. Report unknown exhaustion timing as JSON `null`.
 - Give a copyable next command when `update` needs a mode or a subcommand choice is invalid.
@@ -34,7 +38,6 @@ they do not claim new validation or publication evidence.
 - **Retired:** the `ag.carbon` profile. Usage stats on 2026-12-02: 62% OK overall, 0% on implementation, review P50 16 min 12 s, 3-4M input tokens per ask; its hard score (100/100) equals `ag.hydrogen` High at about six times the time. The Carbon slugs stay listed in `exact_model_pools`; pass `--model gemini-4-carbon-medium` to use one explicitly.
 - **Added:** `ag.sonnet` (`claude-sonnet-5-5-medium`) and `ag.opus` (`claude-opus-5-5-high`) on the 3P pool (`3P-5H`, `3P-7D`, unverified mapping), so ag has Claude seats again after the `ag.deepthink` rebind. `ag.sonnet`: review and vote seat when cc's pool is low, never in the same batch as a cc seat on the same model. `ag.opus`: hard read-only review, not a top tier. Both cards say "PONG pending (3P pool out 2026-12-02)": the pool was out, so neither has been pinged. Evidence: the catalog note in the [live check](docs/model-profiles/live-check-2026-12-02.md) and the former `ag.deepthink` Sonnet High record (3 reviews, 100% OK).
 - `diag readiness` text lists up to 15 profiles (was 14) so every packaged CLI profile fits; the monitor family-cell test no longer pins a second profile name beside the models.toml overlay.
-- **Changed card:** `ag.neon` leaves the top tier (one top seat per family: `cc.fable`, `cx.astra`, `ag.hydrogen`). It is now hard read-only review on the Gemini pool with a different model from `ag.deepthink`, so one batch can seat two Gemini models; its final-check use moves to `ag.hydrogen`. Evidence: 237 asks, OK 94%, P50 1 min 54 s (profile stats 2026-12-02); hard benchmark 100/100.
 - Top-tier cards (`cc.fable`, `cx.astra`, `ag.hydrogen`) read `use_for` "final check before a release or merge, one seat" and `avoid_for` routine work (owner policy, 2026-12-02); `cc.deepthink` drops "final verification" from its use; `cx.standard` adds code writing to `avoid_for` (hard benchmark 34/100, arithmetic 0/4).
 - `profile check` names why a model catalog is `UNKNOWN`: JSON `catalog_failures` and the text `PARTIAL` line give `CLI not found`, `no answer in 30s`, `exit N`, `no model rows` or the error type per peer. The catalog read waits 30 s (was 15 s) because `agy models` fetches the list over the network, and reads `agy models` rows from stderr when stdout has none. A test pins the printed shape (`Fetching available models...`, then `<id>\t<label>` rows).
 - Model profiles: Codex CLI 0.173.0 measured (catalog and binding pings for every cx profile); observed versions are Claude Code 2.1.334, agy 1.5.21, Codex 0.173.0.

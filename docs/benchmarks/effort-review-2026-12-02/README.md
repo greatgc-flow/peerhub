@@ -70,6 +70,10 @@ moves `updated_ms` backwards, reported by four runs at different efforts) looks 
 seed. Stage 1 alone was insufficient for an effort change under the decision rule. Higher effort cost 1.5–4× the time
 with no recall gain on modules of this size.
 
+Neon High used 2.2× the output tokens of Neon Medium. Both found all 18 seeded defects
+and scored 100. The owner retired the Neon High profile on 2026-12-02 and kept Neon
+Medium for lower-cost review and Hydrogen Medium for hard Gemini review.
+
 The owner set `cc.deepthink` to Opus 5.5 medium as a qualitative choice on 2026-12-02. Stage 1
 medium and high found all 18 defects and averaged scores of 93.0 and 93.3 at 1.52k and 1.85k
 output tokens per review. Shen et al. found Opus 5.5 medium non-inferior to high on false

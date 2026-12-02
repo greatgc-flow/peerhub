@@ -62,7 +62,7 @@ Cut, not deferred (they do not pay for themselves now):
 ### D1. One-command consultation (#523)
 
 ```text
-peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.neon --batch-id ID --max-parallel n
+peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.deepthink --batch-id ID --max-parallel n
                   [--class C] [--timeout-seconds S] [--dry-run] [--responses] [--json]
 ```
 

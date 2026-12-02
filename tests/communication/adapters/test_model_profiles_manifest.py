@@ -89,9 +89,9 @@ def test_every_profile_model_is_registered_or_peer_scoped():
 
 def test_neon_profiles_and_exact_models_share_the_gemini_quota():
     profiles = packaged_profiles()
-    neon = profiles["ag.neon"]
+    neon = profiles["ag.effort"]
     gemini_pools = profiles["ag.standard"]["pools"]
-    assert neon["pools"] == profiles["ag.effort"]["pools"] == gemini_pools
+    assert neon["pools"] == gemini_pools
     neon_family = neon["model"].rsplit("-", 1)[0]
     for model, entry in TOML["exact_model_pools"].items():
         if model.startswith(f"{neon_family}-"):

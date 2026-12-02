@@ -149,7 +149,8 @@ def test_ask_checks_query_file_before_store_selection(capsys, monkeypatch):
 
 @pytest.mark.parametrize("command, expected", [
     (["peer"], ("show", "alias of get")),
-    (["peer", "show"], ("alias of get",)),
+    (["peer", "show"], ("usage: peerhub peer show ", "alias of get")),
+    (["peer", "get"], ("usage: peerhub peer get ",)),
     (["ask"], ("--query-file", "--prompt-file", "Repeatable UTF-8 prompt file")),
 ])
 def test_aliases_appear_in_help(command, expected, capsys):

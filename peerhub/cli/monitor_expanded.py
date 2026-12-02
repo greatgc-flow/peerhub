@@ -66,7 +66,7 @@ def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color:
                            for group in groups.values())
     coverage_data = as_dict(as_dict(groups.get("coverage")).get("data"))
     scope_note = "No scope evidence" if "scopes" in coverage_data and not coverage_data["scopes"] else ""
-    footer = "Coverage: " + (scope_note or ("partial" if coverage_partial else "complete")) + "; peerhub explain <code>"
+    footer = "Coverage: " + (scope_note or ("partial" if coverage_partial else "complete"))
     cap = as_dict(groups.get("capacity"))
     data = as_dict(cap.get("data"))
     observations, _, rows = frame_pools(payload, frame_consumers(payload))

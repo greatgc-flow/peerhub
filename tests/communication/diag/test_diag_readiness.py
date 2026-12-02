@@ -349,7 +349,7 @@ def test_cli_actions_parser_overflow_and_no_probe(store, capsys, monkeypatch):
     text = format_readiness(rep)
     assert "PROFILE POOLS STATE LAST NEXT" in text
     # Packaged profiles fit; JSON has no size promise.
-    assert "ag.neon" in text and "+1 profiles" not in text
+    assert "ag.hydrogen" in text and "+1 profiles" not in text
     assert len(text.split()) < 200
     from peerhub.extensions.diag_readiness import READINESS_ROWS
 
@@ -358,6 +358,14 @@ def test_cli_actions_parser_overflow_and_no_probe(store, capsys, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         main(["--db", str(store[0].db_path), "diag", "readiness", "--probe"])
     assert exc.value.code == 2
+
+
+def test_readiness_help_prints_a_single_percent_sign(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["diag", "readiness", "--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "EXHAUSTED (0% quota left before reset)" in help_text
 
 
 def test_readiness_help_and_output_explain_states_next_and_human_durations(store, capsys):

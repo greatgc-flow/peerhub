@@ -86,7 +86,7 @@ Both views include reported short windows. Compact applies `POOLS_CAP`, and a bo
 | PACE(pp) | percentage points ahead of (`+`) or behind (`-`) even burn. A trailing `!` marks the rest band. |
 | MARGIN | time from reset to forecast exhaustion. A negative duration (yellow with colour) means exhaustion is expected before reset, a positive duration means the pool is expected to last past reset, and `0` means the times coincide. Shows `—` (`?` in ASCII) when either time is unavailable. |
 | EXH/RESET | forecast time until exhaustion and time until reset. Different times that display the same way gain one unit of precision, for example `3d13h05m/3d13h40m!`. A `!` means the forecast is earlier than reset. When the displayed times still tie, the margin follows it (for example `!30s`). Either side can show `—` when unavailable (`?` in ASCII), as can a weekly pace gap. `OUT` marks a fresh zero and `past est.` marks a forecast that has already passed while measured quota remains positive. |
-| FAMILY | the family label and configured profiles using the pool, including child pools. For example, `gemini: ag.effort,ag.neon +1` shows two profiles and counts one more. A child pool also shows its dependency, for example `limited by C-7D (own 26%)`. |
+| FAMILY | the family label and configured profiles using the pool, including child pools. For example, `gemini: ag.deepthink,ag.effort +1` shows two profiles and counts one more. A child pool also shows its dependency, for example `limited by C-7D (own 26%)`. |
 
 The gap line compares weekly parent pools with readings against `X-7D` in percentage points. It shows `—` when a
 comparison cannot be calculated, for example when the baseline reading is missing or a reading is stale.
@@ -188,10 +188,11 @@ uses `RECENT_EXPAND` before fitting the terminal. Unbounded `--expand` shows up 
 plus the superseded asks in the read model's `SUPERSEDED_CAP` sample. A running ask stays in RUNNING.
 
 Both monitor layouts show recent outcomes under the heading. For example,
-`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k`. Per profile with finished asks in
+`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.effort 93% 2/30 25k`. Per profile with finished asks in
 the window (`RELIABILITY_WINDOW_HOURS`): usable rate, failed over finished asks (an open ask is not counted) and input
-tokens per usable reply (the input of every finished ask, failures included, with an ask lacking telemetry counted at the
-measured mean), most finished asks first. Compact cuts it at a profile boundary with `+N`; unbounded expand wraps it
+tokens per usable reply (total provider input, including reported cache reads and writes). Every finished ask contributes
+to cost, including failures. An ask lacking telemetry counts at the measured mean. The most active profiles appear first.
+Compact cuts it at a profile boundary with `+N`; unbounded expand wraps it
 so every profile shows. The definitions are those of
 `profile stats` (`OK%`). The store is read at most once a minute. Expanded entries end their first line with the ask ID,
 and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follows the list once.
@@ -289,14 +290,14 @@ unknown; `!` after the percentage marks 80% or more. Both layouts show the cappe
 | Section | What it shows |
 |---|---|
 | QUOTA | the same STATE, bar, LEFT, PACE(pp), MARGIN, EXH/RESET and FAMILY as POOLS, plus AGE when it fits. The bar uses the space left after the data columns. Reset credits and evidence notes follow. |
-| PEERS | per peer: its quota, profile, session reuse, context and the account plan (display text, not billing). Up to eight peers. |
+| PEERS | provider peers in the sample of up to eight records. Shows quota or billing evidence, profile, session reuse, context and account plan. |
 | EXECUTION | bridge delivery certainty (not started, may have started, started, terminal), session reuse and delivery latency. It measures delivery, not task success. |
 | SESSIONS | per peer: sessions sampled and how many were resumed (generation > 1); then the three most-used sessions (uses, then handle). The full list is in `--json`. |
 | USAGE | per peer: provider-reported tokens, sessions with and without usage, cache share; then the three heaviest sessions by provider input. |
 | CONTEXT | context occupancy; an estimate for `cc` asks says `est` and its age, and is not a live measurement. |
 
-The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The last line
-is `Coverage: complete|partial; peerhub explain <code>`.
+The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The footer
+reports `Coverage: complete` or `Coverage: partial` when scope evidence is available.
 
 QUOTA groups pools by peer. The first pool for each peer in the POOLS `use first` order sets the peer group's rank.
 Within each peer group, families follow that same order and children stay under their parents.

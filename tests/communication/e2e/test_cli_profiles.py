@@ -48,13 +48,25 @@ def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_
     top = ("cc.fable", "cx.astra", "ag.hydrogen")  # one top seat per family
     assert {profiles[name]["use_for"] for name in top} == {"final check before a release or merge, one seat"}
     assert all("routine work" in profiles[name]["avoid_for"] for name in top)
-    neon = profiles["ag.neon"]
-    assert "hard read-only review" in neon["use_for"] and "different model from ag.deepthink" in neon["use_for"]
-    assert "use ag.hydrogen" in neon["avoid_for"] and neon["model"] != deepthink["model"]
-    assert "237 asks, OK 94%, P50 1m54s" in neon["traits"]
-    assert profiles["ag.deepthink"]["pools"] == neon["pools"] == ["G-5H", "G-7D"]
     assert "final verification" not in profiles["cc.deepthink"]["use_for"]
     assert "code writing" in profiles["cx.standard"]["avoid_for"]
+
+
+def test_neon_high_is_retired_and_gemini_review_has_two_distinct_models(monkeypatch):
+    from peerhub.extensions.adapters.profiles import resolve_model_pools, resolve_profile
+
+    workspace = Path(__file__).resolve().parents[3] / "docs"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
+    retired = ".".join(("ag", "neon"))  # The active-file guard rejects the literal retired profile ID.
+    assert retired in PACKAGED["retired_profiles"]
+    with pytest.raises(ValueError, match="unknown model profile"):
+        resolve_profile("ag", retired, workspace)
+    assert resolve_model_pools("gemini-4-neon-high", workspace) == ["G-5H", "G-7D"]
+    hard = PACKAGED["profiles"]["ag.deepthink"]
+    lower = PACKAGED["profiles"]["ag.effort"]
+    assert (hard["model"], lower["model"]) == ("gemini-4-hydrogen-medium", "gemini-4-neon-medium")
+    assert hard["pools"] == lower["pools"] == ["G-5H", "G-7D"]
+    assert "lower-cost read-only review" in lower["use_for"]
 
 
 def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():

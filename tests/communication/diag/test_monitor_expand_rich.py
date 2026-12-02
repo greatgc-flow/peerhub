@@ -226,7 +226,7 @@ def test_one_db_line_at_100_columns_then_the_sections_in_the_agreed_order():
     assert "EVN=even-burn left" in lines[alerts - 1]
     assert sum(line.startswith("PeerHub Monitor") for line in lines) == 1  # the grouped frame's own title line is gone
     assert not any("ACTIVITY [" in line or "PeerHub Monitor | " in line for line in lines)
-    assert lines[-2] == "Coverage: partial; peerhub explain <code>"
+    assert lines[-2] == "Coverage: partial"
     assert lines[-1].startswith(f"{monitor_links.GUIDE_TEXT}: ")
     legend = lines.index(next(line for line in lines if line.startswith("ok enough · low >0-10%")))
     assert legend > lines.index(next(line for line in lines if line.startswith("── STORE ")))  # the legend ends the frame

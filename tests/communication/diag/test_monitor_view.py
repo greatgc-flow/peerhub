@@ -956,13 +956,13 @@ def test_capacity_short_codes_profiles_and_staleness(quota_visual_frame):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
     from peerhub.cli.lessons import lookup_lessons
     quota_visual_frame["groups"]["peers"] = {"data": {"peers": [
-        {"peer_id": "ag", "profile": {"name": "ag.neon", "pools": ["P-8H"]}}],
+        {"peer_id": "ag", "profile": {"name": "ag.deepthink", "pools": ["P-8H"]}}],
         "facts_report": {"status": "needs_recheck", "reasons": ["ag: version_drift", "cc: version_drift", "cx: version_drift"]}}}
     quota_visual_frame["selected_groups"].append("peers")
     quota_visual_frame["groups"]["capacity"]["data"]["observations"][-3]["age_seconds"] = 8 * 86400
     rich = render_grouped_frame(quota_visual_frame, view="rich", width=180)
     # C1/G: one state vocabulary and shared columns; evidence and drift still have detail notes.
-    for code in ("STALE:window", "PROBE:8d", "DRIFT:ag,cc,cx", "peerhub explain <code>", "FAMILY"):
+    for code in ("STALE:window", "PROBE:8d", "DRIFT:ag,cc,cx", "FAMILY"):
         assert code in rich and code in render_grouped_frame(quota_visual_frame, view="plain", width=180)
     assert "ag P-5H evidence ERROR; next: peerhub observation refresh --peers ag" in rich
     assert lookup_lessons("STALE:window")

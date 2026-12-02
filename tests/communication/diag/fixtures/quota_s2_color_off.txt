@@ -27,4 +27,4 @@ ag P-5H evidence ERROR; next: peerhub observation refresh --peers ag
 ag P-6H evidence UNKNOWN; next: peerhub observation refresh --peers ag
 ag PROBE:34m last observed P-7H; STALE:window; next: peerhub observation refresh --peers ag
 cc PROBE:2h57m PROBE:unknown; next: peerhub observation refresh --peers cc
-Coverage: partial; peerhub explain <code>
+Coverage: partial

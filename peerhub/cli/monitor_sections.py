@@ -158,7 +158,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
             rows.append(f"Coverage: partial {dot} sample truncated")
 
     elif group_id == "peers":
-        peer_items = dict_items(data.get("peers"))
+        peer_items = [item for item in dict_items(data.get("peers")) if item.get("provider_kind", True) is not None]
         narrow_peers: list[list[str]] = []
         if not peer_items:
             rows.append("No peer evidence")
@@ -278,7 +278,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
             if width < 48:
                 narrow_peers.append([f"{pid}: {narrow_quota}", p_narr, s_narr, f"ctx: {c_narr}" if c_narr != "unk" else ""])
             else:
-                rows.append(f"{pid:<4}{wide_quota} -> {p_wide}")
+                rows.append(f"{pid:<3} {wide_quota} -> {p_wide}")
                 prefix = f"{pid} " if bounded else "    "
                 rows.append(f"{prefix}-> latest session: {s_wide}{' -> context: ' + c_wide if c_wide != 'unknown' else ''}")
 

@@ -195,14 +195,15 @@ def _assemble_peers(conn: sqlite3.Connection, db_path: str, workspace: str | Pat
                     "observed_at": tel_ctx.get("observed_at"),  # the end of the ask the estimate belongs to
                     "state": tel_ctx.get("state"),
                 }
+        kind = peer_kind(p["adapter_ref"], pid)
         peer_record = {
             "peer_id": pid,
+            "provider_kind": kind,
             "quota": q_data,
             "profile": prof_data,
             "session": sess_data,
             "context": ctx_data,
         }
-        kind = peer_kind(p["adapter_ref"], pid)
         if kind in API_PEER_KINDS and (billing := billing_consumer()) is not None:
             peer_record["billing"] = billing.peer_billing(conn, pid, kind, read_at)
         peer_records.append(peer_record)

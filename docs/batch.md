@@ -173,7 +173,7 @@ COMPLETED describes delivery.
 The caller selects the profile and decides how many tasks to run based on quota and machine resources.
 Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepthink` = quality,
 `<peer>.<top>` (`cx.astra`, `ag.hydrogen`, `cc.fable`; one per family) = top: opt-in, never a default; use one seat for the final check before a release or merge, not for routine work.
-`ag.deepthink` (Hydrogen Medium) and `ag.neon` (Neon High) are hard read-only review on the Gemini pool, two different models for one batch. `ag.sonnet` and `ag.opus` seat Claude on the 3P pool (independent of cc's pool); never seat `ag.sonnet` beside a cc Sonnet seat in the same vote.
+`ag.deepthink` (Hydrogen Medium) is the Gemini hard-review seat. `ag.effort` (Neon Medium) is the lower-cost read-only review seat. They use distinct Gemini models and share the same quota pool. `ag.sonnet` and `ag.opus` seat Claude on the 3P pool (independent of cc's pool); never seat `ag.sonnet` beside a cc Sonnet seat in the same vote.
 
 ### Suggested seats
 

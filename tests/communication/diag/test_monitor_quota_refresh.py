@@ -115,6 +115,23 @@ def quota_age_store(quota_age_connection, weekly_age):
     return now
 
 
+def test_monitor_quota_rows_include_adapters_and_skip_non_provider_peers(quota_age_connection):
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+
+    quota_age_connection.execute("CREATE TABLE peers(peer_id TEXT, display_name TEXT, adapter_ref TEXT)")
+    quota_age_connection.executemany("INSERT INTO peers VALUES (?, ?, ?)", [
+        ("user", "User", None), ("cc", "Claude", "claude"), ("review-worker", "Reviewer", "codex"),
+    ])
+    frame = render_monitor_frame(__file__, ["peers"], read_at=1_800_000_000)
+    peers = frame["groups"]["peers"]["data"]["peers"]
+    assert {peer["peer_id"]: peer["provider_kind"] for peer in peers} == {"cc": "cc", "review-worker": "cx", "user": None}
+    for width in (44, 100):
+        text = monitor_view.render_grouped_frame(frame, view="plain", width=width, expand=True)
+        assert "review-worker" in text and "user" not in text and "review-workerquota" not in text
+        if width >= 48:
+            assert "review-worker quota:" in text
+
+
 @pytest.mark.parametrize("mismatch", [False, True])
 def test_monitor_and_profile_check_share_current_version_evidence(quota_age_connection, monkeypatch, capsys, mismatch):
     from peerhub.extensions import monitor_read_model, profile_stats

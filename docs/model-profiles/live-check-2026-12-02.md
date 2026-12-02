@@ -6,7 +6,7 @@ Each live probe asked for `PONG` once. Claude returned the answering model in `m
 | --- | --- |
 | Claude Code 2.1.334 | `cc.standard` (Haiku 5.5), `cc.effort` (Sonnet 5.5 high), `cc.fable` (Fable 5.2 high) and the former Opus 5.5 high binding returned PONG. |
 | Codex 0.172.0 | `cx.standard` (GPT-6 Luna low), `cx.effort` (GPT-6.2 Sol high), `cx.deepthink` (GPT-6.2 Sol xhigh) and `cx.astra` (GPT-6.2 Astra high) all returned PONG. The candidate `gpt-6.1-terra` at high also answered. |
-| agy 1.5.21 | `ag.standard` (Neon Low), `ag.effort` (Neon Medium), `ag.neon` (Neon High) and Gemini 4 Carbon Medium all returned PONG. `ag.deepthink` (Claude Sonnet 5.5 High) got no PONG while the 3P pool was out. |
+| agy 1.5.21 | `ag.standard` (Neon Low), `ag.effort` (Neon Medium), Gemini 4 Neon High and Gemini 4 Carbon Medium all returned PONG. The former Claude Sonnet 5.5 High binding got no PONG while the 3P pool was out. |
 | agy 1.5.21 candidates | `gemini-4-hydrogen-medium`, `gemini-4-hydrogen-high`, `gemini-pro-orchestrator-argon` and `gemini-pro-orchestrator` all returned PONG. |
 
 The [hard profile benchmark](../benchmarks/profiles-hard-2026-11-10/task.md) ran in agy plan mode without tools. Each candidate ran once. The timings describe these runs and do not rank the models.
@@ -33,7 +33,7 @@ The installed agy 1.5.21 catalog lists `claude-opus-5-5` and `claude-sonnet-5-5`
 
 ## Profile stats, 2026-12-02
 
-`ag.neon` (`gemini-4-neon-high`): 237 asks, OK 94%, P50 1 min 54 s. Its hard benchmark scored a full 100 (see the [results](../benchmarks/profiles-hard-2026-11-10/runs/results.txt)).
+The former Gemini 4 Neon High seat recorded 237 asks, OK 94%, and P50 1 min 54 s. It scored 100 in the [hard benchmark](../benchmarks/profiles-hard-2026-11-10/runs/results.txt). In [effort-review stage 1](../benchmarks/effort-review-2026-12-02/README.md#results), Neon High used 2.2× Neon Medium's output tokens with the same defect recall and score. Hydrogen Medium and Neon Medium cover Gemini review at the hard and lower-cost tiers.
 
 ## Packaged binding evidence
 
@@ -56,7 +56,6 @@ with the same model and effort on Codex 0.173.0.
 | ag.standard | gemini-4-neon-low | low | 2026-12-02 | PONG |
 | ag.effort | gemini-4-neon-medium | medium | 2026-12-02 | PONG |
 | ag.deepthink | gemini-4-hydrogen-medium | medium | 2026-12-02 | PONG |
-| ag.neon | gemini-4-neon-high | high | 2026-12-02 | PONG |
 | ag.hydrogen | gemini-4-hydrogen-high | high | 2026-12-02 | PONG |
 | ag.sonnet | claude-sonnet-5-5-medium | medium | 2026-12-02 | PONG pending |
 | ag.opus | claude-opus-5-5-high | high | 2026-12-02 | PONG pending |

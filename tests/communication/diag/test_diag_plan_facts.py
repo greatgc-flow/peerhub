@@ -618,7 +618,7 @@ def test_stale_or_reset_zero_does_not_gate_the_profile(age, elapsed, action):
     gate, pool = "G-5H", "G-7D"
     empty = _item("ag", gate, 0, span=SHORT, elapsed=elapsed, age=age)
     available = _item("ag", pool, .8, span=WEEK, elapsed=WEEK / 2)
-    profiles = dict.fromkeys((gate, pool), ["ag.neon"])
+    profiles = dict.fromkeys((gate, pool), ["ag.deepthink"])
     rows = _rows(_report(empty, available), profiles)
     assert rows[empty["resource_pool_ref"]]["action"] == action
     weekly = rows[available["resource_pool_ref"]]
