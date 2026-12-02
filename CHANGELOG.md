@@ -8,6 +8,9 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.3] - 2026-12-03
+
+- Add the 2026-12-03 loop review (`docs/design/loop-review-2026-12-03.md`), the stalled-draft release intake rule, Claude Code plan-mode guidance in `docs/collaboration.md`, and outcome marking at issue triage.
 - Temporarily narrow supported platforms to Windows with Python 3.14 and 3.15 (#541); candidate source and built-distribution cells report the 25 slowest tests.
 - Let monitor read quota-only stores (empty sessions, execution and coverage instead of an error) while a damaged initialized bridge still reports a read error; pin quota precision across refresh text, store, plan JSON and monitor.
 - `release_flow` records the created release ID and verifies the draft by ID; fresh runs and resumes look up existing releases through the REST list, the tag endpoint and GraphQL, and stop with the IDs when two releases carry the tag, so a lagging releases list can no longer cause a duplicate draft (#556).
