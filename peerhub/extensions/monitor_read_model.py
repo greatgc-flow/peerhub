@@ -14,7 +14,9 @@ from peerhub.extensions import monitor_activity, monitor_alerts, monitor_quota
 from peerhub.extensions.adapters.common import read_cached_cli_version
 from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.billing_port import billing_consumer
-from peerhub.extensions.monitor_queries import PEER_CAP, delivery_scope_rows, peer_rows, recent_quota_payloads
+from peerhub.extensions.monitor_queries import (
+    PEER_CAP, delivery_scope_rows, no_bridge_monitor_tables, peer_rows, recent_quota_payloads,
+)
 from peerhub.extensions.monitor_sessions import current_profile, monitor_workspace, read_session_groups
 from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
 from peerhub.extensions.quota_read_model import pool_states
@@ -77,7 +79,8 @@ def _read_scope_groups(conn: sqlite3.Connection, groups: list[str], output: dict
         if scope_truncated:
             errors["scope_cap"] = "truncated"
     except sqlite3.Error as exc:
-        errors["execution"] = f"{type(exc).__name__}: {exc}"
+        if not no_bridge_monitor_tables(conn, exc):
+            errors["execution"] = f"{type(exc).__name__}: {exc}"
     if "execution" in groups:
         output["execution"] = {"status": "ERROR" if "execution" in errors and errors["execution"] != "truncated" else "OK",
                                "data": {"scopes": scopes, "sample_size": len(scopes), "truncated": "scope_cap" in errors}}
