@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+from peerhub._model_config import (ASK_ADMISSION_SECONDS, UNSET, batch_timeout_scope, decode_batch_timeouts,
+                                   format_timeout_policy, packaged_total_seconds, positive_seconds)
 from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
 from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
@@ -25,6 +27,17 @@ if TYPE_CHECKING:
 ASK_QUERY_FILE_OPTIONS = ("--query-file", "--prompt-file")
 
 
+def parse_timeout_seconds(value: str) -> float:
+    try:
+        return positive_seconds(float(value), "timeout")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected finite positive seconds") from exc
+
+
+def parse_silence_seconds(value: str) -> float | None:
+    return None if value == "off" else parse_timeout_seconds(value)
+
+
 def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser = subparsers.add_parser("ask", help="Deliver one prompt through the durable Session Bridge",
                                      description="Reuse the latest compatible retained session of this peer/stream; otherwise start fresh with bounded catch-up. Select --fresh or an exact --session HANDLE. Results include a session handle and mode.")
@@ -36,6 +49,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--request-id", help="Reuse on retries; uncertain execution is never replayed automatically")
     ask_parser.add_argument("--fresh", action="store_true", help="Allocate a fresh session with bounded Stream catch-up. An independent vote or new task needs a new stream ID")
     ask_parser.add_argument("--session", metavar="HANDLE", help="Reuse this exact retained handle; incompatible sessions are rejected")
+    ask_parser.add_argument("--downstream-of", metavar="OLD", help="Start a downstream stream from a stopped, blocked or tainted stream; requires --stream OLD~N, --fresh and a new --request-id")
     ask_parser.add_argument("--author-peer", dest="author", default="user", help="Peer ID recorded as the prompt author (auto-registered)")
     ask_parser.add_argument(*WORKSPACE_OPTIONS, help="Provider working directory; default: current directory")
     ask_parser.add_argument("--model", help="Model to run; overrides the profile model")
@@ -50,11 +64,12 @@ def register_ask_parser(subparsers: Subparsers) -> None:
                             help="Post-write check with --writable: report changes outside the globs as scope_breach. Other files stay writable (repeatable)")
     ask_parser.add_argument("--allow-heavy", action="store_true",
                             help="Resume a session at or above its resumed-turn budget instead of refusing (recorded)")
-    ask_parser.add_argument("--timeout-seconds", type=float, default=600,
-                            help="Abort after this many seconds (default %(default)s); long asks: 1800-3600, ag up to 7200")
-    ask_parser.add_argument("--silence-timeout-seconds", type=float, default=None,
-                            help="Abort after this many seconds without stdout or stderr (default: no silence timeout). "
-                                 "Execution remains uncertain after an abort.")
+    ask_parser.add_argument("--timeout-seconds", type=parse_timeout_seconds, default=UNSET,
+                            help="Override the total from ask_timeouts config. Packaged seconds by class: "
+                                 + ", ".join(f"{name} {packaged_total_seconds(name):g}" for name in TASK_CLASSES))
+    ask_parser.add_argument("--silence-timeout-seconds", type=parse_silence_seconds, default=UNSET,
+                            help="Override the silence limit with positive seconds or off. "
+                                 "Default follows ask_timeouts config (packaged: off).")
     ask_parser.add_argument("--max-output-bytes", type=int, default=1_000_000,
                             help="Stop collecting reply output after this many bytes (default %(default)s)")
     ask_parser.add_argument("--dry-run", action="store_true", help="Print the resolved ask without contacting a provider or writing the store")
@@ -73,8 +88,10 @@ def register_outcome_parser(subparsers: Subparsers) -> None:
 
 
 def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    from peerhub.extensions.ask import validate_downstream_options
     from peerhub.extensions.bridge_sessions import normalize_session_selector
 
+    validate_downstream_options(args.downstream_of, args.stream_id, args.request_id, fresh=args.fresh, session=args.session)
     normalize_session_selector(fresh=args.fresh, session=args.session)
     if (args.prompt is None) == (args.query_file is None):
         opts = " or ".join(ASK_QUERY_FILE_OPTIONS)
@@ -122,6 +139,9 @@ def report_ask_error(
     guidance_code = select_guidance_code(exception=exception)
     db_arg = getattr(args, "db", None)
     sid = getattr(args, "stream_id", None)
+    downstream = getattr(exception, "downstream", None)
+    if guidance_code == "ask_downstream_unavailable":
+        sid = getattr(args, "downstream_of", None) or sid
     if sid is None and getattr(args, "peer", None):  # the stream this ask used, by the rule `ask` itself applies
         from peerhub.extensions.adapters.api import API_TARGETS
         from peerhub.extensions.ask import default_stream
@@ -133,11 +153,15 @@ def report_ask_error(
         _print_final_result({"status": "error", "session": session})
     elif args.json:
         payload: dict[str, Any] = dict(status="error", response=None, session=session, error=dict(code=code, message=message))
+        if downstream is not None:
+            payload["downstream"] = downstream
         if guidance_code:
             guidance = make_guidance_payload(guidance_code, db_path=db_arg, stream_id=sid)
             payload["guidance"] = guidance
         print(json.dumps(payload, ensure_ascii=True))
     hint = render_exception_guidance_hint(guidance_code or code, exception)
+    if downstream is not None:
+        hint = downstream.get("inspect_command", hint)
     error_line(guidance_code or code, message, hint)
     if not (args.json or args.final_only):
         if session is not None:
@@ -222,7 +246,7 @@ def _print_final_result(result: dict[str, Any]) -> None:
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
 
-ASK_RESOURCE_WAIT_SECONDS = 120.0
+ASK_RESOURCE_WAIT_SECONDS = ASK_ADMISSION_SECONDS
 ASK_RESOURCE_POLL_SECONDS = 3.0
 
 
@@ -343,12 +367,22 @@ def run_ask(args: argparse.Namespace) -> int:
 
     try:
         workspace = Path(args.workspace or Path.cwd())
+        batch_timeouts = None
+        if (payload := getattr(args, "batch_timeout_payload", None)) is not None:
+            if args.timeout_seconds is not UNSET or args.silence_timeout_seconds is not UNSET:
+                raise ValueError("batch timeout policy conflicts with timeout flags")
+            scope = batch_timeout_scope(os.environ.get("PEERHUB_BATCH_ID"), os.environ.get("PEERHUB_BATCH_TASK"),
+                                        args.db, args.stream_id, args.request_id, args.peer, workspace)
+            batch_timeouts = decode_batch_timeouts(payload, scope, args.task_class)
         kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run) if args.profile else None
         if kind and args.profile:
             warning = stale_pool_warning(args.db, [(args.peer, kind, qualified_profile(kind, args.profile), workspace)],
                                          open_ask_snapshot)
             if warning:
                 print(warning, file=sys.stderr)
+        worker_options: dict[str, Any] = {"_batch_timeouts": batch_timeouts} if batch_timeouts is not None else {}
+        if args.downstream_of is not None:
+            worker_options["downstream_of"] = args.downstream_of
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
                      profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir,
@@ -357,7 +391,7 @@ def run_ask(args: argparse.Namespace) -> int:
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
                      on_output=show_output if text_output else None, on_stream_budget=None,
                      launch_gate=_wait_for_ask_resources, before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices,
-                     dry_run=bool(args.dry_run))
+                     dry_run=bool(args.dry_run), **worker_options)
     except (DispatchConfigError, DispatchExcluded) as exc:
         if args.final_only:
             _print_final_result({"status": "error", "session": None})
@@ -382,6 +416,9 @@ def run_ask(args: argparse.Namespace) -> int:
             emit({**result, "load": load, "resource_warnings": warnings}, True)
         else:
             for key, value in result.items():
+                if key == "timeout_policy":
+                    print(format_timeout_policy(value))
+                    continue
                 print(f"{key}: {json.dumps(value) if not isinstance(value, str) or not value.isprintable() else value}")
             print(load_limits.format_load(load))
             for warning in warnings:
@@ -440,6 +477,17 @@ def run_ask(args: argparse.Namespace) -> int:
                 print()
             print(result["response"])
     changes: object = result.get("workspace_changes")
+    if text_output and os.environ.get("PEERHUB_NO_RECEIPT") != "1" and "timeout_policy" in result:
+        print(format_timeout_policy(result["timeout_policy"]), file=sys.stderr)
+    if text_output and (old := result.get("from_stream")) is not None:
+        print(f"from_stream: {old}", file=sys.stderr)
+    downstream: object = result.get("downstream")
+    if text_output and isinstance(downstream, dict):
+        facts = cast(dict[str, Any], downstream)
+        if child := facts.get("suggested_stream"):
+            print(f"downstream candidate: {child}", file=sys.stderr)
+        if command := facts.get("inspect_command"):
+            print(command, file=sys.stderr)
     if not args.json and not args.final_only and isinstance(changes, dict):
         if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
             print(changed, file=sys.stderr)  # #515
@@ -488,6 +536,7 @@ def run_ask(args: argparse.Namespace) -> int:
             print(f"stream: {result['stream_id']}")  # ca/oa/ga (#378): the stream this ask got; the next ask needs another
         print(_session_trailer(session))
     show_receipt(result)
+    sys.stdout.flush()  # a closed pipe after settlement is an output failure, not a delivery failure
     error: dict[str, Any] | None = result.get("error")
     if error is not None and error.get("code") != "session_lost" and (error.get("code") == "legacy_selector_unsupported" or str(error.get("code", "")).startswith("session_")):
         return 2

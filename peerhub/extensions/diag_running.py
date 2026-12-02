@@ -84,9 +84,10 @@ def _row(raw: dict[str, Any], now: float, reader: Mapping[str, Any]) -> dict[str
     process_state = ask_process_state(raw.get("caller_detail"), raw.get("provider_detail"),
                                       this_host=reader.get("host"), this_ns=reader.get("ns"))
     if process_state == PROCESSES_DEAD:
-        row.update(state=PROCESSES_DEAD, certainty="UNKNOWN", ended_at=now, ended_exact=False, elapsed_s=None)
+        row.update(state=PROCESSES_DEAD, certainty="UNCERTAIN", termination_confirmed=None,
+                   ended_at=now, ended_exact=False, elapsed_s=None)
     elif process_state == ORPHAN_RUNNING:
-        row.update(state=ORPHAN_RUNNING)
+        row.update(state=ORPHAN_RUNNING, certainty="UNCERTAIN", termination_confirmed=None)
     return row
 
 

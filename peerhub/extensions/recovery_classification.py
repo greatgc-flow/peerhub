@@ -61,7 +61,7 @@ def select_guidance_code(
 
         if isinstance(exception, RequestRejected):  # API peers (#378): refused before anything was stored or sent
             return "request_rejected"
-        if getattr(exception, "code", None) in ("stream_heavy", "quota_blocked"):  # refused before any provider call
+        if getattr(exception, "code", None) in ("stream_heavy", "quota_blocked", "ask_downstream_unavailable"):
             return str(getattr(exception, "code"))
         if isinstance(exception, ValueError) and "session" in type(exception).__name__.lower():
             return "ask_selector_error"

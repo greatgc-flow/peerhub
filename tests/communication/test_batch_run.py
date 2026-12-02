@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,7 +89,7 @@ def test_manifest_loads_prompt_and_prompt_file(tmp_path):
                                    {"task_id": "b", "peer": "cx", "prompt_file": "p.txt", "profile": "cx.standard",
                                     "timeout_s": 12, "writable": True, "workspace": str(tmp_path)}]})
     a, b = batch.load_manifest(m, batch_id="b1")
-    assert (a.prompt, a.writable, a.timeout_s) == ("hi", False, batch.DEFAULT_TIMEOUT_S)
+    assert (a.prompt, a.writable, a.timeout_s) == ("hi", False, batch.UNSET)
     assert (b.prompt, b.profile, b.writable, b.timeout_s, b.workspace) == ("héllo", "cx.standard", True, 12.0, tmp_path)
 
 
@@ -496,11 +497,15 @@ def test_huge_stdout_is_capped_without_deadlock(tmp_path):
     assert status_of(report) == {"h": "UNCERTAIN"} and report["tasks"][0]["reason"] == "output_overflow"
 
 
-def test_worker_timeout_is_killed_and_uncertain(tmp_path):
+def test_worker_timeout_is_killed_and_uncertain(tmp_path, monkeypatch):
+    pid_file = tmp_path / "w-h.pid"
+    monkeypatch.setattr(batch, "time", SimpleNamespace(
+        monotonic=lambda: time.monotonic() + (500 if pid_file.is_file() else 0), sleep=time.sleep))
     report = run(tmp_path, [task("h", mode="hang", timeout_s=1)], n=1, grace_s=1.0)
     assert status_of(report) == {"h": "UNCERTAIN"}
     assert report["tasks"][0]["reason"] in ("timeout", "killed")
-    assert not alive(int((tmp_path / "w-h.pid").read_text()))
+    assert report["tasks"][0]["timeout_event"]["limit_seconds"] == 496
+    assert not alive(int(pid_file.read_text()))
 
 
 def test_cancel_kills_started_and_blocks_unlaunched(tmp_path):

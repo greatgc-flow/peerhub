@@ -7,22 +7,25 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sys
 import tomllib
-from collections.abc import Iterator
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, cast
 
-from peerhub._worktree import main_worktree_from_files
+from peerhub._model_config import (
+    PACKAGED_MODEL_CONFIG,
+    WORKSPACE_PROFILE_CONFIG as WORKSPACE_PROFILE_CONFIG,
+    config_home as config_home,
+    profile_config_paths as profile_config_paths,
+    validate_timeout_table,
+)
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 
 
 DISPATCH_KEY = "dispatch.exclude_peers"
-WORKSPACE_PROFILE_CONFIG = Path(".peerhub/config/models.toml")
 
 
 class DispatchConfigError(ValueError):
@@ -55,30 +58,11 @@ def validate_profile_layer(layer: dict[str, Any], source: str) -> dict[str, Any]
         if kind not in BUILTIN_PEER_KINDS:
             raise DispatchConfigError(f"{source}: {DISPATCH_KEY} contains invalid kind {kind!r}; "
                                       f"expected one of {', '.join(BUILTIN_PEER_KINDS)}")
+    try:
+        validate_timeout_table(layer.get("ask_timeouts", {}))
+    except ValueError as exc:
+        raise DispatchConfigError(f"{source}: {exc}") from exc
     return layer
-
-
-def config_home() -> Path:
-    return Path(os.environ.get("PEERHUB_CONFIG_HOME") or Path.home() / ".peerhub" / "config")
-
-
-def _workspace_config_roots(workspace: Path) -> Iterator[Path]:
-    yield workspace
-    yield from workspace.parents
-    main = main_worktree_from_files(workspace)
-    if main is not None and main != workspace and main not in workspace.parents:
-        yield main
-        yield from main.parents
-
-
-def profile_config_paths(workspace: str | Path | None) -> list[tuple[str, Path]]:
-    """Return the global and nearest workspace paths, with a local path on a miss."""
-    paths = [("global", config_home() / "models.toml")]
-    if workspace is not None:
-        base = Path(workspace).resolve()
-        candidates = (root / WORKSPACE_PROFILE_CONFIG for root in _workspace_config_roots(base))
-        paths.append(("workspace", next((path for path in candidates if path.is_file()), base / WORKSPACE_PROFILE_CONFIG)))
-    return paths
 
 
 def dispatch_exclusions(workspace: str | Path | None = None) -> dict[str, list[Path]]:
@@ -100,7 +84,7 @@ def dispatch_exclusions(workspace: str | Path | None = None) -> dict[str, list[P
 
 
 def packaged_profile_layer() -> dict[str, Any]:
-    packaged = resources.files("peerhub.config_data").joinpath("model-defaults.toml")
+    packaged = resources.files("peerhub.config_data").joinpath(PACKAGED_MODEL_CONFIG)
     return _load_layer(packaged)
 
 

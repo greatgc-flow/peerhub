@@ -9,7 +9,6 @@ interrupt/steer are unsupported.
 from __future__ import annotations
 
 import hashlib
-import math
 import os
 import re
 import sys
@@ -20,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
+from peerhub._model_config import BATCH_TIMEOUT_ENV, positive_seconds
+from peerhub.core.peer_kinds import SilenceMode
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
@@ -73,8 +74,8 @@ class CliRuntimeTarget:
         self.add_dirs: tuple[str, ...] = tuple(dict.fromkeys(roots))
         if account is not None and kind not in ("cc", "cx"):
             raise PrespawnError("account isolation supports cc/cx only; ag authentication lives in the OS keyring")
-        if silence_timeout_s is not None and (not math.isfinite(silence_timeout_s) or silence_timeout_s <= 0):
-            raise ValueError("silence timeout must be finite and positive")
+        if silence_timeout_s is not None:
+            silence_timeout_s = positive_seconds(silence_timeout_s, "silence_timeout_s")
         if profile is not None:
             from peerhub.extensions.adapters.profiles import qualified_profile, resolve_profile
             profile = qualified_profile(kind, profile)
@@ -99,7 +100,7 @@ class CliRuntimeTarget:
         self._profile, self._silence_timeout_s = profile, silence_timeout_s
         self._writable = writable  # peers are read-only unless the caller explicitly asks for write access
         self._command = list(command) if command is not None else None
-        self._timeout_s, self._max_bytes = timeout_s, max_bytes
+        self._timeout_s, self._max_bytes = positive_seconds(timeout_s, "timeout_s"), max_bytes
         self._on_output = on_output
         self._active_lock = threading.Lock()
         self._active: dict[str, BoundedProcess] = {}
@@ -109,7 +110,7 @@ class CliRuntimeTarget:
         self._extra_secrets = tuple(extra_secrets)
         # #374: batch ids describe the ask process only; a nested ask made by the provider is not a task of that batch.
         # #514: the peer markers are set per delivery; probes and nested asks never inherit the caller's.
-        unset = {name.upper() for name in env_unset} | {"PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK", PEER_ENV, STREAM_ENV}
+        unset = {name.upper() for name in env_unset} | {"PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK", BATCH_TIMEOUT_ENV, PEER_ENV, STREAM_ENV}
         self._env_unset = unset
         merged = {**self._parent_env, **self._env_extra}
         self._child_env: dict[str, str] | None = (
@@ -119,6 +120,18 @@ class CliRuntimeTarget:
         self._san = Sanitizer(secrets=[*env_secrets(merged), *self._extra_secrets])
         self.evidence: deque[dict[str, Any]] = deque(maxlen=100)  # sanitized and bounded
         self._ag_transport: ag_transport.AgTransport | None = None  # decided before submission, consumed by the next delivery
+
+    @property
+    def timeout_s(self) -> float:
+        return self._timeout_s
+
+    @property
+    def silence_timeout_s(self) -> float | None:
+        return self._silence_timeout_s
+
+    @property
+    def silence_mode(self) -> SilenceMode:
+        return self._spec.silence_mode
 
     @property
     def _env(self) -> dict[str, str]:
@@ -458,15 +471,17 @@ class CliRuntimeTarget:
         if res.aborted:
             raise RuntimeTargetError(f"{self.runtime_kind} delivery aborted by termination request{background}",
                                      termination_confirmed=res.termination_confirmed)
-        if res.silence_timed_out:
-            raise RuntimeTargetError(f"{self.runtime_kind} produced no stdout/stderr for {self._silence_timeout_s} seconds; process killed{background}",
-                                     termination_confirmed=res.termination_confirmed)
-        if res.timed_out:
-            if background:  # a fourth element carries the cause to the bridge's uncertain result
-                yield ("timeout", self._timeout_s, res.termination_confirmed,
-                       f"{self.runtime_kind} timed out after {self._timeout_s} seconds{background}")
-            else:
-                yield ("timeout", self._timeout_s, res.termination_confirmed)
+        if res.timed_out or res.silence_timed_out:
+            trigger = "total" if res.timed_out else "silence"
+            limit = self._timeout_s if res.timed_out else self._silence_timeout_s
+            cause = (f"{self.runtime_kind} timed out after {limit} seconds{background}" if res.timed_out else
+                     f"{self.runtime_kind} produced no stdout/stderr for {limit} seconds{background}")
+            detail = {"kind": trigger}
+            if background or res.silence_timed_out:
+                detail["error"] = cause
+            if background and self._spec.background_cause is not None:
+                detail["background_cause"] = self._spec.background_cause
+            yield ("timeout", limit, res.termination_confirmed, detail)
             return
         if res.drain_timed_out:
             raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",

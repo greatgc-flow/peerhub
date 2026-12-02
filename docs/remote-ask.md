@@ -108,12 +108,14 @@ workspace; this recipe specifies no automatic file transfer.
 | 2 | idempotency conflict; argument parsing also uses argparse |
 | 3 / 4 / 6 | CAS lost / storage error / schema version error |
 
-`--timeout-seconds` bounds provider execution (default 600); it is not an SSH
-connection timeout. Optional `--silence-timeout-seconds` aborts silent execution
-and leaves uncertainty; `--max-output-bytes` defaults to 1,000,000
-(`peerhub/cli/app.py:121–124`). For Antigravity, ag prints nothing until done:
-for ag leave `--silence-timeout-seconds` unset or set it `>= --timeout-seconds`
-(long tasks: `--timeout-seconds 7200`). A disconnect/timeout does not prove no work happened.
+The [ask timeout policy](config-hierarchy.md#ask-timeouts) bounds provider execution.
+Set SSH connection timeouts separately. `--timeout-seconds` overrides the class
+total, and `--silence-timeout-seconds` can arm a silence limit or turn it `off`.
+When ag prints nothing until done, leave packaged silence off or override an
+overlay with `--silence-timeout-seconds off` to use the total alone
+(for example, `--timeout-seconds 7200`). `--max-output-bytes` defaults to 1,000,000.
+After a disconnect, use `diag running` on the selected store before replaying the
+identical request. Inspect the workspace after an uncertain result.
 SSH's remote-exit propagation and transport-failure code 255 are **unverified**;
 capture `$?` in bash or `$LASTEXITCODE` in PowerShell and inspect both stderr and
 the JSON status before retrying.

@@ -12,7 +12,7 @@ peerhub batch run tasks.json --batch-id review-001 --max-parallel n --json
 
 Use global `--db PATH` before `batch` to select a store. The parent resolves one
 absolute store path for every worker, including tasks with different workspaces.
-Both dry runs and execution resolve every task's effective profile in its workspace before starting workers or creating the store.
+Both dry runs and execution resolve every task's effective profile and timeout policy in its workspace before starting workers or creating the store.
 Invalid local settings reject the entire manifest with `invalid_manifest` and exit 1. The error names the task.
 This validation runs offline and checks local configuration. Provider installation, login and quota are checked separately.
 When exclusions are active, `storage_busy` means a lock prevented the policy check and `storage_corrupt` means a storage error prevented it. Both exit 4 before any worker starts.
@@ -38,8 +38,9 @@ The UTF-8 JSON manifest contains only `tasks`, with at least one entry.
 ```
 
 Each task requires `task_id`, `peer`, and exactly one of `prompt` or `prompt_file`.
-Optional keys: `workspace`, `profile`, `writable` (default false), `overlap` (`"read"`, see below), `class` (the task class passed as `ask --class`), `timeout_s`
-(finite positive seconds, default 600). Unknown keys, including `stream`, fail.
+Optional keys are `workspace`, `profile`, `writable` (default false), `overlap` (`"read"`, see below), `class` (passed as `ask --class`), `timeout_s`, and `silence_timeout_s`.
+Omitted limits inherit the [ask timeout policy](config-hierarchy.md#ask-timeouts).
+Overrides take finite positive seconds, and `"off"` disables silence. Unknown keys, including `stream`, fail.
 Dry runs show the profile in the table and in JSON `profile_display`. Tasks without a
 manifest profile retain `null` in JSON `profile`. They display `(default: PROFILE)`
 when the effective default is a named profile, or `(peer default)` for a valid unnamed default.
@@ -59,7 +60,7 @@ reviews of one checkout by cx and ag (or cc) together; leave it out when the wor
 If either task writes, equal or nested workspaces reject the entire batch.
 Streams and request IDs derive from the batch/task IDs; no stream override exists.
 
-Reports contain identities, sessions, elapsed seconds and statuses. A FAILED or UNCERTAIN task whose ask reports an error
+Reports contain identities, sessions, elapsed seconds, statuses, and the timeout policy for each task. A `batch_watchdog` event records the worker deadline and kill confirmation. Uncertain work requires durable evidence before it can be treated as settled. A FAILED or UNCERTAIN task whose ask reports an error
 adds `cause` (the error message as one line, at most 200 characters; a `cause: ...` line in text), for example the adapter's
 spawn failure behind `not_started` (#544). A task whose ask reports denied tool actions
 (for example `reason: denied_empty` from an ag task) adds `denied_actions`, the denied tool names only, to its JSON
@@ -93,7 +94,7 @@ peerhub batch run --prompt-file review.md --to <peer-a>:<profile-a> --to <peer-b
 
 Each `--to PEER[:PROFILE]` becomes one fresh read-only task (task ID = the profile, else the peer) in its own empty
 folder `<store dir>/work/batch/<batch-id>/<task-id>`, created when missing; distinct folders pass the overlap check
-although ag and cc count as writers. `--class` (default `review`) and `--timeout-seconds` apply to every task. It cannot be combined with a
+although ag and cc count as writers. `--class` (default `review`), `--timeout-seconds`, and `--silence-timeout-seconds` apply to every task. It cannot be combined with a
 manifest; a repeated target, an empty profile or a folder outside the store fails before anything is created. Use a
 manifest for different prompts, repository workspaces or writable tasks. The manual form:
 

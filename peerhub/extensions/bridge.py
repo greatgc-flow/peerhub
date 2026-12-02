@@ -14,11 +14,12 @@ class Bridge(BridgeDelivery):
     def __init__(self, store: CoreStore, claims: ClaimStore, *, owner_id: str = "bridge-1", lease_sec: float = 30.0,
                  max_session_attempts: int = 3, catch_up_limit: int = 100, ack_retries: int = 8,
                  catch_up_budget: CatchUpBudget | None = None, fault_hook: Callable[[str], None] | None = None,
-                 caller: Mapping[str, Any] | None = None,
+                 caller: Mapping[str, Any] | None = None, timeout_policy: dict[str, object] | None = None,
                  stream_budget: int | tuple[int, int] | None = None, on_stream_budget: Callable[[], None] | None = None) -> None:
         self.store, self.claims = store, claims
         # #374: caller detail (schema v1, peerhub.extensions.caller); evidence only, never part of any digest.
         self.caller: dict[str, Any] | None = dict(caller) if isinstance(caller, dict) else None
+        self._timeout_policy = timeout_policy
         self.owner_id, self.lease_sec = owner_id, lease_sec
         self.max_session_attempts, self.catch_up_limit, self.ack_retries = max_session_attempts, catch_up_limit, ack_retries
         # Leave room for the current ask and prompt headers within AG's 30,000-byte Windows inline limit.

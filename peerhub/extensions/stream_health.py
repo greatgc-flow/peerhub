@@ -7,14 +7,106 @@ overrides it). See docs/design/remaining-0.29-2026-11-29.md, D2 and D3.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import time
 from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.shell import format_shell_command
+from peerhub.extensions.bridge_delivery import BridgeDelivery
+from peerhub.extensions.bridge_recovery import WorkspaceGenerationError, invocation_stopped, read_abandon_generation
 
 VERDICTS = ("OK", "HEAVY", "DRIFTED", "TAINTED", "UNKNOWN")
+_DOWNSTREAM_SUFFIX = re.compile(r"[1-9][0-9]*")
+
+
+def valid_downstream_name(old: str, child: str) -> bool:
+    prefix = f"{old}~"
+    suffix = child.removeprefix(prefix)
+    return child.startswith(prefix) and suffix != "1" and _DOWNSTREAM_SUFFIX.fullmatch(suffix) is not None
+
+
+def stream_option(option: str, stream: str) -> list[str]:
+    return [f"{option}={stream}"] if stream.startswith("-") else [option, stream]
+
+
+def stream_metadata(conn: sqlite3.Connection, stream: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT metadata_json FROM streams WHERE stream_id=?", (stream,)).fetchone()
+    return _mapping(json.loads(row[0])) if row else None
+
+
+def downstream_lineage(conn: sqlite3.Connection, stream: str) -> dict[str, Any] | None:
+    metadata = stream_metadata(conn, stream) or {}
+    old = metadata.get("from_stream")
+    return dict(from_stream=old, suggested_stream=None, reason="recorded_lineage") if isinstance(old, str) else None
+
+
+def next_downstream_name(conn: sqlite3.Connection, stream: str) -> str:
+    prefix = f"{stream}~"
+    occupied = {row[0] for row in conn.execute("SELECT stream_id FROM streams WHERE substr(stream_id,1,?)=?",
+                                             (len(prefix), prefix))}
+    number = 2
+    while f"{prefix}{number}" in occupied:
+        number += 1
+    return f"{prefix}{number}"
+
+
+def downstream_candidate(conn: sqlite3.Connection, db: Path, stream: str, *, peer: str | None = None,
+                         generation: str | None = None, now: float | None = None,
+                         tables: set[str] | None = None) -> dict[str, Any] | None:
+    """Return recovery facts for a blocked predecessor in the caller's snapshot or write fence."""
+    if tables is None:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "bridge_deliveries" not in tables:
+        return None
+    if peer is None:
+        row = conn.execute("SELECT peer_id FROM bridge_deliveries WHERE stream_id=? ORDER BY seq DESC LIMIT 1", (stream,)).fetchone()
+        if row is None:
+            return None
+        peer = str(row[0])
+    blocked = BridgeDelivery.preview_gate(conn, tables, peer, stream)
+    is_blocked = blocked is not None and blocked.status == "blocked_uncertain"
+    latest = (conn.execute("SELECT state FROM bridge_session_history WHERE stream_id=? AND peer_id=? "
+                           "ORDER BY last_seen DESC,session_generation DESC LIMIT 1", (stream, peer)).fetchone()
+              if "bridge_session_history" in tables else None)
+    if not is_blocked and (latest is None or latest[0] != "LOST"):
+        return None
+    if generation is None:
+        with suppress(WorkspaceGenerationError):
+            generation = read_abandon_generation(db)
+    now = time.time() if now is None else now
+    running = generation is None or ("bridge_claims" in tables and conn.execute(
+        "SELECT 1 FROM bridge_claims WHERE stream_id=? AND workspace_generation=? AND expires_at>?",
+        (stream, generation, now)).fetchone() is not None)
+    if not running:
+        unresolved = conn.execute(
+            "SELECT d.delivery_id,d.certainty FROM bridge_deliveries d WHERE d.stream_id=? AND d.acked=0 AND d.result_json IS NULL "
+            "AND d.certainty!='TERMINAL' AND d.seq=(SELECT MAX(newer.seq) FROM bridge_deliveries newer "
+            "WHERE newer.stream_id=d.stream_id AND newer.peer_id=d.peer_id)", (stream,)).fetchall()
+        pending = {delivery_id for delivery_id, certainty in unresolved if certainty != "NOT_STARTED" or
+                   ({"bridge_invocations", "bridge_invocation_resolutions"} <= tables and
+                    BridgeDelivery.open_invocation(conn, delivery_id) is not None)}
+        if is_blocked and blocked is not None and blocked.delivery_id is not None:
+            pending.add(blocked.delivery_id)
+        running = any(not ({"bridge_invocations", "bridge_evidence"} <= tables and invocation_stopped(conn, delivery_id))
+                      for delivery_id in pending)
+    children = [row[0] for row in conn.execute("SELECT stream_id FROM streams WHERE json_extract(metadata_json,'$.from_stream')=? "
+                                              "ORDER BY stream_id", (stream,))]
+    diag = ["peerhub", "--db", str(db), "diag"]
+    command = ([*diag, "running", "--peer", peer] if running else
+               [*diag, "health", *stream_option("--stream", stream), "--peer", peer])
+    result: dict[str, Any] = dict(from_stream=stream, suggested_stream=None, children=children,
+                                  inspect_command=format_shell_command(command),
+                                  reason="invocation_active_or_unverified" if running else "blocked_uncertain" if is_blocked else "tainted")
+    if not running:
+        child = next_downstream_name(conn, stream)
+        argv = ["peerhub", "--db", str(db), "ask", peer, "PROMPT", *stream_option("--downstream-of", stream),
+                *stream_option("--stream", child), "--fresh", "--request-id", "NEW_ID"]
+        result.update(suggested_stream=child, ask_commands={"powershell": format_shell_command(argv, powershell=True),
+                                                            "git_bash": format_shell_command(argv, powershell=False)})
+    return result
 
 
 class StreamHeavyError(ValueError):
@@ -102,7 +194,14 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
     uri = f"{db.as_uri()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        lineage = downstream_lineage(conn, stream_id) if "streams" in tables else None
+        downstream = downstream_candidate(conn, db, stream_id, peer=peer, tables=tables)
+        extra: dict[str, Any] = {"downstream": downstream or lineage} if downstream or lineage else {}
+        if lineage:
+            extra["from_stream"] = lineage["from_stream"]
+        unknown.update(extra)
         if not {"bridge_deliveries", "records"} <= tables:
             return unknown
         if peer is None:
@@ -114,7 +213,7 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
             return unknown
         closure_action = None
         if {"bridge_evidence", "bridge_claims"} <= tables:
-            from peerhub.extensions.bridge_recovery import WorkspaceGenerationError, read_abandon_generation, stranded
+            from peerhub.extensions.bridge_recovery import stranded
             blocked = None
             with suppress(WorkspaceGenerationError):
                 blocked = stranded(conn, stream_id, peer, read_abandon_generation(db))
@@ -124,7 +223,7 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
                 closure_action = format_shell_command(["peerhub", "--db", str(db), "monitor", "abandon",
                                                        *selector, "--ask", record])
                 facts.update(record_id=record, delivery_id=blocked["delivery_id"])
-                unknown = {"verdict": "TAINTED", "reasons": ["blocked_uncertain"], "action": closure_action, "facts": facts}
+                unknown = {"verdict": "TAINTED", "reasons": ["blocked_uncertain"], "action": closure_action, "facts": facts, **extra}
         kind = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone() if "peers" in tables else None
         if (kind["adapter_ref"] if kind else peer) in API_TARGETS:
             return unknown if closure_action else {**unknown, "reasons": ["stateless_peer"]}
@@ -166,7 +265,9 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
     if closure_action:
         reasons.insert(0, "blocked_uncertain")
         verdict, action = "TAINTED", closure_action
-    return {"verdict": verdict, "reasons": reasons, "action": action, "facts": facts}
+    if downstream is not None and downstream.get("suggested_stream") is None:
+        action = str(downstream["inspect_command"])
+    return {"verdict": verdict, "reasons": reasons, "action": action, "facts": facts, **extra}
 
 
 def _budget(workspace: str | Path) -> int:
@@ -191,4 +292,14 @@ def health_line(health: dict[str, Any]) -> str:
     if facts.get("context_tokens") is not None:
         details.append(f"context {facts['context_tokens']}")
     inner = f" ({'; '.join(details)})" if details else ""
-    return f"health: {health.get('verdict')}{inner} -> {health.get('action')}"
+    line = f"health: {health.get('verdict')}{inner} -> {health.get('action')}"
+    downstream = _mapping(health.get("downstream"))
+    if old := health.get("from_stream"):
+        line += f"\nfrom_stream: {old}"
+    if child := downstream.get("suggested_stream"):
+        line += f"\ndownstream candidate: {child}"
+    elif downstream.get("reason") == "invocation_active_or_unverified" and downstream.get("inspect_command") != health.get("action"):
+        line += f"\n{downstream['inspect_command']}"
+    if children := downstream.get("children"):
+        line += f"\ndownstream children: {', '.join(children)}"
+    return line

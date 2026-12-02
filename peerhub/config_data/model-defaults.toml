@@ -20,6 +20,30 @@ cx = "0.173.0"
 [stream_budget]
 resumed_turns = 12
 
+[ask_timeouts.vote]
+total_seconds = 1800
+silence_seconds = "off"
+
+[ask_timeouts.review]
+total_seconds = 1800
+silence_seconds = "off"
+
+[ask_timeouts.plan]
+total_seconds = 1800
+silence_seconds = "off"
+
+[ask_timeouts.lookup]
+total_seconds = 600
+silence_seconds = "off"
+
+[ask_timeouts.other]
+total_seconds = 600
+silence_seconds = "off"
+
+[ask_timeouts.implement]
+total_seconds = 3600
+silence_seconds = "off"
+
 [profiles."cx.standard"]
 selection_mode = "pinned"
 model = "gpt-6-luna"

@@ -14,7 +14,7 @@ from peerhub.extensions import bridge_registry, session_receipts, workspace_chan
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
 from peerhub.extensions.bridge_ledger import BridgeLedger, PersistedRecord
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
-from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state
+from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive
 
 
 class WorkspaceGenerationError(ValueError):
@@ -43,21 +43,31 @@ def _open_delivery(conn: sqlite3.Connection, stream: str, peer: str) -> sqlite3.
         "AND json_extract(detail,'$.task_outcome')='NOT_EXECUTED')", (stream, peer)).fetchone()
 
 
-def _invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
+def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
     """Use the delivery's own evidence even after its lease expires or changes hands."""
     evidence = conn.execute(
         "SELECT EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id "
         "AND (m.seq IS NULL OR e.seq>m.seq) AND (e.kind='processes_dead' OR "
-        "(e.kind IN ('no_terminal','runtime_error') AND json_type(e.detail,'$.termination_confirmed')='true'))) AS stopped,"
+        "(e.kind IN ('no_terminal','runtime_error','runtime_timeout') AND "
+        "CASE WHEN json_valid(e.detail) THEN json_type(e.detail,'$.termination_confirmed')='true' "
+        "OR json_type(e.detail,'$.local_invocation_finished')='true' ELSE 0 END))) AS stopped,"
+        "json_type(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.timeout_policy.socket_timeout_seconds') "
+        "IN ('integer','real') AS in_process_transport,"
         + invocation_process_fields("d.delivery_id")
         + "FROM bridge_deliveries d " + invocation_marker_join("d.delivery_id") + "WHERE d.delivery_id=?",
         (delivery_id,)).fetchone()
-    return bool(evidence["stopped"]) or ask_process_state(evidence["caller_detail"], evidence["provider_detail"]) == PROCESSES_DEAD
+    if evidence is None:
+        return False
+    if evidence["stopped"]:
+        return True
+    if evidence["in_process_transport"]:
+        return claim_wrapper_alive(evidence["caller_detail"]) is False
+    return ask_process_state(evidence["caller_detail"], evidence["provider_detail"]) == PROCESSES_DEAD
 
 
 def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:
     row = _open_delivery(conn, stream, peer)
-    if row is None or not _invocation_stopped(conn, row["delivery_id"]):
+    if row is None or not invocation_stopped(conn, row["delivery_id"]):
         return None
     claim = ClaimStore.read_claim(conn, peer, stream)
     now = time.time()
@@ -158,7 +168,7 @@ def _close_in(conn: sqlite3.Connection, token: ClaimToken, inspection: dict[str,
     if (token.workspace_generation != inspection["workspace_generation"] or row is None or row["delivery_id"] != inspection["delivery_id"]
             or row["record_id"] != inspection["record_id"]):
         raise ValueError("Delivery changed since inspection")
-    if not _invocation_stopped(conn, row["delivery_id"]):
+    if not invocation_stopped(conn, row["delivery_id"]):
         raise ValueError("Process cleanup could not be confirmed for the inspected delivery")
     queued = _queue(conn, row)
     if [r.record_id for r in queued] != inspection["queued_records"]:

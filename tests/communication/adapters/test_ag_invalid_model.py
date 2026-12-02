@@ -157,7 +157,7 @@ def test_a_record_stored_before_the_cause_had_its_own_field_still_names_it(tmp_p
 
 
 def test_unreadable_evidence_detail_never_breaks_the_blocked_receipt(tmp_path: Path):
-    from peerhub.extensions.ask import _blocked_error  # pyright: ignore[reportPrivateUsage]
+    from peerhub.extensions.ask import _blocked_receipt  # pyright: ignore[reportPrivateUsage]
     from peerhub.extensions.bridge_ledger import CycleResult
 
     db = tmp_path / "core.db"
@@ -165,7 +165,7 @@ def test_unreadable_evidence_detail_never_breaks_the_blocked_receipt(tmp_path: P
     blocked = CycleResult("uncertain", first["record_id"], first["delivery_id"], "STARTED")
     for damaged in ("{not json", "[1, 2]", "null", ""):
         _forge_stored_evidence_rows(db, damaged)
-        message = _blocked_error(db, "lane-bad", blocked)["message"]
+        message = _blocked_receipt(db, "lane-bad", blocked)["error"]["message"]
         assert "no_terminal" in message and _health_command(db, "lane-bad") in message
 
 
