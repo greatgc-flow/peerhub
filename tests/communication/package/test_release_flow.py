@@ -6,8 +6,10 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -448,7 +450,7 @@ def test_happy_path_binds_evidence_and_runs_ci_concurrently(fake, capsys):
     assert f"{PUBLISH} --repo github.com/{REPO}" in capsys.readouterr().out
     assert fake.state() == {
         "head": SHA, "ci_run_id": RUN_ID, "live_status": "passed", "retry_requested": False, "initial_ci_attempt": 1,
-        "release_id": RELEASE_ID,
+        "release_id": RELEASE_ID, "create_sent": False,
         "evidence_sha256": {name: hashlib.sha256((fake.evidence / name).read_bytes()).hexdigest() for name in NAMES},
     }
 
@@ -861,6 +863,7 @@ def test_legacy_draft_hidden_from_rest_list_is_discovered(fake, capsys, resume):
     assert fake.invoke("--ci-first") == 0
     legacy_state = fake.state()
     del legacy_state["release_id"]
+    del legacy_state["create_sent"]
     fake.state_path.write_text(json.dumps(legacy_state), encoding="utf-8")
     fake.calls.clear()
     capsys.readouterr()
@@ -910,6 +913,62 @@ def test_release_discovery_checks_each_source(source):
 
     assert flow.release(RELEASE_ID if source == "id" else None) == fake.release
     assert fake.sleeps == ([release_flow.DRAFT_READ_SECONDS] * 2 if source == "id" else [])
+
+
+def test_resume_does_not_repost_when_create_response_was_lost(monkeypatch):
+    fake = Fake(Path("."))
+    fake.omit_release_list = True
+    fake.omit_release_graph = True
+    persisted = {}
+    state_at_post = []
+
+    def runner(cmd, *, cwd, log=None, timeout=None):
+        if cmd[0] == "git":
+            return fake.git(cmd, cwd)
+        if cmd[4:6] == ["--method", "POST"] and cmd[-1] == f"repos/{REPO}/releases":
+            state_at_post.append(persisted.copy())
+            fake.release = draft(names=())
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return fake.api(cmd, cwd)
+
+    def checkout():
+        flow = release_flow.ReleaseFlow(VERSION, fake.root, runner, fake.sleeps.append)
+        flow.repo, flow.head = REPO, SHA
+        monkeypatch.setattr(flow, "notes", NOTES.decode)
+        monkeypatch.setattr(flow, "check_hashes", lambda state: list(NAMES))
+        monkeypatch.setattr(flow, "save_state", lambda state: persisted.update(asdict(state)))
+        return flow
+
+    monkeypatch.setattr(Path, "write_bytes", lambda path, data: len(data))
+    original = release_flow.State(SHA, RUN_ID)
+    persisted.update(asdict(original))
+    with pytest.raises(subprocess.TimeoutExpired):
+        checkout().prepare_draft(original, False, 1)
+    assert fake.release is not None
+
+    resumed = checkout()
+    recovery_message = fr"check .*releases.* for {TAG}"
+    with pytest.raises(release_flow.FlowError, match=recovery_message):
+        resumed.prepare_draft(release_flow.State(**persisted), True, 1)
+    assert len(state_at_post) == 1
+    assert state_at_post[0]["create_sent"] is True
+    assert state_at_post[0]["release_id"] is None
+
+    monkeypatch.setattr(release_flow, "source_version", lambda root: VERSION)
+    monkeypatch.setattr(resumed, "state_path", SimpleNamespace(
+        is_file=lambda: True, read_text=lambda **kwargs: json.dumps(persisted),
+    ))
+    for resume in (True, False):
+        with pytest.raises(release_flow.FlowError, match=recovery_message):
+            resumed.preflight(resume)
+
+    fake.omit_release_list = False
+    assert resumed.preflight(True) == fake.release
+    monkeypatch.setattr(resumed, "repair_draft", lambda *args: None)
+    resumed.prepare_draft(release_flow.State(**persisted), True, 1)
+    assert persisted["release_id"] == RELEASE_ID
+    assert persisted["create_sent"] is False
+    assert len(state_at_post) == 1
 
 
 def test_recorded_id_and_list_match_with_different_ids_are_ambiguous(monkeypatch):

@@ -170,6 +170,24 @@ def test_apply_checks_concurrent_edit_and_rollback_restores_only_owned_fields(ex
                         "profiles": {"cc.standard": {"suggest": False}, "cx.effort": {"suggest": False}}}
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_rollback_rejects_revised_plan_with_original_receipts(example, monkeypatch, dry_run):
+    paths, files = example
+    path = paths["global"]
+    evidence = Path("unused.json")
+    plan = _plan("global", {"cx.effort": {"model": "new-example", "reasoning_effort": "low"}})
+    _fake_probes(monkeypatch)
+    plan["verified"] = profile_refresh._verify(plan, evidence)
+    profile_refresh._apply(plan, evidence)
+    applied = files[path]
+
+    plan["approval"]["previous"]["cx.effort"]["model"] = "altered-example"
+    plan["revision"] = digest(plan["approval"])
+    with pytest.raises(ValueError, match="rollback conflict"):
+        profile_refresh._rollback(plan, dry_run=dry_run)
+    assert files[path] == applied
+
+
 def test_profile_check_keeps_packaged_drift_visible_after_local_verification(monkeypatch, capsys):
     from peerhub.extensions.adapters.common import CliVersion
 

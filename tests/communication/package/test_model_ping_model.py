@@ -73,6 +73,22 @@ def test_model_ping_exact_model_mismatch_fails(no_profiles, monkeypatch, capsys)
     assert "MISMATCH" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("observed_effort,expected", [("low", "mismatch"), (None, "pending-quota")])
+def test_cx_quota_refusal_preserves_observed_effort_mismatch(monkeypatch, observed_effort, expected):
+    monkeypatch.setattr(model_ping, "_codex_selection", lambda thread: ("model-x", observed_effort))
+    events = [
+        {"type": "thread.started", "thread_id": "thread-test"},
+        {"type": "turn.failed", "error": {"message": "429: Third-party quota reached"}},
+    ]
+    stdout = "\n".join(json.dumps(event) for event in events)
+    monkeypatch.setattr(model_ping, "_run", lambda *args: subprocess.CompletedProcess("cx", 1, stdout, ""))
+
+    attempt = model_ping.probe("cx", None, "model-x", "high")
+    assert attempt["observed"] == {"model": "model-x", "effort": observed_effort}
+    assert attempt["outcome"] == expected
+    assert "Third-party quota reached" in attempt["provider_cause"]
+
+
 @pytest.mark.parametrize("effort", [None, "low", "high", "xhigh"])
 def test_ag_ping_forwards_the_requested_effort(tmp_path, monkeypatch, effort):
     calls = []

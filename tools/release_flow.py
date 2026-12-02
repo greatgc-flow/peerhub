@@ -126,6 +126,7 @@ class State:
     retry_requested: bool = False
     initial_ci_attempt: int = 1
     release_id: int | None = None
+    create_sent: bool = False
 
 
 class ReleaseFlow:
@@ -247,7 +248,7 @@ class ReleaseFlow:
         if self.git("ls-remote", "--tags", "origin", f"refs/tags/{self.tag}"):
             raise FlowError(f"remote tag {self.tag} already exists on origin")
 
-    def check_existing(self, resume: bool, release_id: int | None) -> dict[str, Any] | None:
+    def check_existing(self, resume: bool, release_id: int | None, *, create_sent: bool) -> dict[str, Any] | None:
         if self.git("tag", "--list", self.tag):
             target = self.git("rev-parse", "--verify", f"refs/tags/{self.tag}^{{commit}}")
             if target != self.head:
@@ -260,6 +261,10 @@ class ReleaseFlow:
                 raise FlowError(f"release {self.tag} already exists")
             if draft.get("target_commitish") != self.head:
                 raise FlowError(f"draft {self.tag} target {draft.get('target_commitish')!r} differs from HEAD {self.head}")
+        elif create_sent:
+            raise FlowError(f"draft creation may have reached GitHub; check the GitHub releases page for {self.tag} "
+                            f"(https://github.com/{self.repo}/releases). If no release exists, set \"create_sent\" "
+                            f"to false in {self.state_path} and resume")
         return draft
 
     def preflight(self, resume: bool) -> dict[str, Any] | None:
@@ -281,11 +286,14 @@ class ReleaseFlow:
             raise FlowError("origin must point to a GitHub repository")
         self.repo = match[1]
         release_id = None
+        create_sent = False
         if self.state_path.is_file():
-            value = json.loads(self.state_path.read_text(encoding="utf-8")).get("release_id")
+            stored = json.loads(self.state_path.read_text(encoding="utf-8"))
+            value = stored.get("release_id")
             if value is not None:
                 release_id = positive_id(value, "state release")
-        return self.check_existing(resume, release_id)
+            create_sent = stored.get("create_sent", False)
+        return self.check_existing(resume, release_id, create_sent=create_sent)
 
     def notes(self) -> str:
         return release_notes((self.root / "CHANGELOG.md").read_text(encoding="utf-8"), self.version)
@@ -702,6 +710,11 @@ class ReleaseFlow:
         if missing or corrupt:
             self.inspect_draft(self.release_by_id(release_id), state, names)
 
+    def record_release_id(self, state: State, release_id: int) -> None:
+        state.release_id = release_id
+        state.create_sent = False
+        self.save_state(state)
+
     def prepare_draft(self, state: State, resume: bool, attempt: int) -> None:
         self.fetch_main()
         self.check_checkout()
@@ -709,16 +722,19 @@ class ReleaseFlow:
         current = self.ci_run(state.ci_run_id)
         if current["run_attempt"] != attempt or current["status"] != "completed" or current["conclusion"] != "success":
             raise FlowError(f"CI run {state.ci_run_id} changed after verification of attempt {attempt}")
-        draft = self.check_existing(resume, state.release_id)
+        draft = self.check_existing(resume, state.release_id, create_sent=state.create_sent)
         if draft is None:
             notes_path = self.evidence_dir / "notes.md"
             notes_path.write_bytes(self.notes().encode("utf-8"))
             names = self.check_hashes(state)
+            # Record the intent before sending a request whose outcome may be unknown.
+            state.create_sent = True
+            self.save_state(state)
             created = self.api("releases", "--method", "POST", "-f", f"tag_name={self.tag}",
                                "-f", f"target_commitish={self.head}", "-f", f"name={self.tag}",
                                "-F", "draft=true", "-F", f"body=@{notes_path}")
-            release_id = state.release_id = positive_id(created.get("id"), "created release")
-            self.save_state(state)
+            release_id = positive_id(created.get("id"), "created release")
+            self.record_release_id(state, release_id)
             self.check_draft(self.release_by_id(release_id))
             for name in names:
                 self.upload_asset(release_id, name)
@@ -728,8 +744,7 @@ class ReleaseFlow:
         else:
             release_id = positive_id(draft["id"], "GitHub release")
             if state.release_id is None:
-                state.release_id = release_id
-                self.save_state(state)
+                self.record_release_id(state, release_id)
             self.repair_draft(draft, release_id, state, self.check_hashes(state))
         self.check_remote_tag()
         print(f"Publish the verified draft manually:\ngh release edit {self.tag} --draft=false --repo github.com/{self.repo}")
@@ -770,8 +785,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
             if args.resume:
                 state = flow.resume_state()
                 if draft is not None and state.release_id is None:
-                    state.release_id = positive_id(draft["id"], "GitHub release")
-                    flow.save_state(state)
+                    flow.record_release_id(state, positive_id(draft["id"], "GitHub release"))
                 attempt = (flow.wait_for_ci(state) if state.live_status == "passed"
                            else flow.validate(state, ci_first=True, resume=True))
             else:

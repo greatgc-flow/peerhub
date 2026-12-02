@@ -340,7 +340,12 @@ def _rollback(plan: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
     layer = layers[scope]
     receipts = layer.get(RECEIPTS, {})
     affected = approval["effective"]
-    owned = {name for name in affected if name in receipts and receipts[name] == plan.get("verified", {}).get(name)}
+    verified = plan.get("verified", {})
+    owned = {
+        name for name in affected
+        if isinstance(receipts, dict) and isinstance(receipt := receipts.get(name), dict)
+        and receipt == verified.get(name) and receipt.get("revision") == plan["revision"]
+    }
     if dry_run and not owned and revisions == approval["base"]:
         _check_plan(plan)
         return {name: {"before": row["after"], "after": row["before"]} for name, row in affected.items()}
