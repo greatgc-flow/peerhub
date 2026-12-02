@@ -138,8 +138,8 @@ A profile is stale when the effective model or effort differs from its latest me
 binding. `profile list` still shows the catalog when telemetry cannot be read. It displays
 `unavailable` for stats and uses `null` for `stats.n` and `stats.stale` in JSON.
 `profile check` flags profiles without a current measurement in 30 days and
-models missing from available `codex debug models` or `agy.exe models` output. It skips
-unavailable catalogs. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
+models missing from available `codex debug models` or `agy.exe models` output.
+Failed and empty catalogs report `UNKNOWN`. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
 workspace when available. A result line uses `profile`, `finished_at` (RFC 3339),
 and the effective `model` and `effort` (`null` for provider defaults).
 

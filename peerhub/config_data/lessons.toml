@@ -212,9 +212,9 @@ updated = "0.30.0"
 
 [[lessons]]
 id = "parallel-quota"
-updated = "0.30.0"
+updated = "0.30.2"
 guide_order = 6
-title = "Rank eligible pools by 7D PACE for parallel work"
+title = "Size parallel work: policy, freshness, task fit, then PACE"
 aliases = ["quota-aware-peer-runs", "multi-peer-quota-shaping", "batch-and-load", "stream-reuse-cost", "lane-briefs", "handoff", "lane-rules"]
 keywords = ["parallel", "lane", "lanes", "brief", "handoff", "quota", "pace", "pools", "batch", "loop", "distribute", "minimal", "ram", "free", "memory", "slots", "load", "diag", "plan", "resource", "resources", "429", "reset", "stream", "pool", "flash", "workers", "capacity", "cx", "ag", "cc", "consolidated", "draft", "timer", "sleep", "concurrency", "balance", "cancel", "manifest", "cost", "side-effects", "reuse", "resume", "session", "context", "tokens", "vote"]
 symptom = "You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429."

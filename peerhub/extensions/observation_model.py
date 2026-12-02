@@ -34,7 +34,7 @@ BILLING_KINDS = ("billing_usage", "billing_balance", "billing_estimate", "billin
 KNOWN_KINDS = ("reachability", "cli_version", "runtime_capability", "session", "quota", "rate_limit", "activity",
                "execution_failure", "reset_credit", *BILLING_KINDS)
 # Measurement-bearing payload keys: only a MEASURED observation may carry them (honesty rule: unmeasured != 0/healthy/unlimited).
-MEASUREMENT_KEYS = frozenset({"remaining", "remaining_fraction", "remaining_tokens", "remaining_requests", "used", "limit",
+MEASUREMENT_KEYS = frozenset({"remaining", "remaining_fraction", "remaining_step", "remaining_tokens", "remaining_requests", "used", "limit",
                               "requests_per_minute", "tokens_per_minute", "reset_in_seconds", "retry_after_seconds"})
 CONDITION_STATES = frozenset({"UNAVAILABLE", "ERROR"})  # must identify the source condition
 # An ABSENT pool row whose reason starts with this was recorded from a complete provider response that

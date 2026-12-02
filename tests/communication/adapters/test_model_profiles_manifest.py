@@ -95,7 +95,7 @@ def test_retired_direct_argon_does_not_resolve_or_hide_orchestrator(tmp_path, mo
 
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "empty"))
     with pytest.raises(ValueError, match="unknown model profile"):
-        resolve_profile("ag", "ag.argon", tmp_path)
+        resolve_profile("ag", "argon", tmp_path)
     registry = TOML["exact_model_pools"]
     assert not any(model.startswith("gemini-4-argon-") for model in registry)
     assert "gemini-pro-orchestrator-argon" in registry

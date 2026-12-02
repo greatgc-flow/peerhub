@@ -10,6 +10,7 @@ from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_format import (
     PoolEntry,
     display_min_quota,
+    has_pool_value,
     is_reset_pending,
     limit_pool_rows,
     na_reason,
@@ -122,7 +123,8 @@ def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool,
 
 def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: str | None = None, *,
                   rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
-                  profile_urls: Mapping[str, Any] | None = None) -> tuple[list[str], int, int, list[int], bool]:
+                 profile_urls: Mapping[str, Any] | None = None
+                 ) -> tuple[list[str], int, int, list[int], bool, dict[int, tuple[str, float]]]:
     """Render reported pools and reset placeholders."""
     ordered = ordered_pools(rows, pending=True)
     head = pool_heading(len(ordered))
@@ -148,7 +150,10 @@ def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: st
     lines = [line for entry in table.rows for line in entry]
     headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family),
                 *table.headers[1:]]
-    return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table.rows], table.notes
+    steps = {index: (str(row["pool"]), step) for index, (_, row, _, _) in enumerate(entries)
+             if table.notes and "left" not in table.omitted and row and has_pool_value(row)
+             and (step := row["remaining_step"]) is not None}
+    return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table.rows], table.notes, steps
 
 
 def frame_consumers(payload: dict[str, Any]) -> dict[str, list[str]]:
@@ -179,6 +184,7 @@ def _compact_pool(row: PoolRow) -> dict[str, Any]:
     return {"peer": source["peer"], "pool": source["pool"], "pool_ref": source["pool_ref"],
             "reading": reading, "health": facts, "family": family, "meaning": FAMILIES.get(family, "?"),
             "remaining": None if left is None else left / 100,
+            "remaining_step": facts["remaining_step"],
             "pace_pt": facts["pace_pt"], "reset_seconds": facts["reset_in_seconds"],
             "state": state, "age_seconds": age, "aged": stale,
             "needs_refresh": state != QUOTA_NA and (stale or age is None or state in {"?", "reset"}),

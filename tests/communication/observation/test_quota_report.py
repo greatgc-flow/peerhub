@@ -20,7 +20,7 @@ D7 = 7 * 24 * H
 
 
 def s(pool, t, left, reset, start=None, state="MEASURED"):
-    return dict(pool=pool, state=state, measured_at=t, used_fraction=1 - left,
+    return dict(pool=pool, state=state, measured_at=t, used_fraction=1 - left, remaining_fraction=left,
                 window_start=start if start is not None else reset - (D7 if pool.endswith("7D") else 5 * H),
                 resets_at=reset)
 
@@ -102,6 +102,22 @@ def test_open_window_exhausted_near_reset_is_used():
     assert rep["open_7d"][0]["pace_state"] == "USED"
 
 
+def test_quota_report_uses_unrounded_early_threshold_and_json_metrics():
+    reset = 10 * D7
+    early = reset - 12 * H - 1
+    row = build_report([s("quota:cc:F-7D", early, 0.0, reset)], now=early + 1)["open_7d"][0]
+    assert row["pace_state"] == "EXHAUSTED_EARLY"
+    assert row["age_hours"] == 1 / H
+    on_boundary = reset - 12 * H
+    boundary = build_report([s("quota:cc:F-7D", on_boundary, 0.0, reset)], now=on_boundary)["open_7d"][0]
+    assert boundary["pace_state"] == "USED"
+
+    now = reset - D7 / 2
+    raw = json.loads(json.dumps(build_report([s("quota:cx:X-7D", now, .398765, reset)], now=now)))
+    assert raw["open_7d"][0]["pace_pp"] == 100 * ((1 - .398765) - .5)
+    assert " | 10.1 | fast | " in render_markdown(raw)
+
+
 def test_since_honours_an_explicit_offset(tmp_path, monkeypatch):
     from datetime import UTC, datetime
 
@@ -138,17 +154,21 @@ def test_stale_open_window_is_unknown_even_after_exhaustion():
 
 def test_positive_capacity_is_never_exhausted():
     r = 10 * D7
-    out = verdicts([s("quota:ag:3P-7D", r - 60 * H, 0.003, r), s("quota:ag:3P-7D", r - 2 * H, 0.003, r)], now=r + H)
+    out = verdicts([s("quota:ag:3P-7D", r - 60 * H, 1e-18, r), s("quota:ag:3P-7D", r - 2 * H, 1e-18, r)], now=r + H)
     assert out[("quota:ag:3P-7D", r)]["verdict"] == "USED"
-    rep = build_report([s("quota:ag:3P-7D", r - 60 * H, 0.003, r)], now=r - 59 * H)
+    assert out[("quota:ag:3P-7D", r)]["left_at_last_sample"] == 1e-18
+    rep = build_report([s("quota:ag:3P-7D", r - 60 * H, 1e-18, r),
+                        s("quota:ag:3P-5H", r - 60 * H, 1e-18, r - 59 * H)], now=r - 59 * H)
     assert rep["open_7d"][0]["pace_state"] in ("fast", "on-pace", "slow")
+    assert rep["open_7d"][0]["left"] == 1e-18
+    assert rep["five_hour"]["quota:ag:3P-5H"]["observed_exhausted_windows"] == 0
 
 
 # --backtest: forecast classes against synthetic outcomes, never provider calls
 
 
 def series(pool, used, times=(100, 200, 300, 400, 900), reset=1000):
-    return [dict(pool=pool, state="MEASURED", used_fraction=u, measured_at=t,
+    return [dict(pool=pool, state="MEASURED", used_fraction=u, remaining_fraction=1 - u, measured_at=t,
                  window_start=reset - 1000, resets_at=reset,
                  anchor_basis="reset_minus_duration_inferred") for t, u in zip(times, used)]
 
@@ -160,7 +180,7 @@ def test_synthetic_windows_cover_all_outcomes_and_open_windows():
     samples += series("expired", [.01, .02, .03, .04, .1])
     samples += series("open", [.2, .4, .6, .8, 1], times=(1100, 1200, 1300, 1400, 1500), reset=2000)
     # Idle provider windows move their reset anchor until first use.
-    samples += [dict(pool="idle", state="MEASURED", used_fraction=0,
+    samples += [dict(pool="idle", state="MEASURED", used_fraction=0, remaining_fraction=1,
                      measured_at=t, resets_at=t + 1000, window_start=t) for t in range(100, 700, 100)]
     samples += series("quantised-1%", [.01] * 5, times=(79, 150, 200, 300, 900))
     samples += series("too-short", [.2] * 4)
@@ -183,6 +203,27 @@ def test_no_completed_exhaustion_disclaims_accuracy_and_deduplicates_samples():
     assert ACCURACY_NOTICE in report["notices"]
     samples[0]["state"] = "ERROR"
     assert backtest(samples, now=1000)["invalid_samples"] == 1
+
+
+def test_backtest_uses_stored_reserve_to_distinguish_exhaustion(monkeypatch):
+    from pathlib import Path
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE observations (capture_seq INTEGER PRIMARY KEY, resource_pool_ref TEXT, "
+               "state TEXT, payload_json TEXT, observed_at TEXT, kind TEXT)")
+    for pool, final_reserve in (("positive", 1e-18), ("zero", 0)):
+        for time, remaining in zip([100, 200, 300, 400, 900], [.99, .98, .97, .96, final_reserve]):
+            payload = dict(remaining_fraction=remaining, window_started_at=0, resets_at=1000)
+            observed = datetime.fromtimestamp(time, timezone.utc).isoformat()
+            db.execute("INSERT INTO observations VALUES (NULL, ?, 'MEASURED', ?, ?, 'quota')",
+                       (pool, json.dumps(payload), observed))
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: db)
+    report = backtest(read_samples(Path("unused.db")), now=1000)
+    windows = {window["pool"]: window for window in report["windows"]}
+    assert windows["positive"]["exhausted"] is False
+    assert windows["positive"]["projection_states"] == {"insufficient": 4, "threat": 1}
+    assert windows["zero"]["exhausted"] is True
+    assert windows["zero"]["projection_states"] == {"insufficient": 4, "exhausted": 1}
 
 
 def test_read_only_store_and_json_cli(tmp_path, monkeypatch, capsys):

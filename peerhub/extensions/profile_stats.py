@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 import sqlite3
 from statistics import median
 import subprocess
@@ -15,6 +16,7 @@ from peerhub.core.connection import create_connection
 from peerhub.core.models import utc_now_iso
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors
+from peerhub.core.text import ANSI_ESCAPE
 from peerhub.extensions.adapters.common import limit_reason
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
@@ -317,6 +319,15 @@ def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
     return result
 
 
+def _catalog_slug(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    slug = ANSI_ESCAPE.sub("", value).strip()
+    if re.fullmatch(r"[a-z0-9][a-z0-9._:-]*", slug) and slug not in {"model", "slug", "id"}:
+        return slug
+    return None
+
+
 def installed_models(provider: str, workspace: Path) -> set[str] | None:
     try:
         command = real_command(provider, resolve_sys_dir())
@@ -325,19 +336,18 @@ def installed_models(provider: str, workspace: Path) -> set[str] | None:
         tail = ["debug", "models"] if provider == "cx" else ["models"]
         result = subprocess.run([*command, *tail], cwd=workspace, stdin=subprocess.DEVNULL, capture_output=True,
                                 timeout=15, encoding="utf-8", errors="replace", check=True)
+        stdout = ANSI_ESCAPE.sub("", result.stdout)
         if provider == "cx":
-            payload: object = json.JSONDecoder().raw_decode(result.stdout.lstrip())[0]
+            payload: object = json.JSONDecoder().raw_decode(stdout.lstrip())[0]
             entries: object = cast(dict[str, Any], payload).get("models") if isinstance(payload, dict) else None
             if not isinstance(entries, list):
                 return None
-            models: set[str] = set()
-            for entry in cast(list[object], entries):
-                slug: object = cast(dict[str, Any], entry).get("slug") if isinstance(entry, dict) else None
-                if isinstance(slug, str) and slug:
-                    models.add(slug)
+            raw_slugs = (cast(dict[str, object], entry).get("slug") for entry in cast(list[object], entries)
+                         if isinstance(entry, dict))
         else:
-            models = {slug.strip() for line in result.stdout.splitlines() for slug, tab, label in [line.partition("\t")]
-                      if tab and slug.strip() and label.strip()}
+            raw_slugs = (slug for line in stdout.splitlines() for slug, tab, label in [line.partition("\t")]
+                         if tab and label.strip())
+        models = {slug for raw in raw_slugs if (slug := _catalog_slug(raw)) is not None}
         return models or None  # an empty or unrecognized response is inconclusive
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
         return None

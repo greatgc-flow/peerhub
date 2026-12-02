@@ -27,7 +27,7 @@ binding into CLI flags; it does not contain model-selection policy.
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
 `peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model (agy log), not the effort. Each profile has an evidence card: `peerhub explain ag.<profile>`.
 
-The direct Argon profile `ag.argon` was retired in 0.30.1 after agy rejected its model. Choose `ag.neon` or `ag.carbon` explicitly for a replacement task. Orchestrator (Argon) is a separate vendor selection with fixed effort. The [live check](../model-profiles/live-check-2026-12-01.md) records the catalog and probe results. `ag.carbon` scored 100/100 on the hard benchmark at medium and high, taking about six minutes per task. Its G-pool draw was measured by quota drop.
+The opt-in `ag.hydrogen` profile uses Gemini 4 Hydrogen High for independent votes and reviews. The [live check](../model-profiles/live-check-2026-12-02.md) records the probe and benchmark results. `ag.carbon` scored 100/100 in a hard benchmark run at each of medium and high, taking about six minutes per run. Its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared
 pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Registry completeness does
 not integrate arbitrary model selections into monitor/readiness. Unverified pool
@@ -54,9 +54,10 @@ On 2026-11-23 at 20:15Z, the provider stopped reporting the separate Argon group
 and reset the Gemini weekly quota early. Three Argon Medium pings on 2026-11-24
 reduced the Gemini five-hour balance while the legacy bucket stayed absent.
 
-The catalog also lists Gemini 4 Carbon at low, medium and high, plus Orchestrator
-(Carbon). Their quota assignment is unverified. Use `peerhub profile list` to
-look up the exact slugs and pool evidence.
+The Gemini pool dropped across the two Gemini 4 Carbon Medium and High benchmark
+runs on 2026-11-29. The 3P pool held steady. The pool mappings for Carbon Low and
+Orchestrator (Carbon) are unverified. Use `peerhub profile list` for exact slugs and
+pool evidence.
 
 Configured pools omitted from a complete, successfully parsed usage report
 render as `n/a not reported (plan X)` (X is the reported plan or `unknown`).

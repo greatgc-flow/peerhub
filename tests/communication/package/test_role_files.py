@@ -60,3 +60,4 @@ def test_ag_effort_card_avoids_short_votes() -> None:
     card = profiles["ag.effort"]
     assert "short votes" in card["avoid_for"] and len(card["avoid_for"]) <= 80
     assert "cross-reviews" not in card["use_for"]
+    assert "docs/design/peer-efficiency-2026-11-29.md" in card["evidence"]

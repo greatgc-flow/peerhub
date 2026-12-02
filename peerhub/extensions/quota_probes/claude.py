@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, TypedDict
 
+from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
 from peerhub.extensions.observation_model import EvidenceState, account_text, valid_epoch_seconds
 from peerhub.extensions.quota_types import (
     EvidenceRef,
@@ -40,8 +41,10 @@ _MONTHS = {
 class ClaudeQuotaDict(TypedDict):
     label: str
     used_frac: float
+    remaining_frac: float
     reset_at: datetime
     window_hours: float
+    remaining_step: float | None
 
 
 def _parse_claude_usage_reset(text: str, now: Optional[datetime] = None) -> Optional[datetime]:
@@ -104,21 +107,18 @@ def _claude_usage_emit(section: str, used_pct: str | float, reset_text: str, now
     reset_at = _parse_claude_usage_reset(reset_text, now=now)
     if reset_at is None:
         return None
-    try:
-        if isinstance(used_pct, bool):
-            return None
-        pct = float(used_pct)
-        if not math.isfinite(pct) or not 0.0 <= pct <= 100.0:
-            return None
-        used_frac = pct / 100.0
-    except (TypeError, ValueError, OverflowError):
+    fractions = common.usage_fractions(used_pct)
+    if fractions is None:
         return None
+    used_frac, remaining_frac = fractions
     label, window_hours = spec
     return {
         "label": label,
         "used_frac": used_frac,
+        "remaining_frac": remaining_frac,
         "reset_at": reset_at,
         "window_hours": window_hours,
+        "remaining_step": WHOLE_PERCENT_STEP if isinstance(used_pct, str) and used_pct.isdecimal() else None,
     }
 
 # The line grammar matters: a percentage or reset after an unfamiliar heading
@@ -265,10 +265,11 @@ def poll_claude_usage(
 
         measurement = UsageMeasurement(
             quota_pool_scope=q["label"],
-            used_fraction=float(q["used_frac"]),
-            remaining_fraction=max(0.0, 1.0 - float(q["used_frac"])),
+            used_fraction=q["used_frac"],
+            remaining_fraction=q["remaining_frac"],
             window_started_at=window_started_at,
             resets_at=reset_at_ts,
+            remaining_step=q["remaining_step"],
         )
 
         evidence = EvidenceValue[UsageMeasurement](

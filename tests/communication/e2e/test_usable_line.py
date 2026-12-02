@@ -24,10 +24,10 @@ def test_usable_by_profile_reads_only_the_window(tmp_path: Path, monkeypatch) ->
 
 def test_usable_line_cuts_at_a_profile_boundary_and_names_failures() -> None:
     rows = [dict(profile="cx.effort", n=52, usable=51, failed=1, open=0, usable_pct=51 / 52 * 100, input_per_usable=1_900_000),
-            dict(profile="ag.argon", n=30, usable=28, failed=2, open=1, usable_pct=28 / 30 * 100, input_per_usable=25_400),
+            dict(profile="ag.neon", n=30, usable=28, failed=2, open=1, usable_pct=28 / 30 * 100, input_per_usable=25_400),
             dict(profile="ag.neon", n=1, usable=0, failed=0, open=1, usable_pct=None, input_per_usable=None)]
     line = usable_line(rows, width=200, unicode=False, hours=24)
-    assert line == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.argon 93% 2/30 25k"
+    assert line == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k"
     short = usable_line(rows, width=64, unicode=True, hours=24)
     assert short == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M · +1" and len(short) <= 64
     assert usable_line(rows[2:], width=80, unicode=True, hours=24) is None  # only an open ask: nothing finished

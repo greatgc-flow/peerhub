@@ -502,6 +502,8 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider=kind, kind="QUOTA"))
                 payload.update(remaining_fraction=measurement.remaining_fraction,
                                window_started_at=measurement.window_started_at, resets_at=measurement.resets_at)
+                if (step := getattr(measurement, "remaining_step", None)) is not None:
+                    payload["remaining_step"] = step
             elif state in (EvidenceState.ABSENT, EvidenceState.UNKNOWN):
                 pool_extra: dict[str, Any] = getattr(reading, "extra", None) or {}
                 scope, reason = pool_extra.get("pool_scope"), pool_extra.get("reason")

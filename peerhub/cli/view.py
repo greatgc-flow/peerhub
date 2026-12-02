@@ -15,6 +15,7 @@ from peerhub.cli.quota_format import (
     format_pool_pace,
     fraction_bar as bar,
     human_duration as human_duration,
+    left_step_legend,
 )
 from peerhub.core.quota_policy import format_pace
 from peerhub.core.text import strip_controls
@@ -45,6 +46,12 @@ def _eta(at: float, now: float, tz: tzinfo | None) -> str:
     return dt.strftime("%a %H:%M" if dated else "%H:%M")
 
 
+def _forecast_timing(at: float, now: float, *, short: bool = False) -> str:
+    if at < now:
+        return "past est."
+    return ("" if short else "in ") + _forecast_duration(at - now)
+
+
 def _forecast(row: QuotaRow, now: float, tz: tzinfo | None, short: bool) -> str:
     if row.na:
         return "- n/a"
@@ -54,12 +61,8 @@ def _forecast(row: QuotaRow, now: float, tz: tzinfo | None, short: bool) -> str:
     if state == "threat":
         at = row.exhaustion_at
         assert at is not None
-        clock, left = _eta(at, now, tz), _forecast_duration(max(0, at - now))
-        if short:
-            clock = _local(at, tz).strftime("%a %H:%M" if _local(at, tz).date() != _local(now, tz).date() else "%H:%M")
-            text = f"{glyph} exh {clock} ({left})"
-        else:
-            text = f"{glyph} exhausts {clock} (in {left})"
+        verb = "exh" if short else "exhausts"
+        text = f"{glyph} {verb} {_eta(at, now, tz)} ({_forecast_timing(at, now, short=short)})"
     else:
         text = glyph + " " + {"unknown": "unknown", "stale": "stale", "expired": "expired", "exhausted": "exhausted",
                               "insufficient": "not enough data", "on_pace": "on pace"}[state]
@@ -82,7 +85,7 @@ def _quota_table(rows: list[QuotaRow], width: int, *,
     pool_w = max(5, max((visible_len(r.pool) for r in rows), default=5))
     reset_w = max(5, max((visible_len("-" if r.na else human_duration(r.left)) for r in rows), default=5))
     fresh_w = max(5, max((visible_len(_badge(r)) for r in rows), default=5))
-    left_w = max(4, max((len(format_left_percent(r.left_fraction, min_decimals=0))
+    left_w = max(4, max((len(format_left_percent(r.left_fraction))
                          for r in rows if r.left_fraction is not None and not r.na), default=0))
     def prefix(peer: str, pool: str, usage: str, left: str, pace: str, reset: str) -> str:
         return (pad_cell(peer, peer_w) + " " + pad_cell(pool, pool_w) + " " +
@@ -93,7 +96,7 @@ def _quota_table(rows: list[QuotaRow], width: int, *,
     out = [head]
     for row in rows:
         body = "-" * cells if row.na else bar(row.left_fraction, cells, False)
-        left = "-" if row.na else ("?" if row.left_fraction is None else format_left_percent(row.left_fraction, min_decimals=0))
+        left = "-" if row.na else ("?" if row.left_fraction is None else format_left_percent(row.left_fraction))
         pace = "-" if row.na else ("?" if row.diff is None else format_pace(row.diff))
         reset = "-" if row.na else human_duration(row.left)
         lead = prefix(row.peer, row.pool, f"[{body}]", left, pace, reset)
@@ -110,7 +113,7 @@ PLAN_EARLY_TAG = "!early"
 
 
 def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> str:
-    left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode, min_decimals=0)
+    left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode)
     pace = format_pool_pace(health["pace_pt"], unicode=unicode)
     exh, reset = health["exhaust_in_seconds"], health["reset_in_seconds"]
     exh_text, _, reset_text = format_exhaust_reset(health, unicode=unicode).partition("/")
@@ -150,6 +153,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         collapsed[EXCLUDED_LABEL] = bans
     observed: set[tuple[str, str]] = set()
     caveats: dict[str, list[str]] = {}
+    displayed_steps: list[tuple[str, float]] = []
     for subject, row, health in all_pools:
         if peers and subject not in peers:
             continue
@@ -158,6 +162,11 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         observed.update((name, pool) for name in names)
         group = plan_group(row, excluded)
         label = f"{peer} {pool}"
+        effective_left = health["left_pct"]
+        step = health["remaining_step"]
+        if step is not None and effective_left is not None and (
+                group in {"eligible", "rest"} or (group == "blocked" and effective_left == 0)):
+            displayed_steps.append((pool, step))
         if group == EXCLUDED_LABEL:
             if peer not in collapsed.setdefault(group, []):
                 collapsed[group].append(peer)
@@ -170,13 +179,13 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
                 refresh.setdefault(group, set()).add(plan_pool_kind(row))
             parent = strip_controls(row["limited_by"]).rsplit(":", 1)[-1] if row["limited_by"] else None
             if group == "blocked":
+                zero = format_left_percent(0)
                 if parent and row["binding"] == parent and health["left_pct"] == 0:
-                    label += " LEFT 0%"
+                    label += f" LEFT {zero}"
                 else:
-                    label += f" ({strip_controls(row['reason'])}" + (", LEFT 0%)" if health["left_pct"] == 0 else ")")
+                    label += f" ({strip_controls(row['reason'])}" + (f", LEFT {zero})" if health["left_pct"] == 0 else ")")
             if group == "rest":
-                effective_left = health["left_pct"]
-                label += " " + (format_left_percent(effective_left / 100, min_decimals=0) if effective_left is not None else "LEFT unknown")
+                label += " " + (format_left_percent(effective_left / 100) if effective_left is not None else "LEFT unknown")
                 if row["binding"] not in (pool, parent):
                     label += f" (gate: {row['binding']})"
                 if row["fast"]:
@@ -238,6 +247,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
             lines.append(f"  {name} {text}")
     if not all_pools:
         lines.append(f"quota evidence unavailable: {report.error}" if report.error else "no quota evidence")
+    lines.extend(line for legend in left_step_legend(displayed_steps) for line in _wrap(legend, width))
     if load is not None:
         load_line = format_load(load, for_plan=True)
         if not separate_observation_store:
@@ -381,7 +391,7 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         alert = "Threats: No threats"
     if first is not None and earliest_at is not None:
         alert = (f"Threats: {len(threats)} threat{'s' if len(threats) != 1 else ''} - earliest {first.peer}/{first.pool} {_eta(earliest_at, report.read_at, tz)} "
-                 f"(in {_forecast_duration(max(0, earliest_at - report.read_at))})")
+                 f"({_forecast_timing(earliest_at, report.read_at)})")
         others = ", ".join(f"{r.peer}/{r.pool}" for r in threats if r is not first)
         if others:
             alert += "; " + others

@@ -99,7 +99,7 @@ def peers_frame() -> dict[str, Any]:
                             },
                             "profile": {
                                 "profile": "ag.effort",
-                                "model": "gemini-3.8-flash-med",
+                                "model": "gemini-4-neon-medium",
                                 "source": "packaged",
                             },
                             "session": None,
@@ -193,7 +193,7 @@ def test_2_renderer_prints_one_block_per_peer_with_4_links(peers_frame):
 
     # ag block: quota unknown (doc does not establish unlim) -> profile/model [pkg] -> latest session none -> context unknown
     assert "ag" in rendered
-    assert re.search(r"ag\s+quota:\s*unknown.*->\s*ag\.effort/gemini-3\.8-flash-med\s*\[packaged default\]", rendered)
+    assert re.search(r"ag\s+quota:\s*unknown.*->\s*ag\.effort/gemini-4-neon-medium\s*\[packaged default\]", rendered)
     assert re.search(r"->\s*latest session:\s*none", rendered)
 
     # Only peers present in snapshot are rendered: when filtering to only cx
@@ -451,7 +451,7 @@ def test_rework_3_stale_or_doc_quota_renders_stale_or_unknown_never_unlim_doc(pe
         {
             "peer_id": "ag",
             "quota": {"pool_ref": "unlim", "source": "doc", "state": "STALE", "age_seconds": 3600.0},
-            "profile": {"name": "ag.effort/gemini-3.8-flash-med", "source": "packaged"},
+            "profile": {"name": "ag.effort/gemini-4-neon-medium", "source": "packaged"},
             "session": None,
             "context": None,
         }
@@ -465,7 +465,7 @@ def test_rework_3_stale_or_doc_quota_renders_stale_or_unknown_never_unlim_doc(pe
         {
             "peer_id": "ag",
             "quota": {"pool_ref": "doc-cap", "source": "doc", "state": "MEASURED", "percent": None},
-            "profile": {"name": "ag.effort/gemini-3.8-flash-med", "source": "packaged"},
+            "profile": {"name": "ag.effort/gemini-4-neon-medium", "source": "packaged"},
             "session": None,
             "context": None,
         }

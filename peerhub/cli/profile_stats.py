@@ -126,7 +126,7 @@ def _usable_parts(rows: list[dict[str, Any]], *, causes: bool = True) -> list[st
 
 
 def usable_line(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> str | None:
-    """`usable 24h (failed/asks, in/ok): ag.argon 90% 1/10 (quota) 25k · ...` in at most `width` cells. The failed
+    """`usable 24h (failed/asks, in/ok): ag.neon 90% 1/10 (quota) 25k · ...` in at most `width` cells. The failed
     causes go first, then whole profiles from the end with an omitted count; None when nothing finished or not even
     the count fits."""
     sep = " · " if unicode else " | "

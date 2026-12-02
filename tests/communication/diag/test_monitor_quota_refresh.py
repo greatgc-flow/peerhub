@@ -16,7 +16,7 @@ from peerhub.extensions.diag_quota import format_quota_table
 from peerhub.cli.quota_format import format_left_percent
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_NOTICE_AGE_SECONDS
 
-LEFT_72 = format_left_percent(.72)  # the monitor shows remaining quota with LEFT_DECIMALS places
+LEFT_72 = format_left_percent(.72)
 
 
 def _reading(age, **fields):

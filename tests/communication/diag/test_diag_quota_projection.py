@@ -96,3 +96,19 @@ def test_weekly_cap_compares_unrounded_reserves(monkeypatch):
     assert child["derived"]["used_fraction"] == 1 - .10002
     assert child["window"]["resets_at"] == 2000
     assert child["effective"] == {"remaining_fraction": .10001, "resets_at": 1000, "limited_by": parent_ref}
+
+
+def test_quota_json_omits_derived_full_use_for_a_positive_reserve(monkeypatch):
+    from tests.communication.diag.test_diag_plan_339 import HOUR, NOW, _item, _report
+
+    items = [_item("cx", pool, left, span=5 * HOUR, elapsed=2 * HOUR)
+             for pool, left in (("X-5H", 1e-18), ("X-7D", 0))]
+    for item in items:
+        item["source"] = "fixture"
+    monkeypatch.setattr(diag_quota.ReadonlyDiag, "render", lambda *args, **kwargs: _report(*items))
+    report = json.loads(json.dumps(diag_quota.quota_report(__file__, read_at=NOW)))
+    positive, zero = [pool["items"][0] for pool in report["pools"]]
+    assert positive["measurements"]["remaining_fraction"] == 1e-18
+    assert "used_fraction" not in positive["derived"] and positive["projection"]["state"] == "threat"
+    assert zero["measurements"]["remaining_fraction"] == 0
+    assert zero["derived"]["used_fraction"] == 1.0 and zero["projection"]["state"] == "exhausted"

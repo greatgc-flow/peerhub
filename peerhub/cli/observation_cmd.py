@@ -29,7 +29,7 @@ def register_observation_parser(subparsers: Subparsers) -> None:
 def _format_refresh_text(result: dict[str, Any], *, now: float | None = None) -> str:
     import time
 
-    from peerhub.cli.quota_format import format_percent, human_duration
+    from peerhub.cli.quota_format import format_left_percent, human_duration
     from peerhub.extensions.observation_model import instant_us
 
     now_us = round((time.time() if now is None else now) * 1_000_000)
@@ -43,7 +43,7 @@ def _format_refresh_text(result: dict[str, Any], *, now: float | None = None) ->
         state = obs.get("state") or "UNKNOWN"
         payload = as_dict(obs.get("payload"))
         rem = payload.get("remaining_fraction") if state == "MEASURED" else None
-        left = format_percent(float(rem)) if isinstance(rem, (int, float)) and not isinstance(rem, bool) and 0 <= rem <= 1 else "-"
+        left = format_left_percent(rem) if isinstance(rem, (int, float)) and not isinstance(rem, bool) and 0 <= rem <= 1 else "-"
         obs_at = obs.get("observed_at")
         if isinstance(obs_at, str) and obs_at:
             try:

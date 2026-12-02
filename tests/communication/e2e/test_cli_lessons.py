@@ -411,6 +411,12 @@ def test_lessons_generation_drift():
     assert Path("docs/lessons.md").read_text(encoding="utf-8") == render_lessons_reference()
 
 
+def test_parallel_quota_lesson_names_the_decision_order():
+    (lesson,) = [lesson for lesson in load_lessons() if lesson["id"] == "parallel-quota"]
+    assert lesson["title"] == "Size parallel work: policy, freshness, task fit, then PACE"
+    assert lesson["updated"] == "0.30.2"
+
+
 def test_monitor_view_explains_guide_trailer_and_matches_reference(capsys):
     assert main(["explain", "monitor-view", "--json"]) == 0
     (lesson,) = json.loads(capsys.readouterr().out)["lessons"]

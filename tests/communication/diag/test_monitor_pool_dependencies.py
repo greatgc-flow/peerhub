@@ -214,7 +214,7 @@ def test_a_second_peer_reporting_the_same_parent_keeps_the_strictest_reading(ord
     observations.insert(0 if order == "strict_last" else 1, loose)
     screen = mv.render_grouped_frame(frame, view="rich", expand=True, width=160)
     assert all("blocked" in row.split() for row in pool_rows(screen, "F-7D"))
-    # cc2's 80.0% widens the LEFT column, so the bar may be a cell shorter; every other fact is the same
+    # cc2's 80% widens the LEFT column, so the bar may be a cell shorter; every other fact is the same
     assert without_bar(pool_rows(screen, "F-7D")[0]) == without_bar(pool_rows(base, "F-7D")[0])
 
 

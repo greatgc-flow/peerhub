@@ -26,7 +26,6 @@ from peerhub.cli.quota_format import (
     format_left_percent,
     format_pool_left,
     format_pool_pace,
-    LEFT_DECIMALS,
     EIGHTHS,
     missing_pool_fact,
     pool_duration,
@@ -167,7 +166,7 @@ def na_reason(row: dict[str, Any], reason: str) -> str:
 POOLS_USE_FIRST_ASCENDING = True
 
 
-def _has_value(row: dict[str, Any]) -> bool:
+def has_pool_value(row: dict[str, Any]) -> bool:
     return row["state"] not in {QUOTA_NA, "?", "reset"} and finite_number(row["remaining"]) is not None
 
 
@@ -175,7 +174,7 @@ def display_min_quota(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Line 1's `min quota` from the rows POOLS draws (P9): the lowest 7-day pool that has a percent at the time of
     this redraw, with the state the table shows. The rule is monitor_quota.min_quota's."""
     weekly = [(float(row["remaining"]) * 100, f"{row['peer']} {row['pool']}", row) for row in rows
-              if str(row["pool"]).rpartition("-")[1:] == ("-", "7D") and _has_value(row)]
+              if str(row["pool"]).rpartition("-")[1:] == ("-", "7D") and has_pool_value(row)]
     if not weekly:
         return None
     left, name, row = min(weekly, key=lambda item: item[:2])
@@ -256,7 +255,7 @@ def limit_pool_rows(ordered: list[tuple[dict[str, Any], int]], cap: int) -> list
         short = parse_window(str(row["pool"]))[0] < WEEK_SECONDS
         if parents and short and row["state"] not in {QUOTA_NA, "low", "out"}:
             parent = parents[-1]
-            tighter = _has_value(row) and _has_value(parent) and row["remaining"] < parent["remaining"]
+            tighter = has_pool_value(row) and has_pool_value(parent) and row["remaining"] < parent["remaining"]
             (preferred if tighter else deferred).append(index)
         else:
             preferred.append(index)
@@ -284,7 +283,7 @@ def format_exhaust_margin(margin: float | None, *, unicode: bool = True) -> str:
 def _pool_bar(row: dict[str, Any], cells: int, unicode: bool, child: bool = False) -> str:
     facts: PoolHealth = row["health"]
     even_left = facts["even_left_pct"]
-    remaining = row["remaining"] if _has_value(row) else None
+    remaining = row["remaining"] if has_pool_value(row) else None
     return _bar_quota(remaining, cells, unicode, None if even_left is None else even_left / 100, child=child, fine=True)[1:-1]
 
 
@@ -316,7 +315,7 @@ def _pool_dependency(row: dict[str, Any]) -> str:
         return f"needs {parent}"
     note = f"{parent} out" if row["state"] == "blocked" else f"limited by {parent}"
     own = facts["own_left_pct"]
-    return note if own is None else f"{note} (own {format_left_percent(own / 100, min_decimals=0)})"
+    return note if own is None else f"{note} (own {format_left_percent(own / 100)})"
 
 
 def _pool_left_value_width(cell: str) -> int:
@@ -332,7 +331,7 @@ def _pool_cells(row: dict[str, Any], unicode: bool, glyph: bool, guide_url: str 
     cells: tuple[str, ...] = (
         f"{glyphs.get(state, glyphs['aged'])} {state_text}" if glyph else state_text,
         "",
-        format_pool_left(facts, age, unicode=unicode, decimals=LEFT_DECIMALS),
+        format_pool_left(facts, age, unicode=unicode),
         format_pool_pace(facts["pace_pt"], unicode=unicode) + ("!" if facts["pace_band"] == "rest" else ""),
         format_exhaust_margin(facts["exhaust_margin_seconds"], unicode=unicode),
         format_exhaust_reset(facts, unicode=unicode),

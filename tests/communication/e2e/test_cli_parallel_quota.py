@@ -39,7 +39,7 @@ def test_topic_exists_and_is_named_by_the_guide(capsys):
 
 def test_topic_points_to_the_wave_procedure():
     text = _text()
-    assert text.startswith("Rank eligible pools by 7D PACE for parallel work")
+    assert text.startswith("Size parallel work: policy, freshness, task fit, then PACE")
     assert "Negative PACE means behind even burn" in text
     steps = ["peerhub diag --plan", "workspace policy", "check freshness", "fit the task", "lowest 7D PACE",
              "--max-parallel", "read the plan after each wave",
@@ -54,9 +54,9 @@ def test_docs_match_the_pool_order_and_resource_thresholds():
     assert "--max-parallel n" in text
     text = _batch_guide()
     assert "watch G-5H after each wave" in text
-    for word in ("spend", "hold", "rest", "blocked", "stale", "under 5%"):
+    for word in ("spend", "hold", "rest", "blocked", "stale"):
         assert word in text
-    assert "5H only gates" in text
+    assert "short windows that can gate it" in text
 
 
 def test_batch_guide_names_the_cost_rules():
@@ -130,7 +130,7 @@ def test_help_start_line_and_batch_doc_point_to_the_one_recipe(capsys):
     doc = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")
     section_h = doc[doc.index("**H. Balancing rule**"):doc.index("**I. Concurrency**")]
     assert f"peerhub explain {TOPIC}" in section_h
-    section_j = doc[doc.index("### Rank eligible pools by 7D PACE for parallel work"):]
+    section_j = doc[doc.index("### Size a parallel wave"):]
     assert "peerhub observation refresh" in section_j.split("5. After each wave")[1]
 
 
@@ -145,11 +145,12 @@ def test_batch_guide_says_the_json_rows_name_their_profiles():
     assert "--json" in text and "profiles" in text and "`load` object" in text
 
 
-def test_section_h_and_j_say_which_ranking_each_one_is_for():
+def test_batch_guidance_points_to_plan_policy_and_leaves_selection_to_the_caller():
     doc = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")
     h = doc[doc.index("**H. Balancing rule**"):doc.index("**I. Concurrency**")]
-    j = doc[doc.index("### Rank eligible pools by 7D PACE for parallel work"):]
-    assert "wave" in h and "lowest 7D PACE" in h
+    j = doc[doc.index("### Size a parallel wave"):]
+    assert all(word in h for word in ("peerhub diag --plan", "PLAN_SPEND_PACE_PT", "PLAN_REST_PACE_PT", "quota_policy.py"))
+    assert "under 5%" not in h + j and "max(days_to_reset" not in h + j
     assert "Compare PACE among candidates that fit the task" in j and "freshness" in j
 
 

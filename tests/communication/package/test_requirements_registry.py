@@ -54,3 +54,14 @@ def test_owner_requirements_keep_their_wording() -> None:
     for requirement_id, text in frozen.items():
         assert rows.get(requirement_id) == text, (
             f"{requirement_id} is an owner requirement; keep its wording or get the owner's approval first")
+
+
+def test_quota_precision_and_profile_evidence_requirements_are_consolidated() -> None:
+    registry = (ROOT / "docs/requirements.md").read_text(encoding="utf-8")
+    ids = set(re.findall(r"^\| (R[\w-]+) \|", registry, flags=re.MULTILINE))
+    assert {"R-view-only-rounding", "R-left-step", "R-profile-card-evidence", "R-model-ping-evidence"} <= ids
+    assert ids.isdisjoint({
+        "R-provider-decimal-reserve", "R-pace-threshold-precision", "R-quota-report-observed-exhaustion",
+        "R-hydrogen-profile", "R-live-profile-check-dates", "R-codex-card-provenance",
+        "R-gemini-pool-family", "R-carbon-pool-evidence", "R-batch-plan-guidance",
+    })

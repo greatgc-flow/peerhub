@@ -1,9 +1,12 @@
-"""0.29.2 monitor visuals: one-decimal LEFT, finer bars, the usable line, a denser expand view."""
+"""Monitor visuals: compact LEFT, finer bars, the usable line and a denser expand view."""
 from __future__ import annotations
 
 from copy import deepcopy
 
+import pytest
+
 from peerhub.cli import monitor_format
+from peerhub.cli.monitor_leads_view import compact_leads, plain_leads, rich_leads
 from peerhub.cli.monitor_recent_view import _recent_expand_lines  # pyright: ignore[reportPrivateUsage]
 from peerhub.cli.monitor_sections import group_lines
 from peerhub.cli.monitor_view import render_grouped_frame
@@ -11,16 +14,82 @@ from peerhub.cli.quota_format import BAR_CELLS, EIGHTHS, format_left_percent, qu
 from tests.communication.diag.test_monitor_plain_golden import empty_payload, full_payload
 
 USABLE = [dict(profile="cx.effort", n=52, usable=51, failed=1, open=0, usable_pct=51 / 52 * 100, input_per_usable=1_900_000),
-          dict(profile="ag.argon", n=30, usable=28, failed=2, open=0, usable_pct=28 / 30 * 100, input_per_usable=25_400)]
+          dict(profile="ag.neon", n=30, usable=28, failed=2, open=0, usable_pct=28 / 30 * 100, input_per_usable=25_400)]
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_both_lead_layouts_survive_oversized_context_counts(expand):
+    data = {"leads": [{"label": "lead", "session": {
+        "state": "busy", "context_tokens": 10**400, "context_window": 10**400, "context_pct": 100.0,
+    }}]}
+    if expand:
+        lines = plain_leads(data, 0, 120, False, None)
+        assert any("lead" in row and "busy" in row for row in lines)
+        assert any("ctx 100%!" in row for row in lines)
+        assert any("100%!" in row for row in rich_leads(data, 0, 120, False, False, None))
+    else:
+        lines, count = compact_leads({"activity": {"data": data}}, 0, 120, False)
+        assert count == 1 and lines and any("lead" in row and "ctx 100%!" in row for row in lines)
 
 
 def test_left_uses_up_to_two_decimals_and_preserves_tiny_positive_reserves() -> None:
-    assert [format_left_percent(value) for value in (0, 0.0004, 0.001, 0.1208, 0.99, 1)] == [
-        "0.0%", "0.04%", "0.1%", "12.08%", "99.0%", "100.0%"]
-    assert format_left_percent(0.1208, min_decimals=0) == "12.08%"
-    assert format_left_percent(0.12, min_decimals=0) == "12%"
-    assert format_left_percent(0.000001, min_decimals=0) == "<0.01%"
-    assert format_left_percent(0.0, min_decimals=0) == "0%"
+    assert [format_left_percent(value) for value in (0, -0.0, 1e-18, 0.0004, 0.001, 0.86836, 0.97, 1)] == [
+        "0%", "0%", "<0.01%", "0.04%", "0.1%", "86.84%", "97%", "100%"]
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_monitor_left_step_legend_names_each_displayed_pool_once(expand):
+    from tests.communication.diag.test_monitor_activity_view import pool
+    from tests.communication.diag.test_monitor_plain_golden import quiet_payload
+
+    payload = quiet_payload()
+    observations = payload["groups"]["capacity"]["data"]["observations"]
+    for reading in observations:
+        reading["last_measurements"]["remaining_step"] = 0.01
+    observations.append(pool("ag", "G-7D", 0.86836))
+    screen = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=expand)
+    assert screen.count("LEFT step 1%: C-7D, X-7D") == 1
+    assert "63%" in screen and "63.0%" not in screen
+    assert "86.84%" in screen
+    for reading in observations:
+        reading["last_measurements"].pop("remaining_step", None)
+    assert "LEFT step" not in render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=expand)
+
+
+@pytest.mark.parametrize("expand", [False, True])
+@pytest.mark.parametrize("width,shows_left", [(18, False), (60, True)])
+def test_monitor_step_legend_yields_with_pool_notes(expand, width, shows_left):
+    from tests.communication.diag.test_monitor_plain_golden import quiet_payload
+
+    payload = quiet_payload()
+    for reading in payload["groups"]["capacity"]["data"]["observations"]:
+        reading["last_measurements"]["remaining_step"] = .01
+    screen = render_grouped_frame(payload, view="plain", unicode=False, width=width, expand=expand)
+    heading = next(line for line in screen.splitlines() if line.startswith("POOLS"))
+    assert ("LEFT" in heading) == shows_left
+    assert "LEFT step" not in screen
+    assert all(len(line) < width for line in screen.splitlines())
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_monitor_drops_step_legend_when_its_only_row_is_popped(expand):
+    from tests.communication.diag.test_diag_plan_339 import DAY, HOUR, _item
+    from tests.communication.diag.test_monitor_pool_health import frame, pool_cells
+
+    readings = [_item("ag", pool, .7, span=7 * DAY, elapsed=HOUR)
+                for pool in ("A-7D", "B-7D", "G-7D", "3P-7D", "Q-7D")]
+    quota = _item("cx", "X-7D", .6, span=7 * DAY, elapsed=HOUR)
+    quota["payload"]["remaining_step"] = .01
+    payload = frame(*readings, quota)
+    options = {"view": "plain", "unicode": False, "width": 120, "expand": expand}
+    short = render_grouped_frame(payload, height=10, **options)
+    assert "LEFT" in next(line for line in short.splitlines() if line.startswith("POOLS "))
+    assert not pool_cells(short, "X-7D")
+    assert "LEFT step" not in short
+    assert len(short.splitlines()) <= 9
+    full = render_grouped_frame(payload, **options)
+    assert any("X-7D" in line and "60%" in line for line in full.splitlines())
+    assert "LEFT step 1%: X-7D" in full
 
 
 def test_parent_bar_resolves_eighths_child_and_plain_keep_whole_cells() -> None:
@@ -38,7 +107,7 @@ def test_both_views_show_the_usable_line_under_recent() -> None:
         payload["_usable_rows"] = deepcopy(USABLE)
         lines = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=expand).splitlines()
         recent = next(index for index, line in enumerate(lines) if line.startswith("RECENT"))
-        assert lines[recent + 1] == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.argon 93% 2/30 25k", expand
+        assert lines[recent + 1] == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k", expand
         assert not any(line.startswith("usable 24h") for line in
                        render_grouped_frame(deepcopy(make()), view="plain", unicode=False, width=120,
                                             expand=expand).splitlines())  # no rows, no line

@@ -252,7 +252,9 @@ def _scrub_payload(kind: object, payload: object) -> dict[str, object]:
     if kind == "activity":
         return _payload_fields(p, ("operation_elapsed_seconds", "status", "certainty", "record_id", "reason", "condition"))
     if kind in ("quota", "rate_limit"):
-        return _payload_fields(p, ("remaining_fraction", "window_started_at", "resets_at", "evidence_ref", "condition", "reason", "consumed_tokens", "num_turns", "error_type", "requests_per_minute", "tokens_per_minute", "window_seconds"))
+        return _payload_fields(p, ("remaining_fraction", "remaining_step", "window_started_at", "resets_at", "reset_in_seconds",
+                                   "evidence_ref", "condition", "reason", "consumed_tokens", "num_turns", "error_type",
+                                   "requests_per_minute", "tokens_per_minute", "window_seconds"))
     if kind in ("reachability", "cli_version", "runtime_capability", "session", "execution_failure"):
         return _payload_fields(p, ("condition", "reason", "evidence_ref", "ok", "version", "status", "error_type"))
     return {}
@@ -286,7 +288,7 @@ def _serialize_obs_item(item: object, read_at: float) -> dict[str, object]:
     obs["payload"] = _scrub_payload(kind, it.get("payload"))
     if kind in ("quota", "rate_limit"):
         basis = obs
-        relative = it.get("reset_in_seconds")
+        relative = as_object(obs["payload"]).get("reset_in_seconds", it.get("reset_in_seconds"))
         payload_obj = obs.get("payload")
         if isinstance(relative, (int, float)) and isinstance(payload_obj, dict) and obs.get("observed_at"):
             payload = cast(dict[str, Any], payload_obj)
@@ -546,9 +548,13 @@ def plan_pools(report: DiagnosticReport, *,
     for r, left, _, _ in own:
         facts = healths[r.ref]
         reset = None if facts["state"] == "n/a" else facts["reset_in_seconds"]
-        out.append({"peer": r.peer, "pool": r.pool, "resource_pool_ref": r.ref, "left_pct": left,
-                    "resets_in_seconds": reset, "target_pct_per_hour": plan_budget(left, reset),
-                    "pace_pt": facts["pace_pt"], "forecast": facts["forecast"]})
+        row: dict[str, object] = {"peer": r.peer, "pool": r.pool, "resource_pool_ref": r.ref, "left_pct": left,
+                                  "resets_in_seconds": reset, "target_pct_per_hour": plan_budget(left, reset),
+                                  "pace_pt": facts["pace_pt"], "forecast": facts["forecast"]}
+        step = facts["remaining_step"]
+        if step is not None:
+            row["remaining_step"] = step
+        out.append(row)
     # Display chooses one reading per pool. A fresh zero from any reporter can still gate that account.
     exhausted = {entry[0].ref: entry for entry in own if healths[entry[0].ref]["state"] == "out"}
     for item in items:
@@ -578,9 +584,12 @@ def plan_pools(report: DiagnosticReport, *,
             exhaust_margin_seconds=facts["exhaust_margin_seconds"],
             exhaust_before_reset=facts["exhaust_before_reset"], stale=facts["stale"],
             limited_by=facts["limited_by"], own_left_pct=facts["own_left_pct"],
+            effective_left_pct=facts["left_pct"],
             health={"state": facts["state"], "pace_band": facts["pace_band"], "reserve": facts["reserve"],
                     "effective_pace_pt": facts["pace_pt"], "effective_reset_in_seconds": facts["reset_in_seconds"]},
         )
+        if facts["remaining_step"] is not None:
+            row["effective_remaining_step"] = facts["remaining_step"]
         if profiles_by_pool is not None:
             row["profiles"] = consumers[r.ref]
         result.append((r.subject_ref, row, facts))

@@ -8,6 +8,36 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-02
+
+- Render oversized lead context counts safely in compact and expanded monitor.
+- Base measured quota exhaustion on the observed reserve, preserving positive values below display precision.
+- Match whole agy model tokens in model pings and report skipped API profiles once.
+- Report empty and header-only installed model catalogs as UNKNOWN.
+- Use one unpadded LEFT format in text and preserve quota precision in JSON.
+- Capture whole-percent quota resolution for Claude and Codex, expose it in plan JSON, and label it in plan text and monitor.
+- Add opt-in `ag.hydrogen` with an unverified G-pool mapping and archive its hard benchmark reply.
+- Refresh verified CLI profile dates and versions from the 2026-12-02 pings and record the unavailable `ag.deepthink` ping.
+- Cite the evidence for short-vote guidance on `ag.effort` and name the tested model versions on the Codex cards.
+- Label the G quota family `gemini` and refresh monitor examples and fixtures.
+- Rename the parallel-quota lesson to reflect decision order and point batch guidance to the named plan thresholds.
+- Align adapter and command documentation with the Carbon pool evidence, UNKNOWN catalog status and JSON precision.
+- Compute Claude and Codex reserves from decimal percentages before float conversion.
+- Expose effective LEFT and its reporting step in plan JSON, and attribute capped readings to their source in text.
+- Wrap the monitor's LEFT step legend within the frame's width and height budget.
+- Compare PACE to plan thresholds at full precision.
+- Require explicit, unambiguous agy model selection evidence for a passing model ping.
+- Validate agy catalog slugs before treating catalog evidence as measured.
+- Use the stored reserve to distinguish exhaustion from tiny positive quota in reports and backtests.
+- List quota reporting steps by displayed pool and update the legend as the monitor frame shrinks.
+- Preserve reported quota steps and relative resets in dashboard JSON.
+- Omit derived full usage for positive reserves, label elapsed estimates in bare diag, and keep report decisions and JSON metrics unrounded.
+- Show the capped context percentage in expanded monitor when context counts cannot be displayed.
+- Skip profiles without pinned models in model pings and fail explicit selections with zero runnable targets.
+- Normalize catalog slugs and ignore headers, separator rows and blank entries.
+- Align retained-measurement tests with the unpadded LEFT format.
+- Consolidate quota precision and profile evidence requirements while preserving their regression pins.
+
 ## [0.30.1] - 2026-12-01
 
 ### Changed

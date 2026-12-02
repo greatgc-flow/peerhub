@@ -160,10 +160,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a6 A group read failed or model facts need a recheck.
 - Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422
 
-## Rank eligible pools by 7D PACE for parallel work (`parallel-quota`)
+## Size parallel work: policy, freshness, task fit, then PACE (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
-- Updated: 0.30.0
+- Updated: 0.30.2
 - Keywords: parallel, lane, lanes, brief, handoff, quota, pace, pools, batch, loop, distribute, minimal, ram, free, memory, slots, load, diag, plan, resource, resources, 429, reset, stream, pool, flash, workers, capacity, cx, ag, cc, consolidated, draft, timer, sleep, concurrency, balance, cancel, manifest, cost, side-effects, reuse, resume, session, context, tokens, vote
 - Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
 - Fix: Read peerhub diag --plan. Apply workspace policy, check freshness and choose profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first. Negative PACE means behind even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from the load line, which includes active asks from other sessions. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.

@@ -6,9 +6,11 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, cast
 
+from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
 from peerhub.extensions.observation_model import EvidenceState, NOT_REPORTED_REASON, account_text
 from peerhub.extensions.quota_types import (
     EvidenceRef,
@@ -157,8 +159,8 @@ def poll_codex_usage(
                 if line is None:
                     return None
                 try:
-                    raw: object = json.loads(str(line))
-                except (json.JSONDecodeError, ValueError):
+                    raw: object = json.loads(line, parse_float=Decimal)
+                except (ValueError, InvalidOperation):
                     continue
                 if not isinstance(raw, dict):
                     continue
@@ -250,18 +252,11 @@ def poll_codex_usage(
                 continue
 
             used_val: object | None = q_limit.get("usedPercent")
-            if used_val is None:
+            fractions = common.usage_fractions(used_val) if isinstance(used_val, (str, int, Decimal)) else None
+            if fractions is None:
                 malformed = True
-                continue  # absent usage is never manufactured as zero
-            try:
-                used = float(str(used_val))
-            except (ValueError, TypeError):
-                malformed = True
-                continue
-            if not math.isfinite(used) or not 0 <= used <= 100:
-                malformed = True
-                continue
-            used_frac = used / 100.0
+                continue  # absent or invalid usage is never manufactured as zero
+            used_frac, remaining_frac = fractions
 
             resets_at: object | None = q_limit.get("resetsAt")
             if resets_at is None:
@@ -269,7 +264,7 @@ def poll_codex_usage(
                 continue
 
             reset_at_ts = None
-            is_numeric = isinstance(resets_at, (int, float))
+            is_numeric = isinstance(resets_at, (int, Decimal))
             if not is_numeric and isinstance(resets_at, str):
                 try:
                     float(resets_at.strip())
@@ -301,10 +296,11 @@ def poll_codex_usage(
 
             measurement = UsageMeasurement(
                 quota_pool_scope=label,
-                used_fraction=float(used_frac),
-                remaining_fraction=max(0.0, 1.0 - float(used_frac)),
+                used_fraction=used_frac,
+                remaining_fraction=remaining_frac,
                 window_started_at=window_started_at,
                 resets_at=reset_at_ts,
+                remaining_step=WHOLE_PERCENT_STEP if type(used_val) is int else None,
             )
 
             evidence = EvidenceValue[UsageMeasurement](

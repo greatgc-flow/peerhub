@@ -6,7 +6,7 @@ import math
 from collections.abc import Mapping
 from typing import Literal, TypedDict, cast
 
-from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PACE_BAND_ROUNDING_DIGITS, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
+from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
 from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON
 from peerhub.extensions.quota_projection import ProjectionState, limit_by_parent, observation_projection
 from peerhub.extensions.quota_windows import quota_reset_at
@@ -35,6 +35,7 @@ class PoolHealth(TypedDict):
     limited_by: str | None
     own_left_pct: float | None
     left_pct: float | None
+    remaining_step: float | None
     pace_pt: float | None
     reset_in_seconds: float | None
     measured: bool
@@ -56,10 +57,9 @@ def _num(value: object) -> float | None:
 
 
 def pace_band(pace: float | None) -> PaceBand | None:
-    """Classify pace at policy precision while keeping the measured pace intact."""
+    """Classify the unrounded PACE against the plan thresholds."""
     if pace is None:
         return None
-    pace = round(pace, PACE_BAND_ROUNDING_DIGITS)
     if pace <= -PLAN_SPEND_PACE_PT:
         return "spend"
     return "rest" if pace > PLAN_REST_PACE_PT else "ok"
@@ -91,6 +91,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
     if not measured:
         remaining = None
     left = None if remaining is None else remaining * 100
+    step = _num(payload.get("remaining_step")) if measured else None
     resets_at = quota_reset_at(reading, payload, frame_time)
     reset = None if resets_at is None else resets_at - frame_time
     projection_state = ("STALE" if stale else "MEASURED") if measured else evidence
@@ -126,6 +127,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
         exhaust_before_reset=margin is not None and margin < 0,
         forecast=proj["state"],
         stale=stale and state != "n/a", limited_by=None, own_left_pct=None, left_pct=left,
+        remaining_step=step if step is not None and 0 < step <= 1 else None,
         pace_pt=pace, reset_in_seconds=reset, measured=measured,
     )
 

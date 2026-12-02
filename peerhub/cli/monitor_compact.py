@@ -45,6 +45,7 @@ from peerhub.cli.monitor_quota_view import (
 )
 from peerhub.cli.monitor_recent_view import expanded_recent
 from peerhub.cli.profile_stats import usable_line, usable_lines
+from peerhub.cli.quota_format import left_step_legend
 from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
 from peerhub.cli.monitor_running_view import ask_split
 from peerhub.cli.monitor_sections import billing_summary
@@ -103,6 +104,7 @@ class CompactFrame:
     pools_total: int = 0
     pools_header_lines: int = 1
     pool_row_sizes: list[int] = field(default_factory=lambda: list[int]())
+    pool_row_steps: dict[int, tuple[str, float]] = field(default_factory=lambda: dict[int, tuple[str, float]]())
 
 
 def fit_compact_frame(frame: CompactFrame, *, width: int, height: int | None, unicode: bool,
@@ -161,7 +163,11 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
         extra = [overflow(hidden, nouns[key], width, unicode)] if hidden > 0 and rows > 0 else []
         if key == "running" and rows and frame.running_hint:
             extra.append(fit(frame.running_hint))
-        return [*lines, *extra, *pool_gap, *pool_legend] if key == "pools" else [*lines, *extra]
+        if key == "pools":
+            steps = left_step_legend(step for index, step in frame.pool_row_steps.items() if index < rows) if pool_legend else []
+            step_lines = [fit(part) for line in steps for part in wrap_text(line, width)]
+            return [*lines, *extra, *pool_gap, *pool_legend, *step_lines]
+        return [*lines, *extra]
 
     def assemble() -> list[str]:
         return [verdict, *header, *(line for key in FRAME_SECTION_ORDER for line in section(key))]
@@ -383,7 +389,7 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
                 frame.pool_legend = [paint_text(guide, RICH_SGR["dim"]) if paint else guide]
             else:
                 frame.pool_legend = wrap_text(POOL_LEGEND, width)
-            frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes, notes = pool_section(
+            frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes, notes, frame.pool_row_steps = pool_section(
                 rows, pool_width or width, unicode, keep, rich=rich, paint=paint, expand=expand,
                 guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
             if not notes:  # fixed text yields its place with the static columns (POOL_WIDTH_PRIORITY)

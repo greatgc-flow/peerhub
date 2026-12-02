@@ -46,7 +46,7 @@ AG_QUOTA_EXIT_3_OUTPUT = (
 
 AG_INVALID_MODEL_EXIT_1_OUTPUT = (
     'error: invalid model selection (--model "x" --effort ""): model x is not recognized: '
-    'supported models are gemini-3.8-flash-low, gemini-3.8-flash-high\n'
+    'supported models are gemini-4-neon-low, gemini-4-neon-high\n'
 )
 
 CX_USAGE_LIMIT_JSONL = (

@@ -77,6 +77,86 @@ def test_ag_ping_forwards_the_requested_effort(tmp_path, monkeypatch, effort):
         assert argv[argv.index("--effort") + 1] == effort
 
 
+@pytest.mark.parametrize("selected, expected", [
+    ("gemini-pro-orchestrator-argon", False),
+    ("gemini-pro-orchestrator", True),
+])
+def test_ag_ping_requires_the_entire_selected_model_token(monkeypatch, selected, expected):
+    from pathlib import Path
+
+    monkeypatch.setattr(model_ping, "_run", lambda argv, cwd: subprocess.CompletedProcess(
+        argv, 0, json.dumps({"status": "SUCCESS", "response": "PONG"}), ""))
+    monkeypatch.setattr(Path, "exists", lambda path: True)
+    monkeypatch.setattr(Path, "read_text", lambda *a, **kw: f"selected model {selected}")
+    replied, _, verdict = model_ping.ping_ag("gemini-pro-orchestrator", None, Path("."))
+    assert replied and verdict.startswith("ok") is expected
+
+
+@pytest.mark.parametrize("log,expected", [
+    ("requested model gemini-4-hydrogen-high", "NO EVIDENCE"),
+    ("requested model gemini-4-hydrogen-high\nselected model gemini-4-neon-high", "MODEL MISMATCH"),
+    ("selection audit: requested selected model gemini-4-hydrogen-high", "NO EVIDENCE"),
+    ("selected model gemini-4-hydrogen-high\nselected model gemini-4-neon-high", "CONFLICTING"),
+    ("selected model gemini-4-hydrogen-high\nselected model gemini-4-hydrogen-high", "ok"),
+    ("selected model .gemini-4-hydrogen-high.\nselected model gemini-4-hydrogen-high", "ok"),
+    ("selected model gemini-4-hydrogen-high.other.", "MODEL MISMATCH"),
+])
+def test_ag_ping_fails_closed_without_unambiguous_selection(monkeypatch, capsys, log, expected):
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    monkeypatch.setattr(model_ping.tempfile, "TemporaryDirectory", lambda **_: nullcontext("."))
+    monkeypatch.setattr(model_ping, "_run", lambda argv, cwd: subprocess.CompletedProcess(
+        argv, 0, json.dumps({"status": "SUCCESS", "response": "PONG"}), ""))
+    monkeypatch.setattr(Path, "exists", lambda path: True)
+    monkeypatch.setattr(Path, "read_text", lambda *a, **kw: log)
+    assert model_ping.main(["--peer", "ag", "--model", "gemini-4-hydrogen-high"]) == (0 if expected == "ok" else 1)
+    assert expected in capsys.readouterr().out
+
+
+def test_default_ping_skips_profiles_without_cli_handlers(monkeypatch, capsys):
+    from peerhub.extensions.adapters import profiles
+
+    monkeypatch.setattr(profiles, "list_profiles", lambda *_: [
+        {"profile": f"{peer}.standard", "fields": {"selection_mode": {"value": "pinned"},
+                                                   "model": {"value": f"{peer}-model"}, "effort": {"value": None}}}
+        for peer in ("cc", "ca", "oa", "ga")
+    ])
+    def ping_one(peer, profile, model, effort):
+        assert peer in model_ping.PINGS
+        print(f"PASS {profile}")
+        return 0
+
+    monkeypatch.setattr(model_ping, "_ping_one", ping_one)
+    assert model_ping.main([]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2 and lines[0].startswith("PASS")
+    assert lines[1].startswith("SKIP") and all(f"{peer}.standard" in lines[1] for peer in ("ca", "oa", "ga"))
+
+
+@pytest.mark.parametrize("requested,exit_code,called", [
+    ([], 0, ["cx.standard"]),
+    (["ag.default"], 1, []),
+    (["oa.standard"], 1, []),
+    (["ag.default", "cx.standard"], 0, ["cx.standard"]),
+])
+def test_ping_skips_cli_defaults_and_requires_an_explicit_runnable_target(monkeypatch, capsys, requested, exit_code, called):
+    from peerhub.extensions.adapters import profiles
+
+    monkeypatch.setattr(profiles, "list_profiles", lambda *_: [
+        {"profile": name, "fields": {"model": {"value": model}, "effort": {"value": None},
+                                     "selection_mode": {"value": "pinned" if model else "cli_default"}}}
+        for name, model in [("ag.default", None), ("cx.standard", "cx-model"), ("oa.standard", "oa-model")]
+    ])
+    launched = []
+    monkeypatch.setattr(model_ping, "_ping_one", lambda peer, profile, *args: launched.append(profile) or 0)
+    assert model_ping.main(requested) == exit_code
+    assert launched == called
+    out = capsys.readouterr().out
+    if not requested or "ag.default" in requested:
+        assert "SKIP  no pinned model: ag.default" in out
+
+
 @pytest.mark.parametrize("argv", [["--model", "m"], ["--model", "m", "--peer", "cc", "cc.standard"], ["--peer", "cc", "--effort", "high"]])
 def test_model_ping_model_option_validation(argv, no_profiles, monkeypatch, capsys):
     monkeypatch.setattr(model_ping, "PINGS", {"cc": lambda *a: pytest.fail("must not call CLI")})

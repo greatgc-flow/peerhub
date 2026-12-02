@@ -6,6 +6,7 @@ import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta, timezone, tzinfo
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from shutil import which
 from threading import Event, Lock
@@ -23,6 +24,17 @@ from peerhub.extensions.quota_types import (
     UsageMeasurement,
     UsageObserved,
 )
+
+
+def usage_fractions(used_percent: str | int | float | Decimal) -> tuple[float, float] | None:
+    """Convert used and remaining independently so a tiny reserve survives."""
+    try:
+        percent = Decimal(str(used_percent))
+    except InvalidOperation:
+        return None
+    if not percent.is_finite() or not 0 <= percent <= 100:
+        return None
+    return float(percent / 100), float((100 - percent) / 100)
 
 
 def resolve_sys_dir(sys_dir: Optional[Path] = None) -> Path:

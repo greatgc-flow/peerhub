@@ -11,7 +11,7 @@ import pytest
 
 from peerhub.cli import monitor_format, monitor_layout, monitor_links, monitor_view as mv
 from peerhub._console import ANSI_ESCAPE, FrameOutput, visible_len
-from peerhub.cli.quota_format import EIGHTHS, format_left_percent
+from peerhub.cli.quota_format import EIGHTHS, format_left_percent, quota_bar
 from tests.communication.diag.test_monitor_tree import frame_for
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -42,8 +42,9 @@ def row(screen: str, pool: str) -> str:
     return next(line for line in screen.splitlines() if re.search(rf"\b{pool}\b", line) and "QUOTA" not in line)
 
 
-def bars(line: str, full: str, empty: str) -> str:
-    match = re.search(rf"[{re.escape(full)}{re.escape(empty)}]{{{monitor_format.BAR_CELLS},}}", ANSI_ESCAPE.sub("", line))
+def bars(line: str, full: str, empty: str, edges: str = "") -> str:
+    glyphs = re.escape(full + empty + edges)
+    match = re.search(rf"[{glyphs}]{{{monitor_format.BAR_CELLS},}}", ANSI_ESCAPE.sub("", line))
     assert match, line
     return match[0]
 
@@ -89,8 +90,9 @@ def test_m1_rich_child_bar_uses_one_pace_colour() -> None:
     child, parent = row(screen, "C-5H"), row(screen, "C-7D")
     dim = monitor_layout.RICH_SGR["dim"]  # the fixture has no anchored pace for either pool
     for line, full, empty, remaining in ((child, "▬", "╌", .1), (parent, "█", "░", .2)):
-        bar = bars(line, full, empty)
-        assert bar.count(full) == int(remaining * len(bar) + .5)
+        fine = full == "█"
+        bar = bars(line, full, empty, EIGHTHS if fine else "")
+        assert bar == quota_bar(remaining, len(bar), child=not fine, fine=fine)[1:-1]
         assert f"\x1b[{dim}m{bar}\x1b[0m" in line
 
 
@@ -116,7 +118,7 @@ def test_no_color_keeps_the_glyphs_and_prints_no_escape() -> None:
     screen = render(tree(), color=False, expand=True)
     assert "\x1b" not in screen
     assert set(bars(row(screen, "C-5H"), "▬", "╌")) == {"▬", "╌"}
-    assert set(bars(row(screen, "C-7D"), "█", "░")) == {"█", "░"}
+    assert {"█", "░"} <= set(bars(row(screen, "C-7D"), "█", "░", EIGHTHS))
 
 
 def test_ascii_child_bar_is_equals_and_dash_parent_stays_hash_and_dot() -> None:

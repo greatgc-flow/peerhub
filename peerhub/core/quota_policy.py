@@ -13,20 +13,20 @@ QUOTA_TTL_SECONDS = 300  # a quota reading is STALE (gray) at this age; the moni
 PLAN_SPEND_PACE_PT = 10.0  # spend at or below the negative threshold
 PLAN_REST_PACE_PT = 20.0  # rest strictly above the positive threshold
 PLAN_MIN_CLASS_SAMPLES = 5  # finished asks of one class before displaying its usable rate
-PACE_BAND_ROUNDING_DIGITS = 9  # suppress floating-point noise in band comparisons only
 QUOTA_PERCENT_DECIMALS = 2  # displayed reserve precision, never used for calculations
+WHOLE_PERCENT_STEP = 0.01  # provider resolution expressed as a fraction
 PACE_DECIMALS = 2  # displayed PACE digits: one step is ~10 min of a 7-day window (one digit was ~1h41m)
 
 
-def format_quota_percent(fraction: float, *, decimals: int = QUOTA_PERCENT_DECIMALS, min_decimals: int = 0) -> str:
+def format_left_percent(fraction: float) -> str:
     """Compact display only: preserve a positive reserve below the last visible place."""
+    if fraction == 0:
+        return "0%"
     percent = fraction * 100
-    step = 10 ** -decimals
+    step = 10 ** -QUOTA_PERCENT_DECIMALS
     if 0 < percent < step:
-        return f"<{step:.{decimals}f}%"
-    whole, _, tail = f"{percent:.{decimals}f}".partition(".")
-    tail = tail.rstrip("0").ljust(min_decimals, "0")
-    return f"{whole}.{tail}%" if tail else f"{whole}%"
+        return f"<{step:.{QUOTA_PERCENT_DECIMALS}f}%"
+    return f"{percent:.{QUOTA_PERCENT_DECIMALS}f}".rstrip("0").rstrip(".") + "%"
 
 
 def format_pace(pace: float) -> str:

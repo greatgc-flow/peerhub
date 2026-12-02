@@ -272,8 +272,7 @@ def test_a_failed_peer_lookup_names_no_stream_and_keeps_the_reported_error(tmp_p
 
 
 def test_packaged_api_profiles_have_their_tiers_a_card_and_no_pool():
-    """ca and oa have three tiers; ga has no deep profile (#381: gemini-4-hydrogen gets no profile yet, and
-    gemini-4-argon had no quota for the measured key), so a stronger Gemini model goes by --model."""
+    """ca and oa have three tiers. ga uses --model for stronger Gemini models (#381)."""
     tiers = {kind: cls.profile_tiers for kind, cls in api.API_TARGETS.items()}  # pyright: ignore[reportAttributeAccessIssue]
     assert tiers == {"ca": ("standard", "effort", "deepthink"), "oa": ("standard", "effort", "deepthink"), "ga": ("standard", "effort")}
     assert sorted(API_PROFILES) == sorted(f"{kind}.{tier}" for kind in API_KINDS for tier in tiers[kind])

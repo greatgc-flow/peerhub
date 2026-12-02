@@ -1,0 +1,19 @@
+# CLI model check, 2026-12-02
+
+Each live probe asked for `PONG` once. Claude returned the answering model in `modelUsage`. The Codex session log confirmed the model and requested effort after a completed turn. The agy CLI log identified the selected model.
+
+| CLI | Model probe results |
+| --- | --- |
+| Claude Code 2.1.334 | `cc.standard` (Haiku 5.5), `cc.effort` (Sonnet 5.5 high), `cc.deepthink` (Opus 5.5 high) and `cc.fable` (Fable 5.2 high) all returned PONG. |
+| Codex 0.172.0 | `cx.standard` (GPT-6 Luna low), `cx.effort` (GPT-6.2 Sol high), `cx.deepthink` (GPT-6.2 Sol xhigh) and `cx.astra` (GPT-6.2 Astra high) all returned PONG. The candidate `gpt-6.1-terra` at high also answered. |
+| agy 1.5.21 | `ag.standard` (Neon Low), `ag.effort` (Neon Medium), `ag.neon` (Neon High) and `ag.carbon` (Carbon Medium) all returned PONG. `ag.deepthink` (Claude Sonnet 5.5 High) got no PONG while the 3P pool was out. |
+| agy 1.5.21 candidates | `gemini-4-hydrogen-medium`, `gemini-4-hydrogen-high`, `gemini-pro-orchestrator-argon` and `gemini-pro-orchestrator` all returned PONG. |
+
+The [hard profile benchmark](../benchmarks/profiles-hard-2026-11-10/task.md) ran in agy plan mode without tools. Each candidate ran once. The timings describe these runs and do not rank the models.
+
+| Model | Score | Approximate elapsed time |
+| --- | --- | --- |
+| `gemini-4-hydrogen-high` | [100/100](../benchmarks/profiles-hard-2026-11-10/runs/ag-hydrogen-high-r2.md) | 1 minute |
+| `gemini-pro-orchestrator-argon` (candidate) | 100/100 | 4 minutes |
+
+`ag.hydrogen` uses the Hydrogen High binding for independent votes and reviews. Its declared Gemini pool mapping is unverified. See the [benchmark results](../benchmarks/profiles-hard-2026-11-10/runs/results.txt) for the recorded Hydrogen run.

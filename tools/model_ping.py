@@ -3,7 +3,7 @@
 Direct one-shot CLI calls (uses a little quota), each in an empty temp directory:
   cc  claude -p ... --output-format json   -> evidence: the `modelUsage` keys of the result
   cx  codex exec --json ...                -> evidence: agent_message + turn.completed (no turn.failed/error), plus model/effort in the session log (CODEX_HOME/sessions)
-  ag  agy -p ... --output-format json      -> evidence: the model named in the CLI log file (weaker: the CLI logs what it selected)
+  ag  agy -p ... --output-format json      -> evidence: the selected-model line in the CLI log file
 Usage: python -m tools.model_ping [profile_id ...] [--peer cc|cx|ag]     (exit 1 when any profile fails or a different model answered)
        python -m tools.model_ping --peer cc --model MODEL [--effort E]   (one exact model; reads and writes no profile or overlay)
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,8 +92,15 @@ def ping_ag(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
         argv += ["--effort", effort]
     out = json.loads(_run(argv, cwd).stdout)
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    return out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", "")), model if model in text else "", \
-        "ok (log)" if model in text else "NO EVIDENCE (model not in CLI log)"
+    selected = {model_id for token in re.findall(r"^selected model[ \t]+([a-zA-Z0-9.-]+)[ \t]*$", text, re.MULTILINE)
+                if (model_id := token.strip("."))}
+    replied = out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", ""))
+    if not selected:
+        return replied, "", "NO EVIDENCE (CLI log has no model selection)"
+    if len(selected) > 1:
+        return replied, "", "CONFLICTING model selections in CLI log"
+    seen, = selected
+    return replied, seen, "ok (log)" if seen == model else "MODEL MISMATCH"
 
 
 PINGS = {"cc": ping_cc, "cx": ping_cx, "ag": ping_ag}
@@ -126,16 +134,34 @@ def main(argv: list[str] | None = None) -> int:
         return _ping_one(args.peer, f"{args.peer}.{args.model}", args.model, args.effort)
     from peerhub.extensions.adapters.profiles import list_profiles
 
-    profiles = {item["profile"]: {"model": item["fields"]["model"]["value"], "reasoning_effort": item["fields"]["effort"]["value"]}
-                for item in list_profiles(Path.cwd())}
+    profiles = {item["profile"]: item["fields"] for item in list_profiles(Path.cwd())}
     unknown = sorted(set(args.profiles) - profiles.keys())
     if unknown:
         ap.error(f"unknown profile ids: {', '.join(unknown)}")
     chosen = [p for p in profiles if (not args.profiles or p in args.profiles) and (not args.peer or p.startswith(args.peer + "."))]
     if not chosen:
         ap.error("no profiles selected")
-    failed = sum(_ping_one(pid.split(".")[0], pid, profiles[pid]["model"], profiles[pid].get("reasoning_effort")) for pid in chosen)
-    return 1 if failed else 0
+    failed = 0
+    ran = False
+    no_handler = []
+    no_pinned_model = []
+    for pid in chosen:
+        peer = pid.partition(".")[0]
+        if peer not in PINGS:
+            no_handler.append(pid)
+            continue
+        fields = profiles[pid]
+        model = fields["model"]["value"]
+        if fields["selection_mode"]["value"] != "pinned" or not model:
+            no_pinned_model.append(pid)
+            continue
+        ran = True
+        failed += _ping_one(peer, pid, model, fields["effort"]["value"])
+    if no_handler:
+        print(f"SKIP  no CLI ping handler: {', '.join(no_handler)}")
+    if no_pinned_model:
+        print(f"SKIP  no pinned model: {', '.join(no_pinned_model)}")
+    return 1 if failed or (args.profiles and not ran) else 0
 
 
 if __name__ == "__main__":

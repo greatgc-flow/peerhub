@@ -10,6 +10,100 @@ from peerhub.cli.app import main
 PACKAGED = tomllib.loads(resources.files("peerhub.config_data").joinpath("model-defaults.toml").read_text(encoding="utf-8"))
 
 
+def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence():
+    profiles = PACKAGED["profiles"]
+    hydrogen = profiles["ag.hydrogen"]
+    assert (hydrogen["selection_mode"], hydrogen["model"]) == ("pinned", "gemini-4-hydrogen-high")
+    assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] == "gemini-4-neon-low"
+    assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
+    assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
+    assert "independent votes and reviews" in hydrogen["use_for"]
+    assert "inline content, no tools" in hydrogen["avoid_for"]
+    assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
+    assert main(["profile", "show", "ag.hydrogen"]) == 0
+    assert all("orchestrator" not in profile.get("model", "") for profile in profiles.values())
+    evidence = Path(hydrogen["evidence"][0]).read_text(encoding="utf-8")
+    assert all(f"`{model}`" in evidence for model in (hydrogen["model"], "gemini-pro-orchestrator-argon"))
+    assert evidence.count("100/100") == 2 and "Each candidate ran once" in evidence
+
+
+def test_live_cli_check_advances_verified_cards_and_preserves_the_unverified_check_date():
+    assert PACKAGED["observed_versions"] == {"ag": "1.5.21", "cc": "2.1.334", "cx": "0.172.0"}
+    assert PACKAGED["observed_at"] == "2026-12-02"
+    assert PACKAGED["defaults_revision"].partition(".")[0] == PACKAGED["observed_at"]
+    for name, profile in PACKAGED["profiles"].items():
+        if name.startswith(("ag.", "cc.", "cx.")) and name != "ag.deepthink":
+            assert profile["checked"] == profile["card_checked"] == PACKAGED["observed_at"], name
+    unverified = PACKAGED["profiles"]["ag.deepthink"]
+    assert unverified["checked"] == unverified["card_checked"] == "2026-11-27"
+    assert any("2026-12-02" in trait and "no PONG" in trait and "3P" in trait for trait in unverified["traits"])
+
+
+def test_codex_evidence_names_the_benchmarked_models_and_the_timeout():
+    astra = PACKAGED["profiles"]["cx.astra"]
+    deepthink = PACKAGED["profiles"]["cx.deepthink"]
+    assert any("gpt-6-astra" in trait and "45/45" in trait for trait in astra["traits"])
+    assert any("gpt-6.2-astra ultra" in trait and "one PONG timeout" in trait for trait in astra["traits"])
+    assert any("gpt-6.1-sol" in trait and "45/45" in trait for trait in deepthink["traits"])
+    doc = Path("docs/adapters/cx.md").read_text(encoding="utf-8")
+    assert all(f"`{model}`" in doc for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol"))
+
+
+def test_carbon_adapter_doc_names_the_measured_pool_evidence():
+    exact = PACKAGED["exact_model_pools"]
+    for level in ("medium", "high"):
+        assert "G-pool drop" in exact[f"gemini-4-carbon-{level}"]["pools_source"]
+    assert exact["gemini-4-carbon-low"]["pools_source"] == "unverified"
+    doc = Path("docs/adapters/ag.md").read_text(encoding="utf-8")
+    assert "The Gemini pool dropped across the two Gemini 4 Carbon Medium and High benchmark" in doc
+    assert "The pool mappings for Carbon Low and\nOrchestrator (Carbon) are unverified." in doc
+
+
+@pytest.mark.parametrize("stdout", ["MODEL\tLABEL\n", "MODEL ID\tDISPLAY NAME\n",
+                                    "slug\tDisplay name\nid\tName\n-----\t-----\n", ""])
+def test_profile_check_treats_a_catalog_without_model_rows_as_unknown(monkeypatch, capsys, stdout):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: ["agy"] if provider == "ag" else None)
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv == ["agy", "models"]:
+            return subprocess.CompletedProcess(argv, 0, stdout)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
+    assert main(["profile", "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["catalog_status"]["ag"] == "UNKNOWN"
+    assert result["missing_models"] == {}
+    assert main(["profile", "check"]) == 0
+    text = capsys.readouterr().out
+    assert "UNKNOWN" in text and "OK:" not in text
+    assert "Failed and empty catalogs report `UNKNOWN`." in Path("docs/config-hierarchy.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("provider,stdout,expected", [
+    ("ag", "\x1b[32m family.v2_next:fast-3 \x1b[0m\tDisplay\n bad slug\tInvalid\n-----\t-----\n",
+     {"family.v2_next:fast-3"}),
+    ("cx", json.dumps({"models": [{"slug": " "}, {"slug": "  gpt-6.2-sol  "}, {"slug": " \x1b[32mx:fast\x1b[0m "},
+                                   {"slug": "bad slug"}, {"slug": "model"}, {"slug": "-----"}]}),
+     {"gpt-6.2-sol", "x:fast"}),
+    ("cx", json.dumps({"models": [{"slug": "\t  "}, {"slug": "-----"}, {"slug": "id"}]}), None),
+])
+def test_installed_model_catalog_validates_normalized_slugs(monkeypatch, provider, stdout, expected):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout))
+    assert profile_stats.installed_models(provider, Path(".")) == expected
+
+
 @pytest.mark.parametrize("scope", ["global", "workspace"])
 @pytest.mark.parametrize("schema", ["", "schema_version=1\n"])
 def test_pool_only_config_accepts_missing_profiles(tmp_path, monkeypatch, scope, schema):

@@ -64,6 +64,7 @@ def project_quota_payload(payload: Mapping[str, object], used_fraction: float | 
     return project_exhaustion(
         used_fraction, payload.get("window_started_at"), measured_at, payload.get("resets_at"), read_at,
         evidence_state=evidence_state, anchor_basis=payload.get("anchor_basis"),
+        remaining_fraction=payload.get("remaining_fraction"),
     )
 
 
@@ -91,6 +92,7 @@ def project_exhaustion(
     *,
     evidence_state: object = "MEASURED",
     anchor_basis: object = None,
+    remaining_fraction: object = None,
 ) -> ExhaustionProjection:
     """Derive one projection at a frame timestamp from evaluated evidence.
 
@@ -154,7 +156,9 @@ def project_exhaustion(
         return suppress("unknown", "fresh measured evidence is required")
     if u == 0.0:
         return suppress("insufficient", "no usage yet")
-    if u == 1.0:
+    # Subtracting a small positive reserve from 1 can produce an apparent 100% used.
+    exhausted = remaining_fraction == 0 if _is_finite_num(remaining_fraction) else u == 1.0
+    if exhausted:
         result.update(state="exhausted", exhaustion_at=meas)
         return result
     if not _is_finite_num(window_start) or not _is_finite_num(resets_at):
