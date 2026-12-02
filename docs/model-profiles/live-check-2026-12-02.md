@@ -39,6 +39,8 @@ The installed agy 1.5.21 catalog lists `claude-opus-5-5` and `claude-sonnet-5-5`
 
 The current bindings below come from the probes above. The Hydrogen profiles use the exact
 candidate results. The effort column records the requested setting or the model slug's suffix.
+The `cx.deepthink` high binding uses the `cx.effort` probe from 2026-12-02, which returned PONG
+with the same model and effort on Codex 0.173.0.
 
 | Profile | Model | Effort | Checked | Probe |
 | --- | --- | --- | --- | --- |
@@ -48,7 +50,7 @@ candidate results. The effort column records the requested setting or the model 
 | cc.fable | claude-fable-5-2 | high | 2026-12-02 | PONG |
 | cx.standard | gpt-6-luna | low | 2026-12-02 | PONG |
 | cx.effort | gpt-6.2-sol | high | 2026-12-02 | PONG |
-| cx.deepthink | gpt-6.2-sol | xhigh | 2026-12-02 | PONG |
+| cx.deepthink | gpt-6.2-sol | high | 2026-12-02 | PONG |
 | cx.astra | gpt-6.2-astra | high | 2026-12-02 | PONG |
 | ag.standard | gemini-4-neon-low | low | 2026-12-02 | PONG |
 | ag.effort | gemini-4-neon-medium | medium | 2026-12-02 | PONG |

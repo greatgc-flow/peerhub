@@ -65,8 +65,8 @@ machine was under heavy load (CPU near 100%), so the times are relative, not abs
 loss either. Score differences come only from findings outside the key, and those are not reliable penalties: most
 are a second finding on an already matched defect, and one class (`render_budget`: `inspect` with an older timestamp
 moves `updated_ms` backwards, reported by four runs at different efforts) looks like a real defect the author did not
-seed. Under the decision rule no effort may be changed on this evidence; only time separates the settings (higher
-effort costs 1.5-4x the time with no recall gain on modules of this size).
+seed. Stage 1 alone was insufficient for an effort change under the decision rule. Higher effort cost 1.5–4× the time
+with no recall gain on modules of this size.
 
 **Next (stage 2):** a harder task set: larger modules (500+ lines), defects that need cross-function reasoning, more
 decoys, the out-of-key findings above adjudicated into the key, and duplicates on a matched defect not counted as
@@ -100,7 +100,7 @@ and a reply format that announced the categories. Stage 2 therefore uses:
   several findings counts once and the extra findings are not false. A finding outside the key counts as a real
   defect only when a failing test is produced for it and a cross-family reviewer agrees; it is then added to the key
   and every run is regraded.
-- **Pilot (now)**: 6 packages, 2 settings, 2 runs, to calibrate difficulty (target recall 30-70%) and measure how
+- **Pilot**: 6 packages, 3 settings, 2 runs per package and setting, to calibrate difficulty (target recall 30-70%) and measure how
   often two settings disagree on a defect.
 - **Full run (after the quota windows reset)**: size from the pilot's disagreement rate (about 150 defects detect a
   10 pp recall gain when about 20% of defects split the settings); 3 runs per setting; decision pairs Sonnet medium vs
@@ -110,6 +110,21 @@ and a reply format that announced the categories. Stage 2 therefore uses:
   the lower effort suffices when its recall is non-inferior within 5 pp and it costs at least 30% less; otherwise the
   result is inconclusive and the next step is more packages, not more runs. Holm correction across the pairs; exact
   McNemar on each defect's majority result as a sensitivity check.
+
+### Stage 2 pilot
+
+On 2026-12-02, GPT-6.2 Sol reviewed six private multi-file packages with 40 seeded defects. Each package ran twice at
+each of three effort settings, for 36 reviews. A blind cross-family semantic judge (`cc.deepthink`) scored the findings.
+
+| Effort | Defects found (of 40) | Output tokens per review | Mean decoy hits per run | Mean unmatched findings per run |
+| --- | --- | --- | --- | --- |
+| medium | 40 | 1.4k | 0.50 | 3.8 |
+| high | 40 | 3.0k | 0.58 | 5.1 |
+| xhigh | 40 | 5.5k | 0.58 | 5.0 |
+
+The owner set the packaged `cx.deepthink` effort to `high` on 2026-12-02. Use `--effort xhigh` only after a verified
+miss at `high`. Every setting found every seeded defect, so the pilot could not distinguish recall. The full run with
+harder packages is planned after the quota reset. [#551](https://github.com/greatgc-flow/peerhub/issues/551)
 
 ## Earlier evidence for the packaged efforts
 

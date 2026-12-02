@@ -29,9 +29,11 @@ Profile models and efforts live in the packaged `model-defaults.toml`; list the 
 
 `cx.astra` (`gpt-6.2-astra`, high) is an opt-in top profile on X-5H/X-7D. The
 [November benchmark](../benchmarks/profiles-2026-11-08.md) scored `gpt-6-astra`
-45/45 at high and ultra, and `gpt-6.1-sol` 45/45 at xhigh. The `cx.deepthink`
-alias now uses `gpt-6.2-sol` at xhigh. One [`gpt-6.2-astra` ultra PONG probe](../model-profiles/live-check-2026-12-01.md)
-timed out. Plans may omit a window (see lesson `plan-windows`).
+45/45 at high and ultra, and `gpt-6.1-sol` 45/45 at xhigh. One [`gpt-6.2-astra` ultra PONG probe](../model-profiles/live-check-2026-12-01.md) timed out.
+Plans may omit a window (see lesson `plan-windows`).
+
+The `cx.deepthink` alias uses `gpt-6.2-sol` at high. Use `--effort xhigh` after a verified miss at high.
+The [stage 2 pilot](../benchmarks/effort-review-2026-12-02/README.md#stage-2-pilot) measured the same recall at both efforts.
 
 ## Verify and troubleshoot
 

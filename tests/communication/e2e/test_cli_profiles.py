@@ -79,7 +79,9 @@ def test_codex_evidence_names_the_benchmarked_models_and_the_timeout():
     deepthink = PACKAGED["profiles"]["cx.deepthink"]
     assert any("gpt-6-astra" in trait and "45/45" in trait for trait in astra["traits"])
     assert any("gpt-6.2-astra ultra" in trait and "one PONG timeout" in trait for trait in astra["traits"])
-    assert any("gpt-6.1-sol" in trait and "45/45" in trait for trait in deepthink["traits"])
+    assert "medium/high/xhigh: 40/40 defects each" in deepthink["traits"]
+    assert "xhigh only after a verified miss at high" in deepthink["traits"]
+    assert "docs/benchmarks/effort-review-2026-12-02/README.md" in deepthink["evidence"]
     doc = Path("docs/adapters/cx.md").read_text(encoding="utf-8")
     assert all(f"`{model}`" in doc for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol"))
 

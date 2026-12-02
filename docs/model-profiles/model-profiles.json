@@ -18,7 +18,7 @@
   "tier_rules": [
     "standard = cheap/fast triage (cc: haiku, cx: *-luna low, ag: verified Neon low).",
     "effort = daily driver (cc: newest sonnet high, cx: newest *-sol high, ag: verified Neon medium for read-only analysis).",
-    "deepthink = deliberate escalation (cc: Opus high, cx: Sol xhigh via the cx.effort alias target and effort_override, ag: Hydrogen Medium on the Gemini pool for deep read-only review).",
+    "deepthink = hard review and analysis (cc: Opus high, cx: Sol high via the cx.effort alias, ag: Hydrogen Medium on the Gemini pool for deep read-only review). For cx, opt in with --effort xhigh after a verified miss at high.",
     "Top tier = one opt-in final-check seat per CLI family. The card says final check and one seat. Use measured effort evidence for the exact binding or mark the choice unmeasured.",
     "max/ultra efforts are explicit per-call overrides, never a default tier.",
     "Never pick models with visibility 'hide'. Keep an effort only if the model lists it as supported.",

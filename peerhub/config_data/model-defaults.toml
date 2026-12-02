@@ -7,7 +7,7 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-02.2"
+defaults_revision = "2026-12-02.3"
 observed_at = "2026-12-02"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
@@ -48,9 +48,9 @@ avoid_for = "fresh clone, installers, hooks (git clone fails, #547); commit/push
 traits = ["sandbox hides other processes", "Win sandbox: git clone fails (#547)", "hard 2026-11-18: 2 of 6 valid, #398"]
 evidence = ["docs/model-profiles/live-check-2026-12-02.md", "cx-sandbox-and-prompt-hygiene", "docs/adapters/peer-cli-reference.md", "#547", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
-effort_evidence = "Unmeasured comparison for Sol high"
+effort_evidence = "2026-12-02 pilot found 40/40 at high, 3.0k output tokens per review"
 
-# Deprecated alias (0.25.0 plan D11): the binding comes from cx.effort (model sol) with effort xhigh. It still works and
+# Deprecated alias (0.25.0 plan D11): the binding comes from cx.effort (model Sol) with effort high. It still works and
 # prints one stderr line when an ask uses it. Optional profile keys (all four are validated by the loader):
 #   alias_of = "<peer>.<name>"     take the binding of that profile (one level, same peer)
 #   effort_override = "<effort>"   the effort of an alias (needs alias_of)
@@ -58,18 +58,18 @@ effort_evidence = "Unmeasured comparison for Sol high"
 #   measurement = "unmeasured"     no recorded measurement for the model id (default "measured")
 [profiles."cx.deepthink"]
 alias_of = "cx.effort"
-effort_override = "xhigh"
+effort_override = "high"
 suggest = false
 source = "cli:codex debug models@0.173.0 2026-12-02"
 checked = "2026-12-02"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
-use_for = "deliberate escalation: hard review and debugging"
-avoid_for = "quick questions (6.1-sol benchmark: 40-48s)"
-traits = ["gpt-6.1-sol xhigh: 45/45, 40-48s", "hard 2026-11-18: 2 of 6 valid, #398"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/model-profiles/model-profiles.json", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+use_for = "hard review and debugging"
+avoid_for = "quick questions, routine escalation to xhigh"
+traits = ["medium/high/xhigh: 40/40 defects each", "1.4k / 3.0k / 5.5k output tokens per run", "xhigh only after a verified miss at high"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
 card_checked = "2026-12-02"
-effort_evidence = "Unmeasured comparison for Sol xhigh"
+effort_evidence = "High and xhigh found the same defects in the 2026-12-02 stage 2 pilot"
 
 # Top tier (opt-in, never a default). The 2026-11-08 benchmark used gpt-6-astra.
 [profiles."cx.astra"]

@@ -60,7 +60,7 @@ def _profile_notes(fields: dict[str, Any], excluded: bool) -> str:
     alias = fields["alias_of"]["value"]
     if alias:
         override = fields["effort_override"]["value"]
-        notes.append(f"same model as {alias}; effort raised to {override}" if override else f"same model as {alias}")
+        notes.append(f"same model as {alias}, effort override {override}" if override else f"same model as {alias}")
     if fields["measurement"]["value"] == "unmeasured":
         notes.append("unmeasured")
     return "; ".join(notes) or "-"

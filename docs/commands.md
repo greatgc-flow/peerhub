@@ -110,9 +110,11 @@ commands, code, and documentation.
 | Compatibility form | Canonical form | Why it stays |
 |---|---|---|
 | Short profile IDs such as `standard` | Qualified `<profile>` for the selected `<peer>` | Existing asks and batch manifests can keep their provider-relative profile names. |
-| Profile alias `cx.deepthink` | `--profile cx.effort --effort xhigh` with packaged defaults | Existing Codex asks keep their model and effort defaults. A terminal text ask using the alias can print a deprecation notice. |
+| Profile alias `cx.deepthink` | `--profile cx.effort --effort high` with packaged defaults | Existing commands can keep the alias. A terminal text ask using it can print a deprecation notice. |
 | Hidden `--format` on `peer list`, `profile list`, `profile show`, `session list`, `session show`, and `stream list` | `--json` for `--format json`, or the default human output for `--format auto` and `--format table` | Existing scripts can keep their output selection. |
 | Python export `peerhub.cli.app.with_writable` | `peerhub.cli.ask_cmd.with_writable` | Existing Python callers can keep their import. The helper inserts `--writable` before the `--` separator or appends it when there is no separator. |
+
+Pass `--effort xhigh` to opt in for a review after a verified miss at `high`.
 
 ## Batch
 
