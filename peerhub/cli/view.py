@@ -9,30 +9,37 @@ from typing import TYPE_CHECKING, Any, cast
 from peerhub._console import ellipsize, pad_cell, visible_len
 from peerhub.cli.monitor_legend import NO_VALUE_STATES
 from peerhub.cli.quota_format import (
+    early_restart_lines,
     forecast_duration as _forecast_duration,
     format_exhaust_reset,
     format_left_percent,
     format_pool_left,
     format_pool_pace,
+    format_reset_credits,
     fraction_bar as bar,
     human_duration as human_duration,
     account_qualifiers,
     left_step_legend,
+    quota_fact_stamp,
 )
 from peerhub.core.quota_policy import format_pace
 from peerhub.core.text import strip_controls
+from peerhub.extensions.diag_quota import RESET_CREDIT_WARN_SECONDS
 from peerhub.extensions.diag_read_model import (
     Obj,
     QuotaRow,
     as_object,
     dashboard_quota_rows,
+    diagnostic_early_restarts,
     object_items,
     plan_budget,
     plan_pools,
+    plan_reset_credits,
     report_number,
     section_data,
     threat_summary,
 )
+from peerhub.extensions.quota_restarts import available_credit_count
 
 if TYPE_CHECKING:
     from peerhub.extensions.diag import DiagnosticReport
@@ -254,6 +261,13 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
             lines.append(f"  {name} {text}")
     if not all_pools:
         lines.append(f"quota evidence unavailable: {report.error}" if report.error else "no quota evidence")
+    credits, rules = plan_reset_credits(report, peers, profile_facts)
+    for credit in credits:
+        payload = as_object(credit["payload"])
+        lines.append(format_reset_credits(credit["subject_ref"], payload.get("available_count"),
+                                          payload.get("nearest_expires_at"), credit["state"]))
+    lines.extend(early_restart_lines(diagnostic_early_restarts(report, peers), report.read_at, tz))
+    lines.extend(rules)
     lines.extend(line for legend in left_step_legend(displayed_steps) for line in _wrap(legend, width))
     if load is not None:
         load_line = format_load(load, for_plan=True)
@@ -291,19 +305,18 @@ def _credit_lines(items: list[Obj], read_at: float, alerts: list[str], tz: tzinf
             continue
         p, state = as_object(item.get("payload")), str(item.get("state") or "UNKNOWN")
         peer = strip_controls(item.get("subject_ref") or "?")
-        count = p.get("available_count") if state in ("MEASURED", "STALE") else None
-        exp = report_number(p.get("nearest_expires_at")) if count is not None else None
-        expiry = (_local(exp, tz).strftime("%a %m-%d %H:%M" if _local(exp, tz).date() != _local(read_at, tz).date() else "%H:%M")
-                  if exp is not None else "unknown")
-        line = f"Credits {peer}:{count if count is not None else '?'} available"
-        if exp is not None:
+        count = available_credit_count(p.get("available_count")) if state in ("MEASURED", "STALE") else None
+        exp = report_number(p.get("nearest_expires_at")) if count else None
+        expiry = quota_fact_stamp(exp, tz, full_date=True)
+        line = f"Credits {peer}:" + (f"{count} available" if count is not None else "unknown")
+        if exp is not None and expiry is not None:
             line += f"; expiry {expiry} (in {human_duration(max(0, exp - read_at))})"
         if state != "MEASURED":
             word = "stale" if state == "STALE" else "unknown"
             glyph = "~" if word == "stale" else "?"
             line += f"; {glyph} {word} {_badge(QuotaRow(item))}"
         out.append(line)
-        if exp is not None and 0 <= exp - read_at < 72 * 3600 and isinstance(count, int) and count > 0:
+        if exp is not None and expiry is not None and 0 <= exp - read_at < RESET_CREDIT_WARN_SECONDS:
             alerts.append(f"{peer} {expiry} in {human_duration(exp - read_at)}")
     return out
 
@@ -411,7 +424,7 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     if exhausted:
         alert += f"; exhausted {exhausted}"
     if credit_alerts:
-        alert += "; credit expiry<72h " + ", ".join(credit_alerts)
+        alert += f"; credit expiry<{RESET_CREDIT_WARN_SECONDS // 3600}h " + ", ".join(credit_alerts)
     lines = _wrap(header, width)
     if store_note:
         lines.extend(_wrap(strip_controls(store_note), width))
@@ -422,6 +435,8 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
             lines.extend(_wrap(f"{row.peer} {row.pool} last observed {human_duration(row.age)} ago; refresh: peerhub observation refresh --peers {row.peer}", width))
     for line in [*credits, *_ask_lines(report, items)]:
         lines.extend(_wrap(line, width))
+    lines.extend(part for event in early_restart_lines(diagnostic_early_restarts(report), report.read_at, tz)
+                 for part in _wrap(event, width))
     probe = _probe_line(items)
     if report.error:
         probe += f"; diagnostic ERR({strip_controls(report.error)})"

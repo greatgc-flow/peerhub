@@ -130,6 +130,31 @@ value is the lower of the two: while `C-7D` has less left, `F-7D` shows its LEFT
 its own value in FAMILY. An aged, unknown, reset or missing parent never limits it. The same rule drives POOLS, QUOTA,
 PEERS and `peerhub diag quota`.
 
+### Reset credits and early restarts
+
+`peerhub diag --plan` shows the available reset-credit count for each supported provider account and the nearest
+available credit's expiry when reported. It shows `unknown` when the count is missing or stale. Plan JSON includes
+the stored observation and credit fields in `reset_credits`, with credit IDs hashed. Both monitor layouts and
+bare `peerhub diag` show the observed count and absolute expiry when those fields are available.
+
+In the [X-7D captures from issue #546](https://github.com/greatgc-flow/peerhub/issues/546), a Codex Full reset credit
+went from one available to zero on 2026-12-01 at 08:37 UTC. The window restarted at use, and the next reset moved
+to 2026-12-08 at 08:37 UTC. In that capture, **the next reset was the use time plus the window length**.
+On 2026-12-02 the window restarted again at 04:45 UTC, and the next reset moved to 2026-12-09 at 04:45 UTC.
+Both captures surrounding the second restart reported zero available credits, so its cause remains unexplained.
+
+The plan, bare diagnostics and both monitor layouts show the latest early restart per pool for 24 hours from its
+reported start. PeerHub compares consecutive measured captures of the same pool and source. The start must advance
+by more than 60 seconds, and the previous reset must still be more than 60 seconds away at both the restart and its
+first confirming capture. The minute accounts for reset timestamps that alternate by one displayed minute. A full
+window whose start tracks the probe clock has a rolling reset estimate. Its first use or a later full reading can
+move that estimate without establishing an early restart.
+
+`credit_used` means consecutive credit readings for the same peer and source show a drop during the bracket from
+the last pre-restart quota capture to the first post-restart capture. A 30-second allowance on each end accounts
+for probe ordering and clock skew. Other restarts are `unexplained`. The `early_restarts` JSON entries include
+the previous reset, the restart and the next reset as epoch seconds, along with both counts when measured.
+
 ### Bar glyphs
 
 | Output | Parent pool (filled / empty) | Child pool (filled / empty) |

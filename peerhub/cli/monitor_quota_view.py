@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
 from typing import Any, cast
 
 from peerhub.core.text import clean_text
@@ -29,7 +28,6 @@ from peerhub.cli.monitor_layout import (
     cell_width,
     compact_age,
     dict_items,
-    format_count,
     heading_rule,
     omitted_rows,
     pack_fields,
@@ -39,7 +37,7 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS, QUOTA_NA, RESET_PENDING_NOTE
-from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent
+from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent, quota_fact_stamp
 from peerhub.core.peer_kinds import ALIASES
 from peerhub.extensions.monitor_alerts import pool_out_alerts
 from peerhub.extensions.monitor_quota import peer_quota
@@ -52,6 +50,7 @@ from peerhub.extensions.observation_model import (
 )
 from peerhub.extensions.pool_health import PoolHealth
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, monitor_reading, project_pool_rows
+from peerhub.extensions.quota_restarts import available_credit_count
 from peerhub.extensions.quota_windows import EXPIRED_WINDOW_REASON, FAMILIES, omitted_plan_windows, pool_family, quota_window_timing
 
 
@@ -462,12 +461,15 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         rows.append("Quota capacity: no observations")
         table_size = len(rows)
     for credit in dict_items(data.get("reset_credits")):
-        count = format_count(credit.get("available_count"))
-        expires = finite_number(credit.get("nearest_expires_at"))
-        left = None if expires is None or read_at is None else expires - read_at - elapsed_seconds
-        expiry = "-" if expires is None else f"in {format_duration(left)}" if left and left > 0 else datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+        count = available_credit_count(credit.get("available_count"))
+        expires = finite_number(credit.get("nearest_expires_at")) if count else None
+        stamp = quota_fact_stamp(expires, full_date=True)
+        left = None if stamp is None or expires is None or read_at is None else expires - read_at - elapsed_seconds
+        expiry = f"in {format_duration(left)}" if left and left > 0 else stamp or "-"
         state = clean_text(credit.get("state") or "UNKNOWN")
-        rows.append(f"{peer_label(credit)} reset credits: {count}{bar}soonest {expiry} [{state}]")
+        date = f"{bar}{stamp}" if left and left > 0 else ""
+        shown = str(count) if count is not None else "?"
+        rows.extend(wrap_text(f"{peer_label(credit)} reset credits: {shown}{bar}soonest {expiry} [{state}]{date}", max(1, width - 1)))
     account_items = dict_items(data.get("accounts"))
     if account_items:
         rows.extend(_account_rows(account_items, elapsed_seconds, bar, max(1, width) if rich else None))

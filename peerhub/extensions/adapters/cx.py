@@ -9,6 +9,8 @@ class CxSpec(ProviderSpec):
     can_resume = True
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
     win_names, session_source = ("codex.cmd", "codex.exe"), "cx.thread.started"
+    reset_credit_rule = ("Codex reset credit: a used credit restarts the window at use; "
+                         "next reset = use time + window length (X-7D, 2026-12-01 capture, #546).")
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:

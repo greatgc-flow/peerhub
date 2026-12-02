@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Show reset-credit counts, nearest expiry and the observed reset rule in `diag --plan`, with exact expiry timestamps in bare diagnostics and both monitor layouts (#546).
+- Show the latest early quota restart per pool for 24 hours in the plan, bare diagnostics and both monitor layouts. Filter scheduled rollovers, timestamp jitter and rolling idle estimates (#546).
+- Attribute early restarts to a credit drop across the surrounding quota captures, allowing for probe ordering (#546).
+
 ## [0.30.2] - 2026-12-02
 
 - Show a failed delivery's cause: the ask error carries the bridge's adapter text, and the batch row has a bounded `cause` (#544).

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone, tzinfo
 from typing import TYPE_CHECKING
 
 from peerhub.core.quota_policy import format_left_percent as format_left_percent, format_pace
 from peerhub.core.text import format_duration as format_duration, human_duration as human_duration, strip_terminal_controls
+from peerhub.extensions.observation_model import valid_epoch_seconds
+from peerhub.extensions.quota_restarts import available_credit_count, visible_early_restart
 
 if TYPE_CHECKING:
     from peerhub.extensions.pool_health import PoolHealth
@@ -18,6 +21,55 @@ BAR_GLYPHS = {
     True: {"full": "█", "empty": "░", "cfull": "▬", "cempty": "╌", "none": "─"},
     False: {"full": "#", "empty": ".", "cfull": "=", "cempty": "-", "none": "-"},
 }
+
+
+def quota_fact_stamp(value: object, tz: tzinfo | None = timezone.utc, *, full_date: bool = False) -> str | None:
+    if not isinstance(value, (int, float)) or not valid_epoch_seconds(value):
+        return None
+    try:
+        stamp = datetime.fromtimestamp(value, tz) if tz is not None else datetime.fromtimestamp(value).astimezone()
+    except (ValueError, OverflowError, OSError):
+        return None
+    day = "%Y-%m-%d" if full_date else "%m-%d"
+    zone = stamp.strftime("%z")
+    clock = stamp.strftime("%H:%M:%S")
+    if stamp.microsecond:
+        clock += f".{stamp.microsecond:06d}".rstrip("0")
+    return f"{stamp.strftime(day)} {clock}{'Z' if zone == '+0000' else zone}"
+
+
+def format_reset_credits(peer: object, count: object, expiry: object, state: object) -> str:
+    prefix = f"{strip_terminal_controls(peer or '?')} reset credits: "
+    available = available_credit_count(count) if state == "MEASURED" else None
+    if available is None:
+        return prefix + "unknown"
+    line = f"{prefix}{available} available"
+    if available:
+        line += f" (nearest expiry {quota_fact_stamp(expiry, full_date=True) or 'unknown'})"
+    return line
+
+
+def early_restart_lines(events: Iterable[Mapping[str, object]], now: float, tz: tzinfo | None = timezone.utc) -> list[str]:
+    lines: list[str] = []
+    for event in events:
+        start = event.get("restarted_at")
+        if not isinstance(start, (int, float)) or not valid_epoch_seconds(start) or not visible_early_restart(start, now):
+            continue
+        restarted = quota_fact_stamp(start, tz)
+        next_reset = quota_fact_stamp(event.get("next_resets_at"), tz)
+        if restarted is None or next_reset is None:
+            continue
+        if event.get("cause") == "credit_used":
+            cause = "credit used"
+        elif event.get("credit_count_before") == event.get("credit_count_after") == 0:
+            cause = "no credit used"
+        elif event.get("credit_count_before") is not None and event.get("credit_count_after") is not None:
+            cause = "no credit drop"
+        else:
+            cause = "cause unknown"
+        peer, pool = strip_terminal_controls(event.get("peer") or "?"), strip_terminal_controls(event.get("pool") or "?")
+        lines.append(f"{peer} {pool} restarted early {restarted} ({cause}); next reset {next_reset}")
+    return lines
 
 
 def _bar_body(fraction: float, cells: int, full: str, empty: str) -> str:

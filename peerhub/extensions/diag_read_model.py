@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.text import strip_controls
-from peerhub.core.peer_kinds import ALIASES
+from peerhub.core.peer_kinds import ALIASES, peer_kind
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
 from peerhub.core.scalars import finite_number
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT, QUOTA_TTL_SECONDS, format_pace
@@ -16,6 +16,7 @@ from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, instant_us
 from peerhub.extensions.quota_projection import ProjectionState, observation_projection
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
+from peerhub.extensions.quota_restarts import EarlyRestart, latest_early_restarts
 from peerhub.extensions.quota_windows import (
     quota_reset_at,
     FAMILIES,
@@ -302,6 +303,48 @@ def _serialize_obs_item(item: object, read_at: float) -> dict[str, object]:
     return obs
 
 
+def plan_reset_credits(report: DiagnosticReport, peers: frozenset[str],
+                       profile_facts: Mapping[str, dict[str, Any]] | None) -> tuple[list[dict[str, object]], list[str]]:
+    """Build one credit row per reporting peer and provider with this capability."""
+    from peerhub.extensions.adapters import SPECS
+
+    pools = object_items(section_data(report, "resource_pools").get("pools"))
+    providers = {pool.get("resource_pool_id"): pool.get("provider") for pool in pools}
+    rows: dict[tuple[str, str], dict[str, object]] = {}
+    rules: set[str] = set()
+    for item in object_items(section_data(report, "observations").get("items")):
+        subject, kind = item.get("subject_ref"), item.get("kind")
+        if kind not in ("quota", "reset_credit") or not isinstance(subject, str) or (peers and subject not in peers):
+            continue
+        ref = item.get("resource_pool_ref")
+        provider = providers.get(ref) if isinstance(ref, str) else None
+        provider = peer_kind(provider if isinstance(provider, str) else None, subject)
+        spec = SPECS.get(provider or "")
+        if spec is None or spec.reset_credit_rule is None:
+            continue
+        key = subject, spec.kind
+        rules.add(spec.reset_credit_rule)
+        if kind == "reset_credit":
+            rows[key] = {"provider": spec.kind, **_serialize_obs_item(item, report.read_at)}
+        else:
+            rows.setdefault(key, {"subject_ref": subject, "provider": spec.kind, "state": "UNKNOWN", "payload": {}})
+    reported = {provider for _, provider in rows}
+    configured = {name.partition(".")[0] for name, fact in (profile_facts or {}).items() if fact.get("pools")}
+    configured.update(str(pool["provider"]) for pool in pools if pool.get("kind") == "QUOTA" and pool.get("provider"))
+    for subject in sorted(configured & peers if peers else configured):
+        spec = SPECS.get(peer_kind(None, subject) or "")
+        if spec is not None and spec.reset_credit_rule is not None and spec.kind not in reported:
+            rows[subject, spec.kind] = {"subject_ref": subject, "provider": spec.kind, "state": "UNKNOWN", "payload": {}}
+            rules.add(spec.reset_credit_rule)
+            reported.add(spec.kind)
+    return [rows[key] for key in sorted(rows)], sorted(rules)
+
+
+def diagnostic_early_restarts(report: DiagnosticReport, peers: frozenset[str] = frozenset()) -> list[Obj]:
+    events = cast(list[EarlyRestart], object_items(section_data(report, "observations").get("early_restarts")))
+    return list(latest_early_restarts(event for event in events if not peers or event["peer"] in peers))
+
+
 def _serialize_section(name: str, sec: Section, read_at: float, *, include_billing: bool) -> dict[str, object]:
     errors: list[dict[str, object]] = [
         _payload_fields(e, ("error_type", "observation_id", "capture_seq", "status", "condition"))
@@ -361,6 +404,7 @@ def dashboard_data(report: DiagnosticReport, *, include_billing: bool = True,
     rows = dashboard_quota_rows(report, profiles_by_pool=profiles_by_pool)
     data["threats"] = threat_summary(rows)
     data["forecast_basis"] = "conditional window-average (cond)"
+    data["early_restarts"] = diagnostic_early_restarts(report)
     return data
 
 
@@ -660,7 +704,11 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
     data: dict[str, object] = {"schema_version": "1.0", "status": report.status, "read_at": report.read_at,
                                "store_selection": dict(store_selection)}
     data.update(legend=PLAN_LEGEND, pools=[dict(row) for _, row, _ in pools],
-                gaps=plan_gaps(pools))
+                gaps=plan_gaps(pools), early_restarts=diagnostic_early_restarts(report, peers))
+    credits, credit_rules = plan_reset_credits(report, peers, profile_facts)
+    data["reset_credits"] = credits
+    if credit_rules:
+        data["reset_credit_legend"] = credit_rules
     if load is not None:
         data["load"] = dict(load)  # additive: sampled now, unlike the stored pools
     if profile_facts is not None:

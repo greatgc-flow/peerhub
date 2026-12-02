@@ -262,7 +262,8 @@ def test_unrelated_families_do_not_bind_each_other():
 
 def test_json_shape():
     data = plan_data(_report(_item("cx", "X-7D", .15, span=7 * DAY, elapsed=4 * DAY)), {"path": "p", "source": "env"})
-    assert set(data) == {"schema_version", "status", "read_at", "store_selection", "legend", "pools", "gaps"}
+    assert set(data) == {"schema_version", "status", "read_at", "store_selection", "legend", "pools", "gaps",
+                         "reset_credits", "reset_credit_legend", "early_restarts"}
     assert data["store_selection"] == {"path": "p", "source": "env"}
     (row,) = data["pools"]
     assert {"peer", "pool", "resource_pool_ref", "left_pct", "resets_in_seconds", "target_pct_per_hour",
@@ -277,7 +278,7 @@ def test_plain_table_columns_and_legend():
     lines = out.splitlines()
     assert "order: pool group, then profile id" in lines[0]
     assert "D:/w/.peerhub/core.db (explicit)" in lines[1]
-    assert lines[-1].startswith("rest: cx X-7D")
+    assert any(line.startswith("rest: cx X-7D") for line in lines)
 
 
 def test_plan_profiles_footer_wraps_within_the_sample_text_budget():

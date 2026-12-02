@@ -11,6 +11,7 @@ from typing import Any
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_PROJECTION_SAMPLE_COUNT_SQL
+from peerhub.extensions.quota_restarts import early_restart_params, early_restart_sql
 
 
 PEER_CAP = 8  # the six built-in peers (ag, ca, cc, cx, ga, oa) and two more; more is reported as "showing N of M peers"
@@ -39,13 +40,16 @@ def _guarded(json_column: str, path: str, value: str) -> str:
     return f"CASE WHEN json_valid({json_column}) THEN {value.format(c=json_column, p=path)} END"
 
 
-# The capacity statement includes sample counts for every quota row without another SELECT.
+# The capacity statement includes sample counts and recent restarts without another SELECT.
 _SAMPLES_COLUMN = ",CASE WHEN o.kind='quota' THEN " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " END AS projection_samples "
+_RESTARTS_COLUMN = (",CASE WHEN :include_restarts AND o.kind='quota' AND o.resource_pool_ref IS NOT NULL "
+                    "AND o.effective_at_us > :restart_after_us THEN (" + early_restart_sql("o.subject_ref", "o.resource_pool_ref")
+                    + ") END AS early_restarts ")
 # Quota rows keep their 100-row cap; account rows ride in the same statement with a cap of their own, so neither starves the other.
-_CAPACITY_SQL = ("SELECT * FROM (SELECT " + _ROW_COLUMNS + _SAMPLES_COLUMN + _ROW_JOINS +
+_CAPACITY_SQL = ("SELECT * FROM (SELECT " + _ROW_COLUMNS + _SAMPLES_COLUMN + _RESTARTS_COLUMN + _ROW_JOINS +
                  "WHERE r.kind IN ('quota','rate_limit','reset_credit') "
                  "ORDER BY o.subject_ref,r.pool_key LIMIT 101) UNION ALL SELECT * FROM (SELECT " + _ROW_COLUMNS +
-                 ",NULL AS projection_samples " + _ROW_JOINS +
+                 ",NULL AS projection_samples, NULL AS early_restarts " + _ROW_JOINS +
                  "WHERE r.kind='account' ORDER BY o.subject_ref LIMIT 51)")  # 51 = one past ACCOUNT_ROW_CAP, to detect truncation
 ACCOUNT_ROW_CAP = 50
 
@@ -380,5 +384,6 @@ def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float) ->
     ).fetchall()
 
 
-def capacity_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(_CAPACITY_SQL).fetchall()
+def capacity_rows(conn: sqlite3.Connection, now: float, *, include_restarts: bool) -> list[sqlite3.Row]:
+    return conn.execute(_CAPACITY_SQL, {**early_restart_params(round(now * 1_000_000)),
+                                        "include_restarts": include_restarts}).fetchall()

@@ -908,9 +908,9 @@ def test_reset_credits_line_uses_relative_time():
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
     credit = {"peer_id": "cx", "available_count": 2, "nearest_expires_at": 1000.0 + 8 * 86400 + 22 * 3600, "state": "MEASURED"}
     out = render_grouped_frame(_frame(0.5, [credit]), view="plain", width=100, height=24)
-    assert "cx reset credits: 2 | soonest in 8d22h [MEASURED]" in out
+    assert "cx reset credits: 2 | soonest in 8d22h [MEASURED] | 1970-01-09 22:16:40Z" in out
     rich = render_grouped_frame(_frame(0.5, [credit]), view="rich", color=False, width=100, height=24)
-    assert " cx reset credits: 2 · soonest in 8d22h [MEASURED]" in rich.splitlines()
+    assert " cx reset credits: 2 · soonest in 8d22h [MEASURED] · 1970-01-09 22:16:40Z" in rich.splitlines()
 
 
 @pytest.mark.parametrize("used,expected_state,alert", [(0.10, "on_pace", False), (0.60, "threat", True),
