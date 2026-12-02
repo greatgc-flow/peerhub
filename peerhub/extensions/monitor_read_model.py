@@ -11,9 +11,12 @@ from typing import Any, Callable, cast
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions import monitor_activity, monitor_alerts, monitor_quota
+from peerhub.extensions.adapters.common import read_cached_cli_version
+from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.monitor_queries import PEER_CAP, delivery_scope_rows, peer_rows, recent_quota_payloads
 from peerhub.extensions.monitor_sessions import current_profile, monitor_workspace, read_session_groups
+from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
 from peerhub.extensions.quota_read_model import pool_states
 
 
@@ -203,7 +206,6 @@ def _assemble_peers(conn: sqlite3.Connection, db_path: str, workspace: str | Pat
         if kind in API_PEER_KINDS and (billing := billing_consumer()) is not None:
             peer_record["billing"] = billing.peer_billing(conn, pid, kind, read_at)
         peer_records.append(peer_record)
-    from peerhub.extensions.adapters.profiles import packaged_defaults_meta
     defaults_meta = packaged_defaults_meta()
     if latest_facts_report is None:
         try:
@@ -233,16 +235,48 @@ def _assemble_peers(conn: sqlite3.Connection, db_path: str, workspace: str | Pat
             **({"peers_total": peers_total} if peer_sample_truncated else {}),
             "defaults_revision": defaults_meta.get("defaults_revision"),
             "observed_at": defaults_meta.get("observed_at"),
-            "facts_report": latest_facts_report,
         },
     }
     quota.facts_report = latest_facts_report
     return mapped_pools
 
 
+def _current_version_facts(stored: dict[str, Any], sys_dir: Path | None) -> dict[str, Any]:
+    """Keep stored pool checks and compare current CLI evidence with the current defaults."""
+    versions = packaged_defaults_meta()["observed_versions"]
+    raw_checks, raw_dates, raw_reasons = (stored.get(key) for key in ("checks", "check_dates", "reasons"))
+    checks = dict(cast(dict[str, str], raw_checks)) if isinstance(raw_checks, dict) else {}
+    dates = dict(cast(dict[str, str], raw_dates)) if isinstance(raw_dates, dict) else {}
+    reasons = {reason for reason in cast(list[object], raw_reasons) if isinstance(reason, str)
+               and not reason.endswith(": version_drift")} if isinstance(raw_reasons, list) else set[str]()
+    installed: dict[str, str | None] = {}
+    for peer, expected in versions.items():
+        key = f"{peer}_version"
+        try:
+            command = real_command(peer, resolve_sys_dir(sys_dir))
+            version = read_cached_cli_version(command, launch_env(peer)) if command else None
+        except (OSError, RuntimeError, ValueError):
+            version = None
+        dates.pop(key, None)
+        current = version.version if version is not None and version.failure is None else None
+        installed[peer] = current
+        if current is None:
+            checks[key] = "unknown"
+            continue
+        checks[key] = "ok" if current == expected else "drift"
+        if version is not None and version.cached_at is not None:
+            dates[key] = datetime.fromtimestamp(version.cached_at, timezone.utc).date().isoformat()
+        if current != expected:
+            reasons.add(f"{peer}: version_drift")
+    status = "needs_recheck" if reasons else "ok" if checks and all(value == "ok" for value in checks.values()) else "unverified"
+    version_dates = [dates[key] for peer in versions if (key := f"{peer}_version") in dates and checks[key] == "ok"]
+    return {**stored, "status": status, "reasons": sorted(reasons), "checks": checks, "check_dates": dates,
+            "checked_at": max(version_dates, default=None), "installed_versions": installed, "observed_versions": versions}
+
+
 def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | None = None,
                          trace_callback: Callable[[str], None] | None = None,
-                         workspace: str | Path | None = None, human: bool = False,
+                         workspace: str | Path | None = None, human: bool = False, sys_dir: Path | None = None,
                          liveness: Callable[..., object] | None = None,
                          process_probe: Callable[[int], object] | None = None,
                          lead_reader: monitor_activity.LeadReader | None = None) -> dict[str, Any]:
@@ -321,6 +355,10 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         human_observations, quota_age = (monitor_quota.read_human_quota(conn, groups, quota.observations, now)
                                          if human else ([], {}))
         conn.execute("ROLLBACK")
+        if quota.facts_report is not None:
+            quota.facts_report = _current_version_facts(quota.facts_report, sys_dir)
+        if "peers" in groups:
+            output["peers"]["data"]["facts_report"] = quota.facts_report
         if activity_data is not None:  # only when activity was read, after the read transaction
             monitor_activity.merge_activity_leads(activity_data, lead_reader, now=now, text_on=text_on,
                                                   process_probe=process_probe)

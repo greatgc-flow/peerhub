@@ -432,25 +432,26 @@ def plan_budget(left: float | None, reset: float | None) -> float | None:
 
 def plan_action(left_pct: float | None, pace_pt: float | None, forecast: str) -> tuple[str, str]:
     """#339: one window's action from stored evidence and the existing PACE/forecast; never re-derived."""
-    stale = PLAN_STALE_TAG + " " if forecast == "stale" else ""  # leads the reason: a narrow terminal cuts the end
     if forecast == "expired":
         return _PLAN_RESET_ADVICE
     if left_pct is None:
         return "blocked", "left unknown; refresh"
     if left_pct <= 0 or forecast == "exhausted":
         return "blocked", _PLAN_ZERO_REASONS["out"]
+    if forecast == "stale":
+        return "hold", "quota reading aged; refresh"
     if forecast == "threat":
-        return "rest", stale + "forecast exhausts before reset"
+        return "rest", "forecast exhausts before reset"
     if pace_pt is None:
-        return "hold", stale + "PACE unknown"
+        return "hold", "PACE unknown"
     from peerhub.extensions.pool_health import pace_band
 
     band = pace_band(pace_pt)
     if band == "rest":
-        return "rest", stale + f"PACE {format_pace(pace_pt)} > {PLAN_REST_PACE_PT:+.0f}"
+        return "rest", f"PACE {format_pace(pace_pt)} > {PLAN_REST_PACE_PT:+.0f}"
     if band == "spend":
-        return "spend", stale + f"{format_pace(pace_pt).lstrip('-')}pp above even share"
-    return "hold", stale + "on pace"
+        return "spend", f"{format_pace(pace_pt).lstrip('-')}pp above even share"
+    return "hold", "on pace"
 
 
 def _plan_scope(row: QuotaRow) -> tuple[str | None, str]:
@@ -539,7 +540,7 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
                   key=lambda vote: _PLAN_RANK[vote[2]])
     source, _, action, why = decided
     if source is r:
-        reason = why.removeprefix(f"{PLAN_STALE_TAG} ")
+        reason = why
     elif decided is parent_vote or (use_family and action != "blocked"):
         reason = f"{source.pool}: {why}"
     else:

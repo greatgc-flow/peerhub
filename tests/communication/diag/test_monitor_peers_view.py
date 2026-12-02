@@ -887,11 +887,13 @@ def test_peers_view_footer_shows_facts_drift_line_and_json_detail(tmp_path):
     assert "Facts: needs_recheck (ag: unknown_pool) - refresh-model-profiles" in rendered
 
 
-def test_peers_view_footer_shows_facts_ok_when_clean(tmp_path):
+def test_peers_view_footer_shows_facts_ok_when_clean(tmp_path, monkeypatch):
     """S4: Facts line displays 'Facts: ok' when facts_report status is ok."""
     import sqlite3
     from tests.communication.bridge_helpers import bseed
     from tests.communication.harness.bridge import BridgeHarness
+    from peerhub.extensions.adapters.common import CliVersion
+    from peerhub.extensions.adapters.profiles import packaged_defaults_meta
     from peerhub.extensions.observation import ObservationStore
     from peerhub.extensions.observation_model import ResourcePool, epoch_to_iso
     from tests.communication.fakes.observation import FakeObservationSource, measured
@@ -908,6 +910,10 @@ def test_peers_view_footer_shows_facts_ok_when_clean(tmp_path):
 
     obs.register_resource_pool(ResourcePool.model_validate(_pool("quota:ag:G-5H", "google")))
     now_iso = epoch_to_iso(harness.clock.now())
+    expected = packaged_defaults_meta()["observed_versions"]
+    monkeypatch.setattr("peerhub.extensions.monitor_read_model.real_command", lambda peer, _: [peer])
+    monkeypatch.setattr("peerhub.extensions.monitor_read_model.read_cached_cli_version",
+                        lambda argv, _: CliVersion(expected[argv[0]], cached_at=harness.clock.now()))
     facts = {
         "status": "ok",
         "reasons": [],

@@ -199,7 +199,7 @@ def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERS
         _check_cancelled(cancellation)
         return None
     _check_cancelled(cancellation)
-    return observed.version
+    return observed.version if observed.failure is None else None
 
 
 def _packaged_observed_versions() -> dict[str, str]:
@@ -551,21 +551,21 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
         if v_val is not None:
             expected = observed_versions.get(p_kind) or observed_versions.get(obs_key)
             check_dates[chk_key] = today
-            if expected and v_val != expected:
+            if not expected:
+                checks[chk_key] = "unknown"
+            elif v_val != expected:
                 checks[chk_key] = "drift"
                 reasons.add(version_reason)
             else:
                 checks[chk_key] = "ok"
+        elif p_kind in probed_versions:
+            checks[chk_key] = "unknown"
         else:
-            if prior_checks.get(chk_key) == "drift":
-                checks[chk_key] = "drift"
-                check_dates[chk_key] = prior_check_dates.get(chk_key, today)
-                if version_reason in prior_reasons:
-                    reasons.add(version_reason)
-            else:
-                checks[chk_key] = prior_checks.get(chk_key, "unknown")
-                if chk_key in prior_check_dates:
-                    check_dates[chk_key] = prior_check_dates[chk_key]
+            checks[chk_key] = prior_checks.get(chk_key, "unknown")
+            if chk_key in prior_check_dates:
+                check_dates[chk_key] = prior_check_dates[chk_key]
+            if checks[chk_key] == "drift" and version_reason in prior_reasons:
+                reasons.add(version_reason)
 
     if reasons:
         report_status = "needs_recheck"

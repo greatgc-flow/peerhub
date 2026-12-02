@@ -409,6 +409,7 @@ class CliVersion:
     line: str | None = None
     failure: str | None = None
     timeout_s: float | None = None
+    cached_at: float | None = None
 
 
 def parse_cli_version(text: str) -> CliVersion:
@@ -429,6 +430,31 @@ def run_version_probe(base: list[str], *, env: Mapping[str, str], cwd: str, time
     return parse_cli_version(provider_excerpt(result.stdout or result.stderr, san or Sanitizer(env_secrets(env)), 120))
 
 
+def _read_cli_version(path: Path) -> CliVersion | None:
+    cached = read_probe_cache(path)
+    if cached is None:
+        return None
+    age, data = cached
+    version, failure, timeout_s = data.get("version"), data.get("failure"), data.get("timeout_s")
+    if age < VERSION_CACHE_MAX_AGE_SECONDS and failure is None and isinstance(version, str) and VERSION_RE.fullmatch(version):
+        return CliVersion(version, version, cached_at=time.time() - age)
+    if age < VERSION_PROBE_BACKOFF_SECONDS and isinstance(failure, str) and failure in PROBE_TIMEOUT_FLAGS:
+        duration = float(timeout_s) if isinstance(timeout_s, (int, float)) else None
+        return CliVersion(failure=failure, timeout_s=duration)
+    return None
+
+
+def read_cached_cli_version(base: list[str], env: Mapping[str, str]) -> CliVersion | None:
+    """Read evidence for the current executable without acquiring a lock or starting a probe."""
+    identity = command_identity(base, env)
+    if identity is None:
+        return None
+    try:
+        return _read_cli_version(probe_cache_path("cli-version-v1", identity, env))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[[], CliVersion], *,
                        wait_s: float, renew: Callable[[], None] | None = None,
                        cancelled: Callable[[], bool] | None = None) -> CliVersion:
@@ -447,15 +473,9 @@ def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[
             return probe()
         if identity != command_identity(base, env):
             return CliVersion(failure="executable changed before probe")
-        cached = read_probe_cache(path)
+        cached = _read_cli_version(path)
         if cached is not None:
-            age, data = cached
-            version, failure, timeout_s = data.get("version"), data.get("failure"), data.get("timeout_s")
-            if age < VERSION_CACHE_MAX_AGE_SECONDS and isinstance(version, str) and VERSION_RE.fullmatch(version):
-                return CliVersion(version, version)
-            if age < VERSION_PROBE_BACKOFF_SECONDS and isinstance(failure, str) and failure in PROBE_TIMEOUT_FLAGS:
-                duration = float(timeout_s) if isinstance(timeout_s, (float, int)) else None
-                return CliVersion(failure=failure, timeout_s=duration)
+            return cached
         result = probe()
         if identity == command_identity(base, env) and (cancelled is None or not cancelled()):
             if result.version is not None and result.failure is None:

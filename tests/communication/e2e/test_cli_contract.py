@@ -517,6 +517,19 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
     assert code == 2 and "Traceback" not in err and "unrecognized arguments: --definitely-unknown" in err
 
 
+@pytest.mark.parametrize("argv,cause,next_command", [
+    (["update"], "Choose a mode", "peerhub update --check"),
+    (["batch", "list"], "invalid choice", "peerhub batch run --help"),
+    (["profile", "missing"], "invalid choice", "peerhub profile --help"),
+    (["missing"], "invalid choice", "peerhub --help"),
+])
+def test_argument_errors_suggest_a_concrete_command(capsys, argv, cause, next_command):
+    code, out, err = run(capsys, "unused.db", *argv)
+    assert code == 2 and not out
+    assert err.startswith("[invalid_arguments] ") and cause in err
+    assert err.rstrip().endswith(f"next: {next_command}")
+
+
 def test_root_help_and_bad_invocations(capsys):
     code, out, err = run(capsys, "x.db", "--help")
     assert code == 0 and all(w in out for w in ("peer", "stream", "record", "offset", "diag"))

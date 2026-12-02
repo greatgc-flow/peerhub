@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Compare monitor and profile-check CLI versions using the same executable-keyed cache. An unavailable version is unknown, and old quota snapshots cannot raise a current version-drift alert.
+- Hold stale quota headroom for refresh in `diag --plan`. Report unknown exhaustion timing as JSON `null`.
+- Give a copyable next command when `update` needs a mode or a subcommand choice is invalid.
+- Set `cc.deepthink` to Opus 5.5 medium (defaults revision `2026-12-02.4`). Stage 1 medium and high found all 18 defects at 1.52k and 1.85k output tokens per review. [Shen et al.](https://arxiv.org/abs/2611.33639) found medium non-inferior within their patch-review margin at 20% lower cost.
 - Keep monitor snapshots responsive on large stores by looking up one predecessor per quota source for early-restart detection (#546).
 - Update native resume and account isolation tests for the current discovery probe and per-turn launch switches.
 - Cover the `profile check` failure code, clean summary and `--offline` behavior in the CLI contract tests.

@@ -2,7 +2,7 @@
 
 `peerhub monitor` is the human screen. AI agents read `peerhub diag --plan` once per turn (pool groups, profile cards and the load line, targeting about 2 KB).
 
-`peerhub diag --plan --json` reports the same difference as `exhaust_margin_seconds`, using the effective reset for a parent-limited pool. The plan text marks early exhaustion with `!early`.
+`peerhub diag --plan --json` reports the same difference as `exhaust_margin_seconds`, using the effective reset for a parent-limited pool. Both that field and `exhaust_before_reset` are `null` when there is no forecast to compare with the reset. The plan text marks early exhaustion with `!early`.
 
 This page is the target of the `Guide` link at the top right of `peerhub monitor` on supported terminals and of the
 `Guide:` line in snapshots and terminal frames without a Guide link, including redirected rich output. For quick offline help, use `peerhub explain monitor-states`. The alert codes `a1` through `a6` also open that lesson.
@@ -251,7 +251,9 @@ for an ended or overdue ask is 30 minutes.
 | `a3` | `pool_out`: a pool has 0% left. |
 | `a4` | not used by this version (the number is kept free). |
 | `a5` | an account: `login` (logged out), `token_expired`, or (low severity) `token_expiring` within 48 hours. The expiry is the login token's, not billing. |
-| `a6` | `store`: a group could not be read; or (low severity) `facts`: the model facts need a recheck. Its reasons are `<peer>: version_drift` (the installed CLI's version differs from the one the facts were checked against, for example `cc: version_drift`) and `ag: unknown_pool` (agy reported a pool the facts do not know). The footer adds `DRIFT:cc,ag`. |
+| `a6` | `store`: a group could not be read; or (low severity) `facts`: the model facts need a recheck. Its reasons are `<peer>: version_drift` (a current cached CLI version differs from the packaged version) and `ag: unknown_pool` (agy reported a pool the facts do not know). The footer adds `DRIFT:cc,ag`. |
+
+Monitor reads the executable-keyed version cache shared with `profile check`. Missing, expired or timed-out version evidence is unknown. Run `peerhub profile check` to check the installed version when current evidence is needed.
 | `a7` | the live monitor stopped before an `ag` quota probe that would use a token; `--allow-agy-token-use` continues. |
 
 For a lease recorded on this host and in this PID namespace, PeerHub checks process identities for PID reuse. Linux

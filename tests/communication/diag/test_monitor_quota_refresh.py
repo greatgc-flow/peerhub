@@ -115,6 +115,51 @@ def quota_age_store(quota_age_connection, weekly_age):
     return now
 
 
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_monitor_and_profile_check_share_current_version_evidence(quota_age_connection, monkeypatch, capsys, mismatch):
+    from peerhub.extensions import monitor_read_model, profile_stats
+    from peerhub.extensions.adapters import common
+    from peerhub.extensions.adapters.profiles import packaged_defaults_meta
+
+    expected = packaged_defaults_meta()["observed_versions"]
+    cached = {peer: {"version": version} for peer, version in expected.items()}
+    if mismatch:
+        cached["cc"] = {"failure": "timed_out", "timeout_s": 3}
+        cached["cx"] = {"version": "0.0.1"}
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Current cache evidence must not start a CLI probe or write a cache entry")
+
+    for module in (monitor_read_model, profile_stats):
+        monkeypatch.setattr(module, "real_command", lambda peer, _sys_dir: [peer])
+    monkeypatch.setattr(common, "command_identity", lambda argv, _env: ((argv[0], "", 0, 0),))
+    monkeypatch.setattr(common, "probe_cache_path", lambda _namespace, identity, _env: Path(identity[0][0]))
+    monkeypatch.setattr(common, "probe_cache_lock", unexpected)
+    monkeypatch.setattr(common, "read_probe_cache", lambda path: (1.0, cached[path.name]))
+    monkeypatch.setattr(common, "write_probe_cache", unexpected)
+    monkeypatch.setattr(profile_stats, "run_version_probe", unexpected)
+    monkeypatch.setattr(profile_stats, "_installed_catalog", lambda *_: ({}, "test unavailable"))
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *_args, **_kwargs: [])
+
+    now = 1_800_000_000
+    old = {"status": "needs_recheck", "reasons": [f"{peer}: version_drift" for peer in expected],
+           "checks": {f"{peer}_version": "drift" for peer in expected}}
+    _store_quota(quota_age_connection, now, "cx", "X-7D", 10, "MEASURED",
+                 {"remaining_fraction": .70, "facts_report": old})
+    db = str(Path(__file__).resolve())
+    frame = monitor_read_model.render_monitor_frame(db, ["capacity"], read_at=now)
+    assert main(["--db", db, "profile", "check", "--json"]) == int(mismatch)
+    checked = json.loads(capsys.readouterr().out)
+    drift = {peer: f"{peer}: version_drift" for peer in checked["version_drift"]}
+    subjects = [a["subject"] for a in frame["alerts"] if a["code"] == "a6"]
+    assert subjects == list(drift.values()) == (["cx: version_drift"] if mismatch else [])
+    if mismatch:
+        assert checked["installed_versions"]["cc"] is None and checked["version_failures"]["cc"] == "timed_out"
+        report = monitor_read_model._current_version_facts(old, None)
+        assert report["checks"]["cc_version"] == "unknown"
+        assert report["installed_versions"] == checked["installed_versions"]
+
+
 @pytest.mark.parametrize("groups", [["capacity"], ["coverage"]])
 def test_stored_relative_reset_stops_aging_the_title(quota_age_connection, groups):
     from peerhub.extensions.monitor_read_model import render_monitor_frame

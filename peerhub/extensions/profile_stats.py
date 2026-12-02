@@ -16,7 +16,9 @@ from peerhub.core.models import utc_now_iso
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors
 from peerhub.core.text import strip_terminal_controls
-from peerhub.extensions.adapters.common import launch_environment, limit_reason, run_version_probe
+from peerhub.extensions.adapters.common import (
+    cached_cli_version, launch_environment, limit_reason, read_cached_cli_version, run_version_probe,
+)
 from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
@@ -363,9 +365,13 @@ def _installed_version(provider: str, workspace: Path) -> tuple[str | None, str 
             return None, "CLI not found"
         spec = SPECS[provider]
         env = launch_environment(spec, os.environ)
-        result = run_version_probe([*command, *spec.launch_args], env=env, cwd=str(workspace),
-                                   timeout_s=VERSION_TIMEOUT_SECONDS, max_bytes=4096)
-        return result.version, result.failure or ("no version reported" if result.version is None else None)
+        result = read_cached_cli_version(command, env) or cached_cli_version(
+            command, env, lambda: run_version_probe([*command, *spec.launch_args], env=env, cwd=str(workspace),
+                                                     timeout_s=VERSION_TIMEOUT_SECONDS, max_bytes=4096),
+            wait_s=VERSION_TIMEOUT_SECONDS)
+        if result.failure is not None:
+            return None, result.failure
+        return result.version, None if result.version is not None else "no version reported"
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         return None, type(exc).__name__
 

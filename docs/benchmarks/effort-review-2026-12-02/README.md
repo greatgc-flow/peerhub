@@ -8,6 +8,8 @@ The [hard profile benchmark](../profiles-hard-2026-11-10/README.md) clustered mo
 
 Send [prompt.md](prompt.md) with exactly one numbered module in place of `{{MODULE}}`. Start a fresh session for each run, disable tools, and give reviewers only the rendered prompt. Keep the key, verifier, prior replies and the benchmark worktree out of reviewer context. Keep the model, CLI version, timeout and other settings fixed within each pair.
 
+The original benchmark paired the following settings.
+
 | Profile | Model family | Higher effort | Lower effort |
 |---|---|---|---|
 | `cc.effort` | Sonnet | high | medium |
@@ -67,6 +69,12 @@ are a second finding on an already matched defect, and one class (`render_budget
 moves `updated_ms` backwards, reported by four runs at different efforts) looks like a real defect the author did not
 seed. Stage 1 alone was insufficient for an effort change under the decision rule. Higher effort cost 1.5–4× the time
 with no recall gain on modules of this size.
+
+The owner set `cc.deepthink` to Opus 5.5 medium as a qualitative choice on 2026-12-02. Stage 1
+medium and high found all 18 defects and averaged scores of 93.0 and 93.3 at 1.52k and 1.85k
+output tokens per review. Shen et al. found Opus 5.5 medium non-inferior to high on false
+acceptance within a 15-percentage-point margin across their patch reviews, with a 20% lower
+cost. [Shen et al., arXiv:2611.33639](https://arxiv.org/abs/2611.33639)
 
 **Next (stage 2):** a harder task set: larger modules (500+ lines), defects that need cross-function reasoning, more
 decoys, the out-of-key findings above adjudicated into the key, and duplicates on a matched defect not counted as

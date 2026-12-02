@@ -82,6 +82,16 @@ def test_cx_deepthink_profile_defaults_to_high():
     assert resolve_profile("cx", "deepthink", workspace) == binding
 
 
+def test_cc_deepthink_defaults_to_medium_with_qualitative_review_evidence():
+    workspace = REPO / "docs"
+    assert resolve_profile("cc", "cc.deepthink", workspace) == ("claude-opus-5-5", "medium")
+    card = inspect_profile("cc.deepthink", workspace, include_meta=True)["card"]
+    assert card["effort_evidence"]["value"].startswith("qualitative 2026-12-02: ")
+    assert "https://arxiv.org/abs/2611.33639" in card["evidence"]["value"]
+    assert "stage 1 medium/high: 93.0/93.3" in card["traits"]["value"]
+    assert "1.52k / 1.85k output tokens per run" in card["traits"]["value"]
+
+
 def test_alias_inspection_reports_resolved_fields_and_the_alias(tmp_path):
     info = inspect_profile("cx.deepthink", tmp_path, include_meta=True)
     fields = info["fields"]

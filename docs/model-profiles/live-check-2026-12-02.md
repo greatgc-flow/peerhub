@@ -4,7 +4,7 @@ Each live probe asked for `PONG` once. Claude returned the answering model in `m
 
 | CLI | Model probe results |
 | --- | --- |
-| Claude Code 2.1.334 | `cc.standard` (Haiku 5.5), `cc.effort` (Sonnet 5.5 high), `cc.deepthink` (Opus 5.5 high) and `cc.fable` (Fable 5.2 high) all returned PONG. |
+| Claude Code 2.1.334 | `cc.standard` (Haiku 5.5), `cc.effort` (Sonnet 5.5 high), `cc.fable` (Fable 5.2 high) and the former Opus 5.5 high binding returned PONG. |
 | Codex 0.172.0 | `cx.standard` (GPT-6 Luna low), `cx.effort` (GPT-6.2 Sol high), `cx.deepthink` (GPT-6.2 Sol xhigh) and `cx.astra` (GPT-6.2 Astra high) all returned PONG. The candidate `gpt-6.1-terra` at high also answered. |
 | agy 1.5.21 | `ag.standard` (Neon Low), `ag.effort` (Neon Medium), `ag.neon` (Neon High) and Gemini 4 Carbon Medium all returned PONG. `ag.deepthink` (Claude Sonnet 5.5 High) got no PONG while the 3P pool was out. |
 | agy 1.5.21 candidates | `gemini-4-hydrogen-medium`, `gemini-4-hydrogen-high`, `gemini-pro-orchestrator-argon` and `gemini-pro-orchestrator` all returned PONG. |
@@ -37,8 +37,9 @@ The installed agy 1.5.21 catalog lists `claude-opus-5-5` and `claude-sonnet-5-5`
 
 ## Packaged binding evidence
 
-The current bindings below come from the probes above. The Hydrogen profiles use the exact
-candidate results. The effort column records the requested setting or the model slug's suffix.
+The Hydrogen profiles use the exact candidate results above. The effort column records the
+requested setting or the model slug's suffix. The `cc.deepthink` medium PONG is pending. The
+[effort review](../benchmarks/effort-review-2026-12-02/README.md#results) records the rationale for medium.
 The `cx.deepthink` high binding uses the `cx.effort` probe from 2026-12-02, which returned PONG
 with the same model and effort on Codex 0.173.0.
 
@@ -46,7 +47,7 @@ with the same model and effort on Codex 0.173.0.
 | --- | --- | --- | --- | --- |
 | cc.standard | claude-haiku-5-5 | default | 2026-12-02 | PONG |
 | cc.effort | claude-sonnet-5-5 | high | 2026-12-02 | PONG |
-| cc.deepthink | claude-opus-5-5 | high | 2026-12-02 | PONG |
+| cc.deepthink | claude-opus-5-5 | medium | 2026-12-02 | PONG pending |
 | cc.fable | claude-fable-5-2 | high | 2026-12-02 | PONG |
 | cx.standard | gpt-6-luna | low | 2026-12-02 | PONG |
 | cx.effort | gpt-6.2-sol | high | 2026-12-02 | PONG |

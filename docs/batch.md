@@ -219,6 +219,8 @@ If a provider throttles, reduce concurrency; do not reroute the same work to ano
 
 ### Size a parallel wave
 
+The plan holds stale headroom for a peer-scoped refresh. Decisions about spending quota use current readings.
+
 Read owner exclusions first, then freshness and each profile card’s use and avoid guidance. Compare PACE among candidates that fit the task. The plan prints facts in pool group, then profile id order.
 
 1. `peerhub diag --plan` shows pools from stored evidence and the `load:` line with distinct active asks by peer, in-flight counts for each pool, free RAM, and CPU load and logical cores, sampled now. With `--json`, read the `load` object. `peerhub monitor` is the human screen. Missing or over-15-minute evidence needs a refresh before use. A pool's own freshness limit can expire sooner. Use the plan's refresh command, then read the plan again. See [probe costs](implementation/OBSERVATION_PROBES.md) for when agy can consume model tokens.

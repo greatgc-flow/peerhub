@@ -1,6 +1,7 @@
 """#366 M1b: monitor shows the facts_report of the newest capacity row (highest capture_seq), not the first in query order."""
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 
 from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 from peerhub.cli.monitor_view import render_grouped_frame as render_compact
+from peerhub.extensions.adapters.common import CliVersion
 from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.monitor_read_model import render_monitor_frame
 from peerhub.extensions.observation import ObservationStore
@@ -18,14 +20,18 @@ from tests.communication.fakes.observation import FakeObservationSource, measure
 from tests.communication.harness.bridge import BridgeHarness
 
 pytestmark = pytest.mark.unit
-OK = {"status": "ok", "reasons": [], "checks": {"ag_version": "ok", "cc_version": "ok", "cx_version": "ok"},
-      "checked_at": "2026-11-14"}
-DRIFT = {"status": "needs_recheck", "reasons": ["ag: version_drift"],
-         "checks": {"ag_version": "drift", "cc_version": "ok", "cx_version": "ok"}, "checked_at": "2026-11-10"}
+OK = {"status": "ok", "reasons": [], "checks": {"ag_pools": "ok"}}
+DRIFT = {"status": "needs_recheck", "reasons": ["ag: unknown_pool"], "checks": {"ag_pools": "drift"},
+         "unknown_pools": ["new-pool"]}
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    expected = packaged_defaults_meta()["observed_versions"]
+    checked_at = datetime.fromisoformat("2026-11-14T12:00:00+00:00").timestamp()
+    monkeypatch.setattr("peerhub.extensions.monitor_read_model.real_command", lambda peer, _: [peer])
+    monkeypatch.setattr("peerhub.extensions.monitor_read_model.read_cached_cli_version",
+                        lambda argv, _: CliVersion(expected[argv[0]], cached_at=checked_at))
     harness = BridgeHarness(tmp_path / "workspace")
     bseed(harness, peers=("a", "ag", "cc"), stream="s")
     obs = ObservationStore(harness.db_path, clock=harness.clock.now)
@@ -59,29 +65,29 @@ def test_old_null_pool_drift_does_not_hide_newer_ok_reports(store):
     report, expanded, compact = _facts(store)
     assert report["status"] == "ok"
     assert "Facts: ok (version check 2026-11-14)" in expanded
-    assert "version_drift" not in expanded
+    assert "unknown_pool" not in expanded
     assert "facts:" not in compact and not compact.startswith("ATTN")
 
 
 def test_newer_drift_report_wins_over_older_ok_reports(store):
-    newer = dict(DRIFT, checked_at="2026-11-15")
     _capture(store, "ag", "quota:ag:G-5H", 200, OK)
-    _capture(store, "cc", "quota:cc:C-5H", 100, newer)
+    _capture(store, "cc", "quota:cc:C-5H", 100, DRIFT)
     report, expanded, compact = _facts(store)
     assert report["status"] == "needs_recheck"
-    assert "Facts: needs_recheck (ag: version_drift)" in expanded
-    assert compact.startswith("ATTN 1? | facts: ag: version_drift")  # A7: `peers` alone does not read the asks
+    assert "Facts: needs_recheck (ag: unknown_pool: new-pool)" in expanded
+    assert compact.startswith("ATTN 1? | facts: ag: unknown_pool")  # A7: `peers` alone does not read the asks
 
 
 def test_no_capacity_row_with_report_keeps_the_fallback(store):
     _capture(store, "ag", "quota:ag:G-5H", 200, DRIFT)
     _capture(store, "ag", "quota:ag:G-5H", 100, None)  # supersedes the reported row in the capacity read
     report, expanded, _ = _facts(store)
-    assert report == DRIFT
-    assert "Facts: needs_recheck (ag: version_drift)" in expanded
+    assert report["unknown_pools"] == DRIFT["unknown_pools"]
+    assert report["checks"]["ag_pools"] == "drift"
+    assert "Facts: needs_recheck (ag: unknown_pool: new-pool)" in expanded
 
 
-def test_newest_report_from_a_cc_only_refresh_still_carries_cx_drift(store):
+def test_partial_refresh_keeps_historical_drift_but_monitor_uses_the_current_version(store):
     observed = packaged_defaults_meta()["observed_versions"]
 
     def reading(scope: str):
@@ -95,7 +101,9 @@ def test_newest_report_from_a_cc_only_refresh_still_carries_cx_drift(store):
                   version_checker=lambda kind: observed["cx"] + ".drift")
     result = refresh_quota(db, ["cc"], pollers={"cc": lambda **kw: [reading("C-5H")]},
                            version_checker=lambda kind: observed["cc"])
-    assert result["observations"][0]["payload"]["facts_report"]["checks"]["cc_version"] == "ok"
+    stored = result["observations"][0]["payload"]["facts_report"]
+    assert stored["checks"]["cc_version"] == "ok"
+    assert stored["checks"]["cx_version"] == "drift"
     report, expanded, _ = _facts(store)
-    assert report["checks"]["cx_version"] == "drift"
-    assert "Facts: needs_recheck (cx: version_drift)" in expanded
+    assert report["checks"]["cx_version"] == "ok"
+    assert "cx: version_drift" not in expanded

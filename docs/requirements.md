@@ -4,6 +4,10 @@ Each durable product requirement names the regression test that pins it. A fix i
 
 | ID | requirement | test |
 | --- | --- | --- |
+| R-current-cli-version-evidence | Monitor and `profile check` compare current version evidence keyed to the resolved executable. Monitor only reads that cache. A missing, expired or failed version reading is unknown and cannot raise version drift. | `tests/communication/diag/test_monitor_quota_refresh.py::test_monitor_and_profile_check_share_current_version_evidence`, `tests/communication/observation/test_refresh_facts_report.py::test_incremental_cc_commit_before_ag_preserves_facts` |
+| R-stale-plan-hold | The plan holds stale quota headroom for refresh and represents an unknown exhaustion margin and before-reset result as JSON null. | `tests/communication/diag/test_diag_plan_facts.py::test_cli_plan_holds_stale_headroom_and_leaves_exhaustion_unknown` |
+| R-argument-next-command | Bare `update` suggests `peerhub update --check`. An invalid subcommand suggests help for the sole valid choice or the command group. | `tests/communication/e2e/test_cli_contract.py::test_argument_errors_suggest_a_concrete_command` |
+| R-cc-deepthink-effort | The packaged `cc.deepthink` binding is Claude Opus 5.5 medium, with dated qualitative effort evidence from review results and cost. | `tests/communication/adapters/test_profile_meta_fields.py::test_cc_deepthink_defaults_to_medium_with_qualitative_review_evidence` |
 | R-monitor-restart-history-work | Monitor early-restart detection pairs recent quota captures with at most one preceding capture per source and avoids a per-capture rescan of pool history. | `tests/communication/diag/test_quota_restarts.py::test_monitor_early_restart_does_not_rescan_history_per_capture` |
 | R1 | The monitor's first line stays on screen at 118×37 in compact and expand. | `tests/communication/diag/test_monitor_recent_layout.py::test_heights_stay_within_the_bound_and_keep_the_top` |
 | R2 | Compact and expand hide n/a pools by default. | `tests/communication/diag/test_monitor_na_hidden_400.py::test_pool_visibility_by_layout` |

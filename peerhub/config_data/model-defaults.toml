@@ -7,7 +7,7 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-02.3"
+defaults_revision = "2026-12-02.4"
 observed_at = "2026-12-02"
 retired_profiles = ["ag.argon", "ag.carbon", "ag.pro", "cc.pro", "cx.pro"]
 
@@ -119,7 +119,7 @@ effort_evidence = "Sonnet high has dated hard and regex benchmark runs"
 [profiles."cc.deepthink"]
 selection_mode = "pinned"
 model = "claude-opus-5-5"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 suggest = false
 source = "known-id:claude --help aliases@2.1.333 2026-12-01"
 checked = "2026-12-02"
@@ -127,10 +127,10 @@ pools = ["C-5H", "C-7D"]
 pools_source = "unverified"
 use_for = "design review, hard debugging"
 avoid_for = "bulk or repetitive work (scarce, slower)"
-traits = ["45/45 benchmark, 14-15s", "no gh/git or reads outside -w", "hard 100 x3, regex 115/115"]
-evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-2026-11-08.md", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md", "docs/benchmarks/effort-review-2026-12-02/README.md"]
+traits = ["patch review: medium cost 20% less", "stage 1 medium/high: 93.0/93.3", "1.52k / 1.85k output tokens per run"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/effort-review-2026-12-02/README.md", "https://arxiv.org/abs/2611.33639"]
 card_checked = "2026-12-02"
-effort_evidence = "Opus high has dated hard and regex benchmark runs"
+effort_evidence = "qualitative 2026-12-02: medium matches review recall at lower cost"
 
 # Top tier (opt-in, never a default). F-7D is the Fable weekly window. Fable use is also counted in the weekly
 # all-models window C-7D (claude /usage payload weekly_scoped_shares: Fable used 5% of weekly, allowance 50%; 2026-11-10, #334).

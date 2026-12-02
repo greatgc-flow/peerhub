@@ -32,7 +32,7 @@ class PoolHealth(TypedDict):
     even_left_pct: float | None
     exhaust_in_seconds: float | None
     exhaust_margin_seconds: float | None
-    exhaust_before_reset: bool
+    exhaust_before_reset: bool | None
     forecast: ProjectionState
     stale: bool
     limited_by: str | None
@@ -133,7 +133,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
         state=state, pace_band=pace_band(pace), reserve=reserve,
         even_left_pct=None if left is None or pace is None else left + pace,
         exhaust_in_seconds=exhaust, exhaust_margin_seconds=margin,
-        exhaust_before_reset=margin is not None and margin < 0,
+        exhaust_before_reset=None if margin is None else margin < 0,
         forecast=proj["state"],
         stale=stale and state != "n/a", limited_by=None, own_left_pct=None, left_pct=left,
         remaining_fraction=remaining,
@@ -170,7 +170,7 @@ def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -
     if worse:
         state = "blocked" if parent["state"] == "out" else parent["state"]
     margin = _exhaust_margin(source["exhaust_in_seconds"], reset)
-    early = margin is not None and margin < 0
+    early = None if margin is None else margin < 0
     forecast = "on_pace" if source["forecast"] == "threat" and not early else source["forecast"]
     return {
         **source, "state": state, "left_pct": left, "remaining_fraction": fraction, "reset_in_seconds": reset,

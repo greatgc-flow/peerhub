@@ -263,6 +263,21 @@ def test_explain_parallel_quota_links_to_the_json_row_facts(capsys):
     assert "JSON preserves numeric precision." in guide
 
 
+def test_cli_plan_holds_stale_headroom_and_leaves_exhaustion_unknown(capsys, monkeypatch):
+    aged = _item("ag", "G-7D", .84, span=WEEK, elapsed=WEEK / 2, age=AGED)
+    fresh = _item("cx", "X-7D", .84, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    monkeypatch.setattr(ReadonlyDiag, "render", lambda *_args, **_kwargs: _report(aged, fresh))
+    monkeypatch.setattr("peerhub.extensions.diag_running.running_report",
+                        lambda *_args, **_kwargs: {"status": "OK", "rows": [], "truncated": False})
+    assert main(["--db", str(Path(__file__).resolve()), "diag", "--plan", "--json"]) == 0
+    rows = {row["pool"]: row for row in json.loads(capsys.readouterr().out)["pools"]}
+    stale = rows["G-7D"]
+    assert stale["stale"] and stale["pace_pt"] < -PLAN_SPEND_PACE_PT
+    assert (stale["action"], stale["reason"]) == ("hold", "(stale) quota reading aged; refresh")
+    assert stale["exhaust_margin_seconds"] is stale["exhaust_before_reset"] is None
+    assert rows["X-7D"]["action"] == "spend" and rows["X-7D"]["exhaust_before_reset"] is False
+
+
 def test_a_stale_window_keeps_its_own_stale_flag_when_a_sibling_decides_the_reason():
     from tests.communication.diag.test_diag_plan_339 import HOUR, DAY, _by_pool, _item, _report
     rows = _by_pool(_report(_item("ag", "G-5H", .84, span=5 * HOUR, elapsed=2 * HOUR, state="STALE", age=2000.0),

@@ -73,7 +73,7 @@ def test_zero_is_out_only_when_fresh(age, ttl, stored_state, state, reserve):
     facts = health({**reading(0, age=age, state=stored_state), "ttl_seconds": ttl})
     assert (facts["state"], facts["reserve"]) == (state, reserve)
     assert facts["stale"] is (state == "aged")
-    assert facts["exhaust_before_reset"] is False
+    assert facts["exhaust_before_reset"] is None
     assert facts["exhaust_margin_seconds"] is None
 
 
@@ -99,11 +99,11 @@ def test_exhaustion_reuses_projection_guard_and_compares_to_reset():
     from peerhub.extensions.diag_quota import projection
 
     guarded = health(reading(.90, elapsed=WEEK * MIN_ELAPSED_LONG - 1))
-    assert guarded["exhaust_in_seconds"] is None and not guarded["exhaust_before_reset"]
+    assert guarded["exhaust_in_seconds"] is None and guarded["exhaust_before_reset"] is None
     assert guarded["exhaust_margin_seconds"] is None
     tied = health(reading(HALF))
     assert tied["exhaust_in_seconds"] == tied["reset_in_seconds"]
-    assert not tied["exhaust_before_reset"]
+    assert tied["exhaust_before_reset"] is False
     assert tied["exhaust_margin_seconds"] == 0
     early_item = reading(HALF, elapsed=WEEK / 3)
     early = health(early_item)
@@ -125,7 +125,7 @@ def test_exhaustion_margin_requires_a_fresh_forecast_and_reset():
     for item in (missing_reset, reading(HALF, age=QUOTA_TTL_SECONDS)):
         facts = health(item)
         assert facts["exhaust_margin_seconds"] is None
-        assert not facts["exhaust_before_reset"]
+        assert facts["exhaust_before_reset"] is None
 
 
 def test_positive_child_is_blocked_by_its_fresh_exhausted_parent():

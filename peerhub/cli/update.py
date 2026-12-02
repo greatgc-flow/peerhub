@@ -28,7 +28,7 @@ from peerhub.core.connection import create_connection
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 
 if TYPE_CHECKING:
-    from peerhub.cli.arguments import Subparsers
+    from peerhub.cli.arguments import ArgumentParser, Subparsers
 
 
 _RELEASES = {
@@ -360,9 +360,9 @@ def _plan(db: Path) -> tuple[dict[str, Any], int]:
                 next="Pause new asks and batches. Close listed blockers normally and rerun the plan just before upgrading."), 0
 
 
-def validate_update_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+def validate_update_args(args: argparse.Namespace, parser: ArgumentParser) -> None:
     if not (args.update_check or args.plan):
-        parser.error("Choose a mode: peerhub update --check or peerhub update --plan")
+        parser.error("Choose a mode: peerhub update --check or peerhub update --plan", hint=f"{parser.prog} update --check")
 
 
 def run_update(args: argparse.Namespace) -> int:

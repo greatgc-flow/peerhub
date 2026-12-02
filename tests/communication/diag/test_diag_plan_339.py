@@ -48,14 +48,14 @@ PLAN_TEXT_CHARS_PER_TOKEN = 3  # Character budget proxy for the sample's punctua
     (40.0, -10.0, "on_pace", "spend"),         # boundary -10 is spend
     (40.0, -10.0000000001, "on_pace", "spend"),
     (90.0, -30.0, "insufficient", "spend"),
-    (80.0, -20.0, "stale", "spend"),           # stale evidence keeps the action, reason says stale
+    (80.0, -20.0, "stale", "hold"),            # old headroom requires a refresh
     (40.0, None, "unknown", "hold"),           # left known, PACE unknown
 ])
 def test_plan_action_branches_and_boundaries(left, pace, forecast, action):
     got, reason = plan_action(left, pace, forecast)
     assert got == action and reason
     if forecast == "stale":
-        assert "stale" in reason
+        assert "refresh" in reason
 
 
 # --- report-level rows ---------------------------------------------------------------------------
