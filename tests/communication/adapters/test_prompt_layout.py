@@ -48,7 +48,7 @@ def test_catch_up_preamble_is_optional_at_the_transport_limit(monkeypatch, extra
     # A multibyte final request pins the limit in bytes, independent of character count.
     current = "é" + "x" * (MAX_PROMPT_BYTES - len(prefix) - 2 + extra_bytes)
 
-    def capture_argv(self, model, effort, prompt, writable, session):
+    def capture_argv(self, model, effort, prompt, writable, session, **_options):
         assert prompt == prefix + current
         raise PrespawnError("captured transport prompt")
 

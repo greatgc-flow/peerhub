@@ -14,7 +14,7 @@ adapters).
 | An accepted experience report | a lesson or `docs/collaboration.md`, then the lesson row above | `CONTRIBUTING.md` (experience feedback loop) |
 | Recovery guidance | `peerhub/cli/recovery.py`, then regenerate `docs/guidance-reference.md` | `tests/communication/e2e/test_cli_recovery.py` |
 | Quota meaning (n/a, gates, freshness, retirement) | `docs/monitor.md`, the diagnostics part of `docs/commands.md`, a `docs/requirements.md` row | `tests/communication/package/test_requirements_registry.py` |
-| A model profile or effort | `peerhub/config_data/model-defaults.toml` (profile, card, `exact_model_pools`, `observed_versions`, `defaults_revision`), `CHANGELOG.md` with the dated measurement | `tests/communication/adapters/test_model_profiles_manifest.py` |
+| A model profile or effort | `peerhub/config_data/model-defaults.toml` (profile, card, `exact_model_pools`, `observed_versions`, `defaults_revision`), `docs/model-profiles/probe-evidence.json`, generated profile tables and `CHANGELOG.md` | `tests/communication/adapters/test_model_profiles_manifest.py`, `python -m tools.render_model_profiles --check` |
 | An owner requirement | `docs/requirements.md` and `tests/communication/package/owner_requirements.json` in the same pull request | `tests/communication/package/test_requirements_registry.py` |
 | A bug | a regression test that fails before the fix; a `docs/requirements.md` row when the behaviour is durable | review |
 | A new extension module | the allowlist in `tests/communication/architecture/test_arch_extension_graph.py` and the M1/M2/M3 sets in `tests/continuity/test_m2_m3_exit_gates.py` | both tests |

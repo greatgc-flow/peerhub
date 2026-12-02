@@ -16,11 +16,11 @@
     }
   },
   "tier_rules": [
-    "standard = cheap/fast triage (cc: Haiku low, cx: Luna low, ag: Hydrogen Low).",
-    "effort = daily driver (cc: Sonnet medium, cx: Sol medium, ag: Hydrogen Medium for read-only review and analysis).",
-    "deepthink = hard review and analysis (cc: Opus medium, cx: Sol high via the cx.effort alias, ag: Neon Medium for deep read-only review). For cx, opt in with --effort xhigh after a verified miss at high.",
-    "Neon High remains available for hard review. Pair a Neon seat with a Hydrogen seat for Gemini model diversity.",
-    "Top tier = one opt-in profile per CLI family (Fable medium, Astra medium, Hydrogen High), marked top_tier = true. Use at most one seat when the usual stage tier falls short on hard analysis, design or review. Record the effort rationale and exact binding probe status.",
+    "standard = cheap and fast triage with evidence for the recommended setting.",
+    "effort = routine implementation, review or analysis when the profile card supports that work.",
+    "deepthink = hard review and analysis. Keep same-peer alias targets and effort overrides in the approved decision.",
+    "Choose seats from distinct model families where the checklist requires diversity.",
+    "Mark one opt-in profile per CLI family with top_tier = true. Use at most one seat when the usual tier falls short. Record effort rationale and exact binding probe status.",
     "max/ultra efforts are explicit per-call overrides, never a default tier.",
     "Never pick models with visibility 'hide'. Keep an effort only if the model lists it as supported.",
     "Each packaged profile has a card with dated evidence and an effort rationale or an unmeasured marker. A pool the provider can disable needs a named fallback when another same-peer seat can take the work."
@@ -32,15 +32,15 @@
     "docs/adapters/cx.md",
     "docs/adapters/peer-cli-reference.md",
     "docs/model-profiles/README.md",
+    "docs/model-profiles/probe-evidence.json",
     "docs/batch.md",
     "CHANGELOG.md"
   ],
   "instructions": [
-    "1. Run each sources[*].command (skip a peer whose CLI is absent) and read versions with '<cli> --version'.",
-    "2. Compare the CLI output with the effective profiles ('peerhub profile list') using tier_rules; present a diff of proposed changes to the user and wait for approval. Observations are evidence, not policy: never change packaged defaults without approval.",
-    "3. After approval edit peerhub/config_data/model-defaults.toml and review the update targets. Keep checked dates, catalog provenance, observed versions and the defaults revision (YYYY-MM-DD.N) tied to the recorded evidence. Register removed IDs in retired_profiles. Keep files LF.",
-    "4. Follow 'Profile change checklist' in docs/model-profiles/README.md. Run the package tests and check the installed CLI facts.",
-    "5. With quota approval, use python -m tools.model_ping PROFILE for any added or changed binding. Cite a dated PONG or PONG pending row for the exact binding in its card. Codex records model and effort. Claude Code and agy confirm the model.",
-    "6. Record the changes and any pending probes under Unreleased in CHANGELOG.md."
+    "1. After the owner upgrades a CLI, inspect the installed version and the affected catalog sources. Report unavailable catalogs as UNKNOWN.",
+    "2. Write a local proposal and run python -m tools.profile_refresh plan. Review the effective diff, precedence and quota spend with the owner.",
+    "3. With quota approval, run tools.profile_refresh verify and inspect all findings, including PARTIAL. Apply the verified plan, check the readback in the intended workspace, and retain the plan for rollback.",
+    "4. Batch owner-approved packaged changes. Update model-defaults.toml, record named probes with python -m tools.model_ping and regenerate the tables with python -m tools.render_model_profiles.",
+    "5. Run the profile checklist and renderer --check. Record the changes and pending probes under Unreleased in CHANGELOG.md."
   ]
 }

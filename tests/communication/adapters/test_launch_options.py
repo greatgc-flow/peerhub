@@ -58,6 +58,62 @@ def test_packaged_launch_options_are_named_switchable_and_gated(monkeypatch):
         runtime.validate_execution_policy()
 
 
+@pytest.mark.parametrize("selectors", [["cx.standard"], ["--peer", "cx", "--model", "example"]])
+def test_structured_ping_resolves_options_for_the_selected_workspace(monkeypatch, selectors):
+    from contextlib import nullcontext
+
+    from peerhub.extensions.adapters.common import CliVersion
+    from tools import model_ping
+
+    workspace = WORKSPACE / "selected-workspace"
+    global_home = WORKSPACE / "global-config"
+    probe_cwd = WORKSPACE / "isolated-probe"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(global_home))
+    assert profiles.profile_config_paths(workspace) == [
+        ("global", global_home / "models.toml"),
+        ("workspace", workspace / ".peerhub" / "config" / "models.toml"),
+    ]
+    assert profiles.launch_probe_path() == global_home / "launch-option-probes.json"
+
+    packaged = profiles.packaged_profile_layer()
+    monkeypatch.setattr(profiles, "_load_layers", lambda selected: [
+        ("packaged", packaged),
+        ("workspace", {"launch_options": {"cx": {"disable_analytics": "off"}}} if selected == workspace else {}),
+    ])
+    monkeypatch.setattr(profiles, "read_launch_probe_results", lambda: {
+        "cx": {"ephemeral": {"status": "PASS", "evidence": "verified"}},
+    })
+    monkeypatch.setattr(model_ping.tempfile, "TemporaryDirectory", lambda **kwargs: nullcontext(str(probe_cwd)))
+    monkeypatch.setattr(model_ping, "real_command", lambda *args: ["test-cli"])
+    monkeypatch.setattr(model_ping, "executable_fingerprint", lambda *args: "test-executable")
+
+    version_argv = []
+    turn_argv = []
+
+    def version(argv, **kwargs):
+        version_argv.extend(argv)
+        return CliVersion("1.2.3")
+
+    def run(argv, **kwargs):
+        turn_argv.extend(argv)
+        assert kwargs["cwd"] == str(probe_cwd)
+        return ProcessResult(1, 0, b'{"type":"turn.completed"}\n'
+                             b'{"type":"item.completed","item":{"type":"agent_message","text":"PONG"}}',
+                             b"", False, False, 0)
+
+    model = "gpt-6-luna" if selectors == ["cx.standard"] else "example"
+    monkeypatch.setattr(model_ping, "run_version_probe", version)
+    monkeypatch.setattr(model_ping, "run_bounded", run)
+    monkeypatch.setattr(model_ping, "_codex_selection", lambda thread: (model, "low"))
+    attempts = []
+    monkeypatch.setattr(model_ping, "record_attempt", lambda path, attempt: attempts.append(attempt))
+    assert model_ping.main([*selectors, "--workspace", str(workspace)]) == 0
+    assert version_argv == ["test-cli", "-c", "check_for_update_on_startup=false"]
+    assert turn_argv[:4] == [*version_argv, "exec"]
+    assert {"analytics.enabled=false", "--ephemeral", "sandbox_workspace_write.network_access=false"}.isdisjoint(turn_argv)
+    assert attempts[0]["outcome"] == "pass" and attempts[0]["observed"]["model"] == model
+
+
 def test_adapter_flags_follow_ask_scope_and_transport():
     cc = SPECS["cc"]
     cc_enabled = frozenset({"no_chrome", *PROBE_OPTIONS["cc"]})

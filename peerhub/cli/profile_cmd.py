@@ -78,7 +78,7 @@ def run_profile(args: argparse.Namespace) -> int:
         else:
             from peerhub.cli.profile_stats import render_profile_stats
             from peerhub.extensions.profile_stats import check_profiles, read_profile_stats
-            profiles = list_profiles(workspace, include_meta=True)
+            profiles = list_profiles(workspace, include_meta=True, include_pool_source=args.action == "check")
             try:
                 stats = read_profile_stats(args.db, workspace, profiles, task_class=getattr(args, "task_class", None),
                                            include_launch_options=args.action == "stats" and use_json)
@@ -109,13 +109,21 @@ def run_profile(args: argparse.Namespace) -> int:
                     print("No current measurement in 30 days | " + (overdue or "-"))
                     print("Catalog evidence | " + "; ".join(f"{peer} {state}" for peer, state in findings["catalog_status"].items()))
                     versions = findings["installed_versions"]
-                    print("Installed CLI versions | " + "; ".join(
-                        f"{peer} {versions[peer] or 'UNKNOWN'} (expected {expected})"
-                        for peer, expected in findings["observed_versions"].items()))
+                    revision = findings["packaged_revision"]
+                    for peer, expected in findings["observed_versions"].items():
+                        receipts = [
+                            f"{name} {local['revision'][:12]} ({local['version']}, {local['status']})"
+                            for name, local in findings["local_verifications"].items() if name.startswith(peer + ".")]
+                        for receipt in receipts or ["-"]:
+                            print(f"{peer} | installed {versions[peer] or 'UNKNOWN'} | "
+                                  f"local {receipt} | packaged {revision} ({expected})")
                     for peer, why in findings["version_failures"].items():
                         print(f"PARTIAL: {peer} CLI version unavailable ({why})")
                     for peer, version in findings["version_drift"].items():
-                        print(f"FAIL: {peer}: version_drift ({version['installed']} != {version['expected']})")
+                        unverified = [name for name in findings["unverified_version_drift"] if name.startswith(peer + ".")]
+                        status = "FAIL" if unverified else "PARTIAL"
+                        detail = ": " + ", ".join(unverified) if unverified else ""
+                        print(f"{status}: {peer}: version_drift ({version['installed']} != {version['expected']}){detail}")
                     for name, detail in findings["unsupported_efforts"].items():
                         print(f"FAIL: {name}: unsupported_effort ({detail})")
                     if findings["unknown_efforts"]:

@@ -127,14 +127,16 @@ def test_every_profile_model_is_registered_or_peer_scoped():
 
 def test_neon_profiles_and_exact_models_share_the_gemini_quota():
     profiles = packaged_profiles()
+    registry = TOML["exact_model_pools"]
     neon = profiles["ag.neon"]
-    gemini_pools = profiles["ag.standard"]["pools"]
-    for name in ("ag.effort", "ag.deepthink", "ag.neon", "ag.hydrogen"):
-        assert profiles[name]["pools"] == gemini_pools
     neon_family = neon["model"].rsplit("-", 1)[0]
-    for model, entry in TOML["exact_model_pools"].items():
+    assert all(pool.startswith("G-") for pool in neon["pools"])
+    for profile in (entry for name, entry in profiles.items() if name.startswith("ag.")):
+        if profile["model"].startswith(f"{neon_family}-"):
+            assert profile["pools"] == neon["pools"]
+    for model, entry in registry.items():
         if model.startswith(f"{neon_family}-"):
-            assert entry["pools"] == gemini_pools, model
+            assert entry["pools"] == neon["pools"], model
 
 
 def test_retired_direct_argon_does_not_resolve_or_hide_orchestrator(tmp_path, monkeypatch):

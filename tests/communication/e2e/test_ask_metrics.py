@@ -414,8 +414,12 @@ def test_stream_budget_warning_precedes_only_a_resumed_invocation(tmp_path, monk
 def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, capsys):
     from peerhub.extensions import profile_stats
 
+    from peerhub.extensions.adapters.profiles import packaged_profile_layer
+
+    model = packaged_profile_layer()["profiles"]["cx.standard"]["model"]
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "_installed_catalog",
-                        lambda provider, workspace: ({"gpt-6-luna": None}, None) if provider == "cx" else ({}, "test unavailable"))
+                        lambda provider, workspace: ({model: None}, None) if provider == "cx" else ({}, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2001-01-01T00:00:00Z", "stale": False} for p in profiles
     ])
@@ -429,6 +433,7 @@ def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, ca
 def test_profile_check_reports_unknown_catalog_without_an_all_clear(monkeypatch, capsys):
     from peerhub.extensions import profile_stats
 
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "_installed_catalog", lambda *_: ({}, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2099-01-01T00:00:00Z", "stale": False} for p in profiles

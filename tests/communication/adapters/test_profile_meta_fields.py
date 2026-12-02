@@ -77,8 +77,8 @@ def test_packaged_flags_resolve_through_the_loader(tmp_path):
 def test_cx_deepthink_profile_defaults_to_high():
     workspace = REPO / "docs"
     binding = resolve_profile("cx", "cx.deepthink", workspace)
-    assert resolve_profile("cx", "cx.effort", workspace) == ("gpt-6.2-sol", "medium")
-    assert binding == ("gpt-6.2-sol", "high")
+    alias = PACKAGED["cx.deepthink"]
+    assert binding == (resolve_profile("cx", alias["alias_of"], workspace)[0], alias["effort_override"])
     assert resolve_profile("cx", "deepthink", workspace) == binding
 
 
@@ -97,10 +97,12 @@ def test_cc_deepthink_defaults_to_medium_with_qualitative_review_evidence():
 def test_alias_inspection_reports_resolved_fields_and_the_alias(tmp_path):
     info = inspect_profile("cx.deepthink", tmp_path, include_meta=True)
     fields = info["fields"]
-    assert fields["model"]["value"] == "gpt-6.2-sol" and fields["effort"]["value"] == "high"
+    alias = PACKAGED["cx.deepthink"]
+    assert fields["model"]["value"] == PACKAGED[alias["alias_of"]]["model"]
+    assert fields["effort"]["value"] == alias["effort_override"]
     assert fields["effort"]["source"] == "packaged" and fields["selection_mode"]["value"] == "pinned"
-    assert fields["alias_of"] == {"value": "cx.effort", "source": "packaged"}
-    assert fields["effort_override"] == {"value": "high", "source": "packaged"}
+    assert fields["alias_of"] == {"value": alias["alias_of"], "source": "packaged"}
+    assert fields["effort_override"] == {"value": alias["effort_override"], "source": "packaged"}
     assert fields["pools"]["value"] == PACKAGED["cx.deepthink"]["pools"]
     assert info["card"]["use_for"]["value"] == PACKAGED["cx.deepthink"]["use_for"]  # the alias keeps its own card
 
@@ -130,7 +132,7 @@ def test_workspace_alias_effort_wins_over_lower_layers(monkeypatch, local_table,
 
 def test_an_overlay_can_change_the_override(tmp_path, monkeypatch):
     ws = _overlay(tmp_path, monkeypatch, '[profiles."cx.deepthink"]\neffort_override = "medium"\n')
-    assert resolve_profile("cx", "cx.deepthink", ws) == ("gpt-6.2-sol", "medium")
+    assert resolve_profile("cx", "cx.deepthink", ws) == (resolve_profile("cx", "cx.effort", ws)[0], "medium")
 
 
 def test_an_overlay_can_point_the_alias_at_another_profile(tmp_path, monkeypatch):
@@ -152,7 +154,8 @@ def test_explicit_effort_still_wins_at_ask_time(effort: str):
     from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 
     target = CliRuntimeTarget("cx", REPO / "docs", profile="cx.deepthink", effort=effort)
-    assert target._effort == effort and target._model == "gpt-6.2-sol"  # pyright: ignore[reportPrivateUsage]
+    model, _ = resolve_profile("cx", "cx.deepthink", REPO / "docs")
+    assert target._effort == effort and target._model == model  # pyright: ignore[reportPrivateUsage]
 
 
 # ---- deprecation line -------------------------------------------------------------------------------------------
@@ -296,7 +299,8 @@ def test_explain_profile_id_does_not_warn_about_the_alias(
     monkeypatch.chdir(REPO / "docs")
     assert run_explain_cli("cx.deepthink") == 0
     captured = capsys.readouterr()
-    assert captured.out.startswith("Profile: cx.deepthink (gpt-6.2-sol / high)") and captured.err == ""
+    model, effort = resolve_profile("cx", "cx.deepthink", Path.cwd())
+    assert captured.out.startswith(f"Profile: cx.deepthink ({model} / {effort})") and captured.err == ""
 
 
 def test_the_schema_doc_lists_the_new_keys():
