@@ -1,124 +1,66 @@
-# Design: Reliable, Explicitly Authorized `ag` Implementation Workers (0.30.4, #537)
+# Design: Reliable, Explicitly Authorized `ag` Workers (0.30.4, #537)
 
-**Status:** Design for TDD | **Target:** 0.30.4 | **Scope:** `ag` (`agy` CLI) adapter, `diag permissions`, ask/batch failure receipts, docs.
+**Status:** Design for TDD (round 1 revised) | **Target:** 0.30.4 | **Scope:** `ag.py`, `diag_permissions.py`, `recovery_render.py`, `ask_cmd.py`, docs.
 
 ## Context
 
-On 2026-12-01, a file-edit, build, and test task dispatched to `ag` ended `denied_empty`. Four factors combined: the launcher omitted `--writable`, `agy` ran in `--mode plan`, headless shell commands lacked `permissions.allow` rules, and Windows `agy` runs commands in `cmd` rather than bash.
+On 2026-12-01, an edit/build/test task sent to `ag` ended `denied_empty`: `--writable` was omitted (`--mode plan`), shell commands lacked `permissions.allow` rules, and Windows `agy` runs `cmd`, not bash.
 
-Verified baseline (`docs/adapters/ag.md`, `docs/permissions.md`, `peerhub/extensions/adapters/ag.py`):
+Verified baseline (`ag.py`, `ask.py`, `ask_cmd.py`, `recovery_render.py`, `batch.py`):
 
-- `AgSpec._turn_options` passes `--mode plan` without `--writable` and `--mode accept-edits` with `--writable` (`R-ag-read-only-plan-mode`).
-- Plan mode is a provider policy (`read_only_isolation = "provider_policy"`), not an OS sandbox (#140, #512).
-- `accept-edits` approves workspace file edits only; it does not approve shell commands.
-- Headless `agy` auto-denies tools needing approval and can still exit 0 with empty `response` plus `denied_actions` (top-level on argv; `result.denied_actions` on stdin stream-json, #371).
-- `trustedWorkspaces` and `permissions.allow`/`deny` in `~/.gemini/antigravity-cli/settings.json` are independent of `--writable`. PeerHub never edits CLI settings and never passes `--dangerously-skip-permissions` (#195).
-- Per loop review 2026-12-03 (rank 15): start with a verified per-task capability entry, route unsupported drills to the lead or CI, and extend `peerhub diag permissions` only for reproducible gaps.
-
----
+- `AgSpec._turn_options` passes `--mode plan` (default) and `--mode accept-edits` (`--writable`, `R-ag-read-only-plan-mode`). Plan mode is a provider policy, not an OS sandbox (#140, #512).
+- `accept-edits` approves workspace edits only, not shell commands. PeerHub never edits CLI settings or passes `--dangerously-skip-permissions` (#195).
+- Headless `agy` can exit 0 with empty `response` + `denied_actions` (`ask.py:170-182` -> `status = "denied_empty"`; `batch.py:327-328` -> `UNVERIFIED`).
+- `ask_cmd.py:414-421` and `recovery_render.py:69-79` already wire `ag_command_denied` (`"command"`) and `ag_read_denied` (`"read_file"`) into `guidance`.
 
 ## 1. Capability Entry per Task
 
-PeerHub keeps `--writable` as the sole write gate and does not introduce a second permissions registry. Each task declares its required capability in its brief card and CLI/manifest flags:
+Keep `--writable` as the sole write gate (no second permissions registry). Writable `ag` work is scoped to direct `peerhub ask` in 0.30.4 (`batch` cannot carry `--expect-paths`). Keep `COMMANDS:` in `docs/adapters/ag.md` only.
 
-| Capability tier | Brief card declaration | PeerHub flags / manifest | `agy` CLI mode | Required `agy` settings |
+| Tier | Brief (`docs/adapters/ag.md`) | PeerHub flags | `agy` mode | Host `settings.json` |
 |---|---|---|---|---|
-| **Read-only** (default) | `GRANT: NONE`, `COMMANDS: NONE` | no `--writable` (batch: `"writable": false` or omitted) | `--mode plan` | `-w` under `trustedWorkspaces` (or inline packet, "no tools") |
-| **Edit-only** | `GRANT: WRITE:<root,...>`, `COMMANDS: NONE` | `--writable --expect-paths <glob>...` (every turn, incl. sync & resume) | `--mode accept-edits` | `-w` under `trustedWorkspaces` (git worktree under trusted root works) |
-| **Edit + Commands** | `GRANT: WRITE:<root,...>`, `COMMANDS: <exact forms>` | `--writable --expect-paths <glob>...` | `--mode accept-edits` | `-w` under `trustedWorkspaces` + narrow `permissions.allow` + `permissions.deny` |
+| **Read-only** (default) | `GRANT: NONE`, `COMMANDS: NONE` | no `--writable` | `--mode plan` | `-w` under `trustedWorkspaces` (or inline, "no tools") |
+| **Edit-only** | `GRANT: WRITE:<root,...>`, `COMMANDS: NONE` | `--writable --expect-paths <glob>...` (every turn, incl. sync/resume) | `--mode accept-edits` | `-w` under `trustedWorkspaces` |
+| **Edit + Commands** | `GRANT: WRITE:<root,...>`, `COMMANDS: <exact forms>` | `--writable --expect-paths <glob>...` | `--mode accept-edits` | `trustedWorkspaces` + narrow `permissions.allow` + `permissions.deny` |
 
-Rules:
-
-1. **No silent upgrade.** A read-only request never becomes `--mode accept-edits`—not from `--class implement`, brief prose, retry, or existing `settings.json` rules.
-2. **Consistent turn binding.** Writable tasks pass `--writable` and `--expect-paths` on the T2/T3 sync turn ("no edits this turn") and every resumed turn so session binding stays intact (`docs/collaboration.md#sync-before-work`).
-3. **No bypass flags.** `AgSpec` never emits `--dangerously-skip-permissions`.
-
----
+- **No silent upgrade:** Read-only asks never become `--mode accept-edits` (not from `--class implement`, prose, retry, or `settings.json`).
+- **Prose refusals stay `delivered`:** A non-empty reply (e.g. `"I can't edit"`) stays `delivered`; the caller judges completion.
+- **Consistent binding:** Writable tasks pass `--writable` and `--expect-paths` on the sync turn ("no edits this turn") and every resumed turn.
 
 ## 2. Command Execution on Windows
 
-### Host requirements (`~/.gemini/antigravity-cli/settings.json`)
+- **Settings (`~/.gemini/antigravity-cli/settings.json`; ignores `GEMINI_DIR`):** `trustedWorkspaces` covers `-w`; `permissions.allow` uses narrow `command(regex:...)` with `SAFE_CLASS` (`[^|;&<>$`()\r\n]`); `permissions.deny` blocks git writes and destructive/network tools (`docs/permissions.md#ag-agy`).
+- **Windows `cmd` (#516):** `agy` runs `cmd`, not bash. Bash-shebang wrappers on `PATH` exit 0 with no output, triggering a denied fallback (`denied_empty`). Allow/brief direct `python -m pytest <paths> -q -p no:cacheprovider` or `python <absolute script>` only; forbid `cd`, `&&`, `;`, `|`, redirection, and `cmd /c`.
+- **`peerhub diag permissions` (`diag_permissions.py`):** Run from the actual `-w` folder. `OK` verifies rule safety and workspace trust only—it does **not** prove approval for a given command. Add two static checks (with fixes, zero provider calls):
+  1. Broad `command(*)` wildcard (skipped by `command(regex:...)` at `diag_permissions.py:77`).
+  2. Windows shell-wrapper allow rules anchored on the command word (`^(?:cmd\s+/c|bash|sh)\b`, never a substring match on `sh`/`bash`).
+- **Lead / CI boundary:** Lead owns `settings.json` edits, live negative checks, Git writes, full-suite pytest (`-n 8`), shell pipelines, and unlisted tools. CI owns the Python/OS matrix (`R-platform-support`), builds, and release gates. Route bash wrappers, network/interactive commands, outside-workspace writes, and image reads away from `ag`.
 
-- `agy` ignores `GEMINI_DIR` and reads `~/.gemini/antigravity-cli/settings.json`.
-- `trustedWorkspaces` must contain `-w` or an ancestor folder (e.g. repository or worktree root).
-- `permissions.allow` must use narrow `command(regex:...)` rules with `SAFE_CLASS` (`[^|;&<>$`()\r\n]`)—never `.*` or `command(*)`.
-- `permissions.deny` must block git write/publish commands and destructive/network tools (`docs/permissions.md#ag-agy`).
-- **Windows `cmd` syntax (#516):** `agy` executes commands via `cmd`, not bash. Bash-shebang wrappers on `PATH` exit 0 with no output, causing `agy` to fall back to another command that rules deny (`denied_empty`). Allow and brief only direct forms such as `python -m pytest <paths> -q -p no:cacheprovider` or `python <absolute script>`, with no `cd`, `&&`, `;`, `|`, redirection, or `cmd /c`.
+## 3. Failure Reporting (Reuse `guidance`)
 
-### What `peerhub diag permissions` checks (reused, static-only)
+Do not add `ProviderSpec.denied_action_hint` or JSON `next_step`. Reuse `ask_denied_empty`, `ag_command_denied`, `ag_read_denied`, and `guidance` (`ask_cmd.py:414-421`, `recovery_render.py:69-79`). Drop any `writable` branch in `recovery_render.py` so replay and batch never depend on an unstored `writable` flag.
 
-Extend `_ag()` in `peerhub/extensions/diag_permissions.py` only for reproducible static gaps, keeping `R-diag-permissions` and `R-permissions-fixes` (never runs a provider, never edits files, every finding has a fix):
+- **Sanitize tool names (`ag.py`):** Validate each `denied_actions` entry in `denied_action_names()` against `^[A-Za-z_][A-Za-z0-9_.-]{0,63}$` before storing/rendering; map others to `<other>` (de-duplicated).
+- **Empty reply + `denied_actions` (`denied_empty`):**
+  - Match vendor names `command` and `read_file`. Unfamiliar names (incl. `<other>`) get neutral `ask_denied_empty` guidance naming observed denials—never the workspace-trust hint.
+  - `ag_command_denied` guidance states: `command` was denied; `accept-edits` does not approve shell commands (allow the exact command in `settings.json` or run from lead; run `diag permissions` from `-w`); **edits may already be on disk**—check `git status` or `--expect-paths`. Batch status stays `UNVERIFIED`.
+  - Base `ask_denied_empty` guidance reports `--mode plan` and observed denials; re-run with `--writable` **only if the brief explicitly authorizes edits**, and add a `command(regex:...)` allow rule if commands are also needed.
+- **Non-empty reply + `denied_actions`:** Status stays `delivered`/`recovered_terminal` (caller judges completion). JSON already carries `denied_actions`; text receipt prints one line naming the sanitized denied tools.
 
-- **Already covered:** unreadable `settings.json`, workspace outside `trustedWorkspaces`, chainable `command(regex:...)` rules, unrooted file-reader rules, missing `READER_DOTDOT_DENY`.
-- **Add in 0.30.4:**
-  1. Broad non-regex wildcard `command(*)` (currently skipped by the `command(regex:...)` matcher in `diag_permissions.py`).
-  2. Windows shell-wrapper allow rules matching `cmd /c`, `bash`, or `sh` (flag with fix pointing to direct `python -m ...` / `python <abs-path>` forms).
-  3. Any `command(...)` allow rule present without git-write/publish deny coverage (propose adding the documented git-write deny rule).
+## 4. Requirements and Pinning Tests
 
-### Lead and CI boundary (unsupported drills)
+All tests use fake `agy` output or synthetic `settings.json` fixtures (zero live calls).
 
-- **Lead:** editing `settings.json`, running live negative permission checks (`docs/permissions.md#ag-agy`), all Git writes (stage/commit/merge/push), full-suite pytest (`python -m pytest -q -n 8`), multi-step shell pipelines (`&&`, redirection, env setup), and unlisted tools.
-- **CI:** full Python/OS matrix (`R-platform-support`), wheel builds, release gates.
-- **Route away from `ag`:** bash wrappers, interactive prompts, network commands, outside-workspace writes, and image reads (`docs/adapters/ag.md`).
-
----
-
-## 3. Failure Reporting (No Bare `denied_empty`)
-
-`denied_action_names()` (`peerhub/extensions/adapters/ag.py`) already extracts de-duplicated tool names from argv flat JSON and stdin stream-json `result.denied_actions`. Keep `denied_empty` as the machine cause (`R-reply-cause`) and preserve `R35` (tool names only; never leak paths or command arguments).
-
-Add one provider-neutral hook on `ProviderSpec` (preserving `R-adapter-boundary`):
-
-```python
-def denied_action_hint(self, actions: Sequence[str], *, writable: bool) -> str | None:
-    return None
-```
-
-`AgSpec.denied_action_hint(actions, writable=...)` returns a bounded next step:
-
-- `writable=False`: `"ran read-only (--mode plan); re-run with --writable for edits, or check peerhub diag permissions"`.
-- `writable=True` and any action matches a command/shell tool name (e.g. `run_command`, `shell`, `bash`, `terminal`): `"accept-edits does not approve shell commands; allow the exact command in agy settings.json or run it from the lead, then check peerhub diag permissions"`.
-- `writable=True` and other actions (e.g. file read/write): `"verify -w is under trustedWorkspaces with peerhub diag permissions, or start a new stream with content inline"`.
-
-Receipt formatting (ask text/JSON and batch row):
-
-- **Text:** `denied_empty (denied: <tool1>, <tool2>; next: <hint>)`—never a bare `denied_empty` when `denied_actions` is non-empty.
-- **JSON:** include `denied_actions: [...]` and `next_step: "<hint>"` alongside the existing cause field.
-- Pass all rendered text through the shared cause sanitizer (`R-cause-own-record`).
-
----
-
-## 4. Proposed Requirements and Pinning Tests
-
-All pinning tests use fake `agy` stdout/stderr or synthetic `settings.json` fixtures (zero live calls).
-
-| ID | Requirement | Proposed pinning tests |
+| ID | Change / Requirement | Pinning tests |
 |---|---|---|
-| `R-ag-no-silent-writable-upgrade` | A read-only `ag` ask or batch task (no `--writable`) always passes `--mode plan` on both transports, including for `--class implement` and resumed turns; PeerHub never upgrades it to `--mode accept-edits` or passes `--dangerously-skip-permissions`. | `tests/communication/adapters/test_ag_workers.py::test_read_only_implement_class_stays_in_plan_mode_on_both_transports`, `tests/communication/adapters/test_ag_workers.py::test_ag_never_passes_dangerously_skip_permissions` |
-| `R-ag-denied-action-receipt` | When `ag` exits 0 with empty `response` and `denied_actions` (argv or stream-json), the ask receipt and batch row report sanitized tool names only (no paths or args) and an adapter-supplied next step instead of bare `denied_empty`, distinguishing read-only from writable denials. Shared code calls `ProviderSpec.denied_action_hint` without naming a provider. | `tests/communication/adapters/test_ag_workers.py::test_denied_empty_read_only_receipt_names_tools_and_writable_hint`, `tests/communication/adapters/test_ag_workers.py::test_denied_empty_writable_command_receipt_names_tools_and_permissions_hint`, `tests/communication/adapters/test_ag_workers.py::test_denied_empty_receipt_never_leaks_paths_or_command_args` |
-| `R-diag-permissions-ag-commands` | `diag permissions` flags `command(*)` wildcards, `cmd /c`/`bash`/`sh` wrapper allow rules, and command allowlists lacking git-write deny coverage in agy `settings.json`, proposes concrete fixes, and never runs a provider or edits files. | `tests/communication/unit/test_diag_permissions.py::test_ag_broad_command_wildcard_and_cmd_wrapper_are_flagged_with_fixes`, `tests/communication/unit/test_diag_permissions.py::test_ag_command_allowlist_without_git_write_deny_is_flagged` |
-
----
+| `R-ag-read-only-plan-mode` *(extend)* | `--class implement` without `--writable` stays `--mode plan` on both transports; never passes `--dangerously-skip-permissions`; prose "I can't edit" stays `delivered`. | `tests/communication/adapters/test_ag_workers.py::test_read_only_implement_class_stays_in_plan_mode_on_both_transports`, `test_ag_never_passes_dangerously_skip_permissions`, `test_prose_refusal_stays_delivered` |
+| `R-ag-denied-action-receipt` *(new)* | `denied_actions` validated as bounded identifiers (`<other>` fallback) on both transports; `denied_empty` guidance handles `command` (incl. edits-on-disk note and `UNVERIFIED` batch), `read_file`, and neutral fallback without unstored `writable`; non-empty replies with `denied_actions` stay `delivered` with one text line naming denied tools. | `tests/communication/adapters/test_ag_workers.py::test_denied_action_names_sanitize_malformed_strings_on_both_transports`, `test_writable_command_denied_empty_names_command_and_edits_on_disk_note`, `test_unknown_denied_action_uses_neutral_guidance_not_workspace_trust`, `test_non_empty_reply_with_denied_actions_stays_delivered_with_one_text_line` |
+| `R-diag-permissions-ag-commands` *(new)* | `diag permissions` flags `command(*)` and command-word-anchored `cmd /c`/`bash`/`sh` allow rules (not substring matches) with fixes; never runs a provider or edits files. | `tests/communication/unit/test_diag_permissions.py::test_ag_command_wildcard_and_anchored_shell_wrapper_are_flagged_with_fixes` |
 
 ## 5. Cut Lines and Open Questions
 
-### Ships in 0.30.4 (minimal, reproducible)
-
-- Per-task capability table and Windows `cmd` / lead-CI boundary in `docs/adapters/ag.md`, `docs/permissions.md`, and `docs/collaboration.md`.
-- `ProviderSpec.denied_action_hint` + `AgSpec` implementation + ask/batch receipt formatting for `denied_empty`.
-- Three static `_ag()` checks and fixes in `peerhub/extensions/diag_permissions.py`.
-- Fake-agy unit/e2e tests and the three `docs/requirements.md` rows above.
-
-### Waits for a sanitized `agy` transcript sample (#504/#516)
-
-- Pinning exact vendor tool names emitted in `result.denied_actions` for plan-mode edit denial vs. writable shell denial.
-- Detecting silent zero-output bash-shebang wrapper failures from `step_update` events before a fallback denial.
-- Any `--sandbox` interaction with writable `ag` command execution (`sandbox_writable` probe evidence).
-- Optional pre-launch `ask --writable` warning for untrusted `-w` paths (defer until Windows worktree path normalization is verified on live transcripts).
-
-### Open questions for the owner
-
-1. **Pre-launch check:** Should `ask ag --writable` stay zero-overhead (relying on `peerhub diag permissions` beforehand), or emit a non-blocking stderr warning if `-w` is outside `trustedWorkspaces`?
-2. **Missing git-write deny severity:** When `settings.json` has `command(...)` allow rules without git-write/publish deny coverage, should `diag permissions` report `WARN` or an advisory note?
-3. **Brief card `COMMANDS:` line:** Should `COMMANDS: NONE | <allowlisted commands>` be added to the `docs/collaboration.md` brief card template (affecting `R-sync-template-doc`), or live only in `docs/adapters/ag.md`?
-4. **Sanitized transcripts (#504/#516):** Can the owner provide one sanitized `stream-json` transcript each for a plan-mode edit denial and a writable command denial on Windows so tool-name classification is pinned to exact vendor strings?
+- **0.30.4 cut:** Direct-ask capability table + Windows `cmd`/lead-CI docs (`COMMANDS:` in `docs/adapters/ag.md` only); tool-name sanitization (`ag.py`); extended `ask_denied_empty` `guidance` (`recovery_render.py`) + non-empty denial line (`ask_cmd.py`); two static `_ag()` checks (`diag_permissions.py`); fake-agy tests and pins above.
+- **Waits for sanitized transcripts (#504/#516):** Exact vendor tool names beyond `command`/`read_file`; silent zero-output bash-wrapper detection in `step_update`; `sandbox_writable` command interaction; optional pre-launch untrusted-`-w` warning.
+- **Open questions:**
+  1. Should `ask ag --writable` stay zero-overhead (relying on `diag permissions` from `-w`), or warn on stderr if `-w` is outside `trustedWorkspaces`?
+  2. Can the owner supply sanitized `stream-json` transcripts (#504/#516) for plan-mode edit denial and writable command denial on Windows?
