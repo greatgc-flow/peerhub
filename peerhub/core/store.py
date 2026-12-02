@@ -262,10 +262,10 @@ class CoreStore:
     def _tx(self, point: str | None = None):
         """Serialized write transaction (BEGIN IMMEDIATE); rolls back on any error, always closes.
         With `point`, fires fault hook `<point>.before_commit` after the body and before COMMIT."""
-        conn = self._get_connection()
-        conn.isolation_level = None
-        try:
+        with connection.storage_wait(), closing(self._get_connection()) as conn:
+            conn.isolation_level = None
             with storage_errors():
+                connection.cap_busy_timeout(conn, self.busy_timeout_ms / 1000)
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     yield conn
@@ -275,18 +275,14 @@ class CoreStore:
                 except BaseException:
                     rollback_quietly(conn)  # SQLite may already have rolled back (SQLITE_FULL): never mask the original error
                     raise
+                connection.cap_busy_timeout(conn, self.busy_timeout_ms / 1000)
                 conn.execute("COMMIT")
-        finally:
-            conn.close()
 
     @contextmanager
     def _read(self):
-        conn = self._get_connection()
-        try:
+        with connection.storage_wait(), closing(self._get_connection()) as conn:
             with storage_errors():
                 yield conn
-        finally:
-            conn.close()
 
     # --- Peer
     def register_peer(self, peer: Peer) -> Peer:
@@ -356,16 +352,21 @@ class CoreStore:
     def create_stream(self, stream: Stream) -> Stream:
         stream = Stream.model_validate(stream.model_dump())  # re-validate BEFORE the write tx
         with self._tx() as conn:
-            if conn.execute("SELECT 1 FROM streams WHERE stream_id = ?", (stream.stream_id,)).fetchone():
-                raise AlreadyExistsError(f"stream {stream.stream_id!r} exists")
-            self._require_peers(conn, stream.members)
-            conn.execute(
-                "INSERT INTO streams (stream_id, title, state, revision, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (stream.stream_id, stream.title, stream.state.value, stream.revision,
-                 json.dumps(stream.metadata, ensure_ascii=False, allow_nan=False), stream.created_at),
-            )
-            self._set_members(conn, stream.stream_id, stream.members)
+            self.insert_stream(conn, stream)
         return stream
+
+    @classmethod
+    def insert_stream(cls, conn: sqlite3.Connection, stream: Stream) -> None:
+        """Insert a validated Stream inside the caller's write transaction."""
+        if conn.execute("SELECT 1 FROM streams WHERE stream_id = ?", (stream.stream_id,)).fetchone():
+            raise AlreadyExistsError(f"stream {stream.stream_id!r} exists")
+        cls._require_peers(conn, stream.members)
+        conn.execute(
+            "INSERT INTO streams (stream_id, title, state, revision, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (stream.stream_id, stream.title, stream.state.value, stream.revision,
+             json.dumps(stream.metadata, ensure_ascii=False, allow_nan=False), stream.created_at),
+        )
+        cls._set_members(conn, stream.stream_id, stream.members)
 
     @staticmethod
     def _load_stream(conn: sqlite3.Connection, row: sqlite3.Row) -> Stream:

@@ -5,12 +5,13 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
+from peerhub._model_config import TRANSPORT_PROBE_SECONDS
 from peerhub.core.load_limits import BUSY_PROBE_TIMEOUT_FACTOR, probe_timeout_factor
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES, SpawnFailure
 
 AG_TRANSPORT_ENV = "PEERHUB_AG_TRANSPORT"
-_AG_PROBE_TIMEOUT_S = 10.0
+_AG_PROBE_TIMEOUT_S = TRANSPORT_PROBE_SECONDS
 
 
 @dataclass(frozen=True)

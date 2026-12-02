@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import io
-import math
 import os
 import queue
 import select
@@ -13,9 +12,11 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence, cast
 
+from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_POLL_SECONDS,
+                                   NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
 from peerhub.extensions.process_tree import kill_process_tree
 
-DEFAULT_TIMEOUT_S = 120.0
+DEFAULT_TIMEOUT_S = packaged_total_seconds()
 DEFAULT_MAX_BYTES = 1_048_576
 STDIN_CHUNK = 65_536
 _CMD_UNSAFE = set('&|<>^%"\r\n\0!')
@@ -166,11 +167,9 @@ class BoundedProcess:
                  silence_timeout_s: float | None = None,
                  on_stdout: Callable[[bytes], None] | None = None,
                  on_display: Callable[[bytes], None] | None = None) -> None:
-        if silence_timeout_s is not None and (not math.isfinite(silence_timeout_s) or silence_timeout_s <= 0):
-            raise ValueError("silence timeout must be finite and positive")
-        self._argv, self._stdin, self._cwd, self._env = list(argv), stdin, cwd, dict(env)
-        self._timeout_s, self._max_bytes = timeout_s, max_bytes
-        self._silence_timeout_s = silence_timeout_s
+        self._argv, self._stdin, self._cwd, self._env = list(argv), stdin, cwd, without_batch_timeout(env)
+        self._timeout_s, self._max_bytes = positive_seconds(timeout_s, "timeout_s"), max_bytes
+        self._silence_timeout_s = None if silence_timeout_s is None else positive_seconds(silence_timeout_s, "silence_timeout_s")
         self._activity_lock = threading.Lock()
         self._last_output = 0.0
         self._on_stdout = on_stdout
@@ -434,16 +433,19 @@ class BoundedProcess:
         timed_out = False
         silence_timed_out = False
         deadline = self._t0 + self._timeout_s
-        while p.poll() is None and not self._aborted.is_set():
-            if time.monotonic() >= deadline:
+        while not self._aborted.is_set():
+            now = time.monotonic()
+            if now >= deadline:
                 timed_out = True
+                break
+            if p.poll() is not None:
                 break
             with self._activity_lock:
                 last_output = self._last_output
-            if self._silence_timeout_s is not None and time.monotonic() - last_output >= self._silence_timeout_s:
+            if self._silence_timeout_s is not None and now - last_output >= self._silence_timeout_s:
                 silence_timed_out = True
                 break
-            time.sleep(0.02)
+            time.sleep(NATIVE_POLL_SECONDS)
         with self._kill_lock:
             needed = timed_out or silence_timed_out or self._aborted.is_set()
             if needed and self._termination_confirmed is None:
@@ -452,7 +454,7 @@ class BoundedProcess:
                     self._termination_confirmed = False
                 else:
                     killed = kill_process_tree(p)
-                    wait_timeout = 10.0 if killed else 0.2
+                    wait_timeout = NATIVE_REAP_SECONDS if killed else 0.2
                     try:
                         p.wait(timeout=wait_timeout)
                         self._termination_confirmed = killed
@@ -460,12 +462,12 @@ class BoundedProcess:
                         self._termination_confirmed = False
             elif not needed:
                 try:
-                    p.wait(timeout=10)
+                    p.wait(timeout=NATIVE_REAP_SECONDS)
                 except subprocess.TimeoutExpired:
                     pass
         # One shared deadline bounds the drain and the stdin writer (#367): timeout + reap (10 s) + 5 s.
         alive = p.poll() is None
-        deadline = time.monotonic() + (0.2 if alive else 5.0)
+        deadline = time.monotonic() + (0.2 if alive else NATIVE_DRAIN_SECONDS)
         drain_timed_out = alive
         if not alive:
             for t in self._drain_threads:
@@ -474,7 +476,7 @@ class BoundedProcess:
                     drain_timed_out = True
         self._stdin_done.wait(timeout=max(0.0, deadline - time.monotonic()))
         if self._display_thread is not None:
-            self._display_thread.join(timeout=0.1)
+            self._display_thread.join(timeout=NATIVE_DISPLAY_SECONDS)
             if self._display_thread.is_alive():
                 self._display_truncated = True
                 self._on_display = None

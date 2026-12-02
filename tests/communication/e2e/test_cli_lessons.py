@@ -73,7 +73,7 @@ def test_free_words_cli(capsys, tmp_path):
     assert main(["--db", str(db), "explain", "ag", "silence"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith(f"{lesson_id}:")
-    assert "--silence-timeout-seconds 7200" in "\n".join(lines)
+    assert "--silence-timeout-seconds off" in "\n".join(lines)
     assert not db.exists()
     assert main(["explain", "ag silence", "--json"]) == 0
     lessons = json.loads(capsys.readouterr().out)["lessons"]
@@ -217,12 +217,12 @@ def test_new_and_moved_lesson_content():
                    "routine check = ONE reviewer, FRESH", "two seats of different families", "VERDICT / BLOCKERS / NITS"):
         assert needle in votes, needle
     timeouts = by_id["ask-timeouts"]["fix"]
-    assert "600-second default" in timeouts and "docs/guidance-reference.md#ask_uncertain" in timeouts
-    assert "1800–3600" in timeouts and "peerhub explain ag-recipe" in timeouts
-    assert "--timeout-seconds 7200 --silence-timeout-seconds 7200" in by_id["ag-recipe"]["fix"]
+    assert "600 seconds" in timeouts and "docs/guidance-reference.md#ask_uncertain" in timeouts
+    assert "--class implement" in timeouts and "1800 seconds" in timeouts and "3600 seconds" in timeouts
+    assert "--silence-timeout-seconds off" in by_id["ag-recipe"]["fix"]
     commands = Path("docs/commands.md").read_text(encoding="utf-8")
     ask = commands.split("## Ask", 1)[1].split("## Diagnostics", 1)[0]
-    assert "peerhub explain ask-timeouts" in ask and "600" in ask
+    assert "config-hierarchy.md#ask-timeouts" in ask and "timeout_policy" in ask
 
 
 def test_ag_adapter_holds_the_full_recipe():

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, cast
 
+from peerhub.core.connection import storage_timeout, storage_wait
 from peerhub.core.models import Record, iso_timestamp, json_digest
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.core.store import CasMismatchError
@@ -83,7 +84,7 @@ def reap_dead_asks(db_path: str | Path) -> int:
     candidates = BridgeLedger.dead_ask_candidates(rows, now)
     if not candidates:
         return 0
-    with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=30.0)) as conn, conn:
+    with storage_wait(), closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=storage_timeout(30))) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
         if generation.read_text(encoding="utf-8") != workspace_generation:
@@ -512,7 +513,8 @@ class BridgeLedger(BridgeControl):
     @staticmethod
     def _read_delivery_details(conn: sqlite3.Connection, delivery_id: str | None) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for kind, detail in conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? ORDER BY seq", (delivery_id,)):
+        for kind, detail in conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
+                                         "('execution_metadata','terminal','refusal_detected') ORDER BY seq", (delivery_id,)):
             data = json.loads(detail)
             if kind == "execution_metadata":
                 for key in ("env_scrubbed", "ag_transport", "ag_transport_source", "ag_cli_version", "launch_options"):

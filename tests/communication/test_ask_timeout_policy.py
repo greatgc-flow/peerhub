@@ -1,0 +1,342 @@
+import json
+import shlex
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from peerhub import _model_config as policy
+from peerhub.cli.app import build_parser, main
+from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
+from peerhub.extensions.batch import ManifestError, parse_manifest
+from peerhub.extensions.adapters.api import OaRuntimeTarget
+from peerhub.extensions.adapters.process import BoundedProcess
+from peerhub.extensions.ask import ask
+from tests.communication.fakes.runtime import FakeRuntimeTarget
+
+
+def test_packaged_timeout_classes_and_silence():
+    totals = {"vote": 1800, "review": 1800, "plan": 1800, "lookup": 600,
+              "other": 600, "implement": 3600}
+    for task_class, seconds in totals.items():
+        for kind in BUILTIN_PEER_KINDS:
+            resolved = policy.resolve_ask_timeouts(task_class, kind, None, packaged_only=True)
+            assert (resolved.total_seconds, resolved.silence_seconds) == (seconds, None)
+            assert resolved.sources["total_seconds"].layer == "packaged"
+
+
+def test_timeout_layers_and_batch_worker_agree(monkeypatch, tmp_path, capsys):
+    profile_paths, read_table = policy.profile_config_paths, policy._read_timeout_table
+    paths = [("global", Path("global/models.toml")), ("workspace", Path("workspace/models.toml"))]
+    layers = {
+        paths[0][1]: {"vote": {"total_seconds": 1900, "silence_seconds": 100, "silence_by_adapter": {"cx": 75}}},
+        paths[1][1]: {"vote": {"total_seconds": 2000}},
+    }
+    monkeypatch.setattr(policy, "profile_config_paths", lambda _: paths)
+    monkeypatch.setattr(policy, "_read_timeout_table", layers.__getitem__)
+    vote = policy.resolve_ask_timeouts("vote", "cx", Path("workspace"))
+    assert (vote.total_seconds, vote.silence_seconds) == (2000, 75)
+    assert vote.sources["total_seconds"].layer == "workspace"
+    assert vote.sources["silence_seconds"].key == "ask_timeouts.vote.silence_by_adapter.cx"
+    layers[paths[1][1]]["vote"]["silence_seconds"] = 30
+    assert policy.resolve_ask_timeouts("vote", "cx", Path("workspace")).silence_seconds == 30
+    parser = build_parser()
+    omitted = parser.parse_args(["ask", "cx", "x"])
+    explicit = parser.parse_args(["ask", "cx", "x", "--timeout-seconds", "12", "--silence-timeout-seconds", "off"])
+    assert omitted.timeout_seconds is omitted.silence_timeout_seconds is policy.UNSET
+    assert (explicit.timeout_seconds, explicit.silence_timeout_seconds) == (12, None)
+    overridden = policy.resolve_ask_timeouts("vote", "cx", Path("workspace"), total=12, silence=None)
+    assert (overridden.total_seconds, overridden.silence_seconds) == (12, None)
+    assert overridden.sources["silence_seconds"].layer == "argument"
+    row = {"task_id": "a", "peer": "cx", "prompt": "x"}
+    assert parse_manifest({"tasks": [row]}, base=Path.cwd(), batch_id="b")[0].timeout_s is policy.UNSET
+    row["silence_timeout_s"] = "off"
+    assert parse_manifest({"tasks": [row]}, base=Path.cwd(), batch_id="b")[0].silence_timeout_s is None
+    row["silence_timeout_s"] = None
+    with pytest.raises(ManifestError, match="silence_timeout_s"):
+        parse_manifest({"tasks": [row]}, base=Path.cwd(), batch_id="b")
+
+    from peerhub.extensions import batch
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+
+    monkeypatch.setattr(policy, "profile_config_paths", profile_paths)
+    monkeypatch.setattr(policy, "_read_timeout_table", read_table)
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "global"))
+    db = tmp_path / "core.db"
+    manifest = tmp_path / "batch.json"
+    manifest.write_text(json.dumps({"tasks": [{"task_id": "vote", "peer": "cx", "prompt": "Vote", "class": "vote",
+                                               "workspace": str(tmp_path), "profile": "cx.deepthink"}]}), encoding="utf-8")
+    argv = ["--db", str(db), "batch", "run", str(manifest), "--batch-id", "batch", "--max-parallel", "1", "--json"]
+    assert main([*argv, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)["tasks"][0]["timeout_policy"]
+    stream, request = batch.derive_ids("batch", "vote")
+    task = batch.load_manifest(manifest, batch_id="batch")[0]
+    snapshot = batch.task_timeouts(task, "cx")
+    scope = policy.batch_timeout_scope("batch", "vote", str(db), stream, request, "cx", tmp_path)
+    monkeypatch.setenv("PEERHUB_BATCH_ID", "batch")
+    monkeypatch.setenv("PEERHUB_BATCH_TASK", "vote")
+    monkeypatch.setenv(policy.BATCH_TIMEOUT_ENV, policy.encode_batch_timeouts(scope, snapshot))
+    overlay = tmp_path / ".peerhub/config/models.toml"
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text("[ask_timeouts.vote]\ntotal_seconds = 10\n", encoding="utf-8")
+
+    def target(kind, workspace, **settings):
+        import os
+
+        assert policy.BATCH_TIMEOUT_ENV not in os.environ
+        assert settings["timeout_s"] == 1800
+        real = CliRuntimeTarget(kind, workspace, env_extra={policy.BATCH_TIMEOUT_ENV.lower(): "private"}, **settings)
+        assert policy.BATCH_TIMEOUT_ENV not in {key.upper() for key in real._env}
+        fixture_times = [20, 40, 60, 80, 100, 120, 300, 800, 1500, 2400]
+        assert fixture_times[8] < real.timeout_s < fixture_times[9]  # nearest-rank p90 of the ten fake turns
+        fake = FakeRuntimeTarget().script_deliver(("started", "vote"), ("terminal", {"response": "yes"}))
+        fake.silence_mode = real.silence_mode
+        return fake
+
+    monkeypatch.setattr("peerhub.extensions.ask.CliRuntimeTarget", target)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
+    worker = ["--db", str(db), "ask", "cx", "Vote", "--class", "vote", "--profile", "cx.deepthink",
+              "--stream", stream, "--request-id", request, "--workspace", str(tmp_path), "--json"]
+    assert main(worker) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["response"] == "yes" and receipt["timeout_policy"] == preview
+    monkeypatch.setenv(policy.BATCH_TIMEOUT_ENV, policy.encode_batch_timeouts(scope, snapshot))
+    assert main([*worker, "--silence-timeout-seconds", "off"]) == 2
+    assert "conflicts with timeout flags" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("entry", [
+    {"total_seconds": 0}, {"total_seconds": None}, {"total_seconds": True},
+    {"silence_seconds": -1}, {"silence_seconds": float("inf")}, {"silence_seconds": None},
+    {"silence_by_adapter": {"typo": 60}}, {"silence_by_adapter": {"cx": False}}, {"typo": 60},
+])
+def test_timeout_layer_rejects_invalid_entries(entry):
+    with pytest.raises(ValueError, match="ask_timeouts"):
+        policy.validate_timeout_table({"other": entry})
+
+
+def test_timeout_layer_rejects_unknown_class():
+    with pytest.raises(ValueError, match="ask_timeouts"):
+        policy.validate_timeout_table({"typo": {"total_seconds": 20}})
+
+
+def test_worker_and_claim_budget(tmp_path, monkeypatch):
+    assert policy.NATIVE_TEARDOWN_SECONDS == 26
+    assert policy.COLD_PROVIDER_SETUP_SECONDS == 198
+    assert policy.ask_lease_seconds(1800, 2000) == 2345
+    assert policy.ask_lease_seconds(1800, None) == 2145
+    assert policy.batch_worker_seconds(1800, 1) == 2295
+    assert policy.batch_worker_seconds(1800, 600) == 2400
+    from peerhub.extensions import ask as ask_module
+    from peerhub.extensions.bridge_claims import ClaimStore
+
+    seconds = 0.0
+    db = tmp_path / "core.db"
+    claims = ClaimStore
+
+    def with_clock(path, **options):
+        return claims(path, clock=lambda: seconds, **options)
+
+    class SlowTarget(FakeRuntimeTarget):
+        timeout_s = 2000
+        silence_timeout_s = None
+
+        def deliver(self, session_id, record, catch_up):
+            nonlocal seconds
+            seconds += policy.COLD_PROVIDER_SETUP_SECONDS
+            seconds += self.timeout_s  # before the first started event, as on an API target
+            seconds += policy.NATIVE_TEARDOWN_SECONDS
+            yield "started", "api"
+            yield "terminal", {"response": "completed"}
+
+    def gate(acquire):
+        nonlocal seconds
+        seconds += policy.ASK_ADMISSION_SECONDS + policy.BATCH_STARTUP_SECONDS
+        return acquire(False)
+
+    monkeypatch.setattr(ask_module, "ClaimStore", with_clock)
+    started = ask(db, "worker", "Review", task_class="review", runtime=SlowTarget(), launch_gate=gate)
+    assert started["status"] == "delivered"
+    assert started["timeout_policy"]["sources"]["total_seconds"]["layer"] == "runtime"
+
+
+def test_low_level_timeout_default_and_validation():
+    cwd = str(Path.cwd())
+    proc = BoundedProcess(["unused"], stdin=None, cwd=cwd, env={})
+    assert proc._timeout_s == 600
+    with pytest.raises(ValueError, match="positive"):
+        BoundedProcess(["unused"], stdin=None, cwd=cwd, env={}, timeout_s=0)
+    assert OaRuntimeTarget(cwd, model="gpt-test").timeout_s == 600
+
+
+def test_ask_uses_vote_policy_without_creating_store(monkeypatch):
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(Path.cwd() / uuid4().hex))
+    db = Path.cwd() / uuid4().hex / "core.db"
+    result = ask(db, "cx", "Vote", task_class="vote", dry_run=True)
+    assert result["timeout_seconds"] == 1800
+    assert result["silence_timeout_seconds"] is None
+    assert not db.parent.exists()
+
+
+def test_timeout_receipt_survives_overlay_change(tmp_path, monkeypatch):
+    from peerhub.extensions.bridge import Bridge
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("terminal", {"response": "reply"}))
+    scope = {"stream_id": "vote", "request_id": "same", "task_class": "vote", "runtime": runtime}
+    workspace = tmp_path / ".peerhub/config"
+    workspace.mkdir(parents=True)
+    config = workspace / "models.toml"
+    config.write_text("[ask_timeouts.vote]\ntotal_seconds = 2000\n", encoding="utf-8")
+    first = ask(db, "worker", "Vote", workspace=tmp_path, **scope)
+    assert first["timeout_policy"]["total_seconds"] == 2000
+    config.write_text("[ask_timeouts.vote]\ntotal_seconds = 900\n", encoding="utf-8")
+    replay = ask(db, "worker", "Vote", workspace=tmp_path, **scope)
+    assert replay["timeout_policy"] == first["timeout_policy"]
+    mark = Bridge._mark_invocation
+
+    def older_writer(self, token, delivery_id, **detail):
+        detail.pop("timeout_policy", None)
+        return mark(self, token, delivery_id, **detail)
+
+    monkeypatch.setattr(Bridge, "_mark_invocation", older_writer)
+    runtime.script_deliver(("started", "older"), ("terminal", {"response": "legacy"}))
+    scope.update(stream_id="legacy", request_id="older")
+    ask(db, "worker", "Vote", workspace=tmp_path, **scope)
+    legacy = ask(db, "worker", "Vote", workspace=tmp_path, **scope)
+    assert legacy["timeout_policy"]["silence_mode"] == "unknown"
+    assert legacy["timeout_policy"]["total_seconds"] is None
+
+
+def test_timeout_clocks_and_settlement(tmp_path, monkeypatch):
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.adapters import api
+    from types import SimpleNamespace
+
+    seconds = 0.0
+
+    class InlineThread:
+        def __init__(self, *, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+        def join(self, timeout):
+            pass
+
+    monkeypatch.setattr(api, "threading", SimpleNamespace(Thread=InlineThread))
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: seconds))
+    for silence, elapsed, expect in [(3, 3, "silence"), (10, 10, "total"), (3, 11, "total"), (None, 10, "total")]:
+        seconds = 0
+
+        def socket_timeout(request, *, timeout):
+            nonlocal seconds
+            assert timeout == min(10, silence or 10)
+            seconds += elapsed
+            raise TimeoutError()
+
+        monkeypatch.setattr(api, "http_opener", lambda: SimpleNamespace(open=socket_timeout))
+        outcome = OaRuntimeTarget(tmp_path, model="gpt-test", timeout_s=10, silence_timeout_s=silence)._call_with_key("Q", "fake")
+        assert (outcome.kind, outcome.timeout_kind, outcome.termination_confirmed) == ("timeout", expect, None)
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 17, False,
+        {"kind": "silence", "error": "silent (background work)", "background_cause": "background work"}))
+    result = ask(db, "worker", "Question", stream_id="lane", request_id="one", runtime=runtime)
+    assert result["status"] == "uncertain" and result["certainty"] == "STARTED"
+    assert result["timeout_event"] == {"kind": "silence", "limit_seconds": 17, "termination_confirmed": False}
+    assert result["background_cause"] == "background work"
+    assert CoreStore(db).get_offset("worker", "lane").read_through_position == 0
+    blocked = ask(db, "worker", "Again", stream_id="lane", request_id="two", runtime=runtime, dry_run=True)
+    assert blocked["blocked_by"] == {"record_id": result["requested_record_id"], "delivery_id": result["delivery_id"],
+                                     "certainty": "STARTED", "cause": "silent (background work)",
+                                     "timeout_event": result["timeout_event"]}
+    assert blocked["downstream"]["suggested_stream"] is None
+
+
+def test_downstream_collision_and_replay(tmp_path, monkeypatch):
+    from peerhub.core.models import Stream, StreamState
+    from peerhub.core.store import CoreStore
+    from peerhub.core.workspace import Workspace
+    from peerhub.extensions.ask import DownstreamReservationError
+    from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore
+    from peerhub.extensions.stream_health import stream_health
+
+    db = tmp_path / "core.db"
+    old = "-lane~2"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "lost"), ("timeout", 17, True))
+    ask(db, "worker", "Question", stream_id=old, request_id="one", runtime=runtime)
+    store = CoreStore(db)
+    store.create_stream(Stream(stream_id=f"{old}~2", state=StreamState.CLOSED, members=["user", "worker"]))
+    child = f"{old}~3"
+    candidate = stream_health(db, old)["downstream"]
+    assert candidate["suggested_stream"] == child
+    bash = shlex.split(candidate["ask_commands"]["git_bash"])
+    parsed = build_parser().parse_args(bash[1:])
+    assert (parsed.downstream_of, parsed.stream_id) == (old, child)
+    assert f"'--downstream-of={old}' '--stream={child}'" in candidate["ask_commands"]["powershell"]
+    claims = ClaimStore(db, Workspace(db.parent).generation)
+    claim = claims.acquire("worker", old, "live", 60)
+    assert stream_health(db, old)["downstream"]["suggested_stream"] is None
+    claims.release(claim)
+    request = dict(stream_id=child, request_id="two", runtime=runtime, downstream_of=old, fresh=True)
+    with pytest.raises(DownstreamReservationError) as collision:
+        ask(db, "worker", "New question", **{**request, "stream_id": f"{old}~2"})
+    assert collision.value.downstream["suggested_stream"] == child
+    append = CoreStore.append_record
+
+    def interrupted(self, **fields):
+        raise RuntimeError("stopped between reservation and append")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CoreStore, "append_record", interrupted)
+        with pytest.raises(RuntimeError, match="between reservation and append"):
+            ask(db, "worker", "New question", **request)
+    assert not store.read_records(child)
+    with pytest.raises(DownstreamReservationError, match="reserved"):
+        ask(db, "worker", "New question", stream_id=child, request_id="two", runtime=runtime, fresh=True)
+    assert CoreStore.append_record is append
+
+    def concurrent_predecessor():
+        with pytest.raises(ClaimHeldError, match="downstream ask"):
+            ask(db, "worker", "Question", stream_id=old, request_id="one", runtime=runtime)
+
+    runtime.script_deliver(("started", "child"), ("call", concurrent_predecessor), ("terminal", {"response": "reply"}))
+    result = ask(db, "worker", "New question", **request)
+    assert result["status"] == "delivered" and result["downstream"]["from_stream"] == old
+    assert stream_health(db, child)["downstream"]["from_stream"] == old
+    assert ask(db, "worker", "New question", **request)["response"] == "reply"
+    assert stream_health(db, old)["downstream"]["children"] == [child]
+
+
+def test_caller_loss_recovery(tmp_path, monkeypatch, capsys):
+    import io
+    from peerhub.extensions import bridge_ledger
+
+    class ClosedPipe(io.StringIO):
+        def write(self, message):
+            raise BrokenPipeError("caller closed stdout")
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "done"), ("terminal", {"response": "saved"}))
+    monkeypatch.setattr("peerhub.extensions.ask.CliRuntimeTarget", lambda *args, **kwargs: runtime)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
+    command = ["--db", str(db), "ask", "cx", "Question", "--stream", "lane", "--request-id", "same", "--json"]
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.stdout", ClosedPipe())
+        assert main(command) != 0
+    assert main(command) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "recovered_terminal" and receipt["response"] == "saved"
+    assert runtime.count("deliver") == 1
+
+    def orphan_provider_is_running():
+        with monkeypatch.context() as patch:
+            patch.setattr(bridge_ledger, "ask_process_state", lambda *_: "orphan running")
+            assert bridge_ledger.reap_dead_asks(db) == 0
+
+    runtime.script_deliver(("started", "lost"), ("call", orphan_provider_is_running), ("timeout", 20, True))
+    lost = ask(db, "cx", "Lost", stream_id="lost", request_id="lost", runtime=runtime)
+    assert lost["status"] == "uncertain" and lost["response"] is None
+    assert lost["downstream"]["suggested_stream"] == "lost~2"

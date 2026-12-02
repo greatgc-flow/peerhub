@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+from peerhub._model_config import UNSET
 from peerhub.cli.app import build_parser
 from peerhub.core.models import AppendRequest
 from peerhub.extensions.diag_running import MAX_ROWS
@@ -25,7 +26,7 @@ HIDDEN_COMPAT_OPTIONS = {
 # The parser leaves these values unresolved. The help describes the runtime rule.
 CONTEXTUAL_DEFAULTS = {
     ("ask", "--effort"): None,
-    ("ask", "--silence-timeout-seconds"): None,
+    ("ask", "--silence-timeout-seconds"): UNSET,
     ("diag running", "--limit"): None,
     ("record append", "--created-at"): None,
     ("ask", "--stream"): None,  # stream depends on peer and request ID
@@ -147,7 +148,7 @@ def test_diagnostic_and_account_help_matches_the_commands(commands):
 
 @pytest.mark.parametrize(("command", "default"), [
     ("ask", "use the selected profile's effort if set"),
-    ("ask", "no silence timeout"),
+    ("ask", "Default follows ask_timeouts config"),
     ("diag running", f"read up to {MAX_ROWS} rows"),
     ("record append", "current UTC time"),
 ])

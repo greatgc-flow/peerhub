@@ -72,6 +72,7 @@ class ProviderSpec:
     kind: str
     workspace_access: WorkspaceAccess
     read_only_isolation: ReadOnlyIsolation
+    silence_mode: Literal["pipe_activity"] = "pipe_activity"
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
     session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`

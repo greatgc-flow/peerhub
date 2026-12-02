@@ -13,12 +13,13 @@ import json
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Generator
 
 from peerhub.core.migrations import rollback_quietly
+from peerhub.core.connection import cap_busy_timeout, storage_timeout, storage_wait
 from peerhub.core.store import UnknownReferenceError, storage_errors
 
 
@@ -96,12 +97,12 @@ _FINALIZATION_TRIGGERS: dict[str, str] = {
 def read_snapshot(db_path: str | os.PathLike[str]) -> Generator[sqlite3.Connection, None, None]:
     path = Path(db_path).resolve()
     uri = path.as_uri()
-    with storage_errors():
+    with storage_errors(), storage_wait():
         for mode in ("ro", "rw"):
             conn = None
             try:
                 try:
-                    conn = sqlite3.connect(f"{uri}?mode={mode}", uri=True, timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None)
+                    conn = sqlite3.connect(f"{uri}?mode={mode}", uri=True, timeout=storage_timeout(_BUSY_TIMEOUT_SECONDS), isolation_level=None)
                     conn.row_factory = sqlite3.Row
                     conn.execute("PRAGMA query_only = ON")
                     conn.execute("BEGIN")
@@ -159,19 +160,19 @@ class ClaimStore:
 
     @contextmanager
     def _tx(self):
-        conn = sqlite3.connect(self.db_path, timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        try:
+        with storage_wait(), closing(sqlite3.connect(self.db_path, timeout=storage_timeout(_BUSY_TIMEOUT_SECONDS),
+                                                    isolation_level=None)) as conn:
+            conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA recursive_triggers = ON;")  # INSERT OR REPLACE must fire the immutability triggers
+            cap_busy_timeout(conn, _BUSY_TIMEOUT_SECONDS)
             conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
             except BaseException:
                 rollback_quietly(conn)
                 raise
+            cap_busy_timeout(conn, _BUSY_TIMEOUT_SECONDS)
             conn.execute("COMMIT")
-        finally:
-            conn.close()
 
     def workspace_generation(self) -> str:
         return self._generation()
@@ -190,16 +191,19 @@ class ClaimStore:
 
     def acquire(self, peer_id: str, stream_id: str, owner_id: str, lease_sec: float, *,
                 caller: dict[str, Any] | None = None,
-                busy: Callable[[sqlite3.Connection, str, float], bool] | None = None) -> ClaimToken:
+                busy: Callable[[sqlite3.Connection, str, float], bool] | None = None,
+                prepare: Callable[[sqlite3.Connection, str, float], None] | None = None) -> ClaimToken:
         gen = self._generation()
         with self._tx() as conn:
+            now = self._clock()
+            if busy is not None and busy(conn, gen, now):
+                raise LaunchBusyError()
+            if prepare is not None:
+                prepare(conn, gen, now)
             for table, col, val in (("peers", "peer_id", peer_id), ("streams", "stream_id", stream_id)):
                 if conn.execute(f"SELECT 1 FROM {table} WHERE {col} = ?", (val,)).fetchone() is None:
                     raise UnknownReferenceError(f"unknown {col} {val!r}")
-            now = self._clock()
             row = self.read_claim(conn, peer_id, stream_id)
-            if busy is not None and busy(conn, gen, now):
-                raise LaunchBusyError()
             live = row is not None and self.check_available(row, peer_id, stream_id, owner_id, gen, now)
             if row is None:
                 claim_gen = 1

@@ -87,15 +87,15 @@ def test_a_nonzero_exit_after_a_background_request_keeps_the_cause(mk):
 
 
 def test_a_silence_timeout_after_a_background_request_keeps_the_cause(mk):
-    with pytest.raises(RuntimeTargetError, match="no stdout/stderr") as raised:
-        drain(mk("cc", "background_silent", silence_timeout_s=1).deliver("s", rec(), []))
-    assert cc.BACKGROUND_CAUSE in str(raised.value)
+    event = drain(mk("cc", "background_silent", silence_timeout_s=1).deliver("s", rec(), []))[-1]
+    assert event[:2] == ("timeout", 1)
+    assert event[3]["kind"] == "silence" and event[3]["background_cause"] == cc.BACKGROUND_CAUSE
 
 
 def test_a_wall_clock_timeout_after_a_background_request_reaches_the_bridge_cause(tmp_path, mk):
     events = drain(mk("cc", "background_hang", timeout_s=1).deliver("s", rec(), []))
     timeout = events[-1]
-    assert timeout[0] == "timeout" and cc.BACKGROUND_CAUSE in timeout[3]
+    assert timeout[0] == "timeout" and timeout[3]["background_cause"] == cc.BACKGROUND_CAUSE
     _, _, res = bridge_cycle(tmp_path, mk("cc", "background_hang", timeout_s=1))
     assert res.status == "uncertain" and res.certainty == "STARTED" and cc.BACKGROUND_CAUSE in res.detail["error"]
     _, _, plain = bridge_cycle(tmp_path / "plain", mk("cc", "hang", timeout_s=1))

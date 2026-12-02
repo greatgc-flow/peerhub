@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import sqlite3
 import time
@@ -12,6 +11,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
 
+from peerhub._model_config import (STORAGE_SETTLEMENT_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
+                                   positive_seconds, read_timeout_policy, resolve_ask_timeouts, timeout_policy_payload)
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
 
@@ -27,13 +28,16 @@ from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, reap_dea
 from peerhub.extensions.bridge_sessions import normalize_session_selector
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTarget
 from peerhub.extensions.caller import detect_caller
-from peerhub.extensions.bridge_claims import ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError
-from peerhub.core.models import Peer, Stream, utc_now_iso
+from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError
+from peerhub.core.models import Peer, Stream, json_digest, utc_now_iso
+from peerhub.core.connection import storage_timeout, storage_wait, storage_wait_budget
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import one_line_cause
 from peerhub.core.store import AlreadyExistsError, CoreStore, IdempotencyConflictError, StorageCorruptError, storage_errors
 from peerhub.core.workspace import Workspace
+from peerhub.extensions.stream_health import (downstream_candidate, downstream_lineage, next_downstream_name, stream_metadata,
+                                              stream_option, valid_downstream_name)
 
 
 _DEFAULT_AUTHOR = "user"
@@ -165,7 +169,28 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
         result["empty_response"] = True
         result["task_effects"] = "unverified"
     _mark_denied_empty(result, peer_id, kind)
+    result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
     return result
+
+
+def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: str,
+                        task_class: str | None, binding: str, fingerprint: str) -> dict[str, Any] | None:
+    """Recover a committed batch reply after the worker died before sending its receipt."""
+    with closing(open_ask_snapshot(db)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        row = _request_record(conn, stream, _DEFAULT_AUTHOR, f"{_ASK_KEY_PREFIX}{request}")
+        normalized_prompt = prompt.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        if (row is None or row["kind"] != "prompt" or json.loads(row["targets_json"]) != [peer]
+                or json.loads(row["body_json"]) != normalized_prompt):
+            return None
+        metadata = json.loads(row["metadata_json"])
+        if (metadata.get("task_class"), metadata.get("binding"), metadata.get("adapter_fingerprint")) != (task_class, binding, fingerprint):
+            return None
+        settled = _settled_delivery(conn, stream, peer, row["record_id"])
+        if settled is None or settled["certainty"] != "TERMINAL":
+            return None
+        return _read_delivery_result(conn, settled, peer)
 
 
 def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
@@ -252,6 +277,52 @@ class _StreamBlocked(Exception):
         self.result = result
 
 
+class DownstreamReservationError(ValueError):
+    """A pending downstream reservation or occupied name prevented launch."""
+
+    code = "ask_downstream_unavailable"
+
+    def __init__(self, message: str, downstream: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.downstream = downstream
+
+
+def validate_downstream_options(old: str | None, child: str | None, request: str | None, *,
+                                fresh: bool, session: str | None) -> None:
+    if old is None:
+        return
+    if session is not None:
+        raise ValueError("--session cannot be combined with --downstream-of")
+    if not old or not child or not valid_downstream_name(old, child) or not fresh or not request:
+        raise ValueError("--downstream-of needs --stream OLD~N (N >= 2), --fresh and --request-id")
+
+
+def _check_downstream_reservation(conn: sqlite3.Connection, db: Path, sid: str, old: str | None,
+                                  digest: str, *, request_stored: bool = False,
+                                  generation: str | None = None, now: float | None = None) -> bool:
+    """Check eligibility and return whether an initial reservation is needed."""
+    metadata = stream_metadata(conn, sid)
+    empty = metadata is not None and conn.execute("SELECT 1 FROM records WHERE stream_id=? LIMIT 1", (sid,)).fetchone() is None
+    if old is None:
+        if empty and metadata and "downstream_request_digest" in metadata:
+            raise DownstreamReservationError(f"stream {sid!r} is reserved for its original downstream request")
+        return False
+    reserved = (metadata is not None and metadata.get("from_stream") == old
+                and metadata.get("downstream_request_digest") == digest)
+    if request_stored and not reserved:
+        return False
+    candidate = downstream_candidate(conn, db, old, generation=generation, now=now)
+    if candidate is None or candidate.get("suggested_stream") is None:
+        raise DownstreamReservationError(f"stream {old!r} must be blocked or tainted with its invocation stopped", candidate)
+    if metadata is None:
+        return True
+    if reserved and (empty or request_stored):
+        return True
+    suggestion = next_downstream_name(conn, old)
+    raise DownstreamReservationError(f"stream {sid!r} is occupied; use {suggestion!r}",
+                                     {**candidate, "suggested_stream": suggestion, "reason": "collision"})
+
+
 def _set_ask_error(result: dict[str, Any]) -> None:
     if "error" not in result:
         result["error"] = (result.get("detail", {}).get("error") if isinstance(result.get("detail"), dict) else None)
@@ -269,16 +340,48 @@ def _mark_progress(result: dict[str, Any], requested_record_id: str | None) -> N
         result["status"] = "pending_earlier_record"
 
 
+def _evidence_detail(detail: str | None) -> dict[str, Any]:
+    try:
+        value: object = json.loads(detail or "{}")
+    except (ValueError, RecursionError):
+        return {}
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _runtime_timeout(detail: str | None) -> dict[str, object]:
+    row = _evidence_detail(detail)
+    payload: list[object] = row["payload"] if isinstance(row.get("payload"), list) else []
+    try:
+        limit = positive_seconds(payload[0] if payload else row.get("limit_seconds"), "limit_seconds")
+    except ValueError:
+        limit = None
+    confirmation = row.get("termination_confirmed", payload[1] if len(payload) > 1 else None)
+    kind = row.get("timeout_kind", "total" if row else None)
+    return {"kind": kind if kind in ("total", "silence") else None, "limit_seconds": limit,
+            "termination_confirmed": confirmation if isinstance(confirmation, bool) else None}
+
+
+def _read_delivery_timeouts(conn: sqlite3.Connection, delivery: str) -> dict[str, Any]:
+    result: dict[str, Any] = {"timeout_policy": read_timeout_policy(None), "timeout_event": None}
+    for kind in ("about_to_invoke", "runtime_timeout"):
+        row = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind=? ORDER BY seq DESC LIMIT 1",
+                           (delivery, kind)).fetchone()
+        if row is None:
+            continue
+        if kind == "about_to_invoke":
+            result["timeout_policy"] = read_timeout_policy(_evidence_detail(row[0]).get("timeout_policy"))
+        else:
+            result["timeout_event"] = _runtime_timeout(row[0])
+            background = _evidence_detail(row[0]).get("background_cause")
+            if isinstance(background, str):
+                result["background_cause"] = background
+    return result
+
+
 def _stored_cause_text(detail: str | None) -> str:
     """The cause text one evidence row stores: its `error`, else (a timeout stored before the cause had its own field)
     the last text of its `payload` list. Unreadable detail has none."""
-    try:
-        value: object = json.loads(detail or "{}")
-    except ValueError:
-        return ""
-    if not isinstance(value, dict):
-        return ""
-    stored = cast(dict[str, Any], value)
+    stored = _evidence_detail(detail)
     error = stored.get("error")
     if isinstance(error, str) and error.strip():
         return error
@@ -287,25 +390,39 @@ def _stored_cause_text(detail: str | None) -> str:
     return texts[-1] if texts else ""
 
 
-def _blocked_error(db: Path, sid: str, blocked: CycleResult) -> dict[str, Any]:
+def _blocked_receipt(db: Path, sid: str, blocked: CycleResult) -> dict[str, Any]:
     """#536: the receipt of an ask refused by an uncertain earlier turn names that turn, its stored cause and the way on."""
     rows: list[Any] = []
+    candidate = None
     try:
         with closing(open_ask_snapshot(db)) as conn:
+            conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
                                 "('runtime_error','runtime_timeout','no_terminal','processes_dead') ORDER BY seq DESC",
                                 (blocked.delivery_id,)).fetchall()
+            candidate = downstream_candidate(conn, db, sid)
     except sqlite3.Error:
         rows = []
     # The newest row that stored a cause names it; else the newest evidence kind; else nothing was recorded.
-    cause = next((one_line_cause(text) for text in (_stored_cause_text(row[1]) for row in rows) if text.strip()),
-                 "") or (str(rows[0][0]) if rows else "no cause recorded")
-    selector = [f"--stream={sid}"] if sid.startswith("-") else ["--stream", sid]
+    cause = ("processes_dead" if rows and rows[0][0] == "processes_dead" else
+             next((one_line_cause(text) for text in (_stored_cause_text(row[1]) for row in rows) if text.strip()),
+                  "") or (str(rows[0][0]) if rows else "no cause recorded"))
+    selector = stream_option("--stream", sid)
     health = format_shell_command(["peerhub", "--db", os.path.abspath(db), "diag", "health", *selector])
-    return dict(code="delivery_failed", message=(
+    timeout_detail = next((row[1] for row in rows if row[0] == "runtime_timeout"), None)
+    event = _runtime_timeout(timeout_detail) if timeout_detail is not None else None
+    blocker = dict(record_id=blocked.record_id, delivery_id=blocked.delivery_id, certainty=blocked.certainty,
+                   cause=cause if rows else None, timeout_event=event)
+    error = dict(code="delivery_failed", message=(
         f"stream {sid} is blocked by earlier record {blocked.record_id} ({blocked.certainty}): {cause}. "
         f"Nothing was stored or launched for this prompt. Inspect it with `{health}` and the "
         f"workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one)."))
+    result: dict[str, Any] = dict(error=error, blocked_by=blocker)
+    if candidate is not None:
+        result["downstream"] = candidate
+    if isinstance(background := _evidence_detail(timeout_detail).get("background_cause"), str):
+        result["background_cause"] = background
+    return result
 
 
 def _account_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[str, Any]:
@@ -323,7 +440,7 @@ def _record_workspace_head(db: Path, sid: str, peer_id: str, delivery_id: object
     if head is None:
         return
     try:
-        with closing(sqlite3.connect(db, timeout=30)) as conn, conn:
+        with storage_wait(), closing(sqlite3.connect(db, timeout=storage_timeout(30))) as conn, conn:
             BridgeLedger._evidence(conn, sid, peer_id, "workspace_head", cast(str, delivery_id), head=head["head"])  # pyright: ignore[reportPrivateUsage]
     except sqlite3.Error:
         pass
@@ -414,29 +531,29 @@ def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> No
         result["scope_breach"] = workspace_changes.scope_breach(result["workspace_changes"], expect_paths)
 
 
+@storage_wait_budget(STORAGE_SETTLEMENT_SECONDS)
 def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None = None,
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
-        model: str | None = None, effort: str | None = None, timeout_s: float = 60,
-        profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
+        model: str | None = None, effort: str | None = None, timeout_s: TotalInput = UNSET,
+        profile: str | None = None, silence_timeout_s: SilenceInput = UNSET, writable: bool = False,
         add_dirs: Sequence[str | Path] = (),
         task_class: str | None = None, expect_paths: Sequence[str] = (), allow_heavy: bool = False,
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
-        fresh: bool = False, session: str | None = None,
+        fresh: bool = False, session: str | None = None, downstream_of: str | None = None,
         on_output: Callable[[str], None] | None = None,
         on_stream_budget: Callable[[], None] | None = None,
         before_claim: Callable[[Path], None] | None = None,
         launch_gate: Callable[[Callable[[bool], ClaimToken | None]], ClaimToken] | None = None,
         before_dispatch: Callable[[Path, str], None] | None = None,
         query_file: str | Path | None = None, notice_alias: bool = False,
-        dry_run: bool = False) -> dict[str, Any]:
+        dry_run: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
+    validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     if not prompt.strip():
         raise ValueError("prompt must not be empty")
-    if not math.isfinite(timeout_s) or timeout_s <= 0 or max_bytes <= 0:
-        raise ValueError("timeout and output limit must be positive")
-    if silence_timeout_s is not None and (not math.isfinite(silence_timeout_s) or silence_timeout_s <= 0):
-        raise ValueError("silence timeout must be finite and positive")
-    if runtime is not None and (profile is not None or silence_timeout_s is not None or writable or add_dirs):
+    if max_bytes <= 0:
+        raise ValueError("output limit must be positive")
+    if runtime is not None and (profile is not None or silence_timeout_s is not UNSET or writable or add_dirs):
         raise ValueError("profile/silence timeout/writable must be configured on an explicitly supplied runtime")
     if author == peer_id:
         raise ValueError("ask author and target peer must differ")
@@ -492,6 +609,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         kind = peer_kind(adapter_ref, peer_id)
         exclusions = dispatch_exclusions(workspace)
         check_dispatch(peer_id, kind, exclusions)
+        policy = _batch_timeouts or resolve_ask_timeouts(task_class, kind, workspace or Path.cwd(),
+                                                        total=timeout_s, silence=silence_timeout_s)
         target: RuntimeTarget
         execution_workspace: str | Path | None = None
         account: AccountRef | None = None
@@ -512,7 +631,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 line.strip().casefold() == "read-only. no tools; answer in chat." for line in prompt.splitlines()
             )
             target = build_ask_target(kind, execution_workspace, account=account, model=model, effort=effort, profile=profile,
-                                      silence_timeout_s=silence_timeout_s, writable=writable, timeout_s=timeout_s,
+                                      silence_timeout_s=policy.silence_seconds, writable=writable, timeout_s=policy.total_seconds,
                                       task_class=task_class, file_only=file_only,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
@@ -520,11 +639,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = runtime
             # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
             check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
+        applied_policy = timeout_policy_payload(policy, getattr(target, "silence_mode", None), runtime=runtime)
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
         key = f"{_ASK_KEY_PREFIX}{rid}"
         prompt_metadata: dict[str, Any] = {"runtime_kind": target.runtime_kind, "binding": target.binding(),
                                            "session_selector": selector}
+        if downstream_of is not None:
+            prompt_metadata["downstream_of"] = downstream_of
         added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
         if added:
             prompt_metadata["add_dirs"] = added  # #517: additional requested workspace roots
@@ -537,6 +659,16 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         generation_path = db.parent / "workspace.generation"
         identity_metadata = {"adapter_fingerprint": target.fingerprint(),
                              "workspace_generation": generation_path.read_text(encoding="utf-8") if generation_path.is_file() else None}
+        def reservation_digest(generation: str | None) -> str:
+            return json_digest(dict(lineage=generation, stream=sid, predecessor=downstream_of, author=author,
+                                    key=key, target=peer_id, body=prompt, fingerprint=identity_metadata["adapter_fingerprint"],
+                                    options={name: value for name, value in prompt_metadata.items()
+                                             if name not in (*_PER_ATTEMPT_METADATA, *identity_metadata)}))
+
+        lineage_receipt: dict[str, Any] = {}
+        if downstream_of is not None:
+            lineage_receipt = {"from_stream": downstream_of,
+                               "downstream": dict(from_stream=downstream_of, suggested_stream=None, reason="recorded_lineage")}
         settled: sqlite3.Row | None = None
         previous: sqlite3.Row | None = None
         # Validate immutable scoped request identity before inspecting cached execution,
@@ -545,6 +677,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             with storage_errors(), read_store() as conn:
                 conn.row_factory = sqlite3.Row
                 previous = _request_record(conn, sid, author, key)
+                if lineage_facts := downstream_lineage(conn, sid):
+                    lineage_receipt = dict(from_stream=lineage_facts["from_stream"], downstream=lineage_facts)
+                if previous is None:
+                    _check_downstream_reservation(conn, db, sid, downstream_of, reservation_digest(identity_metadata["workspace_generation"]))
                 _refuse_second_ask(conn, target, sid, author, key)
                 if previous is not None:
                     previous_metadata = json.loads(previous["metadata_json"])
@@ -577,11 +713,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         raise IdempotencyConflictError(f"request {rid!r} conflicts with its stored identity")
                     if settled is not None and not dry_run:
                         replay = _read_delivery_result(conn, settled, peer_id, kind)
+                        replay.update(lineage_receipt)
                         replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=previous["record_id"])
                         if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
                             replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
                         _add_scope_breach(replay, expect_paths)
                         return replay
+        elif downstream_of is not None:
+            raise DownstreamReservationError(f"stream {downstream_of!r} has no blocked or tainted evidence")
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()
@@ -614,7 +753,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             try:
                                 accounts.validate_launch(db, account_binding, workspace or Path.cwd(), conn=conn)
                             except (accounts.AccountError, PrespawnError) as exc:
-                                return _account_failure(rid, sid, peer_id, exc)
+                                return {**_account_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
+                                        "timeout_event": None}
                         generation = identity_metadata["workspace_generation"]
                         preflight_exact = session is not None and previous is None and (
                             "bridge_deliveries" not in tables or not Bridge.has_unsettled_delivery(conn, peer_id, sid))
@@ -628,19 +768,30 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             failure = asdict(blocked)
                             failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None)
                             _mark_progress(failure, previous["record_id"] if previous is not None else None)
-                            failure["error"] = _blocked_error(db, sid, blocked)  # the same receipt as the real ask
+                            if blocked.status == "blocked_uncertain":
+                                failure.update(_blocked_receipt(db, sid, blocked))
+                            else:
+                                _set_ask_error(failure)
+                            failure.update(timeout_policy=applied_policy, timeout_event=None)
+                            for name, value in lineage_receipt.items():
+                                failure.setdefault(name, value)
                             return failure
                         if not preflight_exact:
                             session_handle = Bridge.preview_session(conn, tables, target, peer_id, sid, generation, selector, previous)
             elif selector.startswith("sess:"):
                 Bridge.check_exact_session(None, target, peer_id, sid, None, time.time())
-            settings = cast(CliRuntimeTarget | ApiRuntimeTarget, target).session_binding()
-            return dict(peer_id=peer_id, **settings, timeout_seconds=timeout_s,
-                        silence_timeout_seconds=silence_timeout_s, workspace=str(Path(workspace or Path.cwd()).resolve()),
+            session_binding: Callable[[], dict[str, Any]] | None = getattr(target, "session_binding", None)
+            settings: dict[str, Any] = session_binding() if callable(session_binding) else {}
+            timeout_receipt = dict(timeout_policy=applied_policy, timeout_event=None)
+            if settled is not None:
+                assert preview_conn is not None
+                timeout_receipt = _read_delivery_timeouts(preview_conn, settled["delivery_id"])
+            return dict(peer_id=peer_id, **settings, timeout_seconds=policy.total_seconds,
+                        silence_timeout_seconds=policy.silence_seconds, workspace=str(Path(workspace or Path.cwd()).resolve()),
                         store_exists=db_exists, stream_id=sid, stream_exists=stream_exists,
                         session_mode=None if settled is not None else ("resumed" if session_handle is not None else "fresh"),
                         session_handle=session_handle,
-                        request_id=rid, replay=settled is not None)
+                        request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt)
     if before_claim is not None:
         before_claim(db)
     limits = None
@@ -658,7 +809,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         store.register_peer(Peer(peer_id=peer_id, adapter_ref=kind or target.runtime_kind))
     if store.get_peer(author) is None:
         store.register_peer(Peer(peer_id=author))
-    if store.get_stream(sid) is None:
+    if downstream_of is None and store.get_stream(sid) is None:
         try:
             store.create_stream(Stream(stream_id=sid, members=[author, peer_id]))
         except AlreadyExistsError:  # another caller created the same conversation
@@ -666,22 +817,41 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     prompt_metadata.update(adapter_fingerprint=target.fingerprint(), workspace_generation=lineage.generation())
     claims = ClaimStore(db_path, generation=lineage.generation)
     # Runtime events may be silent until completion; keep the claim alive for the bounded run.
-    lease_sec = timeout_s + 60
+    lease_sec = ask_lease_seconds(policy.total_seconds, getattr(target, "timeout_s", None))
     caller = detect_caller(query_file=query_file, workspace=execution_workspace, include_parent=True)
     bridge = Bridge(store, claims, owner_id=f"ask-{uuid.uuid4().hex}", lease_sec=lease_sec, caller=caller,
-                    stream_budget=limits, on_stream_budget=on_stream_budget)
+                    stream_budget=limits, on_stream_budget=on_stream_budget, timeout_policy=applied_policy)
+    def prepare_claim(conn: sqlite3.Connection, generation: str, now: float) -> None:
+        if conn.execute("SELECT 1 FROM bridge_claims c JOIN bridge_claim_callers a "
+                        "ON a.stream_id=c.stream_id AND a.peer_id=c.peer_id AND a.claim_generation=c.generation "
+                        "WHERE c.workspace_generation=? AND c.expires_at>? "
+                        "AND json_extract(a.detail,'$.downstream_initial_from')=?", (generation, now, sid)).fetchone():
+            raise ClaimHeldError(f"an initial downstream ask holds a claim for predecessor {sid!r}")
+        stored = _request_record(conn, sid, author, key) is not None
+        digest = reservation_digest(generation)
+        initial = _check_downstream_reservation(conn, db, sid, downstream_of, digest,
+                                               request_stored=stored, generation=generation, now=now)
+        if initial:
+            assert downstream_of is not None
+            if stream_metadata(conn, sid) is None:
+                CoreStore.insert_stream(conn, Stream(stream_id=sid, members=[author, peer_id],
+                                                     metadata={"from_stream": downstream_of, "downstream_request_digest": digest}))
+            caller["downstream_initial_from"] = downstream_of
+
     def acquire(under_pressure: bool) -> ClaimToken | None:
         with storage_errors():
             reap_dead_asks(db)
             busy = BridgeLedger.launch_check(claims) if under_pressure else None
         try:
-            return claims.acquire(peer_id, sid, bridge.owner_id, lease_sec, caller=caller, busy=busy)
+            return claims.acquire(peer_id, sid, bridge.owner_id, lease_sec, caller=caller, busy=busy, prepare=prepare_claim)
         except LaunchBusyError:
             return None
 
-    token = launch_gate(acquire) if launch_gate is not None else acquire(False)
-    assert token is not None  # the unconditional acquisition either returns a token or raises
+    acquired = launch_gate(acquire) if launch_gate is not None else acquire(False)
+    assert acquired is not None  # the unconditional acquisition either returns a token or raises
+    token: ClaimToken = acquired
     started_at = time.monotonic()
+    recovery_result: dict[str, Any] | None = None
     try:
         if account_binding is not None:
             from peerhub.extensions import accounts
@@ -689,7 +859,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 snapshot = accounts.validate_launch(db, account_binding, workspace or Path.cwd())
                 cast(CliRuntimeTarget, target).bind_account_env(snapshot)
             except (accounts.AccountError, PrespawnError) as exc:
-                return _account_failure(rid, sid, peer_id, exc)
+                return {**_account_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
+                        "timeout_event": None}
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             previous = conn.execute("SELECT created_at,metadata_json FROM records WHERE stream_id=? AND author_peer_id=? AND idempotency_key=?",
                                     (sid, author, key)).fetchone()
@@ -704,6 +875,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if scope["stream_id"] != token.stream_id:
                 raise ClaimScopeError("prompt and delivery claim must share a Stream")
             claims.check(conn, token)
+            _check_downstream_reservation(conn, db, sid, downstream_of, reservation_digest(token.workspace_generation),
+                                          request_stored=previous is not None, generation=token.workspace_generation)
             _refuse_second_ask(conn, target, sid, author, key)  # again under the claim: the stream is reserved before anything is sent
             _check_stream_peer(conn, sid, peer_id)
             if previous is None:  # R-ask-blocked-no-append: a new prompt would only queue behind an uncertain turn
@@ -728,7 +901,9 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
                            requested_record_id=None)
             _mark_progress(failure, None)  # the same answer as `--dry-run`: pending_earlier_record / blocked_uncertain
-            failure["error"] = _blocked_error(db, sid, exc.result)
+            failure.update(_blocked_receipt(db, sid, exc.result), timeout_policy=applied_policy, timeout_event=None)
+            failure.update({name: value for name, value in lineage_receipt.items() if name not in failure})
+            recovery_result = failure
             return failure
         ev = bridge.execution_evidence(rec.record_id, peer_id)
         # A closure may have committed between the read-only idempotency check and acquiring this claim.
@@ -737,7 +912,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 closed = _settled_delivery(conn, sid, peer_id, rec.record_id)
                 assert closed is not None
                 return {**_read_delivery_result(conn, closed, peer_id, kind), "request_id": rid, "stream_id": sid,
-                        "peer_id": peer_id, "requested_record_id": rec.record_id}
+                        "peer_id": peer_id, "requested_record_id": rec.record_id, **lineage_receipt}
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
                         and bridge.delivery_details(d["delivery_id"]).get("task_outcome") == "NOT_EXECUTED"), None)
@@ -785,6 +960,17 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     result.update(_read_delivery_result(conn, delivered, peer_id, kind))
                     if not terminal and not refused and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
                         result["status"] = "delivered"
+                elif result["status"] != "blocked_uncertain":
+                    result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
+        result.setdefault("timeout_policy", applied_policy)
+        result.setdefault("timeout_event", None)
+        if result["status"] == "blocked_uncertain":
+            result.update(_blocked_receipt(db, sid, CycleResult("blocked_uncertain", result.get("record_id"),
+                                                                result.get("delivery_id"), result.get("certainty"))))
+        for name, value in lineage_receipt.items():
+            result.setdefault(name, value)
+        if result["status"] in ("blocked_uncertain", "uncertain"):
+            recovery_result = result
         _add_scope_breach(result, expect_paths)
         result.update(bridge.delivery_details(result.get("delivery_id")))
         if isinstance(result.get("detail"), dict):
@@ -836,3 +1022,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             claims.release(token)
         except StaleClaimError:
             pass  # expiry/takeover cannot release a new owner's claim
+        if recovery_result is not None:
+            try:
+                with closing(open_ask_snapshot(db)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    if candidate := downstream_candidate(conn, db, sid, peer=peer_id):
+                        recovery_result["downstream"] = candidate
+            except sqlite3.Error:
+                pass  # a failed advisory read cannot change the committed outcome

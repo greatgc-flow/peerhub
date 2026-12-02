@@ -11,12 +11,14 @@ import hashlib
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Sequence, cast
 
+from peerhub._model_config import WORKSPACE_GIT_CALL_SECONDS, WORKSPACE_SNAPSHOT_SECONDS
 from peerhub.core.text import clean_text
 
-GIT_TIMEOUT_S = 10.0
+GIT_TIMEOUT_S = WORKSPACE_GIT_CALL_SECONDS
 MAX_HASHED_FILES = 2000  # files hashed per snapshot; the rest compare by status only and mark the evidence partial
 MAX_HASH_BYTES = 8 * 1024 * 1024  # per file
 MAX_TOTAL_HASH_BYTES = 256 * 1024 * 1024  # per snapshot
@@ -28,10 +30,10 @@ Entry = tuple[str, str | None, bool]  # (XY status code, sha256 or None, hash sk
 Snapshot = dict[str, Any]
 
 
-def _git(workspace: Path, *args: str) -> bytes | None:
+def _git(workspace: Path, *args: str, timeout_s: float = GIT_TIMEOUT_S) -> bytes | None:
     try:
         done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=workspace, capture_output=True,
-                              timeout=GIT_TIMEOUT_S, check=False,
+                              timeout=timeout_s, check=False,
                               env={**{k: v for k, v in os.environ.items() if k.upper() not in _INHERITED_GIT}, **_GIT_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
@@ -117,17 +119,25 @@ def _bounded_digest(path: Path, allowance: int) -> tuple[str | None, int]:
 def snapshot(workspace: str | Path) -> Snapshot | None:
     """The workspace's Git status and file hashes, or None outside a Git work tree or when Git fails."""
     ws = Path(workspace)
-    top = _git(ws, "rev-parse", "--show-toplevel")
-    raw = _git(ws, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
+    deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+
+    def git(*args: str) -> bytes | None:
+        remaining = deadline - time.monotonic()
+        return _git(ws, *args, timeout_s=min(GIT_TIMEOUT_S, remaining)) if remaining > 0 else None
+
+    top = git("rev-parse", "--show-toplevel")
+    raw = git("status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
     if top is None or raw is None:
         return None
     root = Path(top.decode("utf-8", "surrogateescape").rstrip("\r\n"))
     real_root = os.path.realpath(root)
-    head = _git(ws, "rev-parse", "--verify", "-q", "HEAD")
+    head = git("rev-parse", "--verify", "-q", "HEAD")
     entries: dict[str, Entry] = {}
     hashed = budget = 0
     partial = False
     for code, path in _status_paths(raw):
+        if time.monotonic() >= deadline:
+            return None  # an incomplete path inventory cannot support a before/after diff
         digest, skipped = None, False
         full = root / path
         try:

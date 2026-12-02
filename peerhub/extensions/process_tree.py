@@ -8,10 +8,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from peerhub._model_config import NATIVE_KILL_SECONDS
+
 if TYPE_CHECKING:
     from psutil import Process
 
-PROCESS_TREE_KILL_TIMEOUT_SECONDS = 10.0
+PROCESS_TREE_KILL_TIMEOUT_SECONDS = NATIVE_KILL_SECONDS
 
 
 def process_created(pid: int) -> float | None:

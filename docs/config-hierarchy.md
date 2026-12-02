@@ -52,6 +52,26 @@ probe uses the invoking directory. Values are `on`, `off`, and `probe`. The latt
 requires a PASS with evidence in `launch-option-probes.json` in the global config
 directory. See the [option list and lead verification command](adapters/cli-options.md#4-owner-decisions-2026-12-03).
 
+### Ask timeouts
+
+The packaged total is 1800 seconds for `vote`, `review`, and `plan`, 3600 for
+`implement`, and 600 for `lookup` and `other`. Unclassified asks use `other`.
+Packaged silence is `off`. Set fields in `[ask_timeouts.<class>]` in `models.toml`.
+
+```toml
+[ask_timeouts.review]
+total_seconds = 2400
+silence_seconds = "off"
+silence_by_adapter.cx = 300
+```
+
+Workspace and global overlays use the model profile discovery rules above.
+An adapter-specific silence entry wins within its layer. A CLI or Python
+argument wins over the files. Python uses `None` for explicit silence off.
+Batch preserves the resolved values and their sources between parent and child
+through the internal, scoped `PEERHUB_BATCH_TIMEOUT_POLICY` environment value.
+The worker consumes it at entry, and provider environments omit it.
+
 ### Dispatch exclusions
 
 The owner can exclude built-in adapter kinds with this setting in `models.toml`. Replace the placeholder with

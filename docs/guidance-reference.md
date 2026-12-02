@@ -46,6 +46,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `ask_claim_held` | 1 | A concurrent ask operation or active lease currently holds the delivery claim for this peer and stream. | `peerhub diag health --stream STREAM_ID` (Inspect store connectivity and stream activity (note: diag health checks store and stream records, not active in-memory leases or claims)) | Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs. |
 | `ask_delivery_failed` | 1 or 4 (context-dependent) | Adapter invocation failed before execution started or failed critically during delivery. | `peerhub diag health` (Inspect peer adapter status and diagnostic health) | Do not loop blind retries or pass --fresh without verifying adapter flags and availability. After a proven pre-spawn failure, retry unchanged binding with the same request-id; a corrected binding requires a new request-id and supersedes the failed request. Uncertain execution still requires stopping that stream. |
 | `ask_denied_empty` | 1 | The turn ended with an empty response after the provider denied tool action(s); this is not a usable answer. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID` (Start a new stream and inline the needed content via --query-file (say "no tools"); do not resume this stream) | Do not resume this stream (a resumed turn may fabricate paths), and do not treat the empty response as a completed answer or assume the denied action ran. |
+| `ask_downstream_unavailable` | 2 | The requested downstream stream is unavailable for this ask. | `peerhub diag health --stream STREAM_ID` (Inspect the predecessor and its suggested downstream stream) | Wait for an active or unverified predecessor before scheduling any downstream continuation. |
 | `ask_idempotency_conflict` | 2 | An idempotency key was reused with conflicting request data. | `peerhub record read --stream STREAM_ID` (Inspect the original request and reuse its prompt, binding, and session selector for a retry) | Do not change request IDs to bypass a conflict or retry uncertain execution blindly. |
 | `ask_launch_failed` | 1 | Provider CLI executable could not be found or failed to spawn before execution started. | `peerhub diag health` (Inspect peer adapter availability and PATH configuration) | Do not loop retries or pass --fresh until the provider CLI executable is installed and reachable on PATH. |
 | `ask_not_found` | 1 | The ask ID does not exist in the selected store. | `peerhub monitor --snapshot` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
@@ -152,6 +153,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID`: Start a new stream and inline the needed content via --query-file (say "no tools"); do not resume this stream (Prerequisites: Put the content the task needs into the query file; one task per ask; check the workspace for partial effects first.)
 - **Avoid**: Do not resume this stream (a resumed turn may fabricate paths), and do not treat the empty response as a completed answer or assume the denied action ran.
 - **Documentation**: [docs/remote-ask.md](remote-ask.md)
+
+#### `ask_downstream_unavailable`
+
+- **Exit Code**: 2
+- **Meaning**: The requested downstream stream is unavailable for this ask.
+- **Why**: The predecessor lacks a stopped, blocked or tainted invocation, or the child name is occupied or reserved.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM_ID`: Inspect the predecessor and its suggested downstream stream (Prerequisites: Use the same store and name the predecessor.)
+- **Avoid**: Wait for an active or unverified predecessor before scheduling any downstream continuation.
+- **Documentation**: [docs/commands.md#ask](commands.md#ask)
 
 #### `ask_idempotency_conflict`
 

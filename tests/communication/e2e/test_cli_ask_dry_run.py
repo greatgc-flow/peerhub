@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from peerhub.cli.app import build_parser, main
+from peerhub._model_config import resolve_ask_timeouts, timeout_policy_payload
 from peerhub.core import load_limits
 from peerhub.core.store import CoreStore
 from peerhub.extensions.adapters import CliRuntimeTarget
@@ -45,8 +46,10 @@ def test_missing_selected_store_prints_resolved_ask(monkeypatch, capsys):
     assert facts == {
         "peer_id": parsed.peer,
         **runtime.session_binding(),
-        "timeout_seconds": parsed.timeout_seconds,
+        "timeout_seconds": 600,
         "silence_timeout_seconds": parsed.silence_timeout_seconds,
+        "timeout_policy": timeout_policy_payload(resolve_ask_timeouts(None, "cx", Path.cwd(), silence=17), "pipe_activity"),
+        "timeout_event": None,
         "workspace": str(Path.cwd()),
         "store_exists": False,
         "stream_id": default_stream(parsed.peer, parsed.request_id, stateless=False),
@@ -63,7 +66,7 @@ def test_missing_selected_store_prints_resolved_ask(monkeypatch, capsys):
     assert main([*options, "--dry-run"]) == 0
     output = capsys.readouterr()
     lines = [line.split(": ", 1) for line in output.out.splitlines()]
-    assert {key for key, value in lines} == facts.keys() - {"resource_warnings"}
+    assert {key for key, value in lines} == facts.keys() - {"resource_warnings", "timeout_policy"} | {"Timeout policy"}
     assert dict(lines)["store_exists"] == "false"
     assert "at or above warning level" in output.err
     assert not db.parent.exists()

@@ -136,6 +136,8 @@ def test_dry_run_no_spawn_or_store(tmp_path, capsys, monkeypatch, peer, writable
     assert main(argv(tmp_path, manifest(tmp_path, peer=peer), "--dry-run", "--json")) == 0
     plan = json.loads(capsys.readouterr().out)
     stream, request = batch.derive_ids("b1", "a")
+    timeout_policy = plan["tasks"][0].pop("timeout_policy")
+    assert timeout_policy["total_seconds"] == 600 and timeout_policy["silence_mode"] == "off"
     assert plan == {"dry_run": True, "batch_id": "b1", "max_parallel": 2, "tasks": [
         {"task_id": "a", "peer": peer, "stream": stream, "request_id": request, "writable": writable,
          "profile": None, "profile_display": "(peer default)", "workspace": os.path.normcase(os.path.realpath(Path.cwd()))}], "warnings": plan["warnings"],
@@ -329,8 +331,11 @@ def test_responses_flag_dry_run_shows_no_replies(tmp_path, capsys, monkeypatch):
 
 
 def test_ask_timeout_default_matches_batch():
+    from peerhub._model_config import UNSET
     from peerhub.cli.app import build_parser
-    assert build_parser().parse_args(["ask", "cx", "x"]).timeout_seconds == 600 == batch.DEFAULT_TIMEOUT_S
+    parser = build_parser()
+    assert parser.parse_args(["ask", "cx", "x"]).timeout_seconds is UNSET
+    assert parser.parse_args(["batch", "run", "--batch-id", "demo", "--max-parallel", "1"]).timeout_seconds is UNSET
 
 
 def test_real_run_creates_workspace_generation_before_launching_workers(tmp_path, monkeypatch, capsys):

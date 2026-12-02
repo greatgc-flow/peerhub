@@ -718,11 +718,28 @@ def batch_to_effect(e, option):
     if option == "--timeout-seconds":
         argv += ["--timeout-seconds", "-1"]
         code, out, err = e.run(db, *argv)
-        assert code == 1 and "timeout_s must be a finite positive number" in err
+        assert code == 2 and "expected finite positive seconds" in err
         return
+    if option == "--silence-timeout-seconds":
+        argv += [option, "off"]
     rows = e.j(db, *argv)["tasks"]
     assert [(row["task_id"], row["writable"]) for row in rows] == [("cx", False), ("ag.standard", False)]
     assert {Path(row["workspace"]).parent for row in rows} == {(db.parent / "work" / "batch" / "proof").resolve()}
+    if option == "--silence-timeout-seconds":
+        assert all(row["timeout_policy"]["silence_mode"] == "off"
+                   and row["timeout_policy"]["sources"]["silence_seconds"]["layer"] == "argument" for row in rows)
+
+
+def ask_downstream_effect(e):
+    from peerhub.extensions.ask import ask
+
+    db = e.fresh(False)
+    old = FakeRuntimeTarget().script_deliver(("started", "old"), ("timeout", 5, True))
+    ask(db, "cx", "question", stream_id="older", runtime=old)
+    argv = ["ask", "cx", "new question", "--stream", "older~2", "--downstream-of", "older", "--fresh", "--request-id", "new"]
+    fresh = FakeRuntimeTarget().script_deliver(("started", "new"), ("terminal", {"response": "reply"}))
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", lambda *a, **kw: fresh):
+        assert e.j(db, *argv)["from_stream"] == "older"
 
 
 def diag_health_peer_effect(e):
@@ -790,8 +807,9 @@ EFFECT["ask --add-dir"] = ask_add_dir_effect
 EFFECT["ask --class"] = ask_class_effect
 EFFECT["ask --expect-paths"] = ask_expect_paths_effect
 EFFECT["ask --allow-heavy"] = ask_allow_heavy_effect
+EFFECT["ask --downstream-of"] = ask_downstream_effect
 EFFECT.update({f"batch run {option}": (lambda e, option=option: batch_to_effect(e, option))
-               for option in ("--prompt-file", "--to", "--class", "--timeout-seconds")})
+               for option in ("--prompt-file", "--to", "--class", "--timeout-seconds", "--silence-timeout-seconds")})
 EFFECT["diag health --peer"] = diag_health_peer_effect
 EFFECT["profile stats --class"] = profile_stats_class_effect
 EFFECT["diag permissions --json"] = permissions_json

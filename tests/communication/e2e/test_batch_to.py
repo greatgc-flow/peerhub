@@ -64,7 +64,7 @@ def test_manifest_only_options_are_refused_with_a_manifest(setup: tuple[Path, Pa
     Path("m.json").write_text(json.dumps({"tasks": [{"task_id": "t", "peer": "cx", "prompt": "p"}]}), encoding="utf-8")
     assert main(["--db", str(db), "batch", "run", "m.json", "--class", "vote", "--batch-id", "b1", "--max-parallel", "1",
                  "--dry-run"]) != 0
-    assert "--class and --timeout-seconds belong to the --to form" in capsys.readouterr().err
+    assert "--silence-timeout-seconds belong to the --to form" in capsys.readouterr().err
 
 
 def test_a_non_empty_task_folder_is_refused(setup: tuple[Path, Path]) -> None:

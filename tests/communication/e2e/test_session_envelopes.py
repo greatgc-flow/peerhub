@@ -18,11 +18,11 @@ def test_stdout_has_one_final_session_trailer_and_replay_keeps_it(tmp_path, monk
     argv = ["--db", str(tmp_path / "db"), "ask", "cx", "hello", "--request-id", "one"]
     assert main(argv) == 0
     first = capsys.readouterr()
-    assert first.err == "" and first.out.startswith("answer\nsession: sess_")
+    assert first.err.startswith("Timeout policy: ") and first.out.startswith("answer\nsession: sess_")
     assert first.out.endswith(" fresh gen1 reason=no_prior\n")
     assert first.out.count("session:") == 1
     assert main(argv) == 0
-    assert capsys.readouterr().out == first.out
+    assert capsys.readouterr() == first
 
 
 def test_json_has_final_session_error_and_unknown_occupancy(tmp_path, monkeypatch, capsys):
