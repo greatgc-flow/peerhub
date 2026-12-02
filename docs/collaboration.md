@@ -57,6 +57,8 @@ by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for w
 | Test | Regressions and edge cases found; the lead runs the full suite | `effort` | — |
 | Review | Independent defects found in the diff | the design stage's usual tier, another family; two seats of different families for a release | the usual tier is insufficient for a hard review: one top-tier seat |
 
+Monitor view work is tracked in [#557](https://github.com/greatgc-flow/peerhub/issues/557) for 0.31.0.
+
 A follow-up keeps its stream only at the stage's tier: a mechanical edit (wording, cards, renames, recorded results)
 goes to a fresh `effort` or `standard` lane with a brief card, even when a `deepthink` stream already holds the
 context (owner, 2026-12-02). Session reuse never justifies a higher tier.
@@ -77,6 +79,16 @@ Mark a reply when you discard it as unusable. An unused but sound reply is not m
 cannot establish correctness.
 
 ## Sync before work
+
+## Plan mode (Claude Code)
+
+Before entering plan mode, dispatch the authorized consult and save its reply,
+issue bodies, base SHA and dated plan snapshot to files. Inside plan mode, read
+those files and use only stored-only commands: `peerhub guide`,
+`peerhub explain <topic>` and `peerhub diag --plan` without refresh. A fresh
+`ask` needs plan mode exited. After exit, refresh affected pools and send only
+new evidence. Peers in their own plan or read-only mode cannot run `gh`; pass
+issue bodies as files.
 
 **Brief card** (the lead): GOAL (and why); STATE (what is true now, with sources); DONE-WHEN (a command or test);
 GRANT (`NONE` or the writable roots, matching `--writable`, `-w` and `--add-dir`); MUST-CITE (dimensions the reply

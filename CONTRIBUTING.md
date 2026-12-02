@@ -294,7 +294,7 @@ For every release, including a single-fix patch, complete the CLI walk-through
 on the merged candidate before starting the live gate or creating the draft.
 Run and read by eye every public command and subcommand (use the `--help`
 tree as the checklist), `peerhub guide`, every
-`peerhub explain <topic>` and `peerhub explain lessons`, `profile list/show/stats/check`, `suggest`, `outcome`,
+`peerhub explain <topic>` and `peerhub explain lessons`, `profile list/show/stats/check`, `outcome`,
 `update --check/--plan`, and `monitor` in compact and expand, rich and plain, narrow and wide. Fix wording,
 contradictions, stale text and layout glitches before publishing, and record what was checked in the release PR.
 Every monitor change must look and behave the same in compact and expand.
