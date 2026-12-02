@@ -102,7 +102,7 @@ def test_ca_stdin_prompt_preamble(monkeypatch):
      "Complete the task below. Report the result and any blockers.\n\n"),
     ("Batch vote prompt",
      "Review the proposal and evidence below. Reply in at most 300 tokens.\n"
-     "VERDICT: AGREE or DISAGREE\nBLOCKERS: file:line and the exact fix for each, or none\nNITS: optional, one line each\n\n"),
+     "VERDICT: AGREE or OBJECT\nBLOCKERS: file:line and the exact fix for each, or none\nNITS: optional, one line each\n\n"),
 ])
 def test_documented_prompt_preamble(section, preamble):
     batch_doc = Path(__file__).resolve().parents[3] / "docs" / "batch.md"
