@@ -402,6 +402,31 @@ def test_monitor_usage_snapshot_propagates_required_scope_query_failure(tmp_path
     assert payload["groups"]["usage"]["status"] == "ERROR"
 
 
+@pytest.mark.parametrize("bridge_present", [False, True], ids=["quota-only", "damaged-bridge"])
+def test_monitor_distinguishes_empty_and_missing_bridge_projections(bridge_present):
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+
+    from peerhub.extensions.monitor_read_model import _read_scope_groups
+    from peerhub.extensions.monitor_sessions import read_session_groups
+
+    groups = ["sessions", "execution", "coverage"]
+    output, errors = {}, {}
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE observations (capture_seq INTEGER PRIMARY KEY)")
+        if bridge_present:
+            conn.execute("CREATE TABLE bridge_deliveries (delivery_id TEXT PRIMARY KEY)")
+        read_session_groups(conn, groups, output, errors, "", None)
+        _read_scope_groups(conn, groups, output, errors, "2026-10-01", date(2026, 10, 30))
+
+    assert output["sessions"]["data"]["items"] == []
+    assert output["execution"]["data"]["scopes"] == []
+    assert output["coverage"]["data"]["scopes"] == []
+    assert {group["status"] for group in output.values()} == ({"ERROR"} if bridge_present else {"OK"})
+    assert set(errors) == ({"sessions", "execution"} if bridge_present else set())
+
+
 def test_monitor_snapshot_group_all_deduplicates(tmp_path, capsys):
     db = _db(tmp_path)
     assert _run(db, "--snapshot", "--group", "all", "--group", "all", "--json") in (0, 4)
@@ -885,7 +910,8 @@ def test_guard_continue_with_flag(tmp_path, capsys):
          patch("peerhub.extensions.quota_capture.refresh_quota", fake_refresh), \
          patch("peerhub.extensions.monitor_read_model.render_monitor_frame", _spy_group_frame(calls)), \
          patch("peerhub.cli.monitor.sleep", lambda s: None):
-        assert _run(_db(tmp_path), "--cycles", "2", "--allow-agy-token-use") == 4
+        # The read succeeds on the core-only store, leaving the partial refresh exit code.
+        assert _run(_db(tmp_path), "--cycles", "2", "--allow-agy-token-use") == 1
     assert calls == ["refresh", "snapshot", "refresh", "snapshot"]
 
 
