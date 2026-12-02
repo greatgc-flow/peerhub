@@ -8,6 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Require the release SHA on the first-parent history of `origin/main` and accept candidate CI evidence only from `main`.
 - Discover the nearest workspace model config from subfolders and linked worktrees, enforce its dispatch exclusions, and show the config paths and existence in `diag --plan --json` (#533).
 
 ## [0.30.3] - 2026-12-03

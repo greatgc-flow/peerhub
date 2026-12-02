@@ -65,7 +65,7 @@ jobs:
             echo "::error::Candidate checkout differs from the event SHA"
             exit 1
           }
-          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" >> "$GITHUB_OUTPUT"
+          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main >> "$GITHUB_OUTPUT"
       - name: Download candidate CI reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
