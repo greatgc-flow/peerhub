@@ -21,6 +21,8 @@ they do not claim new validation or publication evidence.
 - Attribute early restarts to a credit drop across the surrounding quota captures, allowing for probe ordering (#546).
 - Tests: every fake CLI that exits on malformed output, a refusal or a bare result now drains its stdin first (`drain_stdin`), so the prompt write can no longer race the exit; a regression test pins the race with an oversized prompt (#539).
 - State in the cx profile card, the `cc-allow-rules` lesson and `docs/adapters/cx.md` that `git clone` fails in the cx Windows sandbox (`sh.exe` `CreateFileMapping` access denied), so fresh-clone, installer and hook checks route to an unsandboxed seat (#547).
+- Settle an agy launch refused for an unknown model as `not_executed` (reason `invalid_model`) instead of `uncertain`, on the stream and argv transports, when agy exits non-zero before opening a conversation and its first stderr line echoes the model PeerHub passed. The stream stays usable (#536).
+- An ask refused by a blocked stream names the blocking record and its stored cause, and points to `peerhub diag health --stream` and a new, unique stream for new work (#536).
 
 ## [0.30.2] - 2026-12-02
 

@@ -263,6 +263,32 @@ def _mark_progress(result: dict[str, Any], requested_record_id: str | None) -> N
         result["status"] = "pending_earlier_record"
 
 
+BLOCKED_CAUSE_CHARS = 200
+
+
+def _blocked_error(db: Path, sid: str, blocked: CycleResult) -> dict[str, Any]:
+    """#536: the receipt of an ask refused by an uncertain earlier turn names that turn, its stored cause and the way on."""
+    from peerhub.core.text import strip_terminal_controls
+    cause = "no cause recorded"
+    try:
+        with closing(open_ask_snapshot(db)) as conn:
+            row = conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
+                               "('runtime_error','runtime_timeout','no_terminal','processes_dead') ORDER BY seq DESC LIMIT 1",
+                               (blocked.delivery_id,)).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is not None:
+        detail: object = json.loads(row[1] or "{}")
+        text = cast(dict[str, Any], detail).get("error") if isinstance(detail, dict) else None
+        cause = " ".join(strip_terminal_controls(text).split()) if isinstance(text, str) and text.strip() else str(row[0])
+        if len(cause) > BLOCKED_CAUSE_CHARS:
+            cause = cause[:BLOCKED_CAUSE_CHARS - 3] + "..."
+    return dict(code="delivery_failed", message=(
+        f"stream {sid} is blocked by earlier record {blocked.record_id} ({blocked.certainty}): {cause}. "
+        f"Nothing was stored or launched for this prompt. Inspect it with `peerhub diag health --stream {sid}` and the "
+        f"workspace; put new independent work on a new, unique --stream (with a valid model if the cause names one)."))
+
+
 def _account_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[str, Any]:
     failure = asdict(CycleResult("failed_not_started", certainty="NOT_STARTED"))
     failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None,
@@ -677,7 +703,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
                            requested_record_id=None)
             _mark_progress(failure, None)  # the same answer as `--dry-run`: pending_earlier_record / blocked_uncertain
-            _set_ask_error(failure)
+            failure["error"] = _blocked_error(db, sid, exc.result)
             return failure
         ev = bridge.execution_evidence(rec.record_id, peer_id)
         # A closure may have committed between the read-only idempotency check and acquiring this claim.

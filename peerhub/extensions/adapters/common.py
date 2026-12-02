@@ -68,6 +68,11 @@ class ProviderSpec:
         """True when one decoded stream event requests a background task the headless run cannot wait for."""
         return False
 
+    def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
+        """A provider refusal of the launch itself that proves no work began (`reason`, `reset_time`, `message`),
+        decided from the exited process alone; None when the output does not prove it (#536)."""
+        return None
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
         raise NotImplementedError

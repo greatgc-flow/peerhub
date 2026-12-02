@@ -8,7 +8,7 @@ import sys
 from typing import Any, NamedTuple, cast
 
 from peerhub.extensions.adapters import common
-from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 
@@ -51,6 +51,9 @@ class AgSpec(common.ProviderSpec):
         if vendor_session_id is not None:
             a += ["--conversation", vendor_session_id]
         return [*a, "-p="]
+
+    def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
+        return invalid_model_before_work(res, model)
 
     def parse(self, stdout: str) -> str:
         try:
@@ -517,6 +520,39 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     reset = san.clean(match.reset_time) if match.reset_time else None
     trusted = reset is not None and len(reset) <= REFUSAL_RESET_CHARS and _RESET_VALUE.fullmatch(reset) is not None
     return {"reason": match.reason, "reset_time": reset if trusted else None, "message": _AG_LIMIT_SUMMARY[match.reason]}
+
+
+# #536: agy rejects an unknown `--model` while it validates its arguments, before it opens a conversation: exit 1,
+# no `init` event, and stderr `error: invalid model selection (--model "<id>" --effort "<e>"): ...`
+# (docs/model-profiles/live-check-2026-12-01.md). The echoed id must be the one PeerHub passed.
+_INVALID_MODEL = re.compile(r'error:\s*invalid\s+model\s+selection\s+\(--model\s+"([^"\r\n]*)"', re.IGNORECASE)
+_CONVERSATION_EVENTS = frozenset(("init", "step_update", "result"))
+
+
+def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str, Any] | None:
+    """An invalid-model refusal that proves no conversation began, else None (either transport).
+
+    Every condition is required: a model was passed, a non-zero exit, no output was truncated, stdout holds no
+    conversation (empty, or JSON objects none of which is an `init`, `step_update` or `result` event or carries a
+    `conversation_id`), and the first non-blank stderr line starts with the refusal echoing exactly that model.
+    A prompt never reaches that line's start, and without a conversation agy runs no tool.
+    """
+    if not model or not res.returncode or res.output_truncated or res.stdout_truncated:
+        return None
+    try:
+        text = res.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if text.strip():
+        reason, events = _split_events(text)
+        if reason is not None or any(event.get("event") in _CONVERSATION_EVENTS or "conversation_id" in event
+                                     for event in events):
+            return None
+    first = next((line.strip() for line in decode_stderr(res.stderr).split("\n") if line.strip()), "")
+    found = _INVALID_MODEL.match(first)
+    if found is None or found.group(1) != model:
+        return None
+    return {"reason": "invalid_model", "reset_time": None, "message": "invalid model selection"}
 
 
 def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple[str, dict[str, Any] | None]:
