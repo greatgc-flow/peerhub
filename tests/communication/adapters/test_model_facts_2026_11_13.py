@@ -17,7 +17,7 @@ def test_unverified_pools_are_never_reported_as_verified(tmp_path):
             assert inspect_model_pools(model, tmp_path)["verified"] is False, model
 
 
-def test_hydrogen_registry_preserves_evidence_and_only_high_has_a_profile():
+def test_hydrogen_registry_preserves_evidence_and_only_high_and_medium_have_profiles():
     packaged = _packaged()
     known = packaged["exact_model_pools"]
     for model in HYDROGEN:
@@ -25,4 +25,5 @@ def test_hydrogen_registry_preserves_evidence_and_only_high_has_a_profile():
         assert "18/115" in known[model]["note"] and "100/100" in known[model]["note"]
         assert ("inferred from the -high run" in known[model]["note"]) == (model != "gemini-4-hydrogen-high"), model
     assert {name: entry["model"] for name, entry in packaged["profiles"].items()
-            if entry.get("model") in HYDROGEN} == {"ag.hydrogen": "gemini-4-hydrogen-high"}
+            if entry.get("model") in HYDROGEN} == {"ag.hydrogen": "gemini-4-hydrogen-high",
+                                                       "ag.deepthink": "gemini-4-hydrogen-medium"}

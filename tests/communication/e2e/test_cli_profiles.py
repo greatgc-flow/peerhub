@@ -17,8 +17,8 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] == "gemini-4-neon-low"
     assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
     assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
-    assert "independent votes and reviews" in hydrogen["use_for"]
-    assert "inline content, no tools" in hydrogen["avoid_for"]
+    assert hydrogen["use_for"] == "final check before a release or merge, one seat"
+    assert "routine work" in hydrogen["avoid_for"] and "inline content, no tools" in hydrogen["avoid_for"]
     assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
     assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
     assert main(["profile", "show", "ag.hydrogen"]) == 0
@@ -28,16 +28,28 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert evidence.count("100/100") == 2 and "Each candidate ran once" in evidence
 
 
-def test_live_cli_check_advances_verified_cards_and_preserves_the_unverified_check_date():
-    assert PACKAGED["observed_versions"] == {"ag": "1.5.21", "cc": "2.1.334", "cx": "0.172.0"}
+def test_live_cli_check_advances_verified_cards():
+    assert PACKAGED["observed_versions"] == {"ag": "1.5.21", "cc": "2.1.334", "cx": "0.173.0"}
     assert PACKAGED["observed_at"] == "2026-12-02"
     assert PACKAGED["defaults_revision"].partition(".")[0] == PACKAGED["observed_at"]
     for name, profile in PACKAGED["profiles"].items():
-        if name.startswith(("ag.", "cc.", "cx.")) and name != "ag.deepthink":
+        if name.startswith(("ag.", "cc.", "cx.")):
             assert profile["checked"] == profile["card_checked"] == PACKAGED["observed_at"], name
-    unverified = PACKAGED["profiles"]["ag.deepthink"]
-    assert unverified["checked"] == unverified["card_checked"] == "2026-11-27"
-    assert any("2026-12-02" in trait and "no PONG" in trait and "3P" in trait for trait in unverified["traits"])
+
+
+def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_retired():
+    profiles = PACKAGED["profiles"]
+    deepthink = profiles["ag.deepthink"]
+    assert deepthink["model"] == "gemini-4-hydrogen-medium" and deepthink["pools"] == ["G-5H", "G-7D"]
+    assert PACKAGED["exact_model_pools"][deepthink["model"]]["pools"] == deepthink["pools"]
+    assert "deep read-only review" in deepthink["use_for"] and "not a top tier" in deepthink["use_for"]
+    assert not any("3P" in pool for pool in deepthink["pools"]) and "claude" not in deepthink["model"]
+    assert "ag.carbon" not in profiles
+    top = ("cc.fable", "cx.astra", "ag.neon", "ag.hydrogen")
+    assert {profiles[name]["use_for"] for name in top} == {"final check before a release or merge, one seat"}
+    assert all("routine work" in profiles[name]["avoid_for"] for name in top)
+    assert "final verification" not in profiles["cc.deepthink"]["use_for"]
+    assert "code writing" in profiles["cx.standard"]["avoid_for"]
 
 
 def test_codex_evidence_names_the_benchmarked_models_and_the_timeout():
@@ -107,6 +119,64 @@ def test_installed_model_catalog_validates_normalized_slugs(monkeypatch, provide
     monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
     monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout))
     assert profile_stats.installed_models(provider, Path(".")) == expected
+
+
+AGY_MODELS_OUTPUT = ("Fetching available models...\n"
+                     "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+                     "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+                     "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n")
+
+
+def test_agy_models_catalog_reads_the_shape_agy_prints(monkeypatch):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, AGY_MODELS_OUTPUT))
+    assert profile_stats.installed_models("ag", Path(".")) == {"gemini-4-neon-low", "gemini-4-hydrogen-high", "claude-sonnet-5-5-high"}
+
+
+def test_agy_models_catalog_reads_rows_agy_prints_on_stderr(monkeypatch):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", AGY_MODELS_OUTPUT))
+    assert "gemini-4-neon-low" in profile_stats.installed_models("ag", Path(".")) and not profile_stats.catalog_failures
+
+
+@pytest.mark.parametrize("outcome,reason", [
+    ("timeout", "no answer in 30s"), ("exit", "exit 3, no model rows"), ("exit_rows", "exit 3"), ("empty", "no model rows"),
+    ("missing", "CLI not found"), ("oserror", "PermissionError")])
+def test_profile_check_names_why_the_agy_catalog_is_unknown(monkeypatch, capsys, outcome, reason):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[0] != "fake":
+            return real_run(argv, **kwargs)
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        if outcome == "oserror":
+            raise PermissionError("denied")
+        text = AGY_MODELS_OUTPUT if outcome == "exit_rows" else ""
+        return subprocess.CompletedProcess(argv, 3 if outcome.startswith("exit") else 0, text, "")
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: None if provider == "ag" and outcome == "missing" else ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
+    assert main(["profile", "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["catalog_status"]["ag"] == "UNKNOWN" and result["catalog_failures"]["ag"] == reason
+    assert main(["profile", "check"]) == 0
+    out = capsys.readouterr().out
+    assert "PARTIAL: model catalog unavailable for " in out and f"ag ({reason})" in out
 
 
 @pytest.mark.parametrize("scope", ["global", "workspace"])

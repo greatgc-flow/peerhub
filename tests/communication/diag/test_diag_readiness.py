@@ -436,7 +436,7 @@ def test_schema_storage_exits_and_builtin_ag_pool_separation(tmp_path, capsys, m
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "global"))
     profiles = configured_profiles(tmp_path)
     assert next(p for p in profiles if p["id"] == "ag.standard")["pools"] == ["quota:ag:G-5H", "quota:ag:G-7D"]
-    assert next(p for p in profiles if p["id"] == "ag.deepthink")["pools"] == ["quota:ag:3P-5H", "quota:ag:3P-7D"]
+    assert next(p for p in profiles if p["id"] == "ag.deepthink")["pools"] == ["quota:ag:G-5H", "quota:ag:G-7D"]
     db = tmp_path / "future.db"
     with closing(sqlite3.connect(db)) as c:
         c.execute("PRAGMA user_version=999")

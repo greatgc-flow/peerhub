@@ -108,7 +108,9 @@ def run_profile(args: argparse.Namespace) -> int:
                     print("Catalog evidence | " + "; ".join(f"{peer} {state}" for peer, state in findings["catalog_status"].items()))
                     unknown = [peer for peer, state in findings["catalog_status"].items() if state == "UNKNOWN"]
                     if unknown:
-                        print("PARTIAL: model catalog unavailable for " + ", ".join(unknown))
+                        why = findings.get("catalog_failures", {})
+                        print("PARTIAL: model catalog unavailable for "
+                              + ", ".join(peer + (f" ({why[peer]})" if peer in why else "") for peer in unknown))
                     elif not missing and not overdue:
                         print(f"OK: {len(profiles)} profiles checked; no missing models or overdue measurements.")
                 return 0

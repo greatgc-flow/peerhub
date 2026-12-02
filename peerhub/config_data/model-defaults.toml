@@ -7,7 +7,7 @@
 # raise a configuration error. Packaged entries are release-maintained.
 
 schema_version = 1
-defaults_revision = "2026-12-02.1"
+defaults_revision = "2026-12-02.2"
 observed_at = "2026-12-02"
 
 [observed_versions]
@@ -27,7 +27,7 @@ checked = "2026-12-02"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
 use_for = "cheap triage, text edits, simple checks"
-avoid_for = "arithmetic or exact computed output"
+avoid_for = "code writing (hard 34/100); arithmetic or exact computed output"
 traits = ["failed both arithmetic tasks (0/4)", "fast (~5s)", "hard 34/100, regex 110/115"]
 evidence = ["docs/benchmarks/cx-terra-2026-10-29.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
 card_checked = "2026-12-02"
@@ -75,8 +75,8 @@ source = "cli:codex debug models@0.173.0 2026-12-02"
 checked = "2026-12-02"
 pools = ["X-5H", "X-7D"]
 pools_source = "unverified"
-use_for = "opt-in top tier for the hardest cx tasks"
-avoid_for = "routine work or tight deadlines at ultra"
+use_for = "final check before a release or merge, one seat"
+avoid_for = "routine work; tight deadlines at ultra"
 traits = ["gpt-6-astra high and ultra: 45/45", "gpt-6.2-astra ultra: one PONG timeout", "hard 2026-11-18: 2 of 6 valid, #398"]
 evidence = ["docs/model-profiles/live-check-2026-12-01.md", "docs/benchmarks/profiles-2026-11-08.md"]
 card_checked = "2026-12-02"
@@ -117,7 +117,7 @@ source = "known-id:claude --help aliases@2.1.333 2026-12-01"
 checked = "2026-12-02"
 pools = ["C-5H", "C-7D"]
 pools_source = "unverified"
-use_for = "design review, hard debugging, final verification"
+use_for = "design review, hard debugging"
 avoid_for = "bulk or repetitive work (scarce, slower)"
 traits = ["45/45 benchmark, 14-15s", "no gh/git or reads outside -w", "hard 100 x3, regex 115/115"]
 evidence = ["docs/benchmarks/profiles-2026-11-08.md", "docs/adapters/peer-cli-reference.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
@@ -133,7 +133,7 @@ source = "known-id:claude --help aliases@2.1.333 2026-12-01"
 checked = "2026-12-02"
 pools = ["F-7D", "C-7D"]
 pools_source = "claude /usage weekly_scoped_shares (claude 2.1.322, 2026-11-10, #334)"
-use_for = "opt-in top tier: hardest reasoning while its pool has room"
+use_for = "final check before a release or merge, one seat"
 avoid_for = "routine work; Bash-heavy headless tasks"
 traits = ["45/45, hard 100, regex 115", "one headless Bash deny (#303, 5.1)", "regex run 946s vs 5.1 169s (1 run)"]
 evidence = ["docs/benchmarks/profiles-2026-11-08.md", "#303", "cc-allow-rules", "docs/history/quota-efficiency-2026-11-10.md", "docs/benchmarks/profiles-hard-2026-11-10/README.md", "docs/benchmarks/profiles-top-2026-11-10/README.md"]
@@ -168,16 +168,16 @@ card_checked = "2026-12-02"
 
 [profiles."ag.deepthink"]
 selection_mode = "pinned"
-model = "claude-sonnet-5-5-high"
+model = "gemini-4-hydrogen-medium"
 source = "cli:agy.exe models@1.5.20 2026-12-01"
-checked = "2026-11-27"
-pools = ["3P-5H", "3P-7D"]
+checked = "2026-12-02"
+pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "second-opinion review via Claude Sonnet on ag quota"
-avoid_for = "work while its pool is low (it ran out early)"
-traits = ["Claude Sonnet 5.5 high via agy", "no write sandbox (#140)", "2026-12-02: no PONG (3P pool out)"]
-evidence = ["ag-recipe", "docs/history/quota-efficiency-2026-11-10.md", "docs/model-profiles/live-check-2026-12-02.md"]
-card_checked = "2026-11-27"
+use_for = "deep read-only review on the Gemini pool (not a top tier)"
+avoid_for = "tool use (inline content, no tools); the final check (use a top tier)"
+traits = ["hard benchmark: 98/100, 58 s (1 run)", "PONG 2026-12-02", "pool mapping unverified"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+card_checked = "2026-12-02"
 
 [profiles."ag.neon"]
 selection_mode = "pinned"
@@ -186,8 +186,8 @@ source = "cli:agy.exe models@1.5.20 2026-12-01"
 checked = "2026-12-02"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "opt-in strong reasoning on ag from the G pool"
-avoid_for = "tool use (follow the ag recipe: inline content, no tools)"
+use_for = "final check before a release or merge, one seat"
+avoid_for = "routine work; tool use (follow the ag recipe: inline content, no tools)"
 traits = ["hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
 evidence = ["docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
 card_checked = "2026-12-02"
@@ -199,23 +199,10 @@ source = "cli:agy.exe models@1.5.20 2026-12-01"
 checked = "2026-12-02"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "independent votes and reviews on a second Gemini model (G pool)"
-avoid_for = "tool use (follow the ag recipe: inline content, no tools)"
+use_for = "final check before a release or merge, one seat"
+avoid_for = "routine work; tool use (follow the ag recipe: inline content, no tools)"
 traits = ["hard 2026-12-02: 100/100, ~1 min (1 run)", "top regex 18/115 (2026-11-13, 1 run)", "pool mapping unverified"]
 evidence = ["docs/model-profiles/live-check-2026-12-02.md"]
-card_checked = "2026-12-02"
-
-[profiles."ag.carbon"]
-selection_mode = "pinned"
-model = "gemini-4-carbon-medium"
-source = "cli:agy.exe models@1.5.20 2026-12-01"
-checked = "2026-12-02"
-pools = ["G-5H", "G-7D"]
-pools_source = "agy /usage G-pool drop (agy 1.5.20) over two hard runs 2026-11-29; 3P unchanged"
-use_for = "opt-in careful reasoning on ag from the G pool when a slow reply is fine"
-avoid_for = "quick checks (about 6 min per hard task); tool use (follow the ag recipe)"
-traits = ["hard 2026-11-29: 100/100 (high 100)", "slow: about 6 min per hard task", "G pool measured by quota drop"]
-evidence = ["docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
 card_checked = "2026-12-02"
 
 # API peers (#378, #381): one API call per ask, paid by API credits. No quota pool, so no `pools` and no CLI version in

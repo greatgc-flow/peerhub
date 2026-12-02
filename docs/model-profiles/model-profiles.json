@@ -19,7 +19,7 @@
     "standard = cheap/fast triage (cc: haiku, cx: *-luna low, ag: verified Neon low).",
     "effort = daily driver (cc: newest sonnet high, cx: newest *-sol high, ag: verified Neon medium for read-only analysis).",
     "deepthink = deliberate escalation (cc: newest opus high, cx: newest *-sol xhigh (cx.deepthink is an alias of cx.effort with effort_override xhigh since 0.25.0: refresh cx.effort only), ag: claude-sonnet-5-5 high until a Gemini pro model with a proven quota pool is available (gemini-4-hydrogen and gemini-pro-orchestrator-g1-pro scored 100/100 on the hard benchmark 2026-11-18 but their pool is unproven; re-decide when it is measured)).",
-    "top = opt-in, never a default: cc.fable, cx.astra, ag.neon, ag.hydrogen or ag.carbon (see packaged pools and cards). Keep a top profile at the effort a benchmark showed no gain above (docs/benchmarks/profiles-2026-11-08.md).",
+    "top = opt-in, never a default: cc.fable, cx.astra, ag.neon or ag.hydrogen (see packaged pools and cards). Keep a top profile at the effort a benchmark showed no gain above (docs/benchmarks/profiles-2026-11-08.md).",
     "max/ultra efforts are explicit per-call overrides, never a default tier.",
     "Never pick models with visibility 'hide'. Keep an effort only if the model lists it as supported.",
     "Each packaged profile keeps a card (use_for, avoid_for, traits, evidence, card_checked) built only from evidence (benchmarks, lessons, issues, measured quota); when a profile's model or effort changes, re-check its card and set card_checked (docs/config-hierarchy.md#profile-cards)."

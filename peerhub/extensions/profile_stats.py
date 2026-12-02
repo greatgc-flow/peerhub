@@ -328,32 +328,59 @@ def _catalog_slug(value: object) -> str | None:
     return None
 
 
+CATALOG_TIMEOUT_SECONDS = 30  # `agy models` fetches the catalog over the network before it prints
+catalog_failures: dict[str, str] = {}  # provider -> why the last installed_models read was inconclusive
+
+
+def _json_catalog(stdout: str) -> set[str] | None:
+    """Slugs of a `{"models": [{"slug": ...}]}` listing, or None when the output is not one."""
+    payload: object = json.JSONDecoder().raw_decode(stdout.lstrip())[0]
+    entries: object = cast(dict[str, Any], payload).get("models") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return None
+    raw_slugs: Iterable[object] = (cast(dict[str, object], entry).get("slug") for entry in cast(list[object], entries)
+                                   if isinstance(entry, dict))
+    return {slug for raw in raw_slugs if (slug := _catalog_slug(raw)) is not None} or None
+
+
+def _tab_catalog(stdout: str, stderr: str) -> set[str] | None:
+    """Slugs of a tab listing, or None when the output is not one. agy prints `Fetching available models...`, then
+    one `<id>\\t<label>` line per model; rows are read from stdout first and from stderr when stdout has none."""
+    for text in (stdout, stderr):
+        rows = (slug for line in text.splitlines() for slug, tab, label in [line.partition("\t")] if tab and label.strip())
+        if models := {slug for raw in rows if (slug := _catalog_slug(raw)) is not None}:
+            return models
+    return None  # an empty or unrecognized response is inconclusive
+
+
 def installed_models(provider: str, workspace: Path) -> set[str] | None:
+    """The model ids the installed CLI lists; None (with the cause in `catalog_failures`) when it cannot say."""
+    catalog_failures.pop(provider, None)
     try:
         command = real_command(provider, resolve_sys_dir())
         if command is None:
+            catalog_failures[provider] = "CLI not found"
             return None
         tail = ["debug", "models"] if provider == "cx" else ["models"]
         result = subprocess.run([*command, *tail], cwd=workspace, stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=15, encoding="utf-8", errors="replace", check=True)
-        stdout = strip_terminal_controls(result.stdout)
-        if provider == "cx":
-            payload: object = json.JSONDecoder().raw_decode(stdout.lstrip())[0]
-            entries: object = cast(dict[str, Any], payload).get("models") if isinstance(payload, dict) else None
-            if not isinstance(entries, list):
-                return None
-            raw_slugs = (cast(dict[str, object], entry).get("slug") for entry in cast(list[object], entries)
-                         if isinstance(entry, dict))
-        else:
-            raw_slugs = (slug for line in stdout.splitlines() for slug, tab, label in [line.partition("\t")]
-                         if tab and label.strip())
-        models = {slug for raw in raw_slugs if (slug := _catalog_slug(raw)) is not None}
-        return models or None  # an empty or unrecognized response is inconclusive
-    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
-        return None
+                                timeout=CATALOG_TIMEOUT_SECONDS, encoding="utf-8", errors="replace", check=False)
+        stdout, stderr = strip_terminal_controls(result.stdout or ""), strip_terminal_controls(result.stderr or "")
+        models = _json_catalog(stdout) if provider == "cx" else _tab_catalog(stdout, stderr)
+        if models is None:
+            catalog_failures[provider] = f"exit {result.returncode}, no model rows" if result.returncode else "no model rows"
+        elif result.returncode:
+            catalog_failures[provider] = f"exit {result.returncode}"
+            return None
+        return models
+    except subprocess.TimeoutExpired:
+        catalog_failures[provider] = f"no answer in {CATALOG_TIMEOUT_SECONDS}s"
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+        catalog_failures[provider] = type(exc).__name__
+    return None
 
 
 def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], workspace: Path) -> dict[str, Any]:
+    catalog_failures.clear()
     catalogs = {provider: installed_models(provider, workspace) for provider in ("cx", "ag")}
     missing: dict[str, str] = {}
     for profile in profiles:
@@ -370,7 +397,9 @@ def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], 
             overdue.append(row["profile"])
     return {"schema_version": "1.0", "missing_models": missing, "measurement_overdue": overdue,
             "catalog_status": {provider: "MEASURED" if models is not None else "UNKNOWN"
-                               for provider, models in catalogs.items()}}
+                               for provider, models in catalogs.items()},
+            "catalog_failures": {provider: catalog_failures[provider] for provider, models in catalogs.items()
+                                 if models is None and provider in catalog_failures}}
 
 
 def read_receipt_measurements(db: str, ask_id: str) -> dict[str, Any]:

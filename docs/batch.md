@@ -172,7 +172,8 @@ COMPLETED describes delivery.
 
 The caller selects the profile and decides how many tasks to run based on quota and machine resources.
 Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepthink` = quality,
-`<peer>.<top>` (`cx.astra`, `ag.neon`, `ag.hydrogen`, `ag.carbon`, `cc.fable`) = top: opt-in, never a default.
+`<peer>.<top>` (`cx.astra`, `ag.neon`, `ag.hydrogen`, `cc.fable`) = top: opt-in, never a default; use one seat for the final check before a release or merge, not for routine work.
+`ag.deepthink` is deep read-only review on the Gemini pool (Hydrogen Medium), not a top tier.
 
 **H. Balancing rule**
 

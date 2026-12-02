@@ -139,7 +139,7 @@ binding. `profile list` still shows the catalog when telemetry cannot be read. I
 `unavailable` for stats and uses `null` for `stats.n` and `stats.stale` in JSON.
 `profile check` flags profiles without a current measurement in 30 days and
 models missing from available `codex debug models` or `agy.exe models` output.
-Failed and empty catalogs report `UNKNOWN`. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
+Failed and empty catalogs report `UNKNOWN`. JSON `catalog_failures` and the text `PARTIAL` line name the cause per peer (`CLI not found`, `no answer in 30s`, `exit N`, `no model rows`, or the error type). `agy models` rows are read from stdout, then stderr. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
 workspace when available. A result line uses `profile`, `finished_at` (RFC 3339),
 and the effective `model` and `effort` (`null` for provider defaults).
 
