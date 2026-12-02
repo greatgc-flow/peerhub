@@ -5,6 +5,7 @@ No profile is selected implicitly, and no wildcard invents a named profile.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -48,9 +49,12 @@ def _load_layer(path: Path | Traversable) -> dict[str, Any]:
     return layer
 
 
+def config_home() -> Path:
+    return Path(os.environ.get("PEERHUB_CONFIG_HOME") or Path.home() / ".peerhub" / "config")
+
+
 def _config_paths(workspace: str | Path | None) -> list[tuple[str, Path]]:
-    global_home = Path(os.environ.get("PEERHUB_CONFIG_HOME") or Path.home() / ".peerhub" / "config")
-    paths = [("global", global_home / "models.toml")]
+    paths = [("global", config_home() / "models.toml")]
     if workspace is not None:
         paths.append(("workspace", Path(workspace) / ".peerhub" / "config" / "models.toml"))
     return paths
@@ -81,6 +85,58 @@ def _load_layers(workspace: str | Path | None) -> list[tuple[str, dict[str, Any]
         if path.exists():
             layers.append((name, _load_layer(path)))
     return layers
+
+
+def launch_option_states(kind: str, workspace: str | Path | None) -> dict[str, str]:
+    """Packaged names and effective workspace > global > packaged states."""
+    try:
+        layers = _load_layers(workspace)
+        states: dict[str, str] = {}
+        for source, layer in layers:
+            table: object = layer.get("launch_options", {})
+            if not isinstance(table, dict):
+                raise ValueError(f"{source} [launch_options] must be a table")
+            entry = cast(dict[str, object], table).get(kind, {})
+            if not isinstance(entry, dict):
+                raise ValueError(f"{source} [launch_options.{kind}] must be a table")
+            for name, state in cast(dict[str, object], entry).items():
+                if source != "packaged" and name not in states:
+                    raise ValueError(f"{source} launch_options.{kind}.{name} is unknown")
+                if not isinstance(state, str) or state not in ("on", "off", "probe"):
+                    raise ValueError(f"{source} launch_options.{kind}.{name} must be on, off or probe")
+                states[name] = state
+        return states
+    except (ValueError, OSError) as exc:
+        raise DispatchConfigError(f"cannot read launch options: {exc}") from exc
+
+
+def launch_probe_path() -> Path:
+    return config_home() / "launch-option-probes.json"
+
+
+def read_launch_probe_results() -> dict[str, object]:
+    """Malformed or unavailable results give no verification evidence."""
+    try:
+        with launch_probe_path().open(encoding="utf-8") as handle:
+            value: object = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
+def enabled_launch_options(kind: str, workspace: str | Path | None) -> frozenset[str]:
+    states = launch_option_states(kind, workspace)
+    results = read_launch_probe_results().get(kind)
+    peer_results = cast(dict[str, object], results) if isinstance(results, dict) else {}
+    enabled = {name for name, state in states.items() if state == "on"}
+    for name, state in states.items():
+        result = peer_results.get(name)
+        if state == "probe" and isinstance(result, dict):
+            row = cast(dict[str, object], result)
+            evidence = row.get("evidence")
+            if row.get("status") == "PASS" and isinstance(evidence, str) and evidence.strip():
+                enabled.add(name)
+    return frozenset(enabled)
 
 
 DEFAULT_STREAM_BUDGET = 12  # resumed turns

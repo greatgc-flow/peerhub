@@ -1,0 +1,175 @@
+"""R-launch-options: packaged names, activation, adapter delivery and durable measurement."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime, profiles
+from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.adapters.common import launch_environment
+from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.runtime_contract import PrespawnError
+from tests.communication.adapters.conftest import FAKE
+from tests.communication.adapters.test_native_resume_adapters import CC, CX
+
+WORKSPACE = Path(__file__).parent
+PROBE_OPTIONS = {
+    "cc": {"setting_sources", "restricted", "disable_claude_mds", "no_session_persistence"},
+    "cx": {"ephemeral", "bounded_retries"},
+    "ag": {"sandbox_read_only", "sandbox_writable"},
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_config(monkeypatch):
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", __file__)
+
+
+def test_packaged_launch_options_are_named_switchable_and_gated(monkeypatch):
+    from tools import cli_option_probe
+
+    default_on = {"cc": {"no_chrome", "add_dir"}, "cx": {"disable_analytics", "disable_workspace_network", "add_dir"},
+                  "ag": {"add_dir"}}
+    assert set(cli_option_probe.PROBES) == {f"{kind}.{option}" for kind, options in PROBE_OPTIONS.items() for option in options}
+    for kind, on in default_on.items():
+        assert profiles.launch_option_states(kind, WORKSPACE) == {
+            **dict.fromkeys(on, "on"), **dict.fromkeys(PROBE_OPTIONS[kind], "probe")
+        }
+        assert profiles.enabled_launch_options(kind, WORKSPACE) == on
+
+    packaged = profiles._load_layers(None)[0]  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(profiles, "_load_layers", lambda _workspace: [
+        packaged,
+        ("global", {"launch_options": {"cx": {"disable_analytics": "on", "ephemeral": "off"}}}),
+        ("workspace", {"launch_options": {"cx": {"disable_analytics": "off", "ephemeral": "probe", "add_dir": "off"}}}),
+    ])
+    monkeypatch.setattr(profiles, "read_launch_probe_results", lambda: {"cx": {
+        "ephemeral": {"status": "PASS", "evidence": "no session file"},
+        "bounded_retries": {"status": "FAIL", "evidence": "still reconnecting"},
+    }})
+    assert profiles.enabled_launch_options("cx", WORKSPACE) == {"ephemeral", "disable_workspace_network"}
+    assert "analytics.enabled=false" not in SPECS["cx"].launch_prefix(WORKSPACE)
+    runtime = CliRuntimeTarget("cx", WORKSPACE, writable=True, add_dirs=[WORKSPACE.parent])
+    with pytest.raises(PrespawnError, match="disabled by launch_options"):
+        runtime.validate_execution_policy()
+
+
+def test_adapter_flags_follow_ask_scope_and_transport():
+    cc = SPECS["cc"]
+    cc_enabled = frozenset({"no_chrome", *PROBE_OPTIONS["cc"]})
+    vote = cc.applicable_options(cc_enabled, writable=False, task_class="vote")
+    assert vote == cc_enabled - {"setting_sources"}
+    review = cc.applicable_options(cc_enabled, writable=False, task_class="review")
+    assert review == cc_enabled - {"restricted", "no_session_persistence"}
+    assert cc.applicable_options(cc_enabled, writable=False, task_class="review", file_only=True) == vote - {"no_session_persistence"}
+    assert cc.applicable_options(cc_enabled, writable=True, task_class="review", file_only=True) == review
+    cc_args = cc.argv(None, None, "p", options=vote, add_dirs=("one", "two"))
+    assert {"--restricted", "--no-session-persistence", "--no-chrome"} <= set(cc_args)
+    assert cc_args.count("--add-dir") == 2 and "--setting-sources" not in cc_args
+    assert "project,local" in cc.argv(None, None, "p", options=review)
+    inherited = {"claude_code_disable_claude_mds": "1"}
+    assert launch_environment(cc, inherited, model_turn=True, options=vote)["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
+    assert launch_environment(cc, inherited, model_turn=True).keys().isdisjoint(inherited)
+
+    cx = SPECS["cx"]
+    cx_enabled = frozenset({"disable_workspace_network", "disable_analytics", *PROBE_OPTIONS["cx"]})
+    assert cx.applicable_options(cx_enabled, writable=False, task_class="review") == {"bounded_retries", "disable_analytics"}
+    writable = cx.applicable_options(cx_enabled, writable=True, task_class="vote")
+    args = cx.argv(None, None, "p", writable=True, options=writable)
+    assert {"sandbox_workspace_write.network_access=false", "--ephemeral", "unbounded_connection_retries"} <= set(args)
+    assert "analytics.enabled=false" in cx.launch_prefix(options=writable)
+
+    ag = AgSpec()
+    for writable, expected in ((False, "sandbox_read_only"), (True, "sandbox_writable")):
+        options = ag.applicable_options(frozenset(PROBE_OPTIONS["ag"]), writable=writable, task_class="review")
+        assert options == {expected}
+        for args in (ag.argv(None, None, "p", writable, "old", options=options, add_dirs=("extra",)),
+                     ag.stream_argv(None, None, writable, "old", options=options, add_dirs=("extra",))):
+            assert args.count("--sandbox") == 1 and args[args.index("--add-dir") + 1] == "extra"
+            assert args[args.index("--conversation") + 1] == "old"
+
+
+@pytest.mark.parametrize("kind,sample,option,flag", [
+    ("cc", CC, "no_session_persistence", "--no-session-persistence"),
+    ("cx", CX, "ephemeral", "--ephemeral"),
+])
+def test_cli_runtime_does_not_bind_nonpersistent_votes(monkeypatch, kind, sample, option, flag):
+    monkeypatch.setattr(profiles, "read_launch_probe_results",
+                        lambda: {kind: {option: {"status": "PASS", "evidence": "verified"}}})
+    launches = []
+
+    def process(argv, **kwargs):
+        launches.append(argv)
+        stdin = kwargs["stdin"]
+        result = ProcessResult(123, 0, sample.encode(), b"", False, False, 0.1,
+                               stdin_state="complete", stdin_bytes_written=len(stdin))
+        return SimpleNamespace(pid=123, start=lambda **_: None, cancel_launch=lambda: None, wait=lambda: result)
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
+    runtime = CliRuntimeTarget(kind, WORKSPACE, task_class="vote", command=["fake.exe"])
+    session = runtime.create_session()
+    assert not runtime.resumable and runtime.resume_session(session, vendor_session_id="prior") == "unsupported"
+    assert option in runtime.execution_metadata()["launch_options"]
+    events = list(runtime.deliver(session, SimpleNamespace(body="question", stream_id="generic"), []))
+    assert flag in launches[0] and events[-1][0] == "terminal" and "vendor_session" not in events[-1][1]
+
+
+def test_batch_vote_argv_reaches_the_ask_with_ephemeral_enabled(monkeypatch, capsys):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module, batch
+
+    monkeypatch.setattr(profiles, "read_launch_probe_results",
+                        lambda: {"cx": {"ephemeral": {"status": "PASS", "evidence": "verified"}}})
+    task = batch.Task("vote", "cx", "p", WORKSPACE, None, False, 10, "vote")
+    db = WORKSPACE / "unused-launch-option-store.db"
+    argv = batch.default_argv_builder(task, stream="test", request_id="test", db=str(db), query_file=Path(__file__))
+    targets = []
+    original = ask_module.build_ask_target
+
+    def build(*args, **kwargs):
+        target = original(*args, **kwargs)
+        targets.append(target)
+        return target
+
+    monkeypatch.setattr(ask_module, "build_ask_target", build)
+    assert main([*argv[3:], "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["store_exists"] is False
+    [target] = targets
+    assert "ephemeral" in target.execution_metadata()["launch_options"]
+    assert target.resumable is False and not db.exists()
+
+
+def test_launch_options_are_recorded_and_switchable_in_profile_stats(tmp_path, capsys, monkeypatch):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module
+
+    db = tmp_path / "core.db"
+    logs = tmp_path / "launch.jsonl"
+    config = tmp_path / ".peerhub" / "config"
+    config.mkdir(parents=True)
+    original = ask_module.CliRuntimeTarget
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: original(
+        kind, workspace, command=[sys.executable, FAKE],
+        env_extra={"FAKE_KIND": kind, "FAKE_LAUNCH_LOG": str(logs)}, **kw))
+    monkeypatch.setattr(profiles, "read_launch_probe_results",
+                        lambda: {"cc": {"restricted": {"status": "PASS", "evidence": "verified"}}})
+    prompt = "Read-only. No tools; answer in chat.\nReview this packet."
+    ask_options = dict(workspace=tmp_path, profile="cc.standard", task_class="review", timeout_s=120)
+    first = ask_module.ask(db, "cc", prompt, request_id="first", **ask_options)
+    (config / "models.toml").write_text('[launch_options.cc]\nno_chrome = "off"\nrestricted = "off"\n', encoding="utf-8")
+    second = ask_module.ask(db, "cc", prompt, request_id="second", **ask_options)
+    replay = ask_module.ask(db, "cc", prompt, request_id="first", **ask_options)
+    assert first["status"] == second["status"] == "delivered"
+    assert first["launch_options"] == replay["launch_options"] == ["no_chrome", "restricted"]
+    assert second["launch_options"] == []
+    a, b = [json.loads(line)["argv"] for line in logs.read_text(encoding="utf-8").splitlines()]
+    assert {"--no-chrome", "--restricted"} <= set(a) and {"--no-chrome", "--restricted"}.isdisjoint(b)
+    assert main(["--db", str(db), "profile", "stats", "--workspace", str(tmp_path), "--class", "review", "--json"]) == 0
+    profile = next(row for row in json.loads(capsys.readouterr().out)["profiles"] if row["profile"] == "cc.standard")
+    assert [(row["launch_options"], row["n"], row["replies"]["usable"]) for row in profile["launch_option_cohorts"]] == [
+        ([], 1, 1), (["no_chrome", "restricted"], 1, 1),
+    ]

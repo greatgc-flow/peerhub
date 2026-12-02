@@ -148,7 +148,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
-                    "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation"):
+                    "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options"):
             if key in data:
                 result[key] = data[key]
     row = conn.execute("SELECT body_json,metadata_json FROM records WHERE record_id=?", (delivery["response_record_id"],)).fetchone()
@@ -395,13 +395,14 @@ def provider_traits(kind: str | None) -> ProviderTraits | None:
 
 
 def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | None = None,
+                     task_class: str | None = None, file_only: bool = False,
                      **options: Any) -> CliRuntimeTarget | ApiRuntimeTarget:
     """Resolve the local runtime settings shared by asks and batch previews."""
     if kind in API_TARGETS:
         return API_TARGETS[kind](workspace, **options)
     if account is not None:
         options["account"] = account
-    return CliRuntimeTarget(kind, workspace, **options)
+    return CliRuntimeTarget(kind, workspace, task_class=task_class, file_only=file_only, **options)
 
 
 def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> None:
@@ -503,8 +504,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     peer_id=peer_id,
                 )
             execution_workspace = workspace or Path.cwd()
+            # The documented inline-packet brief marks reviews that do not need shell commands.
+            file_only = task_class == "review" and any(
+                line.strip().casefold() == "read-only. no tools; answer in chat." for line in prompt.splitlines()
+            )
             target = build_ask_target(kind, execution_workspace, account=account, model=model, effort=effort, profile=profile,
                                       silence_timeout_s=silence_timeout_s, writable=writable, timeout_s=timeout_s,
+                                      task_class=task_class, file_only=file_only,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
@@ -518,7 +524,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                            "session_selector": selector}
         added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
         if added:
-            prompt_metadata["add_dirs"] = added  # #517: what the lane was allowed to write besides its workspace
+            prompt_metadata["add_dirs"] = added  # #517: additional requested workspace roots
         if task_class is not None:
             prompt_metadata["task_class"] = task_class  # profile stats compare asks of one class
         if expect_paths:

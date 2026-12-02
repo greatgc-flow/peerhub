@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -58,7 +59,8 @@ def _binding(raw: str) -> tuple[str | None, str | None, str | None]:
     return profile, model if model != "default" else None, effort if effort != "default" else None
 
 
-def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = None) -> Iterable[sqlite3.Row]:
+def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = None, *,
+              include_launch_options: bool = False) -> Iterable[sqlite3.Row]:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "records" not in tables:
         return
@@ -85,7 +87,8 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
                   "AND c.peer_id=json_extract(r.targets_json,'$[0]') "
                   "AND c.expires_at > (julianday('now') - 2440587.5) * 86400.0) AS stream_live"
                   if {"stream_id", "peer_id", "expires_at"} <= claim_columns else "0 AS stream_live")
-    if columns and "bridge_evidence" in tables:
+    has_evidence = bool(columns) and "bridge_evidence" in tables
+    if has_evidence:
         joins.append("LEFT JOIN bridge_evidence u ON u.seq=(SELECT seq FROM bridge_evidence WHERE delivery_id=d.delivery_id "
                      "AND kind='session_telemetry' ORDER BY seq DESC LIMIT 1)")
         joins.append("LEFT JOIN bridge_evidence t ON t.seq=(SELECT seq FROM bridge_evidence WHERE delivery_id=d.delivery_id "
@@ -96,6 +99,11 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
                       f"ORDER BY seq DESC LIMIT 1) AS ev_{kind}" for kind in _CAUSE_EVIDENCE)
     else:
         fields.extend(("NULL AS telemetry", "NULL AS terminal", *(f"NULL AS ev_{kind}" for kind in _CAUSE_EVIDENCE)))
+    if include_launch_options:
+        options = ("(SELECT CASE WHEN json_type(detail,'$.launch_options')='array' "
+                   "THEN json_extract(detail,'$.launch_options') END FROM bridge_evidence WHERE delivery_id=d.delivery_id "
+                   "AND kind='execution_metadata' ORDER BY seq DESC LIMIT 1)" if has_evidence else "NULL")
+        fields.append(f"{options} AS launch_options")
     fields.append("d.certainty AS certainty" if "certainty" in columns else "NULL AS certainty")
     if "bridge_ask_pool_deltas" in tables and columns:
         joins.append("LEFT JOIN bridge_ask_pool_deltas p ON p.delivery_id=d.delivery_id")
@@ -180,7 +188,8 @@ def cache_share(read: int | None, prompt: int | None) -> float | None:
     return 100 * read / prompt if read is not None and prompt and 0 <= read <= prompt else None
 
 
-def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = None) -> Iterable[dict[str, Any]]:
+def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = None,
+                     include_launch_options: bool = False) -> Iterable[dict[str, Any]]:
     path = Path(db)
     if not path.is_file() or not path.stat().st_size:
         return
@@ -188,7 +197,7 @@ def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = 
     with storage_errors(), closing(create_connection(path, readonly=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")  # schema discovery and evidence reads share one snapshot
-        for row in _ask_rows(conn, ask_id, since):
+        for row in _ask_rows(conn, ask_id, since, include_launch_options=include_launch_options):
             profile, model, effort = _binding(row["binding"])
             session = json_object(row["session"])
             telemetry = json_object(row["telemetry"])
@@ -196,11 +205,17 @@ def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = 
             elapsed = json_object(row["terminal"]).get("peerhub_timing", {}).get("elapsed_ns")
             stamp = (_timestamp(row["terminal_at"]) or _timestamp(telemetry.get("observed_at"))
                      or _timestamp(row["created_at"]))
+            evidence: dict[str, tuple[str, ...] | None] = {}
+            if include_launch_options:
+                raw = row["launch_options"]
+                names = cast(list[object], json.loads(raw)) if raw is not None else None
+                evidence["launch_options"] = (tuple(cast(list[str], names)) if names is not None
+                                              and all(isinstance(name, str) for name in names) else None)
             yield dict(ask_id=row["record_id"], peer=row["peer"], profile=profile, model=model, effort=effort,
                        mode=session.get("mode"), wall_seconds=elapsed / 1e9 if type(elapsed) is int and elapsed >= 0 else None,
                        **tokens, cache_read_pct=cache_share(tokens["cache_read_tokens"], tokens["prompt_tokens"]),
                        pool_delta_pp=row["pool_delta_pp"], pool_id=row["pool_id"], outcome=row["outcome"], measured_at=stamp,
-                       task_class=row["task_class"], **dict(zip(("reply", "cause"), reply_cause(row))))
+                       task_class=row["task_class"], **evidence, **dict(zip(("reply", "cause"), reply_cause(row))))
 
 
 def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -292,10 +307,12 @@ def _stamp(stamp: datetime) -> str:
 
 
 def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
-                       task_class: str | None = None) -> list[dict[str, Any]]:
+                       task_class: str | None = None, *, include_launch_options: bool = False) -> list[dict[str, Any]]:
     """Per-profile aggregates; with `task_class`, only asks recorded with that class (`ask --class`)."""
     cohorts: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in ask_measurements(db):
+    rows_with_measurements = (ask_measurements(db, include_launch_options=True) if include_launch_options
+                              else ask_measurements(db))
+    for row in rows_with_measurements:
         if task_class is not None and row["task_class"] != task_class:
             continue
         if row["profile"] is not None:
@@ -315,10 +332,19 @@ def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
         measurement = profile["fields"]["measurement"]["value"]
         if measurement == "unmeasured" and any((r.get("model"), r.get("effort")) == (model, effort) for r in measurements):
             measurement = "measured"
-        result.append(dict(profile=name, model=model, effort=effort, **aggregate_profile(rows),
-                           last_benchmark_run=_stamp(benchmark["measured_at"]) if benchmark else None,
-                           last_measured_at=_stamp(latest["measured_at"]) if latest else None,
-                           stale=stale, measurement=measurement))
+        summary = dict(profile=name, model=model, effort=effort, **aggregate_profile(rows),
+                       last_benchmark_run=_stamp(benchmark["measured_at"]) if benchmark else None,
+                       last_measured_at=_stamp(latest["measured_at"]) if latest else None,
+                       stale=stale, measurement=measurement)
+        if include_launch_options:
+            groups: dict[tuple[str, ...] | None, list[dict[str, Any]]] = defaultdict(list)
+            for row in rows:
+                groups[row.get("launch_options")].append(row)
+            summary["launch_option_cohorts"] = [
+                dict(launch_options=options, **aggregate_profile(groups[options]))
+                for options in sorted(groups, key=lambda names: (names is None, names or ()))
+            ]
+        result.append(summary)
     return result
 
 
@@ -335,7 +361,7 @@ def _installed_catalog(provider: str, workspace: Path) -> tuple[dict[str, frozen
         command = real_command(provider, resolve_sys_dir())
         if command is None:
             return {}, "CLI not found"
-        result = subprocess.run([*command, *spec.launch_args, *spec.catalog_args], cwd=workspace, stdin=subprocess.DEVNULL,
+        result = subprocess.run([*command, *spec.launch_prefix(workspace), *spec.catalog_args], cwd=workspace, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=CATALOG_TIMEOUT_SECONDS, encoding="utf-8",
                                 errors="replace", check=False, env=launch_environment(spec, os.environ))
         stdout, stderr = strip_terminal_controls(result.stdout or ""), strip_terminal_controls(result.stderr or "")
@@ -366,7 +392,7 @@ def _installed_version(provider: str, workspace: Path) -> tuple[str | None, str 
         spec = SPECS[provider]
         env = launch_environment(spec, os.environ)
         result = read_cached_cli_version(command, env) or cached_cli_version(
-            command, env, lambda: run_version_probe([*command, *spec.launch_args], env=env, cwd=str(workspace),
+            command, env, lambda: run_version_probe([*command, *spec.launch_prefix(workspace)], env=env, cwd=str(workspace),
                                                      timeout_s=VERSION_TIMEOUT_SECONDS, max_bytes=4096),
             wait_s=VERSION_TIMEOUT_SECONDS)
         if result.failure is not None:

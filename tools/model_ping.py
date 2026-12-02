@@ -5,7 +5,7 @@ Direct one-shot CLI calls (uses a little quota), each in an empty temp directory
   cx  codex exec --json ...                -> evidence: agent_message + turn.completed (no turn.failed/error), plus model/effort in the session log (CODEX_HOME/sessions)
   ag  agy -p ... --output-format json      -> evidence: the selected-model line in the CLI log file
 Usage: python -m tools.model_ping [profile_id ...] [--peer cc|cx|ag]     (exit 1 when any profile fails or a different model answered)
-       python -m tools.model_ping --peer cc --model MODEL [--effort E]   (one exact model; reads and writes no profile or overlay)
+       python -m tools.model_ping --peer cc --model MODEL [--effort E]   (one exact model; no profile binding is resolved)
 """
 from __future__ import annotations
 
@@ -30,11 +30,15 @@ def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
         raise FileNotFoundError(f"{argv[0]} is not on PATH")
     # R-cli-no-self-update: a provider CLI PeerHub launches runs with its self-update switched off.
     from peerhub.extensions.adapters.common import launch_environment
+    from peerhub.extensions.adapters.profiles import enabled_launch_options
     from peerhub.extensions.adapters.registry import SPECS
 
     spec = next(s for s in SPECS.values() if s.binary == Path(argv[0]).stem)
-    return subprocess.run([exe, *spec.launch_args, *argv[1:], *spec.turn_args], cwd=cwd, capture_output=True, text=True,
-                          timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, env=launch_environment(spec, os.environ, model_turn=True))
+    options = enabled_launch_options(spec.kind, Path.cwd())
+    ping_options = options & spec.ping_option_names
+    return subprocess.run([exe, *spec.launch_prefix(options=options), *argv[1:], *spec.model_turn_args(ping_options)],
+                          cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL,
+                          env=launch_environment(spec, os.environ, model_turn=True, options=ping_options))
 
 
 def ping_cc(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
@@ -134,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.partition("\n")[0] if __doc__ else None)
     ap.add_argument("profiles", nargs="*", help="profile ids such as cx.effort (default: all)")
     ap.add_argument("--peer", choices=sorted(PINGS), help="only this peer")
-    ap.add_argument("--model", help="ping exactly this model once (requires --peer; no profile or overlay is read or written)")
+    ap.add_argument("--model", help="ping exactly this model once (requires --peer; no profile binding is resolved)")
     ap.add_argument("--effort", help="reasoning effort for --model")
     args = ap.parse_args(argv)
     if args.effort and not args.model:

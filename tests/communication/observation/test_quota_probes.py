@@ -53,7 +53,7 @@ def test_version_cache_uses_script_identity_and_retries_only_after_timeout_backo
         return quota_capture._probe_cli_version("cx", None)
 
     assert version() == version() == "1.2.3"
-    launch = ["-c", "check_for_update_on_startup=false"]
+    launch = ["-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false"]
     assert calls == [[*cmd, *launch, "--version"]]
     cmd = [sys.executable, str(second)]
     output = "codex-cli 2.3.4"

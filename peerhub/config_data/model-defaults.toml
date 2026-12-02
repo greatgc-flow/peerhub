@@ -479,3 +479,23 @@ pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
 checked = "2026-11-24"
 note = "Orchestrator (Argon) listed by agy models; Gemini pools are inferred."
+
+[launch_options.cc]
+no_chrome = "on"
+setting_sources = "probe"
+restricted = "probe"
+disable_claude_mds = "probe"
+no_session_persistence = "probe"
+add_dir = "on"
+
+[launch_options.cx]
+disable_analytics = "on"
+disable_workspace_network = "on"
+ephemeral = "probe"
+bounded_retries = "probe"
+add_dir = "on"
+
+[launch_options.ag]
+sandbox_read_only = "probe"
+sandbox_writable = "probe"
+add_dir = "on"

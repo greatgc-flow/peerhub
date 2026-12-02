@@ -290,7 +290,7 @@ def test_cx_probe_reads_account_without_refreshing_tokens_or_running_a_turn(monk
     sent = [json.loads(line) for line in stdin.getvalue().splitlines()]
     assert [m.get("method") for m in sent] == ["initialize", "initialized", "account/read"]
     assert sent[2]["params"] == {"refreshToken": False}
-    assert seen["argv"] == ["codex.exe", "-c", "check_for_update_on_startup=false", "app-server"]  # R-cli-no-self-update
+    assert seen["argv"] == ["codex.exe", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false", "app-server"]
 
 
 def test_cx_probe_uses_the_quota_probes_account_root(monkeypatch, tmp_path):

@@ -103,7 +103,7 @@ def launch_args(peer: str) -> list[str]:
     """The provider's launch arguments (R-cli-no-self-update), placed right after the binary."""
     from peerhub.extensions.adapters import SPECS
 
-    return list(SPECS[peer].launch_args)
+    return SPECS[peer].launch_prefix(Path.cwd())
 
 
 def launch_command(peer: str, sys_dir: Optional[Path] = None) -> Optional[list[str]]:
