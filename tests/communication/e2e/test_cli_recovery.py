@@ -1587,11 +1587,11 @@ def test_denied_empty_next_hint_is_new_stream_with_inlined_content(monkeypatch, 
     assert "new stream" in err and "--query-file" in err and "do not resume this stream" in err
     entry = REGISTRY["ask_denied_empty"]
     assert entry.recover[0]["argv"][:3] == ["peerhub", "ask", "PEER_ID"] and "--stream" in entry.recover[0]["argv"]
-    instruction = '"use only your file read tool; if a file cannot be read, say so"'
+    instruction = "accept-edits mode does not approve shell commands"
     assert (instruction in err) == command_hint
     assert ("A file read was denied" in err) == (peer == "ag" and "read_file" in denied)  # 0.29.2: the read variant
     assert 'say "no tools"' in entry.recover[0]["purpose"]
-    assert 'say "no tools"' in err
+    assert ('say "no tools"' in err) == (not command_hint)
     assert "diag health" not in err
 
 
@@ -1639,7 +1639,7 @@ def test_cli_denied_empty_exits_nonzero_with_json_guidance(monkeypatch, capsys):
     (generic_step,) = generic["recover"]
     assert step.keys() == generic_step.keys()
     assert (step["argv"], step["prereqs"]) == (generic_step["argv"], generic_step["prereqs"])
-    instruction = '"use only your file read tool; if a file cannot be read, say so"'
+    instruction = "accept-edits mode does not approve shell commands"
     assert instruction in step["purpose"] and instruction in guidance["summary"]
 
 

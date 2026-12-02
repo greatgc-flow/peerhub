@@ -390,6 +390,10 @@ def run_ask(args: argparse.Namespace) -> int:
     from peerhub.cli.recovery_render import get_guidance, make_guidance_payload, render_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
     is_success = result.get("status") in ("delivered", "recovered_terminal") and result.get("error") is None
+    denied = result.get("denied_actions")
+    ag_denied = cast(list[str], denied) if (
+        isinstance(denied, list) and denied and resolve_peer_kind(args.db, args.peer) == "ag"
+    ) else []
     guidance_entry = None
     detail_error: str | None = None
     if not is_success:
@@ -410,15 +414,14 @@ def run_ask(args: argparse.Namespace) -> int:
             result["provider_limit"] = limit
         if guidance_code:
             sid = result.get("stream_id") or getattr(args, "stream_id", None)
-            denied = result.get("denied_actions")
-            ag_denied = (guidance_code == "ask_denied_empty" and isinstance(denied, list)
-                         and resolve_peer_kind(args.db, args.peer) == "ag")
-            ag_command_denied = ag_denied and "command" in cast(list[Any], denied)
-            ag_read_denied = ag_denied and "read_file" in cast(list[Any], denied)
+            ag_command_denied = "command" in ag_denied
+            ag_read_denied = "read_file" in ag_denied
             result["guidance"] = make_guidance_payload(guidance_code, db_path=args.db, stream_id=sid,
-                                                       ag_command_denied=ag_command_denied, ag_read_denied=ag_read_denied)
+                                                       ag_command_denied=ag_command_denied, ag_read_denied=ag_read_denied,
+                                                       ag_denied_actions=ag_denied)
             guidance_entry = get_guidance(guidance_code, db_path=args.db, stream_id=sid,
-                                          ag_command_denied=ag_command_denied, ag_read_denied=ag_read_denied)
+                                          ag_command_denied=ag_command_denied, ag_read_denied=ag_read_denied,
+                                          ag_denied_actions=ag_denied)
     if isinstance(ask_id := result.get("requested_record_id"), str):
         from peerhub.cli.profile_stats import outcome_command
         result["outcome_command"] = outcome_command(ask_id, db=_explicit_db(args))  # how to record whether the result was used
@@ -451,6 +454,8 @@ def run_ask(args: argparse.Namespace) -> int:
             shown = ", ".join(clean_text(str(path)) for path in listed[:5]) + (f" +{len(listed) - 5}" if len(listed) > 5 else "")
             print(f"scope breach: {breach['count']} file{'s' if breach['count'] != 1 else ''} outside --expect-paths ({shown})",
                   file=sys.stderr)
+    if text_output and is_success and ag_denied:
+        print(f"denied: {', '.join(ag_denied)}", file=sys.stderr)
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
         hint = render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}"
