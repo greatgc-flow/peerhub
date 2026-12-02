@@ -207,7 +207,9 @@ def test_profile_added_in_models_toml_appears_in_both_family_cells(monkeypatch: 
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(config.parent))
     screen = monitor._render_human_frame(data, **options)
     after = pool_cells(screen, pool)
-    assert len(after) == 2 and all(any(f"gemini: {profile}," in cell for cell in row) for row in after)
+    # The cell is width-limited and lists names in order: the first name always shows (a second does not at the longer
+    # packaged names, so the old `name,` form pinned the packaged profile list instead of the models.toml overlay).
+    assert len(after) == 2 and all(any(f"gemini: {profile}" in cell for cell in row) for row in after)
     assert sum(monitor_links.osc_link(config.as_uri(), profile) in line
                for line in screen.splitlines() if "gemini:" in line) == len(after)
 

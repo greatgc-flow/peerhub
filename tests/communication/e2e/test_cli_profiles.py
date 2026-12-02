@@ -45,11 +45,33 @@ def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_
     assert "deep read-only review" in deepthink["use_for"] and "not a top tier" in deepthink["use_for"]
     assert not any("3P" in pool for pool in deepthink["pools"]) and "claude" not in deepthink["model"]
     assert "ag.carbon" not in profiles
-    top = ("cc.fable", "cx.astra", "ag.neon", "ag.hydrogen")
+    top = ("cc.fable", "cx.astra", "ag.hydrogen")  # one top seat per family
     assert {profiles[name]["use_for"] for name in top} == {"final check before a release or merge, one seat"}
     assert all("routine work" in profiles[name]["avoid_for"] for name in top)
+    neon = profiles["ag.neon"]
+    assert "hard read-only review" in neon["use_for"] and "different model from ag.deepthink" in neon["use_for"]
+    assert "use ag.hydrogen" in neon["avoid_for"] and neon["model"] != deepthink["model"]
+    assert "237 asks, OK 94%, P50 1m54s" in neon["traits"]
+    assert profiles["ag.deepthink"]["pools"] == neon["pools"] == ["G-5H", "G-7D"]
     assert "final verification" not in profiles["cc.deepthink"]["use_for"]
     assert "code writing" in profiles["cx.standard"]["avoid_for"]
+
+
+def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
+    profiles, exact = PACKAGED["profiles"], PACKAGED["exact_model_pools"]
+    note = Path("docs/model-profiles/live-check-2026-12-02.md").read_text(encoding="utf-8")
+    assert "## 3P catalog" in note and "100% OK" in note
+    for name, model in (("ag.sonnet", "claude-sonnet-5-5-medium"), ("ag.opus", "claude-opus-5-5-high")):
+        card = profiles[name]
+        assert (card["selection_mode"], card["model"]) == ("pinned", model)
+        assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
+        assert "PONG pending (3P pool out 2026-12-02)" in card["traits"]
+        assert "docs/model-profiles/live-check-2026-12-02.md" in card["evidence"]
+        assert f"`{model.rpartition('-')[0]}`" in note
+    assert "review and vote seat on the 3P pool" in profiles["ag.sonnet"]["use_for"]
+    assert "same batch as a cc seat" in profiles["ag.sonnet"]["avoid_for"]
+    assert "hard read-only review on the 3P pool" in profiles["ag.opus"]["use_for"]
+    assert "not a top tier" in profiles["ag.opus"]["use_for"] and "the final check" in profiles["ag.opus"]["avoid_for"]
 
 
 def test_codex_evidence_names_the_benchmarked_models_and_the_timeout():

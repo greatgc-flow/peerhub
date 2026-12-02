@@ -21,3 +21,11 @@ The [hard profile benchmark](../benchmarks/profiles-hard-2026-11-10/task.md) ran
 ## Codex 0.173.0 recheck (later the same day)
 
 Codex updated from 0.172.0 to 0.173.0. `codex debug models` still lists every configured cx model (`gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra`). `python -m tools.model_ping --peer cx` answered with the requested model and effort for `cx.standard` (gpt-6-luna/low), `cx.effort` (gpt-6.2-sol/high), `cx.deepthink` (gpt-6.2-sol/xhigh) and `cx.astra` (gpt-6.2-astra/high). Installed versions at this check: Claude Code 2.1.334, agy 1.5.21, Codex 0.173.0.
+
+## 3P catalog (Claude through agy)
+
+The installed agy 1.5.21 catalog lists `claude-opus-5-5` and `claude-sonnet-5-5`, each at low, medium and high. The 3P pool (`3P-5H`, `3P-7D`) was out on 2026-12-02, so no PONG was possible. `ag.sonnet` (`claude-sonnet-5-5-medium`) and `ag.opus` (`claude-opus-5-5-high`) carry "PONG pending" until the pool resets. The former `ag.deepthink` binding (`claude-sonnet-5-5-high`) completed 3 reviews with 100% OK. The pool mapping stays unverified.
+
+## Profile stats, 2026-12-02
+
+`ag.neon` (`gemini-4-neon-high`): 237 asks, OK 94%, P50 1 min 54 s. Its hard benchmark scored a full 100 (see the [results](../benchmarks/profiles-hard-2026-11-10/runs/results.txt)).

@@ -186,10 +186,37 @@ source = "cli:agy.exe models@1.5.20 2026-12-01"
 checked = "2026-12-02"
 pools = ["G-5H", "G-7D"]
 pools_source = "unverified"
-use_for = "final check before a release or merge, one seat"
-avoid_for = "routine work; tool use (follow the ag recipe: inline content, no tools)"
-traits = ["hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
-evidence = ["docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+use_for = "hard read-only review on the Gemini pool, a different model from ag.deepthink"
+avoid_for = "the final check (use ag.hydrogen); tool use (inline content, no tools)"
+traits = ["237 asks, OK 94%, P50 1m54s", "hard 2026-11-20: 100/100 (medium 98)", "pools inferred from ping, unverified"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt", "ag-recipe"]
+card_checked = "2026-12-02"
+
+# The 3P pool (Claude through agy). Both cards wait for a PONG: the pool was out on 2026-12-02 (live-check note "3P catalog").
+[profiles."ag.sonnet"]
+selection_mode = "pinned"
+model = "claude-sonnet-5-5-medium"
+source = "cli:agy.exe models@1.5.20 2026-12-01"
+checked = "2026-12-02"
+pools = ["3P-5H", "3P-7D"]
+pools_source = "unverified"
+use_for = "review and vote seat on the 3P pool when cc's pool is low"
+avoid_for = "the same batch as a cc seat on Sonnet; tool-heavy work"
+traits = ["PONG pending (3P pool out 2026-12-02)", "Sonnet high via agy: 3 reviews, 100% OK", "no write sandbox (#140)"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe"]
+card_checked = "2026-12-02"
+
+[profiles."ag.opus"]
+selection_mode = "pinned"
+model = "claude-opus-5-5-high"
+source = "cli:agy.exe models@1.5.20 2026-12-01"
+checked = "2026-12-02"
+pools = ["3P-5H", "3P-7D"]
+pools_source = "unverified"
+use_for = "hard read-only review on the 3P pool (not a top tier)"
+avoid_for = "routine work; the final check (use a top tier)"
+traits = ["PONG pending (3P pool out 2026-12-02)", "listed in the agy 1.5.21 catalog", "no write sandbox (#140)"]
+evidence = ["docs/model-profiles/live-check-2026-12-02.md", "ag-recipe"]
 card_checked = "2026-12-02"
 
 [profiles."ag.hydrogen"]
