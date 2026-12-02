@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.models import iso_timestamp
-from peerhub.core.quota_policy import format_quota_percent, human_duration
+from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.text import clean_text
 from peerhub.extensions.diag import DiagnosticReport, DiagReadOnlyError, ReadonlyDiag
@@ -70,7 +70,10 @@ def _measurements(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _derived(meas: dict[str, Any]) -> dict[str, Any]:
-    used = quota_used_fraction(meas.get("remaining_fraction"))
+    remaining = meas.get("remaining_fraction")
+    used = quota_used_fraction(remaining)
+    if used == 1 and remaining != 0:
+        return {}  # the computed complement lost the observed reserve
     return {"used_fraction": used} if used is not None else {}
 
 
@@ -325,7 +328,7 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
             meas = " ".join(f"{k}={v:.15g}" if isinstance(v, float) else f"{k}={v}" for k, v in i["measurements"].items()) or "(no measurement)"
             der = " ".join(f"{k}={v:.15g} (derived)" for k, v in i["derived"].items())
             eff = i.get("effective")
-            limit = f" effective={format_quota_percent(eff['remaining_fraction'])} (limited by {eff['limited_by']})" if eff else ""
+            limit = f" effective={format_left_percent(eff['remaining_fraction'])} (limited by {eff['limited_by']})" if eff else ""
             state = QUOTA_PROBE_LOAD_LABEL if i.get("reason") == QUOTA_PROBE_LOAD_DELAY else i["state"]
             if i.get("historical_only"):
                 meas = "historical only; last observed " + meas

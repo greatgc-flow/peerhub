@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from peerhub.extensions.quota_projection import project_exhaustion
+from peerhub.extensions.quota_projection import exact_pace_pt, project_exhaustion, quota_used_fraction
 
 CLASSES = ("threat&exhausted", "threat&ok (FALSE ALARM)",
            "quiet&exhausted (MISSED)", "quiet&ok")
@@ -64,7 +64,8 @@ def read_samples(db: Path) -> list[dict[str, Any]]:
                 continue
             remaining = _number(payload.get("remaining_fraction"))
             samples.append(dict(pool=pool, state=state, measured_at=measured.timestamp(),
-                                used_fraction=None if remaining is None else 1 - remaining,
+                                remaining_fraction=remaining,
+                                used_fraction=quota_used_fraction(remaining),
                                 window_start=payload.get("window_started_at"),
                                 resets_at=payload.get("resets_at"), anchor_basis=payload.get("anchor_basis")))
         except (ValueError, TypeError, OverflowError):
@@ -85,7 +86,9 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
         reset = _number(sample.get("resets_at"))
         measured = _number(sample.get("measured_at"))
         used = _number(sample.get("used_fraction"))
+        remaining = _number(sample.get("remaining_fraction"))
         if (reset is None or measured is None or used is None or not 0 <= used <= 1
+                or remaining is None or not 0 <= remaining <= 1
                 or measured >= reset or measured > now or sample.get("state") != "MEASURED"):
             invalid += 1
             continue
@@ -101,9 +104,10 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
             continue
         replay = [project_exhaustion(s["used_fraction"], s.get("window_start"),
                                     s["measured_at"], reset, s["measured_at"],
-                                    evidence_state=s["state"], anchor_basis=s.get("anchor_basis"))
+                                    evidence_state=s["state"], anchor_basis=s.get("anchor_basis"),
+                                    remaining_fraction=s["remaining_fraction"])
                   for s in series]
-        exhausted_at = next((s["measured_at"] for s in series if s["used_fraction"] == 1), None)
+        exhausted_at = next((s["measured_at"] for s in series if s["remaining_fraction"] == 0), None)
         threat = any(p["state"] == "threat" and (exhausted_at is None or s["measured_at"] < exhausted_at)
                      for s, p in zip(series, replay))
         completed = now >= reset
@@ -111,7 +115,12 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
         if completed:
             label = CLASSES[(0 if threat else 2) + (0 if exhausted_at is not None else 1)]
             counts[label] += 1
-        windows.append(dict(pool=pool, resets_at=reset, samples=len(series), max_used_fraction=maximum,
+        # A used value of 1.0 beside a positive stored reserve is the complement losing that reserve: report the
+        # reserve instead (the diag_quota `_derived` rule).
+        lost = any(s["used_fraction"] == 1 and s["remaining_fraction"] != 0 for s in series)
+        usage = ({"min_remaining_fraction": min(s["remaining_fraction"] for s in series)} if lost
+                 else {"max_used_fraction": maximum})
+        windows.append(dict(pool=pool, resets_at=reset, samples=len(series), **usage,
                             threat=threat, exhausted=exhausted_at is not None if completed else None,
                             scored=completed, classification=label,
                             projection_states=dict(Counter(p["state"] for p in replay))))
@@ -131,7 +140,9 @@ def _window_seconds(pool: str) -> float:
 
 def _valid(sample: dict[str, Any], now: float) -> bool:
     used, t, reset = sample.get("used_fraction"), sample.get("measured_at"), sample.get("resets_at")
+    remaining = _number(sample.get("remaining_fraction"))
     return (sample.get("state") == "MEASURED" and isinstance(used, (int, float)) and 0 <= used <= 1
+            and remaining is not None and 0 <= remaining <= 1
             and isinstance(t, (int, float)) and isinstance(reset, (int, float)) and t <= now and t < reset)
 
 
@@ -157,7 +168,7 @@ def _windows(samples: list[dict[str, Any]]) -> dict[str, list[list[dict[str, Any
 def _closed(pool: str, series: list[dict[str, Any]], since: float | None) -> dict[str, Any]:
     reset = max(x["resets_at"] for x in series)
     start = reset - _window_seconds(pool)
-    zeros = [x for x in series if x["used_fraction"] >= EXHAUSTED]
+    zeros = [x for x in series if x["remaining_fraction"] == 0]
     last = series[-1]
     row: dict[str, Any] = dict(pool=pool, resets_at=reset, samples=len(series),
                                incomplete=since is not None and since > start)
@@ -166,11 +177,11 @@ def _closed(pool: str, series: list[dict[str, Any]], since: float | None) -> dic
         before = [x for x in series if x["measured_at"] < first_zero["measured_at"]]
         row.update(verdict="EXHAUSTED_EARLY",
                    first_zero_between=[before[-1]["measured_at"] if before else None, first_zero["measured_at"]],
-                   observed_exhausted_hours=round((zeros[-1]["measured_at"] - first_zero["measured_at"]) / H, 1))
+                   observed_exhausted_hours=(zeros[-1]["measured_at"] - first_zero["measured_at"]) / H)
     elif reset - last["measured_at"] <= NEAR_RESET_HOURS * H:
-        left = round(1 - last["used_fraction"], 4)
+        left = last["remaining_fraction"]
         row.update(verdict="POSSIBLY_UNUSED" if left > UNUSED_LEFT else "USED", left_at_last_sample=left,
-                   hours_before_reset=round((reset - last["measured_at"]) / H, 1))
+                   hours_before_reset=(reset - last["measured_at"]) / H)
     else:
         row.update(verdict="UNKNOWN", reason=f"no sample within {NEAR_RESET_HOURS:g}h of reset")
     return row
@@ -179,21 +190,21 @@ def _closed(pool: str, series: list[dict[str, Any]], since: float | None) -> dic
 def _open(pool: str, series: list[dict[str, Any]], now: float) -> dict[str, Any]:
     last = series[-1]
     reset = last["resets_at"]
-    row: dict[str, Any] = dict(pool=pool, resets_at=reset, left=round(1 - last["used_fraction"], 4),
-                               age_hours=round((now - last["measured_at"]) / H, 1))
+    row: dict[str, Any] = dict(pool=pool, resets_at=reset, left=last["remaining_fraction"],
+                               age_hours=(now - last["measured_at"]) / H)
     start = last.get("window_start")
     if now - last["measured_at"] > FRESH_HOURS * H:
         return {**row, "pace_state": "UNKNOWN", "reason": f"stale: last sample older than {FRESH_HOURS:g}h"}
-    if last["used_fraction"] >= EXHAUSTED:
-        zero = next(x for x in series if x["used_fraction"] >= EXHAUSTED)
-        hours = round((reset - zero["measured_at"]) / H, 1)
-        return {**row, "pace_state": "EXHAUSTED_EARLY" if hours > EARLY_HOURS else "USED",
-                "reason": f"first sampled exhausted {_ts(zero['measured_at'])}, {hours}h before reset"}
+    if last["remaining_fraction"] == 0:
+        zero = next(x for x in series if x["remaining_fraction"] == 0)
+        seconds = reset - zero["measured_at"]
+        return {**row, "pace_state": "EXHAUSTED_EARLY" if seconds > EARLY_HOURS * H else "USED",
+                "reason": f"first sampled exhausted {_ts(zero['measured_at'])}, {seconds / H:.1f}h before reset"}
     if not isinstance(start, (int, float)) or not start < last["measured_at"] < reset:
         return {**row, "pace_state": "UNKNOWN", "reason": "no valid window anchor"}
-    pace = 100 * (last["used_fraction"] - (last["measured_at"] - start) / (reset - start))
+    pace = exact_pace_pt(last["used_fraction"], start, last["measured_at"], reset)
     state = "fast" if pace > PACE_PP else "slow" if pace < -PACE_PP else "on-pace"
-    return {**row, "pace_pp": round(pace, 1), "pace_state": state}
+    return {**row, "pace_pp": pace, "pace_state": state}
 
 
 def build_report(samples: list[dict[str, Any]], *, now: float, since: float | None = None) -> dict[str, Any]:
@@ -205,7 +216,7 @@ def build_report(samples: list[dict[str, Any]], *, now: float, since: float | No
     for pool, windows in sorted(_windows(valid).items()):
         if pool.endswith("5H"):
             five[pool] = {"observed_windows": len(windows),
-                          "observed_exhausted_windows": sum(any(x["used_fraction"] >= EXHAUSTED for x in w) for w in windows)}
+                          "observed_exhausted_windows": sum(any(x["remaining_fraction"] == 0 for x in w) for w in windows)}
             continue
         for series in windows:
             if max(x["resets_at"] for x in series) <= now:
@@ -231,17 +242,18 @@ def render_markdown(report: dict[str, Any]) -> str:
     for w in report["closed_7d"]:
         if w["verdict"] == "EXHAUSTED_EARLY":
             ev = (f"first sampled exhaustion between {_ts(w['first_zero_between'][0])} and {_ts(w['first_zero_between'][1])}, "
-                  f"{(w['resets_at'] - w['first_zero_between'][1]) / H:.1f}h before reset; sampled exhausted span {w['observed_exhausted_hours']}h")
+                  f"{(w['resets_at'] - w['first_zero_between'][1]) / H:.1f}h before reset; sampled exhausted span {w['observed_exhausted_hours']:.1f}h")
         elif w["verdict"] == "UNKNOWN":
             ev = w["reason"]
         else:
-            ev = f"{w['left_at_last_sample']:.0%} left {w['hours_before_reset']}h before reset"
+            ev = f"{w['left_at_last_sample']:.0%} left {w['hours_before_reset']:.1f}h before reset"
         ev += " (window cut by --since)" if w["incomplete"] else ""
         lines.append(f"| {w['pool']} | {_ts(w['resets_at'])} | {w['samples']} | {w['verdict']} | {ev} |")
     lines += ["", "## Open 7D windows", "", "| Pool | Resets | Left | PACE pp | State | Note |", "|---|---|---|---|---|---|"]
     for w in report["open_7d"]:
-        note = w.get("reason") or f"sample age {w['age_hours']}h"
-        lines.append(f"| {w['pool']} | {_ts(w['resets_at'])} | {w['left']:.1%} | {w.get('pace_pp', '-')} | {w['pace_state']} | {note} |")
+        note = w.get("reason") or f"sample age {w['age_hours']:.1f}h"
+        pace = f"{w['pace_pp']:.1f}" if "pace_pp" in w else "-"
+        lines.append(f"| {w['pool']} | {_ts(w['resets_at'])} | {w['left']:.1%} | {pace} | {w['pace_state']} | {note} |")
     lines += ["", "## 5H windows", "", "| Pool | Observed windows | Observed exhausted windows |", "|---|---|---|"]
     for pool, c in report["five_hour"].items():
         lines.append(f"| {pool} | {c['observed_windows']} | {c['observed_exhausted_windows']} |")

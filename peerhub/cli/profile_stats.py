@@ -14,7 +14,8 @@ def metric_cell(value: int | float | None, suffix: str = "") -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") + suffix
 
 
-PROFILE_STATS_LEGEND = "TOK% = asks with both token counts / all asks. IN/ASK and OUT/ASK average measured provider input and output tokens."
+PROFILE_STATS_LEGEND = ("IN/ASK includes cache reads and writes. IN/ASK and OUT/ASK average measured tokens. "
+                        "TOK% = asks with both counts / all.")
 USABLE_LEGEND = ("OK% = finished asks with a usable reply (not empty, no error, not marked rejected/retried)\n"
                  "REF = refused before work (excluded from finished asks)")  # two lines under 120
 _REQUIRED_STAT_COLUMNS = 2  # always keep PROFILE and N
@@ -126,7 +127,7 @@ def _usable_parts(rows: list[dict[str, Any]], *, causes: bool = True) -> list[st
 
 
 def usable_line(rows: list[dict[str, Any]], *, width: int, unicode: bool, hours: float) -> str | None:
-    """`usable 24h (failed/asks, in/ok): ag.argon 90% 1/10 (quota) 25k · ...` in at most `width` cells. The failed
+    """`usable 24h (failed/asks, in/ok): ag.neon 90% 1/10 (quota) 25k · ...` in at most `width` cells. The failed
     causes go first, then whole profiles from the end with an omitted count; None when nothing finished or not even
     the count fits."""
     sep = " · " if unicode else " | "

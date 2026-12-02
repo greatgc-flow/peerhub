@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from peerhub.core.scalars import finite_converted_number as finite_number
+from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
 from peerhub.cli.monitor_layout import (
     LEAD_LABEL_COLS,
@@ -57,9 +57,10 @@ def _leads_header(data: dict[str, Any], leads: list[dict[str, Any]]) -> str:
 
 
 def _ctx_cell(item: dict[str, Any]) -> str:
-    pct, tokens = finite_number(item.get("context_pct")), finite_number(item.get("context_tokens"))
+    pct = finite_number(item.get("context_pct"))
     if pct is not None:
         return f"ctx {int(pct)}%" + ("!" if pct >= LEAD_CONTEXT_MARK_PCT else "")
+    tokens = finite_number(item.get("context_tokens"), overflow_is_missing=True)
     if tokens is not None and tokens >= 0:
         return f"ctx {int(tokens) // 1000}k" if tokens >= 1000 else f"ctx {int(tokens)}"
     return "ctx ?"
@@ -110,25 +111,30 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
         why = ("no session (not a Claude Code lead)" if lead.get("tool") != "cc"
                else "no session found (ended, or its Claude folder is not in PEERHUB_LEAD_DIRS)")
         return pack_fields([*head, why, *asks], width, sep)
-    active, tokens = finite_number(item.get("active_at")), finite_number(item.get("context_tokens"))
-    window, pct = finite_number(item.get("context_window")), finite_number(item.get("context_pct"))
-    shown_pct = pct if tokens is not None and window is not None else None  # the percent the text names
-    mark = "!" if meter and shown_pct is not None and shown_pct >= LEAD_CONTEXT_MARK_PCT else ""
-    ctx = ("ctx ?" if tokens is None else f"ctx {format_count(tokens)} of {format_count(window)} model max ({int(pct)}%{mark})"
-           if window is not None and pct is not None else f"ctx {format_count(tokens)} (window unknown)")
+    active = finite_number(item.get("active_at"))
+    tokens = finite_number(item.get("context_tokens"), overflow_is_missing=True)
+    window = finite_number(item.get("context_window"), overflow_is_missing=True)
+    pct = finite_number(item.get("context_pct"))
+    if tokens is not None and window is not None and pct is not None:
+        mark = "!" if meter and pct >= LEAD_CONTEXT_MARK_PCT else ""
+        ctx = f"ctx {format_count(tokens)} of {format_count(window)} model max ({int(pct)}%{mark})"
+    elif pct is not None or tokens is None:
+        ctx = _ctx_cell(item)
+    else:
+        ctx = f"ctx {format_count(tokens)} (window unknown)"
     if meter:
-        ctx = _ctx_meter(ctx, shown_pct, unicode)
+        ctx = _ctx_meter(ctx, pct, unicode)
     first = [*head, f"{txt(item.get('state'))} since {timestamp_text(item.get('state_since'))}",  # A-4: with the date
              "active ?" if active is None or now is None else f"active {compact_age(now - active)} ago",
              "alive" if item.get("alive") is True else "alive ?", f"pid {txt(item.get('pid'))}",
              f"entry {txt(item.get('entry'))}", f"claude {txt(item.get('version'))}",
              f"started {timestamp_text(item.get('started_at'), '%Y-%m-%d %H:%MZ')}"]
-    second = [f"model {txt(item.get('model'))}", ctx + ("" if tokens is None else f" at {timestamp_text(item.get('context_at'))}"),
+    second = [f"model {txt(item.get('model'))}", ctx + ("" if tokens is None and pct is None else f" at {timestamp_text(item.get('context_at'))}"),
               *asks]
     third = [*([f"name {txt(item['name'])}"] if item.get("name") else []), f"cwd {txt(item.get('cwd'))}"]
     packed = [pack_fields(part, width, sep) for part in (first, second, third)]
-    code = (None if not (meter and paint) else RICH_SGR["dim"] if shown_pct is None
-            else RICH_SGR["bad"] if shown_pct >= LEAD_CONTEXT_MARK_PCT else None)
+    code = (None if not (meter and paint) else RICH_SGR["dim"] if pct is None
+            else RICH_SGR["bad"] if pct >= LEAD_CONTEXT_MARK_PCT else None)
     if code:  # painted after packing, so the colour never changes a width; a meter cut off its `ctx` stays plain
         cells = ctx.split(" ")[1]
         for index, line in enumerate(packed[1]):

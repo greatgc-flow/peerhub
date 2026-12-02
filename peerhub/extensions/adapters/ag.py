@@ -5,10 +5,11 @@ import json
 import math
 import re
 import sys
+from collections.abc import Mapping
 from typing import Any, NamedTuple, cast
 
 from peerhub.extensions.adapters import common
-from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 
@@ -16,17 +17,66 @@ from peerhub.extensions.runtime_contract import RuntimeTargetError
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
+_SLUG_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+# Provider-reported stops of a turn that are neither a refusal nor garbage: a transport break or a content stop
+# (recorded 2026-12: http2 GOAWAY, "The stream was interrupted", the output token limit, the safety filter).
+_STOP_CAUSES = (
+    (re.compile(r"GOAWAY|server_shutting_down", re.IGNORECASE), "the provider closed the connection with an http2 GOAWAY"),
+    (re.compile(r"stream\s+was\s+interrupted|stream\s+reading\s+error", re.IGNORECASE), "the provider stream was interrupted"),
+    (re.compile(r"exceeded\s+the\s+output\s+token\s+limit", re.IGNORECASE), "the model's output token limit cut the reply off"),
+    (re.compile(r"blocked\s+by\s+content\s+safety\s+filters?", re.IGNORECASE), "the provider's content safety filter blocked the reply"),
+)
+
+
+def stop_cause(text: str) -> str | None:
+    return next((cause for pattern, cause in _STOP_CAUSES if pattern.search(text)), None)
+
+
+def _cause_part(text: str) -> str:
+    cause = stop_cause(text)
+    return f" ({cause})" if cause else ""
 
 
 class AgSpec(common.ProviderSpec):
     can_resume = True
+    workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
+    win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
+    catalog_args = ("models",)
+    optional_profile_pools = frozenset({"3P-5H", "3P-7D"})
+    launch_env = {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}  # R-cli-no-self-update (string in the agy binary beside its update check)
+    turn_args = ("--disable-slash-commands",)
     max_prompt_bytes = 30_000 if sys.platform == "win32" else 120_000  # prompt travels in argv: CreateProcess ~32k chars / MAX_ARG_STRLEN
+
+    def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
+        for text in (stdout, stderr):
+            models: dict[str, frozenset[str] | None] = {}
+            for line in text.splitlines():
+                raw, tab, label = line.partition("\t")
+                if tab and label.strip() and (slug := common.catalog_slug(raw)):
+                    models[slug] = self.supported_profile_efforts(slug)
+            if models:
+                return models
+        return {}
+
+    def profile_model_family(self, model: str) -> str:
+        base, _, suffix = model.rpartition("-")
+        return base if suffix in _SLUG_EFFORTS else model
+
+    def profile_effort(self, model: str, effort: str | None) -> str | None:
+        suffix = model.rpartition("-")[2]
+        return effort if effort is not None else suffix if suffix in _SLUG_EFFORTS else None
+
+    def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
+        suffix = self.profile_effort(model, None)
+        return frozenset({suffix}) if suffix else None
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
         prompt = "\n" + prompt if prompt.startswith("-") else prompt
-        a = ["-p", prompt, "--output-format", "json"]
+        a = ["-p", prompt, "--output-format", "json", *self.turn_args]
         if model:
             a += ["--model", model]
         if effort:
@@ -36,11 +86,11 @@ class AgSpec(common.ProviderSpec):
             a += ["--conversation", vendor_session_id]
         return a
 
-    @staticmethod
-    def stream_argv(model: str | None, effort: str | None, writable: bool = False,
+    @classmethod
+    def stream_argv(cls, model: str | None, effort: str | None, writable: bool = False,
                     vendor_session_id: str | None = None) -> list[str]:
         """The prompt travels on stdin as one stream-json user line; `-p` consumes the next argument, hence `-p=`."""
-        a = ["--input-format", "stream-json", "--output-format", "stream-json"]
+        a = ["--input-format", "stream-json", "--output-format", "stream-json", *cls.turn_args]
         if model:
             a += ["--model", model]
         if effort:
@@ -49,6 +99,12 @@ class AgSpec(common.ProviderSpec):
         if vendor_session_id is not None:
             a += ["--conversation", vendor_session_id]
         return [*a, "-p="]
+
+    def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
+        return invalid_model_before_work(res, model)
+
+    def stop_cause(self, text: str) -> str | None:
+        return stop_cause(text)
 
     def parse(self, stdout: str) -> str:
         try:
@@ -501,6 +557,11 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     if res.stdout_truncated:
         return None
     term = terminal_result(res.stdout)
+    if term["observation"] == "absent" and term["reason"] == "no_output":
+        # No event at all: agy never opened a conversation, so no tool ran; a nonzero exit whose first stderr line is a
+        # limit is the refusal (the argv transport never reaches here: its empty stdout proves nothing, #512).
+        match = stderr_quota(res.stderr) if res.returncode else None
+        return None if match is None else _quota_refusal(match, san)
     if term["observation"] != "complete" or term["status"] == "SUCCESS" or term["validation"] is not None:
         return None
     steps = parse_ag_stream_json(res.stdout.decode("utf-8"))["steps"]
@@ -509,12 +570,64 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
         return None
     terminal = json.loads(term["terminal_line"])
     errors = {key: value for key, value in cast(dict[str, Any], terminal["result"]).items() if key != "response"}
-    match = terminal_quota(json.dumps({**terminal, "result": errors}))
-    if match is None:
-        return None
+    match = terminal_quota(json.dumps({**terminal, "result": errors})) or stderr_quota(res.stderr)
+    return None if match is None else _quota_refusal(match, san)
+
+
+def _quota_refusal(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
     reset = san.clean(match.reset_time) if match.reset_time else None
     trusted = reset is not None and len(reset) <= REFUSAL_RESET_CHARS and _RESET_VALUE.fullmatch(reset) is not None
     return {"reason": match.reason, "reset_time": reset if trusted else None, "message": _AG_LIMIT_SUMMARY[match.reason]}
+
+
+def stderr_quota(stderr: bytes) -> QuotaMatch | None:
+    """The limit the FIRST non-blank stderr line states (`error: Third-party quota reached ... Resets in 1h4m55s`), else None.
+
+    agy repeats a quota error on stderr and may leave the terminal event without a message; like the invalid-model
+    refusal, only the first line counts (a prompt or a tool output never reaches the start of agy's own stderr)."""
+    first = next((line.strip() for line in decode_stderr(stderr).split("\n") if line.strip()), "")
+    refusal = common.classify_refusal_text(first) if first else None
+    if refusal is None or refusal["reason"] not in ("quota_exhausted", "usage_limit"):
+        return None
+    m = common.reset_match(first)
+    return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, first)
+
+
+# #536: agy rejects an unknown `--model` while it validates its arguments, before it opens a conversation: exit 1,
+# no `init` event, and stderr `error: invalid model selection (--model "<id>" --effort "<e>"): ...`
+# (docs/model-profiles/live-check-2026-12-01.md). The echoed id must be the one PeerHub passed.
+_INVALID_MODEL = re.compile(r'error:\s*invalid\s+model\s+selection\s+\(--model\s+"([^"\r\n]*)"', re.IGNORECASE)
+_STARTUP_ERROR_KEYS = ("event", "message")
+
+
+def _is_startup_error(event: Mapping[str, Any]) -> bool:
+    """The one recognised stdout shape of a launch that failed before a conversation: `{"event":"error","message":str}`."""
+    return sorted(event) == list(_STARTUP_ERROR_KEYS) and event["event"] == "error" and isinstance(event["message"], str)
+
+
+def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str, Any] | None:
+    """An invalid-model refusal that proves no conversation began, else None (either transport).
+
+    Every condition is required: a model was passed, a non-zero exit, no output was truncated, stdout is empty or
+    holds only recognised startup-error objects (any parsable response or other JSON shape stays on the normal
+    path), and the first non-blank stderr line starts with the refusal echoing exactly that model.
+    A prompt never reaches that line's start, and without a conversation agy runs no tool.
+    """
+    if not model or not res.returncode or res.output_truncated or res.stdout_truncated:
+        return None
+    try:
+        text = res.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if text.strip():
+        reason, events = _split_events(text)
+        if reason is not None or not all(_is_startup_error(event) for event in events):
+            return None
+    first = next((line.strip() for line in decode_stderr(res.stderr).split("\n") if line.strip()), "")
+    found = _INVALID_MODEL.match(first)
+    if found is None or found.group(1) != model:
+        return None
+    return {"reason": "invalid_model", "reset_time": None, "message": "invalid model selection"}
 
 
 def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple[str, dict[str, Any] | None]:
@@ -539,12 +652,17 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
         raise fail(f"ag stream invalid ({term['reason']})" + tail)
     if term["observation"] == "absent":
         if rc != 0:
-            raise fail(f"ag exited {rc}: " + common.provider_excerpt(res.stderr, san))
+            excerpt = common.provider_excerpt(res.stderr, san)
+            raise fail(f"ag exited {rc}{_cause_part(excerpt)}: " + excerpt)
         raise fail(f"ag stream incomplete ({term['reason']})" + tail)
     status = term["status"]
     if status != "SUCCESS":
-        match = terminal_quota(term["terminal_line"])
-        raise fail(f"ag stream result {status}" + tail if match is None else _ag_quota_error(match, status, rc, san))
+        match = terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
+        if match is not None:
+            raise fail(_ag_quota_error(match, status, rc, san))
+        terminal = json.loads(term["terminal_line"])
+        errors = {key: value for key, value in terminal["result"].items() if key != "response"}  # never the reply text
+        raise fail(f"ag stream result {status}{_cause_part(json.dumps(errors) + ' ' + flat)}" + tail)
     if rc != 0:
         raise fail(f"ag stream SUCCESS but exited {rc}; stderr: {flat}")
     if res.stdin_state != "complete":

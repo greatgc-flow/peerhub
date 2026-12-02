@@ -1,4 +1,4 @@
-"""Wave 3 gate fixes (cx.pro, D-W3-1..7): unsafe replay marker, scope/callback binding, forged reconcile, false ack,
+"""Wave 3 gate fixes (Codex review, D-W3-1..7): unsafe replay marker, scope/callback binding, forged reconcile, false ack,
 trigger bypass, control records, binding compatibility. Every test names the catalog id it hardens."""
 import multiprocessing as mp
 import sqlite3

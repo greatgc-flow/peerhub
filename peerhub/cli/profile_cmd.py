@@ -33,9 +33,10 @@ def register_profile_parser(subparsers: Subparsers) -> None:
                                help="Count only asks recorded with this task class (ask --class)")
     profile_check = profile_sub.add_parser(
         "check",
-        help="Check installed model IDs and measurement age",
-        description="Compare configured profile model IDs with installed provider catalogs and flag profiles without a current measurement in 30 days.",
+        help="Check profile bindings, CLI versions and measurement age",
+        description="Check effective profile bindings, installed catalogs and CLI versions, fallback seats and measurement age.",
     )
+    profile_check.add_argument("--offline", action="store_true", help="Skip installed CLI catalog and version probes")
     for profile_action in (profile_list, profile_show, profile_stats, profile_check):
         profile_action.add_argument(*WORKSPACE_OPTIONS, type=Path, default=None,
                                     help="Workspace whose profile files apply (default: current directory)")
@@ -59,7 +60,7 @@ def _profile_notes(fields: dict[str, Any], excluded: bool) -> str:
     alias = fields["alias_of"]["value"]
     if alias:
         override = fields["effort_override"]["value"]
-        notes.append(f"same model as {alias}; effort raised to {override}" if override else f"same model as {alias}")
+        notes.append(f"same model as {alias}, effort override {override}" if override else f"same model as {alias}")
     if fields["measurement"]["value"] == "unmeasured":
         notes.append("unmeasured")
     return "; ".join(notes) or "-"
@@ -97,7 +98,7 @@ def run_profile(args: argparse.Namespace) -> int:
                     print(render_profile_stats(stats))
                 return 0
             if args.action == "check":
-                findings = check_profiles(profiles, stats, workspace)
+                findings = check_profiles(profiles, stats, workspace, offline=args.offline)
                 if use_json:
                     emit({**findings, "workspace": str(workspace)}, True)
                 else:
@@ -106,11 +107,33 @@ def run_profile(args: argparse.Namespace) -> int:
                     print("Missing from installed model lists | " + (missing or "-"))
                     print("No current measurement in 30 days | " + (overdue or "-"))
                     print("Catalog evidence | " + "; ".join(f"{peer} {state}" for peer, state in findings["catalog_status"].items()))
+                    versions = findings["installed_versions"]
+                    print("Installed CLI versions | " + "; ".join(
+                        f"{peer} {versions[peer] or 'UNKNOWN'} (expected {expected})"
+                        for peer, expected in findings["observed_versions"].items()))
+                    for peer, why in findings["version_failures"].items():
+                        print(f"PARTIAL: {peer} CLI version unavailable ({why})")
+                    for peer, version in findings["version_drift"].items():
+                        print(f"FAIL: {peer}: version_drift ({version['installed']} != {version['expected']})")
+                    for name, detail in findings["unsupported_efforts"].items():
+                        print(f"FAIL: {name}: unsupported_effort ({detail})")
+                    if findings["unknown_efforts"]:
+                        print("PARTIAL: model effort support unavailable for " + ", ".join(findings["unknown_efforts"]))
+                    for name, detail in findings["invalid_fallbacks"].items():
+                        print(f"FAIL: {name}: {detail}")
+                    for name, detail in findings["fallback_warnings"].items():
+                        print(f"WARN: {name}: {detail}")
                     unknown = [peer for peer, state in findings["catalog_status"].items() if state == "UNKNOWN"]
                     if unknown:
-                        print("PARTIAL: model catalog unavailable for " + ", ".join(unknown))
-                    elif not missing and not overdue:
-                        print(f"OK: {len(profiles)} profiles checked; no missing models or overdue measurements.")
+                        why = findings.get("catalog_failures", {})
+                        print("PARTIAL: model catalog unavailable for "
+                              + ", ".join(peer + (f" ({why[peer]})" if peer in why else "") for peer in unknown))
+                    if findings["status"] == "OK":
+                        print(f"OK: {len(profiles)} profiles checked; no binding, version or measurement findings.")
+                if findings["status"] == "FAIL":
+                    error_line("profile_check_failed", "Profile check found a binding or CLI version mismatch",
+                               "peerhub explain profile_check_failed")
+                    return 1
                 return 0
             excluded = dispatch_exclusions(workspace)
             for profile, stat in zip(profiles, stats):

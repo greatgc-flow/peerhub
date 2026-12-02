@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
 from typing import Any, cast
 
 from peerhub.core.text import clean_text
@@ -10,6 +9,7 @@ from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_format import (
     PoolEntry,
     display_min_quota,
+    has_pool_value,
     is_reset_pending,
     limit_pool_rows,
     na_reason,
@@ -28,7 +28,6 @@ from peerhub.cli.monitor_layout import (
     cell_width,
     compact_age,
     dict_items,
-    format_count,
     heading_rule,
     omitted_rows,
     pack_fields,
@@ -38,7 +37,7 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS, QUOTA_NA, RESET_PENDING_NOTE
-from peerhub.cli.quota_format import format_duration, format_left_percent
+from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent, quota_fact_stamp
 from peerhub.core.peer_kinds import ALIASES
 from peerhub.extensions.monitor_alerts import pool_out_alerts
 from peerhub.extensions.monitor_quota import peer_quota
@@ -51,6 +50,7 @@ from peerhub.extensions.observation_model import (
 )
 from peerhub.extensions.pool_health import PoolHealth
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, monitor_reading, project_pool_rows
+from peerhub.extensions.quota_restarts import available_credit_count
 from peerhub.extensions.quota_windows import EXPIRED_WINDOW_REASON, FAMILIES, omitted_plan_windows, pool_family, quota_window_timing
 
 
@@ -122,14 +122,17 @@ def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool,
 
 def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: str | None = None, *,
                   rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
-                  profile_urls: Mapping[str, Any] | None = None) -> tuple[list[str], int, int, list[int], bool]:
+                 profile_urls: Mapping[str, Any] | None = None
+                 ) -> tuple[list[str], int, int, list[int], bool, dict[int, tuple[str, str, float | None, str]]]:
     """Render reported pools and reset placeholders."""
     ordered = ordered_pools(rows, pending=True)
     head = pool_heading(len(ordered))
     shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
     entries: list[PoolEntry] = []
+    qualifiers = account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row, _ in shown)
     for index, (row, depth) in enumerate(shown):
-        peer, pool = cell_text(row["peer"], unicode, "-", keep), cell_text(row["pool"], unicode, "-", keep)
+        peer = cell_text(row["peer"], unicode, "-", keep)
+        pool = cell_text(qualifiers[index] or row["pool"], unicode, "-", keep)  # two accounts of one peer and pool show their qualifier
         prefix = ""
         for level in range(1, depth + 1):
             sibling = next((d == level for _, d in shown[index + 1:] if d <= level), False)
@@ -148,7 +151,13 @@ def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: st
     lines = [line for entry in table.rows for line in entry]
     headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family),
                 *table.headers[1:]]
-    return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table.rows], table.notes
+    # Every shown row, so the legend can tell which peer a repeated pool name belongs to; the step only where displayed.
+    shows_steps = bool(table.notes) and "left" not in table.omitted
+    steps: dict[int, tuple[str, str, float | None, str]] = {}
+    for index, ((_, row, _, _), (source, _)) in enumerate(zip(entries, shown)):
+        step = row["remaining_step"] if shows_steps and row and has_pool_value(row) else None
+        steps[index] = (str(source["peer"]), str(source["pool"]), step, qualifiers[index])
+    return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table.rows], table.notes, steps
 
 
 def frame_consumers(payload: dict[str, Any]) -> dict[str, list[str]]:
@@ -179,6 +188,7 @@ def _compact_pool(row: PoolRow) -> dict[str, Any]:
     return {"peer": source["peer"], "pool": source["pool"], "pool_ref": source["pool_ref"],
             "reading": reading, "health": facts, "family": family, "meaning": FAMILIES.get(family, "?"),
             "remaining": None if left is None else left / 100,
+            "remaining_step": facts["remaining_step"],
             "pace_pt": facts["pace_pt"], "reset_seconds": facts["reset_in_seconds"],
             "state": state, "age_seconds": age, "aged": stale,
             "needs_refresh": state != QUOTA_NA and (stale or age is None or state in {"?", "reset"}),
@@ -357,7 +367,9 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
 def quota_label(status: str, group: dict[str, Any]) -> str:
     label = f"{FRAME_SECTIONS['capacity']} [{status}] | measured remaining"
     candidates: list[tuple[float, str]] = []
-    for row in as_dict(as_dict(group.get("data")).get("_pool_rows")).values():
+    pool_rows = list(as_dict(as_dict(group.get("data")).get("_pool_rows")).values())
+    qualifiers = account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row in pool_rows)
+    for row, qualifier in zip(pool_rows, qualifiers):
         facts: PoolHealth = row["health"]
         left, exhaust = facts["left_pct"], facts["exhaust_in_seconds"]
         if facts["stale"] or left is None:
@@ -368,7 +380,7 @@ def quota_label(status: str, group: dict[str, Any]) -> str:
             when = "past forecast" if exhaust <= 0 else f"in {format_duration(exhaust)}"
         else:
             continue
-        candidates.append((exhaust or 0, f"{row['peer']} {row['pool']} {format_left_percent(left / 100)} {when}"))
+        candidates.append((exhaust or 0, f"{row['peer']} {qualifier or row['pool']} {format_left_percent(left / 100)} {when}"))
     return f"{label} | soonest exhaust: {min(candidates)[1]}" if candidates else label
 
 
@@ -419,7 +431,7 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         layout = quota_layout(available, unicode, order=position)
         entries = [
             (f"{row['display_peer'] or ' ' * cell_width(row['peer'])} {row['display_pool']}",
-             row, row["display_pool"] != row["pool"], "")
+             row, row["display_child"], "")
             for row in layout
         ]
         table_rows = list(pool_rows.values()) or available
@@ -449,12 +461,15 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         rows.append("Quota capacity: no observations")
         table_size = len(rows)
     for credit in dict_items(data.get("reset_credits")):
-        count = format_count(credit.get("available_count"))
-        expires = finite_number(credit.get("nearest_expires_at"))
-        left = None if expires is None or read_at is None else expires - read_at - elapsed_seconds
-        expiry = "-" if expires is None else f"in {format_duration(left)}" if left and left > 0 else datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+        count = available_credit_count(credit.get("available_count"))
+        expires = finite_number(credit.get("nearest_expires_at")) if count else None
+        stamp = quota_fact_stamp(expires, full_date=True)
+        left = None if stamp is None or expires is None or read_at is None else expires - read_at - elapsed_seconds
+        expiry = f"in {format_duration(left)}" if left and left > 0 else stamp or "-"
         state = clean_text(credit.get("state") or "UNKNOWN")
-        rows.append(f"{peer_label(credit)} reset credits: {count}{bar}soonest {expiry} [{state}]")
+        date = f"{bar}{stamp}" if left and left > 0 else ""
+        shown = str(count) if count is not None else "?"
+        rows.extend(wrap_text(f"{peer_label(credit)} reset credits: {shown}{bar}soonest {expiry} [{state}]{date}", max(1, width - 1)))
     account_items = dict_items(data.get("accounts"))
     if account_items:
         rows.extend(_account_rows(account_items, elapsed_seconds, bar, max(1, width) if rich else None))

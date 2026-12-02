@@ -389,10 +389,8 @@ def universal_json_effect(e, command):
         session_inspection_effect(proxy, "show" if command.endswith("show") else "list", "--json")
     elif root == "profile":
         action = prefix[1] if len(prefix) == 2 else "list"
-        argv = ["profile", action] + (["cx.standard"] if action == "show" else [])
-        from unittest.mock import patch
-        with patch("peerhub.extensions.profile_stats.installed_models", return_value=None):
-            result = machine(e.tmp / "unused.db", *argv)
+        argv = ["profile", action, *{"show": ["cx.standard"], "check": ["--offline"]}.get(action, [])]
+        result = machine(e.tmp / "unused.db", *argv)
         assert result["schema_version"] == "1.0"
     elif root == "outcome":
         db, ask_id = _outcome_ask(e)
@@ -461,7 +459,7 @@ def _abandon_effect(e):
     from tests.communication.fakes import FakeRuntimeTarget
 
     db = e.fresh(populate=False)
-    lost = ask(db, "worker", "question", stream_id="stream", runtime=FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 1)))
+    lost = ask(db, "worker", "question", stream_id="stream", runtime=FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 1, True)))
     args = ("monitor", "abandon", "--stream", "stream", "--ask", lost["record_id"])
     assert e.j(db, *args)["status"] == "preview"
     closed = e.j(db, *args, "--apply", "--cause", "lost caller", "--queue", "keep")
@@ -517,6 +515,19 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
         req = ["--check"]  # The mode group is required, so supply a mode to exercise unknown-option handling.
     code, out, err = run(capsys, "unused.db", *argv, *req, "--definitely-unknown")
     assert code == 2 and "Traceback" not in err and "unrecognized arguments: --definitely-unknown" in err
+
+
+@pytest.mark.parametrize("argv,cause,next_command", [
+    (["update"], "Choose a mode", "peerhub update --check"),
+    (["batch", "list"], "invalid choice", "peerhub batch run --help"),
+    (["profile", "missing"], "invalid choice", "peerhub profile --help"),
+    (["missing"], "invalid choice", "peerhub --help"),
+])
+def test_argument_errors_suggest_a_concrete_command(capsys, argv, cause, next_command):
+    code, out, err = run(capsys, "unused.db", *argv)
+    assert code == 2 and not out
+    assert err.startswith("[invalid_arguments] ") and cause in err
+    assert err.rstrip().endswith(f"next: {next_command}")
 
 
 def test_root_help_and_bad_invocations(capsys):

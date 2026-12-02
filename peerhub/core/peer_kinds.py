@@ -6,6 +6,22 @@ when the first-party extensions are disabled (core-only mode).
 
 from __future__ import annotations
 
+from typing import Literal, Protocol
+
+WorkspaceAccess = Literal["none", "read", "write"]  # the most a provider can do to the workspace it runs in
+ReadOnlyIsolation = Literal["os_sandbox", "provider_policy", "none"]  # what keeps a read-only ask from writing
+
+
+class ProviderTraits(Protocol):
+    """The facts about a provider's workspace that shared code may ask (a CLI `ProviderSpec` and an API target state them).
+
+    `workspace_access`: `none` = no workspace (API peers), `read` = can only read, `write` = a CLI that can edit.
+    `read_only_isolation`: `os_sandbox` = the OS enforces read-only; `provider_policy` = the CLI's own mode or permission rules
+    do (not a sandbox: a tool the policy misses could still write); `none` = nothing enforces it."""
+    workspace_access: WorkspaceAccess
+    read_only_isolation: ReadOnlyIsolation
+
+
 CLI_PEER_ALIASES = {"cx": "codex", "cc": "claude", "ag": "agy"}
 API_PEER_KINDS = ("ca", "oa", "ga")  # Claude API through ant, OpenAI and Gemini
 BUILTIN_PEER_KINDS = (*CLI_PEER_ALIASES, *API_PEER_KINDS)

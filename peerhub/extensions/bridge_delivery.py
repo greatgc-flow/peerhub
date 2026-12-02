@@ -249,12 +249,14 @@ class BridgeDelivery(BridgeSessions):
         refusal_payload: dict[str, Any] | None = None
         incomplete: dict[str, Any] | None = None
         last_termination_confirmed: bool | None = None
+        runtime_cause: str | None = None  # an adapter's text for why a timed-out run is uncertain (#545)
         prepared_events = None
         billing_binding: dict[str, str | None] = {}
         prepare_billing = getattr(runtime, "prepare_billing_delivery", None)
         if (runtime.runtime_kind in API_PEER_KINDS and callable(prepare_billing)
                 and (billing := billing_consumer()) is not None):
-            sign = billing.key_signer(self.claims.db_path, runtime.runtime_kind) if runtime.runtime_kind != "ca" else None
+            sign = (billing.key_signer(self.claims.db_path, runtime.runtime_kind)
+                    if getattr(runtime, "billing_signed", True) else None)
             scope, prepared_events = cast("tuple[object, Iterable[RuntimeEvent]]", prepare_billing(rec, catch_up, sign))
             billing_binding = {"billing_provider": runtime.runtime_kind,
                                "billing_account_scope": scope if billing.valid_fingerprint(scope) else None}
@@ -315,7 +317,8 @@ class BridgeDelivery(BridgeSessions):
                 elif kind == "refusal":
                     refusal_payload = cast("dict[str, Any]", ev[1]) if len(ev) > 1 and isinstance(ev[1], dict) else {}
                     if (not started or refusal_payload.get("outcome") != "NOT_EXECUTED"
-                            or refusal_payload.get("reason") not in ("quota_exhausted", "usage_limit", "invalid_model", "auth_failure")):
+                            or refusal_payload.get("reason") not in ("quota_exhausted", "usage_limit", "invalid_model", "auth_failure",
+                                                           "model_capacity", "content_filter")):
                         raise RuntimeTargetError("invalid provider refusal evidence")
                     have_refusal = True
                     break
@@ -326,6 +329,8 @@ class BridgeDelivery(BridgeSessions):
                     break
                 else:  # timeout / disconnect / error: evidence only, certainty by durable start evidence
                     term_conf = ev[2] if len(ev) > 2 and (isinstance(ev[2], bool) or ev[2] is None) else None
+                    if len(ev) > 3 and isinstance(ev[3], str) and ev[3]:
+                        runtime_cause = ev[3]
                     if term_conf is not None:
                         last_termination_confirmed = term_conf
                         self._note(token, did, f"runtime_{kind}", STARTED if started else None, payload=list(ev[1:]),
@@ -402,6 +407,8 @@ class BridgeDelivery(BridgeSessions):
         no_term_detail: dict[str, Any] = {}
         if last_termination_confirmed is not None:
             no_term_detail["termination_confirmed"] = last_termination_confirmed
+        if runtime_cause is not None:  # stored with the evidence, so a later reader of the blocked stream sees the cause
+            no_term_detail["error"] = runtime_cause
         self._note(token, did, "no_terminal", STARTED, **no_term_detail)
         self._mark_lost(token, "tainted")
         return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=no_term_detail)

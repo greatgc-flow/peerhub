@@ -33,7 +33,7 @@ def pool_lines(screen: str) -> list[str]:
     """The pool lines of a frame; in an --expand frame the QUOTA details (below the compact POOLS block, #412)."""
     lines = screen.splitlines()
     start = next((i for i, line in enumerate(lines) if "QUOTA [" in line), 0)
-    return [line for line in lines[start:] if re.search(r"^\s*(?:\w+ +)?(?:[└├]─ |[`|]- )?(?:C|F|X)-\d+[HD] {2,}", ANSI_ESCAPE.sub("", line))
+    return [line for line in lines[start:] if re.search(r"^\s*(?:\w+ +)?(?:[└├]─ |[`|]- )?(?:[\w:-]+:)?(?:C|F|X)-\d+[HD] {2,}", ANSI_ESCAPE.sub("", line))  # a same-named row of another account reads `acct:C-7D`
             and not line.lstrip().startswith(("Columns", "STATE", "cc STALE"))]
 
 
@@ -123,9 +123,9 @@ def test_g_flat_fallback_uses_shared_cells(expand: bool) -> None:
     frame = frame_for({"cc.a": ["C-7D", "C-5H"], "cc.b": ["C-7D", "F-7D"], "cc.c": ["F-7D"]})
     rows = pool_lines(mv.render_grouped_frame(frame, view="plain", unicode=False, width=180, expand=expand))
     # C1/G: the unanchored fixture has reserve and reset. M5 lists configured profiles.
-    expected = [("C-7D", "ok", "20.0%", "claude: cc.a,cc.b"),
-                ("C-5H", "low", "10.0%!", "claude: cc.a"),
-                ("F-7D", "ok", "30.0%", "fable: cc.b,cc.c")]
+    expected = [("C-7D", "ok", "20%", "claude: cc.a,cc.b"),
+                ("C-5H", "low", "10%!", "claude: cc.a"),
+                ("F-7D", "ok", "30%", "fable: cc.b,cc.c")]
     assert len(rows) == len(expected)
     for row, (pool, state, left, family) in zip(rows, expected):
         assert {pool, state, left, f"{monitor_format.missing_pool_fact(False)}/2h30m"} <= set(row.split()) and family in row
@@ -136,7 +136,7 @@ def test_tree_keeps_each_pools_own_capacity_and_encoding_width(expand: bool) -> 
     frame = frame_for({"cc.a": ["C-5H", "C-7D", "C-30D"]})
     ascii_rows = pool_lines(mv.render_grouped_frame(frame, view="plain", unicode=False, width=180, expand=expand))
     rich_rows = pool_lines(mv.render_grouped_frame(frame, view=_view(expand), unicode=True, width=180, expand=expand))
-    for pool, value in (("C-30D", "10.0%"), ("C-5H", "20.0%"), ("C-7D", "30.0%")):
+    for pool, value in (("C-30D", "10%"), ("C-5H", "20%"), ("C-7D", "30%")):
         row = next(row for row in ascii_rows if pool in row)
         assert value in [cell.rstrip("!") for cell in row.split()]
         assert value in [cell.rstrip("!") for cell in next(row for row in rich_rows if pool in row).split()]
@@ -174,7 +174,7 @@ def test_hidden_unavailable_children_preserve_quota_numbers(expand: bool, width:
     before = json.dumps(frame, sort_keys=True)
     screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=width, expand=expand)
     assert "C-5H" not in screen and "F-7D" not in screen
-    assert "30.0%" in screen if width >= 60 else True  # narrower expanded tables may drop REM whole
+    assert "30%" in screen if width >= 60 else True  # narrower expanded tables may drop REM whole
     assert all(monitor_layout.cell_width(line) < width for line in screen.splitlines())
     assert json.dumps(frame, sort_keys=True) == before
 
@@ -338,14 +338,14 @@ def test_duplicate_pool_names_keep_each_observations_capacity(expand: bool, monk
     assert len(rows) == 3
     assert "`- C-5H" in rows[1]
     first, second = [row for row in rows if "C-7D" in row]
-    assert "5.0%" in first and "87.0%" in second
+    assert "5%" in first and "87%" in second
     assert frame == before
     compact = mv.render_grouped_frame(frame, view="plain", unicode=False, width=180)  # each keeps its own value
-    assert " 5.0%" in compact and "87.0%" in compact and "10.0%" in compact
+    assert " 5%" in compact and "87%" in compact and "10%" in compact
     rich = mv.render_grouped_frame(frame, view="rich", color=True, width=180, expand=expand)
     quota_rows = [row for row in detail_lines(rich) if "C-7D" in row]
     assert len(quota_rows) == 2
-    for row, state, left, colour in zip(quota_rows, ("▼ low", "● ok"), ("5.0%", "87.0%"), ("warn", "ok")):
+    for row, state, left, colour in zip(quota_rows, ("▼ low", "● ok"), ("5%", "87%"), ("warn", "ok")):
         assert re.search(rf"{state}.*{left}", ANSI_ESCAPE.sub("", row))
         assert f"\x1b[{monitor_layout.RICH_SGR[colour]}m{state}\x1b[0m" in row
     assert frame == before

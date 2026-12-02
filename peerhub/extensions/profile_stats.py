@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-import json
+import os
 from pathlib import Path
 import sqlite3
 from statistics import median
@@ -15,7 +15,12 @@ from peerhub.core.connection import create_connection
 from peerhub.core.models import utc_now_iso
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.store import storage_errors
-from peerhub.extensions.adapters.common import limit_reason
+from peerhub.core.text import strip_terminal_controls
+from peerhub.extensions.adapters.common import (
+    cached_cli_version, launch_environment, limit_reason, read_cached_cli_version, run_version_probe,
+)
+from peerhub.extensions.adapters.profiles import packaged_defaults_meta
+from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
 from peerhub.extensions.schema_guard import refuse_future_schema
@@ -317,50 +322,135 @@ def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
     return result
 
 
-def installed_models(provider: str, workspace: Path) -> set[str] | None:
+CATALOG_TIMEOUT_SECONDS = 30
+VERSION_TIMEOUT_SECONDS = 5
+catalog_failures: dict[str, str] = {}  # compatibility for direct installed_models callers
+
+
+def _installed_catalog(provider: str, workspace: Path) -> tuple[dict[str, frozenset[str] | None], str | None]:
+    spec = SPECS[provider]
+    if not spec.catalog_args:
+        return {}, "no catalog command"
     try:
         command = real_command(provider, resolve_sys_dir())
         if command is None:
-            return None
-        tail = ["debug", "models"] if provider == "cx" else ["models"]
-        result = subprocess.run([*command, *tail], cwd=workspace, stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=15, encoding="utf-8", errors="replace", check=True)
-        if provider == "cx":
-            payload: object = json.JSONDecoder().raw_decode(result.stdout.lstrip())[0]
-            entries: object = cast(dict[str, Any], payload).get("models") if isinstance(payload, dict) else None
-            if not isinstance(entries, list):
-                return None
-            models: set[str] = set()
-            for entry in cast(list[object], entries):
-                slug: object = cast(dict[str, Any], entry).get("slug") if isinstance(entry, dict) else None
-                if isinstance(slug, str) and slug:
-                    models.add(slug)
-        else:
-            models = {slug.strip() for line in result.stdout.splitlines() for slug, tab, label in [line.partition("\t")]
-                      if tab and slug.strip() and label.strip()}
-        return models or None  # an empty or unrecognized response is inconclusive
-    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
-        return None
+            return {}, "CLI not found"
+        result = subprocess.run([*command, *spec.launch_args, *spec.catalog_args], cwd=workspace, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=CATALOG_TIMEOUT_SECONDS, encoding="utf-8",
+                                errors="replace", check=False, env=launch_environment(spec, os.environ))
+        stdout, stderr = strip_terminal_controls(result.stdout or ""), strip_terminal_controls(result.stderr or "")
+        models = spec.parse_model_catalog(stdout, stderr)
+        if result.returncode:
+            return {}, f"exit {result.returncode}" + ("" if models else ", no model rows")
+        return (models, None) if models else ({}, "no model rows")
+    except subprocess.TimeoutExpired:
+        return {}, f"no answer in {CATALOG_TIMEOUT_SECONDS}s"
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+        return {}, type(exc).__name__
 
 
-def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], workspace: Path) -> dict[str, Any]:
-    catalogs = {provider: installed_models(provider, workspace) for provider in ("cx", "ag")}
-    missing: dict[str, str] = {}
+def installed_models(provider: str, workspace: Path) -> set[str] | None:
+    """The selectable model ids, or None when the installed CLI cannot list them."""
+    catalog_failures.pop(provider, None)
+    models, failure = _installed_catalog(provider, workspace)
+    if failure is not None:
+        catalog_failures[provider] = failure
+    return set(models) or None
+
+
+def _installed_version(provider: str, workspace: Path) -> tuple[str | None, str | None]:
+    try:
+        command = real_command(provider, resolve_sys_dir())
+        if command is None:
+            return None, "CLI not found"
+        spec = SPECS[provider]
+        env = launch_environment(spec, os.environ)
+        result = read_cached_cli_version(command, env) or cached_cli_version(
+            command, env, lambda: run_version_probe([*command, *spec.launch_args], env=env, cwd=str(workspace),
+                                                     timeout_s=VERSION_TIMEOUT_SECONDS, max_bytes=4096),
+            wait_s=VERSION_TIMEOUT_SECONDS)
+        if result.failure is not None:
+            return None, result.failure
+        return result.version, None if result.version is not None else "no version reported"
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+        return None, type(exc).__name__
+
+
+def fallback_findings(profiles: list[dict[str, Any]]) -> tuple[dict[str, str], dict[str, str]]:
+    """Check a named fallback against effective profiles on the same peer and different pools."""
+    pools: dict[str, set[str]] = {p["profile"]: set(p["fields"]["pools"]["value"] or ()) for p in profiles}
+    invalid: dict[str, str] = {}
+    warnings: dict[str, str] = {}
     for profile in profiles:
         name = profile["profile"]
-        model, _ = _configured_binding(profile)
-        models = catalogs.get(name.split(".", 1)[0])
-        if model is not None and models is not None and model not in models:
+        peer = name.partition(".")[0]
+        spec = SPECS.get(peer)
+        if spec is None or not pools[name] & spec.optional_profile_pools:
+            continue
+        candidates = [candidate for candidate, other_pools in pools.items()
+                      if candidate.partition(".")[0] == peer and other_pools
+                      and not other_pools & (pools[name] | spec.optional_profile_pools)]
+        card: dict[str, Any] = profile["card"] or {}
+        fallback = card["fallback"]["value"] if "fallback" in card else None
+        if not candidates:
+            warnings[name] = "no same-peer seat on a different pool"
+        if fallback is not None and fallback not in candidates:
+            invalid[name] = f"{fallback} is not a same-peer seat on a different pool"
+        elif fallback is None and candidates:
+            invalid[name] = "name a fallback: " + ", ".join(candidates)
+    return invalid, warnings
+
+
+def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], workspace: Path, *,
+                   offline: bool = False) -> dict[str, Any]:
+    catalogs: dict[str, tuple[dict[str, frozenset[str] | None], str | None]] = {
+        peer: ({}, "offline") if offline else _installed_catalog(peer, workspace)
+        for peer, spec in SPECS.items() if spec.catalog_args
+    }
+    versions = packaged_defaults_meta()["observed_versions"]
+    installed = {peer: (None, "offline") if offline else _installed_version(peer, workspace) for peer in versions}
+    drift = {peer: {"expected": versions[peer], "installed": version}
+             for peer, (version, _) in installed.items() if version is not None and version != versions[peer]}
+    missing: dict[str, str] = {}
+    unsupported: dict[str, str] = {}
+    unknown_efforts: list[str] = []
+    for profile in profiles:
+        name = profile["profile"]
+        peer = name.partition(".")[0]
+        model, effort = _configured_binding(profile)
+        spec = SPECS.get(peer)
+        if model is None or spec is None:
+            continue
+        models = catalogs[peer][0] if peer in catalogs else {}
+        if models and model not in models:
             missing[name] = model
+            continue
+        effort = spec.profile_effort(model, effort)
+        if effort is None:
+            continue
+        allowed = models.get(model) if models else spec.supported_profile_efforts(model)
+        if allowed is None:
+            unknown_efforts.append(name)
+        elif effort not in allowed:
+            unsupported[name] = f"{model} at {effort} (supported: {', '.join(sorted(allowed)) or 'none'})"
     cutoff = datetime.now(timezone.utc) - timedelta(days=30)
     overdue: list[str] = []
     for row in stats:
         measured = _timestamp(row["last_measured_at"])
         if row["stale"] or measured is None or measured < cutoff:
             overdue.append(row["profile"])
-    return {"schema_version": "1.0", "missing_models": missing, "measurement_overdue": overdue,
-            "catalog_status": {provider: "MEASURED" if models is not None else "UNKNOWN"
-                               for provider, models in catalogs.items()}}
+    invalid_fallbacks, warnings = fallback_findings(profiles)
+    catalog_errors = {peer: failure for peer, (_, failure) in catalogs.items() if failure is not None}
+    version_errors = {peer: failure for peer, (_, failure) in installed.items() if failure is not None}
+    failed = missing or drift or unsupported or invalid_fallbacks
+    partial = catalog_errors or version_errors or unknown_efforts or warnings or overdue
+    return {"schema_version": "1.0", "status": "FAIL" if failed else "PARTIAL" if partial else "OK",
+            "missing_models": missing, "measurement_overdue": overdue,
+            "catalog_status": {peer: "MEASURED" if models else "UNKNOWN" for peer, (models, _) in catalogs.items()},
+            "catalog_failures": catalog_errors, "observed_versions": versions,
+            "installed_versions": {peer: version for peer, (version, _) in installed.items()},
+            "version_failures": version_errors, "version_drift": drift, "unsupported_efforts": unsupported,
+            "unknown_efforts": unknown_efforts, "invalid_fallbacks": invalid_fallbacks, "fallback_warnings": warnings}
 
 
 def read_receipt_measurements(db: str, ask_id: str) -> dict[str, Any]:

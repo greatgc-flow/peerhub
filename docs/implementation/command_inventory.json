@@ -1095,6 +1095,16 @@
           "takes_value": false
         },
         {
+          "default": false,
+          "dest": "offline",
+          "flags": [
+            "--offline"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": null,
           "dest": "workspace",
           "flags": [

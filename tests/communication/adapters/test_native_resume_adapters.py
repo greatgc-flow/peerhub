@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.ag import AgSpec
-from peerhub.extensions.adapters.cc import CcSpec
+from peerhub.extensions.adapters.cc import HEADLESS_NOTE, CcSpec
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.runtime_contract import RuntimeTargetError
 
@@ -82,10 +82,11 @@ def test_cc_fresh_and_resume_argv(writable):
     common = ["--model", "m-test", "--effort", "high"]
     if writable:
         common += ["--permission-mode", "acceptEdits"]
-    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose"]
-    assert spec.argv("m-test", "high", "question", writable) == prefix + common
+    prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--disable-slash-commands"]
+    tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
+    assert spec.argv("m-test", "high", "question", writable) == prefix + common + tail
     resumed = spec.argv("m-test", "high", "question", writable, "opaque.A_1:-")
-    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + common
+    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + common + tail
     assert "latest" not in resumed and "--last" not in resumed
 
 
@@ -94,7 +95,10 @@ def test_cc_fresh_and_resume_argv(writable):
 def test_cx_fresh_and_resume_argv(writable, model, effort):
     spec = CxSpec()
     common = ["-m", model, "-c", f"model_reasoning_effort={effort}"] if model else []
-    common += ["--json", "-"]
+    common += [
+        "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
+        "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
+    ]
     fresh = ["exec", "--skip-git-repo-check", "-s", "workspace-write" if writable else "read-only"]
     assert spec.argv(model, effort, "question", writable) == fresh + common
     resumed = spec.argv(model, effort, "question", writable, "opaque.A_1:-")
@@ -107,13 +111,22 @@ def test_cx_fresh_and_resume_argv(writable, model, effort):
 @pytest.mark.parametrize("model,effort", [(None, None), ("m-test", "high")])
 def test_ag_fresh_and_resume_argv(writable, model, effort):
     spec = AgSpec()
-    fresh = ["-p", "question", "--output-format", "json"]
+    fresh = ["-p", "question", "--output-format", "json", "--disable-slash-commands"]
     if model:
         fresh += ["--model", model, "--effort", effort]
     fresh += ["--mode", "accept-edits" if writable else "plan"]  # #512: read-only asks use agy's plan mode
     assert spec.argv(model, effort, "question", writable) == fresh
     assert spec.argv(model, effort, "question", writable, "opaque.A_1:-") == (
         fresh + ["--conversation", "opaque.A_1:-"])
+
+
+@pytest.mark.parametrize("session", [None, "conv-1"])
+def test_ag_stream_fresh_and_resume_argv(session):
+    expected = ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+                "--model", "m-test", "--effort", "high", "--mode", "plan"]
+    if session is not None:
+        expected += ["--conversation", session]
+    assert AgSpec.stream_argv("m-test", "high", vendor_session_id=session) == [*expected, "-p="]
 
 
 @pytest.mark.parametrize("kind,sample,source", [("cc", CC, "cc.result.session_id"), ("cx", CX, "cx.thread.started"),
@@ -129,7 +142,9 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
         return SimpleNamespace(pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result)
 
     monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
-    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
+    turn_vars = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+    env_extra = {name.lower(): "0" for name in turn_vars} if kind == "cc" else None
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"), env_extra=env_extra)
     session = adapter.create_session()
     record = SimpleNamespace(body="question")
     first = list(adapter.deliver(session, record, []))
@@ -141,7 +156,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     assert actual == expected
     assert telemetry["schema_version"] == 1
     assert telemetry["scope"] == "session_cumulative"
-    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].argv(None, None, "question", writable=(kind == "ag"))]
+    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].launch_args, *SPECS[kind].argv(None, None, "question", writable=(kind == "ag"))]
     assert adapter.can_resume is True and adapter.resumable is True
     assert SPECS[kind].can_resume is True
     assert adapter.resume_session(session) == "missing"
@@ -150,12 +165,16 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     resumed = list(adapter.deliver(session, record, []))[-1][1]
     assert resumed.pop("provider_telemetry") == telemetry
     assert resumed == expected
-    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].argv(
+    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].launch_args, *SPECS[kind].argv(
         None, None, "question", writable=(kind == "ag"), vendor_session_id="opaque.A_1:-")]
     assert invocations[-1][1]["stdin"] == (None if kind == "ag" else b"question")
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))
     assert invocations[-1][0] == invocations[0][0]
+    if kind == "cc":
+        for _, options in invocations:
+            child_env = options["env"]
+            assert {key: value for key, value in child_env.items() if key.upper() in turn_vars} == dict.fromkeys(turn_vars, "1")
 
 
 @pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX), ("ag", AG)])
@@ -198,12 +217,22 @@ def test_binding_includes_canonical_cwd_and_writable_and_version(tmp_path, kind)
 
 
 @pytest.mark.parametrize("kind", ["cc", "cx", "ag"])
-def test_resume_capability_is_static_and_controls_remain_unsupported(kind, tmp_path, monkeypatch):
-    adapter = CliRuntimeTarget(kind, tmp_path)
-    monkeypatch.setattr(adapter, "_run", lambda args, timeout: ProcessResult(
-        123, 0, f"CLI 1.2.3 {SPECS[kind].resume_flag}".encode(), b"", False, False, 0.1))
-    caps = adapter.discover()["capabilities"]
-    assert caps["resume"]["status"] == "supported"
-    assert caps["resume"]["cli_status"] == "supported"
+def test_resume_capability_is_static_and_controls_remain_unsupported(kind, monkeypatch):
+    adapter = CliRuntimeTarget(kind, Path.cwd(), command=["fake-cli"])
+    monkeypatch.setattr(common, "command_identity", lambda *_: None)
+
+    def probe(_base, args, **_kwargs):
+        if args == ["--version"]:
+            stdout = b"CLI 1.2.3"
+        else:
+            assert args == ["--help"]
+            stdout = f"usage: fake-cli {resume_option}".encode()
+        return ProcessResult(123, 0, stdout, b"", False, False, 0.1)
+
+    monkeypatch.setattr(common, "probe_cli", probe)
     assert not adapter.supports_interrupt and not adapter.supports_steer
-    assert caps["interrupt"]["status"] == caps["steer"]["status"] == "unsupported"
+    for resume_option, cli_support in ((SPECS[kind].resume_flag, "supported"), ("", "unsupported")):
+        caps = adapter.discover()["capabilities"]
+        assert caps["resume"]["status"] == "supported"
+        assert caps["resume"]["cli_status"] == cli_support
+        assert caps["interrupt"]["status"] == caps["steer"]["status"] == "unsupported"

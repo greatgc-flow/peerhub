@@ -2,7 +2,7 @@
 
 `peerhub monitor` is the human screen. AI agents read `peerhub diag --plan` once per turn (pool groups, profile cards and the load line, targeting about 2 KB).
 
-`peerhub diag --plan --json` reports the same difference as `exhaust_margin_seconds`, using the effective reset for a parent-limited pool. The plan text marks early exhaustion with `!early`.
+`peerhub diag --plan --json` reports the same difference as `exhaust_margin_seconds`, using the effective reset for a parent-limited pool. Both that field and `exhaust_before_reset` are `null` when there is no forecast to compare with the reset. The plan text marks early exhaustion with `!early`.
 
 This page is the target of the `Guide` link at the top right of `peerhub monitor` on supported terminals and of the
 `Guide:` line in snapshots and terminal frames without a Guide link, including redirected rich output. For quick offline help, use `peerhub explain monitor-states`. The alert codes `a1` through `a6` also open that lesson.
@@ -82,11 +82,11 @@ Both views include reported short windows. Compact applies `POOLS_CAP`, and a bo
 | POOL | peer and pool, for example `cc C-7D`. A child pool is indented under its parent with `└─` / `├─` (ASCII `` `- `` / `\|-`). |
 | STATE | a glyph and the state word, see below. |
 | bar | remaining quota and its even-burn tick. See [Bar glyphs](#bar-glyphs). |
-| LEFT | remaining quota displayed with one or two decimal places. Positive values below the last place show `<0.01%`. An actual zero in the sampled window shows `0.0%`. Missing values and readings from a window that has reset show `—` (ASCII `?`). A low reserve has a trailing `!`. Stale evidence has a `~Xm` badge. |
+| LEFT | remaining quota displayed with up to two decimal places and no trailing zeros. Positive values below the last place show `<0.01%`. An actual zero in the sampled window shows `0%`. Missing values and readings from a window that has reset show `—` (ASCII `?`). A low reserve has a trailing `!`. Stale evidence has a `~Xm` badge. |
 | PACE(pp) | percentage points ahead of (`+`) or behind (`-`) even burn. A trailing `!` marks the rest band. |
 | MARGIN | time from reset to forecast exhaustion. A negative duration (yellow with colour) means exhaustion is expected before reset, a positive duration means the pool is expected to last past reset, and `0` means the times coincide. Shows `—` (`?` in ASCII) when either time is unavailable. |
 | EXH/RESET | forecast time until exhaustion and time until reset. Different times that display the same way gain one unit of precision, for example `3d13h05m/3d13h40m!`. A `!` means the forecast is earlier than reset. When the displayed times still tie, the margin follows it (for example `!30s`). Either side can show `—` when unavailable (`?` in ASCII), as can a weekly pace gap. `OUT` marks a fresh zero and `past est.` marks a forecast that has already passed while measured quota remains positive. |
-| FAMILY | the family label and configured profiles using the pool, including child pools. For example, `flash: ag.effort,ag.neon +1` shows two profiles and counts one more. A child pool also shows its dependency, for example `limited by C-7D (own 26%)`. |
+| FAMILY | the family label and configured profiles using the pool, including child pools. For example, `gemini: ag.effort,ag.neon +1` shows two profiles and counts one more. A child pool also shows its dependency, for example `limited by C-7D (own 26%)`. |
 
 The gap line compares weekly parent pools with readings against `X-7D` in percentage points. It shows `—` when a
 comparison cannot be calculated, for example when the baseline reading is missing or a reading is stale.
@@ -130,6 +130,36 @@ value is the lower of the two: while `C-7D` has less left, `F-7D` shows its LEFT
 its own value in FAMILY. An aged, unknown, reset or missing parent never limits it. The same rule drives POOLS, QUOTA,
 PEERS and `peerhub diag quota`.
 
+### Reset credits and early restarts
+
+`peerhub diag --plan` shows the available reset-credit count for each supported provider account and the nearest
+available credit's expiry when reported. It shows `unknown` when the count is missing or stale. Plan JSON includes
+the stored observation and credit fields in `reset_credits`, with credit IDs hashed. Both monitor layouts and
+bare `peerhub diag` show the observed count and absolute expiry when those fields are available.
+
+In the [X-7D captures from issue #546](https://github.com/greatgc-flow/peerhub/issues/546), a Codex Full reset credit
+went from one available to zero on 2026-12-01 at 08:37 UTC. The window restarted at use, and the next reset moved
+to 2026-12-08 at 08:37 UTC. In that capture, **the next reset was the use time plus the window length**.
+On 2026-12-02 the window restarted again at 04:45 UTC, and the next reset moved to 2026-12-09 at 04:45 UTC.
+Both captures surrounding the second restart reported zero available credits, so its cause remains unexplained.
+
+The plan, bare diagnostics and both monitor layouts show the latest early restart per pool for 24 hours from its
+reported start. PeerHub compares consecutive measured captures of the same pool and source. The start must advance
+by more than 60 seconds, and the previous reset must still be more than 60 seconds away at both the restart and its
+first confirming capture. The minute accounts for reset timestamps that alternate by one displayed minute. A full
+window whose start tracks the probe clock has a rolling reset estimate. Its first use or a later full reading can
+move that estimate without establishing an early restart.
+
+`credit_used` means consecutive credit readings for the same peer and source show a drop during the bracket from
+the last pre-restart quota capture to the first post-restart capture, and the stored credit list shows a redemption:
+a credit that was `available` in the earlier reading is gone or no longer `available` in the later one while its
+expiry was still ahead. A credit that expired is not a redemption, and a count alone is not evidence. A 30-second
+allowance on each end accounts for probe ordering and clock skew. Other restarts are `unexplained`; the line says
+`zero available in both captures`, `count fell, no redemption seen`, `no credit drop` or `cause unknown`. Captures
+are compared per source, so another source reporting between two captures does not hide a restart. The
+`early_restarts` JSON entries include the previous reset, the restart and the next reset as epoch seconds, along with
+both counts when measured.
+
 ### Bar glyphs
 
 | Output | Parent pool (filled / empty) | Child pool (filled / empty) |
@@ -141,7 +171,7 @@ PEERS and `peerhub diag quota`.
 - The `|` tick marks even-burn remaining when that fact is available, including when it covers a filled cell.
 - In the rich view a parent bar draws its filled edge in eighths of a cell (`▏▎▍▌▋▊▉`), so a 24-cell bar resolves about
   half a point; the tick wins where it meets that edge. The fill takes the pace or reserve colour, the tick is bright and
-  the empty track is dim. Child rows and the plain view keep whole cells. LEFT shows up to two decimals (`12.08%`, `<0.01%`); `diag --plan` uses the same precision with unnecessary trailing zeros omitted. JSON retains the original numeric precision.
+  the empty track is dim. Child rows and the plain view keep whole cells. LEFT uses the same formatter in monitor and diagnostics. JSON retains numeric precision. The LEFT step legend lists the displayed pools that report a step, for example `LEFT step 1%: C-7D, F-7D, X-7D`. A capped child uses its parent's step. The legend wraps and appears when the LEFT column and pool notes fit.
 - POOLS and QUOTA right-align the LEFT value and left-align STATE, PACE(pp), MARGIN, EXH/RESET, and FAMILY. After the left data
   columns fit, the bar grows from 8 to 24 cells while FAMILY uses its abbreviated form. FAMILY then expands to show
   all profile IDs and inline parent-limit notes as space permits. Any remaining width grows
@@ -158,10 +188,11 @@ uses `RECENT_EXPAND` before fitting the terminal. Unbounded `--expand` shows up 
 plus the superseded asks in the read model's `SUPERSEDED_CAP` sample. A running ask stays in RUNNING.
 
 Both monitor layouts show recent outcomes under the heading. For example,
-`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.argon 93% 2/30 25k`. Per profile with finished asks in
+`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k`. Per profile with finished asks in
 the window (`RELIABILITY_WINDOW_HOURS`): usable rate, failed over finished asks (an open ask is not counted) and input
-tokens per usable reply (the input of every finished ask, failures included, with an ask lacking telemetry counted at the
-measured mean), most finished asks first. Compact cuts it at a profile boundary with `+N`; unbounded expand wraps it
+tokens per usable reply (total provider input, including reported cache reads and writes). Every finished ask contributes
+to cost, including failures. An ask lacking telemetry counts at the measured mean. The most active profiles appear first.
+Compact cuts it at a profile boundary with `+N`; unbounded expand wraps it
 so every profile shows. The definitions are those of
 `profile stats` (`OK%`). The store is read at most once a minute. Expanded entries end their first line with the ask ID,
 and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follows the list once.
@@ -196,7 +227,9 @@ normally, `!overdue` (the lease ran out), `!gone` / `×` (the caller is gone and
 `--expand` lists every field of each sampled running ask. Both layouts count running asks beyond the detail sample.
 
 Each row starts with the ask's 12-character record ID after the state flag. The RUNNING footer gives
-`peerhub monitor open ID` to print the stored prompt as a JSON string, including inline and file-backed asks.
+`peerhub monitor open ID` to print the stored prompt as a JSON string, including inline and file-backed asks. `ID` can also be
+an alert id (`alerts[].id` in `peerhub monitor --snapshot --json`, `code:ask-or-subject`, for example `a1:rec-0123456789ab`);
+it opens the alert's `ask`. A bare code such as `a1` names no single alert and returns `ask_not_found` with a hint (#544).
 An unknown ask ID returns `[ask_not_found]` and exit 1.
 Use the same global `--db PATH` when you selected the monitor store explicitly. The ID still works after the ask ends.
 A dash means the claim has no prompt record to open.
@@ -207,6 +240,8 @@ Full reads and quota probes keep their existing schedules. Scripted cycles still
 
 ## ALERTS
 
+In JSON the alerts are the top-level `alerts` list whatever `--group` selects (alerts about asks need the `activity` group).
+Each has a stable `id` (`code:ask-or-subject`), and an alert about an ask also has `ask`, the ID `monitor open` reads (#544).
 Alerts reach line 1 as `ATTN n` and are listed in the `--expand` frame under `ALERTS n`, most severe first. The window
 for an ended or overdue ask is 30 minutes.
 
@@ -217,7 +252,9 @@ for an ended or overdue ask is 30 minutes.
 | `a3` | `pool_out`: a pool has 0% left. |
 | `a4` | not used by this version (the number is kept free). |
 | `a5` | an account: `login` (logged out), `token_expired`, or (low severity) `token_expiring` within 48 hours. The expiry is the login token's, not billing. |
-| `a6` | `store`: a group could not be read; or (low severity) `facts`: the model facts need a recheck. Its reasons are `<peer>: version_drift` (the installed CLI's version differs from the one the facts were checked against, for example `cc: version_drift`) and `ag: unknown_pool` (agy reported a pool the facts do not know). The footer adds `DRIFT:cc,ag`. |
+| `a6` | `store`: a group could not be read; or (low severity) `facts`: the model facts need a recheck. Its reasons are `<peer>: version_drift` (a current cached CLI version differs from the packaged version) and `ag: unknown_pool` (agy reported a pool the facts do not know). The footer adds `DRIFT:cc,ag`. |
+
+Monitor reads the executable-keyed version cache shared with `profile check`. Missing, expired or timed-out version evidence is unknown. Run `peerhub profile check` to check the installed version when current evidence is needed.
 | `a7` | the live monitor stopped before an `ag` quota probe that would use a token; `--allow-agy-token-use` continues. |
 
 For a lease recorded on this host and in this PID namespace, PeerHub checks process identities for PID reuse. Linux
@@ -245,7 +282,7 @@ folders (`CLAUDE_CONFIG_DIR` or `~/.claude`, plus `PEERHUB_LEAD_DIRS`), joined w
 k sessions found` counts entries before the display cap (three rows in the compact frame). Columns: label (16 cells),
 state (`busy`, `?busy` = alive not confirmed, `?` unknown, `-` no session), age of the last activity, `ctx`, running
 asks, model, title. `ctx 11%` is a share of the model's maximum input, `ctx 106k` tokens with an unknown window, `ctx ?`
-unknown; `!` after the percentage means 80% or more (a mark, not an alert). The rich view draws a five-cell meter
+unknown; `!` after the percentage marks 80% or more. Both layouts show the capped percentage when a context count is too large to render. The rich view draws a five-cell meter
 (`■■□□□`, ASCII `##...`). `PEERHUB_MONITOR_TEXT=off` hides names, titles and prompts. Historical lead-session measurements used Claude Code 2.1.323 and 2.1.325 on Windows 11. See the [packaged CLI version observations](../peerhub/config_data/model-defaults.toml).
 
 ## The detail sections (`--expand`)
@@ -253,14 +290,14 @@ unknown; `!` after the percentage means 80% or more (a mark, not an alert). The 
 | Section | What it shows |
 |---|---|
 | QUOTA | the same STATE, bar, LEFT, PACE(pp), MARGIN, EXH/RESET and FAMILY as POOLS, plus AGE when it fits. The bar uses the space left after the data columns. Reset credits and evidence notes follow. |
-| PEERS | per peer: its quota, profile, session reuse, context and the account plan (display text, not billing). Up to eight peers. |
+| PEERS | up to eight sampled peer records. Provider peers show quota or billing evidence, profile, session reuse, context and account plan. Other peers show session and context details when present, or a truncation notice if the session sample was capped. |
 | EXECUTION | bridge delivery certainty (not started, may have started, started, terminal), session reuse and delivery latency. It measures delivery, not task success. |
 | SESSIONS | per peer: sessions sampled and how many were resumed (generation > 1); then the three most-used sessions (uses, then handle). The full list is in `--json`. |
 | USAGE | per peer: provider-reported tokens, sessions with and without usage, cache share; then the three heaviest sessions by provider input. |
 | CONTEXT | context occupancy; an estimate for `cc` asks says `est` and its age, and is not a live measurement. |
 
-The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The last line
-is `Coverage: complete|partial; peerhub explain <code>`.
+The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The footer
+reports `Coverage: complete` or `Coverage: partial` when scope evidence is available.
 
 QUOTA groups pools by peer. The first pool for each peer in the POOLS `use first` order sets the peer group's rank.
 Within each peer group, families follow that same order and children stay under their parents.

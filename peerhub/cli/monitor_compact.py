@@ -45,6 +45,7 @@ from peerhub.cli.monitor_quota_view import (
 )
 from peerhub.cli.monitor_recent_view import expanded_recent
 from peerhub.cli.profile_stats import usable_line, usable_lines
+from peerhub.cli.quota_format import early_restart_lines, format_reset_credits, left_step_legend
 from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
 from peerhub.cli.monitor_running_view import ask_split
 from peerhub.cli.monitor_sections import billing_summary
@@ -96,6 +97,7 @@ class CompactFrame:
     recent: list[str] | None = None  # [RECENT header, *rows]; None when there is no ended ask
     recent_short: list[str] | None = None  # --expand: the rows of `recent` (entries of two lines) as one line each
     running_hint: str = ""
+    pool_facts: list[str] = field(default_factory=lambda: list[str]())
     pool_gap: list[str] = field(default_factory=lambda: list[str]())
     pool_legend: list[str] = field(default_factory=lambda: list[str]())
     legend_yields_to_activity: bool = False
@@ -103,6 +105,8 @@ class CompactFrame:
     pools_total: int = 0
     pools_header_lines: int = 1
     pool_row_sizes: list[int] = field(default_factory=lambda: list[int]())
+    pool_row_steps: dict[int, tuple[str, str, float | None, str]] = field(
+        default_factory=lambda: dict[int, tuple[str, str, float | None, str]]())
 
 
 def fit_compact_frame(frame: CompactFrame, *, width: int, height: int | None, unicode: bool,
@@ -141,6 +145,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
     parts = {key: fitted(getattr(frame, key), (pool_width or width) if key == "pools" else width)
              for key in FRAME_SECTION_ORDER}
     pool_gap = [fit(line) for line in frame.pool_gap]
+    pool_facts = [[fit(part) for part in wrap_text(line, width)] for line in frame.pool_facts]
     pool_legend = [fit(line) for line in frame.pool_legend]
     totals = {"running": frame.running_total, "leads": frame.leads_total, "pools": frame.pools_total}
     nouns = {"running": "more", "leads": "leads", "pools": "pools"}
@@ -161,7 +166,11 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
         extra = [overflow(hidden, nouns[key], width, unicode)] if hidden > 0 and rows > 0 else []
         if key == "running" and rows and frame.running_hint:
             extra.append(fit(frame.running_hint))
-        return [*lines, *extra, *pool_gap, *pool_legend] if key == "pools" else [*lines, *extra]
+        if key == "pools":
+            steps = left_step_legend(row for index, row in frame.pool_row_steps.items() if index < rows) if pool_legend else []
+            step_lines = [fit(part) for line in steps for part in wrap_text(line, width)]
+            return [*lines, *extra, *(line for fact in pool_facts for line in fact), *pool_gap, *pool_legend, *step_lines]
+        return [*lines, *extra]
 
     def assemble() -> list[str]:
         return [verdict, *header, *(line for key in FRAME_SECTION_ORDER for line in section(key))]
@@ -202,6 +211,9 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
         if key == "pools":
             if pool_legend:
                 pool_legend.clear()
+                yield assemble()
+            while pool_facts:
+                pool_facts.pop()
                 yield assemble()
             while len(header) > 1:  # title details give way before the final pool row
                 header.pop()
@@ -372,6 +384,14 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
         if frame.recent_short:
             frame.recent_short = [*painted, *frame.recent_short]
     if "capacity" in selected_ids:
+        capacity = as_dict(as_dict(groups.get("capacity")).get("data"))
+        frame.pool_facts = early_restart_lines(dict_items(capacity.get("early_restarts")), now + elapsed)
+        if not expand:
+            frame.pool_facts.extend(
+                format_reset_credits(credit.get("peer_id"), credit.get("available_count"),
+                                     credit.get("nearest_expires_at"), credit.get("state"))
+                for credit in dict_items(capacity.get("reset_credits"))
+            )
         profile_urls = as_dict(payload.get("_profile_urls"))
         if ordered_pools(rows, pending=True):
             frame.pool_gap = pool_gap(rows, width, unicode)
@@ -383,7 +403,7 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
                 frame.pool_legend = [paint_text(guide, RICH_SGR["dim"]) if paint else guide]
             else:
                 frame.pool_legend = wrap_text(POOL_LEGEND, width)
-            frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes, notes = pool_section(
+            frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes, notes, frame.pool_row_steps = pool_section(
                 rows, pool_width or width, unicode, keep, rich=rich, paint=paint, expand=expand,
                 guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
             if not notes:  # fixed text yields its place with the static columns (POOL_WIDTH_PRIORITY)

@@ -7,31 +7,54 @@ it must stay importable when the first-party extensions are disabled (core-only 
 from __future__ import annotations
 
 import math
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 
 LOW_QUOTA_FRACTION = 0.10  # a pool with this fraction left or less is LOW in the monitor and diag (one source)
 QUOTA_TTL_SECONDS = 300  # a quota reading is STALE (gray) at this age; the monitor refreshes before it, see MONITOR_REFRESH_LEAD_SECONDS
 PLAN_SPEND_PACE_PT = 10.0  # spend at or below the negative threshold
 PLAN_REST_PACE_PT = 20.0  # rest strictly above the positive threshold
 PLAN_MIN_CLASS_SAMPLES = 5  # finished asks of one class before displaying its usable rate
-PACE_BAND_ROUNDING_DIGITS = 9  # suppress floating-point noise in band comparisons only
 QUOTA_PERCENT_DECIMALS = 2  # displayed reserve precision, never used for calculations
+WHOLE_PERCENT_STEP = 0.01  # provider resolution expressed as a fraction
 PACE_DECIMALS = 2  # displayed PACE digits: one step is ~10 min of a 7-day window (one digit was ~1h41m)
 
 
-def format_quota_percent(fraction: float, *, decimals: int = QUOTA_PERCENT_DECIMALS, min_decimals: int = 0) -> str:
+class PaceValue(float):
+    """A PACE (percentage points) that keeps its exact decimal. JSON sees the float; every decision and every display
+    (plan action, PACE band, `format_pace`) reads `.exact`, so a value one step inside a threshold is never moved across
+    it, and what is printed never contradicts what was decided."""
+
+    exact: Decimal
+
+    def __new__(cls, exact: Decimal) -> PaceValue:
+        value = super().__new__(cls, exact)
+        value.exact = exact
+        return value
+
+
+def format_left_percent(fraction: float) -> str:
     """Compact display only: preserve a positive reserve below the last visible place."""
+    if fraction == 0:
+        return "0%"
     percent = fraction * 100
-    step = 10 ** -decimals
+    step = 10 ** -QUOTA_PERCENT_DECIMALS
     if 0 < percent < step:
-        return f"<{step:.{decimals}f}%"
-    whole, _, tail = f"{percent:.{decimals}f}".partition(".")
-    tail = tail.rstrip("0").ljust(min_decimals, "0")
-    return f"{whole}.{tail}%" if tail else f"{whole}%"
+        return f"<{step:.{QUOTA_PERCENT_DECIMALS}f}%"
+    return f"{percent:.{QUOTA_PERCENT_DECIMALS}f}".rstrip("0").rstrip(".") + "%"
 
 
 def format_pace(pace: float) -> str:
-    """Signed PACE text in percentage points; exact zero after rounding reads unsigned."""
-    return f"{pace:+.{PACE_DECIMALS}f}" if round(pace, PACE_DECIMALS) else f"{0:.{PACE_DECIMALS}f}"
+    """Signed PACE text in percentage points, to the nearest hundredth but never on the other side of a plan threshold
+    than the value itself (-9.996 is `hold`, so it reads -9.99, not -10.00); zero after rounding reads unsigned."""
+    exact = pace.exact if isinstance(pace, PaceValue) else Decimal(repr(float(pace)))
+    unit = Decimal(1).scaleb(-PACE_DECIMALS)
+    shown = exact.quantize(unit, rounding=ROUND_HALF_UP)
+    spend, rest = Decimal(repr(PLAN_SPEND_PACE_PT)), Decimal(repr(PLAN_REST_PACE_PT))
+    if exact > -spend and shown <= -spend:
+        shown = exact.quantize(unit, rounding=ROUND_DOWN)
+    elif exact > rest and shown <= rest:
+        shown = exact.quantize(unit, rounding=ROUND_UP)
+    return f"{shown:+.{PACE_DECIMALS}f}" if shown else f"{0:.{PACE_DECIMALS}f}"
 
 
 def format_duration(seconds: float, *, extra_unit: bool = False) -> str:

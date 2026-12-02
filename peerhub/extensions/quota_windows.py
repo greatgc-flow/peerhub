@@ -26,7 +26,7 @@ def parse_window(pool_ref: str) -> tuple[int, str]:
     return (UNKNOWN_WINDOW_SECONDS, token)
 
 
-FAMILIES = {"G": "flash", "A": "argon", "3P": "claude-via-ag", "C": "claude",
+FAMILIES = {"G": "gemini", "A": "argon", "3P": "claude-via-ag", "C": "claude",
             "F": "fable", "X": "codex"}
 
 

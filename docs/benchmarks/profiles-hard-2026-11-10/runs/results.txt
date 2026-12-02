@@ -33,3 +33,4 @@ ag-neon-high SCORE 100/100
 ag-neon-xhigh SCORE 100/100 (383s)
 ag-carbon-medium 368s SCORE 100/100 (2026-11-29, agy 1.5.20)
 ag-carbon-high 389s SCORE 100/100 (2026-11-29, agy 1.5.20)
+ag-hydrogen-high-r2 ~60s SCORE 100/100 (2026-12-02, agy 1.5.21; one run)

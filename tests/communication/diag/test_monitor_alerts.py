@@ -35,8 +35,9 @@ def test_window_constant():
 
 def test_alert_shape():
     (alert,) = alerts(asks=[ask("run", "gone-one", alive=False)])
-    assert alert == {"code": "a2", "kind": "gone", "subject": "cx.standard gone-one", "age_s": 41.0, "severity": "high"}
-    assert list(alert) == ["code", "kind", "subject", "age_s", "severity"]
+    assert alert == {"code": "a2", "kind": "gone", "subject": "cx.standard gone-one", "age_s": 41.0, "severity": "high",
+                     "id": "a2:cx.standard gone-one"}  # #544: the id is `code:ask-or-subject`; `ask` appears when the row has one
+    assert list(alert) == ["code", "kind", "subject", "age_s", "severity", "id"]
 
 
 def test_every_rule_in_order():
@@ -384,7 +385,7 @@ def test_a_store_that_never_had_a_quota_refresh_is_not_a_store_failure(tmp_path,
     assert out["errors"] == {} and out["status"] == "OK"
     if "capacity" in groups:
         assert out["groups"]["capacity"] == {
-            "status": "OK", "data": {"observations": [], "reset_credits": [], "sample_size": 0, "truncated": False},
+            "status": "OK", "data": {"observations": [], "reset_credits": [], "early_restarts": [], "sample_size": 0, "truncated": False},
             "coverage": {"read": "complete", "sample_size": 0, "truncated": False, "reason": None}}
     assert out["groups"]["activity"]["status"] == "OK" and len(out["groups"]["activity"]["data"]["asks"]) == 1
     assert out["min_quota"] is None

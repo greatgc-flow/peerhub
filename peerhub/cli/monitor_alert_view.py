@@ -37,7 +37,7 @@ def frame_alerts(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """The read model's alerts plus the agy token-use stop, which only the live monitor knows (before the low ones)."""
     alerts = dict_items(payload.get("alerts"))
     if "STOPPED" in str(payload.get("refresh_state") or ""):
-        stop: dict[str, Any] = {"code": "a7", "kind": "agy stop", "subject": "next: --allow-agy-token-use to continue",
+        stop: dict[str, Any] = {"id": "a7:agy stop", "code": "a7", "kind": "agy stop", "subject": "next: --allow-agy-token-use to continue",
                                 "age_s": None, "severity": "high"}
         at = next((i for i, item in enumerate(alerts) if item.get("severity") != "high"), len(alerts))
         alerts = [*alerts[:at], stop, *alerts[at:]]

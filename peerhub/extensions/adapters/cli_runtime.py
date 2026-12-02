@@ -21,10 +21,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
-from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry
+from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
-from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, ProcessResult,
+from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
                                                  SpawnFailure, WorkerStartFailure, check_argv)
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -111,7 +110,8 @@ class CliRuntimeTarget:
         self._env_unset = unset
         merged = {**self._parent_env, **self._env_extra}
         self._child_env: dict[str, str] | None = (
-            None if account is not None else {name: value for name, value in merged.items() if name.upper() not in unset})
+            None if account is not None else common.launch_environment(
+                self._spec, {name: value for name, value in merged.items() if name.upper() not in unset}))
         self.env_scrubbed: list[str] = []
         self._san = Sanitizer(secrets=[*env_secrets(merged), *self._extra_secrets])
         self.evidence: deque[dict[str, Any]] = deque(maxlen=100)  # sanitized and bounded
@@ -133,8 +133,8 @@ class CliRuntimeTarget:
         self.env_scrubbed = scrub_names(self._parent_env, snapshot.provider)
         removed = {name.upper() for name in scrub_names(merged, snapshot.provider)} | self._env_unset
         # Normalize the root variable's spelling so mixed-case keys cannot win.
-        self._child_env = {name: value for name, value in merged.items()
-                           if name.upper() not in removed and name.upper() != root_var}
+        self._child_env = common.launch_environment(self._spec, {name: value for name, value in merged.items()
+                                                                 if name.upper() not in removed and name.upper() != root_var})
         self._child_env[root_var] = str(snapshot.root_realpath)
         self._san = Sanitizer(secrets=[*env_secrets(self._parent_env), *env_secrets(merged),
                                       *self._extra_secrets, *path_secrets(str(snapshot.root_realpath))])
@@ -151,7 +151,7 @@ class CliRuntimeTarget:
         return metadata
 
     def _ag_transport_decision(self, *, renew: Callable[[], None] | None = None) -> ag_transport.AgTransport:
-        return ag_transport.select_transport(self._base, self._env, self._workspace, self._spec.binary, renew=renew)
+        return ag_transport.select_transport(self._launch_base, self._env, self._workspace, self._spec.binary, renew=renew)
 
     @property
     def can_resume(self) -> bool:
@@ -169,11 +169,10 @@ class CliRuntimeTarget:
     def _base(self) -> list[str] | None:
         return list(self._command) if self._command is not None else registry.resolve_binary(self._spec)
 
-    def _run(self, args: list[str], timeout_s: float) -> ProcessResult:
+    def _launch_base(self) -> list[str] | None:
+        """The command every launch starts with: the binary and its launch arguments (R-cli-no-self-update)."""
         base = self._base()
-        if base is None:
-            raise SpawnFailure(common.executable_not_found(self._spec.binary))
-        return common.probe_cli(base, args, env=self._env, cwd=self._workspace, timeout_s=timeout_s, max_bytes=self._max_bytes)
+        return None if base is None else [*base, *self._spec.launch_args]
 
     def validate_execution_policy(self) -> None:
         """Fail closed before execution when the provider CLI cannot honour the requested write policy.
@@ -190,24 +189,33 @@ class CliRuntimeTarget:
         info: dict[str, Any] = {"provider": self.runtime_kind, "observed_at": _now(), "available": False, "version": None,
                                 "version_line": None, "reason": None}
         try:
-            r = self._run(["--version"], timeout_s)
+            base = self._base()
+            if base is None:
+                raise SpawnFailure(common.executable_not_found(self._spec.binary))
+            if not os.path.isdir(self._workspace):
+                raise SpawnFailure(common.WORKSPACE_NOT_A_DIRECTORY)
+            env = self._env
+            launch = [*base, *self._spec.launch_args]
+            observed = common.cached_cli_version(
+                base, env, lambda: common.run_version_probe(launch, env=env, cwd=self._workspace, timeout_s=timeout_s,
+                                                            max_bytes=self._max_bytes, san=self._san),
+                wait_s=timeout_s)
         except SpawnFailure as e:
             info["reason"] = self._san.clean(f"cannot spawn: {e}", common.EXCERPT_CHARS)
             info["capabilities"] = {c: {"status": "unavailable", "source": "discovery", "reason": "provider CLI not available"}
                                     for c in ("resume", *caps)}
             self._note("discover", available=False)
             return info
-        first = common.provider_excerpt(r.stdout or r.stderr, self._san, 120).strip().splitlines()[:1]
-        line = first[0] if first else ""
-        m = common.VERSION_RE.search(line)
-        ok = r.returncode == 0 and not r.timed_out
-        info.update(available=ok, version=m.group(0) if m else None, version_line=line or None)
+        line = self._san.clean(observed.line) if observed.line is not None else None
+        version = self._san.clean(observed.version) if observed.version is not None else None
+        ok = observed.failure is None
+        info.update(available=ok, version=version if version == observed.version else None, version_line=line)
         if not ok:
-            info["reason"] = "timeout" if r.timed_out else f"--version exit {r.returncode}"
+            info["reason"] = "timeout" if observed.failure in common.PROBE_TIMEOUT_FLAGS else f"--version {observed.failure}"
         cli_resume = "unavailable"
         if ok:
             try:
-                h = self._run(["--help"], timeout_s)
+                h = common.probe_cli(launch, ["--help"], env=env, cwd=self._workspace, timeout_s=timeout_s, max_bytes=self._max_bytes)
                 cli_resume = "supported" if h.returncode == 0 and self._spec.resume_flag in (h.stdout + h.stderr).decode("utf-8", "replace") else "unsupported"
             except SpawnFailure:
                 cli_resume = "unavailable"
@@ -322,8 +330,8 @@ class CliRuntimeTarget:
                                 f"(catch-up history is never truncated silently; lower the catch-up budget)")
         san = self._san.with_prompt(prompt)
         if not Path(self._workspace).is_dir():
-            raise PrespawnError("workspace is not a directory")
-        base = self._base()
+            raise PrespawnError(common.WORKSPACE_NOT_A_DIRECTORY)
+        base = self._launch_base()
         if base is None:
             raise PrespawnError(common.executable_not_found(self._spec.binary))
         with self._active_lock:
@@ -343,7 +351,7 @@ class CliRuntimeTarget:
         except ValueError as e:
             raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
 
-        parser = IncrementalEventParser(self.runtime_kind, max_bytes=self._max_bytes)
+        parser = IncrementalEventParser(self.runtime_kind, max_bytes=self._max_bytes, spec=self._spec)
         proc: BoundedProcess | None = None
 
         def mark_display_truncated() -> None:
@@ -374,7 +382,8 @@ class CliRuntimeTarget:
                 display.mark_truncated()
 
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
-        peer_env = {**self._env, PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")}
+        peer_env = common.launch_environment(self._spec, self._env, model_turn=True)
+        peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
         proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
                               env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
                               silence_timeout_s=self._silence_timeout_s,
@@ -441,29 +450,38 @@ class CliRuntimeTarget:
                    termination_confirmed=res.termination_confirmed,
                    duration_s=round(res.duration_s, 3))
 
+        # #545: every uncertain or failed end after a background request names it (the request is the evidence)
+        background = f" ({self._spec.background_cause})" if parser.background_task and self._spec.background_cause else ""
         if res.aborted:
-            raise RuntimeTargetError(f"{self.runtime_kind} delivery aborted by termination request",
+            raise RuntimeTargetError(f"{self.runtime_kind} delivery aborted by termination request{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.silence_timed_out:
-            raise RuntimeTargetError(f"{self.runtime_kind} produced no stdout/stderr for {self._silence_timeout_s} seconds; process killed",
+            raise RuntimeTargetError(f"{self.runtime_kind} produced no stdout/stderr for {self._silence_timeout_s} seconds; process killed{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.timed_out:
-            yield ("timeout", self._timeout_s, res.termination_confirmed)
+            if background:  # a fourth element carries the cause to the bridge's uncertain result
+                yield ("timeout", self._timeout_s, res.termination_confirmed,
+                       f"{self.runtime_kind} timed out after {self._timeout_s} seconds{background}")
+            else:
+                yield ("timeout", self._timeout_s, res.termination_confirmed)
             return
         if res.drain_timed_out:
-            raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate",
+            raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.parser_failed or parser.parser_failed:
-            raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate",
+            raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
         if not stream and stdin_payload is not None and res.stdin_state != "complete":
             raise RuntimeTargetError(
                 f"{self.runtime_kind} stdin write incomplete ({res.stdin_state}, "
-                f"{res.stdin_bytes_written}/{len(stdin_payload)})",
+                f"{res.stdin_bytes_written}/{len(stdin_payload)}){background}",
                 termination_confirmed=res.termination_confirmed)
         raw_text = res.stdout.decode("utf-8", "replace")
-        # #503: a validated ag stream that hit a quota before any tool step is a refusal, not an uncertain run.
-        refusal: dict[str, Any] | None = ag.quota_refusal_before_work(res, san) if stream else None
+        # #536: a launch the provider refused before any work; #503: a validated ag stream that hit
+        # a quota before any tool step. Either is a refusal, not an uncertain run.
+        refusal: dict[str, Any] | None = self._spec.refusal_before_work(res, self._model)
+        if refusal is None and stream:
+            refusal = ag.quota_refusal_before_work(res, san)
         stdout_text, stream_validation = (raw_text, None) if refusal is not None else (
             ag.stream_stdout(res, san, len(stdin_payload or b"")) if stream else (raw_text, None))
         if refusal is None and (not parser.has_tool_calls and not parser.has_success
@@ -487,12 +505,13 @@ class CliRuntimeTarget:
             return
 
         if res.returncode != 0:
-            excerpt = common.provider_excerpt(res.stderr or res.stdout, san)
+            excerpt = common.provider_excerpt(self._spec.exit_excerpt_source(res), san)
+            cause = self._spec.stop_cause(parser.terminal_error_summary or "") or self._spec.stop_cause(excerpt)
             if parser.terminal_error_summary:
-                term_err = san.clean(parser.terminal_error_summary, 200)
+                term_err = common.provider_text(parser.terminal_error_summary, san, common.TERMINAL_SUMMARY_CHARS)
                 if term_err and term_err not in excerpt:
-                    excerpt = san.clean(f"{term_err} | {excerpt}" if excerpt else term_err, common.EXCERPT_CHARS)
-            raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}: " + excerpt,
+                    excerpt = common.provider_text(f"{term_err} | {excerpt}" if excerpt else term_err, san, common.EXCERPT_CHARS)
+            raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}{f' ({cause})' if cause else ''}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed)
         try:
             if res.stdout_truncated or parser.truncated or parser.oversized_count > 0:
@@ -506,10 +525,14 @@ class CliRuntimeTarget:
         except ValueError as e:
             err_msg = str(e)
             if parser.terminal_error_summary:
-                term_err = san.clean(parser.terminal_error_summary, 200)
+                term_err = common.provider_text(parser.terminal_error_summary, san, common.TERMINAL_SUMMARY_CHARS)
+                cause = self._spec.stop_cause(parser.terminal_error_summary)
+                if cause:  # a transport break or a content stop is a precise cause, not unparseable output
+                    raise RuntimeTargetError(common.provider_text(f"{self.runtime_kind} stopped: {cause} (provider text: {term_err}){background}",
+                                                                  san, common.EXCERPT_CHARS)) from e
                 if term_err and term_err not in err_msg:
                     err_msg = f"{err_msg} ({term_err})"
-            raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}", common.EXCERPT_CHARS)) from e
+            raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}{background}", common.EXCERPT_CHARS)) from e
         cleaned_response = self._san.clean(text)
         payload: dict[str, Any] = {"response": cleaned_response}  # secrets redacted; the prompt may legitimately be quoted
         if self._account is not None:
@@ -553,7 +576,5 @@ class CliRuntimeTarget:
             payload["provider_telemetry"] = unknown_usage(stream_validation["reason"])
             payload["ag_stream_validation"] = stream_validation
         if vendor_session_id is not None:
-            source = {"cc": "cc.result.session_id", "cx": "cx.thread.started",
-                      "ag": "ag.conversation_id"}[self.runtime_kind]
-            payload["vendor_session"] = {"id": vendor_session_id, "source": source}
+            payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
         yield ("terminal", payload)

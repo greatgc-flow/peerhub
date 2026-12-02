@@ -1,6 +1,10 @@
+import json
+import os
 import shutil
 import subprocess
 import sys
+import time
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -25,22 +29,23 @@ def test_provider_discovery_stub_leaves_system_executable_lookup_available():
     assert shutil.which(sys.executable) is not None
 
 
-def test_version_cache_uses_executable_and_script_identity_and_retries_failures(monkeypatch):
-    from types import SimpleNamespace
-
+def test_version_cache_uses_script_identity_and_retries_only_after_timeout_backoff(monkeypatch, tmp_path):
     from peerhub.extensions import quota_capture, quota_probes
+    from peerhub.extensions.adapters import CliRuntimeTarget, common as adapter_common
 
-    cmd = [sys.executable, __file__]
-    clock = 100.0
+    first, second = (tmp_path / name for name in ("first.py", "second.py"))
+    first.touch()
+    second.touch()
+    cmd = [sys.executable, str(first)]
     output = "codex-cli 1.2.3"
     calls = []
 
     def probe(command, **options):
         calls.append(command)
+        if output is None:
+            raise subprocess.TimeoutExpired(command, options["timeout"], output="codex-cli 8.8.8")
         return subprocess.CompletedProcess(command, 0, output, "")
 
-    monkeypatch.setattr(quota_capture, "_VERSION_CACHE", {})
-    monkeypatch.setattr(quota_capture, "time", SimpleNamespace(monotonic=lambda: clock))
     monkeypatch.setattr(quota_probes, "real_command", lambda *a: cmd)
     monkeypatch.setattr(quota_probes, "run_text_probe", probe)
 
@@ -48,26 +53,44 @@ def test_version_cache_uses_executable_and_script_identity_and_retries_failures(
         return quota_capture._probe_cli_version("cx", None)
 
     assert version() == version() == "1.2.3"
-    assert calls == [[*cmd, "--version"]]
-    cmd = [sys.executable, common.__file__]
+    launch = ["-c", "check_for_update_on_startup=false"]
+    assert calls == [[*cmd, *launch, "--version"]]
+    cmd = [sys.executable, str(second)]
     output = "codex-cli 2.3.4"
-    assert version() == "2.3.4" and calls[-1] == [*cmd, "--version"]
-    clock += quota_capture.VERSION_CACHE_MAX_AGE_SECONDS
-    output = "version unavailable"
+    assert version() == "2.3.4" and calls[-1] == [*cmd, *launch, "--version"]
+
+    identity = adapter_common.command_identity(cmd, os.environ)
+    assert identity is not None
+    cache_file = adapter_common.probe_cache_path("cli-version-v1", identity, os.environ)
+    expired = time.time() - adapter_common.VERSION_CACHE_MAX_AGE_SECONDS - 1
+    os.utime(cache_file, (expired, expired))
+    output = None
     assert version() is None
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+        "failure": "timed_out", "timeout_s": quota_capture.VERSION_PROBE_TIMEOUT_SECONDS,
+    }
+
     output = "codex-cli 3.4.5"
+    assert version() is None
+    assert len(calls) == 3
+    monkeypatch.setattr(adapter_common, "probe_cli", lambda *args, **kwargs: pytest.fail("discovery re-probed during back-off"))
+    discovered = CliRuntimeTarget("cx", tmp_path, command=cmd).discover()
+    assert (discovered["available"], discovered["version"], discovered["reason"]) == (False, None, "timeout")
+
+    expired = time.time() - adapter_common.VERSION_PROBE_BACKOFF_SECONDS - 1
+    os.utime(cache_file, (expired, expired))
     assert version() == version() == "3.4.5"
     assert len(calls) == 4
 
 
 def test_command_identity_rejects_invalid_paths(monkeypatch):
-    from peerhub.extensions import quota_capture
+    from peerhub.extensions.adapters import common as adapter_common
 
     def invalid_path(*args, **kwargs):
         raise ValueError("invalid path")
 
     monkeypatch.setattr(Path, "resolve", invalid_path)
-    assert quota_capture._command_identity([sys.executable]) is None
+    assert adapter_common.command_identity([sys.executable], {}) is None
 
 
 def test_version_probe_handles_discovery_and_subprocess_errors(monkeypatch):
@@ -277,13 +300,13 @@ def test_monitor_keeps_last_good_cc_pools_after_usage_timeout(tmp_path, monkeypa
     assert any(row["reason"] == "claude_usage_timeout" for row in rows)
     for view in ("plain", "rich"):
         compact = render_grouped_frame(frame, view=view, width=120, height=30)
-        assert "quota age 30s" in compact and "60.0%" in next(line for line in compact.splitlines() if "C-7D" in line)
+        assert "quota age 30s" in compact and "60%" in next(line for line in compact.splitlines() if "C-7D" in line)
         # #374: the AGE column and 5-hour rows that do not bind are --expand only
         text = render_grouped_frame(frame, view=view, width=120, height=30, expand=True)
         assert "AGE" in text
         lines = text.splitlines()
         table = next(i for i, line in enumerate(lines) if "QUOTA [" in line)  # the details table (rich: below POOLS)
-        for pool, percent in (("C-5H", "75.0%"), ("C-7D", "60.0%")):
+        for pool, percent in (("C-5H", "75%"), ("C-7D", "60%")):
             line = next(line for line in lines[table:] if pool in line and percent in line)  # tree rows show the peer label on their first row only
             assert percent in line and "30s" in line
 
@@ -323,12 +346,16 @@ def test_poll_claude_usage_unparseable_output_fail_closed(monkeypatch):
     assert obs.evidence.value is None
     assert obs.extra["reason"] == "claude_usage_unparseable"
 
-def test_poll_claude_usage_success_parsing(monkeypatch):
+@pytest.mark.parametrize("used,step,remaining", [
+    ("50", 0.01, 0.5), ("50.0", None, 0.5), ("17", 0.01, 0.83),
+    ("99.9999999999999999", None, 1e-18),
+])
+def test_poll_claude_usage_success_parsing(monkeypatch, used, step, remaining):
     class FakeProc:
         pid = 9999
         returncode = 0  # a successful /usage run (ABSENT is only inferred from one)
         def communicate(self, timeout=None):
-            return ("Current session: 50% used resets 12:00pm\n", "")
+            return (f"Current session: {used}% used resets 12:00pm\n", "")
 
     def fake_popen(*args, **kwargs):
         return FakeProc()
@@ -350,7 +377,9 @@ def test_poll_claude_usage_success_parsing(monkeypatch):
     obs = res[0]
     assert obs.evidence.state == EvidenceState.MEASURED
     assert obs.evidence.value.quota_pool_scope == "C-5H"
-    assert obs.evidence.value.used_fraction == 0.5
+    assert obs.evidence.value.used_fraction == float(used) / 100
+    assert obs.evidence.value.remaining_fraction == remaining
+    assert obs.evidence.value.remaining_step == step
 
 def test_poll_codex_usage_timeout_fail_closed(monkeypatch):
     import time
@@ -426,8 +455,13 @@ def test_poll_codex_usage_malformed_response(monkeypatch):
     assert obs.evidence.state == EvidenceState.ERROR
     assert obs.evidence.value is None
 
-@pytest.mark.parametrize("used", [100, None, "NaN", -1, 101])
-def test_poll_codex_usage_success_parsing(monkeypatch, used):
+@pytest.mark.parametrize("used,remaining", [
+    (100, 0), (100.0, 0), ("100", 0), (17, 0.83),
+    ("99.9999999999999999", 1e-18),
+    pytest.param(Decimal("99.9999999999999999"), 1e-18, id="decimal-json-number"),
+    (None, None), ("NaN", None), (-1, None), (101, None),
+])
+def test_poll_codex_usage_success_parsing(monkeypatch, used, remaining):
     # Shape captured from a real `codex app-server` response: primary/
     # secondary live nested under "rateLimits", not on the result envelope
     # directly (a prior version of this poller read them off the envelope
@@ -440,11 +474,14 @@ def test_poll_codex_usage_success_parsing(monkeypatch, used):
             # either way, which is why that test still passes for ERROR).
             quota = {"windowDurationMins": 10080, "resetsAt": 1787200158}
             if used is not None:
-                quota["usedPercent"] = used
+                quota["usedPercent"] = str(used) if isinstance(used, Decimal) else used
+            result = json.dumps({"id": 1, "result": {"rateLimits": {"limitId": "codex", "primary": quota,
+                                                                 "secondary": None}, "rateLimitsByLimitId": {}}})
+            if isinstance(used, Decimal):
+                result = result.replace(json.dumps(str(used)), str(used))
             self.lines = [
                 '{"id": 0, "result": {"codexHome": "/whatever"}}\n',
-                json.dumps({"id": 1, "result": {"rateLimits": {"limitId": "codex", "primary": quota,
-                                      "secondary": None}, "rateLimitsByLimitId": {}}}) + "\n",
+                result + "\n",
                 "",
             ]
         def readline(self):
@@ -477,14 +514,17 @@ def test_poll_codex_usage_success_parsing(monkeypatch, used):
     res = [r for r in poll_codex_usage(ids, "inst-1", "prof-1", deadline_sec=1.0) if hasattr(r, "evidence")]  # reset credits: test_reset_credits.py
 
     # A malformed window never yields ABSENT; a complete 7d-only response also records X-5H as not reported (X1).
-    assert len(res) == (2 if used == 100 else 1)
+    valid = remaining is not None
+    assert len(res) == (2 if valid else 1)
     obs = res[0]
-    if used != 100:
+    if not valid:
         assert obs.evidence.state == EvidenceState.UNKNOWN and obs.evidence.value is None
         return
     assert obs.evidence.state == EvidenceState.MEASURED
     assert obs.evidence.value.quota_pool_scope == "X-7D"
-    assert obs.evidence.value.used_fraction == 1.0
+    assert obs.evidence.value.used_fraction == float(used) / 100
+    assert obs.evidence.value.remaining_fraction == remaining
+    assert obs.evidence.value.remaining_step == (0.01 if type(used) is int else None)
     assert obs.evidence.value.resets_at == 1787200158
     assert res[1].evidence.state == EvidenceState.ABSENT and res[1].extra["pool_scope"] == "X-5H"
 
@@ -527,6 +567,32 @@ def test_poll_codex_usage_records_unreported_5h_pool_as_absent_with_plan(monkeyp
     absent = res[1]
     assert absent.evidence.value is None and absent.evidence.freshness_ttl == res[0].evidence.freshness_ttl
     assert absent.extra == {"pool_scope": "X-5H", "reason": "not reported by provider; plan=prolite"}
+
+
+def test_codex_step_legend_lists_only_the_integer_window(monkeypatch):
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from peerhub.cli.view import render_plan
+    from tests.communication.diag.test_diag_plan_339 import HOUR, NOW, _item, _report
+    from tests.communication.diag.test_monitor_pool_health import frame
+
+    quota = _poll_cx(monkeypatch, {
+        "primary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": NOW + 150 * HOUR},
+        "secondary": {"usedPercent": 12.5, "windowDurationMins": 300, "resetsAt": NOW + 2 * HOUR},
+    })
+    rows = []
+    for reading in quota:
+        value = reading.evidence.value
+        span = value.resets_at - value.window_started_at
+        row = _item("cx", value.quota_pool_scope, value.remaining_fraction,
+                    span=span, elapsed=NOW - value.window_started_at)
+        if value.remaining_step is not None:
+            row["payload"]["remaining_step"] = value.remaining_step
+        rows.append(row)
+    plan = render_plan(_report(*rows), width=120)
+    monitor = render_grouped_frame(frame(*rows), view="plain", width=120, expand=True)
+    for text in (plan, monitor):
+        assert "X-5H" in text and "87.5%" in text and "60%" in text
+        assert [line for line in text.splitlines() if line.startswith("LEFT step")] == ["LEFT step 1%: X-7D"]
 
 
 def test_poll_codex_usage_absent_plan_is_sanitised_and_defaults_to_unknown(monkeypatch):
@@ -1300,6 +1366,7 @@ def test_poll_agy_usage_with_fixture_measures_all_five_pools_without_drift(monke
     assert set(pools.keys()) == {"G-5H", "G-7D", "3P-5H", "3P-7D", "A-7D"}
     for pool_id, obs in pools.items():
         assert obs.evidence.state == EvidenceState.MEASURED
+        assert obs.evidence.value.remaining_step is None
         assert "unknown_pools" not in obs.extra
 
 

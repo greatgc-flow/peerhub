@@ -70,7 +70,7 @@ def test_every_list_that_names_ca_and_oa_names_ga(capsys):
     assert seen >= 30  # the files of design 8 are among them (the next assertions name each one)
     from peerhub.cli.explain_cmd import run_explain_cli
     from peerhub.core import peer_kinds
-    from peerhub.extensions import batch, bridge_ledger, session_receipts, usage_normalization
+    from peerhub.extensions import bridge_ledger, session_receipts, usage_normalization
 
     usage_contract = usage_normalization.PROVIDER_USAGE_CONTRACT
     assert set(usage_contract) == set(BUILTIN_PEER_KINDS)
@@ -83,7 +83,6 @@ def test_every_list_that_names_ca_and_oa_names_ga(capsys):
     api_kinds = ", ".join(json.dumps(kind) for kind in API_KINDS)
     ledger_source = Path(bridge_ledger.__file__).read_text(encoding="utf-8")
     assert f"runtime_kind\"] in ({api_kinds})" in ledger_source
-    assert api_kinds in Path(batch.__file__).read_text(encoding="utf-8")
     assert peer_kinds.ALIASES["ga"] == "ga" and usage_normalization.REPORTED_FIELDS["ga"] == {"input_tokens", "output_tokens"}
     for name in ("cli/ask_cmd.py", "cli/recovery.py", "extensions/ask.py", "config_data/lessons.toml"):
         text = (REPO / "peerhub" / name).read_text(encoding="utf-8")
@@ -272,8 +271,7 @@ def test_a_failed_peer_lookup_names_no_stream_and_keeps_the_reported_error(tmp_p
 
 
 def test_packaged_api_profiles_have_their_tiers_a_card_and_no_pool():
-    """ca and oa have three tiers; ga has no deep profile (#381: gemini-4-hydrogen gets no profile yet, and
-    gemini-4-argon had no quota for the measured key), so a stronger Gemini model goes by --model."""
+    """ca and oa have three tiers. ga uses --model for stronger Gemini models (#381)."""
     tiers = {kind: cls.profile_tiers for kind, cls in api.API_TARGETS.items()}  # pyright: ignore[reportAttributeAccessIssue]
     assert tiers == {"ca": ("standard", "effort", "deepthink"), "oa": ("standard", "effort", "deepthink"), "ga": ("standard", "effort")}
     assert sorted(API_PROFILES) == sorted(f"{kind}.{tier}" for kind in API_KINDS for tier in tiers[kind])
@@ -289,7 +287,7 @@ def test_packaged_api_profiles_have_their_tiers_a_card_and_no_pool():
         assert models[kind].fullmatch(profile["model"]), pid
         assert "pools" not in profile and "pools_source" not in profile, pid
         assert f"inline the text; {kind} reads no file" in profile["use_for"], pid
-        assert profile["evidence"] == (["#381"] if kind == "ga" else ["#378"]), pid
+        assert ("#381" if kind == "ga" else "#378") in profile["evidence"], pid
     assert {pid: API_PROFILES[pid]["model"] for pid in API_PROFILES if pid.startswith("ga.")} == {
         "ga.standard": "gemini-3.5-flash-lite", "ga.effort": "gemini-3.6-flash"}  # 3.6: it answered 4 of 4 calls (#381)
     effort = API_PROFILES["ga.effort"]
@@ -356,14 +354,15 @@ def test_quota_refresh_has_no_probe_for_an_api_peer(tmp_path):
 
 def test_batch_accepts_api_peers_refuses_writable_and_classifies_incomplete_replies(tmp_path):
     from peerhub.extensions import batch
+    from peerhub.extensions.ask import provider_traits
     from peerhub.core.peer_kinds import ALIASES
 
     task = batch.Task("t1", "ca", "question", None, "ca.standard", False, 60.0)
     batch.validate_tasks([task, batch.Task("t2", "oa", "question", None, None, False, 60.0),
-                          batch.Task("t4", "ga", "question", None, "ga.standard", False, 60.0)], kind_of=ALIASES.get)
+                          batch.Task("t4", "ga", "question", None, "ga.standard", False, 60.0)], kind_of=ALIASES.get, traits_of=provider_traits)
     for kind in API_KINDS:
         with pytest.raises(batch.ManifestError, match=f"t3: {kind} has no workspace access"):
-            batch.validate_tasks([batch.Task("t3", kind, "question", None, None, True, 60.0)], kind_of=ALIASES.get)
+            batch.validate_tasks([batch.Task("t3", kind, "question", None, None, True, 60.0)], kind_of=ALIASES.get, traits_of=provider_traits)
     for status in ("truncated", "incomplete"):
         out = json.dumps({"status": status, "certainty": "STARTED", "response": None, "error": {"code": status, "message": "m"}})
         assert batch.classify_worker(1, out) == ("FAILED", status)
@@ -390,12 +389,12 @@ def test_usage_contract_knows_the_api_peers():
 def test_messages_name_the_api_peers(tmp_path, capsys):
     from peerhub.cli.app import build_parser
     from peerhub.extensions import batch
-    from peerhub.extensions.ask import ask
+    from peerhub.extensions.ask import ask, provider_traits
 
     with pytest.raises(ValueError, match=f"--adapter {re.escape(BUILTIN_PEER_CHOICES)}"):
         ask(tmp_path / "core.db", "nobody", "question")
     with pytest.raises(batch.ManifestError, match=f"--adapter {re.escape(BUILTIN_PEER_CHOICES)}"):
-        batch.validate_tasks([batch.Task("t1", "nobody", "question", None, None, False, 60.0)], kind_of=lambda peer: None)
+        batch.validate_tasks([batch.Task("t1", "nobody", "question", None, None, False, 60.0)], kind_of=lambda peer: None, traits_of=provider_traits)
     with pytest.raises(SystemExit):
         build_parser().parse_args(["ask", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())

@@ -234,12 +234,12 @@ def test_incremental_cc_commit_before_ag_preserves_facts(monkeypatch, pool_chang
     assert final == result["observations"][0]["payload"]["facts_report"]
     assert final["checks"]["cc_version"] == "drift"
     assert final["check_dates"]["cc_version"] == new_date
-    assert final["checks"]["ag_version"] == ("ok" if pool_changed else "drift")
-    assert final["check_dates"]["ag_version"] == (new_date if pool_changed else old_date)
+    assert final["checks"]["ag_version"] == ("ok" if pool_changed else "unknown")
+    assert final["check_dates"].get("ag_version") == (new_date if pool_changed else None)
     assert final["checks"]["ag_pools"] == ("drift" if pool_changed else "ok")
     assert final["check_dates"]["ag_pools"] == new_date
     assert final["unknown_pools"] == ([new_pool] if pool_changed else [])
-    assert final["reasons"] == ["ag: unknown_pool" if pool_changed else "ag: version_drift", "cc: version_drift"]
+    assert final["reasons"] == (["ag: unknown_pool", "cc: version_drift"] if pool_changed else ["cc: version_drift"])
 
 
 @pytest.mark.parametrize("outcome", ["ERROR", "UNKNOWN", "STALE", "ABSENT", "mixed", "empty", "exception", "measured"])

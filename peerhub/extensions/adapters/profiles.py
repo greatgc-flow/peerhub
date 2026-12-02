@@ -107,7 +107,7 @@ def stream_budget(workspace: str | Path) -> int:
 
 
 BINDING_KEYS = ("selection_mode", "model", "reasoning_effort")
-CARD_KEYS = ("use_for", "avoid_for", "traits", "evidence", "card_checked")
+CARD_KEYS = ("use_for", "avoid_for", "traits", "evidence", "card_checked", "effort_evidence", "fallback")
 # 0.25.0 plan D11/A9: optional per-profile fields. They are never inherited from an alias target.
 META_KEYS = ("alias_of", "effort_override", "suggest", "measurement")
 META_DEFAULTS: dict[str, Any] = {"alias_of": None, "effort_override": None, "suggest": True, "measurement": "measured"}
@@ -121,10 +121,13 @@ def _card(effective: dict[str, Any], sources: dict[str, str]) -> dict[str, Any] 
     card = {key: effective[key] for key in CARD_KEYS if key in effective}
     if not card:
         return None
-    for key in ("use_for", "avoid_for"):
+    for key in ("use_for", "avoid_for", "effort_evidence"):
         value = card.get(key)
         if value is not None and (not isinstance(value, str) or not value or len(value) > 80):
             raise ValueError(f"profile card {key} must be a nonempty string of at most 80 characters")
+    fallback: object = card.get("fallback")
+    if fallback is not None and (not isinstance(fallback, str) or not _PROFILE_ID.fullmatch(fallback)):
+        raise ValueError("profile card fallback must be a qualified profile ID")
     traits: object = card.get("traits")
     if traits is not None and (not isinstance(traits, list) or not 1 <= len(cast("list[object]", traits)) <= 3
                                or not all(isinstance(t, str) and t and len(t) <= 40 for t in cast("list[object]", traits))):

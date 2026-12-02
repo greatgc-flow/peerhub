@@ -1,6 +1,17 @@
 """Shared Wave-1 test helpers (test-side only)."""
 from __future__ import annotations
 
+# A fake CLI that exits (or fails) without reading its stdin races the adapter's prompt write (#539): the write can see
+# a closed pipe and report "stdin write incomplete" instead of the output under test. Prefix such a script with this
+# drain; the adapter closes the pipe after the prompt (or at once without one), so the read never blocks.
+STDIN_DRAIN = "import sys\nsys.stdin.buffer.read()\n"
+
+
+def drain_stdin(script: str) -> str:
+    """Return a fake-CLI `-c` script that consumes its whole stdin before doing anything else."""
+    return STDIN_DRAIN + script
+
+
 CONTROL_KINDS = ("control.pause", "control.resume", "control.redirect", "control.cancel", "context.boundary")
 
 

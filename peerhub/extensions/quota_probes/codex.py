@@ -1,14 +1,15 @@
 """Codex app-server usage, reset-credit and account probes."""
 import json
 import math
-import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, cast
 
+from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
 from peerhub.extensions.observation_model import EvidenceState, NOT_REPORTED_REASON, account_text
 from peerhub.extensions.quota_types import (
     EvidenceRef,
@@ -25,6 +26,7 @@ from .common import AccountObserved, ProbeCancellation
 
 _CODEX_CLIENT_INFO = {"name": "hub-credit", "version": "1.0"}
 _RATE_LIMITS_READ_METHOD = "account/rateLimits/read"
+CODEX_QUOTA_POOLS = ("X-5H", "X-7D")
 
 
 def _plan_label(value: object) -> str:
@@ -109,7 +111,7 @@ def poll_codex_usage(
     clock_fn = clock if clock else (lambda: datetime.now(timezone.utc).timestamp())
     observed_at = int(clock_fn())
 
-    codex_cmd = common.real_command("cx", resolved_sys)
+    codex_cmd = common.launch_command("cx", resolved_sys)
     if not codex_cmd:
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl, peer="cx"),)
 
@@ -123,6 +125,7 @@ def poll_codex_usage(
             stderr=subprocess.DEVNULL,
             text=True,
             cwd=str(workspace_root),
+            env=common.launch_env("cx"),
             start_new_session=sys.platform != "win32",
         )
 
@@ -157,8 +160,8 @@ def poll_codex_usage(
                 if line is None:
                     return None
                 try:
-                    raw: object = json.loads(str(line))
-                except (json.JSONDecodeError, ValueError):
+                    raw: object = json.loads(line, parse_float=Decimal)
+                except (ValueError, InvalidOperation):
                     continue
                 if not isinstance(raw, dict):
                     continue
@@ -250,18 +253,11 @@ def poll_codex_usage(
                 continue
 
             used_val: object | None = q_limit.get("usedPercent")
-            if used_val is None:
+            fractions = common.usage_fractions(used_val) if isinstance(used_val, (str, int, Decimal)) else None
+            if fractions is None:
                 malformed = True
-                continue  # absent usage is never manufactured as zero
-            try:
-                used = float(str(used_val))
-            except (ValueError, TypeError):
-                malformed = True
-                continue
-            if not math.isfinite(used) or not 0 <= used <= 100:
-                malformed = True
-                continue
-            used_frac = used / 100.0
+                continue  # absent or invalid usage is never manufactured as zero
+            used_frac, remaining_frac = fractions
 
             resets_at: object | None = q_limit.get("resetsAt")
             if resets_at is None:
@@ -269,7 +265,7 @@ def poll_codex_usage(
                 continue
 
             reset_at_ts = None
-            is_numeric = isinstance(resets_at, (int, float))
+            is_numeric = isinstance(resets_at, (int, Decimal))
             if not is_numeric and isinstance(resets_at, str):
                 try:
                     float(resets_at.strip())
@@ -301,10 +297,11 @@ def poll_codex_usage(
 
             measurement = UsageMeasurement(
                 quota_pool_scope=label,
-                used_fraction=float(used_frac),
-                remaining_fraction=max(0.0, 1.0 - float(used_frac)),
+                used_fraction=used_frac,
+                remaining_fraction=remaining_frac,
                 window_started_at=window_started_at,
                 resets_at=reset_at_ts,
+                remaining_step=WHOLE_PERCENT_STEP if type(used_val) is int else None,
             )
 
             evidence = EvidenceValue[UsageMeasurement](
@@ -336,7 +333,7 @@ def poll_codex_usage(
 
         if isinstance(rate_limits_raw, dict) and not malformed:
             plan = _plan_label(cast(dict[str, Any], rate_limits_raw).get("planType"))
-            for pool_scope in (("X-5H", "X-7D") if configured_pools is None else configured_pools):
+            for pool_scope in (CODEX_QUOTA_POOLS if configured_pools is None else configured_pools):
                 if pool_scope in reported_labels:
                     continue
                 results.append(common.fail_closed(
@@ -383,10 +380,10 @@ def poll_codex_account(*, clock: Optional[Callable[[], float]] = None, deadline_
     ref, source = common.CODEX_ACCOUNT_REF, "codex_app_server"
     observed_at = int((clock if clock else (lambda: datetime.now(timezone.utc).timestamp()))())
     resolved_sys = common.resolve_sys_dir(sys_dir)
-    command = common.real_command("cx", resolved_sys)
+    command = common.launch_command("cx", resolved_sys)
     if not command:
         return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
-    env = os.environ.copy()
+    env = common.launch_env("cx")
     proc = None
     try:
         try:

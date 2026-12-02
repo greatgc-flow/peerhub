@@ -8,7 +8,7 @@ from typing import Any, Callable, Mapping
 
 import psutil
 
-CLI_PEERS = ("cc", "cx", "ag")  # always shown; API peers appear only while active
+CLI_PEERS = ("cc", "cx", "ag")  # provider-ok: display order of the load line (the vocabulary order differs); API peers appear only while active
 MIN_FREE_RAM_GB = 6
 CPU_BUSY_WARN_PCT = 80
 CPU_SAMPLE_SECONDS = 0.25
@@ -88,7 +88,7 @@ def load_snapshot(active_by_peer: Mapping[str, int] | None, resources: ResourceS
     peers: dict[str, dict[str, int | None]] = {}
     for peer in dict.fromkeys([*CLI_PEERS, *counts]):
         count = counts.get(peer, 0) if known else None
-        if peer in CLI_PEERS or count:
+        if peer in CLI_PEERS or count:  # provider-ok: the always-shown list above
             peers[peer] = {"active": count}
     return {"active": active, "peers": peers, **resources.facts(),
             "by_pool": dict(by_pool) if known and by_pool is not None else None,

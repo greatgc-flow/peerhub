@@ -29,20 +29,20 @@ def _quiet_machine_resources(request: pytest.FixtureRequest, monkeypatch: pytest
 
 
 @pytest.fixture(autouse=True)
-def _isolate_ag_transport_cache(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+def _isolate_probe_cache(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """Give each test its own cache directory on first access."""
-    from peerhub.extensions.adapters import ag_transport
+    from peerhub.extensions.adapters import common
 
-    cache_path = ag_transport._transport_cache_path
+    cache_path = common.probe_cache_path
     root: Path | None = None
 
-    def isolated_cache_path(identity: ag_transport._TransportIdentity, env: Mapping[str, str]) -> Path:
+    def isolated_cache_path(namespace: str, identity: common.CommandIdentity, env: Mapping[str, str]) -> Path:
         nonlocal root
         if root is None:
-            root = tmp_path_factory.mktemp("ag-transport")
-        return root / cache_path(identity, env).name
+            root = tmp_path_factory.mktemp("provider-probes")
+        return cache_path(namespace, identity, {**env, "PEERHUB_CONFIG_HOME": str(root)})
 
-    monkeypatch.setattr(ag_transport, "_transport_cache_path", isolated_cache_path)
+    monkeypatch.setattr(common, "probe_cache_path", isolated_cache_path)
 
 
 @pytest.fixture(autouse=True)

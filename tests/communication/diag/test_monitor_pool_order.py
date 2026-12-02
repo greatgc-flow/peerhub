@@ -53,7 +53,7 @@ def test_pools_use_parent_pace_keep_the_tree_and_cap_the_tail(view: str, expand:
 def test_pools_hint_only_uses_spare_heading_width(view: str, expand: bool) -> None:
     payload = _payload([], [pool("cc", "C-7D", .60, pace=-20)])
     hint = monitor_quota_view.POOLS_USE_FIRST_HINT
-    # 0.29.2: the 24-cell middle bar and the one-decimal LEFT take the spare cells at 100 columns
+    # The 24-cell middle bar and LEFT take the spare cells at 100 columns.
     for width in (48, 120):
         screen = mv.render_grouped_frame(payload, view=view, expand=expand, width=width)
         heading = next(line for line in screen.splitlines() if monitor_legend.FRAME_SECTIONS["pools"] in line)
@@ -115,7 +115,8 @@ def test_quota_nests_same_named_windows_under_their_own_accounts(view: str) -> N
     payload = _payload([], observations)
     screen = mv.render_grouped_frame(payload, view=view, unicode=True, expand=True, width=140)
     pools, quota = screen.split("QUOTA [", 1)
-    pattern = r"(?m)^ *(?:cc +)?(└─ )?(C-(?:7D|5H)) +[^\n]*? (\d+(?:\.\d+)?)%"
-    expected = [("", "C-7D", "80.0"), ("└─ ", "C-5H", "40.0"), ("", "C-7D", "60.0"), ("└─ ", "C-5H", "20.0")]
+    # Rows of two accounts that share peer and pool carry the account (`a:C-7D`), as the LEFT step legend names them.
+    pattern = r"(?m)^ *(?:cc +)?(└─ )?(?:[a-z]+:)?(C-(?:7D|5H)) +[^\n]*? (\d+(?:\.\d+)?)%"
+    expected = [("", "C-7D", "80"), ("└─ ", "C-5H", "40"), ("", "C-7D", "60"), ("└─ ", "C-5H", "20")]
     assert re.findall(pattern, pools) == expected
     assert re.findall(pattern, quota) == expected

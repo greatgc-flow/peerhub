@@ -30,7 +30,7 @@ from peerhub.extensions.diag import ReadonlyDiag
 from tests.communication.bridge_helpers import bseed, offset_row, responses, sql
 from tests.communication.fakes import CrashInjected, CrashInjector, FakeRuntimeTarget
 from tests.communication.harness.bridge import BridgeHarness
-from tests.communication.helpers import req
+from tests.communication.helpers import STDIN_DRAIN, drain_stdin, req
 
 PY = sys.executable
 
@@ -46,7 +46,7 @@ AG_QUOTA_EXIT_3_OUTPUT = (
 
 AG_INVALID_MODEL_EXIT_1_OUTPUT = (
     'error: invalid model selection (--model "x" --effort ""): model x is not recognized: '
-    'supported models are gemini-3.8-flash-low, gemini-3.8-flash-high\n'
+    'supported models are gemini-4-neon-low, gemini-4-neon-high\n'
 )
 
 CX_USAGE_LIMIT_JSONL = (
@@ -95,7 +95,7 @@ def test_quota_refusal_read_only_ag_exit_3_stays_uncertain(tmp_path, bridge_h):
     target = CliRuntimeTarget(
         "ag",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
         writable=False,
     )
@@ -112,7 +112,7 @@ def test_quota_refusal_writable_ag_exit_3_stays_uncertain(tmp_path, bridge_h):
     script = tmp_path / "provider.py"
     sentinel = tmp_path / "edited.txt"
     script.write_text(
-        "import sys\nfrom pathlib import Path\n"
+        STDIN_DRAIN + "from pathlib import Path\n"
         "Path('edited.txt').write_text('work completed', encoding='utf-8')\n"
         f"sys.stderr.write({AG_QUOTA_EXIT_3_OUTPUT!r})\n"
         "sys.exit(3)\n",
@@ -149,7 +149,7 @@ def test_quota_refusal_pre_tool_not_executed_cx_exit_1(tmp_path, bridge_h):
     target = CliRuntimeTarget(
         "cx",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
     )
 
@@ -180,7 +180,7 @@ def test_quota_refusal_pre_tool_not_executed_ag_invalid_model(tmp_path, bridge_h
     target = CliRuntimeTarget(
         "cc",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
     )
 
@@ -216,7 +216,7 @@ def test_quota_refusal_post_tool_uncertain_cx(tmp_path, bridge_h):
     target = CliRuntimeTarget(
         "cx",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
     )
 
@@ -256,7 +256,7 @@ def test_quota_refusal_post_tool_uncertain_cc(tmp_path, bridge_h):
     target = CliRuntimeTarget(
         "cc",
         ws,
-        command=[PY, "-c", script],
+        command=[PY, "-c", drain_stdin(script)],
         timeout_s=15.0,
     )
 
@@ -282,7 +282,7 @@ def test_quota_refusal_variants_curly_apostrophe(tmp_path, bridge_h):
         sys.stdout.buffer.write({CX_USAGE_LIMIT_CURLY_JSONL.encode("utf-8")!r})
         sys.exit(1)
     """)
-    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", script], timeout_s=15.0)
+    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0)
 
     (rec,) = bseed(bridge_h, stream="s_curly")
     res = bridge_h.delivery_cycle("b", "s_curly", target)
@@ -302,7 +302,7 @@ def test_quota_refusal_variants_non_refusal_stale_temp_dirs(tmp_path, bridge_h):
         sys.stderr.write({CX_STALE_TEMP_DIRS_WARNING!r})
         sys.exit(1)
     """)
-    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", script], timeout_s=15.0)
+    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0)
 
     (rec,) = bseed(bridge_h, stream="s_stale")
     res = bridge_h.delivery_cycle("b", "s_stale", target)
@@ -320,14 +320,14 @@ def test_quota_refusal_variants_quoted_prompt_text_no_false_positive(tmp_path, b
     ws = tmp_path / "ws_quoted_prompt"
     ws.mkdir()
     prompt_text = 'Explain this error: "You\'ve hit your usage limit. try again at 12:24 PM."'
-    script = textwrap.dedent("""
+    echo_script = textwrap.dedent("""
         import sys
         # Echo the prompt in an unrelated error exit
         p = sys.stdin.read()
         sys.stderr.write("fatal: generic compilation error while processing: " + p + "\\n")
         sys.exit(2)
     """)
-    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", script], timeout_s=15.0)
+    target = CliRuntimeTarget("cx", ws, command=[PY, "-c", echo_script], timeout_s=15.0)
 
     bridge_h.create_peer({"peer_id": "a"})
     bridge_h.create_peer({"peer_id": "b"})
@@ -351,7 +351,7 @@ def test_quota_refusal_variants_auth_failure_agy_login(tmp_path, bridge_h):
         sys.stdout.write(json.dumps({"type": "error", "message": "error: authentication required. Please run `agy login` to authenticate."}) + "\\n")
         sys.exit(1)
     """)
-    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", script], timeout_s=15.0)
+    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0)
 
     (rec,) = bseed(bridge_h, stream="s_auth")
     res = bridge_h.delivery_cycle("b", "s_auth", target)
@@ -376,7 +376,7 @@ def test_ask_integration_surfaces_reason_and_reset(tmp_path):
         sys.stdout.write(json.dumps({{"type": "error", "message": {AG_QUOTA_EXIT_3_OUTPUT!r}}}) + "\\n")
         sys.exit(3)
     """)
-    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", script], timeout_s=15.0)
+    target = CliRuntimeTarget("cc", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0)
 
     result = ask(db, "cc", "Refactor models", stream_id="impl", runtime=target)
 
@@ -412,11 +412,10 @@ def test_cli_ask_formatting_text_and_json(tmp_path, capsys):
 
     # Pre-register peer with fake command pointing to refusal script
     script = tmp_path / "refuse_cx.py"
-    script.write_text(textwrap.dedent(f"""
-        import sys
+    script.write_text(drain_stdin(textwrap.dedent(f"""
         sys.stdout.write({CX_USAGE_LIMIT_JSONL!r})
         sys.exit(1)
-    """), encoding="utf-8")
+    """)), encoding="utf-8")
 
     # Run ask via CliRuntimeTarget directly or through CLI
     # Test JSON mode
@@ -456,7 +455,7 @@ def _output_target(tmp_path, kind, stdout, *, stderr="", exit_code=1, max_bytes=
     # Files keep oversized-output fixtures out of Windows' command-line limit.
     script = tmp_path / "provider.py"
     script.write_text(
-        "import sys\n"
+        STDIN_DRAIN +
         f"sys.stdout.buffer.write({stdout.encode('utf-8')!r})\n"
         f"sys.stderr.buffer.write({stderr.encode('utf-8')!r})\n"
         f"sys.exit({exit_code})\n",

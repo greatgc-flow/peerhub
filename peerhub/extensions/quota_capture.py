@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Queue
-from threading import Lock, Thread
+from threading import Thread
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, Sequence, cast
 
 from peerhub.core.load_limits import ResourceSample, probe_timeout_factor
@@ -33,13 +33,8 @@ if TYPE_CHECKING:
     from peerhub.extensions.quota_probes import AccountObserved, ProbeCancellation
 
 VERSION_PROBE_TIMEOUT_SECONDS = 3.0
-VERSION_CACHE_MAX_AGE_SECONDS = 900.0  # Changes to indirect launcher dependencies may take this long to show up.
 QUOTA_LOCK_WAIT_SECONDS = 3.0
 QUOTA_LOCK_POLL_SECONDS = .05
-_CommandFileIdentity = tuple[str, str, int, int, int, int, int]
-_CommandIdentity = tuple[_CommandFileIdentity, ...]
-_VERSION_CACHE: dict[str, tuple[_CommandIdentity, float, str]] = {}
-_VERSION_CACHE_LOCK = Lock()
 
 
 def _try_file_lock(file: BinaryIO) -> bool:
@@ -172,55 +167,39 @@ def default_account_pollers(sys_dir: Path | None, deadline_sec: float,
             "ag": lambda: poll_agy_account(sys_dir=sys_dir, deadline_sec=deadline_sec, **options)}
 
 
-def _command_identity(command: list[str]) -> _CommandIdentity | None:
-    files: list[_CommandFileIdentity] = []
-    try:
-        for arg in command:
-            path = Path(arg)
-            if not path.is_absolute() or path.suffix.lower() in {".cmd", ".bat"}:
-                return None  # The search path or launcher can select a different file.
-            real = path.resolve(strict=True)
-            stat = real.stat()
-            files.append((os.path.normcase(str(path)), os.path.normcase(str(real)), stat.st_dev, stat.st_ino, stat.st_size,
-                          stat.st_mtime_ns, stat.st_ctime_ns))
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return tuple(files)
-
-
 def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERSION_PROBE_TIMEOUT_SECONDS,
                        cancellation: ProbeCancellation | None = None) -> str | None:
     """Read a CLI version on a best-effort basis, propagating cancellation."""
-    from peerhub.extensions.quota_probes import real_command, resolve_sys_dir, run_text_probe
+    from peerhub.extensions.adapters.common import CliVersion, cached_cli_version, parse_cli_version, provider_text
+    from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
+    from peerhub.extensions.quota_probes import launch_args, launch_env, real_command, resolve_sys_dir, run_text_probe
 
     _check_cancelled(cancellation)
-    peer_map = {"claude": "cc", "codex": "cx", "antigravity": "ag", "cc": "cc", "cx": "cx", "ag": "ag"}
-    peer = peer_map.get(kind, kind)
+    peer = ALIASES.get(kind, kind)
     try:
         cmd = real_command(peer, resolve_sys_dir(sys_dir))
         if not cmd:
             return None
-        identity = _command_identity(cmd)
-        if identity is not None:
-            with _VERSION_CACHE_LOCK:
-                cached = _VERSION_CACHE.get(peer)
-            if cached is not None and cached[0] == identity and time.monotonic() - cached[1] < VERSION_CACHE_MAX_AGE_SECONDS:
-                return cached[2]
-        proc = run_text_probe([*cmd, "--version"], timeout=timeout, cancellation=cancellation)
-        match = None
-        if proc.returncode == 0:
-            match = re.search(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?\b", proc.stdout or proc.stderr)
+        launch = [*cmd, *launch_args(peer), "--version"]
+        env = launch_env(peer)
+
+        def probe() -> CliVersion:
+            _check_cancelled(cancellation)
+            try:
+                proc = run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env)
+            except (subprocess.TimeoutExpired, TimeoutError):
+                return CliVersion(failure="timed_out", timeout_s=timeout)
+            if proc.returncode != 0:
+                return CliVersion(failure=f"exit {proc.returncode}")
+            return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), 120))
+
+        observed = cached_cli_version(cmd, env, probe, wait_s=timeout,
+                                      cancelled=cancellation.cancelled if cancellation is not None else None)
     except Exception:
         _check_cancelled(cancellation)
         return None
     _check_cancelled(cancellation)
-    if match is None:
-        return None
-    version = match.group(0)
-    if identity is not None and identity == _command_identity(cmd):
-        with _VERSION_CACHE_LOCK:
-            _VERSION_CACHE[peer] = (identity, time.monotonic(), version)
-    return version
+    return observed.version if observed.failure is None else None
 
 
 def _packaged_observed_versions() -> dict[str, str]:
@@ -502,6 +481,8 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider=kind, kind="QUOTA"))
                 payload.update(remaining_fraction=measurement.remaining_fraction,
                                window_started_at=measurement.window_started_at, resets_at=measurement.resets_at)
+                if (step := getattr(measurement, "remaining_step", None)) is not None:
+                    payload["remaining_step"] = step
             elif state in (EvidenceState.ABSENT, EvidenceState.UNKNOWN):
                 pool_extra: dict[str, Any] = getattr(reading, "extra", None) or {}
                 scope, reason = pool_extra.get("pool_scope"), pool_extra.get("reason")
@@ -570,21 +551,21 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
         if v_val is not None:
             expected = observed_versions.get(p_kind) or observed_versions.get(obs_key)
             check_dates[chk_key] = today
-            if expected and v_val != expected:
+            if not expected:
+                checks[chk_key] = "unknown"
+            elif v_val != expected:
                 checks[chk_key] = "drift"
                 reasons.add(version_reason)
             else:
                 checks[chk_key] = "ok"
+        elif p_kind in probed_versions:
+            checks[chk_key] = "unknown"
         else:
-            if prior_checks.get(chk_key) == "drift":
-                checks[chk_key] = "drift"
-                check_dates[chk_key] = prior_check_dates.get(chk_key, today)
-                if version_reason in prior_reasons:
-                    reasons.add(version_reason)
-            else:
-                checks[chk_key] = prior_checks.get(chk_key, "unknown")
-                if chk_key in prior_check_dates:
-                    check_dates[chk_key] = prior_check_dates[chk_key]
+            checks[chk_key] = prior_checks.get(chk_key, "unknown")
+            if chk_key in prior_check_dates:
+                check_dates[chk_key] = prior_check_dates[chk_key]
+            if checks[chk_key] == "drift" and version_reason in prior_reasons:
+                reasons.add(version_reason)
 
     if reasons:
         report_status = "needs_recheck"

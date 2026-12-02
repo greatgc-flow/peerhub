@@ -15,6 +15,7 @@ absolute store path for every worker, including tasks with different workspaces.
 Both dry runs and execution resolve every task's effective profile in its workspace before starting workers or creating the store.
 Invalid local settings reject the entire manifest with `invalid_manifest` and exit 1. The error names the task.
 This validation runs offline and checks local configuration. Provider installation, login and quota are checked separately.
+When exclusions are active, `storage_busy` means a lock prevented the policy check and `storage_corrupt` means a storage error prevented it. Both exit 4 before any worker starts.
 `--batch-id` and `--max-parallel` are required. PeerHub does not cap the count.
 
 Dry-run warnings cover equal or nested workspaces for writable pairs
@@ -37,7 +38,7 @@ The UTF-8 JSON manifest contains only `tasks`, with at least one entry.
 ```
 
 Each task requires `task_id`, `peer`, and exactly one of `prompt` or `prompt_file`.
-Optional keys: `workspace`, `profile`, `writable` (default false), `class` (the task class passed as `ask --class`), `timeout_s`
+Optional keys: `workspace`, `profile`, `writable` (default false), `overlap` (`"read"`, see below), `class` (the task class passed as `ask --class`), `timeout_s`
 (finite positive seconds, default 600). Unknown keys, including `stream`, fail.
 Dry runs show the profile in the table and in JSON `profile_display`. Tasks without a
 manifest profile retain `null` in JSON `profile`. They display `(default: PROFILE)`
@@ -48,11 +49,19 @@ at most 1 MiB, and resolved relative to the manifest; workspaces must exist and
 relative workspace paths use the current directory. Peers must be builtin aliases
 or registered with a supported adapter. Prompts must contain non-whitespace text.
 
-An ag task without `writable` runs in agy's plan mode (#512); the overlap check still counts it as a writer.
+Workspace overlap asks the adapter, not the provider name (R-adapter-boundary). A task is a writer when it sets `writable`,
+or when its provider's read-only mode is not an OS sandbox (`read_only_isolation` is not `os_sandbox`) unless the task sets
+`"overlap": "read"`. Today cx is the only sandbox (`-s read-only`); ag (plan mode, #512) and cc (headless deny-by-default
+permission rules) enforce read-only by their own policy, so their read-only tasks count as writers, and API peers have no
+workspace and never overlap. `"overlap": "read"` (a manifest field; invalid with `writable`) accepts the trade-off for that
+task: a tool the provider's policy misses could still write, and equal or nested workspaces then run side by side. Use it for
+reviews of one checkout by cx and ag (or cc) together; leave it out when the workspace holds anything you cannot lose.
 If either task writes, equal or nested workspaces reject the entire batch.
 Streams and request IDs derive from the batch/task IDs; no stream override exists.
 
-Reports contain identities, sessions, elapsed seconds and statuses. A task whose ask reports denied tool actions
+Reports contain identities, sessions, elapsed seconds and statuses. A FAILED or UNCERTAIN task whose ask reports an error
+adds `cause` (the error message as one line, at most 200 characters; a `cause: ...` line in text), for example the adapter's
+spawn failure behind `not_started` (#544). A task whose ask reports denied tool actions
 (for example `reason: denied_empty` from an ag task) adds `denied_actions`, the denied tool names only, to its JSON
 row and a `denied: NAME, NAME` line under its row in text. The names tell an out-of-workspace read from a denied shell
 command. A writable task whose ask observed workspace changes adds `workspace_changes` to its JSON row and a
@@ -84,14 +93,14 @@ peerhub batch run --prompt-file review.md --to <peer-a>:<profile-a> --to <peer-b
 
 Each `--to PEER[:PROFILE]` becomes one fresh read-only task (task ID = the profile, else the peer) in its own empty
 folder `<store dir>/work/batch/<batch-id>/<task-id>`, created when missing; distinct folders pass the overlap check
-although ag counts as a writer. `--class` (default `review`) and `--timeout-seconds` apply to every task. It cannot be combined with a
+although ag and cc count as writers. `--class` (default `review`) and `--timeout-seconds` apply to every task. It cannot be combined with a
 manifest; a repeated target, an empty profile or a folder outside the store fails before anything is created. Use a
 manifest for different prompts, repository workspaces or writable tasks. The manual form:
 
 - cc and cx tasks: `workspace` = the repository, no `writable` (read-only).
 - ag task: `workspace` = a private EMPTY directory, no `writable`: it runs in agy's plan mode (#512).
-  The overlap check still counts every ag task as a writer (plan mode is not an OS sandbox), so the
-  empty directory passes it and keeps ag away from the repo.
+  The overlap check counts every ag task as a writer unless it sets `"overlap": "read"` (plan mode is not an OS sandbox), so
+  the empty directory passes it and keeps ag away from the repo.
 - Put every fact in each prompt; the empty-directory ag peer cannot read the repo.
 - `peerhub batch run votes.json --batch-id vote-001 --max-parallel n --responses`
 - Replies are in the report (before 0.24.13: `peerhub record read --stream <stream> --json`).
@@ -163,15 +172,23 @@ COMPLETED describes delivery.
 
 The caller selects the profile and decides how many tasks to run based on quota and machine resources.
 Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepthink` = quality,
-`<peer>.<top>` (`cx.astra`, `ag.neon`, `ag.carbon`, `cc.fable`) = top: opt-in, never a default.
+`<peer>.<top>` (`cx.astra`, `ag.hydrogen`, `cc.fable`; one per CLI family) is opt-in and never a default. Use at most one top-tier seat for hard analysis, design or review when the stage's usual tier is insufficient.
+`ag.effort` (Hydrogen Medium) and `ag.deepthink` (Neon Medium) give a batch two distinct Gemini model families on the same quota pool. `ag.neon` offers Neon High for hard read-only review. When two Gemini seats vote, use one Hydrogen seat and one Neon seat. `ag.sonnet` and `ag.opus` use Sonnet Medium and Opus Medium on 3P, independently of cc's pool. Pair either with a different model family, including when a cc seat is available.
+
+### Suggested seats
+
+For independent replies with facts inline, start with these pairs. Check current availability with `peerhub diag --plan`.
+For a release, review the change with two stage seats from different model families. [Release bar](../CONTRIBUTING.md#release-lessons)
+
+| Class | Profiles |
+| --- | --- |
+| vote | `ag.standard`, `cx.standard` |
+| review | `ag.deepthink`, `cx.effort` |
 
 **H. Balancing rule**
 
-1. Pick the lowest tier that meets the task class: bulk/mechanical = `standard`; docs = `standard`
-   (formatting), `effort` (writing) or `deepthink` (technical claims); code = `effort`, escalate to
-   `deepthink`; review = `deepthink` from an independent reviewer; design/debate = `deepthink` or an explicit top.
-2. Drop candidates with any applicable pool that has stale evidence (regardless of `STATE` shown, since a stale pool can display `low` or `fast`; check `AGE` and the `PEERS` `(aged)` tag) or is `?`, `aged`, `reset`, or under 5% LEFT, and prefer candidates without a `fast` pool (see `peerhub monitor`).
-3. Break ties across pool families by the highest `LEFT% / max(days_to_reset, 0.2)`. For a parallel wave, follow the [parallel wave procedure](#rank-eligible-pools-by-7d-pace-for-parallel-work) and use the lowest 7D PACE first.
+1. Read `peerhub diag --plan` for owner exclusions, freshness and each pool's action. The plan derives its PACE thresholds from `PLAN_SPEND_PACE_PT` and `PLAN_REST_PACE_PT` in [quota policy](../peerhub/core/quota_policy.py).
+2. Choose the lowest tier that fits the task class and check the profile card. For a parallel wave, follow the [parallel wave procedure](#parallel-work-over-the-least-quota) and compare PACE among eligible candidates that fit.
 
 The plan shows the Gemini windows `G-5H` and `G-7D` and labels unverified profile mappings.
 The legacy `A-7D` window shows `n/a` when omitted from a complete report.
@@ -201,15 +218,17 @@ If a provider throttles, reduce concurrency; do not reroute the same work to ano
 
 <a id="parallel-work-over-the-least-quota"></a>
 
-### Rank eligible pools by 7D PACE for parallel work
+### Size a parallel wave
+
+The plan holds stale headroom for a peer-scoped refresh. Decisions about spending quota use current readings.
 
 Read owner exclusions first, then freshness and each profile card’s use and avoid guidance. Compare PACE among candidates that fit the task. The plan prints facts in pool group, then profile id order.
 
-1. `peerhub diag --plan` shows pools from stored evidence and the `load:` line with distinct active asks by peer, in-flight counts for each pool, free RAM, and CPU load and logical cores, sampled now. With `--json`, read the `load` object. `peerhub monitor` is the human screen. Use `spend` pools first, then `hold`. Missing or over-15-minute evidence needs a refresh before use. A pool’s own freshness limit can expire sooner. To refresh a candidate, run `peerhub observation refresh --peers <peer>`, then read the plan again. See [probe costs](implementation/OBSERVATION_PROBES.md) for when agy can consume model tokens.
-   A parent-limited child uses effective quota and time to reset for its displayed target to reset (%/h). The displayed action reflects the most restrictive applicable window for the same profile and account, from `spend` through `hold`, `rest` and `blocked`. A fresh zero for a shared pool can gate other configured pools on the same account even when another reporter supplied the displayed reading. When a gate wins, the reason and JSON `binding` name its pool, and an exhausted gate reports `gate: <pool> out`. A stale zero keeps its own refresh reason. It contributes no gate to another window, as with unknown and absent windows. In JSON, floats are rounded to two decimals; `target_pct_per_hour`, `left_pct`, `pace_pt` and `resets_in_seconds` describe the child's own window, `health` carries the pool's own state (with effective pace and reset after any scoped weekly parent cap), and `action` carries the effective gated action.
-2. Order usable pools by 7D PACE, lowest first; rank a family by its 7D parent; 5H only gates; skip pools under 5% and `fast` pools. Short windows that have reset show their own refresh advice. They contribute no weekly gate. JSON rows also include profiles, age_seconds, ttl_seconds, fast, family, and parent. A profile listed under several pools spends each of them.
+1. `peerhub diag --plan` shows pools from stored evidence and the `load:` line with distinct active asks by peer, in-flight counts for each pool, free RAM, and CPU load and logical cores, sampled now. With `--json`, read the `load` object. `peerhub monitor` is the human screen. Missing or over-15-minute evidence needs a refresh before use. A pool's own freshness limit can expire sooner. Use the plan's refresh command, then read the plan again. See [probe costs](implementation/OBSERVATION_PROBES.md) for when agy can consume model tokens.
+   A parent-limited child uses effective quota and time to reset for its displayed target to reset (%/h). The displayed action reflects the most restrictive applicable window for the same profile and account, from `spend` through `hold`, `rest` and `blocked`. A fresh zero for a shared pool can gate other configured pools on the same account even when another reporter supplied the displayed reading. When a gate wins, the reason and JSON `binding` name its pool, and an exhausted gate reports `gate: <pool> out`. A stale zero keeps its own refresh reason and contributes no gate to another window, as with unknown and absent windows. JSON preserves numeric precision. Fields `target_pct_per_hour`, `left_pct`, `pace_pt` and `resets_in_seconds` describe the child's own window, `health` carries the pool's own state (with effective pace and reset after any scoped weekly parent cap), and `action` carries the effective gated action.
+2. Check every pool used by a candidate profile, including short windows that can gate it. Short windows that have reset show their own refresh advice and contribute no weekly gate. JSON rows also include profiles, age_seconds, ttl_seconds, fast, family, parent, and gates. A profile listed under several pools spends each of them.
 3. Split into independent tasks (no shared files, one workspace per writer, ag a private empty one), the lowest tier that fits, one fresh ask each with facts inline, a different model per vote.
-4. Start with the usable pools in order. Choose `n` based on their quota and the available machine resources, then run `peerhub batch run tasks.json --batch-id ID --max-parallel n`.
+4. Choose `n` based on eligible pools and the available machine resources, then run `peerhub batch run tasks.json --batch-id ID --max-parallel n`.
 5. After each wave, refresh only the providers whose pools you used or whose freshness could change the next launch. For a wave that used only Codex, run `peerhub observation refresh --peers cx` if you need a fresh reading. Read `peerhub diag --plan` again to check the next wave. Keep a margin for in-flight spend the readings do not show yet. A task refused for quota is reported per task and the rest of that manifest still runs. The same batch ID replays settled tasks. Drop pools that turn `rest` or `blocked` and defer if no usable pools remain.
    Parallel ag asks were seen to spike G-5H, so watch G-5H after each wave.
    The load line counts asks owned by another caller once, even if they use several pools. Its

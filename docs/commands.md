@@ -55,7 +55,7 @@ CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota w
 
 | Command | Reads |
 |---|---|
-| `diag` | Read committed evidence. With `--plan`, show per-pool `spend` (PACE <= -10), `hold`, `rest` (PACE > +20 or forecast exhausts before reset) or `blocked`, with quota, pace, budget per hour, exhaustion/reset and live machine load. Repeat `--peer PEER` to filter. The plan supports plain text and JSON. |
+| `diag` | Read committed evidence. With `--plan`, show per-pool `spend` (PACE <= -10), `hold`, `rest` (PACE > +20 or forecast exhausts before reset) or `blocked`, with quota, pace, budget per hour, exhaustion/reset and live machine load. Decisions use unrounded PACE. Repeat `--peer PEER` to match observation subjects exactly. Built-in aliases and adapters registered in the selected store determine which policies and profiles apply. The plan supports plain text and JSON. |
 | `diag quota` | Stored quota and rate-limit evidence, filtered by `--peer`, `--pool` or `--max-age-seconds`. Missing evidence is `UNKNOWN`. |
 | `diag health` | Store selection and health, or a stream's health. With `--stream ID`, `health` judges the session of the stream's latest peer (or `--peer PEER`): verdict `OK`, `HEAVY` (resumed turns at the budget), `DRIFTED` (the workspace HEAD moved since the session's last turn), `TAINTED` (the session was lost) or `UNKNOWN`, with reasons, an action (`resume`, `delta`, `handoff+fresh`, `fresh`) and the facts, including the last model call's context where the peer reports it (ag). Text adds one `health:` line. |
 | `diag permissions` | Static check of each peer CLI's tool rules (chainable agy command rules, readers that open any path, workspace outside agy `trustedWorkspaces`, network in writable Codex lanes, broad Claude allow rules). Never runs a provider; exit 4 when a peer has a finding. `--json` adds a `fixes` list per peer (replacement rule, deny rule, setting or rule to remove); `update --plan` runs it after an upgrade. See [permissions](permissions.md). |
@@ -65,7 +65,9 @@ CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota w
 
 Use `--observation-db PATH` with `diag --plan` or `diag quota` to read observations from another store. These commands exit 5 if the observation store is missing. Without an override, the selected store supplies observations. With an existing observation store and a missing selected store, `diag --plan` still reports the observations and shows the active ask count as unknown (`load.active: null` in JSON). See [parallel planning](batch.md#choosing-profiles-and-concurrency-manual) for pool ranking and launch sizing.
 
-Use `diag --plan --json` for scripts. Each pool includes its identity, left percentage (`left_pct`), `PACE(pp)` (`pace_pt`), `BUDGET%/h` (`target_pct_per_hour`), effective `action`, limiting pool (`binding`), reason, its own reset and the effective reset after parent limits. In JSON, floats are rounded to two decimal places; `health` reports the pool's own state (after any scoped weekly parent cap) while `action` reports the effective gated action. In plan text, `—` (`?` in ASCII) marks an unknown value. The top-level `load` includes lease-active asks and current machine resources. A window with unknown remaining quota keeps its own refresh status and contributes no weekly gate. A window the plan omits stays `n/a` after it ages; a provider-disabled window is `n/a` until its TTL. A probe that could not tell (UNKNOWN or ERROR) keeps the pool's last conclusive reading in the plan (#504).
+Use `diag --plan --json` for scripts. Each pool includes its identity, its own left percentage (`left_pct`), effective left percentage (`effective_left_pct`), `PACE(pp)` (`pace_pt`), `BUDGET%/h` (`target_pct_per_hour`), effective `action`, limiting pool (`binding`), reason, its own reset and the effective reset after parent limits. JSON preserves numeric precision. `health` reports the pool's own state (after any scoped weekly parent cap) and `action` reports the effective gated action. When known, `remaining_step` and `effective_remaining_step` give the respective reporting steps as fractions (0.01 for whole percents). Plan text shows effective LEFT with up to two decimals and no trailing zeros, lists pools whose displayed LEFT has a reporting step, and uses `—` (`?` in ASCII) for an unknown value. The top-level `load` includes lease-active asks and current machine resources. A window with unknown remaining quota keeps its own refresh status and contributes no weekly gate. A window the plan omits stays `n/a` after it ages. A provider-disabled window is `n/a` until its TTL. A probe that could not tell (UNKNOWN or ERROR) keeps the pool's last conclusive reading in the plan (#504).
+
+Bare `diag --json` preserves the observation payload's reporting step and relative reset when supplied. Text diagnostics label an elapsed exhaustion estimate `past est.`.
 
 | Command | Purpose |
 |---|---|
@@ -81,7 +83,7 @@ Refresh only the stale pool that would change your decision. Use the refresh com
 | `monitor` | Watch the dashboard or read one frame with `--snapshot`. See the [monitor guide](monitor.md). |
 | `monitor open` | Read a stored prompt with the short ID from RUNNING, e.g. `peerhub monitor open ID`. |
 | `monitor repair` | Release dead leases and rebuild monitor projections from durable evidence. |
-| `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
+| `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. The store needs a readable generation marker and confirmed process cleanup. Claim expiry alone does not prove cleanup. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
 
 ## Accounts, profiles, and sessions
 
@@ -92,7 +94,7 @@ Refresh only the stale pool that would change your decision. Use the refresh com
 | `account list` | List account bindings. |
 | `account show` | Inspect one account binding. |
 | `profile` | Inspect [configured profiles and measurements](config-hierarchy.md#model-profiles). |
-| `profile check` | Compare profiles with installed catalogs and check measurement age. |
+| `profile check` | Check model and effort support, CLI version drift, fallback seats and measurement age. `--offline` skips provider CLI probes. |
 | `profile list` | List effective profiles. |
 | `profile show` | Display one profile's resolved values and their sources. |
 | `profile stats` | Read stored ask measurements by profile (usable replies `OK%`, pool points per usable reply); `--class C` counts only asks of that task class. |
@@ -108,9 +110,11 @@ commands, code, and documentation.
 | Compatibility form | Canonical form | Why it stays |
 |---|---|---|
 | Short profile IDs such as `standard` | Qualified `<profile>` for the selected `<peer>` | Existing asks and batch manifests can keep their provider-relative profile names. |
-| Profile alias `cx.deepthink` | `--profile cx.effort --effort xhigh` with packaged defaults | Existing Codex asks keep their model and effort defaults. A terminal text ask using the alias can print a deprecation notice. |
+| Profile alias `cx.deepthink` | `--profile cx.effort --effort high` with packaged defaults | Existing commands can keep the alias. A terminal text ask using it can print a deprecation notice. |
 | Hidden `--format` on `peer list`, `profile list`, `profile show`, `session list`, `session show`, and `stream list` | `--json` for `--format json`, or the default human output for `--format auto` and `--format table` | Existing scripts can keep their output selection. |
 | Python export `peerhub.cli.app.with_writable` | `peerhub.cli.ask_cmd.with_writable` | Existing Python callers can keep their import. The helper inserts `--writable` before the `--` separator or appends it when there is no separator. |
+
+Pass `--effort xhigh` to opt in for a review after a verified miss at `high`.
 
 ## Batch
 

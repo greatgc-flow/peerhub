@@ -428,6 +428,12 @@ def _standalone_validation_error_codes() -> set[str]:
             check(["--db", db, *argv], expected)
         check(["--db", missing, "peer", "list"], "store_missing")
         assert not Path(missing).exists()
+
+        # A confirmed CLI version mismatch reaches the profile check error renderer.
+        with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({}, "test unavailable")), \
+                patch("peerhub.extensions.profile_stats._installed_version", return_value=("0.0.1", None)):
+            check(["--db", db, "profile", "check", "--workspace", scratch], "profile_check_failed")
+
         config = Path(scratch) / ".peerhub" / "config" / "models.toml"
         config.parent.mkdir(parents=True)
         config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
@@ -436,6 +442,18 @@ def _standalone_validation_error_codes() -> set[str]:
         check(["--db", db, "ask", "cx", "question", "--workspace", scratch, "--json"], "profile_config_error")
         config.write_text('[profiles."cx.effort"\n', encoding="utf-8")
         check(["profile", "show", "cx.effort", "--workspace", scratch, "--json"], "profile_config_error")
+
+        # A locked store while the batch checks dispatch policy (#533): the batch command's own preflight code.
+        import sqlite3
+        from peerhub.extensions import batch as batch_mod
+
+        busy = sqlite3.OperationalError("store read failed")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY  # type: ignore[attr-defined]
+        task = batch_mod.Task("proof", "cx", "hello", None, None, False, 30)
+        with patch("peerhub.cli.batch_cmd.resolve_dispatch_kind", side_effect=busy), \
+                patch.object(batch_mod, "load_manifest", return_value=[task]), \
+                patch.object(batch_mod, "run_batch", side_effect=AssertionError("batch started")):
+            check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy"], "storage_busy")
 
         # Inject storage/dispatch faults at the command boundary, keeping the
         # real top-level exception translation and stderr renderer under test.
@@ -946,16 +964,16 @@ def test_scenario_refusal_and_cached_replay(tmp_path, monkeypatch, capsys):
     from peerhub.cli.app import main
     from peerhub.extensions.adapters import CliRuntimeTarget
     from peerhub.extensions import ask as ask_mod
+    from tests.communication.helpers import drain_stdin
 
     db = tmp_path / "core.db"
     ws = tmp_path / "ws_refusal"
     ws.mkdir()
     script = tmp_path / "refuse.py"
-    script.write_text(textwrap.dedent("""
-        import sys
+    script.write_text(drain_stdin(textwrap.dedent("""
         sys.stdout.write('{"type":"error","message":"You\\'ve hit your usage limit. You can continue with a smaller model, or try again at 12:24 PM."}\\n')
         sys.exit(1)
-    """), encoding="utf-8")
+    """)), encoding="utf-8")
     target = CliRuntimeTarget("cx", ws, command=[sys.executable, str(script)], timeout_s=15.0)
     real_ask = ask_mod.ask
     monkeypatch.setattr(ask_mod, "ask", lambda *a, **kw: real_ask(*a, **kw, runtime=target))

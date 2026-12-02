@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, TypedDict
 
+from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
 from peerhub.extensions.observation_model import EvidenceState, account_text, valid_epoch_seconds
 from peerhub.extensions.quota_types import (
     EvidenceRef,
@@ -40,8 +41,10 @@ _MONTHS = {
 class ClaudeQuotaDict(TypedDict):
     label: str
     used_frac: float
+    remaining_frac: float
     reset_at: datetime
     window_hours: float
+    remaining_step: float | None
 
 
 def _parse_claude_usage_reset(text: str, now: Optional[datetime] = None) -> Optional[datetime]:
@@ -104,21 +107,18 @@ def _claude_usage_emit(section: str, used_pct: str | float, reset_text: str, now
     reset_at = _parse_claude_usage_reset(reset_text, now=now)
     if reset_at is None:
         return None
-    try:
-        if isinstance(used_pct, bool):
-            return None
-        pct = float(used_pct)
-        if not math.isfinite(pct) or not 0.0 <= pct <= 100.0:
-            return None
-        used_frac = pct / 100.0
-    except (TypeError, ValueError, OverflowError):
+    fractions = common.usage_fractions(used_pct)
+    if fractions is None:
         return None
+    used_frac, remaining_frac = fractions
     label, window_hours = spec
     return {
         "label": label,
         "used_frac": used_frac,
+        "remaining_frac": remaining_frac,
         "reset_at": reset_at,
         "window_hours": window_hours,
+        "remaining_step": WHOLE_PERCENT_STEP if isinstance(used_pct, str) and used_pct.isdecimal() else None,
     }
 
 # The line grammar matters: a percentage or reset after an unfamiliar heading
@@ -202,11 +202,11 @@ def poll_claude_usage(
     clock_fn = clock if clock else (lambda: datetime.now(timezone.utc).timestamp())
     observed_at = int(clock_fn())
 
-    claude_cmd = common.real_command("cc", resolved_sys)
+    claude_cmd = common.launch_command("cc", resolved_sys)
     if not claude_cmd:
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl),)
 
-    env = os.environ.copy()
+    env = common.launch_env("cc")
     claude_cfg_dir = (
         os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR")
         or env.get("CLAUDE_CONFIG_DIR")
@@ -265,10 +265,11 @@ def poll_claude_usage(
 
         measurement = UsageMeasurement(
             quota_pool_scope=q["label"],
-            used_fraction=float(q["used_frac"]),
-            remaining_fraction=max(0.0, 1.0 - float(q["used_frac"])),
+            used_fraction=q["used_frac"],
+            remaining_fraction=q["remaining_frac"],
             window_started_at=window_started_at,
             resets_at=reset_at_ts,
+            remaining_step=q["remaining_step"],
         )
 
         evidence = EvidenceValue[UsageMeasurement](
@@ -363,10 +364,10 @@ def poll_claude_account(*, clock: Optional[Callable[[], float]] = None, deadline
     ref, source = common.CLAUDE_ACCOUNT_REF, "claude_auth_status"
     observed_at = int((clock if clock else (lambda: datetime.now(timezone.utc).timestamp()))())
     resolved_sys = common.resolve_sys_dir(sys_dir)
-    command = common.real_command("cc", resolved_sys)
+    command = common.launch_command("cc", resolved_sys)
     if not command:
         return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
-    env = os.environ.copy()
+    env = common.launch_env("cc")
     root = os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR") or env.get("CLAUDE_CONFIG_DIR")
     if root:
         env["CLAUDE_CONFIG_DIR"] = root

@@ -258,8 +258,24 @@ def test_load_names_only_mapped_in_flight_na_pools_and_caps_the_list(overflow):
 def test_explain_parallel_quota_links_to_the_json_row_facts(capsys):
     assert main(["explain", "parallel-quota"]) == 0
     assert "docs/batch.md#parallel-work-over-the-least-quota" in capsys.readouterr().out
-    guide = Path("docs/batch.md").read_text(encoding="utf-8").split("### Rank eligible pools by 7D PACE for parallel work", 1)[1]
+    guide = Path("docs/batch.md").read_text(encoding="utf-8").split("### Size a parallel wave", 1)[1]
     assert FACT_FIELDS <= set(re.findall(r"\w+", guide))
+    assert "JSON preserves numeric precision." in guide
+
+
+def test_cli_plan_holds_stale_headroom_and_leaves_exhaustion_unknown(capsys, monkeypatch):
+    aged = _item("ag", "G-7D", .84, span=WEEK, elapsed=WEEK / 2, age=AGED)
+    fresh = _item("cx", "X-7D", .84, span=WEEK, elapsed=WEEK / 2, age=FRESH_AGE)
+    monkeypatch.setattr(ReadonlyDiag, "render", lambda *_args, **_kwargs: _report(aged, fresh))
+    monkeypatch.setattr("peerhub.extensions.diag_running.running_report",
+                        lambda *_args, **_kwargs: {"status": "OK", "rows": [], "truncated": False})
+    assert main(["--db", str(Path(__file__).resolve()), "diag", "--plan", "--json"]) == 0
+    rows = {row["pool"]: row for row in json.loads(capsys.readouterr().out)["pools"]}
+    stale = rows["G-7D"]
+    assert stale["stale"] and stale["pace_pt"] < -PLAN_SPEND_PACE_PT
+    assert (stale["action"], stale["reason"]) == ("hold", "(stale) quota reading aged; refresh")
+    assert stale["exhaust_margin_seconds"] is stale["exhaust_before_reset"] is None
+    assert rows["X-7D"]["action"] == "spend" and rows["X-7D"]["exhaust_before_reset"] is False
 
 
 def test_a_stale_window_keeps_its_own_stale_flag_when_a_sibling_decides_the_reason():
@@ -331,6 +347,78 @@ def test_limited_child_budget_uses_effective_left_and_nearer_reset():
     assert own["target_pct_per_hour"] == pytest.approx(own["left_pct"] / hrs)
     child_label = next(label for label in text.splitlines() if label.startswith("rest:")).split(f"cc {child_pool} ")[1]
     assert child_label == f"7% limited by {parent_pool}" and own["action"] == "rest"
+
+
+@pytest.mark.parametrize("whole_percent_reporter", ["parent", "child"])
+def test_limited_child_left_and_step_follow_the_same_reporter(whole_percent_reporter):
+    from peerhub.cli.monitor_quota_view import frame_consumers, frame_pools
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag.test_monitor_pool_health import frame, pool_cells
+
+    parent = _item("cc-alt", "C-7D", .07, span=WEEK, elapsed=WEEK / 2)
+    child = _item("cc", "F-7D", .26, span=WEEK, elapsed=WEEK * .75)
+    parent["resource_pool_ref"] = "quota:cc:C-7D"
+    items = {"parent": parent, "child": child}
+    items[whole_percent_reporter]["payload"]["remaining_step"] = .01
+    # A second reporter on the same parent pool establishes the shared consumer in both views.
+    secondary_parent = {**parent, "subject_ref": "cc",
+                        "payload": {**parent["payload"], "remaining_fraction": .9}}
+    secondary_parent["payload"].pop("remaining_step", None)
+    report = _report(parent, child, secondary_parent)
+    plan_profiles = {"C-7D": ["cc-alt.standard", "cc.fable"], "F-7D": ["cc.fable"]}
+    report_for_monitor = frame(parent, child, secondary_parent,
+                               profiles={"cc-alt.standard": ["C-7D"], "cc.fable": ["C-7D", "F-7D"]})
+    own_step = .01 if whole_percent_reporter == "child" else None
+    effective_step = .01 if whole_percent_reporter == "parent" else None
+    plan = _rows(report, plan_profiles)[child["resource_pool_ref"]]
+    assert (plan["left_pct"], plan.get("remaining_step")) == (26, own_step)
+    assert (plan["effective_left_pct"], plan.get("effective_remaining_step")) == (.07 * 100, effective_step)
+    text = render_plan(report, width=120, profiles_by_pool=plan_profiles, peers=frozenset({"cc"}))
+    assert "cc F-7D 7% limited by C-7D" in text
+    assert ("LEFT step 1%: F-7D" in text) == (effective_step is not None)
+    assert "LEFT step 1%: C-7D" not in text
+    _, _, rows = frame_pools(report_for_monitor, frame_consumers(report_for_monitor))
+    monitor_child = next(row for row in rows if row["pool"] == "F-7D")
+    assert (monitor_child["remaining"], monitor_child["remaining_step"]) == (.07, effective_step)
+    for expand in (False, True):
+        screen = render_grouped_frame(report_for_monitor, view="plain", width=120, expand=expand)
+        assert any("7%!" in cells for cells in pool_cells(screen, "F-7D"))
+        # C-7D is shown for cc-alt and cc, so the step that belongs to the cc-alt row names its peer.
+        assert ("LEFT step 1%: F-7D, cc-alt C-7D" in screen) == (effective_step is not None)
+        assert ("LEFT step" in screen) == (effective_step is not None)
+
+
+def test_dashboard_json_keeps_reported_step_and_relative_reset(monkeypatch, capsys):
+    row = _item("cx", "X-7D", .6, span=WEEK, elapsed=WEEK / 2)
+    payload = row["payload"]
+    relative_reset = payload.pop("resets_at") - (NOW - row["age_seconds"])
+    payload.update(remaining_step=.01, reset_in_seconds=relative_reset)
+    monkeypatch.setattr(ReadonlyDiag, "render", lambda *_args, **_kwargs: _report(row))
+    assert main(["--db", __file__, "diag", "--json"]) == 0
+    raw = json.loads(capsys.readouterr().out)
+    observation, = raw["sections"]["observations"]["data"]["items"]
+    assert observation["payload"]["remaining_step"] == .01
+    assert observation["payload"]["reset_in_seconds"] == relative_reset
+    assert observation["projection"]["state"] == "on_pace"
+
+
+def test_plan_step_legend_omits_a_reset_row_that_has_no_displayed_left():
+    row = _item("cx", "X-5H", .6, span=SHORT, elapsed=SHORT + 1)
+    row.pop("observed_at")
+    row["payload"]["remaining_step"] = .01
+    text = render_plan(_report(row))
+    assert "cx X-5H  hold  —" in text
+    assert "LEFT step" not in text
+
+
+@pytest.mark.parametrize("width", [99, 140])
+def test_bare_diag_labels_a_past_forecast(width):
+    row = _item("ag", "G-5H", 1e-18, span=SHORT, elapsed=2 * HOUR)
+    raw = render_view(_report(row), width=width)
+    lines = raw.splitlines()
+    assert "past est." in next(line for line in lines if line.startswith("Threats:"))
+    assert "past est." in next(line for line in lines if line.startswith("ag   G-5H"))
+    assert "(in 0m)" not in raw
 
 
 def test_plan_formats_pace_exhaustion_and_gaps_from_health():
@@ -602,17 +690,42 @@ def test_relative_reset_samples_only_count_within_one_window(window_offset, earl
         assert cells and all(cell[0] == expected_state for cell in cells)
 
 
-def test_plan_and_health_agree_at_spend_boundary_with_float_noise():
-    pool = "C-7D"
-    left = .45
-    elapsed = WEEK * (1 - left + PLAN_SPEND_PACE_PT / 100)
-    item = _item("cc", pool, left, span=WEEK, elapsed=elapsed, age=0)
+def test_plan_and_health_agree_when_display_rounds_up_to_spend_boundary():
+    """The name is pinned by R-view-only-rounding: the display now stays at -9.99 instead of rounding up to -10.00."""
+    pool, left = "C-7D", .45
+    boundary = WEEK * (1 - left + PLAN_SPEND_PACE_PT / 100)
+    item = _item("cc", pool, left, span=WEEK, elapsed=boundary - 1, age=0)  # one second short of -10
     report = _report(item)
     row = _rows(report)[item["resource_pool_ref"]]
-    assert row["pace_pt"] == pytest.approx(-PLAN_SPEND_PACE_PT)
-    assert row["health"]["pace_band"] == row["action"] == "spend"
+    assert -PLAN_SPEND_PACE_PT < row["pace_pt"] < -9.999
+    assert row["health"]["pace_band"] == "ok" and row["action"] == "hold"
     text = render_plan(report, width=120)
-    assert "cc C-7D  spend" in text and f"  {format_pace(-PLAN_SPEND_PACE_PT)}  " in text
+    assert "cc C-7D  hold" in text and "  -9.99  " in text and "-10.00" not in text
+    exact = _item("cc", pool, left, span=WEEK, elapsed=boundary, age=0)
+    on_boundary = _rows(_report(exact))[exact["resource_pool_ref"]]
+    assert on_boundary["pace_pt"] == -PLAN_SPEND_PACE_PT and on_boundary["action"] == "spend"
+    assert on_boundary["reason"] == "10.00pp above even share"
+
+
+@pytest.mark.parametrize("pool,span,left,elapsed_share,action", [
+    ("X-7D", WEEK, .70, .40, "spend"),  # PACE is exactly -10: the inclusive spend boundary
+    ("X-5H", 5 * HOUR, .72, .08, "hold"),  # PACE is exactly +20: rest needs strictly more
+])
+def test_pace_on_a_plan_threshold_is_not_moved_across_it_by_float_noise(pool, span, left, elapsed_share, action):
+    item = _item("cx", pool, left, span=span, elapsed=span * elapsed_share, age=0)
+    row = _rows(_report(item))[item["resource_pool_ref"]]
+    assert row["pace_pt"] in (-10.0, 20.0)
+    assert row["action"] == action
+    assert row["health"]["pace_band"] == ("spend" if action == "spend" else "ok")
+
+
+@pytest.mark.parametrize("pace,shown", [
+    (-9.996, "-9.99"), (-9.9951, "-9.99"), (-9.994, "-9.99"), (-10.0, "-10.00"), (-10.004, "-10.00"),
+    (20.0, "+20.00"), (19.996, "+20.00"), (20.004, "+20.01"), (20.006, "+20.01"), (12.345, "+12.35"),
+    (-0.004, "0.00"), (0.0, "0.00"),
+])
+def test_format_pace_stays_on_the_decisions_side_of_each_plan_threshold(pace, shown):
+    assert format_pace(pace) == shown
 
 
 @pytest.mark.parametrize("state, reason, age, action", [
@@ -712,3 +825,101 @@ def test_a_relative_reset_that_passed_never_wins_as_the_stricter_one():
     old["payload"] = {"remaining_fraction": 0.0, "reset_in_seconds": 10}
     new = _item("cc", "C-7D", .95, span=WEEK, elapsed=HOUR, age=30)  # newer than the expired reading
     assert _rows(_report(old, new))["quota:cc:C-7D"]["left_pct"] == 95
+
+
+def test_parent_cap_compares_stored_fractions_not_scaled_percentages():
+    from peerhub.extensions.pool_health import pool_health
+
+    parent = _item("cc", "C-7D", .35, span=WEEK, elapsed=WEEK / 2)
+    parent["payload"]["remaining_step"] = .01
+    child = _item("cc", "F-7D", .35000000000000003, span=WEEK, elapsed=WEEK / 2)
+    assert .35 * 100 == .35000000000000003 * 100  # scaled first, the two reserves collapse into one
+    facts = pool_health(child, parent, NOW)
+    assert facts["limited_by"] == parent["resource_pool_ref"] and facts["remaining_fraction"] == .35
+    assert facts["remaining_step"] == .01 and facts["own_left_pct"] == .35000000000000003 * 100
+    row = _rows(_report(parent, child), WEEKLY_PROFILES)[child["resource_pool_ref"]]
+    assert row["limited_by"] == parent["resource_pool_ref"] and row["effective_remaining_step"] == .01
+    assert "remaining_step" not in row
+
+
+def _step_rows(*, alt_step):
+    first = _item("cx", "X-7D", .6, span=WEEK, elapsed=HOUR)
+    second = _item("cx-alt", "X-7D", .6002, span=WEEK, elapsed=HOUR)
+    first["payload"]["remaining_step"] = .01
+    if alt_step:
+        second["payload"]["remaining_step"] = .01
+    return first, second
+
+
+@pytest.mark.parametrize("left,elapsed", [(0.23492063492063492, 523200), (0.26666666666666666, 504000)])
+def test_displayed_pace_never_contradicts_the_hold_decision(left, elapsed):
+    """Exact PACE is just above -10, so the plan holds; every PACE display takes the exact value and reads -9.99, not -10.00."""
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag.test_monitor_pool_health import frame
+
+    item = _item("cc", "C-7D", left, span=WEEK, elapsed=elapsed, age=0.0)
+    row = _rows(_report(item), None)[item["resource_pool_ref"]]
+    assert row["action"] == "hold" and row["health"]["pace_band"] == "ok" and row["pace_pt"] == -10.0
+    assert format_pace(row["pace_pt"]) == "-9.99"
+    text = render_plan(_report(item), width=120)
+    assert "-9.99" in text and "-10.00" not in text
+    for expand in (False, True):
+        screen = render_grouped_frame(frame(item), view="plain", unicode=False, width=120, expand=expand)
+        assert "-10.00" not in screen and "-9.99" in screen
+    assert format_pace(-10.0) == "-10.00"  # a plain float on the line is still what it prints as
+
+
+def test_step_legend_names_the_pool_ref_when_two_accounts_share_peer_and_pool():
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag.test_monitor_pool_health import frame
+
+    first, second = _step_rows(alt_step=False)
+    for item, account in ((first, "first"), (second, "second")):
+        item["subject_ref"], item["resource_pool_ref"] = "cx", f"quota:{account}:X-7D"
+    legend = "LEFT step 1%: first:X-7D"
+    plan = render_plan(_report(first, second), width=120)
+    assert legend in plan.splitlines()
+    # The rows carry the same qualifier as the legend, so a reader can match them; no row reads a bare `cx X-7D`.
+    assert "cx first:X-7D" in plan and "cx second:X-7D" in plan and "cx X-7D" not in plan
+    for expand in (False, True):
+        screen = render_grouped_frame(frame(first, second), view="plain", unicode=False, width=120, expand=expand)
+        assert legend in screen.splitlines() and "LEFT step 1%: cx X-7D" not in screen and "LEFT step 1%: X-7D" not in screen
+        assert "cx first:X-7D" in screen and "cx second:X-7D" in screen and "cx X-7D" not in screen
+
+
+def test_left_step_legend_qualifies_only_where_rows_repeat():
+    from peerhub.cli.quota_format import account_qualifiers, left_step_legend
+
+    assert account_qualifiers([("cx", "X-7D", "quota:a:X-7D"), ("cx", "X-7D", "quota:b:X-7D")]) == ["a:X-7D", "b:X-7D"]
+    assert account_qualifiers([("cx", "X-7D", "quota:cx:X-7D"), ("cc", "C-7D", "quota:cc:C-7D")]) == ["", ""]
+    assert account_qualifiers([("cx", "X-7D", "quota:\x9b31ma:X-7D"), ("cx", "X-7D", "quota:b:X-7D")]) == ["a:X-7D", "b:X-7D"]
+    assert left_step_legend([("cx", "X-7D", .01, "a:X-7D"), ("cx", "X-7D", None, "b:X-7D")]) == ["LEFT step 1%: a:X-7D"]
+    assert left_step_legend([("cx", "X-7D", .01, ""), ("cc", "C-7D", .01, "")]) == ["LEFT step 1%: C-7D, X-7D"]
+    assert left_step_legend([("cx", "X-7D", .01, ""), ("ag", "X-7D", None, "")]) == ["LEFT step 1%: cx X-7D"]
+
+
+def test_an_account_qualifier_names_its_peer_when_the_pool_name_repeats_across_peers():
+    from peerhub.cli.quota_format import account_qualifiers, left_step_legend
+
+    rows = [("cx", "X-7D", "quota:a:X-7D"), ("cx", "X-7D", "quota:b:X-7D"),
+            ("cc", "X-7D", "quota:a:X-7D"), ("cc", "X-7D", "quota:b:X-7D"), ("ag", "X-7D", "quota:ag:X-7D"), ("ga", "G-5H", "quota:ga:G-5H")]
+    qualifiers = account_qualifiers(rows)
+    assert qualifiers == ["cx a:X-7D", "cx b:X-7D", "cc a:X-7D", "cc b:X-7D", "", ""]  # cc a and cx a are told apart
+    legend = left_step_legend([(peer, pool, .01, name) for (peer, pool, _), name in zip(rows, qualifiers)])
+    assert legend == ["LEFT step 1%: G-5H, ag X-7D, cc a:X-7D, cc b:X-7D, cx a:X-7D, cx b:X-7D"]
+    assert account_qualifiers([("cx", "X-7D", "quota:a:X-7D"), ("cx", "X-7D", "quota:b:X-7D")]) == ["a:X-7D", "b:X-7D"]  # one peer: unchanged
+
+
+@pytest.mark.parametrize("alt_step,legend", [
+    (False, "LEFT step 1%: cx X-7D"),
+    (True, "LEFT step 1%: cx X-7D, cx-alt X-7D"),
+])
+def test_step_legend_names_the_peer_when_a_pool_name_repeats_across_peers(alt_step, legend):
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag.test_monitor_pool_health import frame
+
+    first, second = _step_rows(alt_step=alt_step)
+    assert legend in render_plan(_report(first, second), width=120).splitlines()
+    for expand in (False, True):
+        screen = render_grouped_frame(frame(first, second), view="plain", unicode=False, width=120, expand=expand)
+        assert legend in screen.splitlines()

@@ -108,6 +108,34 @@ def test_mixed_batch_refuses_before_first_launch(configs, monkeypatch, capsys):
     assert not db.exists() and aggregate_profile(list(ask_measurements(str(db))))["replies"] == before
 
 
+@pytest.mark.parametrize(("sqlite_code", "code"), [
+    (sqlite3.SQLITE_BUSY, "storage_busy"), (sqlite3.SQLITE_LOCKED, "storage_busy"),
+    (sqlite3.SQLITE_NOTADB, "storage_corrupt"), (sqlite3.SQLITE_CORRUPT, "storage_corrupt"),
+])
+def test_batch_reports_dispatch_store_failure_before_launch(configs, monkeypatch, capsys, sqlite_code, code):
+    from peerhub.cli import ask_cmd
+
+    files, _, caller_file, _ = configs
+    files[caller_file] = _policy("cc")
+    failure = sqlite3.OperationalError("store read failed")
+    failure.sqlite_errorcode = sqlite_code
+    connect = Mock(side_effect=failure)
+    monkeypatch.setattr(ask_cmd.sqlite3, "connect", connect)
+    task = batch.Task("review", "cx", "hello", None, None, False, 30)
+    monkeypatch.setattr(batch, "load_manifest", lambda *a, **kw: [task])
+    workers = Mock()
+    monkeypatch.setattr(batch, "run_batch", workers)
+    args = ["--db", __file__, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "b", "--json"]
+    assert main(args) == 4
+    out = capsys.readouterr()
+    assert json.loads(out.out)["error"] == {"code": code, "message": "task review: store read failed"}
+    assert f"peerhub explain {code}" in out.err
+    connect.assert_called_once()
+    workers.assert_not_called()
+    assert main(["explain", code, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["exit_code"] == 4
+
+
 def test_registered_alias_uses_its_adapter_and_preserves_store(tmp_path, configs, capsys, monkeypatch):
     from peerhub.core.models import Peer
     from peerhub.core.store import CoreStore

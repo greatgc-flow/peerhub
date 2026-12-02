@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
-from peerhub.core.quota_policy import format_quota_percent, human_duration
+from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.adapters.api import API_TARGETS
 from peerhub.extensions.adapters.common import classify_refusal_text
@@ -179,7 +179,7 @@ def compose(profiles: list[dict[str, Any]], observations: list[dict[str, Any]],
             "pools": pools, "profiles": profiles, "error": None}
 
 
-READINESS_ROWS = 14  # every packaged profile fits (9 tiers + 5 tops); more only via --json
+READINESS_ROWS = 15  # every packaged CLI profile fits (cx 4, cc 4, ag 7); more only via --json
 
 
 def format_readiness(report: dict[str, Any]) -> str:
@@ -201,7 +201,7 @@ def format_readiness(report: dict[str, Any]) -> str:
     if len(report["profiles"]) > READINESS_ROWS:
         lines.append(f"+{len(report['profiles']) - READINESS_ROWS} profiles, see --json")
     for ref, pool in report["pools"].items():
-        rem = "?" if pool["remaining"] is None else format_quota_percent(pool["remaining"])
+        rem = "?" if pool["remaining"] is None else format_left_percent(pool["remaining"])
         reset = "?" if pool["reset_in"] is None else human_duration(pool["reset_in"])
         age = "?" if pool["age"] is None else human_duration(pool["age"])
         limit = f" limited_by={aliases[pool['limited_by']]}" if pool.get("limited_by") in aliases else ""

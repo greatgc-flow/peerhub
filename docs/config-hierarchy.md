@@ -63,7 +63,8 @@ warning on stderr with the affected pools and a scoped refresh command.
 Each packaged profile carries a short card for AIs choosing a profile: `use_for` and
 `avoid_for` (at most 80 characters each), `traits` (1-3 items, at most 40 characters each),
 `evidence` (lesson ids, repo paths or `#issue` numbers) and `card_checked` (`YYYY-MM-DD`).
-Setting any card key requires `evidence` and `card_checked`. Cards hold evidence, never pools.
+Cards can also show `effort_evidence` (up to 80 characters) and a `fallback` (a qualified same-peer profile ID).
+Setting any card key requires `evidence` and `card_checked`.
 A card is bound to the binding it was checked against: when a higher layer changes
 `selection_mode`, `model` or `reasoning_effort` (a different value, not a repeated one), the
 inherited card is dropped and only that layer's own card keys apply. `peerhub explain ID` (an exact
@@ -137,9 +138,13 @@ overlap, or missing pool evidence leaves that interval's delta unknown.
 A profile is stale when the effective model or effort differs from its latest measured
 binding. `profile list` still shows the catalog when telemetry cannot be read. It displays
 `unavailable` for stats and uses `null` for `stats.n` and `stats.stale` in JSON.
-`profile check` flags profiles without a current measurement in 30 days and
-models missing from available `codex debug models` or `agy.exe models` output. It skips
-unavailable catalogs. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
+`profile check` compares effective profiles with available catalogs and installed CLI versions with packaged
+`observed_versions`. It exits 1 with `status: FAIL` in JSON for a missing selectable model, unsupported effort,
+`version_drift` or an invalid or omitted fallback when an alternative seat exists. If no alternative seat exists,
+it warns. Unavailable evidence and measurements older than 30 days are advisory and yield `PARTIAL` when
+there are no confirmed failures. Exit 0 covers `OK` and `PARTIAL`. `--offline` skips all provider CLI processes.
+
+Failed and empty catalogs report `UNKNOWN`. JSON `catalog_failures` and the text `PARTIAL` line name the cause per peer (`CLI not found`, `no answer in 30s`, `exit N`, `no model rows`, or the error type). `agy models` rows are read from stdout, then stderr. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
 workspace when available. A result line uses `profile`, `finished_at` (RFC 3339),
 and the effective `model` and `effort` (`null` for provider defaults).
 

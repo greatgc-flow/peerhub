@@ -40,6 +40,20 @@ def test_pace_band_uses_unrounded_shared_projection(pace, band):
     assert facts["even_left_pct"] == pytest.approx(facts["left_pct"] + facts["pace_pt"])
 
 
+@pytest.mark.parametrize("left,pace,band,action", [
+    (0.19999999999999998, -9.999999999999998, "ok", "hold"),  # 0.80000000000000002 used: one step inside hold
+    (0.2, -10.0, "spend", "spend"),
+    (0.20000000000000004, -10.000000000000004, "spend", "spend"),
+])
+def test_pace_threshold_uses_the_stored_reserve_not_a_rounded_used_share(left, pace, band, action):
+    from tests.communication.diag.test_diag_plan_339 import _by_pool, _report
+
+    item = _item("cc", "C-7D", left, span=WEEK, elapsed=WEEK * 9 // 10, age=0.0)  # exactly 90% elapsed
+    facts = health(item)
+    assert facts["pace_pt"] == pace and facts["pace_band"] == band
+    assert _by_pool(_report(item))[("cc", "C-7D")]["action"] == action
+
+
 def test_missing_pace_leaves_known_reserve_and_unavailable_projection():
     item = reading(HALF)
     del item["payload"]["window_started_at"]
@@ -59,7 +73,7 @@ def test_zero_is_out_only_when_fresh(age, ttl, stored_state, state, reserve):
     facts = health({**reading(0, age=age, state=stored_state), "ttl_seconds": ttl})
     assert (facts["state"], facts["reserve"]) == (state, reserve)
     assert facts["stale"] is (state == "aged")
-    assert facts["exhaust_before_reset"] is False
+    assert facts["exhaust_before_reset"] is None
     assert facts["exhaust_margin_seconds"] is None
 
 
@@ -85,11 +99,11 @@ def test_exhaustion_reuses_projection_guard_and_compares_to_reset():
     from peerhub.extensions.diag_quota import projection
 
     guarded = health(reading(.90, elapsed=WEEK * MIN_ELAPSED_LONG - 1))
-    assert guarded["exhaust_in_seconds"] is None and not guarded["exhaust_before_reset"]
+    assert guarded["exhaust_in_seconds"] is None and guarded["exhaust_before_reset"] is None
     assert guarded["exhaust_margin_seconds"] is None
     tied = health(reading(HALF))
     assert tied["exhaust_in_seconds"] == tied["reset_in_seconds"]
-    assert not tied["exhaust_before_reset"]
+    assert tied["exhaust_before_reset"] is False
     assert tied["exhaust_margin_seconds"] == 0
     early_item = reading(HALF, elapsed=WEEK / 3)
     early = health(early_item)
@@ -111,7 +125,7 @@ def test_exhaustion_margin_requires_a_fresh_forecast_and_reset():
     for item in (missing_reset, reading(HALF, age=QUOTA_TTL_SECONDS)):
         facts = health(item)
         assert facts["exhaust_margin_seconds"] is None
-        assert not facts["exhaust_before_reset"]
+        assert facts["exhaust_before_reset"] is None
 
 
 def test_positive_child_is_blocked_by_its_fresh_exhausted_parent():
@@ -176,4 +190,5 @@ def test_gaps_use_each_weekly_parent_and_keep_fixed_order():
     })
     assert gaps["baseline"] == "X-7D"
     assert list(gaps["pools"]) == ["C-7D", "G-7D", "A-7D", "3P-7D"]
-    assert list(gaps["pools"].values()) == [other["pace_pt"] - base["pace_pt"], 0, None, None]
+    assert list(gaps["pools"].values()) == [pytest.approx(other["pace_pt"] - base["pace_pt"], abs=1e-12), 0, None, None]
+    assert gaps["pools"]["C-7D"] == 2.222  # the printed decimals subtract exactly, with no binary float residue

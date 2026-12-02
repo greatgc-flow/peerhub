@@ -55,6 +55,7 @@ def test_truncated_output_marks_provider_telemetry_unknown(monkeypatch):
         truncated = True
         parser_failed = False
         has_tool_calls = False
+        background_task = False
         has_success = True
         refusal_evidence_incomplete = False
         oversized_count = 0

@@ -30,7 +30,7 @@ from peerhub.core.store import (
 __all__ = ["build_parser", "main", "with_writable"]
 
 
-def build_parser(prog: str = "peerhub") -> argparse.ArgumentParser:
+def build_parser(prog: str = "peerhub") -> ArgumentParser:
     description = "PeerHub CLI"
     parser = ArgumentParser(
         prog=prog, description=description,

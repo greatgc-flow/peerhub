@@ -16,7 +16,7 @@ BAR = re.compile(r"[#.:=|\-█░▬╌▏▎▍▌▋▊▉]+")
 
 
 def _data() -> dict[str, object]:
-    profiles = {"cc.effort": ["C-7D"], "cc.fable": ["C-7D", "F-7D"], "cc.fast": ["C-7D"], "cc.pro": ["C-7D"],
+    profiles = {"cc.effort": ["C-7D"], "cc.fable": ["C-7D", "F-7D"], "cc.fast": ["C-7D"], "cc.raw": ["C-7D"],
                 "cx.effort": ["X-7D"]}
     return frame(reading("cc", "C-7D", .26, 12), reading("cc", "F-7D", .65, 0), reading("cx", "X-7D", .40, -3),
                  profiles=profiles)

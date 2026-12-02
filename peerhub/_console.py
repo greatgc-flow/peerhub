@@ -3,17 +3,15 @@ from __future__ import annotations
 
 import codecs
 import os
-import re
 import shutil
 import sys
 import unicodedata
 from collections.abc import Mapping
 from typing import Any, TextIO
 
-from peerhub.core.text import strip_controls
+from peerhub.core.text import ANSI_ESCAPE as ANSI_ESCAPE, strip_controls
 
 _warned_encoding = False
-ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(?:\x1b\\|\x07)")  # SGR, and OSC 8 (a hyperlink's open and close)
 
 
 class _EncodingWarningStream:

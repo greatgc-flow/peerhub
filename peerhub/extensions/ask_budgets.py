@@ -89,12 +89,12 @@ def _token_counts(telemetry: Mapping[str, Any]) -> dict[str, int | None]:
 
 
 def _ask_counts(telemetry: Mapping[str, Any], counts: dict[str, int | None]) -> dict[str, int | None]:
-    """agy's input_tokens excludes cached input (#502: cached exceeds input in stored runs), so its prompt is the sum.
+    """Use total provider input for each ask after checking the reported session deltas.
 
-    Applied after any session delta, so a reset in either component leaves the prompt unknown.
+    agy's input excludes cached input (#502), so add both counters after taking their deltas.
     """
     if telemetry.get("provider_kind") != "ag":
-        return counts
+        return {**counts, "input_tokens": counts["prompt_tokens"]}
     reported, cached = counts["input_tokens"], counts["cache_read_tokens"]
     whole = reported + cached if reported is not None and cached is not None else None
     return {**counts, "input_tokens": whole, "prompt_tokens": whole}

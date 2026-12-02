@@ -1,18 +1,38 @@
 """Contracts and helpers shared by the provider adapters."""
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
+import os
 import re
-from typing import Any, Mapping, cast
+import tempfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, cast
 
+from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
+from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
-from peerhub.extensions.adapters.sanitize import Sanitizer
+from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 
 MAX_PROMPT_BYTES = 1_000_000
 EXCERPT_CHARS = 300
+TERMINAL_SUMMARY_CHARS = 200  # a provider's decoded terminal-error summary, before it joins an excerpt or a parse error
+WORKSPACE_NOT_A_DIRECTORY = "workspace is not a directory (the workspace path was removed, moved or names a file)"
 SETUP_HINT = "(peerhub explain setup)"  # the lesson `setup`: what each peer needs, the official page and the check (#385)
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
-VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
+VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._+-]+)?\b")
+VERSION_CACHE_MAX_AGE_SECONDS = 900.0
+VERSION_PROBE_BACKOFF_SECONDS = 300.0
+PROBE_TIMEOUT_FLAGS = ("timed_out", "silence_timed_out", "drain_timed_out")
+_FileIdentity = tuple[str, str, int, int]
+CommandIdentity = tuple[_FileIdentity, ...]
+_LAUNCHER_EXE = re.compile(r'^[ \t]*@?(?:call[ \t]+)?(?:"([^"\r\n]+\.exe)"|([^\s"]+\.exe))[ \t]+%\*[ \t]*\r?$',
+                           re.IGNORECASE | re.MULTILINE)
+_LAUNCHER_ENV = re.compile(r"%([^%]+)%")
 
 
 def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None) -> str:
@@ -47,12 +67,70 @@ def executable_not_found(binary: str) -> str:
 
 
 class ProviderSpec:
+    """The one adapter interface (R-adapter-boundary): shared code asks these facts and never names a provider.
+    `workspace_access` and `read_only_isolation` are defined by `peerhub.core.peer_kinds.ProviderTraits`."""
     kind: str
+    workspace_access: WorkspaceAccess
+    read_only_isolation: ReadOnlyIsolation
     binary: str
+    win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
+    session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`
     resume_flag: str  # token looked up in `--help` output to report CLI-level resume support
     stdin_prompt: bool
     can_resume: bool = False
+    reset_credit_rule: str | None = None  # optional quota capability and its observed rule
     max_prompt_bytes: int = MAX_PROMPT_BYTES  # provider-specific inline limit (argv-borne prompts are far smaller)
+    background_cause: str | None = None  # failure-text cause when a stream event requests a background task (#545)
+    # R-cli-no-self-update: how this CLI's own self-update is turned off on every launch PeerHub makes (ask, probe,
+    # catalog read, quota read), never `peerhub update`. `launch_env` names set over the inherited environment;
+    # `launch_args` are global arguments placed right after the binary. Nothing is written to the user's own config.
+    launch_env: Mapping[str, str] = {}
+    launch_args: tuple[str, ...] = ()
+    # Model-turn switches apply to asks and model pings. Each adapter places its turn arguments.
+    turn_env: Mapping[str, str] = {}
+    turn_args: tuple[str, ...] = ()
+
+    catalog_args: tuple[str, ...] = ()
+    optional_profile_pools: frozenset[str] = frozenset()
+
+    def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
+        """Map selectable models to advertised effort levels, or None for unreported levels."""
+        return {}
+
+    def profile_model_family(self, model: str) -> str:
+        """Return a model identity suitable for comparing seats."""
+        return model
+
+    def profile_effort(self, model: str, effort: str | None) -> str | None:
+        """Return the requested effort, including one encoded in the model ID."""
+        return effort
+
+    def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
+        """Return model-specific effort evidence known without an installed catalog."""
+        return None
+
+    def requests_background_task(self, event: dict[str, Any]) -> bool:
+        """True when one decoded stream event requests a background task the headless run cannot wait for."""
+        return False
+
+    def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
+        """A provider refusal of the launch itself that proves no work began (`reason`, `reset_time`, `message`),
+        decided from the exited process alone; None when the output does not prove it (#536)."""
+        return None
+
+    def retry_notice(self, message: str) -> str | None:
+        """The provider's own text inside a retry notice (an error event that says the run goes on and may still
+        complete), else None. Such a notice is neither a failure nor a completed run."""
+        return None
+
+    def stop_cause(self, text: str) -> str | None:
+        """A short, precise cause when provider-reported error text says the reply stopped: a transport break or a
+        content stop (no `: ` inside, the caller puts it before the provider's own text). None when it says neither."""
+        return None
+
+    def exit_excerpt_source(self, res: ProcessResult) -> bytes:
+        """Raw output for a nonzero exit. The caller redacts and bounds the excerpt."""
+        return res.stderr or res.stdout
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
@@ -69,6 +147,15 @@ class ProviderSpec:
     def parse_usage(self, stdout: str) -> dict[str, int] | None:
         """Return reported request usage; absent counters stay unknown, never synthesized as zero."""
         return None
+
+
+def catalog_slug(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    slug = strip_terminal_controls(value).strip()
+    if re.fullmatch(r"[a-z0-9][a-z0-9._:-]*", slug) and slug not in {"model", "slug", "id"}:
+        return slug
+    return None
 
 
 def session_id(value: object) -> str | None:
@@ -134,7 +221,7 @@ def extract_reset_time(text: str) -> str | None:
 
 def classify_refusal_text(text: str) -> dict[str, Any] | None:
     """Classify an explicit provider error field, never response or arbitrary log text."""
-    text = re.sub(r"^error:\s*", "", text.strip(), flags=re.IGNORECASE)
+    text = re.sub(r"^(?:(?:api\s+)?error:\s*)+", "", text.strip(), flags=re.IGNORECASE)
     # 1. Quota / resource exhausted
     if re.match(r"(?:(?:Individual|Third-party)\s+quota\s+reached|RESOURCE_EXHAUSTED)\b", text, re.IGNORECASE):
         reset = extract_reset_time(text)
@@ -144,7 +231,7 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
             "message": "Individual quota reached / resource exhausted",
         }
     # 2. Usage limit / rate limit (handles both ASCII and curly apostrophes)
-    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+hit\s+your\s+(?:(?:\w+|\d+-hour)\s+)?limit|(?:\d+-hour|weekly|session)\s+limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
+    if re.match(r"(?:You['\u2019]ve\s+hit\s+your\s+usage\s+limit|(?:claude(?:\s+ai)?\s+)?usage\s+limit\s+reached|you['’]ve\s+(?:hit|reached)\s+your\s+(?:[\w-]+\s+){0,2}limit|(?:\d+-hour|weekly|session)\s+limit\s+reached|rate_limit_error|rate\s+limit\s+exceeded|this\s+request\s+would\s+exceed\s+your\s+(?:account['’]s\s+)?rate\s+limit|exceeded\s+your\s+current\s+quota)\b", text, re.IGNORECASE):
         reset = extract_reset_time(text)
         return {
             "reason": "usage_limit",
@@ -152,11 +239,19 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
             "message": "usage limit reached",
         }
     # 3. Invalid model selection
-    if re.match(r"(?:invalid\s+model\s+selection|model\s+.*?\s+is\s+not\s+recognized|model_not_found|model\s+.*?\s+does\s+not\s+exist)\b", text, re.IGNORECASE):
+    if re.match(r"(?:invalid\s+model\s+selection|model\s+.*?\s+is\s+not\s+recognized|model_not_found|model\s+.*?\s+does\s+not\s+exist"
+                r"|the\s+['\"`][^'\"`]+['\"`]\s+model\s+is\s+not\s+supported)\b", text, re.IGNORECASE):
         return {
             "reason": "invalid_model",
             "reset_time": None,
             "message": "invalid model selection",
+        }
+    # 3b. The chosen model is at capacity: nothing about the account or the model id is wrong; retry later or pick another
+    if re.match(r"selected\s+model\s+is\s+at\s+capacity\b", text, re.IGNORECASE):
+        return {
+            "reason": "model_capacity",
+            "reset_time": None,
+            "message": "model at capacity",
         }
     # 4. Auth failure
     if re.match(r"authentication_error\b|UNAUTHENTICATED\b|auth\s+failure\b|authentication\s+required\b|Please\s+run\s+`agy\s+login`|login\s+required\b|invalid\s+api\s+key\b|API\s+key\s+not\s+found\b", text, re.IGNORECASE):
@@ -168,14 +263,238 @@ def classify_refusal_text(text: str) -> dict[str, Any] | None:
     return None
 
 
+def launch_environment(spec: ProviderSpec, env: Mapping[str, str], *, model_turn: bool = False) -> dict[str, str]:
+    """`env` with the spec's launch switches set. A name is replaced whatever its case (Windows names are case-blind)."""
+    overrides = {**spec.launch_env, **spec.turn_env} if model_turn else spec.launch_env
+    names = {name.upper() for name in overrides}
+    return {**{k: v for k, v in env.items() if k.upper() not in names}, **overrides}
+
+
 def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: str, timeout_s: float,
               max_bytes: int) -> ProcessResult:
-    """A 0-token CLI probe (`--version`, `--help`), shared by discover() and ag transport detection."""
+    """Run a bounded, zero-token CLI probe."""
     return run_bounded([*base, *args], stdin=None, cwd=cwd, env=env, timeout_s=timeout_s, max_bytes=max_bytes)
 
 
+def _fingerprint(path: Path) -> _FileIdentity:
+    real = path.resolve(strict=True)
+    stat = real.stat()
+    return os.path.normcase(str(path)), os.path.normcase(str(real)), stat.st_size, stat.st_mtime_ns
+
+
+def _launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
+    with launcher.open("rb") as script:
+        content = script.read(8193)
+    if len(content) > 8192:
+        return None
+    variables = {name.casefold(): value for name, value in env.items()}
+    candidates: set[Path] = set()
+    for match in _LAUNCHER_EXE.finditer(content.decode("utf-8-sig", errors="replace")):
+        raw = re.sub(r"%~dp0|%dp0%", lambda _: str(launcher.parent) + os.sep, match[1] or match[2], flags=re.IGNORECASE)
+        raw = _LAUNCHER_ENV.sub(lambda m: variables.get(m[1].casefold(), m[0]), raw)
+        exe = Path(raw)
+        if "%" not in raw and exe.is_absolute() and exe.is_file():
+            candidates.add(exe.resolve())
+    return candidates.pop() if len(candidates) == 1 else None
+
+
+def command_identity(base: list[str], env: Mapping[str, str], *, require_launcher_target: bool = False) -> CommandIdentity | None:
+    """Fingerprint resolved commands, including explicit script arguments and recognizable batch targets."""
+    paths = [Path(arg) for arg in base]
+    if not paths or any(not p.is_absolute() for p in paths):
+        return None  # PATH, cwd or non-file arguments can change the command's meaning.
+    try:
+        launcher = paths[0]
+        if launcher.suffix.lower() in (".cmd", ".bat"):
+            target = _launcher_target(launcher, env)
+            if target is not None:
+                paths.append(target)
+            elif require_launcher_target:
+                return None
+        return tuple(_fingerprint(p) for p in paths)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def probe_cache_path(namespace: str, identity: CommandIdentity, env: Mapping[str, str]) -> Path:
+    configured = env.get("PEERHUB_CONFIG_HOME", "").strip()
+    root = Path(configured).expanduser() if configured else Path.home() / ".peerhub" / "cache"
+    digest = hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest()
+    return root / namespace / f"{digest}.json"
+
+
+def _try_cache_lock(file: BinaryIO) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError as exc:
+        if os.name == "nt" and exc.errno in (errno.EACCES, errno.EDEADLK):
+            return False
+        raise
+    return True
+
+
+@contextmanager
+def probe_cache_lock(path: Path, wait_s: float, *, renew: Callable[[], None] | None = None,
+                     cancelled: Callable[[], bool] | None = None
+                     ) -> Generator[Literal["acquired", "busy", "unavailable"], None, None]:
+    """Pin one lock file per identity. Closing it releases the lock, including on process exit."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.with_suffix(".lock").open("a+b")
+    except OSError:
+        yield "unavailable"
+        return
+    with lock:
+        deadline = time.monotonic() + wait_s
+        next_renewal = time.monotonic()
+        while cancelled is None or not cancelled():
+            try:
+                acquired = _try_cache_lock(lock)
+            except OSError:
+                yield "unavailable"
+                return
+            if acquired:
+                yield "acquired"
+                return
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if renew is not None and now >= next_renewal:
+                renew()
+                next_renewal = now + 5.0
+            time.sleep(min(.1, deadline - now))
+        yield "busy"
+
+
+def read_probe_cache(path: Path) -> tuple[float, dict[str, object]] | None:
+    try:
+        with path.open(encoding="utf-8") as stream:
+            age = time.time() - os.fstat(stream.fileno()).st_mtime
+            data: object = json.loads(stream.read(512))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if age >= 0 and isinstance(data, dict):
+        return age, cast(dict[str, object], data)
+    return None
+
+
+def write_probe_cache(path: Path, data: dict[str, object]) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(data, stream)
+        temporary.replace(path)
+    except OSError:
+        pass  # A cache is optional on read-only hosts.
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@dataclass(frozen=True)
+class CliVersion:
+    version: str | None = None
+    line: str | None = None
+    failure: str | None = None
+    timeout_s: float | None = None
+    cached_at: float | None = None
+
+
+def parse_cli_version(text: str) -> CliVersion:
+    lines = text.strip().splitlines()
+    line = lines[0] if lines else ""
+    match = VERSION_RE.search(line)
+    return CliVersion(match[0] if match else None, line or None)
+
+
+def run_version_probe(base: list[str], *, env: Mapping[str, str], cwd: str, timeout_s: float,
+                      max_bytes: int, san: Sanitizer | None = None) -> CliVersion:
+    result = probe_cli(base, ["--version"], env=env, cwd=cwd, timeout_s=timeout_s, max_bytes=max_bytes)
+    for flag in (*PROBE_TIMEOUT_FLAGS, "aborted", "stdout_truncated", "output_truncated"):
+        if getattr(result, flag):
+            return CliVersion(failure=flag, timeout_s=timeout_s if flag in PROBE_TIMEOUT_FLAGS else None)
+    if result.returncode != 0:
+        return CliVersion(failure=f"exit {result.returncode}")
+    return parse_cli_version(provider_excerpt(result.stdout or result.stderr, san or Sanitizer(env_secrets(env)), 120))
+
+
+def _read_cli_version(path: Path) -> CliVersion | None:
+    cached = read_probe_cache(path)
+    if cached is None:
+        return None
+    age, data = cached
+    version, failure, timeout_s = data.get("version"), data.get("failure"), data.get("timeout_s")
+    if age < VERSION_CACHE_MAX_AGE_SECONDS and failure is None and isinstance(version, str) and VERSION_RE.fullmatch(version):
+        return CliVersion(version, version, cached_at=time.time() - age)
+    if age < VERSION_PROBE_BACKOFF_SECONDS and isinstance(failure, str) and failure in PROBE_TIMEOUT_FLAGS:
+        duration = float(timeout_s) if isinstance(timeout_s, (int, float)) else None
+        return CliVersion(failure=failure, timeout_s=duration)
+    return None
+
+
+def read_cached_cli_version(base: list[str], env: Mapping[str, str]) -> CliVersion | None:
+    """Read evidence for the current executable without acquiring a lock or starting a probe."""
+    identity = command_identity(base, env)
+    if identity is None:
+        return None
+    try:
+        return _read_cli_version(probe_cache_path("cli-version-v1", identity, env))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[[], CliVersion], *,
+                       wait_s: float, renew: Callable[[], None] | None = None,
+                       cancelled: Callable[[], bool] | None = None) -> CliVersion:
+    """Read or probe a binary version under a cross-process lock. Timeout markers carry no output."""
+    identity = command_identity(base, env)
+    if identity is None:
+        return probe()
+    try:
+        path = probe_cache_path("cli-version-v1", identity, env)
+    except (OSError, RuntimeError, ValueError):
+        return probe()
+    with probe_cache_lock(path, wait_s, renew=renew, cancelled=cancelled) as lock:
+        if lock == "busy":
+            return CliVersion(failure="probe already in progress")
+        if lock == "unavailable":
+            return probe()
+        if identity != command_identity(base, env):
+            return CliVersion(failure="executable changed before probe")
+        cached = _read_cli_version(path)
+        if cached is not None:
+            return cached
+        result = probe()
+        if identity == command_identity(base, env) and (cancelled is None or not cancelled()):
+            if result.version is not None and result.failure is None:
+                write_probe_cache(path, {"version": result.version})
+            elif result.failure in PROBE_TIMEOUT_FLAGS:
+                write_probe_cache(path, {"failure": result.failure, "timeout_s": result.timeout_s})
+        return result
+
+
+def provider_text(text: str, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
+    """Provider-supplied text as a bounded, redacted, control-free string. Redact the original text first (a registered
+    literal that carries a control sequence is only found there), strip the controls, redact again (a literal the
+    controls had split is whole now), and truncate last."""
+    return san.clean(strip_terminal_controls(san.clean(text)), limit)
+
+
 def provider_excerpt(b: bytes, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
-    return san.clean(decode_stderr(b), limit)
+    """Provider output (bytes) as a bounded, redacted, control-free excerpt; see `provider_text`."""
+    return provider_text(decode_stderr(b), san, limit)
 
 
 def limit_reason(text: str) -> str | None:

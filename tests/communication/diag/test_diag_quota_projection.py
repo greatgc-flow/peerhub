@@ -6,7 +6,7 @@ import pytest
 
 from peerhub.extensions import diag_quota
 from peerhub.extensions.diag import DiagnosticReport, Section
-from peerhub.extensions.quota_projection import project_exhaustion
+from peerhub.extensions.quota_projection import project_exhaustion, quota_used_fraction
 
 pytestmark = [pytest.mark.unit, pytest.mark.diag]
 FIELDS = {"pace_pt", "projected_at_reset", "state", "exhaustion_at", "measured_at", "anchor_basis", "reason"}
@@ -52,7 +52,7 @@ def test_quota_json_projection_parity(monkeypatch, used, measured, frame, eviden
     projection = row["projection"]
     assert set(projection) == FIELDS
     assert projection["state"] == state
-    expected_used = None if used is None else 1 - payload["remaining_fraction"]
+    expected_used = quota_used_fraction(payload.get("remaining_fraction"))
     assert projection == project_exhaustion(expected_used, 0, measured, 1000, frame,
                                             evidence_state=evidence, anchor_basis="provider_fixed_window")
     assert not FIELDS.intersection(row.keys() - {"state", "projection"})
@@ -96,3 +96,29 @@ def test_weekly_cap_compares_unrounded_reserves(monkeypatch):
     assert child["derived"]["used_fraction"] == 1 - .10002
     assert child["window"]["resets_at"] == 2000
     assert child["effective"] == {"remaining_fraction": .10001, "resets_at": 1000, "limited_by": parent_ref}
+
+
+def test_quota_json_omits_derived_full_use_for_a_positive_reserve(monkeypatch):
+    from tests.communication.diag.test_diag_plan_339 import HOUR, NOW, _item, _report
+
+    items = [_item("cx", pool, left, span=5 * HOUR, elapsed=2 * HOUR)
+             for pool, left in (("X-5H", 1e-18), ("X-7D", 0))]
+    for item in items:
+        item["source"] = "fixture"
+    monkeypatch.setattr(diag_quota.ReadonlyDiag, "render", lambda *args, **kwargs: _report(*items))
+    report = json.loads(json.dumps(diag_quota.quota_report(__file__, read_at=NOW)))
+    positive, zero = [pool["items"][0] for pool in report["pools"]]
+    assert positive["measurements"]["remaining_fraction"] == 1e-18
+    assert "used_fraction" not in positive["derived"] and positive["projection"]["state"] == "threat"
+    assert zero["measurements"]["remaining_fraction"] == 0
+    assert zero["derived"]["used_fraction"] == 1.0 and zero["projection"]["state"] == "exhausted"
+
+
+def test_complement_and_pace_use_the_printed_decimals_not_binary_float_noise():
+    from peerhub.extensions.quota_projection import exact_difference, exact_pace_pt
+
+    assert (1 - 0.7, 1 - 0.28) != (0.3, 0.72)  # binary subtraction leaves residue
+    assert quota_used_fraction(0.7) == 0.3 and quota_used_fraction(0.28) == 0.72 and quota_used_fraction(1e-18) == 1.0
+    assert quota_used_fraction(True) is None and quota_used_fraction("0.7") is None
+    assert exact_pace_pt(0.3, 0, 400, 1000) == -10.0 and exact_pace_pt(0.28, 0, 80, 1000) == 20.0
+    assert exact_difference(0.3, 0.1) == 0.2 and 0.3 - 0.1 != 0.2

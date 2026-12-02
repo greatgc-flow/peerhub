@@ -4,15 +4,65 @@ from __future__ import annotations
 from typing import Any, cast
 
 from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.process import ProcessResult
+
+
+# #545: CLAUDE_CODE_DISABLE_BACKGROUND_TASKS removes run_in_background from Bash (Claude Code 2.1.334).
+# Keep the foreground reminder and background-request detection as backstops because nothing wakes an ended headless turn.
+HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
+                 "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
+                 "The working directory is already the workspace: start no command with `cd`, because the allow rules "
+                 "deny a compound command.")
+BACKGROUND_CAUSE = "the run requested a background task (it may have been denied), and a headless turn cannot wait for one"
+_BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
+
+
+def requests_background_task(event: dict[str, Any]) -> bool:
+    """True when an assistant message of the stream requests a tool in the background (`run_in_background: true`).
+    The request is the evidence: the stream does not say whether the tool was allowed to start it."""
+    message = event.get("message")
+    content: Any = cast("dict[str, Any]", message).get("content") if event.get("type") == "assistant" and isinstance(message, dict) else None
+    for block in cast("list[Any]", content) if isinstance(content, list) else []:
+        if isinstance(block, dict) and cast("dict[str, Any]", block).get("type") == "tool_use":
+            tool_input: Any = cast("dict[str, Any]", block).get("input")
+            if cast("dict[str, Any]", block).get("name") in _BACKGROUND_TOOLS or (
+                    isinstance(tool_input, dict) and cast("dict[str, Any]", tool_input).get("run_in_background") is True):
+                return True
+    return False
 
 
 class CcSpec(ProviderSpec):
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
+    workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
+    win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
+    launch_env = {"DISABLE_AUTOUPDATER": "1"}  # R-cli-no-self-update (Claude Code env docs)
+    turn_env = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    turn_args = ("--strict-mcp-config", "--disable-slash-commands")
+
+    background_cause = BACKGROUND_CAUSE
+
+    def supported_profile_efforts(self, model: str) -> frozenset[str] | None:
+        # The 2026-12-01 live check records flag acceptance on these models. The CLI does
+        # not attest to the actual budget used by a turn.
+        if model in {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"}:
+            return frozenset({"low", "medium", "high", "xhigh", "max"})
+        return None
+
+    def requests_background_task(self, event: dict[str, Any]) -> bool:
+        return requests_background_task(event)
+
+    def exit_excerpt_source(self, res: ProcessResult) -> bytes:
+        source = super().exit_excerpt_source(res)
+        first, _, rest = source.lstrip().partition(b"\n")
+        events = json_lines(first.decode("utf-8", "replace"))
+        if events and events[0].get("type") == "system" and events[0].get("subtype") == "init":
+            return rest.lstrip()
+        return source
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None) -> list[str]:
-        a = ["-p", "-", "--output-format", "stream-json", "--verbose"]
+        a = ["-p", "-", "--output-format", "stream-json", "--verbose", *self.turn_args]
         if vendor_session_id is not None:
             a += ["--resume", vendor_session_id]
         if model:
@@ -21,7 +71,7 @@ class CcSpec(ProviderSpec):
             a += ["--effort", effort]
         if writable:
             a += ["--permission-mode", "acceptEdits"]
-        return a
+        return [*a, "--append-system-prompt", HEADLESS_NOTE]
 
     def parse(self, stdout: str) -> str:
         results = [e for e in json_lines(stdout) if e.get("type") == "result"]

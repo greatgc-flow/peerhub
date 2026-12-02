@@ -12,6 +12,7 @@ from importlib import resources
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import textwrap
@@ -71,14 +72,15 @@ def register_monitor_parser(subparsers: Any) -> None:
                    help="Explicit portable provider installation directory")
     p.add_argument("--group", action="append", choices=tuple(GROUP_DESCRIPTIONS), default=None, metavar=_GROUP_METAVAR,
                    help="Select groups for a snapshot or watch (repeatable, see group meanings below). "
-                        "Use --expand for detailed sections.")
+                        "Use --expand for detailed sections. JSON also has a top-level `alerts` list (id, ask) "
+                        "whatever the groups; ask alerts need the activity group.")
     p.add_argument("--snapshot", action="store_true", help="Render one read-only grouped snapshot without refreshing providers")
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Render the compact dashboard (default)")
     layout.add_argument("--expand", action="store_true", help="Render detailed grouped sections with bars, pace and forecasts, including quota notes")
     actions = p.add_subparsers(dest="monitor_action")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
-    inspect.add_argument("id", help="Ask ID shown in the RUNNING row")
+    inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
     inspect.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     repair = actions.add_parser("repair", help="Release dead asks and rebuild monitor projections from durable evidence")
     repair.add_argument("--chunk-size", type=int, default=500, help="Bounded delivery read chunk (1-5000)")
@@ -273,7 +275,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     def read_groups(groups: list[str]) -> dict[str, Any]:
         try:
             with storage_errors():
-                return render_monitor_frame(args.db, groups, human=not args.json,
+                return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                             lead_reader=_lead_reader)
         except SchemaVersionError:
             return {"schema_version": "2.0", "status": "FAILED", "groups": {},
@@ -490,7 +492,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     expand = bool(getattr(args, "expand", False))
     try:
         with storage_errors():
-            payload = render_monitor_frame(args.db, selected, human=not args.json,
+            payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                            lead_reader=_lead_reader)
     except SchemaVersionError:
         payload = {"schema_version": "2.0", "status": "FAILED", "selected_groups": selected,
@@ -571,21 +573,14 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
         from peerhub.cli.store_select import report_missing_store
         from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
         from peerhub.extensions.ask import open_ask_snapshot
-        from peerhub.extensions.bridge_recovery import apply_abandon, preview
+        from peerhub.extensions.bridge_recovery import apply_abandon, preview, read_abandon_generation
 
         if args.apply and (not (args.cause or "").strip() or args.queue is None):
             raise ValueError("--apply requires --cause TEXT and --queue keep|cancel")
         db = Path(args.db).resolve()
         if report_missing_store(str(db), json_output=args.json, selected=args.db_source in ("explicit", "env"), source=args.db_source):
             return 5
-        try:
-            generation = (db.parent / "workspace.generation").read_text(encoding="utf-8")
-        except FileNotFoundError as exc:
-            raise ValueError("Cannot abandon an ask without workspace.generation beside the store") from exc
-        except (OSError, UnicodeError) as exc:
-            raise ValueError("Cannot read workspace.generation beside the store") from exc
-        if not generation.strip():
-            raise ValueError("Cannot abandon an ask with an empty workspace.generation")
+        generation = read_abandon_generation(db)
         with closing(open_ask_snapshot(db)) as conn:
             conn.execute("BEGIN")
             version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -611,8 +606,26 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
         is_explicit = db_source in ("explicit", "env")
         if report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
             return 5
+        ask_id = args.id
+        if ":" in ask_id:  # an alert id (`a1:rec-...`, from `monitor --json` alerts[].id): resolve it to its ask (#544)
+            from peerhub.extensions.monitor_alerts import alert_ask
+            from peerhub.extensions.monitor_read_model import render_monitor_frame
+            try:
+                # The groups the alerts come from: ask alerts need activity, pool and account alerts need capacity.
+                ask, why = alert_ask(render_monitor_frame(args.db, ["activity", "capacity"], sys_dir=getattr(args, "sys_dir", None))["alerts"],
+                                     ask_id)
+            except SchemaVersionError:
+                error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
+                return 6
+            except (sqlite3.Error, ValueError) as exc:
+                error_line("diag_unavailable", f"Could not read the alerts ({type(exc).__name__})", "peerhub diag health")
+                return 4
+            if ask is None:
+                error_line("ask_not_found", why, _OPEN_NEXT)
+                return 1
+            ask_id = ask
         try:
-            found, prompt = read_ask_prompt(args.db, args.id)
+            found, prompt = read_ask_prompt(args.db, ask_id)
             decoded = json.loads(prompt) if prompt is not None else None  # validate in both output modes
             payload = {"id": args.id, "prompt": decoded} if args.json and prompt is not None else None
         except SchemaVersionError:
@@ -622,7 +635,9 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
             error_line("diag_unavailable", f"Could not read the stored prompt ({type(exc).__name__})", "peerhub diag health")
             return 4
         if not found:
-            error_line("ask_not_found", f"Unknown ask ID {args.id!r}", _OPEN_NEXT)
+            hint = (f" ({args.id} is an alert code; open an alert by its id, `alerts[].id` in `peerhub monitor --snapshot --json`)"
+                    if re.fullmatch(r"a[0-9]+", args.id) else "")
+            error_line("ask_not_found", f"Unknown ask ID {args.id!r}{hint}", _OPEN_NEXT)
             return 1
         if prompt is None:
             error_line("invalid_arguments", "Ask ID has no stored prompt", _OPEN_NEXT)

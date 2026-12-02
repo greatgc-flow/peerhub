@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Literal, TypedDict, cast
 
-from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PACE_BAND_ROUNDING_DIGITS, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
+from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
 from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON
-from peerhub.extensions.quota_projection import ProjectionState, limit_by_parent, observation_projection
+from peerhub.extensions.quota_projection import (
+    PaceValue, ProjectionState, exact_difference, limit_by_parent, observation_projection,
+)
 from peerhub.extensions.quota_windows import quota_reset_at
 
 PoolState = Literal["n/a", "?", "reset", "out", "blocked", "low", "fast", "aged", "ok"]
@@ -29,12 +32,14 @@ class PoolHealth(TypedDict):
     even_left_pct: float | None
     exhaust_in_seconds: float | None
     exhaust_margin_seconds: float | None
-    exhaust_before_reset: bool
+    exhaust_before_reset: bool | None
     forecast: ProjectionState
     stale: bool
     limited_by: str | None
     own_left_pct: float | None
     left_pct: float | None
+    remaining_fraction: float | None  # the stored reserve; pools are compared by it, never by the scaled left_pct
+    remaining_step: float | None
     pace_pt: float | None
     reset_in_seconds: float | None
     measured: bool
@@ -55,14 +60,18 @@ def _num(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
+_SPEND_PACE, _REST_PACE = Decimal(repr(PLAN_SPEND_PACE_PT)), Decimal(repr(PLAN_REST_PACE_PT))
+
+
 def pace_band(pace: float | None) -> PaceBand | None:
-    """Classify pace at policy precision while keeping the measured pace intact."""
+    """Classify the unrounded PACE against the plan thresholds, on decimals: the exact value a projected PACE carries,
+    else the float as it prints."""
     if pace is None:
         return None
-    pace = round(pace, PACE_BAND_ROUNDING_DIGITS)
-    if pace <= -PLAN_SPEND_PACE_PT:
+    exact = pace.exact if isinstance(pace, PaceValue) else Decimal(repr(float(pace)))
+    if exact <= -_SPEND_PACE:
         return "spend"
-    return "rest" if pace > PLAN_REST_PACE_PT else "ok"
+    return "rest" if exact > _REST_PACE else "ok"
 
 
 def _exhaust_margin(exhaust: float | None, reset: float | None) -> float | None:
@@ -91,6 +100,7 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
     if not measured:
         remaining = None
     left = None if remaining is None else remaining * 100
+    step = _num(payload.get("remaining_step")) if measured else None
     resets_at = quota_reset_at(reading, payload, frame_time)
     reset = None if resets_at is None else resets_at - frame_time
     projection_state = ("STALE" if stale else "MEASURED") if measured else evidence
@@ -123,9 +133,11 @@ def _reading_health(reading: Reading, frame_time: float) -> PoolHealth:
         state=state, pace_band=pace_band(pace), reserve=reserve,
         even_left_pct=None if left is None or pace is None else left + pace,
         exhaust_in_seconds=exhaust, exhaust_margin_seconds=margin,
-        exhaust_before_reset=margin is not None and margin < 0,
+        exhaust_before_reset=None if margin is None else margin < 0,
         forecast=proj["state"],
         stale=stale and state != "n/a", limited_by=None, own_left_pct=None, left_pct=left,
+        remaining_fraction=remaining,
+        remaining_step=step if step is not None and 0 < step <= 1 else None,
         pace_pt=pace, reset_in_seconds=reset, measured=measured,
     )
 
@@ -137,8 +149,8 @@ def can_limit(health: PoolHealth) -> bool:
 
 def parent_strictness(health: PoolHealth) -> tuple[bool, float]:
     """Prefer a parent that can cap, then the lowest unrounded remaining share."""
-    left = health["left_pct"]
-    return not can_limit(health), left if left is not None else 101.0
+    remaining = health["remaining_fraction"]
+    return not can_limit(health), remaining if remaining is not None else 1.01
 
 
 def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -> PoolHealth:
@@ -146,8 +158,10 @@ def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -
     if not can_limit(own) or not can_limit(parent):
         return own
 
-    left, reset, lower = limit_by_parent(own["left_pct"], own["reset_in_seconds"],
-                                         parent["left_pct"], parent["reset_in_seconds"])
+    # Compare the stored fractions: scaled by 100 first, 0.35 and 0.35000000000000003 collapse to one percentage.
+    fraction, reset, lower = limit_by_parent(own["remaining_fraction"], own["reset_in_seconds"],
+                                             parent["remaining_fraction"], parent["reset_in_seconds"])
+    left = None if fraction is None else fraction * 100
     worse = _STATE_SEVERITY[parent["state"]] > _STATE_SEVERITY[own["state"]]
     if not (lower or worse):
         return own
@@ -156,10 +170,10 @@ def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -
     if worse:
         state = "blocked" if parent["state"] == "out" else parent["state"]
     margin = _exhaust_margin(source["exhaust_in_seconds"], reset)
-    early = margin is not None and margin < 0
+    early = None if margin is None else margin < 0
     forecast = "on_pace" if source["forecast"] == "threat" and not early else source["forecast"]
     return {
-        **source, "state": state, "left_pct": left, "reset_in_seconds": reset,
+        **source, "state": state, "left_pct": left, "remaining_fraction": fraction, "reset_in_seconds": reset,
         "limited_by": parent_ref if isinstance(parent_ref, str) else None, "own_left_pct": own["left_pct"],
         "exhaust_margin_seconds": margin, "exhaust_before_reset": early, "forecast": forecast,
     }
@@ -183,5 +197,5 @@ def pace_gaps(healths: Mapping[str, PoolHealth]) -> PaceGaps:
     gaps: dict[str, float | None] = {}
     for name in PACE_GAP_POOLS:
         pace = usable_pace(name)
-        gaps[name] = None if baseline is None or pace is None else pace - baseline
+        gaps[name] = None if baseline is None or pace is None else exact_difference(pace, baseline)
     return {"baseline": None if baseline is None else PACE_GAP_BASELINE, "pools": gaps}

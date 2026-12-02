@@ -3,6 +3,7 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -16,10 +17,42 @@ def test_reported_zero_is_different_from_absent_usage():
     args = {"provider_kind": "cc", "usage": {"scope": "delivery", "coverage": {"state": "MEASURED"}, "normalized": {
         "uncached_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}}}
     assert ask_budgets.ask_tokens(args) == {
-        "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
+        "input_tokens": None, "output_tokens": 0, "cache_read_tokens": 0,
         "cache_write_tokens": None, "prompt_tokens": None,
     }
+    args["usage"]["normalized"].update(provider_input_tokens=0, cache_creation_input_tokens=0)
+    assert ask_budgets.ask_tokens(args)["input_tokens"] == 0
     assert all(value is None for value in ask_budgets.ask_tokens({}).values())
+
+
+def test_claude_profile_stats_and_usable_cost_include_all_provider_input(monkeypatch, capsys):
+    from peerhub.cli.profile_stats import usable_line
+    from peerhub.extensions import profile_stats
+    from peerhub.extensions.usage_normalization import normalize_provider_usage
+
+    reported = {"input_tokens": 14, "cache_read_input_tokens": 36_000, "cache_creation_input_tokens": 1_716,
+                "output_tokens": 10}
+    usage = {"scope": "delivery", "coverage": {"state": "MEASURED"},
+             "normalized": normalize_provider_usage("cc", reported)}
+    tokens = ask_budgets.ask_tokens({"provider_kind": "cc", "usage": usage})
+    row = dict(profile="cc.deepthink", model="claude-opus-5-5", effort="medium", **tokens,
+               reply="usable", outcome="unknown", pool_delta_pp=None, wall_seconds=1,
+               measured_at=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    monkeypatch.setattr(profile_stats, "ask_measurements", lambda *_args, **_kwargs: iter([row]))
+    workspace = Path(__file__).resolve().parents[3] / "docs"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
+    argv = ["--db", str(Path(__file__).resolve()), "profile", "stats", "--workspace", str(workspace)]
+    assert main([*argv, "--json"]) == 0
+    stats = next(item for item in json.loads(capsys.readouterr().out)["profiles"] if item["profile"] == "cc.deepthink")
+    assert stats["tokens_per_ask"]["input_tokens"] == stats["tokens_per_ask"]["prompt_tokens"] == 37_730
+    assert stats["token_coverage_pct"] == 100
+    assert main(argv) == 0
+    text = capsys.readouterr().out
+    assert "IN/ASK includes cache reads and writes" in text
+    assert "38k" in next(line for line in text.splitlines() if line.startswith("cc.deepthink "))
+    usable = profile_stats.usable_by_profile("unused.db")
+    assert usable[0]["input_per_usable"] == 37_730
+    assert "cc.deepthink 100% 0/1 38k" in usable_line(usable, width=120, unicode=False, hours=24)
 
 
 @pytest.mark.parametrize(("second_start", "second_reset", "last_left", "expected"), [
@@ -365,11 +398,12 @@ def test_stream_budget_warning_precedes_only_a_resumed_invocation(tmp_path, monk
 def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, capsys):
     from peerhub.extensions import profile_stats
 
-    monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: {"gpt-6-luna"} if provider == "cx" else None)
+    monkeypatch.setattr(profile_stats, "_installed_catalog",
+                        lambda provider, workspace: ({"gpt-6-luna": None}, None) if provider == "cx" else ({}, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2001-01-01T00:00:00Z", "stale": False} for p in profiles
     ])
-    assert main(["profile", "check", "--json"]) == 0
+    assert main(["profile", "check", "--json"]) == 1
     result = json.loads(capsys.readouterr().out)
     assert "cx.effort" in result["missing_models"]
     assert "cx.standard" not in result["missing_models"]
@@ -379,7 +413,7 @@ def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, ca
 def test_profile_check_reports_unknown_catalog_without_an_all_clear(monkeypatch, capsys):
     from peerhub.extensions import profile_stats
 
-    monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: None)
+    monkeypatch.setattr(profile_stats, "_installed_catalog", lambda *_: ({}, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2099-01-01T00:00:00Z", "stale": False} for p in profiles
     ])

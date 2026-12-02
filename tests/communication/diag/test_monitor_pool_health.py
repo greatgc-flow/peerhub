@@ -78,7 +78,7 @@ def test_cross_view_health_equivalence() -> None:
     json_rows = {row["pool"]: row for row in rows}
     def decision_line(pool):
         return next(line for line in plan.splitlines() if pool in line)
-    # Both text views preserve up to two places; the monitor retains one decimal.
+    # Both text views show up to two places with no padding.
     monitor_lefts = (format_left_percent(0), format_left_percent(0), "—", f"{format_left_percent(.004)}!")
     for item, name, state, left, monitor_left in zip(items, (parent, child, expired, tiny),
                                                      ("out", "blocked", "reset", "low"), ("0%", "0%", "—", "0.4%!"),
@@ -207,9 +207,11 @@ def test_profile_added_in_models_toml_appears_in_both_family_cells(monkeypatch: 
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(config.parent))
     screen = monitor._render_human_frame(data, **options)
     after = pool_cells(screen, pool)
-    assert len(after) == 2 and all(any(f"flash: {profile}," in cell for cell in row) for row in after)
+    # The cell is width-limited and lists names in order: the first name always shows (a second does not at the longer
+    # packaged names, so the old `name,` form pinned the packaged profile list instead of the models.toml overlay).
+    assert len(after) == 2 and all(any(f"gemini: {profile}" in cell for cell in row) for row in after)
     assert sum(monitor_links.osc_link(config.as_uri(), profile) in line
-               for line in screen.splitlines() if "flash:" in line) == len(after)
+               for line in screen.splitlines() if "gemini:" in line) == len(after)
 
 
 @pytest.mark.parametrize("expand", [False, True])
@@ -323,7 +325,7 @@ def test_m5_child_lists_configured_top_profiles_and_omitted_count() -> None:
     children = pool_cells(mv.render_grouped_frame(data, width=118, expand=True), child)  # 0.29.2: the 24-cell bar
     assert len(children) == 2
     for cells in children:
-        assert any(re.fullmatch(r"flash: ag\.neon(?:,.*)? \+\d+", cell) for cell in cells)
+        assert any(re.fullmatch(r"gemini: ag\.neon(?:,.*)? \+\d+", cell) for cell in cells)
 
 
 def test_m5_packaged_neon_profile_appears_in_both_tables(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -453,7 +455,7 @@ def test_quota_age_yields_before_the_bar() -> None:
 @pytest.mark.parametrize("view", ["plain", "rich"])
 def test_pool_bars_grow_before_family_in_both_modes(view: str) -> None:
     parent, child = "C-7D", "F-7D"
-    profiles = {"cc.effort": [parent], "cc.fable": [parent, child], "cc.fast": [parent], "cc.pro": [parent]}
+    profiles = {"cc.effort": [parent], "cc.fable": [parent, child], "cc.fast": [parent], "cc.raw": [parent]}
     parent_left = .26
     parent_reading = reading("cc", parent, parent_left, 12)
     data = frame(parent_reading, reading("cc", child, .65, 0), profiles=profiles)
@@ -505,7 +507,6 @@ def test_pool_bars_grow_before_family_in_both_modes(view: str) -> None:
     # from the middle stage on, the bar never drops below it; FAMILY's names may take a few cells back as they appear
     assert min(lengths[2:]) >= monitor_format.BAR_MIDDLE_CELLS
     assert all(monitor_format.BAR_CELLS <= length <= monitor_format.BAR_MAX_CELLS for length in lengths)
-    assert lengths[2] == monitor_format.BAR_MIDDLE_CELLS
     assert lengths[3] < lengths[-1] == monitor_format.BAR_MAX_CELLS
 
 

@@ -101,18 +101,24 @@ def test_help_profile_check_ok_and_uppercase_list_headers(tmp_path, monkeypatch,
         main(["profile", "check", "--help"])
     assert exc.value.code == 0
     check_help = " ".join(capsys.readouterr().out.split())
-    assert "Compare configured profile model IDs" in check_help
+    assert "Check effective profile bindings, installed catalogs and CLI versions" in check_help
+    assert "Skip installed CLI catalog and version probes" in check_help
 
-    from peerhub.extensions.adapters.profiles import list_profiles
+    from peerhub.extensions.adapters.profiles import list_profiles, packaged_defaults_meta
 
-    monkeypatch.setattr(profile_stats, "installed_models", lambda provider, workspace: {
-        p["fields"]["model"]["value"] for p in list_profiles(workspace) if p["profile"].startswith(provider + ".")
-    })
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    efforts = frozenset({"low", "medium", "high", "xhigh", "max", "ultra"})
+    monkeypatch.setattr(profile_stats, "_installed_catalog", lambda provider, workspace: ({
+        p["fields"]["model"]["value"]: efforts for p in list_profiles(workspace)
+        if p["profile"].startswith(provider + ".")
+    }, None))
+    versions = packaged_defaults_meta()["observed_versions"]
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda provider, workspace: (versions[provider], None))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2099-01-01T00:00:00Z", "stale": False} for p in profiles
     ])
-    code, out, _ = _run(capsys, "profile", "check")
-    assert code == 0 and "OK:" in out and "no missing models or overdue measurements" in out
+    code, out, _ = _run(capsys, "profile", "check", "--workspace", str(tmp_path))
+    assert code == 0 and "OK:" in out and "no binding, version or measurement findings" in out
 
     db = _store(tmp_path, capsys)
     assert main(["--db", db, "stream", "create", "--stream", "s1"]) == 0

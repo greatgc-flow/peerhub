@@ -8,11 +8,27 @@ recipe: CLI `sources`, `tier_rules`, `update_targets` and `instructions`. It hol
 
 ## Add, change or delete a profile
 
-1. Edit one `[profiles."<peer>.<name>"]` table in the toml (`selection_mode = "pinned"`, `model`,
-   optional `reasoning_effort`, `source`, `checked`, `pools`, `pools_source`). For a new model also add
-   an `[exact_model_pools."<model>"]` entry. Deleting a profile removes its table. Keep files LF.
-2. Run `python -m pytest -q tests/communication/adapters`. Tests assert invariants, not values, so no
-   other file changes; `profile list` reads the toml (the guide no longer prints a profile table).
+Edit the packaged profile table and its card together. Keep `selection_mode`, `model`, `source`,
+`checked`, pools and any effort setting current. Aliases inherit the target binding before applying
+their effort override. For an exact-model pool mapping, update `[exact_model_pools."<model>"]` as needed.
+Mark the one packaged top-tier profile per CLI family with `top_tier = true`. These profiles are opt-in. Use at most
+one seat when the stage's usual tier falls short on hard analysis, design or review. [Choosing profiles](../batch.md#choosing-profiles-and-concurrency-manual)
+For a deletion, remove the profile table and add its qualified ID to `retired_profiles`. Keep files LF.
+
+## Profile change checklist
+
+- Run `python -m peerhub profile check` where provider CLI probes are allowed. Resolve missing IDs, unsupported efforts
+  and version drift. Investigate `UNKNOWN` results. Claude Code has no model catalog, so use its recorded answering
+  model evidence. Use `python -m peerhub profile check --offline` when no provider process may run.
+- Run `python -m tools.model_ping PROFILE` with quota approval for each new or changed binding. Add its exact model,
+  effort, date and `PONG` to the cited dated evidence table, or record `PONG pending`. Use
+  `python -m peerhub profile show PROFILE` to review the card, including the effort rationale or `Unmeasured`.
+- Run `python -m pytest -q -n 2 tests/communication/adapters tests/communication/package/test_profile_checklist.py`.
+  This checks cards and binding evidence, one top-tier seat per CLI family, pool IDs and fallbacks,
+  retired IDs, suggested-seat diversity and rendered guidance. Review any fallback warning from `profile check`.
+- Run `python tools/command_inventory.py --check` for the generated command index. If the guidance reference changes,
+  regenerate it with `python -c "from pathlib import Path; from peerhub.cli.explain_cmd import render_guidance_reference; Path('docs/guidance-reference.md').write_text(render_guidance_reference(), encoding='utf-8', newline='\n')"`.
+- Use `git diff -- CHANGELOG.md` to review the Unreleased entry for the profile change and any pending probes.
 
 ### Optional profile fields (0.25.0)
 
@@ -47,4 +63,5 @@ integration remains out of scope (#194).
 
 ## Refresh from installed CLIs
 
-Follow the recipe's `instructions` in order. Review the proposed diff before editing. Use `python -m tools.model_ping [PROFILE ...]` only with approval because it spends quota. For one exact model without changing overlays, use `python -m tools.model_ping --peer cc --model MODEL [--effort EFFORT]`. Record dated observations in CHANGELOG.md.
+Follow the recipe's `instructions` in order and complete the checklist above. For one exact model without changing
+overlays, use `python -m tools.model_ping --peer cc --model MODEL [--effort EFFORT]` with quota approval.

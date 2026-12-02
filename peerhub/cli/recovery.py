@@ -567,6 +567,7 @@ for _code, _exit, _meaning, _argv in (
     ("diag_unavailable", 5, "Diagnostic evidence is unavailable or incomplete.", ["peerhub", "diag", "health"]),
     ("schema_version_error", 6, "The selected store uses an unsupported schema version.", ["peerhub", "guide"]),
     ("storage_corrupt", 4, "The selected store could not complete a storage operation.", ["peerhub", "diag", "integrity"]),
+    ("storage_busy", 4, "The batch could not read a locked store to check dispatch policy. Retry after the lock clears.", ["peerhub", "diag", "health"]),
     ("idempotency_conflict", 2, "The request conflicts with an existing idempotency key.", ["peerhub", "diag", "health"]),
     ("cas_conflict", 3, "The offset revision changed before the update.", ["peerhub", "offset", "get", "--peer", "PEER", "--stream", "STREAM"]),
     ("delivery_failed", 1, "The command failed before returning a usable result.", ["peerhub", "diag", "health"]),
@@ -588,4 +589,15 @@ REGISTRY["dispatch_excluded"] = GuidanceEntry(
     avoid="Retrying another profile of the excluded peer applies the same exclusion.",
     docs="docs/config-hierarchy.md#dispatch-exclusions",
     exits=[{"code": 2, "context": "An ask or a batch task targets an excluded adapter kind."}],
+)
+
+REGISTRY["profile_check_failed"] = GuidanceEntry(
+    code="profile_check_failed",
+    meaning="A model, effort, fallback or installed CLI version disagrees with the profile configuration.",
+    why="The effective binding or the packaged observed version disagrees with the check's evidence.",
+    recover=[{"argv": ["peerhub", "profile", "check", "--json"], "purpose": "Read the failing profile and evidence",
+              "prereqs": "Run from the workspace whose profile configuration you want to check."}],
+    avoid="Keep the observed version and card evidence tied to a real check.",
+    docs="docs/model-profiles/README.md#profile-change-checklist",
+    exits=[{"code": 1, "context": "At least one confirmed finding."}],
 )

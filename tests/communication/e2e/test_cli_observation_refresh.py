@@ -162,17 +162,45 @@ def test_format_refresh_text_uses_refresh_time_age_dash_on_bad_timestamp_and_nul
              "observed_at": "1970-01-01T00:01:40Z", "captured_at": "1970-01-01T00:01:40Z",
              "payload": {"remaining_fraction": 0.75}},
             {"kind": "quota", "subject_ref": "cc", "resource_pool_ref": "quota:cc:C-7D", "state": "MEASURED",
-             "observed_at": None, "payload": {"remaining_fraction": 0.50}},
+             "observed_at": None, "payload": {"remaining_fraction": 1e-18}},
             {"kind": "quota", "subject_ref": "ag", "resource_pool_ref": "quota:ag:G-7D", "state": "MEASURED",
-             "observed_at": "not-a-timestamp", "payload": {"remaining_fraction": 0.25}},
+             "observed_at": "not-a-timestamp", "payload": {"remaining_fraction": 0.868362728273391724}},
         ],
     }, now=115.0)
     assert text.splitlines() == [
         "status: OK",
         "cx X-5H MEASURED 75% 15s",
-        "cc C-7D MEASURED 50% -",
-        "ag G-7D MEASURED 25% -",
+        "cc C-7D MEASURED <0.01% -",
+        "ag G-7D MEASURED 86.84% -",
     ]
+
+
+def test_refresh_carries_only_known_resolution_and_exact_reserve(monkeypatch):
+    from peerhub.extensions import quota_capture
+    from peerhub.extensions.quota_types import EvidenceRef, EvidenceValue, UsageMeasurement, UsageObserved
+
+    stored = []
+    store = SimpleNamespace(persist=stored.append, register_resource_pool=lambda _: None)
+    monkeypatch.setattr(quota_capture, "ObservationStore", lambda *a, **kw: store)
+    monkeypatch.setattr(quota_capture, "_read_latest_facts_report", lambda _: None)
+
+    reserve = 1e-18
+    def poller(pool, fraction, step=None):
+        def poll(ids, instance_id, profile_id, **_):
+            measurement = UsageMeasurement(pool, 1.0 - fraction, fraction, 100, 18100, step)
+            evidence = EvidenceValue(EvidenceState.MEASURED, "fixture", "fixture", "1.0", 100, 100, 300,
+                                     EvidenceRef("probe:test"), measurement)
+            return [UsageObserved(ids.new_id("fixture"), instance_id, profile_id, evidence)]
+        return poll
+
+    result = refresh_quota(__file__, ["cc", "ag"], pollers={
+        "cc": poller("C-5H", 0.97, 0.01), "ag": poller("G-5H", reserve),
+    }, account_pollers={}, version_checker=lambda _: None)
+    by_peer = {obs["subject_ref"]: obs["payload"] for obs in result["observations"]}
+    assert by_peer["cc"]["remaining_step"] == 0.01
+    assert "remaining_step" not in by_peer["ag"]
+    assert by_peer["ag"]["remaining_fraction"] == reserve
+    assert {obs.subject_ref: obs.payload for obs in stored} == by_peer
 
 
 def test_automatic_missing_store_uses_selected_output_format(tmp_path, capsys, monkeypatch):

@@ -20,6 +20,7 @@ from tests.communication.adapters.conftest import FAKE, calls
 from tests.communication.bridge_helpers import bseed, delivery_rows, kinds, offset_row, responses, sql
 from tests.communication.control_helpers import ctl, running
 from tests.communication.harness.bridge import BridgeHarness
+from tests.communication.helpers import drain_stdin
 
 pytestmark = [pytest.mark.integration, pytest.mark.bridge, pytest.mark.security, pytest.mark.platform_sensitive]
 KINDS = ["cc", "cx", "ag"]
@@ -225,6 +226,18 @@ def test_t1_secret_in_failure_text_is_redacted_via_env_and_patterns(mk):
     assert "plainvalue99" not in str(ei2.value) and "abcdefghijkl1234" not in str(ei2.value)
 
 
+@pytest.mark.parametrize("mode", ["terminal_error_split", "terminal_error_split_exit0"], ids=["nonzero_exit", "unparseable"])
+def test_a_decoded_terminal_error_is_redacted_stripped_and_redacted_again(mk, mode):
+    """The provider's decoded error text carries the registered secret split by a control sequence."""
+    a = mk("cc", mode, env_extra={"PH_TEST_API_KEY": SECRET, "FAKE_SECRET": SECRET})
+    with pytest.raises(RuntimeTargetError) as raised:
+        drain(a.deliver("s", rec(), []))
+    message = str(raised.value)
+    assert "auth failed: [REDACTED] end" in message  # the summary joined the message redacted, whole and control-free
+    assert SECRET not in message and "\x1b" not in message
+    assert SECRET not in json.dumps(list(a.evidence))
+
+
 def test_t1_sanitizer_redacts_before_truncating_and_keeps_innocent_text():
     s = Sanitizer(secrets=[SECRET])
     out = s.clean("y" * 90 + SECRET + "tail", limit=100)
@@ -236,8 +249,10 @@ def test_t1_sanitizer_redacts_before_truncating_and_keeps_innocent_text():
 # ---------------------------------------------------------------- discovery / capabilities (LIVE-004/005 offline twins)
 def test_t1_discovery_reports_observed_version_with_timestamp_not_hardcoded(mk):
     before = datetime.now(timezone.utc).replace(microsecond=0)
+    other_cli = mk.ws / "other-cli.py"
+    other_cli.write_bytes(Path(FAKE).read_bytes())
     d1 = mk("cc", env_extra={"FAKE_VERSION": "3.4.5"}).discover()
-    d2 = mk("cc", env_extra={"FAKE_VERSION": "7.8.9-beta.1"}).discover()
+    d2 = mk("cc", command=[sys.executable, str(other_cli)], env_extra={"FAKE_VERSION": "7.8.9-beta.1"}).discover()
     assert (d1["version"], d2["version"]) == ("3.4.5", "7.8.9-beta.1") and d1["available"] and d2["available"]
     assert before <= datetime.fromisoformat(d1["observed_at"]) <= datetime.now(timezone.utc)
     src = Path(cli_runtime.__file__).read_text(encoding="utf-8")
@@ -523,7 +538,7 @@ def test_native_delivery_cc_oversized_tool_event_before_result_delivers(tmp_path
         "sys.stdout.write(json.dumps({'type': 'result', 'is_error': False, 'result': 'ok'}) + '\\n'); "
         "sys.exit(0)"
     )
-    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", script], max_bytes=1_000_000)
+    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", drain_stdin(script)], max_bytes=1_000_000)
     events = list(target.deliver("sess-1", rec("hello"), []))
     assert events[-1][0] == "terminal"
     assert events[-1][1]["response"] == "ok"
@@ -601,7 +616,7 @@ def test_native_delivery_cx_newer_activity_after_completion_rejected(tmp_path):
         "sys.stdout.write(json.dumps({'type': 'turn.started'}) + '\\n'); "
         "sys.exit(0)"
     )
-    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", script])
+    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", drain_stdin(script)])
     with pytest.raises(RuntimeTargetError, match="no turn.completed after the latest activity"):
         list(target.deliver("sess-1", rec("hello"), []))
 
@@ -652,7 +667,7 @@ emit({"type": "result", "is_error": False, "subtype": "success",
 if kind == "after_result":
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": big}]}})
 """
-    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", script, oversized_kind], max_bytes=max_bytes)
+    target = CliRuntimeTarget("cc", tmp_path, command=[sys.executable, "-c", drain_stdin(script), oversized_kind], max_bytes=max_bytes)
     bseed(h)
     result = h.delivery_cycle("b", "s", target)
     if oversized_kind == "tool":
@@ -685,7 +700,7 @@ emit({"type": "turn.completed", "padding": "OVERSIZED_PRIVATE" * 20000 if kind =
 if kind == "after_completion":
     emit({"type": "error", "message": "OVERSIZED_PRIVATE" * 20000})
 """
-    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", script, oversized_kind], max_bytes=max_bytes)
+    target = CliRuntimeTarget("cx", tmp_path, command=[sys.executable, "-c", drain_stdin(script), oversized_kind], max_bytes=max_bytes)
     bseed(h)
     result = h.delivery_cycle("b", "s", target)
     if oversized_kind == "tool":

@@ -20,6 +20,7 @@ from peerhub.core.read_only_probe import probe_table_roots
 from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.delivery_reads import running_delivery_rows
+from peerhub.extensions.quota_restarts import read_early_restarts
 from peerhub.extensions.observation_model import (
     INCONCLUSIVE_QUOTA_STATES,
     FreshnessPolicy,
@@ -317,8 +318,14 @@ class ReadonlyDiag:
                         items[-1]["projection_samples"] = quota_projection_sample_count(conn, v.capture_seq)
                 elif o.kind == "account" and (quota := latest_quota.get(o.subject_ref)) is not None:
                     items[-1]["plan_changed"] = changed_account_plan(o, quota.observation) is not None
-        return Section("observations", "ERROR" if errors else "OK",
-                       {"items": items, **({"conclusive_priors": priors} if priors else {})}, tuple(errors))
+        data: dict[str, Any] = {"items": items}
+        if priors:
+            data["conclusive_priors"] = priors
+        if include_quota_samples:
+            data["early_restarts"] = read_early_restarts(conn, (
+                (peer, pool) for peer, kind, pool in best if kind == "quota" and pool is not None
+            ), read_us)
+        return Section("observations", "ERROR" if errors else "OK", data, tuple(errors))
 
     @staticmethod
     def _newer(a: ObservationView, b: ObservationView) -> bool:

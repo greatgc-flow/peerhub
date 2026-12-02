@@ -158,12 +158,17 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
             rows.append(f"Coverage: partial {dot} sample truncated")
 
     elif group_id == "peers":
-        peer_items = dict_items(data.get("peers"))
+        session_sample_truncated = data.get("session_sample_truncated", data.get("truncated"))
+        peer_items = [
+            item for item in dict_items(data.get("peers"))
+            if item.get("provider_kind", True) is not None or item.get("session") is not None or session_sample_truncated
+        ]
         narrow_peers: list[list[str]] = []
         if not peer_items:
             rows.append("No peer evidence")
         for item in peer_items:
             pid = clean_text(item.get("peer_id") or "?")
+            has_provider = item.get("provider_kind", True) is not None
             q_obj = as_dict(item.get("quota")) if isinstance(item.get("quota"), Mapping) else None
             p_obj = as_dict(item.get("profile")) if isinstance(item.get("profile"), Mapping) else None
             s_obj = as_dict(item.get("session")) if isinstance(item.get("session"), Mapping) else None
@@ -223,7 +228,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 p_narr = f"{p_name} [{layer_map.get(layer, layer[:4])}]"
 
             if s_obj is None and item.get("session") is None:
-                if data.get("session_sample_truncated") or data.get("truncated"):
+                if session_sample_truncated:
                     s_wide = "sample truncated"
                     s_narr = "sample truncated"
                 else:
@@ -276,10 +281,12 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
             else:
                 wide_quota, narrow_quota = f"quota: {q_wide}", f"quota {q_narr}"
             if width < 48:
-                narrow_peers.append([f"{pid}: {narrow_quota}", p_narr, s_narr, f"ctx: {c_narr}" if c_narr != "unk" else ""])
+                heading, profile = (f"{pid}: {narrow_quota}", p_narr) if has_provider else (pid, "")
+                narrow_peers.append([heading, profile, s_narr, f"ctx: {c_narr}" if c_narr != "unk" else ""])
             else:
-                rows.append(f"{pid:<4}{wide_quota} -> {p_wide}")
-                prefix = f"{pid} " if bounded else "    "
+                if has_provider:
+                    rows.append(f"{pid:<3} {wide_quota} -> {p_wide}")
+                prefix = f"{pid} " if bounded or not has_provider else "    "
                 rows.append(f"{prefix}-> latest session: {s_wide}{' -> context: ' + c_wide if c_wide != 'unknown' else ''}")
 
         if narrow_peers:  # one field set for all peers: drop trailing fields whole, never cut one with `~`

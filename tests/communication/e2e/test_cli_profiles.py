@@ -10,6 +10,203 @@ from peerhub.cli.app import main
 PACKAGED = tomllib.loads(resources.files("peerhub.config_data").joinpath("model-defaults.toml").read_text(encoding="utf-8"))
 
 
+def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence():
+    profiles = PACKAGED["profiles"]
+    hydrogen = profiles["ag.hydrogen"]
+    assert (hydrogen["selection_mode"], hydrogen["model"]) == ("pinned", "gemini-4-hydrogen-high")
+    assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] == "gemini-4-hydrogen-low"
+    assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
+    assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
+    assert hydrogen["top_tier"] is True and "hard read-only analysis, design or review" in hydrogen["use_for"]
+    assert "routine work" in hydrogen["avoid_for"] and "inline content, no tools" in hydrogen["avoid_for"]
+    assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
+    assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
+    assert main(["profile", "show", "ag.hydrogen"]) == 0
+    assert all("orchestrator" not in profile.get("model", "") for profile in profiles.values())
+    evidence = Path(hydrogen["evidence"][0]).read_text(encoding="utf-8")
+    assert all(f"`{model}`" in evidence for model in (hydrogen["model"], "gemini-pro-orchestrator-argon"))
+    assert evidence.count("100/100") == 2 and "Each candidate ran once" in evidence
+
+
+def test_live_cli_check_advances_verified_cards():
+    assert PACKAGED["observed_versions"] == {"ag": "1.5.22", "cc": "2.1.334", "cx": "0.173.0"}
+    assert PACKAGED["observed_at"] == "2026-12-02"
+    assert PACKAGED["defaults_revision"].partition(".")[0] == PACKAGED["observed_at"]
+    for name, profile in PACKAGED["profiles"].items():
+        if name.startswith(("ag.", "cc.", "cx.")):
+            assert profile["checked"] == profile["card_checked"] == PACKAGED["observed_at"], name
+
+
+def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_retired():
+    profiles = PACKAGED["profiles"]
+    deepthink = profiles["ag.deepthink"]
+    assert deepthink["model"] == "gemini-4-neon-medium" and deepthink["pools"] == ["G-5H", "G-7D"]
+    assert PACKAGED["exact_model_pools"][deepthink["model"]]["pools"] == deepthink["pools"]
+    assert "deep read-only review" in deepthink["use_for"] and not deepthink.get("top_tier")
+    assert not any("3P" in pool for pool in deepthink["pools"]) and "claude" not in deepthink["model"]
+    assert not set(PACKAGED["retired_profiles"]) & profiles.keys()
+    top = ("cc.fable", "cx.astra", "ag.hydrogen")  # one top seat per family
+    assert {name for name, profile in profiles.items() if profile.get("top_tier")} == set(top)
+    assert all("routine work" in profiles[name]["avoid_for"] for name in top)
+    neon = profiles["ag.neon"]
+    assert "hard read-only review" in neon["use_for"] and neon["model"] == "gemini-4-neon-high"
+    assert "pairing with another Neon seat" in neon["avoid_for"]
+    assert profiles["ag.effort"]["model"] == "gemini-4-hydrogen-medium"
+    assert "237 asks, OK 94%, P50 1m54s" in neon["traits"]
+    assert profiles["ag.deepthink"]["pools"] == neon["pools"] == ["G-5H", "G-7D"]
+    assert "design review" in profiles["cc.deepthink"]["use_for"] and not profiles["cc.deepthink"].get("top_tier")
+    assert "code writing" in profiles["cx.standard"]["avoid_for"]
+
+
+def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
+    profiles, exact = PACKAGED["profiles"], PACKAGED["exact_model_pools"]
+    note = Path("docs/model-profiles/live-check-2026-12-02.md").read_text(encoding="utf-8")
+    assert "## 3P catalog" in note and "100% OK" in note
+    for name, model in (("ag.sonnet", "claude-sonnet-5-5-medium"), ("ag.opus", "claude-opus-5-5-medium")):
+        card = profiles[name]
+        assert (card["selection_mode"], card["model"]) == ("pinned", model)
+        assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
+        assert "PONG pending (3P pool out 2026-12-02)" in card["traits"]
+        assert "docs/model-profiles/live-check-2026-12-02.md" in card["evidence"]
+        assert f"`{model.rpartition('-')[0]}`" in note
+    assert "review and vote seat on the 3P pool" in profiles["ag.sonnet"]["use_for"]
+    assert "same batch as a cc seat" in profiles["ag.sonnet"]["avoid_for"]
+    assert "hard read-only review on the 3P pool" in profiles["ag.opus"]["use_for"]
+    assert not profiles["ag.opus"].get("top_tier") and "routine work" in profiles["ag.opus"]["avoid_for"]
+    assert "pairing with a cc Opus seat" in profiles["ag.opus"]["avoid_for"]
+
+
+def test_codex_evidence_names_the_benchmarked_models_and_the_timeout():
+    astra = PACKAGED["profiles"]["cx.astra"]
+    deepthink = PACKAGED["profiles"]["cx.deepthink"]
+    assert any("gpt-6-astra" in trait and "45/45" in trait for trait in astra["traits"])
+    assert any("gpt-6.2-astra ultra" in trait and "one PONG timeout" in trait for trait in astra["traits"])
+    assert "medium/high/xhigh: 40/40 defects each" in deepthink["traits"]
+    assert "xhigh only after a verified miss at high" in deepthink["traits"]
+    assert "docs/benchmarks/effort-review-2026-12-02/README.md" in deepthink["evidence"]
+    doc = Path("docs/adapters/cx.md").read_text(encoding="utf-8")
+    assert all(f"`{model}`" in doc for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol"))
+
+
+def test_carbon_adapter_doc_names_the_measured_pool_evidence():
+    exact = PACKAGED["exact_model_pools"]
+    for level in ("medium", "high"):
+        assert "G-pool drop" in exact[f"gemini-4-carbon-{level}"]["pools_source"]
+    assert exact["gemini-4-carbon-low"]["pools_source"] == "unverified"
+    doc = Path("docs/adapters/ag.md").read_text(encoding="utf-8")
+    assert "The Gemini pool dropped across the two Gemini 4 Carbon Medium and High benchmark" in doc
+    assert "The pool mappings for Carbon Low and\nOrchestrator (Carbon) are unverified." in doc
+
+
+@pytest.mark.parametrize("stdout", ["MODEL\tLABEL\n", "MODEL ID\tDISPLAY NAME\n",
+                                    "slug\tDisplay name\nid\tName\n-----\t-----\n", ""])
+def test_profile_check_treats_a_catalog_without_model_rows_as_unknown(monkeypatch, capsys, stdout):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: ["agy"] if provider == "ag" else None)
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv == ["agy", "models"]:
+            return subprocess.CompletedProcess(argv, 0, stdout)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
+    assert main(["profile", "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["catalog_status"]["ag"] == "UNKNOWN"
+    assert result["missing_models"] == {}
+    assert main(["profile", "check"]) == 0
+    text = capsys.readouterr().out
+    assert "UNKNOWN" in text and "OK:" not in text
+    assert "Failed and empty catalogs report `UNKNOWN`." in Path("docs/config-hierarchy.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("provider,stdout,expected", [
+    ("ag", "\x1b[32m family.v2_next:fast-3 \x1b[0m\tDisplay\n bad slug\tInvalid\n-----\t-----\n",
+     {"family.v2_next:fast-3"}),
+    ("cx", json.dumps({"models": [{"slug": " "}, {"slug": "  gpt-6.2-sol  "}, {"slug": " \x1b[32mx:fast\x1b[0m "},
+                                   {"slug": "bad slug"}, {"slug": "model"}, {"slug": "-----"}]}),
+     {"gpt-6.2-sol", "x:fast"}),
+    ("cx", json.dumps({"models": [{"slug": "\t  "}, {"slug": "-----"}, {"slug": "id"}]}), None),
+    # Every CSI sequence is a terminal control, not part of the slug: erase-line, cursor hide and show.
+    ("cx", json.dumps({"models": [{"slug": "\x1b[2Kgpt-6.2-sol\x1b[?25h"}, {"slug": "\x1b[?25lx:fast"}]}),
+     {"gpt-6.2-sol", "x:fast"}),
+    ("ag", "\x1b[2K\x1b[?25lfamily.v2_next:fast-3\x1b[K\tDisplay\n", {"family.v2_next:fast-3"}),
+])
+def test_installed_model_catalog_validates_normalized_slugs(monkeypatch, provider, stdout, expected):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout))
+    assert profile_stats.installed_models(provider, Path(".")) == expected
+
+
+AGY_MODELS_OUTPUT = ("Fetching available models...\n"
+                     "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+                     "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+                     "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n")
+
+
+def test_agy_models_catalog_reads_the_shape_agy_prints(monkeypatch):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, AGY_MODELS_OUTPUT))
+    assert profile_stats.installed_models("ag", Path(".")) == {"gemini-4-neon-low", "gemini-4-hydrogen-high", "claude-sonnet-5-5-high"}
+
+
+def test_agy_models_catalog_reads_rows_agy_prints_on_stderr(monkeypatch):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", AGY_MODELS_OUTPUT))
+    assert "gemini-4-neon-low" in profile_stats.installed_models("ag", Path(".")) and not profile_stats.catalog_failures
+
+
+@pytest.mark.parametrize("outcome,reason", [
+    ("timeout", "no answer in 30s"), ("exit", "exit 3, no model rows"), ("exit_rows", "exit 3"), ("empty", "no model rows"),
+    ("missing", "CLI not found"), ("oserror", "PermissionError")])
+def test_profile_check_names_why_the_agy_catalog_is_unknown(monkeypatch, capsys, outcome, reason):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[0] != "fake":
+            return real_run(argv, **kwargs)
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        if outcome == "oserror":
+            raise PermissionError("denied")
+        text = AGY_MODELS_OUTPUT if outcome == "exit_rows" else ""
+        return subprocess.CompletedProcess(argv, 3 if outcome.startswith("exit") else 0, text, "")
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda provider, _: None if provider == "ag" and outcome == "missing" else ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run", run)
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
+    monkeypatch.setattr(profile_stats, "read_profile_stats", lambda *a, **kw: [])
+    assert main(["profile", "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["catalog_status"]["ag"] == "UNKNOWN" and result["catalog_failures"]["ag"] == reason
+    assert main(["profile", "check"]) == 0
+    out = capsys.readouterr().out
+    assert "PARTIAL: model catalog unavailable for " in out and f"ag ({reason})" in out
+
+
 @pytest.mark.parametrize("scope", ["global", "workspace"])
 @pytest.mark.parametrize("schema", ["", "schema_version=1\n"])
 def test_pool_only_config_accepts_missing_profiles(tmp_path, monkeypatch, scope, schema):

@@ -31,8 +31,9 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence, cast
+from typing import Any, Callable, ClassVar, Iterable, Mapping, Sequence, cast
 
+from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.extensions.adapters.common import EXCERPT_CHARS, MAX_PROMPT_BYTES, SETUP_HINT, executable_not_found, render_prompt
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, SpawnFailure,
                                                  decode_stderr)
@@ -174,6 +175,9 @@ class ApiRuntimeTarget:
     """What ca, oa and ga share: the refusal rules, the binding, the outcome table. A subclass implements `_call`."""
 
     runtime_kind: str
+    workspace_access: ClassVar[WorkspaceAccess] = "none"  # one API call: no tools, no workspace
+    read_only_isolation: ClassVar[ReadOnlyIsolation] = "none"
+    billing_signed = True  # the billing request carries a signature; a subclass whose API takes none sets False
     max_output_tokens = 16_000  # sent in the request and named by the truncation message; a class may set another limit
     profile_tiers: tuple[str, ...] = ("standard", "effort", "deepthink")  # the packaged profiles, for the refusal message
     stateless = True  # `ask` refuses a second ask on a stream: there is no session to continue
@@ -302,6 +306,7 @@ class CaRuntimeTarget(ApiRuntimeTarget):
     """`ant messages create --format json` with the request body on stdin. `command` replaces `ant` (tests)."""
 
     runtime_kind = "ca"
+    billing_signed = False  # ca is billed unsigned
     _model = CA_MODEL
     _usage_source = PROVIDER_USAGE_CONTRACT["ca"][1]
 
@@ -590,4 +595,4 @@ class GaRuntimeTarget(HttpRuntimeTarget):
         return Outcome("uncertain", detail=f"ga: HTTP {status}: unexpected answer", usage=self._usage_counters(usage))
 
 
-API_TARGETS: dict[str, Callable[..., ApiRuntimeTarget]] = {"ca": CaRuntimeTarget, "oa": OaRuntimeTarget, "ga": GaRuntimeTarget}
+API_TARGETS: dict[str, type[ApiRuntimeTarget]] = {"ca": CaRuntimeTarget, "oa": OaRuntimeTarget, "ga": GaRuntimeTarget}

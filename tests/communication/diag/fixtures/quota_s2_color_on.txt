@@ -13,4 +13,4 @@ ag    P-1H  [32mON_PACE[0m       100%  2h00m     -     [32m[█████�
 ag PROBE:34m STALE:window; next: peerhub observation refresh --peers ag
 cc PROBE:2h PROBE:unknown; next: peerhub observation refresh --peers cc
 STATE: INSUFF=insufficient projection data; THREAT=exhausts before reset
-Coverage: partial; peerhub explain <code>
+Coverage: partial

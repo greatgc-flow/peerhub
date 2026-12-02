@@ -11,6 +11,10 @@ import time
 mode = os.environ.get("FAKE_MODE", "ok")
 kind = os.environ.get("FAKE_KIND", "cc")
 args = sys.argv[1:]
+SELF_UPDATE_ENV = ("DISABLE_AUTOUPDATER", "AGY_CLI_DISABLE_AUTO_UPDATE")  # R-cli-no-self-update
+CX_SWITCH = ["-c", "check_for_update_on_startup=false"]
+lead = args[:2] if args[:2] == CX_SWITCH else []  # a launch argument of the provider, ahead of the subcommand
+args = args[len(lead):]
 
 
 def append(var, entry):
@@ -19,6 +23,9 @@ def append(var, entry):
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
 
+
+# Every launch, probes included, logs the self-update switches it received: leading argv and environment.
+append("FAKE_SWITCH_LOG", {"lead": lead, "args": args[:1], "env": {name: os.environ.get(name) for name in SELF_UPDATE_ENV}})
 
 if args[:1] in (["--version"], ["--help"]):
     append("FAKE_HELP_LOG", {"probe": args[0]})
@@ -99,12 +106,31 @@ elif mode == "huge":
     sys.stdout.flush()
 elif mode == "garbage":
     print("\x00\x01 not json at all {{{")
+elif mode in ("background", "background_exit", "background_hang", "background_silent"):
+    # cc: a tool call in the background, then the turn ends without a result (#545); the variants fail another way
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}))
+    print(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pytest", "run_in_background": True}}]}}))
+    sys.stdout.flush()
+    if os.environ.get("FAKE_READY"):  # tells the test the request line is written
+        open(os.environ["FAKE_READY"], "w").close()
+    if mode == "background_exit":
+        sys.stderr.write("command interrupted\n")
+        sys.exit(1)
+    if mode in ("background_hang", "background_silent"):
+        time.sleep(600)
 elif mode == "nonzero":
     sys.stderr.write("boom: failure while handling: " + prompt + "\n")
     sys.exit(3)
 elif mode == "secret_fail":
     sys.stderr.write(f"auth error token={secret} Bearer abcdefghijkl1234\n")
     sys.exit(2)
+elif mode in ("terminal_error_split", "terminal_error_split_exit0"):
+    # cc: a terminal error whose decoded text carries the secret split by a terminal control sequence (exit 1 or 0)
+    split = secret[:len(secret) // 2] + "\x1b[31m" + secret[len(secret) // 2:]
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}))
+    print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": f"auth failed: {split} end"}))
+    sys.exit(0 if mode.endswith("exit0") else 1)
 elif mode == "secret_echo":
     emit(f"here is {secret}")
 elif mode == "vendor_error":

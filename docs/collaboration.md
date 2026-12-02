@@ -42,6 +42,33 @@ work, and record the class with `--class` so `peerhub profile stats --class C` c
 | `implement` | T2 | Repository edits and verification, `effort` | brief card, pack, own worktree, `--expect-paths` | one stream per task, resumed for follow-ups |
 | release, owner data | T3 | T2 capabilities and tier, plus independent cross-family review of the diff | brief card | as T2 |
 
+### Seats by stage (owner, 2026-12-02)
+
+One task passes through stages; each stage has one goal and a default seat. Escalate only on the trigger; spread work
+by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for work no other seat fits.
+
+| Stage | Goal | Default seat | Escalate when |
+|---|---|---|---|
+| Analysis | Facts with sources, scope, risks, the open questions | `deepthink` of the family with most quota left | the decision is large or contested: one top-tier seat |
+| Design | Alternatives compared, one decision with its reasons | `deepthink` plus one seat of another family | two objections on the same mechanism: a top-tier seat or a new approach |
+| Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`); `standard` for a mechanical edit | repeated failure on the same step: `deepthink` |
+| Test | Regressions and edge cases found; the lead runs the full suite | `effort` | — |
+| Review | Independent defects found in the diff | the design stage's usual tier, another family; two seats of different families for a release | the usual tier is insufficient for a hard review: one top-tier seat |
+
+A follow-up keeps its stream only at the stage's tier: a mechanical edit (wording, cards, renames, recorded results)
+goes to a fresh `effort` or `standard` lane with a brief card, even when a `deepthink` stream already holds the
+context (owner, 2026-12-02). Session reuse never justifies a higher tier.
+
+Review starts at the **design stage's usual tier** and uses **another model family**. A weaker reviewer can miss
+design intent and deep defects. One model shares its own blind spots (two runs of the same configuration repeat only 57-63% of their
+findings, and pooling reviews raises F1, see [the effort benchmark](benchmarks/effort-review-2026-12-02/README.md)).
+The design seat may check its own result for conformance to the design by resuming its stream (cheap, context kept),
+but that check never replaces the independent review.
+
+Top-tier seats are opt-in. When the usual tier falls short on hard analysis, design or review, use at most one
+top-tier seat within that stage. For a release, the two stage reviews of the change must average at least 80 and
+find no functional defects. [Release requirements](../CONTRIBUTING.md#release-lessons)
+
 Check eligible profile cards for task fit. Use `profile stats --class` to compare the cost of deeper effort on similar work.
 Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's
 `mark if unusable:` command (`peerhub outcome <id> <rejected|retried>`). Usable% (OK% in `profile stats`) is an upper bound on usefulness and
@@ -74,7 +101,10 @@ NEED[1]: <missing context>    (or NEED: NONE)
 
 The lead checks that SCOPE equals the grant and that every MUST-CITE dimension has a source, then reads STATE, PLAN,
 PROBE and the questions. It accepts, clarifies once on the same stream, or stops and rewrites the brief. An uncited
-line counts as a question. The work turn resumes the same stream, so the sync context is cached. A peer without tools
+line counts as a question. The work turn resumes the same stream, so the sync context is cached. Run the sync turn with
+the work turn's binding (same profile, workspace and `--writable`, `--expect-paths` as the work will use) and let the brief say
+"no edits this turn": a changed binding (read-only then writable) starts a new session and the sync context is lost
+(#545). A peer without tools
 answers the sync alone first and gets the work packet after acceptance. Why there is no hidden answer key:
 [design record](design/sync-before-work-2026-11-29.md). To compare sync with a gate you already use, run the
 [sync pilot](sync-pilot.md).
@@ -105,6 +135,26 @@ Use a manifest instead when the seats get different prompts or need the reposito
   `--expect-paths GLOB` (repeatable), files changed outside the task's globs come back as `scope_breach`.
 - Report "done" only after recounting the whole scope the task names, listing every exclusion and its reason.
 
+### A new request while a lane is working
+
+Headless adapters cannot steer or interrupt a running turn (only terminate), so an addition reaches a busy lane only
+as its next turn. Write the addition down when it arrives, then take the first rule that matches (three-seat
+discussion, 2026-12-02: cx and cc both chose the same-stream follow-up as the default):
+
+1. **Tiny and outside the lane's files** (a doc line, a ledger row, a test in an untouched file): the lead does it.
+2. **It contradicts the brief** (another design, scope or acceptance rule). Early in the lane, terminate, keep the
+   worktree, and start a fresh ask with the combined brief plus "a partial diff from the earlier attempt is present;
+   review it and continue" (a terminated session is tainted, so fresh by design). Late in the lane, let it finish and
+   send a correction delta as in rule 4.
+3. **Independent, urgent and on files the lane does not touch:** a second lane on its own worktree. Only the lead
+   edits shared files (CHANGELOG, shared modules) at merge time.
+4. **Everything else** (refines or extends the brief, overlaps the files in progress): the next turn on the same
+   stream once the lane ends, carrying what changed and the revised acceptance checks. Check `diag health --stream`
+   first. This keeps the context and the work, avoids a second writer, and the peer never acts on a stale brief.
+
+A file the running peer is told to re-read at checkpoints was rejected: nothing confirms the peer read it, and it
+can be read half-written or after the part it affects.
+
 ## Reviews and votes
 
 - The reviewer is from another model family than the writer. A fresh session of the same CLI is still the same family.
@@ -126,8 +176,8 @@ downstream benchmarks, 2026-11-28:
 
 - Short cross-family votes with the text inline: fast standard profiles answered as well as the strongest seats, at
   a fraction of the time. Strong reasoning profiles spent minutes and hidden output on the same answer.
-- Rule judgment and design: a strong general profile was the only one that read context beyond the rule text. Keep
-  the strongest seats for hard design and final verification.
+- Rule judgment and design: a strong general profile was the only one that read context beyond the rule text. Use
+  a top-tier seat for hard analysis, design or review when the stage's usual tier falls short.
 
 `peerhub profile list` shows each profile's card, and `peerhub explain <profile>` shows its evidence.
 

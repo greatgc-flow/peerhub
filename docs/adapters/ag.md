@@ -11,13 +11,15 @@ This page documents the current production contract. Historical migration notes 
 - Inline prompt limit: 1,000,000 UTF-8 bytes on the stdin transport; on the argv transport 30,000 on Windows and 120,000 elsewhere
 - Oversized evidence: rejected before spawn, including bounded catch-up
 - Artifact references: not supported
+- Self-update: off on every launch PeerHub makes (ask, transport probes, catalog and quota reads) by `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
+- Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode.
 
 Create invocations are equivalent to:
 
 ```text
-agy.exe --input-format stream-json --output-format stream-json [--model MODEL] [--effort EFFORT] --mode plan|accept-edits -p=
+agy.exe --input-format stream-json --output-format stream-json --disable-slash-commands [--model MODEL] [--effort EFFORT] --mode plan|accept-edits -p=
 # argv transport:
-agy.exe -p <prompt> --output-format json [--model MODEL] [--effort EFFORT] --mode plan|accept-edits
+agy.exe -p <prompt> --output-format json --disable-slash-commands [--model MODEL] [--effort EFFORT] --mode plan|accept-edits
 ```
 
 PeerHub resolves model configuration centrally (workspace binding, then global
@@ -25,9 +27,15 @@ configuration, then packaged defaults). The adapter only translates a resolved
 binding into CLI flags; it does not contain model-selection policy.
 
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
-`peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model (agy log), not the effort. Each profile has an evidence card: `peerhub explain ag.<profile>`.
+`peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them.
+`python -m tools.model_ping` checks the model selection in the per-run `--log-file`, an `agy.log` in its temporary
+workspace. It accepts the bare `selected model` line and the `Resolving model` record from `model_resolver.go`.
+agy also keeps its own CLI logs under `~/.gemini/antigravity-cli/log/`. Each profile has an evidence card
+available via `peerhub explain ag.<profile>`.
 
-The direct Argon profile `ag.argon` was retired in 0.30.1 after agy rejected its model. Choose `ag.neon` or `ag.carbon` explicitly for a replacement task. Orchestrator (Argon) is a separate vendor selection with fixed effort. The [live check](../model-profiles/live-check-2026-12-01.md) records the catalog and probe results. `ag.carbon` scored 100/100 on the hard benchmark at medium and high, taking about six minutes per task. Its G-pool draw was measured by quota drop.
+`ag.standard` uses Hydrogen Low for short read-only tasks and `ag.effort` uses Hydrogen Medium for review and analysis. `ag.deepthink` uses Neon Medium for deep read-only review. `ag.neon` keeps Neon High as an explicit hard-review seat. `ag.hydrogen` uses Hydrogen High as the opt-in top tier for hard read-only analysis, design or review. These profiles share the Gemini quota pool. `ag.sonnet` and `ag.opus` use the exact Sonnet Medium and Opus Medium catalog slugs on 3P. [Binding evidence](../model-profiles/live-check-2026-12-02.md#packaged-binding-evidence)
+
+Gemini 4 Carbon scored 100/100 in a hard benchmark run at each of medium and high, but took about six minutes per run (Hydrogen High: about one minute), its usage stats (2026-12-02) showed 62% OK overall, 0% on implementation, a review P50 of 16 min 12 s and 3-4M input tokens per ask. Pass `--model gemini-4-carbon-medium` to use it explicitly. Its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared
 pools, or `agy models` for vendor slugs. Choose a slug with `--model <slug>`. Registry completeness does
 not integrate arbitrary model selections into monitor/readiness. Unverified pool
@@ -54,9 +62,10 @@ On 2026-11-23 at 20:15Z, the provider stopped reporting the separate Argon group
 and reset the Gemini weekly quota early. Three Argon Medium pings on 2026-11-24
 reduced the Gemini five-hour balance while the legacy bucket stayed absent.
 
-The catalog also lists Gemini 4 Carbon at low, medium and high, plus Orchestrator
-(Carbon). Their quota assignment is unverified. Use `peerhub profile list` to
-look up the exact slugs and pool evidence.
+The Gemini pool dropped across the two Gemini 4 Carbon Medium and High benchmark
+runs on 2026-11-29. The 3P pool held steady. The pool mappings for Carbon Low and
+Orchestrator (Carbon) are unverified. Use `peerhub profile list` for exact slugs and
+pool evidence.
 
 Configured pools omitted from a complete, successfully parsed usage report
 render as `n/a not reported (plan X)` (X is the reported plan or `unknown`).
@@ -78,6 +87,13 @@ raw (including hour-only times such as `3pm`); PeerHub does not infer timezone o
 rollover. The stream may remain quota-blocked after reset: inspect partial edits
 and `peerhub diag health`, then follow uncertain-stream recovery before continuing
 new work on a new stream. Never blindly replay the original work.
+
+A quota or usage limit settles as `not_executed` when the stream proves no work began: a validated stream without a tool
+step whose terminal event, or else the first non-blank stderr line, states the limit, or a nonzero exit with no stdout at
+all (agy never opened a conversation). The argv transport prints JSON only at the end, so its empty stdout proves nothing
+and stays uncertain. A turn that stops on a transport break or a content stop (http2 GOAWAY, "The stream was
+interrupted", the output token limit, the safety filter) stays uncertain and names that cause first. `peerhub` reports a
+`--version` or `--help` probe that timed out with the wait and the way out (retry, or `PEERHUB_AG_TRANSPORT=argv`).
 
 ## Empty responses and denied tools
 

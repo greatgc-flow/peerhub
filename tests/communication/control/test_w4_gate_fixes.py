@@ -1,4 +1,4 @@
-"""Wave 4 gate fixes (cx.pro BLOCK on d1945ca, rulings D-W4-1..10): fencing of control effects, gating up to the invoke,
+"""Wave 4 gate fixes (Codex BLOCK on d1945ca, rulings D-W4-1..10): fencing of control effects, gating up to the invoke,
 stranded controls, redirect scope/budget, boundary Record validation, direction atomicity, reconcile/cancel precedence."""
 import json
 
@@ -620,7 +620,7 @@ def test_ctx_003_boundary_claiming_a_delivered_position_that_does_not_exist_is_r
         bridge_h.delivery_cycle("b", "s", rt)
 
 
-# ================================================================== re-gate 4 (ag.pro claims 1-4; claim 5 is covered by test_brg_008_control_stranded_in_progress_is_recovered_after_lease_expiry)
+# ================================================================== re-gate 4 (Antigravity claims 1-4; claim 5 is covered by test_brg_008_control_stranded_in_progress_is_recovered_after_lease_expiry)
 @pytest.mark.catalog_id("CERT-001")
 def test_cert_001_consumed_attempt_is_write_once(bridge_h):
     import sqlite3

@@ -4,7 +4,7 @@
 
 Dates are UTC.
 
-## Current source: v0.30.1
+## Current source: v0.30.2
 
 From v0.24.13 each published release carries the G3 JUnit files (`g3.xml`, `g3-slow.xml`, `g3-e2e.xml`) and the live-evidence JSON as assets; the release record is [CHANGELOG](../CHANGELOG.md) plus the GitHub releases. The release PR sets the heading above; no per-release paragraph or follow-up docs PR is kept here.
 
@@ -14,7 +14,7 @@ Slices S1-S4 of the [issue resolution note](history/design/issue-resolution-2026
 
 | Track | Status | Design SSOT |
 |---|---|---|
-| Deferred by Design | Top-level `peerhub readiness` (#145; cached `peerhub diag readiness` delivered in v0.21.0 part 1), lazy imports, queue/provider timing split, db schema slices 2-5, arbitrary-model monitor/readiness integration (`ag.argon` profile and exact registry delivered in #194), TUI interactive. | [Issue Resolution Note](history/design/issue-resolution-2026-10-18.md), issues #145, #194 |
+| Deferred by Design | Top-level `peerhub readiness` (#145; cached `peerhub diag readiness` delivered in v0.21.0 part 1), lazy imports, queue/provider timing split, db schema slices 2-5, arbitrary-model monitor/readiness integration (profile and exact registry delivered in #194), TUI interactive. | [Issue Resolution Note](history/design/issue-resolution-2026-10-18.md), issues #145, #194 |
 | Backlog | Per-peer prompt-cache TTL (start rule and plan in the design note; was #415) and deferred review trade-offs (audit note; was #424). Reopen as an issue when a trigger or a user report appears. | [cache TTL](design/backlog-cache-ttl-2026-11-20.md), [0.26.0 audit](history/design/audit-0.26.0-regressions.md) |
 
 ### Deferred backlog (start triggers)

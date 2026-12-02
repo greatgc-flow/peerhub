@@ -1,6 +1,6 @@
 """Session health of a stream (#522) and the HEAVY guard before a resume (sync design P1).
 
-Facts come from the store and one read-only Git call; PeerHub gives the verdict and the facts, the AI decides. Only a
+Facts come from the store and repository files; PeerHub gives the verdict and the facts, the AI decides. Only a
 resume of a session at or above the resumed-turn budget is refused, before any provider call (`--allow-heavy`
 overrides it). See docs/design/remaining-0.29-2026-11-29.md, D2 and D3.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -26,8 +26,11 @@ class StreamHeavyError(ValueError):
 def workspace_head(workspace: str | Path) -> dict[str, str] | None:
     """{path, head} of the Git work tree holding `workspace`, read from the repository files (no process is started:
     asks stay free of extra subprocesses), or None outside a work tree or when the HEAD cannot be read."""
-    path = Path(workspace).resolve()
-    dot = next((parent / ".git" for parent in (path, *path.parents) if (parent / ".git").exists()), None)
+    try:
+        path = Path(workspace).resolve()
+        dot = next((parent / ".git" for parent in (path, *path.parents) if (parent / ".git").exists()), None)
+    except OSError:
+        return None
     head = _read_head(dot) if dot is not None else None
     return {"path": str(path), "head": head} if head else None
 
@@ -95,7 +98,8 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
                              "turn_budget": budget, "context_tokens": None, "context_source": None,
                              "head_at_last_turn": None, "head_now": None}
     unknown = {"verdict": "UNKNOWN", "reasons": ["no_session"], "action": "-", "facts": facts}
-    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    db = Path(db_path).resolve()
+    uri = f"{db.as_uri()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -110,13 +114,14 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
             return unknown
         closure_action = None
         if {"bridge_evidence", "bridge_claims"} <= tables:
-            from peerhub.extensions.bridge_recovery import stranded
-            generation = Path(db_path).resolve().parent / "workspace.generation"
-            blocked = stranded(conn, stream_id, peer, generation.read_text(encoding="utf-8")) if generation.is_file() else None
+            from peerhub.extensions.bridge_recovery import WorkspaceGenerationError, read_abandon_generation, stranded
+            blocked = None
+            with suppress(WorkspaceGenerationError):
+                blocked = stranded(conn, stream_id, peer, read_abandon_generation(db))
             if blocked is not None:
                 record = blocked["record_id"]
                 selector = [f"--stream={stream_id}"] if stream_id.startswith("-") else ["--stream", stream_id]
-                closure_action = format_shell_command(["peerhub", "--db", str(Path(db_path).resolve()), "monitor", "abandon",
+                closure_action = format_shell_command(["peerhub", "--db", str(db), "monitor", "abandon",
                                                        *selector, "--ask", record])
                 facts.update(record_id=record, delivery_id=blocked["delivery_id"])
                 unknown = {"verdict": "TAINTED", "reasons": ["blocked_uncertain"], "action": closure_action, "facts": facts}

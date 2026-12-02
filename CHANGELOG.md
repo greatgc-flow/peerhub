@@ -8,6 +8,127 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Disclose capped latest-session samples in monitor PEERS for non-provider peers.
+- Show recorded context estimates in monitor PEERS for sessions under non-provider peer IDs.
+- Cite the benchmark README that contains the patch-review paper in `cc.deepthink` card evidence.
+- Make the account environment tests exercise the documented removal of inherited peer and stream markers.
+
+## [0.30.2] - 2026-12-02
+
+- Release PRs merge on a green local full suite and pyright; candidate CI on the merged SHA is the hosted gate before publishing (CONTRIBUTING). Mechanical follow-ups go to a fresh `effort` or `standard` lane, never a reused `deepthink` stream (docs/collaboration.md).
+- Use at most one opt-in top-tier seat for hard analysis, design or review when the usual stage tier falls short (defaults revision `2026-12-02.7`). The release bar uses two reviews of the change from different model families, with a mean score of at least 80 and no functional defects.
+- Record the December 2 lead pings for nine revised or restored CLI bindings. The agy log confirmed Opus Medium selection, and its PONG is pending after a 3P quota refusal. [Binding evidence](docs/model-profiles/live-check-2026-12-02.md#packaged-binding-evidence)
+- Apply the 2026-12-02 qualitative binding decisions (defaults revision `2026-12-02.6`). `ag.standard` and `ag.effort` use Hydrogen Low and Medium, `ag.deepthink` uses Neon Medium, and `ag.neon` stays available at Neon High. `ag.opus` uses Opus 5.5 Medium on 3P. `cx.effort`, `cx.astra`, `cc.effort` and `cc.fable` use medium effort, and `cc.standard` uses Haiku 5.5 low. `cx.deepthink` keeps its high override. See [binding evidence and pending probes](docs/model-profiles/live-check-2026-12-02.md#packaged-binding-evidence).
+- Count normalized provider input, including Claude cache reads and writes, in profile stats and monitor's usable-reply cost.
+- Omit non-provider peers from the monitor's quota rows and keep provider aliases separated from the quota label.
+- Fix readiness percent help, alias usage in `peer show --help`, the monitor coverage footer and the diagnostic LEFT-bar header.
+- Compare monitor and profile-check CLI versions using the same executable-keyed cache. An unavailable version is unknown, and old quota snapshots cannot raise a current version-drift alert.
+- Hold stale quota headroom for refresh in `diag --plan`. Report unknown exhaustion timing as JSON `null`.
+- Give a copyable next command when `update` needs a mode or a subcommand choice is invalid.
+- Set `cc.deepthink` to Opus 5.5 medium (defaults revision `2026-12-02.4`). Stage 1 medium and high found all 18 defects at 1.52k and 1.85k output tokens per review. [Shen et al.](https://arxiv.org/abs/2611.33639) found medium non-inferior within their patch-review margin at 20% lower cost.
+- Keep monitor snapshots responsive on large stores by looking up one predecessor per quota source for early-restart detection (#546).
+- Update native resume and account isolation tests for the current discovery probe and per-turn launch switches.
+- Cover the `profile check` failure code, clean summary and `--offline` behavior in the CLI contract tests.
+- Add the profile change checklist and package gates for binding evidence, top-tier seats, pools, retirements and seat diversity. `profile check` reports CLI version drift, effort support and fallbacks, exits 1 on confirmed failures and supports `--offline`.
+- Share provider `--version` results across processes by executable identity and wait five minutes before retrying a timed-out version probe.
+- Apply per-turn CLI switches to asks and model pings. Claude Code disables background tasks (#545), auto memory, configured MCP connectors and slash commands. Codex disables apps, plugins, browser use, computer use, image generation and tool suggestions. Antigravity disables slash-command expansion on both transports.
+- Launch every provider CLI with its self-update switched off (R-cli-no-self-update): cc gets `DISABLE_AUTOUPDATER=1`, ag `AGY_CLI_DISABLE_AUTO_UPDATE=1` and cx `-c check_for_update_on_startup=false` on every ask, discover and transport probe, version and catalog read, quota and account probe and `tools.model_ping`; each adapter states its switch as `ProviderSpec.launch_env` or `launch_args`. `peerhub update` and the owner's own CLI sessions are untouched, and nothing is written to a user config.
+- Read agy model selections from both 1.5.21 and 1.5.22 logs and record agy 1.5.22 in the packaged observed versions.
+- Add a three-task review benchmark for comparing reasoning efforts, with an offline grader and checks for the seeded defects and decoys (#551).
+- Set the packaged `cx.deepthink` effort to `high` (defaults revision `2026-12-02.3`). On 2026-12-02, high and xhigh each found all 40 seeded defects in the [stage 2 pilot](docs/benchmarks/effort-review-2026-12-02/README.md#stage-2-pilot), averaging 3.0k and 5.5k output tokens per review, respectively. Use `--effort xhigh` after a verified miss at high (#551).
+- Settle a cx content-filter refusal as `not_executed` (`content_filter`) when the nonzero exit has complete stdout with no events beyond thread setup. The batch cause names the filter. Turn or item events keep the result uncertain.
+- Skip the cc `system/init` event when choosing a nonzero-exit excerpt so the failure text is visible (#550).
+- Settle cc, cx and ag limits that recorded as uncertain as `not_executed`: the cc account rate limit, monthly spend limit and per-model limit (`usage_limit`), the cx `model is not supported ... ChatGPT account` refusal (`invalid_model`) and a cx `Selected model is at capacity` retry notice (new reason `model_capacity`). A refusal text after a tool step stays uncertain.
+- Deliver a cx run that completes after a `Reconnecting... n/m (...)` retry notice instead of discarding it as `unparseable cx output`; a notice that ends the run reports `cx stopped: the provider connection broke ...`.
+- Name the cause of a provider transport break or content stop (http2 GOAWAY, "The stream was interrupted", the output token limit, the safety filter) before the provider text instead of `unparseable ag output`; the adapter owns the wording through `ProviderSpec.stop_cause` and `retry_notice`.
+- Settle an ag stream limit as `not_executed` when the terminal event names none but the first stderr line does (`Third-party quota reached`), and when agy exits nonzero with no stdout at all; the argv transport stays uncertain. Reworked test_19 c and d, test_17a and test_20 17a to the new rule.
+- Report a slow agy `--version` or `--help` probe with its wait and the way out, and a missing workspace as `workspace is not a directory (...)` instead of `could not start (NotADirectoryError ...)`.
+- Tell headless cc runs that the working directory is already the workspace and that a command starting with `cd` is denied by the allow rules (about 100 recorded denials in 3 days).
+- Move `ag.deepthink` from the 3P pool to the Gemini pool. The Hydrogen Medium binding tested during the candidate answered the 2026-12-02 ping and scored 98/100 in 58 s in one hard benchmark run. The final binding is Neon Medium, and Hydrogen Medium ships as `ag.effort`. [Live check and binding evidence](docs/model-profiles/live-check-2026-12-02.md) · [Hard benchmark results](docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt)
+- **Retired:** the `ag.carbon` profile. Usage stats on 2026-12-02: 62% OK overall, 0% on implementation, review P50 16 min 12 s, 3-4M input tokens per ask; its hard score (100/100) equals `ag.hydrogen` High at about six times the time. The Carbon slugs stay listed in `exact_model_pools`; pass `--model gemini-4-carbon-medium` to use one explicitly.
+- Add `ag.sonnet` and `ag.opus` at medium on the 3P pool (`3P-5H`, `3P-7D`, unverified mapping). The PONGs are pending after the 3P quota block on 2026-12-02. Pair these seats with a different model family in the same batch. [Catalog evidence](docs/model-profiles/live-check-2026-12-02.md#3p-catalog-claude-through-agy)
+- `diag readiness` text lists up to 15 profiles (was 14) so every packaged CLI profile fits; the monitor family-cell test no longer pins a second profile name beside the models.toml overlay.
+- The `cc.deepthink` card specifies design review and hard debugging. The `cx.standard` card adds code writing to `avoid_for` (hard benchmark 34/100, arithmetic 0/4).
+- `profile check` names why a model catalog is `UNKNOWN`: JSON `catalog_failures` and the text `PARTIAL` line give `CLI not found`, `no answer in 30s`, `exit N`, `no model rows` or the error type per peer. The catalog read waits 30 s (was 15 s) because `agy models` fetches the list over the network, and reads `agy models` rows from stderr when stdout has none. A test pins the printed shape (`Fetching available models...`, then `<id>\t<label>` rows).
+- Model profiles: Codex CLI 0.173.0 measured (catalog and binding pings for every cx profile); observed versions are Claude Code 2.1.334, agy 1.5.21, Codex 0.173.0.
+
+- Resolve `diag --plan --peer` aliases and registered IDs for workspace exclusions, unknown pools and profile cards while keeping observations scoped to the requested subject (#533).
+- Pin the plan's LEFT-step legend wrapping to the requested width (#533).
+- Report locked and corrupt dispatch-policy stores during `batch run` preflight as `storage_busy` and `storage_corrupt`, both exit 4 (#533).
+- Require confirmed process cleanup before previewing or applying an operator abandon, including after a claim expires or is superseded (#533).
+- Report an unavailable workspace generation marker during abandon, including when it disappears after preview (#533).
+- Keep ask-time HEAD inspection subprocess-free and treat an unreadable Git workspace marker as unavailable evidence (#533).
+- Cover replay of an operator closure committed between ask preflight and claim acquisition (#533).
+- Isolate the REL-005 marker-selection pytest from inherited plugins, options and conftest files (#533).
+- Show reset-credit counts, nearest expiry and the observed reset rule in `diag --plan`, with exact expiry timestamps in bare diagnostics and both monitor layouts (#546).
+- Show the latest early quota restart per pool for 24 hours in the plan, bare diagnostics and both monitor layouts. Filter scheduled rollovers, timestamp jitter and rolling idle estimates (#546).
+- Attribute early restarts to a credit drop across the surrounding quota captures, allowing for probe ordering (#546).
+- Tests: every fake CLI that exits on malformed output, a refusal or a bare result now drains its stdin first (`drain_stdin`), so the prompt write can no longer race the exit; a regression test pins the race with an oversized prompt (#539).
+- State in the cx profile card, the `cc-allow-rules` lesson and `docs/adapters/cx.md` that `git clone` fails in the cx Windows sandbox (`sh.exe` `CreateFileMapping` access denied), so fresh-clone, installer and hook checks stay UNKNOWN in cx until they run where the clone works; the lesson is marked 0.30.2 with #547 in its metadata, and the text prescribes no seat (#547).
+- Settle an agy launch refused for an unknown model as `not_executed` (reason `invalid_model`) instead of `uncertain`, on the stream and argv transports, when agy exits non-zero before opening a conversation and its first stderr line echoes the model PeerHub passed. The stream stays usable (#536).
+- An ask refused by a blocked stream names the blocking record and its stored cause, and points to `peerhub diag health --stream` and a new, unique stream for new work (#536).
+- agy invalid-model refusal: only empty stdout or an explicit `{"event":"error","message":...}` startup-error shape can prove that no conversation began; a parsable response or any other JSON shape stays on the normal path and never raises `TypeError` (#536).
+- A reset credit that expires is no longer reported as `credit_used`: a count drop needs a stored credit that was `available` and then disappeared or changed status before its expiry. Early-restart causes read `zero available in both captures` (0 and 0) and `count fell, no redemption seen` (#546).
+- Compare early-restart captures per source, so another source reporting in between no longer hides a restart (#546).
+- Decoded provider error summaries get the same redact, strip, redact sequence as stderr before they are stored or truncated; their 200-character limit is `common.TERMINAL_SUMMARY_CHARS`.
+- Store the cc background-request cause with the `no_terminal` evidence, so the blocked-stream receipt names it; the receipt reads older records from their timeout payload, survives unreadable evidence detail, and builds its health command from argv with the selected `--db` and a shell-quoted stream id (#536, #545).
+- One `CAUSE_CHARS` (`peerhub.core.text`) bounds the blocked-stream receipt and the batch row cause.
+- An unterminated OSC or DCS control string now ends at its line instead of swallowing the text that follows.
+- Account-qualified pool names lead with the peer (`cx first:X-7D`) whenever the pool name appears for more than one peer, in the rows and in the LEFT step legend.
+- `diag --plan --peer ALIAS` keeps the `unknown` reset-credit row of a configured family selected by its alias.
+- Tests: the recovery inventory drives `storage_busy`; the 0.30.1 snapshots and the guidance reference follow #546's absolute credit expiry.
+
+- Show a failed delivery's cause: the ask error carries the bridge's adapter text, and the batch row has a bounded `cause` (#544).
+- Stop the monitor reading a failed ask as `unsure`: `workspace_head` evidence is bookkeeping (#544).
+- Give every alert a stable `id` (`code:ask-or-subject`) and an alert about an ask its `ask` (activity rows in JSON gain `ask` too); `monitor open` resolves an alert id and says a bare code like `a1` is not one (#544).
+- Decide batch workspace overlap from adapter facts, not provider names: every spec states `workspace_access` and `read_only_isolation`. A read-only task counts as a writer unless its provider has an OS sandbox (cx) or the task sets `"overlap": "read"`. cc now counts as a writer by default like ag (#544).
+- Tell headless cc runs to stay in the foreground (`--append-system-prompt`) and name an uncertain end after a background task (#545).
+- Add the `R-adapter-boundary` ratchet: an AST test with a shrink-only allowlist of provider branches in shared code; move the Windows executable names, the vendor session source and the billing signature into the specs, and `required_quota_pools` iterates `QUOTA_CAPABLE_PEERS`.
+- Round-5 review fixes: classify PACE (plan action, band) on the exact decimal of the stored reserve (`PaceValue`), so 0.19999999999999998 left at 90% elapsed holds; JSON and display keep the float.
+- Name a headless cc run's background request on every uncertain end (nonzero exit, wall-clock and silence timeout, drain, parser failure) and reword it as a request that may have been denied; the detection moves behind `ProviderSpec.requests_background_task`.
+- Give a batch row only its own record's cause: a row waiting on an earlier record names that record instead of its adapter text; API tasks take no part in workspace overlap checks.
+- Strip every terminal control sequence (C0, C1 CSI, OSC, DCS) from batch causes, adapter stderr excerpts and model catalog slugs with one shared sanitiser (`strip_terminal_controls`).
+- Name two accounts of one peer and pool in the `LEFT step` legend by their pool ref; `monitor open <alert id>` reads the activity and capacity groups, so a non-ask alert says it names no ask.
+- Confirmation-round fixes: a terminated cc delivery keeps the background-request cause; the displayed PACE uses the same exact value as the decision (`PaceValue` moves to `core/quota_policy`), so a hold never prints -10.00; adapter stderr excerpts redact a registered prompt on the original text, then strip controls, then redact again, then truncate.
+- Show two accounts of one peer and pool by the same `account:pool` name in the plan rows, both monitor tables and the `LEFT step` legend; `PEERHUB_RATCHET_FREEZE=init` is refused once an allowlist exists, and no freeze mode raises a count or the escape budget.
+- Extend the `R-adapter-boundary` ratchet to typed constants, constant collections, comparisons against them and imports of per-provider modules; the freeze helper treats an absent key as 0 and never raises the escape budget.
+
+- Render oversized lead context counts safely in compact and expanded monitor.
+- Base measured quota exhaustion on the observed reserve, preserving positive values below display precision.
+- Match whole agy model tokens in model pings and report skipped API profiles once.
+- Report empty and header-only installed model catalogs as UNKNOWN.
+- Use one unpadded LEFT format in text and preserve quota precision in JSON.
+- Capture whole-percent quota resolution for Claude and Codex, expose it in plan JSON, and label it in plan text and monitor.
+- Add opt-in `ag.hydrogen` with an unverified G-pool mapping and archive its hard benchmark reply.
+- Refresh verified CLI profile dates and versions from the 2026-12-02 pings and record the unavailable `ag.deepthink` ping.
+- Cite the evidence for short-vote guidance on `ag.effort` and name the tested model versions on the Codex cards.
+- Label the G quota family `gemini` and refresh monitor examples and fixtures.
+- Rename the parallel-quota lesson to reflect decision order and point batch guidance to the named plan thresholds.
+- Compute the used share, PACE and PACE gaps on exact decimals so a value on a plan threshold (70% left at 40% elapsed) no longer flips its band; keep displayed PACE on the decision's side of each threshold.
+- Cap a scoped child by comparing stored fractions, so a parent that is lower by one float step still caps it and supplies its step.
+- Qualify the LEFT step legend with the peer when a pool name is shown for more than one peer, in plan and monitor.
+- Fail the agy model ping on any second differing `selected model` line, and fail `--peer P` when no profile of P can run.
+- Omit the derived full-use value from backtest JSON when a positive reserve is stored and report the reserve instead.
+- Strip every terminal CSI sequence from installed-model catalog slugs.
+- Record the adverse regex benchmark on the `ag.hydrogen` card.
+- Align adapter and command documentation with the Carbon pool evidence, UNKNOWN catalog status and JSON precision.
+- Compute Claude and Codex reserves from decimal percentages before float conversion.
+- Expose effective LEFT and its reporting step in plan JSON, and attribute capped readings to their source in text.
+- Wrap the monitor's LEFT step legend within the frame's width and height budget.
+- Compare PACE to plan thresholds at full precision.
+- Require explicit, unambiguous agy model selection evidence for a passing model ping.
+- Validate agy catalog slugs before treating catalog evidence as measured.
+- Use the stored reserve to distinguish exhaustion from tiny positive quota in reports and backtests.
+- List quota reporting steps by displayed pool and update the legend as the monitor frame shrinks.
+- Preserve reported quota steps and relative resets in dashboard JSON.
+- Omit plan step legend entries for pools whose LEFT cell shows no value (reset, unknown or n/a).
+- Omit derived full usage for positive reserves, label elapsed estimates in bare diag, and keep report decisions and JSON metrics unrounded.
+- Show the capped context percentage in expanded monitor when context counts cannot be displayed.
+- Skip profiles without pinned models in model pings and fail explicit selections with zero runnable targets.
+- Normalize catalog slugs and ignore headers, separator rows and blank entries.
+- Align retained-measurement tests with the unpadded LEFT format.
+- Consolidate quota precision and profile evidence requirements while preserving their regression pins.
+
 ## [0.30.1] - 2026-12-01
 
 ### Changed

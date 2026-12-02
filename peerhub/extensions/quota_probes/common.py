@@ -6,6 +6,7 @@ import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta, timezone, tzinfo
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from shutil import which
 from threading import Event, Lock
@@ -23,6 +24,17 @@ from peerhub.extensions.quota_types import (
     UsageMeasurement,
     UsageObserved,
 )
+
+
+def usage_fractions(used_percent: str | int | float | Decimal) -> tuple[float, float] | None:
+    """Convert used and remaining independently so a tiny reserve survives."""
+    try:
+        percent = Decimal(str(used_percent))
+    except InvalidOperation:
+        return None
+    if not percent.is_finite() or not 0 <= percent <= 100:
+        return None
+    return float(percent / 100), float((100 - percent) / 100)
 
 
 def resolve_sys_dir(sys_dir: Optional[Path] = None) -> Path:
@@ -85,6 +97,27 @@ def real_command(peer: str, sys_dir: Optional[Path] = None) -> Optional[list[str
                 return result
         return [raw_bin]
     return [raw_bin]
+
+
+def launch_args(peer: str) -> list[str]:
+    """The provider's launch arguments (R-cli-no-self-update), placed right after the binary."""
+    from peerhub.extensions.adapters import SPECS
+
+    return list(SPECS[peer].launch_args)
+
+
+def launch_command(peer: str, sys_dir: Optional[Path] = None) -> Optional[list[str]]:
+    """`real_command` plus the launch arguments. Every probe or catalog read of a peer CLI starts from this (or composes
+    `real_command` with `launch_args` and `launch_env`); `peerhub update` keeps the plain `real_command`."""
+    command = real_command(peer, sys_dir)
+    return None if command is None else [*command, *launch_args(peer)]
+
+
+def launch_env(peer: str, env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """The environment of a launch of the peer CLI: `env` (default: this process's) with its self-update switch set."""
+    from peerhub.extensions.adapters import SPECS, launch_environment
+
+    return launch_environment(SPECS[peer], os.environ if env is None else env)
 
 
 PROBE_TREE_KILL_TIMEOUT_SECONDS = .25

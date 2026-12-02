@@ -39,20 +39,23 @@ PLAN_TEXT_CHARS_PER_TOKEN = 3  # Character budget proxy for the sample's punctua
     (40.0, 2.0, "threat", "rest"),             # forecast exhausts before reset
     (40.0, -12.0, "threat", "rest"),           # forecast wins over a spend-sized PACE
     (40.0, 20.0001, "on_pace", "rest"),        # just above +20 (owner 2026-11-22: up to +20 is fine)
+    (40.0, 20.0000000001, "on_pace", "rest"),
     (40.0, 20.0, "on_pace", "hold"),           # boundary +20 is still hold
     (40.0, 10.0001, "on_pace", "hold"),        # +10 used to be rest
     (40.0, 0.0, "on_pace", "hold"),
     (40.0, -9.9999, "on_pace", "hold"),        # just above -10
+    (40.0, -9.9999999999, "on_pace", "hold"),
     (40.0, -10.0, "on_pace", "spend"),         # boundary -10 is spend
+    (40.0, -10.0000000001, "on_pace", "spend"),
     (90.0, -30.0, "insufficient", "spend"),
-    (80.0, -20.0, "stale", "spend"),           # stale evidence keeps the action, reason says stale
+    (80.0, -20.0, "stale", "hold"),            # old headroom requires a refresh
     (40.0, None, "unknown", "hold"),           # left known, PACE unknown
 ])
 def test_plan_action_branches_and_boundaries(left, pace, forecast, action):
     got, reason = plan_action(left, pace, forecast)
     assert got == action and reason
     if forecast == "stale":
-        assert "stale" in reason
+        assert "refresh" in reason
 
 
 # --- report-level rows ---------------------------------------------------------------------------
@@ -111,6 +114,38 @@ def test_target_rate_is_left_over_hours_to_reset():
     assert row["binding"] == "C-7D"
 
 
+def test_tiny_positive_observed_reserve_does_not_block_the_plan():
+    report = _report(_item("ag", "G-5H", 1e-18, span=5 * HOUR, elapsed=2 * HOUR))
+    row = _by_pool(report)[("ag", "G-5H")]
+    assert row["left_pct"] == 1e-18 * 100
+    assert row["forecast"] == "threat"
+    assert row["action"] == "rest"
+    assert "<0.01%" in render_plan(report)
+
+
+def test_plan_exposes_reported_left_resolution_without_rounding_or_guessing():
+    cc = _item("cc", "C-7D", 0.97, span=7 * DAY, elapsed=2 * DAY)
+    alias = _item("other-cc", "C-5H", 0.89, span=5 * HOUR, elapsed=2 * HOUR)
+    ag = _item("ag", "G-7D", 0.868362728273391724, span=7 * DAY, elapsed=2 * DAY)
+    for item in (cc, alias):
+        item["payload"]["remaining_step"] = 0.01
+    report = _report(cc, alias, ag)
+    raw = json.loads(json.dumps(plan_data(report, {})))
+    by_peer = {p["peer"]: p for p in raw["pools"]}
+    assert by_peer["cc"]["remaining_step"] == by_peer["other-cc"]["remaining_step"] == 0.01
+    assert by_peer["ag"]["left_pct"] == ag["payload"]["remaining_fraction"] * 100
+    assert "remaining_step" not in by_peer["ag"]
+    text = render_plan(report)
+    assert "97%" in text and "86.84%" in text
+    assert text.splitlines().count("LEFT step 1%: C-5H, C-7D") == 1
+    assert "LEFT step" not in render_plan(report, peers=frozenset({"ag"}))
+
+
+def test_g_pools_are_labelled_gemini_in_plan_facts():
+    row = _by_pool(_report(_item("ag", "G-7D", 0.97, span=7 * DAY, elapsed=2 * DAY)))[("ag", "G-7D")]
+    assert row["family"] == "gemini"
+
+
 def test_plan_json_preserves_numeric_precision_and_aligns_help_and_na_pools_label(capsys):
     from peerhub.cli.app import main
     from peerhub.core.load_limits import PLAN_NA_POOLS_LABEL
@@ -145,6 +180,7 @@ def test_plan_json_preserves_numeric_precision_and_aligns_help_and_na_pools_labe
     assert exc.value.code == 0
     help_out = capsys.readouterr().out
     assert "target_pct_per_hour" in help_out and "PACE(pp)" in help_out and "--class" in help_out
+    assert "JSON preserves numeric precision." in Path("docs/commands.md").read_text(encoding="utf-8")
 
 
 def test_spare_5h_is_capped_by_its_7d_pool():
@@ -212,6 +248,19 @@ def test_legend_fits_default_width():
     assert len(out.splitlines()[0]) <= 100 and "pool group, then profile id" in out.splitlines()[0]
 
 
+def test_plan_wraps_left_step_legend_at_requested_width():
+    rows = [_item(peer, pool, .8, span=7 * DAY, elapsed=DAY) for peer, pool in (("cc", "C-7D"), ("cx", "X-7D"))]
+    for row in rows:
+        row["payload"]["remaining_step"] = .01
+    report = _report(*rows)
+    wide = render_plan(report, width=120).splitlines()
+    narrow = render_plan(report, width=20).splitlines()
+    (legend,) = [line for line in wide if line.startswith("LEFT step")]
+    start = next(i for i, line in enumerate(narrow) if line.startswith("LEFT step"))
+    assert len(narrow[start:]) > 1 and all(len(line) <= 20 for line in narrow[start:])
+    assert " ".join(narrow[start:]) == legend
+
+
 def test_5h_never_drives_spend_over_a_holding_7d():
     rows = _by_pool(_report(_item("cc", "C-5H", .95, span=5 * HOUR, elapsed=4 * HOUR),
                             _item("cc", "C-7D", .50, span=7 * DAY, elapsed=3.5 * DAY)))
@@ -226,7 +275,8 @@ def test_unrelated_families_do_not_bind_each_other():
 
 def test_json_shape():
     data = plan_data(_report(_item("cx", "X-7D", .15, span=7 * DAY, elapsed=4 * DAY)), {"path": "p", "source": "env"})
-    assert set(data) == {"schema_version", "status", "read_at", "store_selection", "legend", "pools", "gaps"}
+    assert set(data) == {"schema_version", "status", "read_at", "store_selection", "legend", "pools", "gaps",
+                         "reset_credits", "reset_credit_legend", "early_restarts"}
     assert data["store_selection"] == {"path": "p", "source": "env"}
     (row,) = data["pools"]
     assert {"peer", "pool", "resource_pool_ref", "left_pct", "resets_in_seconds", "target_pct_per_hour",
@@ -241,7 +291,7 @@ def test_plain_table_columns_and_legend():
     lines = out.splitlines()
     assert "order: pool group, then profile id" in lines[0]
     assert "D:/w/.peerhub/core.db (explicit)" in lines[1]
-    assert lines[-1].startswith("rest: cx X-7D")
+    assert any(line.startswith("rest: cx X-7D") for line in lines)
 
 
 def test_plan_profiles_footer_wraps_within_the_sample_text_budget():

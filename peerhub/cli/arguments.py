@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from typing import NoReturn, TYPE_CHECKING
+from typing import NoReturn, TYPE_CHECKING, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.cli.support import error_line
@@ -11,6 +11,23 @@ WORKSPACE_OPTIONS = ("-w", "--workspace")
 
 
 class ArgumentParser(argparse.ArgumentParser):
+    def _check_value(self, action: argparse.Action, value: str) -> None:
+        choice_action = action
+        choices = (
+            cast("Subparsers", choice_action).choices
+            if isinstance(choice_action, argparse._SubParsersAction)  # pyright: ignore[reportPrivateUsage]
+            else None
+        )
+        try:
+            super()._check_value(action, value)  # pyright: ignore[reportPrivateUsage]
+        except argparse.ArgumentError as exc:
+            if choices is not None:
+                command = f"{self.prog} {next(iter(choices))}" if len(choices) == 1 else self.prog
+                self.error(str(exc), hint=f"{command} --help")
+            raise
+        if choices is not None:
+            choices[value].prog = f"{self.prog} {value}"  # The shared parser advertises the name used on this invocation.
+
     def error(self, message: str, hint: str | None = None) -> NoReturn:
         error_line("invalid_arguments", message, hint)
         exc = SystemExit(INVALID_ARGUMENTS_EXIT)

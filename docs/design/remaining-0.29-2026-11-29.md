@@ -28,7 +28,7 @@ several things goes to its nearest blocker, in the order B1, B2, B3.
 | Refuse a resume of a HEAVY session before dispatch (`--allow-heavy`) | sync P1, round-1 review ("the budget only warned after the fact") | B0 | D3 |
 | Per-call context for ag (`last_input_tokens`) | #524, F5 | B0 for ag: the agy stream reports per-step usage (fixtures `tests/communication/fixtures/telemetry/agy-stream-json-*.ndjson`) | D4 |
 | Per-call context for cx | #524 | B1: codex `exec --json` reports turn totals only (`turn.completed`; stored usage has no per-call figure) | stays null; #524 stays open for cx |
-| Release-review leftovers (cx.astra 72, ag.argon 91) | the 0.29.0 review | B0 | D5 |
+| Release-review leftovers (cx.astra 72, the former Argon seat 91) | the 0.29.0 review | B0 | D5 |
 | Sync design round-2 review | #525 item 2 | B0 (needs peer quota) | the review of this record covers it (section 6) |
 | Sync matched pilot | #525 item 1, sync section 9 | done 2026-11-30 | no gain over the gate (sync section 9, Result) |
 | `ask --sync` (P2) | #525 item 3 | closed by the pilot result | not built |
@@ -62,7 +62,7 @@ Cut, not deferred (they do not pay for themselves now):
 ### D1. One-command consultation (#523)
 
 ```text
-peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.argon --batch-id ID --max-parallel n
+peerhub batch run --prompt-file review.md --to cx:cx.astra --to ag:ag.neon --batch-id ID --max-parallel n
                   [--class C] [--timeout-seconds S] [--dry-run] [--responses] [--json]
 ```
 
@@ -188,7 +188,7 @@ and outcome-code docs (D3), lessons (`collaboration`: the consultation command; 
 
 ## 6. Review record
 
-Round 1 (2026-11-29, fresh one-shot reviews, inline documents, before TDD): cx.astra A 74 / sync 79, ag.argon A 88 /
+Round 1 (2026-11-29, fresh one-shot reviews, inline documents, before TDD): cx.astra A 74 / sync 79, the former Argon seat A 88 /
 sync 84; means 81 and 81.5. Folded in:
 
 - inventory: the grant-root check and the receipt health line now have a disposition; nearest-blocker rule (cx, ag);
@@ -204,7 +204,7 @@ design ("the budget only warned after the fact") and the sync design itself favo
 spend, has a recorded override, and the budget is configurable. cx's nit on the bracketed placeholder: the brackets
 make a pasted hint a syntax error in bash and PowerShell, which is the intent; the store path is now quoted.
 
-Final review (2026-11-29, fresh one-shot, inline diff and this record): cx.astra 71, ag.argon 94, mean 82.5. Fixed
+Final review (2026-11-29, fresh one-shot, inline diff and this record): cx.astra 71, the former Argon seat 94, mean 82.5. Fixed
 before release: the HEAD is taken after the turn (cx, ag); the health budget comes from the ask's workspace (cx); the
 batch folder must be exactly the expected real path and empty (cx, ag); the ag context no longer depends on the turn
 totals (cx); the store path in the outcome hint is single-quoted, so `$` stays literal (cx); packed-ref parsing by

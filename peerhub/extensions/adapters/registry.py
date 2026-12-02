@@ -6,14 +6,11 @@ import sys
 from pathlib import Path
 
 from peerhub.extensions.adapters import ag, cc, common, cx
-
-_WIN_EXT = {"claude": ["claude.cmd", "claude.exe"], "codex": ["codex.cmd", "codex.exe"], "agy": ["agy.exe", "agy.cmd"]}
-
 SPECS: dict[str, common.ProviderSpec] = {s.kind: s for s in (cc.CcSpec(), cx.CxSpec(), ag.AgSpec())}
 
 
 def resolve_binary(spec: common.ProviderSpec) -> list[str] | None:
-    names = _WIN_EXT[spec.binary] if sys.platform == "win32" else [spec.binary]
+    names = list(spec.win_names) if sys.platform == "win32" else [spec.binary]
     for n in names:
         p = shutil.which(n)
         if p:

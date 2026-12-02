@@ -11,7 +11,7 @@ the benchmark gate. The maintainer asked for it on 2026-11-29:
   준하거나 더 나은 방향을 제시해줘」
 - 「세션 건강도(컨텍스트? 토큰?) 관련해서도 유지 방안 등 다각도로 MECE하게 주제를 정하고 효율, 효과적인 방향을 찾아줘」
 
-Independent opinions on the reframe (cx.astra, ag.argon, ag.carbon, 2026-11-29) agreed on four points:
+Independent opinions on the reframe (cx.astra, the former Argon seat, the former Carbon seat, 2026-11-29) agreed on four points:
 
 - replace the exam with a sync;
 - the lead grants write access;
@@ -323,7 +323,7 @@ write in either arm. Sync is not better, so P2 is not built; sync stays guidance
 
 ## 11. Review record
 
-Round 1 (2026-11-29, fresh one-shot reviews, inline document): cx.astra 58, ag.carbon 74, mean 66. Both reviewers found:
+Round 1 (2026-11-29, fresh one-shot reviews, inline document): cx.astra 58, the former Carbon seat 74, mean 66. Both reviewers found:
 
 - writable work after a sync was not enforced before execution;
 - seats without a second turn did the work before approval;
@@ -342,7 +342,7 @@ cx also asked for a matched comparison with the benchmark gate, counting all cos
 Both said to drop the T3 second-family SYNC re-read and to stop T1 from restating. All of these are folded into
 sections 4, 5, 8 and 9.
 
-Round 2 (2026-11-29, with the [remaining-work record](remaining-0.29-2026-11-29.md)): cx.astra 79, ag.argon 84, mean
+Round 2 (2026-11-29, with the [remaining-work record](remaining-0.29-2026-11-29.md)): cx.astra 79, the former Argon seat 84, mean
 81.5. Both endorse section 8's order (P1 guards now, P2 after the pilot). Folded in: the resolve view shows every
 claim, a changed T3 source voids the ACCEPT, no file list from free-text PLAN, and the cut items in section 5.
 

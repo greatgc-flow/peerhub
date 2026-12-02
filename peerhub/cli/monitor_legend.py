@@ -5,6 +5,7 @@ from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLA
 
 POOLS_HEADING = "POOLS"
 QUOTA_NA = "n/a"
+NO_VALUE_STATES = frozenset({QUOTA_NA, "?", "reset"})  # pool states whose LEFT cell shows no value
 RESET_PENDING_NOTE = "reset · refresh pending"
 CONTEXT_ESTIMATE_LABEL = "est"
 SUPERSEDED_MARK = "(superseded)"

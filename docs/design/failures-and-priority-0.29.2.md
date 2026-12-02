@@ -36,10 +36,10 @@ Shared store, asks created since 2026-11-23: **63 of 1,656 not usable (3.8%)**. 
 
 | Class | Count | Evidence | Root cause |
 |---|---|---|---|
-| A. Provider quota hit at runtime | 10 (ag.argon, ag.neon, 2026-11-26 22:34-23:33) | `runtime_error`: `Individual quota reached (Resets in 50m...)`; delivery left `STARTED` | agy's individual (short-window) quota was exhausted; PeerHub kept dispatching ten more asks in an hour because the error did not become a quota observation or a gate |
+| A. Provider quota hit at runtime | 10 (the former Argon seat, ag.neon, 2026-11-26 22:34-23:33) | `runtime_error`: `Individual quota reached (Resets in 50m...)`; delivery left `STARTED` | agy's individual (short-window) quota was exhausted; PeerHub kept dispatching ten more asks in an hour because the error did not become a quota observation or a gate |
 | B. Tool denied, reply emptied | 17 (all ag: 15 `denied_actions=['command']`, 2 `['read_file']`) | terminal `empty_response: true` | a headless agy seat composes a shell command (or reads outside `-w`) that its allow rules deny, and agy then returns nothing; nothing retries or tells the seat |
 | C. Recorded, never delivered | 12 (cc.standard, one batch, 2026-11-29 00:41) | prompt records, no delivery, no control | the dispatch never claimed them (batch interrupted, cc not dispatched by policy, or a refusal before the claim); cause still to confirm from the batch and caller logs |
-| D. Not started (prespawn) | 4 (ag.argon, 2026-11-25) | last evidence `prespawn_failure`, `NOT_STARTED` | adapter refused before start (era of "ag requires --writable", 0.28.4); not a reply failure but counted as one |
+| D. Not started (prespawn) | 4 (the former Argon seat, 2026-11-25) | last evidence `prespawn_failure`, `NOT_STARTED` | adapter refused before start (era of "ag requires --writable", 0.28.4); not a reply failure but counted as one |
 | E. Caller or process lost | 14 (9 last=`session_call`, 4 `processes_dead`, 1 `no_terminal`; cc, cx) | `STARTED`, no runtime evidence | the asking process ended (tool timeout, session closed, kill) or the peer process died; the delivery stays `STARTED` forever |
 | F. Provider stream error | 4 (ag `stdout_truncated` exit 0, ag `Third-party` result error, ag `missing_init` exit 1, cx `Reconnecting...` unparseable) | `runtime_error`, delivery left `STARTED` | transient provider or transport faults, recorded as runtime evidence but never closed as a terminal failure |
 | G. Still running | 2 | live claim | not a failure (`open` in the usable stats) |
@@ -126,7 +126,7 @@ evidence that already exists; old rows classify too and nothing needs a repair. 
 added. `failed` no longer counts refusals, so `usable_pct = usable / (usable + failed)` measures replies the peer was
 asked to produce (R-usable-reply-signal is restated). `profile stats` text adds a `REF` column. The usable line in both
 monitor views and `diag --plan` names up to two failed causes per profile, most frequent first
-(`ag.argon 90% 1/10 (quota) 25k`); when the line is too narrow the causes go before any profile.
+(`ag.neon 90% 1/10 (quota) 25k`); when the line is too narrow the causes go before any profile.
 
 ### 5.3 Quota at runtime becomes a gate (A)
 

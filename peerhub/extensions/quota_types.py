@@ -20,6 +20,7 @@ class UsageMeasurement:
     remaining_fraction: float
     window_started_at: int
     resets_at: int
+    remaining_step: float | None = None
 
     def __post_init__(self):
         if not self.quota_pool_scope:
@@ -29,6 +30,9 @@ class UsageMeasurement:
                 raise ValueError("quota fractions must be finite and between 0 and 1")
         if self.window_started_at < 0 or self.resets_at < self.window_started_at:
             raise ValueError("invalid quota window")
+        step = self.remaining_step
+        if step is not None and (type(step) is not float or not 0 < step <= 1):
+            raise ValueError("quota resolution must be a positive fraction")
 
 
 @dataclass(frozen=True)

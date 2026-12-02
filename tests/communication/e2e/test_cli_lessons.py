@@ -154,9 +154,11 @@ def test_review_recipe_links_to_the_release_bar():
     fix = lesson["fix"]
     for needle in ("Score each item 0-100", "violates a documented contract", "reachable from supported inputs",
                    "recommendation", "exact fix", "CONTRIBUTING.md#release-lessons", "Re-review the exact shipped tag",
-                   "another model family", "full suite once", "only targeted tests", "two rounds",
+                   "two stage reviews of the change", "another model family", "full suite once", "only targeted tests", "two rounds",
                    "narrow its contract (fail closed)", "`git add -A`", "agent worktrees"):
         assert needle in fix, needle
+    release = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("### Release lessons\n", 1)[1]
+    assert "two different model families, find no functional defects and have a mean score of at least 80" in release
 
 
 def test_instruction_diet_points_agents_to_the_planning_view(capsys):
@@ -409,6 +411,12 @@ def test_caller_ownership_explain_matches_reference_and_is_indexed(capsys):
 
 def test_lessons_generation_drift():
     assert Path("docs/lessons.md").read_text(encoding="utf-8") == render_lessons_reference()
+
+
+def test_parallel_quota_lesson_names_the_decision_order():
+    (lesson,) = [lesson for lesson in load_lessons() if lesson["id"] == "parallel-quota"]
+    assert lesson["title"] == "Size parallel work: policy, freshness, task fit, then PACE"
+    assert lesson["updated"] == "0.30.2"
 
 
 def test_monitor_view_explains_guide_trailer_and_matches_reference(capsys):

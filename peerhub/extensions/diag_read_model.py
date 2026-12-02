@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.text import strip_controls
-from peerhub.core.peer_kinds import ALIASES
+from peerhub.core.peer_kinds import ALIASES, peer_kind
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
 from peerhub.core.scalars import finite_number
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT, QUOTA_TTL_SECONDS, format_pace
@@ -16,6 +16,7 @@ from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.observation_model import BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, instant_us
 from peerhub.extensions.quota_projection import ProjectionState, observation_projection
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
+from peerhub.extensions.quota_restarts import EarlyRestart, latest_early_restarts
 from peerhub.extensions.quota_windows import (
     quota_reset_at,
     FAMILIES,
@@ -185,8 +186,7 @@ def quota_rows(items: list[Obj], pools: list[Obj], read_at: float, *,
         row.exhaustion_at = None if exhaust is None else read_at + exhaust
         if health["limited_by"] is not None:
             row.limited_by = strip_controls(health["limited_by"]).rsplit(":", 1)[-1]
-            left_pct = health["left_pct"]
-            row.left_fraction = None if left_pct is None else left_pct / 100
+            row.left_fraction = health["remaining_fraction"]
     return rows
 
 
@@ -252,7 +252,9 @@ def _scrub_payload(kind: object, payload: object) -> dict[str, object]:
     if kind == "activity":
         return _payload_fields(p, ("operation_elapsed_seconds", "status", "certainty", "record_id", "reason", "condition"))
     if kind in ("quota", "rate_limit"):
-        return _payload_fields(p, ("remaining_fraction", "window_started_at", "resets_at", "evidence_ref", "condition", "reason", "consumed_tokens", "num_turns", "error_type", "requests_per_minute", "tokens_per_minute", "window_seconds"))
+        return _payload_fields(p, ("remaining_fraction", "remaining_step", "window_started_at", "resets_at", "reset_in_seconds",
+                                   "evidence_ref", "condition", "reason", "consumed_tokens", "num_turns", "error_type",
+                                   "requests_per_minute", "tokens_per_minute", "window_seconds"))
     if kind in ("reachability", "cli_version", "runtime_capability", "session", "execution_failure"):
         return _payload_fields(p, ("condition", "reason", "evidence_ref", "ok", "version", "status", "error_type"))
     return {}
@@ -286,7 +288,7 @@ def _serialize_obs_item(item: object, read_at: float) -> dict[str, object]:
     obs["payload"] = _scrub_payload(kind, it.get("payload"))
     if kind in ("quota", "rate_limit"):
         basis = obs
-        relative = it.get("reset_in_seconds")
+        relative = as_object(obs["payload"]).get("reset_in_seconds", it.get("reset_in_seconds"))
         payload_obj = obs.get("payload")
         if isinstance(relative, (int, float)) and isinstance(payload_obj, dict) and obs.get("observed_at"):
             payload = cast(dict[str, Any], payload_obj)
@@ -299,6 +301,50 @@ def _serialize_obs_item(item: object, read_at: float) -> dict[str, object]:
                     pass
         obs["projection"] = observation_projection(basis, read_at)
     return obs
+
+
+def plan_reset_credits(report: DiagnosticReport, peers: frozenset[str],
+                       profile_facts: Mapping[str, dict[str, Any]] | None,
+                       profile_kinds: frozenset[str] | None = None) -> tuple[list[dict[str, object]], list[str]]:
+    """Build one credit row per reporting peer and provider with this capability. A configured family without a
+    reading gets an `unknown` row when the selected peers (aliases resolved) include it."""
+    from peerhub.extensions.adapters import SPECS
+
+    pools = object_items(section_data(report, "resource_pools").get("pools"))
+    providers = {pool.get("resource_pool_id"): pool.get("provider") for pool in pools}
+    rows: dict[tuple[str, str], dict[str, object]] = {}
+    rules: set[str] = set()
+    for item in object_items(section_data(report, "observations").get("items")):
+        subject, kind = item.get("subject_ref"), item.get("kind")
+        if kind not in ("quota", "reset_credit") or not isinstance(subject, str) or (peers and subject not in peers):
+            continue
+        ref = item.get("resource_pool_ref")
+        provider = providers.get(ref) if isinstance(ref, str) else None
+        provider = peer_kind(provider if isinstance(provider, str) else None, subject)
+        spec = SPECS.get(provider or "")
+        if spec is None or spec.reset_credit_rule is None:
+            continue
+        key = subject, spec.kind
+        rules.add(spec.reset_credit_rule)
+        if kind == "reset_credit":
+            rows[key] = {"provider": spec.kind, **_serialize_obs_item(item, report.read_at)}
+        else:
+            rows.setdefault(key, {"subject_ref": subject, "provider": spec.kind, "state": "UNKNOWN", "payload": {}})
+    reported = {provider for _, provider in rows}
+    configured = {name.partition(".")[0] for name, fact in (profile_facts or {}).items() if fact.get("pools")}
+    configured.update(str(pool["provider"]) for pool in pools if pool.get("kind") == "QUOTA" and pool.get("provider"))
+    for subject in sorted(configured & plan_profile_kinds(peers, profile_kinds) if peers else configured):
+        spec = SPECS.get(peer_kind(None, subject) or "")
+        if spec is not None and spec.reset_credit_rule is not None and spec.kind not in reported:
+            rows[subject, spec.kind] = {"subject_ref": subject, "provider": spec.kind, "state": "UNKNOWN", "payload": {}}
+            rules.add(spec.reset_credit_rule)
+            reported.add(spec.kind)
+    return [rows[key] for key in sorted(rows)], sorted(rules)
+
+
+def diagnostic_early_restarts(report: DiagnosticReport, peers: frozenset[str] = frozenset()) -> list[Obj]:
+    events = cast(list[EarlyRestart], object_items(section_data(report, "observations").get("early_restarts")))
+    return list(latest_early_restarts(event for event in events if not peers or event["peer"] in peers))
 
 
 def _serialize_section(name: str, sec: Section, read_at: float, *, include_billing: bool) -> dict[str, object]:
@@ -360,6 +406,7 @@ def dashboard_data(report: DiagnosticReport, *, include_billing: bool = True,
     rows = dashboard_quota_rows(report, profiles_by_pool=profiles_by_pool)
     data["threats"] = threat_summary(rows)
     data["forecast_basis"] = "conditional window-average (cond)"
+    data["early_restarts"] = diagnostic_early_restarts(report)
     return data
 
 
@@ -385,25 +432,26 @@ def plan_budget(left: float | None, reset: float | None) -> float | None:
 
 def plan_action(left_pct: float | None, pace_pt: float | None, forecast: str) -> tuple[str, str]:
     """#339: one window's action from stored evidence and the existing PACE/forecast; never re-derived."""
-    stale = PLAN_STALE_TAG + " " if forecast == "stale" else ""  # leads the reason: a narrow terminal cuts the end
     if forecast == "expired":
         return _PLAN_RESET_ADVICE
     if left_pct is None:
         return "blocked", "left unknown; refresh"
     if left_pct <= 0 or forecast == "exhausted":
         return "blocked", _PLAN_ZERO_REASONS["out"]
+    if forecast == "stale":
+        return "hold", "quota reading aged; refresh"
     if forecast == "threat":
-        return "rest", stale + "forecast exhausts before reset"
+        return "rest", "forecast exhausts before reset"
     if pace_pt is None:
-        return "hold", stale + "PACE unknown"
+        return "hold", "PACE unknown"
     from peerhub.extensions.pool_health import pace_band
 
     band = pace_band(pace_pt)
     if band == "rest":
-        return "rest", stale + f"PACE {format_pace(pace_pt)} > {PLAN_REST_PACE_PT:+.0f}"
+        return "rest", f"PACE {format_pace(pace_pt)} > {PLAN_REST_PACE_PT:+.0f}"
     if band == "spend":
-        return "spend", stale + f"{-pace_pt:.0f}pp above even share"
-    return "hold", stale + "on pace"
+        return "spend", f"{format_pace(pace_pt).lstrip('-')}pp above even share"
+    return "hold", "on pace"
 
 
 def _plan_scope(row: QuotaRow) -> tuple[str | None, str]:
@@ -478,7 +526,7 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
 
     # When the parent only changes the state, the effective pace is still the child's.
     # The parent's own reading votes through the gate list in that case.
-    effective_parent_ref = facts["limited_by"] if facts["left_pct"] != left else None
+    effective_parent_ref = facts["limited_by"] if facts["remaining_fraction"] != own_health["remaining_fraction"] else None
     applicable = [entry for entry in windows if entry[0].ref in exhausted
                   or (entry[0].ref != effective_parent_ref and entry[2] != "blocked")]
     gate = max(applicable, key=lambda entry: (_PLAN_RANK[entry[2]], entry[0].span), default=None)
@@ -492,7 +540,7 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
                   key=lambda vote: _PLAN_RANK[vote[2]])
     source, _, action, why = decided
     if source is r:
-        reason = why.removeprefix(f"{PLAN_STALE_TAG} ")
+        reason = why
     elif decided is parent_vote or (use_family and action != "blocked"):
         reason = f"{source.pool}: {why}"
     else:
@@ -546,9 +594,13 @@ def plan_pools(report: DiagnosticReport, *,
     for r, left, _, _ in own:
         facts = healths[r.ref]
         reset = None if facts["state"] == "n/a" else facts["reset_in_seconds"]
-        out.append({"peer": r.peer, "pool": r.pool, "resource_pool_ref": r.ref, "left_pct": left,
-                    "resets_in_seconds": reset, "target_pct_per_hour": plan_budget(left, reset),
-                    "pace_pt": facts["pace_pt"], "forecast": facts["forecast"]})
+        row: dict[str, object] = {"peer": r.peer, "pool": r.pool, "resource_pool_ref": r.ref, "left_pct": left,
+                                  "resets_in_seconds": reset, "target_pct_per_hour": plan_budget(left, reset),
+                                  "pace_pt": facts["pace_pt"], "forecast": facts["forecast"]}
+        step = facts["remaining_step"]
+        if step is not None:
+            row["remaining_step"] = step
+        out.append(row)
     # Display chooses one reading per pool. A fresh zero from any reporter can still gate that account.
     exhausted = {entry[0].ref: entry for entry in own if healths[entry[0].ref]["state"] == "out"}
     for item in items:
@@ -578,9 +630,12 @@ def plan_pools(report: DiagnosticReport, *,
             exhaust_margin_seconds=facts["exhaust_margin_seconds"],
             exhaust_before_reset=facts["exhaust_before_reset"], stale=facts["stale"],
             limited_by=facts["limited_by"], own_left_pct=facts["own_left_pct"],
+            effective_left_pct=facts["left_pct"],
             health={"state": facts["state"], "pace_band": facts["pace_band"], "reserve": facts["reserve"],
                     "effective_pace_pt": facts["pace_pt"], "effective_reset_in_seconds": facts["reset_in_seconds"]},
         )
+        if facts["remaining_step"] is not None:
+            row["effective_remaining_step"] = facts["remaining_step"]
         if profiles_by_pool is not None:
             row["profiles"] = consumers[r.ref]
         result.append((r.subject_ref, row, facts))
@@ -618,6 +673,11 @@ PLAN_ORDER = "pool group, then profile id"
 EXCLUDED_LABEL = "excluded (workspace policy)"
 
 
+def plan_profile_kinds(peers: frozenset[str], resolved: frozenset[str] | None) -> frozenset[str]:
+    """Profile families for the selected subjects. Quota evidence stays scoped to the subjects themselves."""
+    return resolved if resolved is not None else frozenset(ALIASES.get(peer, peer) for peer in peers)
+
+
 def plan_pool_kind(row: Obj) -> str:
     """A shared pool can be reported by an alias of its collector."""
     peer = str(row["peer"])
@@ -644,7 +704,8 @@ def plan_group(row: Obj, excluded: frozenset[str]) -> str:
 def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
               load: Mapping[str, object] | None = None,
               profiles_by_pool: Mapping[str, list[str]] | None = None, *, peers: frozenset[str] = frozenset(),
-              profile_facts: Mapping[str, dict[str, Any]] | None = None, exclusions: Mapping[str, list[str]] | None = None,
+              profile_kinds: frozenset[str] | None = None, profile_facts: Mapping[str, dict[str, Any]] | None = None,
+              exclusions: Mapping[str, list[str]] | None = None,
               task_class: str | None = None) -> dict[str, object]:
     """Project the JSON plan from the stored snapshot."""
     pools = [pool for pool in plan_pools(report, profiles_by_pool=profiles_by_pool)
@@ -652,15 +713,20 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
     data: dict[str, object] = {"schema_version": "1.0", "status": report.status, "read_at": report.read_at,
                                "store_selection": dict(store_selection)}
     data.update(legend=PLAN_LEGEND, pools=[dict(row) for _, row, _ in pools],
-                gaps=plan_gaps(pools))
+                gaps=plan_gaps(pools), early_restarts=diagnostic_early_restarts(report, peers))
+    credits, credit_rules = plan_reset_credits(report, peers, profile_facts, profile_kinds)
+    data["reset_credits"] = credits
+    if credit_rules:
+        data["reset_credit_legend"] = credit_rules
     if load is not None:
         data["load"] = dict(load)  # additive: sampled now, unlike the stored pools
     if profile_facts is not None:
         excluded = frozenset(exclusions or ())
+        kinds = plan_profile_kinds(peers, profile_kinds)
         data.update(order=PLAN_ORDER, exclude_peers=dict(exclusions or {}), task_class=task_class,
                     min_class_samples=PLAN_MIN_CLASS_SAMPLES,
                     profiles={name: {**fact, "excluded": name.partition(".")[0] in excluded}
-                              for name, fact in profile_facts.items() if not peers or name.partition(".")[0] in peers})
+                              for name, fact in profile_facts.items() if not peers or name.partition(".")[0] in kinds})
         for row in cast(list[dict[str, Any]], data["pools"]):
             row["group"] = plan_group(row, excluded)
     return data

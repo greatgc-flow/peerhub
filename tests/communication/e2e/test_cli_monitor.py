@@ -117,7 +117,7 @@ def test_query_file_links_from_a_separate_monitor_process(tmp_path, monkeypatch,
     assert set(ended_json) == set(running_json["groups"]["activity"]["data"]["asks"][0]) == {
         "state", "superseded", "alive", "alive_reason", "peer", "profile", "model", "effort", "stream", "name", "lead",
         "started_at", "elapsed_s", "ended_at", "ended_exact", "age_s", "lease_left_s", "tokens", "ask_line", "reply_line",
-        "ask_line_long", "reply_line_long", "note", "reasons", "session",
+        "ask_line_long", "reply_line_long", "note", "reasons", "session", "ask",  # `ask`: the ID `monitor open` reads (#544)
     }
     assert json.dumps(str(query.resolve()), ensure_ascii=False)[1:-1] not in public and all(f'"{key}"' not in public for key in ("query_file", "stream_file", "caller_file"))
 
@@ -1107,8 +1107,8 @@ def test_json_monitor_agrees_on_a_store_that_never_had_a_quota_refresh(tmp_path,
     for payload in (frame.get("snapshot", frame) for frame in frames):
         assert payload["status"] == "OK" and payload["errors"] == {}
         assert payload["groups"]["capacity"]["status"] == "OK"
-        assert payload["groups"]["capacity"]["data"] == {"observations": [], "reset_credits": [], "sample_size": 0,
-                                                         "truncated": False}
+        assert payload["groups"]["capacity"]["data"] == {"observations": [], "reset_credits": [], "early_restarts": [],
+                                                         "sample_size": 0, "truncated": False}
         assert payload["alert_sources"]["capacity"] == "no_evidence"
         assert payload["alert_sources"]["reasons"] == {"capacity": "no quota evidence"}
         assert payload["alerts"] == [] and payload["min_quota"] is None
@@ -1234,10 +1234,10 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
         lines = frame["text"].splitlines()
         if expand:  # the QUOTA table of --expand has no display state (a stale row has no REM); line 1 is ok or aged
             assert any(" X-7D " in line for line in lines[2:]), frame
-            assert lines[0].endswith(("min quota 12.0% cx X-7D ok", "min quota 12.0% cx X-7D aged")), frame
+            assert lines[0].endswith(("min quota 12% cx X-7D ok", "min quota 12% cx X-7D aged")), frame
             continue
         state = next(line for line in lines[2:] if " cx X-7D " in line).split()[2]
-        assert state in ("ok", "aged") and lines[0].endswith(f"min quota 12.0% cx X-7D {state}"), frame
+        assert state in ("ok", "aged") and lines[0].endswith(f"min quota 12% cx X-7D {state}"), frame
     # the pool passes its TTL (300 s) during the countdown: both lines turn to `aged` in the same redraw
     states = [frame["text"].splitlines()[0].rsplit(" ", 1)[1] for frame in countdown if frame["read"] == 2]
     assert states[0] == "ok" and states[-1] == "aged" and states == sorted(states, reverse=True)
@@ -1291,10 +1291,10 @@ def test_quota_plan_and_monitor_agree_on_a_short_window(tmp_path, monkeypatch, c
     monitor = [*args, "monitor", "--snapshot", "--group", "capacity"]
     assert main([*monitor, "--view", "rich"]) == 0
     text = ANSI_ESCAPE.sub("", capsys.readouterr().out)
-    assert "41.0%" in text and "X-7D" in text  # the monitor shows LEFT to one decimal
+    assert "41%" in text and "X-7D" in text
     assert ("X-5H" in text) is exhausted
     if exhausted:
-        assert any("X-5H" in line and "out" in line and "0.0%" in line for line in text.splitlines())
+        assert any("X-5H" in line and "out" in line and "0%" in line for line in text.splitlines())
 
     assert main([*monitor, "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)

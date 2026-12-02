@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Callable, ClassVar, Mapping, Sequence, cast
 
-from peerhub.core.peer_kinds import ALIASES
+from peerhub.core.peer_kinds import ALIASES, QUOTA_CAPABLE_PEERS
 from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
 
 MONITOR_REFRESH_JOIN_SECONDS = .75
@@ -145,7 +145,7 @@ def read_quota_readings(db: str | Path) -> list[dict[str, Any]]:
 
 def required_quota_pools(db: str | Path, peers: Sequence[str]) -> dict[str, set[str]]:
     try:
-        configured = {kind: configured_pools(db, peers, kind) or [] for kind in ("cc", "cx", "ag")}
+        configured = {kind: configured_pools(db, peers, kind) or [] for kind in QUOTA_CAPABLE_PEERS}
     except (OSError, ValueError):
         configured = {}  # The worker reports the configuration error if it needs to collect.
     required: dict[str, set[str]] = {}

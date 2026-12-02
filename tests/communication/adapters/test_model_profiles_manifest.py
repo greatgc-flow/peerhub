@@ -1,7 +1,6 @@
 """One source for model profiles: the packaged toml holds profiles and pools; model-profiles.json holds the refresh recipe.
 
-Tests assert invariants of the toml and of the recipe, not packaged values, so adding, changing or
-deleting a profile only edits one toml table.
+The recipe and packaged configuration must agree on sources, provenance and pool mappings.
 """
 import json
 import re
@@ -41,6 +40,44 @@ def test_toml_metadata_is_well_formed():
     assert set(TOML["observed_versions"]) == set(PEERS)
 
 
+def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
+    from peerhub.extensions.adapters.profiles import list_profiles, resolve_model_pools
+    from peerhub.extensions.adapters.registry import SPECS
+
+    workspace = REPO / "docs"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
+    expected = {
+        "ag.standard": ("gemini-4-hydrogen-low", None),
+        "ag.effort": ("gemini-4-hydrogen-medium", None),
+        "ag.deepthink": ("gemini-4-neon-medium", None),
+        "ag.neon": ("gemini-4-neon-high", None),
+        "ag.hydrogen": ("gemini-4-hydrogen-high", None),
+        "ag.sonnet": ("claude-sonnet-5-5-medium", None),
+        "ag.opus": ("claude-opus-5-5-medium", None),
+        "cc.standard": ("claude-haiku-5-5", "low"),
+        "cc.effort": ("claude-sonnet-5-5", "medium"),
+        "cc.deepthink": ("claude-opus-5-5", "medium"),
+        "cc.fable": ("claude-fable-5-2", "medium"),
+        "cx.standard": ("gpt-6-luna", "low"),
+        "cx.effort": ("gpt-6.2-sol", "medium"),
+        "cx.deepthink": ("gpt-6.2-sol", "high"),
+        "cx.astra": ("gpt-6.2-astra", "medium"),
+    }
+    profiles = {row["profile"]: row for row in list_profiles(workspace, include_meta=True)
+                if row["profile"].partition(".")[0] in PEERS}
+    assert {name: (row["fields"]["model"]["value"], row["fields"]["effort"]["value"])
+            for name, row in profiles.items()} == expected
+    assert all(row["card"]["effort_evidence"]["value"].startswith("owner decision 2026-12-02 (qualitative): ")
+               for row in profiles.values())
+    assert "ag.neon" not in TOML["retired_profiles"]
+    assert resolve_model_pools("gemini-4-hydrogen-low", workspace) == ["G-5H", "G-7D"]
+    assert resolve_model_pools("claude-opus-5-5-medium", workspace) == ["3P-5H", "3P-7D"]
+    model, effort = expected["cc.standard"]
+    argv = SPECS["cc"].argv(model, effort, "Question")
+    assert argv[argv.index("--model") + 1] == model
+    assert argv[argv.index("--effort") + 1] == "low"
+
+
 def test_every_profile_id_names_a_peer_and_has_required_fields():
     for pid, p in TOML["profiles"].items():
         kind, _, name = pid.partition(".")
@@ -61,13 +98,22 @@ def test_every_profile_id_names_a_peer_and_has_required_fields():
 def test_pool_ids_exist_in_probe_constants():
     from peerhub.extensions.quota_probes import AGY_QUOTA_FAMILIES
     from peerhub.extensions.quota_probes.claude import _CLAUDE_USAGE_SECTIONS
+    from peerhub.extensions.quota_probes.codex import CODEX_QUOTA_POOLS
 
-    known = {v for _, v in AGY_QUOTA_FAMILIES} | {v[0] for v in _CLAUDE_USAGE_SECTIONS.values()} | {"X-5H", "X-7D"}
-    entries = {**packaged_profiles(), **TOML.get("exact_model_pools", {})}
+    known = {"ag": {v for _, v in AGY_QUOTA_FAMILIES},
+             "cc": {v[0] for v in _CLAUDE_USAGE_SECTIONS.values()}, "cx": set(CODEX_QUOTA_POOLS)}
+    entries = {**TOML["profiles"], **TOML.get("exact_model_pools", {})}
     for name, p in entries.items():
         pools = p.get("pools")
+        if name in TOML["profiles"]:
+            peer_pools = known.get(name.partition(".")[0], set())
+            if not peer_pools:
+                assert not pools, f"{name} has pools without a quota probe"
+                continue
+        else:
+            peer_pools = set().union(*known.values())
         assert isinstance(pools, list) and pools, f"{name} missing pools"
-        assert set(pools) <= known, f"{name} pools {pools} not in known probe constants"
+        assert set(pools) <= peer_pools, f"{name} pools {pools} not in the peer's pool registry"
         assert p["pools_source"] == "unverified" or p["pools_source"].startswith(("agy /usage", "claude /usage")), f"{name} unknown pool evidence"
 
 
@@ -83,7 +129,8 @@ def test_neon_profiles_and_exact_models_share_the_gemini_quota():
     profiles = packaged_profiles()
     neon = profiles["ag.neon"]
     gemini_pools = profiles["ag.standard"]["pools"]
-    assert neon["pools"] == profiles["ag.effort"]["pools"] == gemini_pools
+    for name in ("ag.effort", "ag.deepthink", "ag.neon", "ag.hydrogen"):
+        assert profiles[name]["pools"] == gemini_pools
     neon_family = neon["model"].rsplit("-", 1)[0]
     for model, entry in TOML["exact_model_pools"].items():
         if model.startswith(f"{neon_family}-"):
@@ -95,7 +142,7 @@ def test_retired_direct_argon_does_not_resolve_or_hide_orchestrator(tmp_path, mo
 
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "empty"))
     with pytest.raises(ValueError, match="unknown model profile"):
-        resolve_profile("ag", "ag.argon", tmp_path)
+        resolve_profile("ag", "argon", tmp_path)
     registry = TOML["exact_model_pools"]
     assert not any(model.startswith("gemini-4-argon-") for model in registry)
     assert "gemini-pro-orchestrator-argon" in registry

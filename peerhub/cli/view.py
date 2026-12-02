@@ -7,29 +7,39 @@ from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any, cast
 
 from peerhub._console import ellipsize, pad_cell, visible_len
+from peerhub.cli.monitor_legend import NO_VALUE_STATES
 from peerhub.cli.quota_format import (
+    early_restart_lines,
     forecast_duration as _forecast_duration,
     format_exhaust_reset,
     format_left_percent,
     format_pool_left,
     format_pool_pace,
+    format_reset_credits,
     fraction_bar as bar,
     human_duration as human_duration,
+    account_qualifiers,
+    left_step_legend,
+    quota_fact_stamp,
 )
 from peerhub.core.quota_policy import format_pace
 from peerhub.core.text import strip_controls
+from peerhub.extensions.diag_quota import RESET_CREDIT_WARN_SECONDS
 from peerhub.extensions.diag_read_model import (
     Obj,
     QuotaRow,
     as_object,
     dashboard_quota_rows,
+    diagnostic_early_restarts,
     object_items,
     plan_budget,
     plan_pools,
+    plan_reset_credits,
     report_number,
     section_data,
     threat_summary,
 )
+from peerhub.extensions.quota_restarts import available_credit_count
 
 if TYPE_CHECKING:
     from peerhub.extensions.diag import DiagnosticReport
@@ -45,6 +55,12 @@ def _eta(at: float, now: float, tz: tzinfo | None) -> str:
     return dt.strftime("%a %H:%M" if dated else "%H:%M")
 
 
+def _forecast_timing(at: float, now: float, *, short: bool = False) -> str:
+    if at < now:
+        return "past est."
+    return ("" if short else "in ") + _forecast_duration(at - now)
+
+
 def _forecast(row: QuotaRow, now: float, tz: tzinfo | None, short: bool) -> str:
     if row.na:
         return "- n/a"
@@ -54,12 +70,8 @@ def _forecast(row: QuotaRow, now: float, tz: tzinfo | None, short: bool) -> str:
     if state == "threat":
         at = row.exhaustion_at
         assert at is not None
-        clock, left = _eta(at, now, tz), _forecast_duration(max(0, at - now))
-        if short:
-            clock = _local(at, tz).strftime("%a %H:%M" if _local(at, tz).date() != _local(now, tz).date() else "%H:%M")
-            text = f"{glyph} exh {clock} ({left})"
-        else:
-            text = f"{glyph} exhausts {clock} (in {left})"
+        verb = "exh" if short else "exhausts"
+        text = f"{glyph} {verb} {_eta(at, now, tz)} ({_forecast_timing(at, now, short=short)})"
     else:
         text = glyph + " " + {"unknown": "unknown", "stale": "stale", "expired": "expired", "exhausted": "exhausted",
                               "insufficient": "not enough data", "on_pace": "on pace"}[state]
@@ -82,18 +94,18 @@ def _quota_table(rows: list[QuotaRow], width: int, *,
     pool_w = max(5, max((visible_len(r.pool) for r in rows), default=5))
     reset_w = max(5, max((visible_len("-" if r.na else human_duration(r.left)) for r in rows), default=5))
     fresh_w = max(5, max((visible_len(_badge(r)) for r in rows), default=5))
-    left_w = max(4, max((len(format_left_percent(r.left_fraction, min_decimals=0))
+    left_w = max(4, max((len(format_left_percent(r.left_fraction))
                          for r in rows if r.left_fraction is not None and not r.na), default=0))
-    def prefix(peer: str, pool: str, usage: str, left: str, pace: str, reset: str) -> str:
+    def prefix(peer: str, pool: str, left_bar: str, left: str, pace: str, reset: str) -> str:
         return (pad_cell(peer, peer_w) + " " + pad_cell(pool, pool_w) + " " +
-                f"{usage:<{cells + 2}} {left:>{left_w}} {pace:>8} " + pad_cell(reset, reset_w) + " ")
-    head_lead = prefix("PEER", "POOL", "USAGE-bar", "LEFT", "PACE(pp)", "RESET")
+                f"{left_bar:<{cells + 2}} {left:>{left_w}} {pace:>8} " + pad_cell(reset, reset_w) + " ")
+    head_lead = prefix("PEER", "POOL", "LEFT-bar", "LEFT", "PACE(pp)", "RESET")
     forecast_w = max(0, width - visible_len(head_lead) - fresh_w - 1)
     head = head_lead + pad_cell(ellipsize("FORECAST", forecast_w, False), forecast_w) + " FRESH"
     out = [head]
     for row in rows:
         body = "-" * cells if row.na else bar(row.left_fraction, cells, False)
-        left = "-" if row.na else ("?" if row.left_fraction is None else format_left_percent(row.left_fraction, min_decimals=0))
+        left = "-" if row.na else ("?" if row.left_fraction is None else format_left_percent(row.left_fraction))
         pace = "-" if row.na else ("?" if row.diff is None else format_pace(row.diff))
         reset = "-" if row.na else human_duration(row.left)
         lead = prefix(row.peer, row.pool, f"[{body}]", left, pace, reset)
@@ -110,7 +122,7 @@ PLAN_EARLY_TAG = "!early"
 
 
 def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> str:
-    left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode, min_decimals=0)
+    left = format_pool_left(health, report_number(row["age_seconds"]), unicode=unicode)
     pace = format_pool_pace(health["pace_pt"], unicode=unicode)
     exh, reset = health["exhaust_in_seconds"], health["reset_in_seconds"]
     exh_text, _, reset_text = format_exhaust_reset(health, unicode=unicode).partition("/")
@@ -129,13 +141,15 @@ def _plan_pool_line(label: str, row: Obj, health: PoolHealth, unicode: bool) -> 
 def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None = None, store_path: str = "",
                 store_source: str = "", store_note: str = "", load: Mapping[str, Any] | None = None,
                 profiles_by_pool: Mapping[str, list[str]] | None = None, peers: frozenset[str] = frozenset(),
+                profile_kinds: frozenset[str] | None = None,
                 separate_observation_store: bool = False, unicode: bool = True,
                 profile_facts: Mapping[str, dict[str, Any]] | None = None,
                 excluded: frozenset[str] = frozenset(), task_class: str | None = None) -> str:
     from peerhub.core.load_limits import PLAN_NA_POOLS_LABEL, PLAN_NA_POOLS_LIMIT, format_load
-    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, PLAN_ORDER, plan_group, plan_pool_kind
+    from peerhub.extensions.diag_read_model import EXCLUDED_LABEL, PLAN_ORDER, plan_group, plan_pool_kind, plan_profile_kinds
 
     facts = profile_facts or {}
+    kinds = plan_profile_kinds(peers, profile_kinds)
     when = _local(report.read_at, tz).strftime("%Y-%m-%d %H:%M%z")
     lines = [f"PeerHub plan {report.status} | order: {PLAN_ORDER}" + (f" | class {task_class}" if task_class else ""),
              " ".join(part for part in (when, strip_controls(store_path), f"({store_source})" if store_source else "") if part)]
@@ -145,22 +159,34 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     groups: dict[tuple[str, ...], list[str]] = {}
     collapsed: dict[str, list[str]] = {}
     refresh: dict[str, set[str]] = {}
-    bans = sorted(excluded if not peers else excluded.intersection(peers))
+    bans = sorted(excluded if not peers else excluded.intersection(kinds))
     if bans:
         collapsed[EXCLUDED_LABEL] = bans
     observed: set[tuple[str, str]] = set()
     caveats: dict[str, list[str]] = {}
+    displayed_steps: list[tuple[str, str, float | None, str]] = []
+    shown_rows = [row for subject, row, _ in all_pools if not (peers and subject not in peers) and plan_group(row, excluded) != EXCLUDED_LABEL]
+    qualifiers = dict(zip(map(id, shown_rows), account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("resource_pool_ref") or ""))
+                                                                  for row in shown_rows)))  # two accounts of one peer and pool
     for subject, row, health in all_pools:
         if peers and subject not in peers:
             continue
         peer, pool = str(row["peer"]), str(row["pool"])
+        qualifier = qualifiers.get(id(row), "")
         names = tuple(sorted(cast(list[str], row.get("profiles") or [])))
         observed.update((name, pool) for name in names)
         group = plan_group(row, excluded)
-        label = f"{peer} {pool}"
+        label = f"{peer} {qualifier or pool}"
+        effective_left = health["left_pct"]
+        step = health["remaining_step"]
+        shows_step = step is not None and effective_left is not None and health["state"] not in NO_VALUE_STATES and (
+            group in {"eligible", "rest"} or (group == "blocked" and effective_left == 0))
+        if group != EXCLUDED_LABEL:
+            displayed_steps.append((peer, pool, step if shows_step else None, qualifier))
         if group == EXCLUDED_LABEL:
-            if peer not in collapsed.setdefault(group, []):
-                collapsed[group].append(peer)
+            kind = plan_pool_kind(row)
+            if kind not in collapsed.setdefault(group, []):
+                collapsed[group].append(kind)
             continue
         if group != "eligible":
             if group in ("unknown", "stale", "blocked", "rest"):
@@ -170,13 +196,13 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
                 refresh.setdefault(group, set()).add(plan_pool_kind(row))
             parent = strip_controls(row["limited_by"]).rsplit(":", 1)[-1] if row["limited_by"] else None
             if group == "blocked":
+                zero = format_left_percent(0)
                 if parent and row["binding"] == parent and health["left_pct"] == 0:
-                    label += " LEFT 0%"
+                    label += f" LEFT {zero}"
                 else:
-                    label += f" ({strip_controls(row['reason'])}" + (", LEFT 0%)" if health["left_pct"] == 0 else ")")
+                    label += f" ({strip_controls(row['reason'])}" + (f", LEFT {zero})" if health["left_pct"] == 0 else ")")
             if group == "rest":
-                effective_left = health["left_pct"]
-                label += " " + (format_left_percent(effective_left / 100, min_decimals=0) if effective_left is not None else "LEFT unknown")
+                label += " " + (format_left_percent(effective_left / 100) if effective_left is not None else "LEFT unknown")
                 if row["binding"] not in (pool, parent):
                     label += f" (gate: {row['binding']})"
                 if row["fast"]:
@@ -193,7 +219,7 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     if report.status == "OK":
         for name, fact in facts.items():
             kind = name.partition(".")[0]
-            if kind in excluded or (peers and kind not in peers):
+            if kind in excluded or (peers and kind not in kinds):
                 continue
             pools = cast(list[str], fact["pools"])
             if not pools:
@@ -238,6 +264,14 @@ def render_plan(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
             lines.append(f"  {name} {text}")
     if not all_pools:
         lines.append(f"quota evidence unavailable: {report.error}" if report.error else "no quota evidence")
+    credits, rules = plan_reset_credits(report, peers, profile_facts, profile_kinds)
+    for credit in credits:
+        payload = as_object(credit["payload"])
+        lines.append(format_reset_credits(credit["subject_ref"], payload.get("available_count"),
+                                          payload.get("nearest_expires_at"), credit["state"]))
+    lines.extend(early_restart_lines(diagnostic_early_restarts(report, peers), report.read_at, tz))
+    lines.extend(rules)
+    lines.extend(line for legend in left_step_legend(displayed_steps) for line in _wrap(legend, width))
     if load is not None:
         load_line = format_load(load, for_plan=True)
         if not separate_observation_store:
@@ -274,19 +308,18 @@ def _credit_lines(items: list[Obj], read_at: float, alerts: list[str], tz: tzinf
             continue
         p, state = as_object(item.get("payload")), str(item.get("state") or "UNKNOWN")
         peer = strip_controls(item.get("subject_ref") or "?")
-        count = p.get("available_count") if state in ("MEASURED", "STALE") else None
-        exp = report_number(p.get("nearest_expires_at")) if count is not None else None
-        expiry = (_local(exp, tz).strftime("%a %m-%d %H:%M" if _local(exp, tz).date() != _local(read_at, tz).date() else "%H:%M")
-                  if exp is not None else "unknown")
-        line = f"Credits {peer}:{count if count is not None else '?'} available"
-        if exp is not None:
+        count = available_credit_count(p.get("available_count")) if state in ("MEASURED", "STALE") else None
+        exp = report_number(p.get("nearest_expires_at")) if count else None
+        expiry = quota_fact_stamp(exp, tz, full_date=True)
+        line = f"Credits {peer}:" + (f"{count} available" if count is not None else "unknown")
+        if exp is not None and expiry is not None:
             line += f"; expiry {expiry} (in {human_duration(max(0, exp - read_at))})"
         if state != "MEASURED":
             word = "stale" if state == "STALE" else "unknown"
             glyph = "~" if word == "stale" else "?"
             line += f"; {glyph} {word} {_badge(QuotaRow(item))}"
         out.append(line)
-        if exp is not None and 0 <= exp - read_at < 72 * 3600 and isinstance(count, int) and count > 0:
+        if exp is not None and expiry is not None and 0 <= exp - read_at < RESET_CREDIT_WARN_SECONDS:
             alerts.append(f"{peer} {expiry} in {human_duration(exp - read_at)}")
     return out
 
@@ -381,7 +414,7 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
         alert = "Threats: No threats"
     if first is not None and earliest_at is not None:
         alert = (f"Threats: {len(threats)} threat{'s' if len(threats) != 1 else ''} - earliest {first.peer}/{first.pool} {_eta(earliest_at, report.read_at, tz)} "
-                 f"(in {_forecast_duration(max(0, earliest_at - report.read_at))})")
+                 f"({_forecast_timing(earliest_at, report.read_at)})")
         others = ", ".join(f"{r.peer}/{r.pool}" for r in threats if r is not first)
         if others:
             alert += "; " + others
@@ -394,7 +427,7 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
     if exhausted:
         alert += f"; exhausted {exhausted}"
     if credit_alerts:
-        alert += "; credit expiry<72h " + ", ".join(credit_alerts)
+        alert += f"; credit expiry<{RESET_CREDIT_WARN_SECONDS // 3600}h " + ", ".join(credit_alerts)
     lines = _wrap(header, width)
     if store_note:
         lines.extend(_wrap(strip_controls(store_note), width))
@@ -405,6 +438,8 @@ def render_view(report: DiagnosticReport, *, width: int = 100, tz: tzinfo | None
             lines.extend(_wrap(f"{row.peer} {row.pool} last observed {human_duration(row.age)} ago; refresh: peerhub observation refresh --peers {row.peer}", width))
     for line in [*credits, *_ask_lines(report, items)]:
         lines.extend(_wrap(line, width))
+    lines.extend(part for event in early_restart_lines(diagnostic_early_restarts(report), report.read_at, tz)
+                 for part in _wrap(event, width))
     probe = _probe_line(items)
     if report.error:
         probe += f"; diagnostic ERR({strip_controls(report.error)})"

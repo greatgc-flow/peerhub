@@ -3,7 +3,7 @@
 Direct one-shot CLI calls (uses a little quota), each in an empty temp directory:
   cc  claude -p ... --output-format json   -> evidence: the `modelUsage` keys of the result
   cx  codex exec --json ...                -> evidence: agent_message + turn.completed (no turn.failed/error), plus model/effort in the session log (CODEX_HOME/sessions)
-  ag  agy -p ... --output-format json      -> evidence: the model named in the CLI log file (weaker: the CLI logs what it selected)
+  ag  agy -p ... --output-format json      -> evidence: the selected-model line in the CLI log file
 Usage: python -m tools.model_ping [profile_id ...] [--peer cc|cx|ag]     (exit 1 when any profile fails or a different model answered)
        python -m tools.model_ping --peer cc --model MODEL [--effort E]   (one exact model; reads and writes no profile or overlay)
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,13 @@ def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     exe = shutil.which(argv[0])
     if exe is None:
         raise FileNotFoundError(f"{argv[0]} is not on PATH")
-    return subprocess.run([exe, *argv[1:]], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
+    # R-cli-no-self-update: a provider CLI PeerHub launches runs with its self-update switched off.
+    from peerhub.extensions.adapters.common import launch_environment
+    from peerhub.extensions.adapters.registry import SPECS
+
+    spec = next(s for s in SPECS.values() if s.binary == Path(argv[0]).stem)
+    return subprocess.run([exe, *spec.launch_args, *argv[1:], *spec.turn_args], cwd=cwd, capture_output=True, text=True,
+                          timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, env=launch_environment(spec, os.environ, model_turn=True))
 
 
 def ping_cc(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
@@ -91,8 +98,20 @@ def ping_ag(model: str, effort: str | None, cwd: Path) -> tuple[bool, str, str]:
         argv += ["--effort", effort]
     out = json.loads(_run(argv, cwd).stdout)
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    return out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", "")), model if model in text else "", \
-        "ok (log)" if model in text else "NO EVIDENCE (model not in CLI log)"
+    # agy 1.5.21 logs a bare selection. In 1.5.22 the model resolver logs the slug used for the backend override.
+    # Match that source explicitly. The startup log also prints the requested slug, which is not selection evidence.
+    selections = re.findall(
+        r"^(?:selected model|I\d{4} \d{2}:\d{2}:\d{2}\.\d+[ \t]+\d+[ \t]+model_resolver\.go:\d+\] Resolving model)"
+        r"[ \t]+(\S[^\r\n]*?)[ \t]*$", text, re.MULTILINE,
+    )
+    selected = {token.strip(".") or token for token in selections}
+    replied = out.get("status") == "SUCCESS" and "PONG" in str(out.get("response", ""))
+    if not selected:
+        return replied, "", "NO EVIDENCE (CLI log has no model selection)"
+    if len(selected) > 1:
+        return replied, "", "CONFLICTING model selections in CLI log"
+    seen, = selected
+    return replied, seen, "ok (log)" if seen == model else "MODEL MISMATCH"
 
 
 PINGS = {"cc": ping_cc, "cx": ping_cx, "ag": ping_ag}
@@ -112,7 +131,7 @@ def _ping_one(peer: str, label: str, model: str, effort: str | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=__doc__.partition("\n")[0] if __doc__ else None)
     ap.add_argument("profiles", nargs="*", help="profile ids such as cx.effort (default: all)")
     ap.add_argument("--peer", choices=sorted(PINGS), help="only this peer")
     ap.add_argument("--model", help="ping exactly this model once (requires --peer; no profile or overlay is read or written)")
@@ -126,16 +145,34 @@ def main(argv: list[str] | None = None) -> int:
         return _ping_one(args.peer, f"{args.peer}.{args.model}", args.model, args.effort)
     from peerhub.extensions.adapters.profiles import list_profiles
 
-    profiles = {item["profile"]: {"model": item["fields"]["model"]["value"], "reasoning_effort": item["fields"]["effort"]["value"]}
-                for item in list_profiles(Path.cwd())}
+    profiles = {item["profile"]: item["fields"] for item in list_profiles(Path.cwd())}
     unknown = sorted(set(args.profiles) - profiles.keys())
     if unknown:
         ap.error(f"unknown profile ids: {', '.join(unknown)}")
     chosen = [p for p in profiles if (not args.profiles or p in args.profiles) and (not args.peer or p.startswith(args.peer + "."))]
     if not chosen:
         ap.error("no profiles selected")
-    failed = sum(_ping_one(pid.split(".")[0], pid, profiles[pid]["model"], profiles[pid].get("reasoning_effort")) for pid in chosen)
-    return 1 if failed else 0
+    failed = 0
+    ran = False
+    no_handler = []
+    no_pinned_model = []
+    for pid in chosen:
+        peer = pid.partition(".")[0]
+        if peer not in PINGS:
+            no_handler.append(pid)
+            continue
+        fields = profiles[pid]
+        model = fields["model"]["value"]
+        if fields["selection_mode"]["value"] != "pinned" or not model:
+            no_pinned_model.append(pid)
+            continue
+        ran = True
+        failed += _ping_one(peer, pid, model, fields["effort"]["value"])
+    if no_handler:
+        print(f"SKIP  no CLI ping handler: {', '.join(no_handler)}")
+    if no_pinned_model:
+        print(f"SKIP  no pinned model: {', '.join(no_pinned_model)}")
+    return 1 if failed or ((args.profiles or args.peer) and not ran) else 0
 
 
 if __name__ == "__main__":

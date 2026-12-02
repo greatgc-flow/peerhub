@@ -34,6 +34,7 @@ from peerhub.extensions.observation_model import (
     valid_epoch_seconds,
 )
 from peerhub.extensions.quota_projection import project_quota_payload, quota_used_fraction
+from peerhub.extensions.quota_restarts import early_restarts_from_sql, latest_early_restarts
 from peerhub.extensions.quota_read_model import LastKnown, pool_states as pool_states
 from peerhub.extensions.quota_windows import quota_reset_at
 
@@ -342,7 +343,7 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
     sample_counts: dict[str, int] = {}  # observation_id -> distinct MEASURED samples of its window (0..2)
     if bool(set(groups) & {"capacity", "peers"}):
         try:
-            all_rows = capacity_rows(conn)
+            all_rows = capacity_rows(conn, now, include_restarts="capacity" in groups)
             rows = [row for row in all_rows if row["kind"] != "account"]
             account_rows = [row for row in all_rows if row["kind"] == "account"]
             for row in rows[:100]:
@@ -427,8 +428,12 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
             accounts = _read_accounts(conn, account_rows[:ACCOUNT_ROW_CAP], now)
             _fill_unknown_plans(observations, accounts)
             if "capacity" in groups:
+                early_restarts = latest_early_restarts(
+                    event for row in rows[:100] if row["early_restarts"]
+                    for event in early_restarts_from_sql(row["subject_ref"], row["resource_pool_ref"], row["early_restarts"])
+                )
                 output["capacity"] = {"status": "OK", "data": {"observations": observations,
-                    "reset_credits": reset_credits,
+                    "reset_credits": reset_credits, "early_restarts": early_restarts,
                     **({"accounts": accounts} if accounts else {}),
                     **({"accounts_truncated": True} if len(account_rows) > ACCOUNT_ROW_CAP else {}),
                     "sample_size": min(len(rows), 100), "truncated": len(rows) > 100}}
@@ -440,7 +445,7 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                 # No observation table at all is a capacity group read with nothing in it (as when the tables are
                 # empty), not an error: the human frame and the JSON agree, and `alert_sources` says `no_evidence`.
                 output["capacity"] = ({"status": "OK", "data": {"observations": [], "reset_credits": [],
-                                                                "sample_size": 0, "truncated": False}}
+                                                                "early_restarts": [], "sample_size": 0, "truncated": False}}
                                       if capacity_never_refreshed else {"status": "ERROR", "data": None})
     return QuotaSnapshot(observations, accounts, latest_facts_report, capacity_truncated,
                          accounts_truncated, capacity_never_refreshed, last_known, sample_counts)

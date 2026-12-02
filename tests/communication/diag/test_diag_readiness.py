@@ -360,6 +360,14 @@ def test_cli_actions_parser_overflow_and_no_probe(store, capsys, monkeypatch):
     assert exc.value.code == 2
 
 
+def test_readiness_help_prints_a_single_percent_sign(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["diag", "readiness", "--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "EXHAUSTED (0% quota left before reset)" in help_text
+
+
 def test_readiness_help_and_output_explain_states_next_and_human_durations(store, capsys):
     delivery(store)
     rep = report(store)
@@ -436,7 +444,7 @@ def test_schema_storage_exits_and_builtin_ag_pool_separation(tmp_path, capsys, m
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "global"))
     profiles = configured_profiles(tmp_path)
     assert next(p for p in profiles if p["id"] == "ag.standard")["pools"] == ["quota:ag:G-5H", "quota:ag:G-7D"]
-    assert next(p for p in profiles if p["id"] == "ag.deepthink")["pools"] == ["quota:ag:3P-5H", "quota:ag:3P-7D"]
+    assert next(p for p in profiles if p["id"] == "ag.deepthink")["pools"] == ["quota:ag:G-5H", "quota:ag:G-7D"]
     db = tmp_path / "future.db"
     with closing(sqlite3.connect(db)) as c:
         c.execute("PRAGMA user_version=999")

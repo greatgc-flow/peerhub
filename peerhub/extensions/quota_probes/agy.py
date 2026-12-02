@@ -336,7 +336,7 @@ def poll_agy_usage(
     timed_out = False
 
     if log_path is None and "PEERHUB_AG_STATUSLINE_LOG" not in os.environ:
-        agy_cmd = common.real_command("ag", resolved_sys)
+        agy_cmd = common.launch_command("ag", resolved_sys)
         if agy_cmd:
             agy_cwd = common.resolve_workspace_root(resolved_sys)
             refusal = _agy_cwd_refusal(agy_cwd)
@@ -357,6 +357,7 @@ def poll_agy_usage(
                         f"{max(1, int(deadline_sec))}s",
                     ],
                     cwd=str(agy_cwd),
+                    env=common.launch_env("ag"),
                     stdin=subprocess.DEVNULL,
                     errors="replace",
                     timeout=deadline_sec + (AGY_USAGE_EXIT_GRACE_SECONDS if grace else 0),
@@ -565,7 +566,7 @@ def poll_agy_account(*, clock: Optional[Callable[[], float]] = None, deadline_se
         return None
     observed_at = int((clock if clock else (lambda: datetime.now(timezone.utc).timestamp()))())
     resolved_sys = common.resolve_sys_dir(sys_dir)
-    command = common.real_command("ag", resolved_sys)
+    command = common.launch_command("ag", resolved_sys)
     if not command:
         return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
     cwd = common.resolve_workspace_root(resolved_sys)
@@ -574,7 +575,7 @@ def poll_agy_account(*, clock: Optional[Callable[[], float]] = None, deadline_se
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "cwd_refused", refusal)
     try:
         completed = common.run_text_probe([*command, "-p", "/credits", "--output-format", "json", "--print-timeout", f"{max(1, int(deadline_sec))}s"],
-                                   cwd=str(cwd), stdin=subprocess.DEVNULL, errors="replace",
+                                   cwd=str(cwd), env=common.launch_env("ag"), stdin=subprocess.DEVNULL, errors="replace",
                                    timeout=deadline_sec, cancellation=cancellation)
     except subprocess.TimeoutExpired:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")

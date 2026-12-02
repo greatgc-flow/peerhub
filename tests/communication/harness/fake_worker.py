@@ -45,6 +45,9 @@ elif mode == "denied_cc":  # cc denial strings include `: detail` suffixes (#303
 elif mode == "notstarted":
     finish(1, {"status": "failed_not_started", "certainty": "NOT_STARTED", "response": None,
                "error": {"code": "delivery_failed", "message": "x"}})
+elif mode == "cause":  # a pre-spawn failure whose ask error names its cause (#544)
+    finish(1, {"status": "failed_not_started", "certainty": "NOT_STARTED", "response": None,
+               "error": {"code": "delivery_failed", "message": "cannot spawn agy: access is denied"}})
 elif mode == "refused":
     finish(1, {"status": "not_executed", "certainty": "STARTED", "task_outcome": "NOT_EXECUTED", "reason": "quota_exhausted",
                "response": None, "error": {"code": "delivery_failed", "message": "x"}})

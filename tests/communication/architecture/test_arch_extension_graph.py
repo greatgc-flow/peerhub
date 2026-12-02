@@ -27,7 +27,7 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_registry": {"delivery_projections", "session_receipts"},
     "ask_budgets": {"session_receipts"},
     "stream_health": {"adapters", "bridge_recovery"},
-    "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "session_receipts", "workspace_changes"},
+    "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
     "profile_stats": {"adapters", "ask_budgets", "quota_probes", "schema_guard", "session_receipts"},  # adapters: limit_reason
     "quota_refusal": {"adapters", "observation", "observation_model", "quota_windows"},  # 0.29.2: a refusal becomes quota evidence
@@ -36,12 +36,12 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},
     "session_receipts": {"usage_normalization"},
     "monitor_read_model": {"adapters", "billing_port", "monitor_activity", "monitor_alerts", "monitor_queries", "monitor_quota",
-                           "monitor_sessions", "quota_read_model"},
+                           "monitor_sessions", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
     "monitor_activity": {"adapters", "caller", "diag_running", "liveness", "monitor_queries", "monitor_sessions",
                          "monitor_values"},
     "monitor_alerts": {"liveness", "monitor_activity", "monitor_queries", "monitor_quota", "monitor_values"},
-    "monitor_queries": {"delivery_reads", "observation_model"},
-    "monitor_quota": {"monitor_queries", "observation_model", "quota_projection", "quota_read_model", "quota_windows"},
+    "monitor_queries": {"delivery_reads", "observation_model", "quota_restarts"},
+    "monitor_quota": {"monitor_queries", "observation_model", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
     "monitor_sessions": {"adapters", "monitor_queries", "monitor_values", "session_receipts", "usage_normalization"},
     "monitor_values": {"adapters"},
     "caller": {"process_tree"},
@@ -53,18 +53,19 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_claims": {"schema_guard"},
     # M1 Observation
     "observation": {"schema_guard", "observation_model"},
-    "quota_capture": {"observation", "observation_model", "quota_probes", "quota_types"},
-    "quota_probes": {"quota_types", "observation_model", "binary_resolution", "process_tree", "win_job"},
+    "quota_capture": {"adapters", "observation", "observation_model", "quota_probes", "quota_types"},  # adapters: shared CLI version cache
+    "quota_probes": {"adapters", "quota_types", "observation_model", "binary_resolution", "process_tree", "win_job"},  # adapters: launch switches (R-cli-no-self-update)
     "quota_types": {"observation_model"},
     # M1 Diag
-    "diag": {"billing_port", "delivery_reads", "observation_model"},
+    "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "diag", "liveness"},
     "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
     "diag_quota": {"diag", "observation_model", "quota_projection", "quota_windows"},
-    "diag_read_model": {"billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_windows"},
+    "diag_read_model": {"adapters", "billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
     "quota_projection": {"observation_model"},
     "quota_read_model": {"observation_model", "pool_health", "quota_windows"},
+    "quota_restarts": {"observation_model"},
     "quota_windows": {"observation_model", "quota_projection"},
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
@@ -143,7 +144,7 @@ def test_cli_adapter_layers_import_only_their_dependencies():
         "ag_transport": {"common", "process"},
         "cli_runtime": {"ag", "ag_transport", "cc", "common", "event_parser", "live_output", "process",
                         "profiles", "registry", "sanitize", "telemetry"},
-        "event_parser": {"common", "process", "telemetry"},
+        "event_parser": {"common", "process", "telemetry"},  # the provider decoder hook is a ProviderSpec method (R-adapter-boundary)
         "live_output": {"common"},
         "registry": {"ag", "cc", "common", "cx"},
     }
@@ -158,7 +159,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
-          "diag_read_model", "quota_read_model", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health", "quota_refusal"}
+          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health", "quota_refusal"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},

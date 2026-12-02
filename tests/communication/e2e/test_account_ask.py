@@ -27,6 +27,7 @@ from tests.communication.fakes import FakeRuntimeTarget
 from tests.communication.test_accounts_registry import link_dir
 
 PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_")
+CC_TURN_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
 FAKE_SOURCE = '''import hashlib, json, os, sys
 kind = os.environ["FAKE_KIND"]
 args = sys.argv[1:]
@@ -138,7 +139,9 @@ def test_bound_child_env_disclosure_receipts_and_schema(env, provider, var):
     call, = env.calls()
     assert call["env"][var] == str(root)
     assert all(name not in call["env"] for name in env.credentials)
-    assert all(name.upper() == var or not name.upper().startswith(PREFIXES) for name in call["env"])
+    provider_env = {name: value for name, value in call["env"].items()
+                    if name.upper() != var and name.upper().startswith(PREFIXES)}
+    assert provider_env == (CC_TURN_ENV if provider == "cc" else {})
     other_var = "CODEX_HOME" if provider == "cc" else "CLAUDE_CONFIG_DIR"
     assert call["env"].get(other_var) != str(root)
     expected = set(env.credentials) | ({"CODEX_HOME"} if provider == "cc" else set())
@@ -298,6 +301,8 @@ def test_unbound_ask_golden_identity_and_output(env, provider):
     assert all(call["env"][name] == value for name, value in env.credentials.items())
     assert all(call["env"][name] == value for name, value in env.ambient.items())
     golden_values = {**env.ambient, **{name: "[REDACTED]" for name in env.credentials}}
+    if provider == "cc":
+        golden_values.update(CC_TURN_ENV)
     assert result["response"] == "\n".join(name + "=" + golden_values[name] for name in sorted(golden_values))
     target, = env.targets
     scope = os.path.normcase(str(env.workspace.resolve())) + "|r"

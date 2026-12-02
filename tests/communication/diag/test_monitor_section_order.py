@@ -16,6 +16,7 @@ def _all_sections_payload():
     activity["leads"] = activity["leads"][:1]  # leave room for LEADS within the compact line budget
     activity["asks"] = [activity["asks"][0], activity["asks"][-1]]
     activity["counts"]["running"] = 1
+    payload["groups"]["capacity"]["data"]["reset_credits"] = []  # the credit fact line (#546) would take a compact line from RECENT
     return payload
 
 

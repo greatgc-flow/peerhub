@@ -17,6 +17,9 @@ See the [adapter checkpoints](../history/adapter-checkpoints/) for historical sn
 | `cc` | `claude.cmd` | stdin / stream JSON | new, native resume |
 | `cx` | `codex.cmd` | stdin / JSONL events | `exec`, `exec resume` |
 
+PeerHub applies its launch switches to fresh and resumed asks. The permissions reference lists the features disabled on
+each CLI. [What PeerHub passes](../permissions.md#what-peerhub-passes)
+
 The packaged model defaults record models, efforts, and observed CLI versions.
 The [refresh recipe](../model-profiles/model-profiles.json) describes how to update them.
 
