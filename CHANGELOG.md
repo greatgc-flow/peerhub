@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Temporarily narrow supported platforms to Windows with Python 3.14 and 3.15 (#541); candidate source and built-distribution cells report the 25 slowest tests.
+- Let monitor read quota-only stores (empty sessions, execution and coverage instead of an error) while a damaged initialized bridge still reports a read error; pin quota precision across refresh text, store, plan JSON and monitor.
+- `release_flow` records the created release ID and verifies the draft by ID; fresh runs and resumes look up existing releases through the REST list, the tag endpoint and GraphQL, and stop with the IDs when two releases carry the tag, so a lagging releases list can no longer cause a duplicate draft (#556).
+- Release PRs merge once the light PR CI reports `ci-pass`, as the `main-ci-pass` ruleset requires (corrects the 0.30.2 wording).
 - Document the target release tracks and gates, including local profile refresh and promotion to packaged defaults.
 - Add named CLI launch options with workspace and global overrides, per-attempt evidence, and option cohorts in profile stats JSON. Default to Claude without Chrome and Codex without analytics or writable-sandbox network. Gate the remaining options on lead verification.
 - Accept repeatable `--add-dir` roots on Claude and Antigravity asks, including both Antigravity transports.
