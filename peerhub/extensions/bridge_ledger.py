@@ -515,7 +515,7 @@ class BridgeLedger(BridgeControl):
         for kind, detail in conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? ORDER BY seq", (delivery_id,)):
             data = json.loads(detail)
             if kind == "execution_metadata":
-                for key in ("env_scrubbed", "ag_transport", "ag_transport_source", "ag_cli_version"):
+                for key in ("env_scrubbed", "ag_transport", "ag_transport_source", "ag_cli_version", "launch_options"):
                     if key in data:
                         out[key] = data[key]
             if kind == "terminal":

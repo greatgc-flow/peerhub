@@ -43,7 +43,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("-p", "--profile", help="Explicit Runtime Target profile; model/effort override its defaults")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
     ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
-                            help="cx with --writable only: another existing directory the lane may write (repeatable; codex --add-dir)")
+                            help="add an existing workspace directory (repeatable; cc/ag or cx with --writable)")
     ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                             help="Task class recorded with the ask, so profile stats compare like with like")
     ask_parser.add_argument("--expect-paths", action="append", default=[], metavar="GLOB",

@@ -5,7 +5,7 @@ multiple AI peers.
 
 ## Development setup
 
-peerhub requires Python 3.11–3.15. Clone the repository, then install its
+Use Windows with Python 3.14 or 3.15. Clone the repository, then install its
 development dependencies with the editable install documented in the
 [README setup section](README.md#develop-from-this-checkout):
 
@@ -44,10 +44,15 @@ serial reference command. CI runs the full deterministic suites with xdist
 and runs the latency checks separately. If a test is flaky under parallelism,
 rerun it serially before treating it as a bug.
 
-On pull requests, Windows runs the platform-sensitive inventory for routine
-changes, including workflow edits. Changes to Windows execution or suite
-selection run the full Windows suite. Prose-only pull requests skip the Windows
-platform suite.
+Code and requirements registry changes run the full deterministic suite, the
+reviewed platform-sensitive inventory and the serial latency checks on Windows
+with Python 3.14. Python 3.15 has an installed-package smoke check. Prose-only
+pull requests run the Windows documentation tests. CI discovers their pytest
+files with `python -m tools.ci_platform doc-tests` by scanning for Markdown
+references or references to the repository docs directory. Changes under
+`docs/model-profiles/` and to `docs/lessons.md` run the full suite.
+The [platform support decision](docs/design/windows-python-support.md)
+records the temporary scope and restoration criteria.
 
 ## Quota forecast backtesting
 
@@ -177,6 +182,8 @@ Experience from AIs using PeerHub comes back into the shipped guidance (#518):
 
 ## Releasing
 
+The [release workflow](docs/release-workflow.md) defines the target state and tiers, and the current procedure stays here until the tooling lands.
+
 Before wiring any library-only component (A2A, MCP, ExtensionHost, Work/Skills, Search, Approval, durable plans) into the CLI, review the closed `deferred` issues and docs/STATUS.md "Known deferred defects"; #225, #234 and #238 must be fixed first (#241).
 
 If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model for the gate run; it is recorded per case in the JUnit and in the evidence JSON (`model_override` field). The JUnit files and the evidence JSON on the GitHub release are the record of the swap (#191).
@@ -186,21 +193,22 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
    `CHANGELOG.md` section. Set `Updated:` and `Released:` in [NOW.md](NOW.md)
    to the new version and record the release date. Before merging the release PR, run the full
    local suite (`python -m pytest -q -n 6`) and `python -m pyright` on the PR head. When both are green, merge
-   without waiting for PR CI (owner, 2026-12-02): candidate CI on the merged SHA (step 2) is the hosted gate before
-   anything is published, and a red candidate CI blocks the release until a fix PR lands.
+   once the light PR CI reports `ci-pass` (the `main-ci-pass` ruleset requires it on every PR to `main`).
+   Candidate CI on the merged SHA (step 2) remains the hosted gate before anything is published, and a red
+   candidate CI blocks the release until a fix PR lands.
    For a topic branch before opening its PR, ordinary hosted CI can be
    started directly with `gh workflow run ci.yml --ref <branch>`; ordinary
    branch pushes do not trigger `ci.yml`.
-   A full-matrix job (seen on Windows with Python 3.11) can reach the
-   60 minute limit of `full-matrix`; it is cancelled, which fails `ci-pass`.
+   A job that reaches the 60 minute `full-matrix` limit is cancelled, which
+   fails `ci-pass`.
    This is not a test failure: run `gh run rerun <RUN-ID> --failed`, which
    repeats only the failed and cancelled jobs, and wait for `ci-pass` again.
 2. A push that changes the package version on `main` runs candidate CI on
-   the pushed commit. Wait for `ci-pass` and all ten `full-matrix` cells to
+   the pushed commit. Wait for `ci-pass` and both Windows `full-matrix` cells to
    pass on the merged release SHA before publishing the draft. For recovery,
    dispatch `gh workflow run ci.yml --ref <candidate-ref> -f full_matrix=true`
    on a ref pinned to that SHA (`--ref main` while it is still the head of
-   `main`). The ten source reports must still be available and current when G5 runs.
+   `main`). Both source reports must still be available and current when G5 runs.
    To verify the reports before spending quota, download them with
    `gh run download <RUN-ID> --pattern "junit-g2-rc-matrix-*" --dir <REPORT-DIR>`
    and run `python -m tools.release_evidence --verify-ci-junit <REPORT-DIR> --verify-source-catalog --commit <HEAD-SHA> --release-policy docs/m1_impl/release-policy.json`.
@@ -273,6 +281,10 @@ spending quota, or `--dry-run` to print the plan. Use `--resume` after an interr
 or a live failure. It checks the recorded CI reports and the SHA, hashes and freshness
 of the completed live stages, then runs the remaining stages. If reports have expired,
 start a fresh flow with a current recovery run.
+If draft creation was sent and GitHub discovery cannot find the release, check
+the repository's GitHub releases page for the candidate tag. The flow records
+the create attempt before sending it. A later resume can adopt the draft once
+GitHub discovery returns it.
 Publishing the draft stays manual. After the publish workflow succeeds, verify
 PyPI as in step 4.
 
@@ -290,21 +302,21 @@ For every release, including a single-fix patch, complete the CLI walk-through
 on the merged candidate before starting the live gate or creating the draft.
 Run and read by eye every public command and subcommand (use the `--help`
 tree as the checklist), `peerhub guide`, every
-`peerhub explain <topic>` and `peerhub explain lessons`, `profile list/show/stats/check`, `suggest`, `outcome`,
+`peerhub explain <topic>` and `peerhub explain lessons`, `profile list/show/stats/check`, `outcome`,
 `update --check/--plan`, and `monitor` in compact and expand, rich and plain, narrow and wide. Fix wording,
 contradictions, stale text and layout glitches before publishing, and record what was checked in the release PR.
 Every monitor change must look and behave the same in compact and expand.
 
 Publishing the draft triggers `.github/workflows/publish.yml`. The `verify`
 job runs the traceability scan. The `candidate-ci` job selects a successful
-main-push or dispatched matrix for the candidate SHA and verifies all ten
+main-push or dispatched matrix for the candidate SHA and verifies both Windows
 reports, including G0/G1/G2 source catalog coverage. The candidate matrix
 also runs the G7 invariants and M2/M3 catalog tests. The serial monitor latency
-checks run on Python 3.11 on both OSes and are included in those cells' JUnit.
+checks run on Python 3.14 and are included in that cell's JUnit.
 After source verification, `live-validation` fetches the three G3 JUnit assets,
 and `build` produces and tests the wheel and sdist. The local evidence JSON is
-a fourth, informational asset. The ten-cell G4 matrix tests the exact built
-distributions on Ubuntu and Windows with Python 3.11–3.15. `release-evidence`
+a fourth, informational asset. The G4 matrix tests the exact built distributions
+on Windows with Python 3.14 and 3.15. `release-evidence`
 validates G3 and the digest-bound G4 reports, includes the verified source
 reports, and records `ci_run_url` in the evidence bundle.
 `publish` uses PyPI OIDC and runs only for a published release.

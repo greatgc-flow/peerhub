@@ -303,8 +303,7 @@ def test_contributing_release_steps_cover_the_matrix_time_limit_the_full_commit_
     workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     limit = re.search(r"\n  full-matrix:\n(?:    .*\n)*?    timeout-minutes: (\d+)\n", workflow)
     assert limit is not None
-    assert f"{limit.group(1)} minute limit" in steps
-    assert "full-matrix" in steps and "Windows with Python 3.11" in steps and "is cancelled" in steps
+    assert f"{limit.group(1)} minute `full-matrix` limit" in steps and "is cancelled" in steps
     assert "fails `ci-pass`" in steps and "`gh run rerun <RUN-ID> --failed`" in steps
     assert "the 40-character commit id" in steps and "`git rev-parse HEAD`" in steps
     assert "locks `peerhub.exe` on Windows" in steps

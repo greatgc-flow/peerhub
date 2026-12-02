@@ -12,12 +12,13 @@ This page documents the current production contract. Historical migration notes 
 - Inline prompt limit: 1,000,000 UTF-8 bytes
 - Oversized evidence: rejected before spawn
 - Self-update: off on every launch PeerHub makes (ask, probes, catalog and quota reads) by `-c check_for_update_on_startup=false` placed before the subcommand (the exact top-level key appears in the installed Codex 0.173.0 Windows binary's `ConfigToml` field list). The override lives in argv (`CxSpec.launch_args`, R-cli-no-self-update). `peerhub update` checks the installed version and the owner runs the update by hand.
+- [Named launch options](cli-options.md#4-owner-decisions-2026-12-03) default to analytics off on asks and probes and workspace network off on writable asks. Vote persistence and bounded reconnects are verification-gated.
 - Fresh asks and model pings pass `--disable apps --disable plugins --disable browser_use --disable computer_use --disable image_generation --disable tool_suggest` to `codex exec`. Resumed asks pass the same flags to `codex exec resume`, whose 0.173.0 help also lists repeatable `--disable`. In the 2026-12-02 `codex exec --json` comparison on 0.173.0, the same prompt used 14,714 input tokens with these switches, down from 20,542 (28%), and returned the same reply.
 
 Create invocations are equivalent to:
 
 ```text
-codex.cmd -c check_for_update_on_startup=false exec --skip-git-repo-check -s read-only [-m MODEL] [-c model_reasoning_effort=EFFORT] --disable apps --disable plugins --disable browser_use --disable computer_use --disable image_generation --disable tool_suggest --json -
+codex.cmd -c check_for_update_on_startup=false -c analytics.enabled=false exec --skip-git-repo-check -s read-only [-m MODEL] [-c model_reasoning_effort=EFFORT] --disable apps --disable plugins --disable browser_use --disable computer_use --disable image_generation --disable tool_suggest --json -
 ```
 
 PeerHub resolves model configuration centrally (workspace binding, then global

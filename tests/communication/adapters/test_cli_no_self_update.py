@@ -22,10 +22,11 @@ from tests.communication.adapters.conftest import FAKE
 ENV_NAMES = ("DISABLE_AUTOUPDATER", "AGY_CLI_DISABLE_AUTO_UPDATE")
 CC_TURN_ENV_NAMES = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY")
 CX_LEAD = ["-c", "check_for_update_on_startup=false"]
+CX_PREFIX = [*CX_LEAD, "-c", "analytics.enabled=false"]
 # kind -> (leading launch arguments, environment the CLI must see)
 EXPECTED = {
     "cc": ([], {"DISABLE_AUTOUPDATER": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": None}),
-    "cx": (CX_LEAD, {"DISABLE_AUTOUPDATER": None, "AGY_CLI_DISABLE_AUTO_UPDATE": None}),
+    "cx": (CX_PREFIX, {"DISABLE_AUTOUPDATER": None, "AGY_CLI_DISABLE_AUTO_UPDATE": None}),
     "ag": ([], {"DISABLE_AUTOUPDATER": None, "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}),
 }
 
@@ -95,7 +96,7 @@ def test_every_launch_starts_from_the_binary_plus_its_launch_arguments():
     runtime = CliRuntimeTarget("ag", cwd, command=["agy-binary"], writable=True)
     assert runtime._launch_base() == ["agy-binary", *SPECS["ag"].launch_args]  # pyright: ignore[reportPrivateUsage]
     cx = CliRuntimeTarget("cx", cwd, command=["codex-binary"])
-    assert cx._launch_base() == ["codex-binary", *CX_LEAD]  # pyright: ignore[reportPrivateUsage]
+    assert cx._launch_base() == ["codex-binary", *CX_PREFIX]  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.fixture
@@ -188,34 +189,36 @@ def test_the_version_probe_and_the_catalog_read_launch_with_the_switch(monkeypat
     monkeypatch.setattr(profile_stats.subprocess, "run", catalog)
     assert profile_stats.installed_models("cx", cwd) == {"m1"} and profile_stats.installed_models("ag", cwd) == {"m1"}
     version_commands = [
-        ["cc-bin", "--version"], ["cx-bin", *CX_LEAD, "--version"], ["ag-bin", "--version"],
+        ["cc-bin", "--version"], ["cx-bin", *CX_PREFIX, "--version"], ["ag-bin", "--version"],
     ]
     assert [command for command, _ in runs] == [
         *version_commands, *version_commands,
-        ["cx-bin", *CX_LEAD, "debug", "models"], ["ag-bin", "models"]]
+        ["cx-bin", *CX_PREFIX, "debug", "models"], ["ag-bin", "models"]]
     for (command, env), peer in zip(runs, ("cc", "cx", "ag", "cc", "cx", "ag", "cx", "ag"), strict=True):
         assert {name: env.get(name) for name in ENV_NAMES} == EXPECTED[peer][1], command
         assert all(name not in env for name in CC_TURN_ENV_NAMES), command
 
 
 def test_the_model_ping_tool_launches_with_the_switch(monkeypatch):
+    from peerhub.extensions.adapters.profiles import enabled_launch_options
+    from peerhub.extensions.adapters.process import ProcessResult
     from tools import model_ping
 
     seen: list[tuple[list[str], dict[str, str]]] = []
 
     def run(command, **options):
         seen.append((list(command), options["env"]))
-        return subprocess.CompletedProcess(command, 0, "{}", "")
+        return ProcessResult(pid=1, returncode=0, stdout=b"{}", stderr=b"", timed_out=False,
+                             output_exceeded=False, duration_s=0)
 
-    monkeypatch.setattr(model_ping.shutil, "which", lambda name: name)
-    monkeypatch.setattr(model_ping.subprocess, "run", run)
+    monkeypatch.setattr(model_ping, "run_bounded", run)
     cwd = Path(__file__).parent
     for peer in ("cc", "cx", "ag"):
-        model_ping.PINGS[peer]("m-test", None, cwd)
+        model_ping.PINGS[peer]("m-test", None, cwd, [SPECS[peer].binary], enabled_launch_options(peer, cwd))
     ((cc, cc_env), (cx, _), (ag, _)) = seen
-    assert cc[-2:] == ["--strict-mcp-config", "--disable-slash-commands"]
+    assert cc[-3:] == ["--strict-mcp-config", "--disable-slash-commands", "--no-chrome"]
     assert {name: cc_env.get(name) for name in CC_TURN_ENV_NAMES} == dict.fromkeys(CC_TURN_ENV_NAMES, "1")
-    assert cx[:4] == ["codex", *CX_LEAD, "exec"]
+    assert cx[:6] == ["codex", *CX_PREFIX, "exec"]
     assert cx[-12:] == [
         "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
         "--disable", "image_generation", "--disable", "tool_suggest",

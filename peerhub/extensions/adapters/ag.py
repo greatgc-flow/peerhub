@@ -48,6 +48,7 @@ class AgSpec(common.ProviderSpec):
     optional_profile_pools = frozenset({"3P-5H", "3P-7D"})
     launch_env = {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}  # R-cli-no-self-update (string in the agy binary beside its update check)
     turn_args = ("--disable-slash-commands",)
+    option_turn_args = {"sandbox_read_only": ("--sandbox",), "sandbox_writable": ("--sandbox",)}
     max_prompt_bytes = 30_000 if sys.platform == "win32" else 120_000  # prompt travels in argv: CreateProcess ~32k chars / MAX_ARG_STRLEN
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
@@ -73,24 +74,29 @@ class AgSpec(common.ProviderSpec):
         suffix = self.profile_effort(model, None)
         return frozenset({suffix}) if suffix else None
 
+    def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
+                           file_only: bool = False) -> frozenset[str]:
+        return options - {"sandbox_read_only" if writable else "sandbox_writable"}
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
-             vendor_session_id: str | None = None) -> list[str]:
+             vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
+             add_dirs: tuple[str, ...] = ()) -> list[str]:
         prompt = "\n" + prompt if prompt.startswith("-") else prompt
-        a = ["-p", prompt, "--output-format", "json", *self.turn_args]
-        if model:
-            a += ["--model", model]
-        if effort:
-            a += ["--effort", effort]
-        a += ["--mode", WRITABLE_MODE if writable else READ_ONLY_MODE]
-        if vendor_session_id is not None:
-            a += ["--conversation", vendor_session_id]
-        return a
+        return ["-p", prompt, "--output-format", "json",
+                *self._turn_options(model, effort, writable, vendor_session_id, options, add_dirs)]
 
     @classmethod
     def stream_argv(cls, model: str | None, effort: str | None, writable: bool = False,
-                    vendor_session_id: str | None = None) -> list[str]:
+                    vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
+                    add_dirs: tuple[str, ...] = ()) -> list[str]:
         """The prompt travels on stdin as one stream-json user line; `-p` consumes the next argument, hence `-p=`."""
-        a = ["--input-format", "stream-json", "--output-format", "stream-json", *cls.turn_args]
+        return ["--input-format", "stream-json", "--output-format", "stream-json",
+                *cls._turn_options(model, effort, writable, vendor_session_id, options, add_dirs), "-p="]
+
+    @classmethod
+    def _turn_options(cls, model: str | None, effort: str | None, writable: bool,
+                      vendor_session_id: str | None, options: frozenset[str], add_dirs: tuple[str, ...]) -> list[str]:
+        a = cls.model_turn_args(options)
         if model:
             a += ["--model", model]
         if effort:
@@ -98,7 +104,9 @@ class AgSpec(common.ProviderSpec):
         a += ["--mode", WRITABLE_MODE if writable else READ_ONLY_MODE]
         if vendor_session_id is not None:
             a += ["--conversation", vendor_session_id]
-        return [*a, "-p="]
+        for directory in add_dirs:
+            a += ["--add-dir", directory]
+        return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         return invalid_model_before_work(res, model)

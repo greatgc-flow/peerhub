@@ -151,6 +151,52 @@ def test_observation_refresh_text_mode_is_concise_and_json_has_raw_observations(
     assert payload["status"] == "OK" and isinstance(payload["observations"], list) and payload["observations"]
 
 
+@pytest.mark.parametrize(("fraction", "display"), [(0.86837238073349, "86.84%"), (1e-18, "<0.01%"), (0.0, "0%")])
+def test_refresh_fraction_reaches_store_plan_and_human_view(tmp_path, monkeypatch, capsys, fraction, display):
+    import time
+    from contextlib import closing
+
+    from peerhub.cli.app import main
+    from peerhub.extensions import quota_capture, quota_probes
+
+    now = int(time.time())
+    start = now - 3600
+    value = SimpleNamespace(quota_pool_scope="X-7D", remaining_fraction=fraction,
+                            window_started_at=start, resets_at=start + 7 * 86400)
+    evidence = SimpleNamespace(state=EvidenceState.MEASURED, value=value, source_tag="fake", evidence_ref="test",
+                               observed_at=now, captured_at=now, extra=None)
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setattr(quota_probes, "poll_codex_usage", lambda **kw: [SimpleNamespace(evidence=evidence)])
+    monkeypatch.setattr(quota_capture, "_probe_cli_version", lambda *a, **kw: None)
+    monkeypatch.setattr(quota_capture, "default_account_pollers", lambda *a, **kw: {})
+    db = tmp_path / ".peerhub" / "core.db"
+    base = ["--db", str(db)]
+    pool_ref = "quota:cx:X-7D"
+
+    assert main([*base, "observation", "refresh", "--peers", "cx"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["status: OK", f"cx X-7D MEASURED {display} 0s"]
+    with closing(sqlite3.connect(db)) as conn:
+        (raw,) = conn.execute("SELECT payload_json FROM observations WHERE resource_pool_ref=?", (pool_ref,)).fetchone()
+    assert json.loads(raw)["remaining_fraction"] == fraction
+
+    assert main([*base, "diag", "--plan", "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    row = next(row for row in plan["pools"] if row["resource_pool_ref"] == pool_ref)
+    assert row["left_pct"] == fraction * 100
+    assert (row["health"]["reserve"] == "out") == (fraction == 0)
+
+    assert main([*base, "monitor", "--snapshot", "--json"]) == 0
+    snapshot = json.loads(capsys.readouterr().out)
+    assert snapshot["status"] == "OK" and snapshot["errors"] == {}
+    assert snapshot["groups"]["sessions"]["data"]["items"] == []
+    assert snapshot["groups"]["execution"]["data"]["scopes"] == []
+
+    assert main([*base, "monitor", "--snapshot", "--view", "plain"]) == 0
+    pool_line = next(line for line in capsys.readouterr().out.splitlines() if line.split()[:2] == ["cx", "X-7D"])
+    assert display in {cell.removesuffix("!") for cell in pool_line.split()}
+
+
 def test_format_refresh_text_uses_refresh_time_age_dash_on_bad_timestamp_and_null_observations():
     from peerhub.cli.observation_cmd import _format_refresh_text
 

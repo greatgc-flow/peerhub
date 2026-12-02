@@ -3,5 +3,6 @@
   "exclude": ["tests", "tools"],
   "typeCheckingMode": "strict",
   "reportMissingTypeStubs": false,
-  "pythonPlatform": "Linux"
+  "pythonPlatform": "Windows",
+  "pythonVersion": "3.14"
 }

@@ -611,7 +611,7 @@ def test_ci_reports_are_individually_checked_and_the_ci_run_is_recorded(monkeypa
                     "--ci-junit-dir", str(ci_dir), "--ci-run-url", url]) == 1  # other reports are missing
     manifest = captured["manifest"]
     assert manifest["ci_run_url"] == url
-    assert captured["paths"][0] == local and len(captured["paths"]) == 11
+    assert captured["paths"] == [local, *ev.matrix_junit_paths(ci_dir)]
     verdict = next(b for b in manifest["evidence_bindings"] if b["file"] == cell.name)
     assert verdict["status"] == expected
     assert any(cell.name in reason for reason in manifest["hold_reasons"]) == (expected != "accepted")
@@ -632,7 +632,7 @@ def test_publish_evidence_uses_candidate_source_live_assets_and_exact_g4_dist(mo
     try:
         dist = make_dist(root / "dist")
         ci_dir = root / "ci-junit"
-        source_report = "g2-rc-matrix-ubuntu-latest-py3.11.xml"
+        source_report = "g2-rc-matrix-windows-latest-py3.14.xml"
         source = {i: "passed" for i, gate in GATE_OF.items() if gate in ("G0", "G1", "G2", "G7") and gate != problem}
         monkeypatch.setattr(ev, "_now", lambda: NOW)
         for path in ev.matrix_junit_paths(ci_dir):
@@ -676,23 +676,22 @@ def test_publish_evidence_uses_candidate_source_live_assets_and_exact_g4_dist(mo
         junit_args.extend(["--junit", str(g4)])
         matrix_dir = root / "g4-matrix"
         matrix_dir.mkdir()
-        changed_cell = "g4-matrix-ubuntu-latest-py3.11.xml"
-        for os_name in ("ubuntu-latest", "windows-latest"):
-            for version in ("3.11", "3.12", "3.13", "3.14", "3.15"):
-                cell = matrix_dir / f"g4-matrix-{os_name}-py{version}.xml"
-                if problem == "matrix-empty" or (cell.name == changed_cell and problem == "matrix-missing"):
-                    continue
-                suite = ET.Element("testsuite")
-                reported_version = "3.12" if cell.name == changed_cell and problem == "matrix-wrong-cell" else version
-                for test in ("test_rel_010_python_matrix_cell", "test_rel_011_os_matrix_cell_path_and_newline_smoke"):
-                    ET.SubElement(suite, "testcase", classname="tests.communication.package.test_rel_matrix",
-                                  name=f"{test}[py{reported_version}-{os_name}]")
-                if cell.name == changed_cell and problem == "matrix-incomplete":
-                    suite.remove(suite[-1])
-                ET.ElementTree(suite).write(cell, encoding="utf-8", xml_declaration=True)
-                commit = "b" * 40 if cell.name == changed_cell and problem == "matrix-wrong-sha" else SHA
-                cell_dist = None if cell.name == changed_cell and problem == "matrix-source-only" else dist
-                ev.stamp_junit(cell, commit=commit, gate="G4", dist_dir=cell_dist, at=NOW)
+        changed_cell = "g4-matrix-windows-latest-py3.14.xml"
+        for os_name, version in (("windows-latest", "3.14"), ("windows-latest", "3.15")):
+            cell = matrix_dir / f"g4-matrix-{os_name}-py{version}.xml"
+            if problem == "matrix-empty" or (cell.name == changed_cell and problem == "matrix-missing"):
+                continue
+            suite = ET.Element("testsuite")
+            reported_version = "3.15" if cell.name == changed_cell and problem == "matrix-wrong-cell" else version
+            for test in ("test_rel_010_python_matrix_cell", "test_rel_011_os_matrix_cell_path_and_newline_smoke"):
+                ET.SubElement(suite, "testcase", classname="tests.communication.package.test_rel_matrix",
+                              name=f"{test}[py{reported_version}-{os_name}]")
+            if cell.name == changed_cell and problem == "matrix-incomplete":
+                suite.remove(suite[-1])
+            ET.ElementTree(suite).write(cell, encoding="utf-8", xml_declaration=True)
+            commit = "b" * 40 if cell.name == changed_cell and problem == "matrix-wrong-sha" else SHA
+            cell_dist = None if cell.name == changed_cell and problem == "matrix-source-only" else dist
+            ev.stamp_junit(cell, commit=commit, gate="G4", dist_dir=cell_dist, at=NOW)
         if problem == "dist-changed":
             next(dist.glob("*.whl")).write_bytes(b"changed")
 

@@ -7,6 +7,8 @@ configuration and date the available design or call evidence.
 
 ## Packaged binding evidence
 
+<!-- BEGIN GENERATED archived-live-check -->
+
 | Profile | Model | Effort | Checked | Probe |
 | --- | --- | --- | --- | --- |
 | ca.standard | claude-haiku-5-5 | default | 2026-11-15 | PONG pending |
@@ -17,3 +19,5 @@ configuration and date the available design or call evidence.
 | oa.deepthink | gpt-6-astra | default | 2026-11-15 | PONG pending |
 | ga.standard | gemini-3.5-flash-lite | default | 2026-11-16 | PONG pending |
 | ga.effort | gemini-3.6-flash | default | 2026-11-16 | PONG pending |
+
+<!-- END GENERATED archived-live-check -->

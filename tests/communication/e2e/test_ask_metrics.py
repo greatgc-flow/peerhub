@@ -186,6 +186,21 @@ def test_stats_and_receipts_use_per_ask_token_deltas(recorded_usage, capsys):
     assert stats["oa.standard"]["tokens_per_ask"]["output_tokens"] == 0
 
 
+def test_profile_stats_groups_empty_recorded_and_unknown_launch_options(recorded_usage, capsys):
+    conn = recorded_usage
+    for did, names in (("d1", []), ("d2", ["disable_analytics"]), ("d4", ["disable_analytics"])):
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "VALUES (?,'s','cx','execution_metadata','NOT_STARTED',?)",
+                     (did, json.dumps({"launch_options": names})))
+    conn.commit()
+    assert main(["--db", __file__, "profile", "stats", "--json"]) == 0
+    stats = {row["profile"]: row for row in json.loads(capsys.readouterr().out)["profiles"]}
+    empty, on, unknown = stats["cx.standard"]["launch_option_cohorts"]
+    assert (empty["launch_options"], empty["n"]) == ([], 1)
+    assert (on["launch_options"], on["n"], on["tokens_per_ask"]["input_tokens"]) == (["disable_analytics"], 2, 30_000)
+    assert (unknown["launch_options"], unknown["n"]) == (None, 6)
+
+
 def test_resumed_budget_counts_resumed_turns_only(recorded_usage):
     # #502: a large per-ask prompt total (d7, d11) sums every model call of the turn, so it no longer warns.
     for delivery in ("d2", "d4", "d5", "d6", "d7", "d10", "d11"):
@@ -279,7 +294,8 @@ def test_old_bridge_read_and_additive_outcome_migration(old_bridge):
 
     conn = old_bridge
     before = conn.execute("SELECT * FROM records").fetchone()
-    assert next(iter(_ask_rows(conn, None)))["outcome"] == "unknown"
+    row = next(iter(_ask_rows(conn, None, include_launch_options=True)))
+    assert row["outcome"] == "unknown" and row["launch_options"] is None
     for outcome in ("accepted", "retried", "rejected"):
         ask_budgets.install_ask_metrics(conn)  # initialization is safe to repeat
         conn.execute("INSERT INTO bridge_ask_outcomes(record_id,outcome,marked_at) VALUES ('ask-id',?,'today')", (outcome,))
@@ -398,8 +414,12 @@ def test_stream_budget_warning_precedes_only_a_resumed_invocation(tmp_path, monk
 def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, capsys):
     from peerhub.extensions import profile_stats
 
+    from peerhub.extensions.adapters.profiles import packaged_profile_layer
+
+    model = packaged_profile_layer()["profiles"]["cx.standard"]["model"]
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "_installed_catalog",
-                        lambda provider, workspace: ({"gpt-6-luna": None}, None) if provider == "cx" else ({}, "test unavailable"))
+                        lambda provider, workspace: ({model: None}, None) if provider == "cx" else ({}, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2001-01-01T00:00:00Z", "stale": False} for p in profiles
     ])
@@ -413,6 +433,7 @@ def test_profile_check_uses_catalog_evidence_and_measurement_age(monkeypatch, ca
 def test_profile_check_reports_unknown_catalog_without_an_all_clear(monkeypatch, capsys):
     from peerhub.extensions import profile_stats
 
+    monkeypatch.setattr(profile_stats, "_installed_version", lambda *_: (None, "test unavailable"))
     monkeypatch.setattr(profile_stats, "_installed_catalog", lambda *_: ({}, "test unavailable"))
     monkeypatch.setattr(profile_stats, "read_profile_stats", lambda db, workspace, profiles, **_: [
         {"profile": p["profile"], "last_measured_at": "2099-01-01T00:00:00Z", "stale": False} for p in profiles
@@ -453,7 +474,7 @@ def test_profile_list_keeps_catalog_when_telemetry_fails(monkeypatch, capsys, js
     from peerhub.extensions import profile_stats
     from peerhub.core.store import StorageCorruptError
 
-    def unreadable(db):
+    def unreadable(db, **_):
         raise StorageCorruptError("unreadable telemetry")
 
     monkeypatch.setattr(profile_stats, "ask_measurements", unreadable)
