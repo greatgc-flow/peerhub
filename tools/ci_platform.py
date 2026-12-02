@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
-import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-CI_WORKFLOW = ".github/workflows/ci.yml"
 MAIN_REF = "refs/heads/main"
+FAST_LANES = ("compatibility-smoke", "windows-platform")
+CHECK_LANES = (*FAST_LANES, "full-matrix", "pytest-oracle-compat")
+DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
 
 
 def git_output(root: Path, *args: str) -> str:
@@ -31,49 +33,39 @@ def version_changed(base: str, head: str, *, repo: Path) -> bool:
     return previous != current
 
 
-def windows_workflow_settings(source: str) -> tuple:
-    import yaml
-
-    try:
-        workflow = yaml.load(source, Loader=yaml.BaseLoader)
-    except yaml.YAMLError as exc:
-        raise ValueError("invalid CI workflow YAML") from exc
-    jobs = workflow["jobs"]
-    return (workflow.get("env"), workflow.get("defaults"), workflow.get("permissions"), workflow["on"].get("pull_request"),
-            jobs["windows-platform"], jobs.get("plan"))
-
-
 def windows_suite(event: str, base: str, head: str, force_full: bool = False, *, ref: str = "", repo: Path | None = None) -> str:
-    if force_full or event == "schedule" or (event == "push" and ref in {MAIN_REF, "main"}):
-        return "full"
-    if not base or set(base) == {"0"}:
+    if force_full or event != "pull_request" or not base or set(base) == {"0"}:
         return "full"
     root = repo or Path.cwd()
     try:
         paths = set(git_output(root, "diff", "--no-renames", "--name-only", "-z", base, head).split("\0")) - {""}
-        if paths & {"tools/ci_platform.py", "tests/conftest.py", "ci/platform_sensitive_tests.txt"}:
-            return "full"
-        if CI_WORKFLOW in paths and windows_workflow_settings(
-            git_output(root, "show", f"{base}:{CI_WORKFLOW}")
-        ) != windows_workflow_settings(git_output(root, "show", f"{head}:{CI_WORKFLOW}")):
-            return "full"
-        if "pyproject.toml" in paths:
-            before, after = (tomllib.loads(git_output(root, "show", f"{rev}:pyproject.toml")) for rev in (base, head))
-            if before.get("tool", {}).get("pytest") != after.get("tool", {}).get("pytest"):
-                return "full"
-    except (OSError, subprocess.SubprocessError, ImportError, ValueError, TypeError, KeyError, AttributeError):
-        return "full"  # uncertainty escalates to the broader Windows suite
-    if not paths:
-        return "targeted"
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "full"
+
     def prose_doc(path: str) -> bool:
         lowered = path.lower()
-        if lowered in {"readme.md", "contributing.md", "changelog.md"}:
+        if lowered in {"docs/requirements.md", "docs/lessons.md"} or lowered.startswith("docs/model-profiles/"):
+            return False
+        if lowered in {"readme.md", "contributing.md", "changelog.md", "now.md"}:
             return True
         return lowered.startswith("docs/") and lowered.endswith(".md") and not any(
             part in {"m1_spec", "m1_impl", "schemas", "generated"}
             for part in lowered.split("/")
         )
-    return "skip" if all(prose_doc(path) for path in paths) else "targeted"
+    return "docs" if paths and all(prose_doc(path) for path in paths) else "full"
+
+
+def doc_tests(repo: Path) -> list[str]:
+    """Select pytest modules that mention Markdown files or the repository docs directory."""
+    paths = [
+        path.relative_to(repo).as_posix()
+        for path in (repo / "tests").rglob("*.py")
+        if (path.name.startswith("test_") or path.name.endswith("_test.py"))
+        and DOC_REFERENCE.search(path.read_text(encoding="utf-8"))
+    ]
+    if not paths:
+        raise ValueError("no repository documentation tests found")
+    return sorted(paths)
 
 
 def plan(event: str, ref: str, base: str, head: str, dispatch_matrix: bool, *, repo: Path) -> dict[str, str]:
@@ -105,14 +97,14 @@ def verify_marker_inventory(inventory: Path, *, repo: Path | None = None) -> int
 
 
 def verify_ci_results(event: str, full_matrix: bool, windows_suite: str, results: dict[str, str]) -> None:
-    expected = {"pytest-oracle-compat"} | ({"full-matrix"} if event == "schedule" or full_matrix else {
-        "ubuntu-full", "compatibility-smoke", "windows-platform"
-    })
+    expected = {"pytest-oracle-compat"} | ({"full-matrix"} if event == "schedule" or full_matrix else set(FAST_LANES))
     missing = sorted(expected - results.keys())
     bad = {name: results.get(name, "missing") for name in expected if results.get(name) != "success"}
-    if windows_suite == "skip" and event != "pull_request" and not (event == "schedule" or full_matrix):
-        bad["windows-platform-selection"] = "unexpected Windows skip outside pull requests"
-    if windows_suite not in {"full", "targeted", "skip"}:
+    if windows_suite == "skip" and not (event == "schedule" or full_matrix):
+        bad["windows-platform-selection"] = "unexpected Windows skip without a full matrix"
+    if windows_suite == "docs" and (event != "pull_request" or full_matrix):
+        bad["windows-platform-selection"] = "unexpected Windows docs mode outside a non-matrix pull request"
+    if windows_suite not in {"full", "docs", "skip"}:
         bad["windows-platform-selection"] = f"invalid selection: {windows_suite}"
     if missing or bad:
         raise ValueError(f"CI results incomplete or unsuccessful: missing={missing}, results={bad}")
@@ -162,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     route.add_argument("--base", default="")
     route.add_argument("--head", required=True)
     route.add_argument("--dispatch-matrix", choices=("true", "false"), default="false")
+    sub.add_parser("doc-tests", help="list pytest files that reference repository documentation")
     verify = sub.add_parser("verify-junit")
     verify.add_argument("junit", type=Path)
     verify.add_argument("--inventory", type=Path, default=Path("ci/platform_sensitive_tests.txt"))
@@ -174,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument("--event", required=True)
     aggregate.add_argument("--run-full-matrix", choices=("true", "false"), default="false")
     aggregate.add_argument("--windows-suite", required=True)
-    for lane in ("ubuntu-full", "compatibility-smoke", "windows-platform", "full-matrix", "pytest-oracle-compat"):
+    for lane in CHECK_LANES:
         aggregate.add_argument(f"--{lane}-result", default="")
     args = parser.parse_args(argv)
     if args.command == "detect-windows-suite":
@@ -185,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
             for name, value in plan(args.event, args.ref, args.base, args.head,
                                     args.dispatch_matrix == "true", repo=Path.cwd()).items():
                 print(f"{name}={value}")
+        elif args.command == "doc-tests":
+            print(*doc_tests(Path.cwd()), sep="\n")
         elif args.command == "verify-junit":
             verify_junit(args.junit, args.inventory)
         elif args.command == "merge-junit":
@@ -196,8 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify-marker-inventory":
             verify_marker_inventory(args.inventory)
         else:
-            results = {lane: getattr(args, lane.replace("-", "_") + "_result") for lane in
-                       ("ubuntu-full", "compatibility-smoke", "windows-platform", "full-matrix", "pytest-oracle-compat")}
+            results = {lane: getattr(args, lane.replace("-", "_") + "_result") for lane in CHECK_LANES}
             verify_ci_results(args.event, args.run_full_matrix == "true", args.windows_suite,
                               {name: value for name, value in results.items() if value})
     except (OSError, subprocess.SubprocessError, ET.ParseError, ValueError) as exc:

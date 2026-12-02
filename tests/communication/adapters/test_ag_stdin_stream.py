@@ -230,7 +230,7 @@ def test_06_detection_matrix(kit, monkeypatch, env, expected, version):
     monkeypatch.setattr(common, "probe_cli", lambda b, args, **kw: real_probe(b, args, **{
         **kw, "timeout_s": 1.0 if args[0] == hang else kw["timeout_s"]}))
     meta = kit.target(env=env).execution_metadata()
-    assert meta == {"ag_transport": expected, "ag_transport_source": "help", "ag_cli_version": version}
+    assert meta == {"launch_options": [], "ag_transport": expected, "ag_transport_source": "help", "ag_cli_version": version}
 
 
 def test_06_missing_binary_is_undetermined_and_never_launches(kit, tmp_path):
@@ -478,7 +478,8 @@ def test_07_detected_argv_cap_fires_before_spawn(kit):
 
 def test_07a_env_argv_forces_argv_without_probe(kit):
     target = kit.target(env={"PEERHUB_AG_TRANSPORT": "argv"})
-    assert target.execution_metadata() == {"ag_transport": "argv", "ag_transport_source": "env", "ag_cli_version": None}
+    assert target.execution_metadata() == {"launch_options": [], "ag_transport": "argv", "ag_transport_source": "env",
+                                           "ag_cli_version": None}
     with pytest.raises(PrespawnError, match="inline limit"):
         _drain(target, "x" * (AgSpec.max_prompt_bytes + 1))
     assert _drain(target, "short prompt")[-1][0] == "terminal"
@@ -498,7 +499,7 @@ def test_07b_env_invalid_names_the_variable_and_never_launches(kit, value):
 
 def test_07c_env_empty_runs_detection(kit):
     meta = kit.target(env={"PEERHUB_AG_TRANSPORT": ""}).execution_metadata()
-    assert meta == {"ag_transport": "stream", "ag_transport_source": "help", "ag_cli_version": "9.8.7"}
+    assert meta == {"launch_options": [], "ag_transport": "stream", "ag_transport_source": "help", "ag_cli_version": "9.8.7"}
     assert kit.probes == ["--version", "--help"]
 
 
@@ -1034,11 +1035,12 @@ def test_cc_cx_stdin_bytes_argv_and_metadata_are_unchanged(kit, monkeypatch, kin
     prompt = "-dash first\r\n" + UNICODE.replace("\x00", "") + "x" * 70_000
     env = {**kit.env(), "FAKE_KIND": kind}
     target = CliRuntimeTarget(kind, kit.ws, command=[PY, FAKE], env_extra=env, timeout_s=20)
-    assert target.execution_metadata() == {}
+    meta = target.execution_metadata()
+    assert list(meta) == ["launch_options"]  # no ag transport keys for cc/cx
     assert _drain(target, prompt)[-1][1]["response"] == "OK"
     assert bytes(written) == prompt.encode("utf-8")
     (launch,) = _lines(kit.launch_log)
-    assert launch["argv"] == SPECS[kind].argv(None, None, prompt, False, None)
+    assert launch["argv"] == SPECS[kind].argv(None, None, prompt, False, None, options=set(meta["launch_options"]))
     assert kit.probes == []
 
 

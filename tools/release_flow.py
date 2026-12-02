@@ -18,6 +18,7 @@ from pathlib import Path
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
 from typing import Any, Protocol, cast
+from urllib.parse import quote
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 
@@ -36,8 +37,18 @@ PUSH_DISCOVERY_POLLS = 3
 LIVE_WAIT_SECONDS = 1
 LIVE_STOP_SECONDS = 30
 RETRY_POLLS = 18
-DRAFT_READ_POLLS = 6  # a just-created draft can be missing from the releases list for a few seconds (#486)
+DRAFT_READ_POLLS = 6
 DRAFT_READ_SECONDS = 5
+RELEASES_QUERY = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    releases(first: 100, after: $endCursor) {
+      nodes { databaseId tagName }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
 
 
 def retry_is_safe(jobs: dict[str, str]) -> bool:
@@ -51,6 +62,12 @@ def retry_is_safe(jobs: dict[str, str]) -> bool:
 
 class FlowError(Exception):
     pass
+
+
+def positive_id(value: object, label: str) -> int:
+    if type(value) is not int or value < 1:
+        raise FlowError(f"{label} has invalid ID {value!r}")
+    return value
 
 
 class LiveProcess(Protocol):
@@ -108,6 +125,8 @@ class State:
     evidence_sha256: dict[str, str] = field(default_factory=dict[str, str])
     retry_requested: bool = False
     initial_ci_attempt: int = 1
+    release_id: int | None = None
+    create_sent: bool = False
 
 
 class ReleaseFlow:
@@ -144,9 +163,11 @@ class ReleaseFlow:
     def gh(self, *args: str, cwd: Path | None = None) -> CommandResult:
         return self.run(["gh", *args, "--repo", f"github.com/{self.repo}"], cwd=cwd or self.root)
 
+    def api_request(self, path: str, *flags: str) -> CommandResult:
+        return self.run(["gh", "api", "--hostname", "github.com", *flags, path], cwd=self.root)
+
     def api_bytes(self, endpoint: str, *flags: str) -> bytes:
-        return self.checked(self.run(
-            ["gh", "api", "--hostname", "github.com", *flags, f"repos/{self.repo}/{endpoint}"], cwd=self.root))
+        return self.checked(self.api_request(f"repos/{self.repo}/{endpoint}", *flags))
 
     def api(self, endpoint: str, *flags: str) -> Any:
         return json.loads(self.api_bytes(endpoint, *flags))
@@ -166,44 +187,86 @@ class ReleaseFlow:
         if (remote := self.git("rev-parse", "--verify", f"{ref}^{{commit}}")) != self.head:
             raise FlowError(f"origin/{BRANCH} is {remote}; expected HEAD {self.head}")
 
-    def release(self) -> dict[str, Any] | None:
-        pages = self.api("releases", "--paginate", "--slurp")
-        matches = [release for page in pages for release in page if release["tag_name"] == self.tag]
-        if len(matches) > 1:
-            raise FlowError(f"multiple GitHub releases match {self.tag}")
-        return matches[0] if matches else None
+    def read_release(self, endpoint: str) -> dict[str, Any] | None:
+        result = self.api_request(f"repos/{self.repo}/{endpoint}", "--include")
+        if isinstance(result, subprocess.CompletedProcess) and result.returncode:
+            status, _, _ = result.stdout.partition(b"\n")
+            if re.match(rb"HTTP/\S+ 404(?:\s|$)", status):
+                return None
+        _, separator, body = self.checked(result).replace(b"\r\n", b"\n").partition(b"\n\n")
+        if not separator:
+            raise FlowError(f"missing HTTP headers for {endpoint}")
+        release = json.loads(body)
+        if not isinstance(release, dict):
+            raise FlowError(f"invalid release response for {endpoint}")
+        return release
 
-    def created_draft(self) -> dict[str, Any] | None:
-        """Read the draft just created: the releases list can lag the create call, so poll before verifying."""
-        draft = None
+    def release_by_id(self, release_id: int) -> dict[str, Any]:
+        # A new draft can take a few seconds to become readable (#486).
         for poll in range(DRAFT_READ_POLLS):
-            draft = self.release()
-            if draft is not None and draft.get("draft") is True and draft.get("target_commitish") == self.head:
-                return draft
+            release = self.read_release(f"releases/{release_id}")
+            if release is not None:
+                returned_id = positive_id(release.get("id"), "GitHub release")
+                if returned_id != release_id or release.get("tag_name") != self.tag:
+                    raise FlowError(f"draft verification failed: release ID {release_id} returned ID "
+                                    f"{returned_id} and tag {release.get('tag_name')!r}; expected {self.tag}")
+                return release
             if poll + 1 < DRAFT_READ_POLLS:
                 self.sleep(DRAFT_READ_SECONDS)
-        return draft
+        raise FlowError(f"draft verification failed: release ID {release_id} for {self.tag} is not readable")
+
+    def release(self, release_id: int | None = None) -> dict[str, Any] | None:
+        pages = self.api("releases", "--paginate", "--slurp")
+        matches = [row for page in pages for row in page if row["tag_name"] == self.tag]
+        tagged = self.read_release(f"releases/tags/{self.tag}")
+        if tagged is not None:
+            if tagged.get("tag_name") != self.tag:
+                raise FlowError(f"GitHub tag lookup for {self.tag} returned {tagged.get('tag_name')!r}")
+            matches.append(tagged)
+        ids = {positive_id(row["id"], "GitHub release") for row in matches}
+
+        # Older state files have no ID, and the REST list can omit drafts (#556).
+        owner, name = self.repo.split("/")
+        graph = json.loads(self.checked(self.api_request(
+            "graphql", "--paginate", "--slurp", "-f", f"query={RELEASES_QUERY}",
+            "-f", f"owner={owner}", "-f", f"name={name}")))
+        ids.update(positive_id(row["databaseId"], "GitHub release") for page in graph
+                   for row in page["data"]["repository"]["releases"]["nodes"] if row["tagName"] == self.tag)
+        if release_id is not None:
+            ids.add(release_id)
+        if len(ids) > 1:
+            raise FlowError(f"multiple GitHub releases match {self.tag}: {', '.join(map(str, sorted(ids)))}")
+        recorded = self.release_by_id(release_id) if release_id is not None else None
+        if published := next((row for row in matches if row.get("draft") is False), None):
+            return published
+        if recorded is not None:
+            return recorded
+        return self.release_by_id(next(iter(ids))) if ids else None
 
     def check_remote_tag(self) -> None:
         if self.git("ls-remote", "--tags", "origin", f"refs/tags/{self.tag}"):
             raise FlowError(f"remote tag {self.tag} already exists on origin")
 
-    def check_existing(self, resume: bool) -> dict[str, Any] | None:
+    def check_existing(self, resume: bool, release_id: int | None, *, create_sent: bool) -> dict[str, Any] | None:
         if self.git("tag", "--list", self.tag):
             target = self.git("rev-parse", "--verify", f"refs/tags/{self.tag}^{{commit}}")
             if target != self.head:
                 raise FlowError(f"tag {self.tag} resolves to {target}; expected HEAD {self.head}")
             raise FlowError(f"tag {self.tag} already exists")
         self.check_remote_tag()
-        draft = self.release()
+        draft = self.release(release_id)
         if draft is not None:
             if not resume or draft.get("draft") is not True:
                 raise FlowError(f"release {self.tag} already exists")
             if draft.get("target_commitish") != self.head:
                 raise FlowError(f"draft {self.tag} target {draft.get('target_commitish')!r} differs from HEAD {self.head}")
+        elif create_sent:
+            raise FlowError(f"draft creation may have reached GitHub; check the GitHub releases page for {self.tag} "
+                            f"(https://github.com/{self.repo}/releases). If no release exists, set \"create_sent\" "
+                            f"to false in {self.state_path} and resume")
         return draft
 
-    def preflight(self, resume: bool) -> None:
+    def preflight(self, resume: bool) -> dict[str, Any] | None:
         self.fetch_main()
         self.head = self.git("rev-parse", "HEAD")
         if not re.fullmatch(r"[0-9a-f]{40}", self.head):
@@ -221,7 +284,15 @@ class ReleaseFlow:
         if not match:
             raise FlowError("origin must point to a GitHub repository")
         self.repo = match[1]
-        self.check_existing(resume)
+        release_id = None
+        create_sent = False
+        if self.state_path.is_file():
+            stored = json.loads(self.state_path.read_text(encoding="utf-8"))
+            value = stored.get("release_id")
+            if value is not None:
+                release_id = positive_id(value, "state release")
+            create_sent = stored.get("create_sent", False)
+        return self.check_existing(resume, release_id, create_sent=create_sent)
 
     def notes(self) -> str:
         return release_notes((self.root / "CHANGELOG.md").read_text(encoding="utf-8"), self.version)
@@ -596,10 +667,13 @@ class ReleaseFlow:
                 return f"{name} downloaded SHA-256 mismatch"
         return None
 
-    def inspect_draft(self, draft: dict[str, Any] | None, state: State, names: list[str],
-                      *, repair: bool = False) -> tuple[list[str], list[str]]:
-        if draft is None or draft.get("draft") is not True or draft.get("target_commitish") != self.head:
+    def check_draft(self, draft: dict[str, Any]) -> None:
+        if draft.get("draft") is not True or draft.get("target_commitish") != self.head:
             raise FlowError(f"draft verification failed: {self.tag} must be a draft targeting HEAD {self.head}")
+
+    def inspect_draft(self, draft: dict[str, Any], state: State, names: list[str],
+                      *, repair: bool = False) -> tuple[list[str], list[str]]:
+        self.check_draft(draft)
         assets = draft["assets"]
         asset_names = [asset["name"] for asset in assets]
         present = set(asset_names)
@@ -615,16 +689,30 @@ class ReleaseFlow:
                 corrupt.append(name)
         return missing, corrupt
 
-    def repair_draft(self, draft: dict[str, Any], state: State, names: list[str]) -> None:
+    def upload_asset(self, release_id: int, name: str) -> None:
+        path = f"https://uploads.github.com/repos/{self.repo}/releases/{release_id}/assets?name={quote(name, safe='')}"
+        self.checked(self.api_request(path, "--method", "POST", "--input", str(self.evidence_dir / name),
+                                      "-H", "Content-Type: application/octet-stream"))
+
+    def repair_draft(self, draft: dict[str, Any], release_id: int, state: State, names: list[str]) -> None:
         missing, corrupt = self.inspect_draft(draft, state, names, repair=True)
         if missing:
             self.check_hashes(state)
-            self.checked(self.gh("release", "upload", self.tag, *missing, cwd=self.evidence_dir))
+            for name in missing:
+                self.upload_asset(release_id, name)
+        assets = {asset["name"]: asset for asset in draft["assets"]}
         for name in corrupt:
             self.check_hashes(state)
-            self.checked(self.gh("release", "upload", self.tag, name, "--clobber", cwd=self.evidence_dir))
+            asset_id = positive_id(assets[name].get("id"), f"asset {name}")
+            self.api_bytes(f"releases/assets/{asset_id}", "--method", "DELETE")
+            self.upload_asset(release_id, name)
         if missing or corrupt:
-            self.inspect_draft(self.release(), state, names)
+            self.inspect_draft(self.release_by_id(release_id), state, names)
+
+    def record_release_id(self, state: State, release_id: int) -> None:
+        state.release_id = release_id
+        state.create_sent = False
+        self.save_state(state)
 
     def prepare_draft(self, state: State, resume: bool, attempt: int) -> None:
         self.fetch_main()
@@ -633,15 +721,30 @@ class ReleaseFlow:
         current = self.ci_run(state.ci_run_id)
         if current["run_attempt"] != attempt or current["status"] != "completed" or current["conclusion"] != "success":
             raise FlowError(f"CI run {state.ci_run_id} changed after verification of attempt {attempt}")
-        draft = self.check_existing(resume)
+        draft = self.check_existing(resume, state.release_id, create_sent=state.create_sent)
         if draft is None:
-            (self.evidence_dir / "notes.md").write_bytes(self.notes().encode("utf-8"))
+            notes_path = self.evidence_dir / "notes.md"
+            notes_path.write_bytes(self.notes().encode("utf-8"))
             names = self.check_hashes(state)
-            self.checked(self.gh("release", "create", self.tag, "--draft", "--target", self.head,
-                                 "--title", self.tag, "--notes-file", "notes.md", *names, cwd=self.evidence_dir))
-            self.inspect_draft(self.created_draft(), state, names)
+            # Record the intent before sending a request whose outcome may be unknown.
+            state.create_sent = True
+            self.save_state(state)
+            created = self.api("releases", "--method", "POST", "-f", f"tag_name={self.tag}",
+                               "-f", f"target_commitish={self.head}", "-f", f"name={self.tag}",
+                               "-F", "draft=true", "-F", f"body=@{notes_path}")
+            release_id = positive_id(created.get("id"), "created release")
+            self.record_release_id(state, release_id)
+            self.check_draft(self.release_by_id(release_id))
+            for name in names:
+                self.upload_asset(release_id, name)
+            verified = self.release(release_id)
+            assert verified is not None  # a recorded release ID must resolve or raise
+            self.inspect_draft(verified, state, names)
         else:
-            self.repair_draft(draft, state, self.check_hashes(state))
+            release_id = positive_id(draft["id"], "GitHub release")
+            if state.release_id is None:
+                self.record_release_id(state, release_id)
+            self.repair_draft(draft, release_id, state, self.check_hashes(state))
         self.check_remote_tag()
         print(f"Publish the verified draft manually:\ngh release edit {self.tag} --draft=false --repo github.com/{self.repo}")
         print(f"After the publish workflow succeeds, verify PyPI with a clean install of peerhub=={self.version}.")
@@ -677,9 +780,11 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     flow = ReleaseFlow(args.version, root, runner, sleep, clock)
     try:
         with flow.lock():
-            flow.preflight(args.resume)
+            draft = flow.preflight(args.resume)
             if args.resume:
                 state = flow.resume_state()
+                if draft is not None and state.release_id is None:
+                    flow.record_release_id(state, positive_id(draft["id"], "GitHub release"))
                 attempt = (flow.wait_for_ci(state) if state.live_status == "passed"
                            else flow.validate(state, ci_first=True, resume=True))
             else:

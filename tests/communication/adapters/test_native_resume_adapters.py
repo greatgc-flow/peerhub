@@ -156,7 +156,10 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     assert actual == expected
     assert telemetry["schema_version"] == 1
     assert telemetry["scope"] == "session_cumulative"
-    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].launch_args, *SPECS[kind].argv(None, None, "question", writable=(kind == "ag"))]
+    options = frozenset({"cc": {"no_chrome"}, "cx": {"disable_analytics"}}.get(kind, ()))
+    spec = SPECS[kind]
+    prefix = ["fake.exe", *spec.launch_prefix(options=options)]
+    assert invocations[-1][0] == [*prefix, *spec.argv(None, None, "question", writable=(kind == "ag"), options=options)]
     assert adapter.can_resume is True and adapter.resumable is True
     assert SPECS[kind].can_resume is True
     assert adapter.resume_session(session) == "missing"
@@ -165,8 +168,8 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     resumed = list(adapter.deliver(session, record, []))[-1][1]
     assert resumed.pop("provider_telemetry") == telemetry
     assert resumed == expected
-    assert invocations[-1][0] == ["fake.exe", *SPECS[kind].launch_args, *SPECS[kind].argv(
-        None, None, "question", writable=(kind == "ag"), vendor_session_id="opaque.A_1:-")]
+    assert invocations[-1][0] == [*prefix, *spec.argv(
+        None, None, "question", writable=(kind == "ag"), vendor_session_id="opaque.A_1:-", options=options)]
     assert invocations[-1][1]["stdin"] == (None if kind == "ag" else b"question")
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))

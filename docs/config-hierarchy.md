@@ -40,6 +40,15 @@ An explicit `--model` or `--effort` overrides the resolved profile defaults.
 Without `--profile`, the vendor CLI supplies its defaults unless explicitly
 overridden. Configuration does not prove model availability.
 
+### Launch options
+
+The packaged `[launch_options.<peer>]` table lists the available CLI switches.
+Set the same key in global or workspace `models.toml` to override it. Workspace
+values win per key. An ask uses its target workspace. A standalone quota or account
+probe uses the invoking directory. Values are `on`, `off`, and `probe`. The latter
+requires a PASS with evidence in `launch-option-probes.json` in the global config
+directory. See the [option list and lead verification command](adapters/cli-options.md#4-owner-decisions-2026-12-03).
+
 ### Dispatch exclusions
 
 The owner can exclude built-in adapter kinds with this setting in `models.toml`. Replace the placeholder with
@@ -84,6 +93,50 @@ See [model profiles](model-profiles/README.md) for packaged values and the refre
 [profiles.py](../peerhub/extensions/adapters/profiles.py) for the loader.
 Keep credentials with the vendor CLI's authentication mechanism.
 
+### Refresh a local overlay
+
+From a source checkout, put only the proposed values in a separate TOML file.
+For example, this proposal changes effort on one profile.
+
+```toml
+[profiles."cx.effort"]
+reasoning_effort = "low"
+```
+
+Use `[remove]` with entries such as `"cx.effort" = ["reasoning_effort"]` to remove an overlay field and inherit it
+from a lower layer. An empty profile table requests fresh verification of the existing effective binding.
+
+```powershell
+python -m tools.profile_refresh plan proposed.toml refresh-plan.json --scope workspace --workspace .
+python -m tools.profile_refresh apply refresh-plan.json --dry-run
+python -m tools.profile_refresh rollback refresh-plan.json --dry-run
+```
+
+Use a new plan filename. Select `--scope global` to target the global file and still preview its effect in the
+given workspace. The preview includes alias dependants, exact pool mapping, fallbacks, card values and winning
+layers. Resolve any workspace shadowing before verifying a global edit.
+
+After approving the diff and quota spend, run `verify` and then `apply`.
+
+```powershell
+python -m tools.profile_refresh verify refresh-plan.json --evidence refresh-probes.json
+python -m tools.profile_refresh apply refresh-plan.json --evidence refresh-probes.json
+python -m peerhub profile check --workspace .
+```
+
+`verify` checks the staged catalog and CLI version and probes each distinct effective binding once. Missing
+relevant evidence can hold verification even if `profile check` returns 0. A quota-pending probe leaves the
+previous binding active. `apply` rechecks both overlay revisions and the executable identity, replaces the
+target file atomically, and reads the effective profiles back. It preserves unrelated TOML values, including
+dispatch exclusions. The file is reserialized and comments and layout can change. Try the binding in a fresh
+ask after applying. Existing turns use their recorded binding.
+
+Keep the plan for `python -m tools.profile_refresh rollback refresh-plan.json`. Rollback checks the applied
+fields and their receipts before restoring just those fields. It preserves later edits to other fields and
+refuses conflicting changes. The overlay's `profile_refresh` table holds tool-owned verification receipts.
+After a PeerHub upgrade, `python -m tools.profile_refresh plan refresh-plan.json prune-plan.json --prune`
+previews removing tool-owned fields that still match their receipts and now match packaged defaults.
+
 ## Profile measurements and stream budgets
 
 `peerhub profile stats [--json]` reads the selected SQLite store on demand. Each stored
@@ -124,6 +177,11 @@ averages (using `k` and `M`), and the latest benchmark date. `TOK%` is the share
 with both input and output counts. Missing values appear as `-`. JSON retains the
 per-metric coverage and full measurement values, with `null` for unknowns and
 `token_coverage_pct` for the table's token coverage.
+For each profile, `launch_option_cohorts` groups these measurements and outcomes by
+the sorted `launch_options` recorded for each ask's latest delivery attempt.
+`[]` means a known empty set. `null` covers older asks, API peers and asks without
+recorded launch evidence. The selected set is recorded before spawn, so an
+attempt can have a set and still be refused. Replays reuse the saved attempt.
 
 Outcomes start as `unknown`. `peerhub outcome <ask-id> accepted|rejected|retried`
 appends a correction. The ask ID is `requested_record_id` in `ask --json` and the
@@ -138,11 +196,13 @@ overlap, or missing pool evidence leaves that interval's delta unknown.
 A profile is stale when the effective model or effort differs from its latest measured
 binding. `profile list` still shows the catalog when telemetry cannot be read. It displays
 `unavailable` for stats and uses `null` for `stats.n` and `stats.stale` in JSON.
-`profile check` compares effective profiles with available catalogs and installed CLI versions with packaged
-`observed_versions`. It exits 1 with `status: FAIL` in JSON for a missing selectable model, unsupported effort,
-`version_drift` or an invalid or omitted fallback when an alternative seat exists. If no alternative seat exists,
-it warns. Unavailable evidence and measurements older than 30 days are advisory and yield `PARTIAL` when
-there are no confirmed failures. Exit 0 covers `OK` and `PARTIAL`. `--offline` skips all provider CLI processes.
+`profile check` reports the installed CLI version, the local verification revision for each profile with a receipt,
+and the packaged revision and observed CLI version. A receipt is current for its effective binding, executable
+identity and installed version. Packaged `version_drift` remains visible, and `unverified_version_drift` lists
+affected profiles without current verification. Unverified drift, missing selectable models, unsupported efforts
+and invalid fallbacks yield `FAIL` and exit 1. An omitted fallback also fails when an alternative seat exists.
+Packaged drift covered by local verification is advisory, as are unavailable evidence and stale measurements.
+Exit 0 covers `OK` and `PARTIAL`. `--offline` skips all provider CLI processes.
 
 Failed and empty catalogs report `UNKNOWN`. JSON `catalog_failures` and the text `PARTIAL` line name the cause per peer (`CLI not found`, `no answer in 30s`, `exit N`, `no model rows`, or the error type). `agy models` rows are read from stdout, then stderr. Stats read `docs/benchmarks/suite-v1/results*.jsonl` from the
 workspace when available. A result line uses `profile`, `finished_at` (RFC 3339),

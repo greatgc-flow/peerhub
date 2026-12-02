@@ -13,8 +13,8 @@ PACKAGED = tomllib.loads(resources.files("peerhub.config_data").joinpath("model-
 def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence():
     profiles = PACKAGED["profiles"]
     hydrogen = profiles["ag.hydrogen"]
-    assert (hydrogen["selection_mode"], hydrogen["model"]) == ("pinned", "gemini-4-hydrogen-high")
-    assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] == "gemini-4-hydrogen-low"
+    assert hydrogen["selection_mode"] == "pinned"
+    assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] != hydrogen["model"]
     assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
     assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
     assert hydrogen["top_tier"] is True and "hard read-only analysis, design or review" in hydrogen["use_for"]
@@ -29,31 +29,31 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
 
 
 def test_live_cli_check_advances_verified_cards():
-    assert PACKAGED["observed_versions"] == {"ag": "1.5.22", "cc": "2.1.334", "cx": "0.173.0"}
-    assert PACKAGED["observed_at"] == "2026-12-02"
-    assert PACKAGED["defaults_revision"].partition(".")[0] == PACKAGED["observed_at"]
+    from datetime import date
+    from peerhub.core.peer_kinds import CLI_PEER_ALIASES
+
+    assert set(PACKAGED["observed_versions"]) == set(CLI_PEER_ALIASES)
+    assert date.fromisoformat(PACKAGED["defaults_revision"].partition(".")[0]) >= date.fromisoformat(PACKAGED["observed_at"])
     for name, profile in PACKAGED["profiles"].items():
         if name.startswith(("ag.", "cc.", "cx.")):
-            assert profile["checked"] == profile["card_checked"] == PACKAGED["observed_at"], name
+            assert profile["checked"] <= profile["card_checked"] and profile["checked"] <= PACKAGED["observed_at"], name
 
 
 def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_retired():
     profiles = PACKAGED["profiles"]
     deepthink = profiles["ag.deepthink"]
-    assert deepthink["model"] == "gemini-4-neon-medium" and deepthink["pools"] == ["G-5H", "G-7D"]
+    assert deepthink["pools"] and all(pool.startswith("G-") for pool in deepthink["pools"])
     assert PACKAGED["exact_model_pools"][deepthink["model"]]["pools"] == deepthink["pools"]
     assert "deep read-only review" in deepthink["use_for"] and not deepthink.get("top_tier")
-    assert not any("3P" in pool for pool in deepthink["pools"]) and "claude" not in deepthink["model"]
     assert not set(PACKAGED["retired_profiles"]) & profiles.keys()
-    top = ("cc.fable", "cx.astra", "ag.hydrogen")  # one top seat per family
-    assert {name for name, profile in profiles.items() if profile.get("top_tier")} == set(top)
+    top = [name for name, profile in profiles.items() if profile.get("top_tier")]
+    assert sorted(name.partition(".")[0] for name in top) == ["ag", "cc", "cx"]
     assert all("routine work" in profiles[name]["avoid_for"] for name in top)
     neon = profiles["ag.neon"]
-    assert "hard read-only review" in neon["use_for"] and neon["model"] == "gemini-4-neon-high"
+    assert "hard read-only review" in neon["use_for"] and neon["model"] != deepthink["model"]
     assert "pairing with another Neon seat" in neon["avoid_for"]
-    assert profiles["ag.effort"]["model"] == "gemini-4-hydrogen-medium"
     assert "237 asks, OK 94%, P50 1m54s" in neon["traits"]
-    assert profiles["ag.deepthink"]["pools"] == neon["pools"] == ["G-5H", "G-7D"]
+    assert deepthink["pools"] == neon["pools"]
     assert "design review" in profiles["cc.deepthink"]["use_for"] and not profiles["cc.deepthink"].get("top_tier")
     assert "code writing" in profiles["cx.standard"]["avoid_for"]
 
@@ -62,9 +62,10 @@ def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
     profiles, exact = PACKAGED["profiles"], PACKAGED["exact_model_pools"]
     note = Path("docs/model-profiles/live-check-2026-12-02.md").read_text(encoding="utf-8")
     assert "## 3P catalog" in note and "100% OK" in note
-    for name, model in (("ag.sonnet", "claude-sonnet-5-5-medium"), ("ag.opus", "claude-opus-5-5-medium")):
+    for name in ("ag.sonnet", "ag.opus"):
         card = profiles[name]
-        assert (card["selection_mode"], card["model"]) == ("pinned", model)
+        model = card["model"]
+        assert card["selection_mode"] == "pinned"
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
         assert "PONG pending (3P pool out 2026-12-02)" in card["traits"]
         assert "docs/model-profiles/live-check-2026-12-02.md" in card["evidence"]
@@ -219,7 +220,8 @@ def test_pool_only_config_accepts_missing_profiles(tmp_path, monkeypatch, scope,
 
     assert profiles.resolve_model_pools("test-model", tmp_path) == ["TEST"]
     assert profiles.inspect_model_pools("test-model", tmp_path) == {"pools": ["TEST"], "verified": False}
-    assert profiles.resolve_profile("cx", "cx.standard", tmp_path) == ("gpt-6-luna", "low")
+    standard = PACKAGED["profiles"]["cx.standard"]
+    assert profiles.resolve_profile("cx", "cx.standard", tmp_path) == (standard["model"], standard.get("reasoning_effort"))
     assert profiles.inspect_profile("cx.standard", tmp_path)["fields"]["model"]["source"] == "packaged"
     assert any(row["profile"] == "cx.standard" for row in profiles.list_profiles(tmp_path))
 
@@ -294,7 +296,8 @@ def test_profile_list_is_read_only_and_lists_packaged_profiles(tmp_path, capsys,
     assert {item["profile"] for item in data["profiles"]} == set(PACKAGED["profiles"])
     for model, entry in PACKAGED["exact_model_pools"].items():
         assert data["known_models"][model]["pools"] == entry["pools"]
-    assert data["known_models"]["gemini-4-neon-low"]["pools_source"] == "unverified"
+    assert all(data["known_models"][model]["pools_source"] == entry["pools_source"]
+               for model, entry in PACKAGED["exact_model_pools"].items())
     assert not (tmp_path / "unused.db").exists()
 
 

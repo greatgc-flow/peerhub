@@ -1,4 +1,5 @@
 """Default tests are hermetic; live provider access requires an explicit marker."""
+import itertools
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -55,6 +56,19 @@ def _no_real_peer_binaries_by_default(request: pytest.FixtureRequest, monkeypatc
 @pytest.fixture(autouse=True)
 def _isolate_env_db(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PEERHUB_DB", raising=False)
+
+
+_CONFIG_HOMES = itertools.count()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
+                         tmp_path_factory: pytest.TempPathFactory) -> None:
+    """No test reads the owner's real config home (models.toml, launch-option probe results).
+    The path is not created; a test that writes there creates it under its own temporary base."""
+    if any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
+        return
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path_factory.getbasetemp() / f"config-home-{next(_CONFIG_HOMES)}"))
 
 
 @pytest.fixture(autouse=True)

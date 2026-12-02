@@ -31,6 +31,14 @@ class CxSpec(ProviderSpec):
     catalog_args = ("debug", "models")
     # R-cli-no-self-update: the startup update check is a config key; `-c` overrides it for this launch only.
     launch_args = ("-c", "check_for_update_on_startup=false")
+    option_launch_args = {"disable_analytics": ("-c", "analytics.enabled=false")}
+    nonpersistent_option = "ephemeral"
+    option_turn_args = {
+        "disable_workspace_network": ("-c", "sandbox_workspace_write.network_access=false"),
+        nonpersistent_option: ("--ephemeral",),
+        "bounded_retries": ("--disable", "unbounded_connection_retries"),
+    }
+    add_dir_needs_write = True
     turn_args = (
         "--disable", "apps",
         "--disable", "plugins",
@@ -61,8 +69,14 @@ class CxSpec(ProviderSpec):
             models[slug] = frozenset(efforts) if efforts else None
         return models
 
+    def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
+                           file_only: bool = False) -> frozenset[str]:
+        options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
+        return options if writable else options - {"disable_workspace_network"}
+
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
-             vendor_session_id: str | None = None) -> list[str]:
+             vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
+             add_dirs: tuple[str, ...] = ()) -> list[str]:
         if vendor_session_id is not None:
             # exec resume does not accept -s; sandbox is configured via -c sandbox_mode=...
             sandbox = "workspace-write" if writable else "read-only"
@@ -73,7 +87,13 @@ class CxSpec(ProviderSpec):
             a += ["-m", model]
         if effort:
             a += ["-c", f"model_reasoning_effort={effort}"]
-        return [*a, *self.turn_args, "--json", "-"]
+        if add_dirs:
+            if vendor_session_id is not None:
+                a += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(add_dirs))]
+            else:
+                for directory in add_dirs:
+                    a += ["--add-dir", directory]
+        return [*a, *self.model_turn_args(options), "--json", "-"]
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         if res.returncode is None or res.returncode <= 0 or res.output_truncated or res.stdout_truncated:

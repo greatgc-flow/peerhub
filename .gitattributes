@@ -28,3 +28,5 @@ peerhub/extensions/schemas/*.json -text
 /tests/communication/package/test_ci_workflow.py text eol=lf
 /docs/implementation/live_evidence/*.json text eol=lf
 /README.md text eol=lf
+/docs/model-profiles/*.md text eol=lf
+/docs/model-profiles/*.json text eol=lf

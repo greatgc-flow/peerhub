@@ -6,8 +6,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, cast
 
-from peerhub.extensions.monitor_queries import session_rows
 from peerhub.core.scalars import finite_number
+from peerhub.extensions.monitor_queries import no_bridge_monitor_tables, session_rows
 from peerhub.extensions.monitor_values import SAFE_MODEL, public_binding_value
 
 
@@ -124,7 +124,8 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
                              "configured_binding": {key: public_binding_value(binding.get(key)) for key in ("profile", "model", "effort")},
                              "telemetry": telemetry})
     except sqlite3.Error as exc:
-        errors["sessions"] = type(exc).__name__
+        if not no_bridge_monitor_tables(conn, exc):
+            errors["sessions"] = type(exc).__name__
     # One session sample feeds sessions, usage and context (#394): they carry the same size, truncation and total.
     sample = {"sample_size": len(sessions), "truncated": truncated, **({"sample_total": sessions_total} if truncated else {})}
     if "sessions" in groups:

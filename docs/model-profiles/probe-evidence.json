@@ -1,0 +1,398 @@
+{
+  "archive": [
+    {
+      "checked": "2026-12-02",
+      "cli_version": "2.1.334",
+      "digest": "8910e7ab362f065c4efc1e6cd5964aff075f530c3399be753ee4f9e537fe56b3",
+      "observed": {
+        "effort": null,
+        "model": "claude-haiku-5-5"
+      },
+      "outcome": "pass",
+      "profile": "cc.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": "low",
+        "model": "claude-haiku-5-5"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "2.1.334",
+      "digest": "632b90e74027275907c4a027e73ad267278613eb9dc0d6e647d0fb871ea37935",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5"
+      },
+      "outcome": "pass",
+      "profile": "cc.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-sonnet-5-5"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": null,
+      "digest": "6f67d32f93c1f7d32be7d184361f4dbd2e539ed672a567e4f56e2d14ecdccd93",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "cc.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-opus-5-5"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "2.1.334",
+      "digest": "288259f0df705dd0a98e7998a3b01f9cc17503eec11309cb7205aa21ffd37d4b",
+      "observed": {
+        "effort": null,
+        "model": "claude-fable-5-2"
+      },
+      "outcome": "pass",
+      "profile": "cc.fable",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-fable-5-2"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "0.173.0",
+      "digest": "fc8fb5da2059932c940fbc9c5e9658825fdba94401b48e50694aa95fccff0476",
+      "observed": {
+        "effort": "low",
+        "model": "gpt-6-luna"
+      },
+      "outcome": "pass",
+      "profile": "cx.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": "low",
+        "model": "gpt-6-luna"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "0.173.0",
+      "digest": "256c7c0746a07cba078e4a10516982b8b5499f1f6214da95d9b34714111b3e37",
+      "observed": {
+        "effort": "medium",
+        "model": "gpt-6.2-sol"
+      },
+      "outcome": "pass",
+      "profile": "cx.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "gpt-6.2-sol"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "alias_of": "cx.effort",
+      "checked": "2026-12-02",
+      "cli_version": "0.173.0",
+      "digest": "6f844dfb54d93bde666f7b40d6a7063eb71f3efe5269706de074f2b925968243",
+      "observed": {
+        "effort": "high",
+        "model": "gpt-6.2-sol"
+      },
+      "outcome": "pass",
+      "profile": "cx.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": "high",
+        "model": "gpt-6.2-sol"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "0.173.0",
+      "digest": "a7444fac2405df36e5233796070b71a7b2655569c9ae4a8a81ae1765b8fa804e",
+      "observed": {
+        "effort": "medium",
+        "model": "gpt-6.2-astra"
+      },
+      "outcome": "pass",
+      "profile": "cx.astra",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "gpt-6.2-astra"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "1.5.22",
+      "digest": "5f0e71bd865d10817133794875d465e5b84bc95e67e0b8ff3ac93e1cee49c132",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-low"
+      },
+      "outcome": "pass",
+      "profile": "ag.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-low"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "1.5.22",
+      "digest": "7480ce14e96a2f88267776c3ac10eb7d1e3202f79b1afe37f938c24c051e5f2e",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-medium"
+      },
+      "outcome": "pass",
+      "profile": "ag.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-medium"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "1.5.22",
+      "digest": "b2ffba387c6f1bd7617bf6eb01ea7c90b328ff8b3b5bff80c191b5953a111410",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-neon-medium"
+      },
+      "outcome": "pass",
+      "profile": "ag.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-neon-medium"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "1.5.21",
+      "digest": "f0fd538d42309a0092ecf01f83bf8354ac52610ecce74f3702931126059585f1",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "outcome": "pass",
+      "profile": "ag.neon",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "1.5.21",
+      "digest": "99528712277621344ba26ab4baa010aa5afac73f07d30ebc4db25d50dfa6523b",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "outcome": "pass",
+      "profile": "ag.hydrogen",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": null,
+      "digest": "b7ec9bbe3f4f1b2687db8953b9dfe3a0312f6d889e8479b1c3a3cf2af83319f6",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "ag.sonnet",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-12-02",
+      "cli_version": "1.5.22",
+      "digest": "48e20b5e01b68be8660b61d621e9eeeb3dc77d01dbfaf8fbfb9648d79f9fcfbe",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "outcome": "pending-quota",
+      "profile": "ag.opus",
+      "provider_cause": "RESOURCE_EXHAUSTED (429), Third-party quota reached",
+      "requested": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "source": "live-check-2026-12-02.md"
+    },
+    {
+      "checked": "2026-11-15",
+      "cli_version": null,
+      "digest": "955ad97e06717609035a9268f98dd0a476151a3f0914646661aa3bb382ec3a3f",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "ca.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-haiku-5-5"
+      },
+      "source": "live-check-2026-11-16.md"
+    },
+    {
+      "checked": "2026-11-15",
+      "cli_version": null,
+      "digest": "33f82b1bf58d62b1982fe342bc2150c099998055fe3011717e9683a59192517a",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "ca.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-sonnet-5-5"
+      },
+      "source": "live-check-2026-11-16.md"
+    },
+    {
+      "checked": "2026-11-15",
+      "cli_version": null,
+      "digest": "96993dec3072726bf3e34a09b7d1fbbb7e72b3618271d7238e36e7a85ff58f88",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "ca.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-opus-5-5"
+      },
+      "source": "live-check-2026-11-16.md"
+    },
+    {
+      "checked": "2026-11-15",
+      "cli_version": null,
+      "digest": "78d75a9903b6ec892d285bb3e515dfff0e2d3e9034b26a08174d2b54782502cf",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "oa.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gpt-6-luna"
+      },
+      "source": "live-check-2026-11-16.md"
+    },
+    {
+      "checked": "2026-11-15",
+      "cli_version": null,
+      "digest": "74b73a6b4ee0b8ee70e2975e00e261dc280271816eec8a046ed49b10a9ea76db",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "oa.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gpt-6.1-sol"
+      },
+      "source": "live-check-2026-11-16.md"
+    },
+    {
+      "checked": "2026-11-15",
+      "cli_version": null,
+      "digest": "fe7cd6a3bdbaf52d46c08c4a31e80ada3b755e39af82b19efa58b2ca78484261",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "oa.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gpt-6-astra"
+      },
+      "source": "live-check-2026-11-16.md"
+    },
+    {
+      "checked": "2026-11-16",
+      "cli_version": null,
+      "digest": "238ab84140dd39c424a06a83dbac67ae4f8839bcc92beedda449f335588b1485",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "ga.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-3.5-flash-lite"
+      },
+      "source": "live-check-2026-11-16.md"
+    },
+    {
+      "checked": "2026-11-16",
+      "cli_version": null,
+      "digest": "e04e4182f2a15559e26b756f6d77963fe7120e083395c737e93bc9781bb27f21",
+      "observed": {
+        "effort": null,
+        "model": null
+      },
+      "outcome": "pending",
+      "profile": "ga.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-3.6-flash"
+      },
+      "source": "live-check-2026-11-16.md"
+    }
+  ],
+  "attempts": [],
+  "schema_version": 1
+}

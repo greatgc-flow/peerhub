@@ -8,6 +8,22 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.3] - 2026-12-03
+
+- `render_model_profiles --check` compares content, not line endings, so a Windows CRLF checkout is not reported stale; generated profile views are pinned to LF in `.gitattributes`.
+- Prose-only PRs run the documentation tests (selected from the test sources) instead of no tests; a pending-quota probe needs CLI identity and version; read-only option probes drop the writable-sandbox flag; duplicate-release errors include the recorded ID; repeated global profile assignments still report workspace shadowing.
+- Review fixes: `release_flow` never sends a second draft POST after a create whose response was lost; a known Codex effort mismatch wins over a quota refusal in `model_ping`; rollback requires receipts from the same plan revision; PRs touching `docs/model-profiles/` or `docs/lessons.md` run the full Windows suite. Tests no longer read the owner's config home.
+- Add the 2026-12-03 loop review (`docs/design/loop-review-2026-12-03.md`), the stalled-draft release intake rule, Claude Code plan-mode guidance in `docs/collaboration.md`, and outcome marking at issue triage.
+- Temporarily narrow supported platforms to Windows with Python 3.14 and 3.15 (#541); candidate source and built-distribution cells report the 25 slowest tests.
+- Let monitor read quota-only stores (empty sessions, execution and coverage instead of an error) while a damaged initialized bridge still reports a read error; pin quota precision across refresh text, store, plan JSON and monitor.
+- `release_flow` records the created release ID and verifies the draft by ID; fresh runs and resumes look up existing releases through the REST list, the tag endpoint and GraphQL, and stop with the IDs when two releases carry the tag, so a lagging releases list can no longer cause a duplicate draft (#556).
+- Release PRs merge once the light PR CI reports `ci-pass`, as the `main-ci-pass` ruleset requires (corrects the 0.30.2 wording).
+- Document the target release tracks and gates, including local profile refresh and promotion to packaged defaults.
+- Add named CLI launch options with workspace and global overrides, per-attempt evidence, and option cohorts in profile stats JSON. Default to Claude without Chrome and Codex without analytics or writable-sandbox network. Gate the remaining options on lead verification.
+- Accept repeatable `--add-dir` roots on Claude and Antigravity asks, including both Antigravity transports.
+- Record structured CLI binding probe attempts and distinguish confirmed selection with a quota refusal from a delivered PONG (#554).
+- Add verified local profile refresh plans with atomic apply, guarded rollback and separate local and packaged version evidence in `profile check`.
+- Generate packaged binding and live-check tables from defaults and probe evidence and check them against dated observations in the profile suite.
 - Disclose capped latest-session samples in monitor PEERS for non-provider peers.
 - Show recorded context estimates in monitor PEERS for sessions under non-provider peer IDs.
 - Cite the benchmark README that contains the patch-review paper in `cc.deepthink` card evidence.

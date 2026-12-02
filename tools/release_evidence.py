@@ -446,10 +446,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--policy-file", type=Path, default=None, help="gate evidence policy (default: the spec's gate-evidence-policy.json)")
     ap.add_argument("--gate", default=None, help="gate id (G0..G4) the stamped JUnit files belong to; evidence is accepted only for the gate its file name says")
     ap.add_argument("--release-policy", type=Path, default=None, help="repo-owned release policy with policy_ttl_seconds (required with --candidate)")
-    ap.add_argument("--ci-junit-dir", type=Path, help="download directory for the ten candidate CI artifacts")
+    ap.add_argument("--ci-junit-dir", type=Path, help="download directory for all candidate CI artifacts")
     ap.add_argument("--ci-run-url", help="URL of the validated candidate CI run")
     ap.add_argument("--g4-matrix-dir", type=Path, help="require a digest-bound G4 support matrix report for every cell")
-    ap.add_argument("--verify-ci-junit", type=Path, help="verify the ten downloaded candidate CI reports and exit")
+    ap.add_argument("--verify-ci-junit", type=Path, help="verify all downloaded candidate CI reports and exit")
     ap.add_argument("--verify-source-catalog", action="store_true", help="also require passing source catalog coverage in --verify-ci-junit")
     ap.add_argument("--stamp-junit", type=Path, action="append", default=None,
                     help="bind this JUnit file to the candidate inputs (needs --commit; repeatable) and exit; a missing file is skipped with a warning")

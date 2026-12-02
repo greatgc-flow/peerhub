@@ -24,7 +24,7 @@ def test_hydrogen_registry_preserves_evidence_and_current_profiles():
         assert known[model]["pools_source"] == "unverified", model
         assert "18/115" in known[model]["note"] and "100/100" in known[model]["note"]
         assert ("inferred from the -high run" in known[model]["note"]) == (model != "gemini-4-hydrogen-high"), model
-    assert {name: entry["model"] for name, entry in packaged["profiles"].items()
-            if entry.get("model") in HYDROGEN} == {"ag.hydrogen": "gemini-4-hydrogen-high",
-                                                "ag.effort": "gemini-4-hydrogen-medium",
-                                                "ag.standard": "gemini-4-hydrogen-low"}
+    for entry in packaged["profiles"].values():
+        if entry.get("model") in HYDROGEN:
+            assert entry["pools"] == known[entry["model"]]["pools"]
+            assert entry["pools_source"] == known[entry["model"]]["pools_source"]

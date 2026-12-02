@@ -1,4 +1,4 @@
-"""#517: a writable cx ask may name other writable roots; fresh asks pass --add-dir, resumed ones the config."""
+"""Extra workspace roots for CLI asks track the native launch and the session binding."""
 from __future__ import annotations
 
 import json
@@ -11,17 +11,19 @@ from peerhub.extensions.adapters import CliRuntimeTarget
 from tests.communication.adapters.conftest import FAKE
 
 
-def test_add_dir_is_only_for_writable_cx_and_existing_directories(tmp_path: Path) -> None:
-    lane = tmp_path / "lane"
-    lane.mkdir()
+def test_add_dir_needs_existing_dirs_and_writable_cx(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", __file__)
+    workspace = Path(__file__).parent
+    lane = workspace.parent
     with pytest.raises(ValueError, match="writable cx"):
-        CliRuntimeTarget("cx", tmp_path, add_dirs=[lane])
-    with pytest.raises(ValueError, match="writable cx"):
-        CliRuntimeTarget("cc", tmp_path, writable=True, add_dirs=[lane])
+        CliRuntimeTarget("cx", workspace, add_dirs=[lane])
     with pytest.raises(ValueError, match="not an existing directory"):
-        CliRuntimeTarget("cx", tmp_path, writable=True, add_dirs=[tmp_path / "missing"])
-    plain, added = CliRuntimeTarget("cx", tmp_path, writable=True), CliRuntimeTarget("cx", tmp_path, writable=True, add_dirs=[lane])
-    assert plain.binding() != added.binding()  # a session made with other roots is not reused without them
+        CliRuntimeTarget("cx", workspace, writable=True, add_dirs=[Path(__file__)])
+    for kind in ("cc", "cx", "ag"):
+        writable = kind == "cx"
+        plain = CliRuntimeTarget(kind, workspace, writable=writable)
+        added = CliRuntimeTarget(kind, workspace, writable=writable, add_dirs=[lane, lane])
+        assert added.add_dirs == (str(lane.resolve()),) and added.binding() != plain.binding()
 
 
 def test_fresh_and_resumed_asks_carry_the_roots_and_the_record_names_them(tmp_path: Path, monkeypatch) -> None:

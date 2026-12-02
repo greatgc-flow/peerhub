@@ -64,3 +64,4 @@ search_output.txt
 # Local test and read-only review artifacts
 junit/
 .peerhub-review-*.txt
+/docs/model-profiles/probe-evidence.json.lock

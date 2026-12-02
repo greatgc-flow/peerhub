@@ -8,8 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-CELLS = [(os_name, version) for os_name in ("ubuntu-latest", "windows-latest")
-         for version in ("3.11", "3.12", "3.13", "3.14", "3.15")]
+CELLS = [("windows-latest", version) for version in ("3.14", "3.15")]
 REQUIRED_JOBS = {"ci-pass", *(f"full-matrix ({os_name}, {version})" for os_name, version in CELLS)}
 REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 REPORT_PATTERN = "junit-g2-rc-matrix-*"
@@ -67,7 +66,7 @@ def find_candidate_run(repo: str, commit: str) -> int:
             for job in latest.values()
         ):
             return run_id
-    raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all ten full-matrix cells; "
+    raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all {len(CELLS)} full-matrix cells; "
                      "dispatch with full_matrix=true on the candidate ref")
 
 

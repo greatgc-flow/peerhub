@@ -9,7 +9,6 @@ interrupt/steer are unsupported.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import os
 import re
@@ -26,6 +25,7 @@ from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
                                                  SpawnFailure, WorkerStartFailure, check_argv)
+from peerhub.extensions.adapters.profiles import enabled_launch_options
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError
@@ -57,12 +57,16 @@ class CliRuntimeTarget:
                  env_extra: Mapping[str, str] | None = None, extra_secrets: Iterable[str] = (),
                  on_output: Callable[[str], None] | None = None,
                  account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
-                 add_dirs: Iterable[str | Path] = ()) -> None:
+                 add_dirs: Iterable[str | Path] = (), task_class: str | None = None, file_only: bool = False) -> None:
         if kind not in registry.SPECS:
             raise ValueError(f"unknown provider kind {kind!r}")
+        self._spec = registry.SPECS[kind]
+        options = self._spec.applicable_options(enabled_launch_options(kind, workspace), writable=writable,
+                                                task_class=task_class, file_only=file_only)
         roots = [str(Path(d).resolve()) for d in add_dirs]
-        if roots and (kind != "cx" or not writable):
-            raise ValueError("--add-dir needs a writable cx ask")
+        if roots and self._spec.add_dir_needs_write and not writable:
+            raise ValueError(f"--add-dir needs a writable {kind} ask")
+        self._launch_options = options if roots else options - {"add_dir"}
         missing = [d for d in roots if not Path(d).is_dir()]
         if missing:
             raise ValueError(f"--add-dir is not an existing directory: {missing[0]}")
@@ -90,7 +94,6 @@ class CliRuntimeTarget:
                 raise ValueError("ag effort conflicts with the effort-qualified model")
         self._resume_sessions: dict[str, str] = {}  # Bridge-provided bindings only, never inferred from output
         self.runtime_kind = kind
-        self._spec = registry.SPECS[kind]
         self._workspace = str(workspace)
         self._model, self._effort = model, effort
         self._profile, self._silence_timeout_s = profile, silence_timeout_s
@@ -140,7 +143,9 @@ class CliRuntimeTarget:
                                       *self._extra_secrets, *path_secrets(str(snapshot.root_realpath))])
 
     def execution_metadata(self, *, renew: Callable[[], None] | None = None) -> dict[str, Any]:
-        metadata: dict[str, Any] = {"env_scrubbed": list(self.env_scrubbed)} if self._account is not None else {}
+        metadata: dict[str, Any] = {"launch_options": sorted(self._launch_options)}
+        if self._account is not None:
+            metadata["env_scrubbed"] = list(self.env_scrubbed)
         if self.runtime_kind == "ag":
             try:
                 decision = self._ag_transport_decision(renew=renew)
@@ -155,11 +160,11 @@ class CliRuntimeTarget:
 
     @property
     def can_resume(self) -> bool:
-        return self._spec.can_resume
+        return self._spec.can_resume and self._spec.nonpersistent_option not in self._launch_options
 
     @property
     def resumable(self) -> bool:
-        """Existing RuntimeTarget capability boundary, independent of caller intent."""
+        """Whether this target's launch options permit native session reuse."""
         return self.can_resume
 
     # ---- helpers
@@ -172,12 +177,12 @@ class CliRuntimeTarget:
     def _launch_base(self) -> list[str] | None:
         """The command every launch starts with: the binary and its launch arguments (R-cli-no-self-update)."""
         base = self._base()
-        return None if base is None else [*base, *self._spec.launch_args]
+        return None if base is None else [*base, *self._spec.launch_prefix(options=self._launch_options)]
 
     def validate_execution_policy(self) -> None:
-        """Fail closed before execution when the provider CLI cannot honour the requested write policy.
-
-        Every built-in CLI has a read-only mode: cc and cx sandboxes, ag's plan mode (#512)."""
+        """Reject an ask for extra roots when the adapter launch option is disabled."""
+        if self.add_dirs and "add_dir" not in self._launch_options:
+            raise PrespawnError(f"--add-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
 
     # ---- discovery (LIVE-004/005): never spends model tokens
     def discover(self, timeout_s: float = 20.0) -> dict[str, Any]:
@@ -195,7 +200,7 @@ class CliRuntimeTarget:
             if not os.path.isdir(self._workspace):
                 raise SpawnFailure(common.WORKSPACE_NOT_A_DIRECTORY)
             env = self._env
-            launch = [*base, *self._spec.launch_args]
+            launch = [*base, *self._spec.launch_prefix(options=self._launch_options)]
             observed = common.cached_cli_version(
                 base, env, lambda: common.run_version_probe(launch, env=env, cwd=self._workspace, timeout_s=timeout_s,
                                                             max_bytes=self._max_bytes, san=self._san),
@@ -235,7 +240,7 @@ class CliRuntimeTarget:
         binding = f"{self._profile}/{binding}" if self._profile is not None else binding
         # The provider cwd and write mode decide whether a native session may be reused; keep the path itself out of Records.
         scope = f"{os.path.normcase(str(Path(self._workspace).resolve()))}|{'w' if self._writable else 'r'}"
-        if self.add_dirs:  # #517: other writable roots are part of what a resumed session may do
+        if self.add_dirs:  # #517: other workspace roots are part of what a resumed session may access
             scope += "|add:" + "|".join(os.path.normcase(d) for d in self.add_dirs)
         if self._account is not None:
             scope += f"|acct:{self._account.slot_id}"
@@ -337,14 +342,12 @@ class CliRuntimeTarget:
         with self._active_lock:
             vendor_session_id = self._resume_sessions.get(external_session_id)
         if stream:
-            argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, vendor_session_id)]
+            argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, vendor_session_id,
+                                                 options=self._launch_options, add_dirs=self.add_dirs)]
             stdin_payload: bytes | None = ag.encode_user_line(prompt)
         else:
-            argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, vendor_session_id)]
-            if self.add_dirs:  # #517: `exec` takes --add-dir; `exec resume` takes the writable roots as config
-                extra: list[str] = (["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(self.add_dirs))]
-                         if vendor_session_id is not None else [arg for d in self.add_dirs for arg in ("--add-dir", d)])
-                argv[-2:-2] = extra
+            argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, vendor_session_id,
+                                            options=self._launch_options, add_dirs=self.add_dirs)]
             stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
         try:
             check_argv(argv)
@@ -382,7 +385,7 @@ class CliRuntimeTarget:
                 display.mark_truncated()
 
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
-        peer_env = common.launch_environment(self._spec, self._env, model_turn=True)
+        peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
         proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
                               env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
@@ -575,6 +578,6 @@ class CliRuntimeTarget:
             payload.pop("usage", None)
             payload["provider_telemetry"] = unknown_usage(stream_validation["reason"])
             payload["ag_stream_validation"] = stream_validation
-        if vendor_session_id is not None:
+        if vendor_session_id is not None and self.resumable:
             payload["vendor_session"] = {"id": vendor_session_id, "source": self._spec.session_source}
         yield ("terminal", payload)

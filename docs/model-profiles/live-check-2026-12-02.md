@@ -46,6 +46,8 @@ for Codex. The Sol high probe above applies to `cx.deepthink`, which inherits th
 `cx.effort` and overrides its medium effort. The December 1 check recorded Haiku low flag acceptance.
 [December 1 live check](live-check-2026-12-01.md) · [Effort-review results](../benchmarks/effort-review-2026-12-02/README.md#results)
 
+<!-- BEGIN GENERATED archived-live-check -->
+
 | Profile | Model | Effort | Checked | Probe |
 | --- | --- | --- | --- | --- |
 | cc.standard | claude-haiku-5-5 | low | 2026-12-02 | PONG |
@@ -63,3 +65,5 @@ for Codex. The Sol high probe above applies to `cx.deepthink`, which inherits th
 | ag.hydrogen | gemini-4-hydrogen-high | high | 2026-12-02 | PONG |
 | ag.sonnet | claude-sonnet-5-5-medium | medium | 2026-12-02 | PONG pending |
 | ag.opus | claude-opus-5-5-medium | medium | 2026-12-02 | PONG pending |
+
+<!-- END GENERATED archived-live-check -->
