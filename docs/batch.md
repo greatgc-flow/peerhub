@@ -147,7 +147,7 @@ Complete the task below. Report the result and any blockers.
 
 ```text
 Review the proposal and evidence below. Reply in at most 300 tokens.
-VERDICT: AGREE or DISAGREE
+VERDICT: AGREE or OBJECT (vocabulary of docs/roles/reviewer.md)
 BLOCKERS: file:line and the exact fix for each, or none
 NITS: optional, one line each
 
