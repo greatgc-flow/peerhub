@@ -21,13 +21,13 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
 
 def test_prompt_file_and_targets_build_read_only_fresh_tasks(setup: tuple[Path, Path], capsys) -> None:
     db, prompt = setup
-    argv = ["--db", str(db), "batch", "run", "--prompt-file", str(prompt), "--to", "cx:cx.astra", "--to", "ag:ag.deepthink",
+    argv = ["--db", str(db), "batch", "run", "--prompt-file", str(prompt), "--to", "cx:cx.astra", "--to", "ag:ag.neon",
             "--class", "review", "--timeout-seconds", "1800", "--batch-id", "b1", "--max-parallel", "2", "--dry-run", "--json"]
     assert main(argv) == 0
     report = json.loads(capsys.readouterr().out)
     rows = report["tasks"]
     assert [(row["task_id"], row["peer"], row["profile"], row["writable"]) for row in rows] == [
-        ("cx.astra", "cx", "cx.astra", False), ("ag.deepthink", "ag", "ag.deepthink", False)]
+        ("cx.astra", "cx", "cx.astra", False), ("ag.neon", "ag", "ag.neon", False)]
     root = (db.parent / "work" / "batch" / "b1").resolve()
     for row in rows:  # one private empty directory per task, under the store
         workspace = Path(row["workspace"])

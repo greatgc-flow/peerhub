@@ -62,14 +62,31 @@ def test_packaged_profile_bindings_have_dated_evidence(packaged_profiles):
             assert any(path.is_relative_to(ROOT / "docs/benchmarks") for path in paths), pid
 
 
-def test_single_final_check_seat_per_cli_family_matches_batch_guidance():
-    top = {pid for pid, card in PACKAGED["profiles"].items() if "final check" in card["use_for"].casefold()}
+def test_single_top_tier_seat_per_cli_family_matches_batch_guidance():
+    top = {pid for pid, profile in PACKAGED["profiles"].items() if profile.get("top_tier") is True}
     assert Counter(pid.partition(".")[0] for pid in top) == dict.fromkeys(SPECS, 1)
     for pid in top:
-        assert "one seat" in PACKAGED["profiles"][pid]["use_for"].casefold(), pid
+        use_for = PACKAGED["profiles"][pid]["use_for"]
+        assert all(phrase in use_for for phrase in ("opt-in", "one seat", "analysis, design or review")), pid
     doc = (ROOT / "docs/batch.md").read_text(encoding="utf-8")
     (tier_line,) = (line for line in doc.splitlines() if line.startswith("`<peer>.<top>`"))
     assert set(MENTION.findall(tier_line)) == top
+    assert "never a default" in tier_line and "when the stage's usual tier is insufficient" in tier_line
+
+
+def test_december_2_lead_pings_distinguish_deliveries_from_3p_refusal():
+    note = (ROOT / "docs/model-profiles/live-check-2026-12-02.md").read_text(encoding="utf-8")
+    results = {pid: status for pid, _, _, checked, status in BINDING_ROW.findall(note) if checked == "2026-12-02"}
+    verified = {
+        "ag.standard", "ag.effort", "ag.deepthink", "ag.neon",
+        "cx.effort", "cx.astra", "cc.fable", "cc.effort", "cc.standard",
+    }
+    for pid in verified:
+        assert results[pid] == "PONG", pid
+        assert all("PONG pending" not in trait for trait in PACKAGED["profiles"][pid]["traits"]), pid
+    assert results["ag.opus"] == "PONG pending"
+    assert 'logged selection of `claude-opus-5-5-medium`' in note
+    assert '`RESOURCE_EXHAUSTED` (429), "Third-party quota reached"' in note
 
 
 def test_packaged_provider_optional_pool_fallbacks(packaged_profiles):

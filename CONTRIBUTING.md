@@ -184,9 +184,10 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
 1. Include the version bump in the last feature PR for the release. Update
    `peerhub/_version.py`, the `## Current source: v0.x.y` heading in `docs/STATUS.md`, and the matching
    `CHANGELOG.md` section. Set `Updated:` and `Released:` in [NOW.md](NOW.md)
-   to the new version and record the release date. Wait for CI to be green: `gh pr checks`
-   must show zero pending or failed checks before merging. Never merge before
-   checks finish.
+   to the new version and record the release date. Before merging the release PR, run the full
+   local suite (`python -m pytest -q -n 6`) and `python -m pyright` on the PR head. When both are green, merge
+   without waiting for PR CI (owner, 2026-12-02): candidate CI on the merged SHA (step 2) is the hosted gate before
+   anything is published, and a red candidate CI blocks the release until a fix PR lands.
    For a topic branch before opening its PR, ordinary hosted CI can be
    started directly with `gh workflow run ci.yml --ref <branch>`; ordinary
    branch pushes do not trigger `ci.yml`.
@@ -328,8 +329,8 @@ gh auth refresh -h github.com -s workflow
 
 ### Release lessons
 
-- Release only when there are no functional defects and the mean review score is at least 80. Re-run G3 on the final target.
-- Before the release review, list the test functions named in [docs/requirements.md](docs/requirements.md) whose source changed since the last release tag (compare the `tests/` diff against the table). Give the list to a reviewer, who checks each changed test against its requirement row. A lane that rewrites a pinned test must name it in its report (#493).
+- Release only when the stage reviews of the change, from two different model families, find no functional defects and have a mean score of at least 80. Re-run G3 on the final target.
+- Before those reviews, list the test functions named in [docs/requirements.md](docs/requirements.md) whose source changed since the last release tag (compare the `tests/` diff against the table). Give the list to a reviewer, who checks each changed test against its requirement row. A lane that rewrites a pinned test must name it in its report (#493).
 - When main CI fails in a test the change did not touch, rerun the failed job
   once with `gh run rerun <RUN-ID> --failed`. Treat a repeated failure as a
   defect. Either way, record the failure in an issue with the failing log line

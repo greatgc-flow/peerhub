@@ -27,13 +27,13 @@ binding into CLI flags.
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
 `peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model and effort (session log). Each profile has an evidence card: `peerhub explain cx.<profile>`. See [Compatibility](../commands.md#compatibility) for the deprecated Codex profile alias.
 
-`cx.astra` (`gpt-6.2-astra`, high) is an opt-in top profile on X-5H/X-7D. The
+`cx.astra` (`gpt-6.2-astra`, medium) is an opt-in top profile on X-5H/X-7D. The
 [November benchmark](../benchmarks/profiles-2026-11-08.md) scored `gpt-6-astra`
 45/45 at high and ultra, and `gpt-6.1-sol` 45/45 at xhigh. One [`gpt-6.2-astra` ultra PONG probe](../model-profiles/live-check-2026-12-01.md) timed out.
 Plans may omit a window (see lesson `plan-windows`).
 
-The `cx.deepthink` alias uses `gpt-6.2-sol` at high. Use `--effort xhigh` after a verified miss at high.
-The [stage 2 pilot](../benchmarks/effort-review-2026-12-02/README.md#stage-2-pilot) measured the same recall at both efforts.
+`cx.effort` uses `gpt-6.2-sol` at medium. The `cx.deepthink` alias inherits the model and overrides effort to high. Use `--effort xhigh` after a verified miss at high.
+The [stage 2 pilot](../benchmarks/effort-review-2026-12-02/README.md#stage-2-pilot) measured the same recall at medium, high and xhigh.
 
 ## Verify and troubleshoot
 

@@ -38,7 +38,10 @@ binding into CLI flags.
 Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
 `peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them. `python -m tools.model_ping` proves the answering model (stream `modelUsage`), not the effort. Each profile has an evidence card: `peerhub explain cc.<profile>`.
 
-`cc.fable` (`claude-fable-5-2`, high) is an opt-in top profile with pools F-7D and C-7D: Fable use also counts
+`cc.standard` uses Haiku 5.5 low for triage. `cc.effort` uses Sonnet 5.5 medium for daily implementation, and
+`cc.deepthink` uses Opus 5.5 medium for design review. [Binding evidence](../model-profiles/live-check-2026-12-02.md#packaged-binding-evidence)
+
+`cc.fable` (`claude-fable-5-2`, medium) is an opt-in top profile with pools F-7D and C-7D: Fable use also counts
 in the weekly all-models window (measured from the `claude /usage` payload, `weekly_scoped_shares`: Fable may use up
 to 50% of the weekly window; #334). Owner reset coupons (Fable and weekly, shown in the Claude app) are not listed by `/usage` or `/help`; the CLI only caches a boolean in its config (`unusedLimitResetStatusCache.holdsUnusedReset`, re-checked about every three days), with no count, type or redeem command (claude 2.1.323, 2026-11-13).
 

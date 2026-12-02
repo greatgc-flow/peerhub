@@ -99,7 +99,7 @@ def peers_frame() -> dict[str, Any]:
                             },
                             "profile": {
                                 "profile": "ag.effort",
-                                "model": "gemini-4-neon-medium",
+                                "model": "gemini-4-hydrogen-medium",
                                 "source": "packaged",
                             },
                             "session": None,
@@ -193,7 +193,7 @@ def test_2_renderer_prints_one_block_per_peer_with_4_links(peers_frame):
 
     # ag block: quota unknown (doc does not establish unlim) -> profile/model [pkg] -> latest session none -> context unknown
     assert "ag" in rendered
-    assert re.search(r"ag\s+quota:\s*unknown.*->\s*ag\.effort/gemini-4-neon-medium\s*\[packaged default\]", rendered)
+    assert re.search(r"ag\s+quota:\s*unknown.*->\s*ag\.effort/gemini-4-hydrogen-medium\s*\[packaged default\]", rendered)
     assert re.search(r"->\s*latest session:\s*none", rendered)
 
     # Only peers present in snapshot are rendered: when filtering to only cx
@@ -451,7 +451,7 @@ def test_rework_3_stale_or_doc_quota_renders_stale_or_unknown_never_unlim_doc(pe
         {
             "peer_id": "ag",
             "quota": {"pool_ref": "unlim", "source": "doc", "state": "STALE", "age_seconds": 3600.0},
-            "profile": {"name": "ag.effort/gemini-4-neon-medium", "source": "packaged"},
+            "profile": {"name": "ag.effort/gemini-4-hydrogen-medium", "source": "packaged"},
             "session": None,
             "context": None,
         }
@@ -465,7 +465,7 @@ def test_rework_3_stale_or_doc_quota_renders_stale_or_unknown_never_unlim_doc(pe
         {
             "peer_id": "ag",
             "quota": {"pool_ref": "doc-cap", "source": "doc", "state": "MEASURED", "percent": None},
-            "profile": {"name": "ag.effort/gemini-4-neon-medium", "source": "packaged"},
+            "profile": {"name": "ag.effort/gemini-4-hydrogen-medium", "source": "packaged"},
             "session": None,
             "context": None,
         }
@@ -694,7 +694,7 @@ def test_peers_view_mapped_model_selects_minimum_remaining_and_labels_pool(tmp_p
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
             "adapter_fingerprint,binding,resumable,state,last_seen,created_at"
             ") VALUES ('sess-ag', 's', 'ag', 'antigravity', 'ext-ag', 1, 'fp', "
-            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-neon-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
+            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-hydrogen-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
         )
         conn.commit()
 
@@ -749,7 +749,7 @@ def test_peers_view_mapped_model_missing_or_stale_pool_renders_incomplete(tmp_pa
             "session_handle,stream_id,peer_id,runtime_kind,external_session_id,session_generation,"
             "adapter_fingerprint,binding,resumable,state,last_seen,created_at"
             ") VALUES ('sess-ag', 's', 'ag', 'antigravity', 'ext-ag', 1, 'fp', "
-            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-neon-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
+            "'{\"profile\":\"ag.standard\",\"model\":\"gemini-4-hydrogen-low\"}', 1, 'ACTIVE', 100.0, 100.0)"
         )
         conn.commit()
 

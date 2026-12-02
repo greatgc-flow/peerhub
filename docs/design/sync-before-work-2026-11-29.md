@@ -48,7 +48,7 @@ own review loops.
 | A pre-work exam turn | 3-15% of the work turn (cached context), plus retry turns | sync turn |
 | Exam false FAILs | 3 of the first 4 FAILs were grader faults, each costing a correction turn | no hidden key |
 | A misunderstood lane | 0.5-1.3M input on a cheap seat that did real writes in a read-only run, plus the revert | sync + enforced grant |
-| Hidden thinking on short votes | 25k / 9k output for the same 4/4 answer (Neon Medium and the former Neon High seat) | profile choice |
+| Hidden thinking on short votes | 25k / 9k output for the same 4/4 answer (ag.effort, ag.neon) | profile choice |
 | Grader maintenance | 8 review rounds and about 75 findings, mostly on the grader and scope parsing | no hidden key |
 
 The order of the levers is:

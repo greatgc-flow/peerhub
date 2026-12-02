@@ -1,6 +1,6 @@
 """0.25.0 plan D11/A9: optional profile fields alias_of, effort_override, suggest and measurement.
 
-cx.deepthink is a deprecated alias of cx.effort at high. cc.deepthink, ag.effort and the alias retain legacy profile
+cx.deepthink inherits the model from cx.effort and sets high effort. cc.deepthink, ag.effort and the alias retain legacy profile
 metadata. The API peers ca, oa and ga are unmeasured.
 """
 import json
@@ -77,7 +77,7 @@ def test_packaged_flags_resolve_through_the_loader(tmp_path):
 def test_cx_deepthink_profile_defaults_to_high():
     workspace = REPO / "docs"
     binding = resolve_profile("cx", "cx.deepthink", workspace)
-    assert binding == resolve_profile("cx", "cx.effort", workspace)
+    assert resolve_profile("cx", "cx.effort", workspace) == ("gpt-6.2-sol", "medium")
     assert binding == ("gpt-6.2-sol", "high")
     assert resolve_profile("cx", "deepthink", workspace) == binding
 
@@ -86,8 +86,10 @@ def test_cc_deepthink_defaults_to_medium_with_qualitative_review_evidence():
     workspace = REPO / "docs"
     assert resolve_profile("cc", "cc.deepthink", workspace) == ("claude-opus-5-5", "medium")
     card = inspect_profile("cc.deepthink", workspace, include_meta=True)["card"]
-    assert card["effort_evidence"]["value"].startswith("qualitative 2026-12-02: ")
-    assert "https://arxiv.org/abs/2611.33639" in card["evidence"]["value"]
+    assert card["effort_evidence"]["value"].startswith("owner decision 2026-12-02 (qualitative): ")
+    benchmark = "docs/benchmarks/effort-review-2026-12-02/README.md"
+    assert benchmark in card["evidence"]["value"]
+    assert "](https://arxiv.org/abs/2611.33639)" in (REPO / benchmark).read_text(encoding="utf-8")
     assert "stage 1 medium/high: 93.0/93.3" in card["traits"]["value"]
     assert "1.52k / 1.85k output tokens per run" in card["traits"]["value"]
 

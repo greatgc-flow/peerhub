@@ -8,7 +8,17 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-- Retire the packaged `ag.neon` profile (defaults revision `2026-12-02.5`). Stage 1 found the same defects and score for Neon High and Medium, with 2.2× the output tokens at High. `ag.deepthink` is the Gemini hard-review seat and `ag.effort` is its lower-cost review seat. The exact Neon High model remains available through `--model`.
+- Disclose capped latest-session samples in monitor PEERS for non-provider peers.
+- Show recorded context estimates in monitor PEERS for sessions under non-provider peer IDs.
+- Cite the benchmark README that contains the patch-review paper in `cc.deepthink` card evidence.
+- Make the account environment tests exercise the documented removal of inherited peer and stream markers.
+
+## [0.30.2] - 2026-12-02
+
+- Release PRs merge on a green local full suite and pyright; candidate CI on the merged SHA is the hosted gate before publishing (CONTRIBUTING). Mechanical follow-ups go to a fresh `effort` or `standard` lane, never a reused `deepthink` stream (docs/collaboration.md).
+- Use at most one opt-in top-tier seat for hard analysis, design or review when the usual stage tier falls short (defaults revision `2026-12-02.7`). The release bar uses two reviews of the change from different model families, with a mean score of at least 80 and no functional defects.
+- Record the December 2 lead pings for nine revised or restored CLI bindings. The agy log confirmed Opus Medium selection, and its PONG is pending after a 3P quota refusal. [Binding evidence](docs/model-profiles/live-check-2026-12-02.md#packaged-binding-evidence)
+- Apply the 2026-12-02 qualitative binding decisions (defaults revision `2026-12-02.6`). `ag.standard` and `ag.effort` use Hydrogen Low and Medium, `ag.deepthink` uses Neon Medium, and `ag.neon` stays available at Neon High. `ag.opus` uses Opus 5.5 Medium on 3P. `cx.effort`, `cx.astra`, `cc.effort` and `cc.fable` use medium effort, and `cc.standard` uses Haiku 5.5 low. `cx.deepthink` keeps its high override. See [binding evidence and pending probes](docs/model-profiles/live-check-2026-12-02.md#packaged-binding-evidence).
 - Count normalized provider input, including Claude cache reads and writes, in profile stats and monitor's usable-reply cost.
 - Omit non-provider peers from the monitor's quota rows and keep provider aliases separated from the quota label.
 - Fix readiness percent help, alias usage in `peer show --help`, the monitor coverage footer and the diagnostic LEFT-bar header.
@@ -19,7 +29,7 @@ they do not claim new validation or publication evidence.
 - Keep monitor snapshots responsive on large stores by looking up one predecessor per quota source for early-restart detection (#546).
 - Update native resume and account isolation tests for the current discovery probe and per-turn launch switches.
 - Cover the `profile check` failure code, clean summary and `--offline` behavior in the CLI contract tests.
-- Add the profile change checklist and package gates for binding evidence, final-check seats, pools, retirements and seat diversity. `profile check` reports CLI version drift, effort support and fallbacks, exits 1 on confirmed failures and supports `--offline`.
+- Add the profile change checklist and package gates for binding evidence, top-tier seats, pools, retirements and seat diversity. `profile check` reports CLI version drift, effort support and fallbacks, exits 1 on confirmed failures and supports `--offline`.
 - Share provider `--version` results across processes by executable identity and wait five minutes before retrying a timed-out version probe.
 - Apply per-turn CLI switches to asks and model pings. Claude Code disables background tasks (#545), auto memory, configured MCP connectors and slash commands. Codex disables apps, plugins, browser use, computer use, image generation and tool suggestions. Antigravity disables slash-command expansion on both transports.
 - Launch every provider CLI with its self-update switched off (R-cli-no-self-update): cc gets `DISABLE_AUTOUPDATER=1`, ag `AGY_CLI_DISABLE_AUTO_UPDATE=1` and cx `-c check_for_update_on_startup=false` on every ask, discover and transport probe, version and catalog read, quota and account probe and `tools.model_ping`; each adapter states its switch as `ProviderSpec.launch_env` or `launch_args`. `peerhub update` and the owner's own CLI sessions are untouched, and nothing is written to a user config.
@@ -34,11 +44,11 @@ they do not claim new validation or publication evidence.
 - Settle an ag stream limit as `not_executed` when the terminal event names none but the first stderr line does (`Third-party quota reached`), and when agy exits nonzero with no stdout at all; the argv transport stays uncertain. Reworked test_19 c and d, test_17a and test_20 17a to the new rule.
 - Report a slow agy `--version` or `--help` probe with its wait and the way out, and a missing workspace as `workspace is not a directory (...)` instead of `could not start (NotADirectoryError ...)`.
 - Tell headless cc runs that the working directory is already the workspace and that a command starting with `cd` is denied by the allow rules (about 100 recorded denials in 3 days).
-- **Changed binding:** `ag.deepthink` now uses `gemini-4-hydrogen-medium` on the G pool (it answered the 2026-12-02 ping; hard benchmark 98/100 in 58 s, one run) instead of Claude Sonnet 5.5 High on the 3P pool, which was out of quota. Its card: deep read-only review on the Gemini pool, not a top tier. Evidence: [live check 2026-12-02](docs/model-profiles/live-check-2026-12-02.md), [hard benchmark results](docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt). The Claude slugs and the 3P pools stay in `exact_model_pools` for `--model` and monitoring. Defaults revision `2026-12-02.2`.
+- Move `ag.deepthink` from the 3P pool to the Gemini pool. The Hydrogen Medium binding tested during the candidate answered the 2026-12-02 ping and scored 98/100 in 58 s in one hard benchmark run. The final binding is Neon Medium, and Hydrogen Medium ships as `ag.effort`. [Live check and binding evidence](docs/model-profiles/live-check-2026-12-02.md) · [Hard benchmark results](docs/benchmarks/profiles-hard-2026-11-10/runs/results.txt)
 - **Retired:** the `ag.carbon` profile. Usage stats on 2026-12-02: 62% OK overall, 0% on implementation, review P50 16 min 12 s, 3-4M input tokens per ask; its hard score (100/100) equals `ag.hydrogen` High at about six times the time. The Carbon slugs stay listed in `exact_model_pools`; pass `--model gemini-4-carbon-medium` to use one explicitly.
-- **Added:** `ag.sonnet` (`claude-sonnet-5-5-medium`) and `ag.opus` (`claude-opus-5-5-high`) on the 3P pool (`3P-5H`, `3P-7D`, unverified mapping), so ag has Claude seats again after the `ag.deepthink` rebind. `ag.sonnet`: review and vote seat when cc's pool is low, never in the same batch as a cc seat on the same model. `ag.opus`: hard read-only review, not a top tier. Both cards say "PONG pending (3P pool out 2026-12-02)": the pool was out, so neither has been pinged. Evidence: the catalog note in the [live check](docs/model-profiles/live-check-2026-12-02.md) and the former `ag.deepthink` Sonnet High record (3 reviews, 100% OK).
+- Add `ag.sonnet` and `ag.opus` at medium on the 3P pool (`3P-5H`, `3P-7D`, unverified mapping). The PONGs are pending after the 3P quota block on 2026-12-02. Pair these seats with a different model family in the same batch. [Catalog evidence](docs/model-profiles/live-check-2026-12-02.md#3p-catalog-claude-through-agy)
 - `diag readiness` text lists up to 15 profiles (was 14) so every packaged CLI profile fits; the monitor family-cell test no longer pins a second profile name beside the models.toml overlay.
-- Top-tier cards (`cc.fable`, `cx.astra`, `ag.hydrogen`) read `use_for` "final check before a release or merge, one seat" and `avoid_for` routine work (owner policy, 2026-12-02); `cc.deepthink` drops "final verification" from its use; `cx.standard` adds code writing to `avoid_for` (hard benchmark 34/100, arithmetic 0/4).
+- The `cc.deepthink` card specifies design review and hard debugging. The `cx.standard` card adds code writing to `avoid_for` (hard benchmark 34/100, arithmetic 0/4).
 - `profile check` names why a model catalog is `UNKNOWN`: JSON `catalog_failures` and the text `PARTIAL` line give `CLI not found`, `no answer in 30s`, `exit N`, `no model rows` or the error type per peer. The catalog read waits 30 s (was 15 s) because `agy models` fetches the list over the network, and reads `agy models` rows from stderr when stdout has none. A test pins the printed shape (`Fetching available models...`, then `<id>\t<label>` rows).
 - Model profiles: Codex CLI 0.173.0 measured (catalog and binding pings for every cx profile); observed versions are Claude Code 2.1.334, agy 1.5.21, Codex 0.173.0.
 
@@ -67,8 +77,6 @@ they do not claim new validation or publication evidence.
 - Account-qualified pool names lead with the peer (`cx first:X-7D`) whenever the pool name appears for more than one peer, in the rows and in the LEFT step legend.
 - `diag --plan --peer ALIAS` keeps the `unknown` reset-credit row of a configured family selected by its alias.
 - Tests: the recovery inventory drives `storage_busy`; the 0.30.1 snapshots and the guidance reference follow #546's absolute credit expiry.
-
-## [0.30.2] - 2026-12-02
 
 - Show a failed delivery's cause: the ask error carries the bridge's adapter text, and the batch row has a bounded `cause` (#544).
 - Stop the monitor reading a failed ask as `unsure`: `workspace_head` evidence is bookkeeping (#544).

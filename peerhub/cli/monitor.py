@@ -275,7 +275,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     def read_groups(groups: list[str]) -> dict[str, Any]:
         try:
             with storage_errors():
-                return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=args.sys_dir,
+                return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                             lead_reader=_lead_reader)
         except SchemaVersionError:
             return {"schema_version": "2.0", "status": "FAILED", "groups": {},
@@ -492,7 +492,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     expand = bool(getattr(args, "expand", False))
     try:
         with storage_errors():
-            payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=args.sys_dir,
+            payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                            lead_reader=_lead_reader)
     except SchemaVersionError:
         payload = {"schema_version": "2.0", "status": "FAILED", "selected_groups": selected,
@@ -612,7 +612,7 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
             from peerhub.extensions.monitor_read_model import render_monitor_frame
             try:
                 # The groups the alerts come from: ask alerts need activity, pool and account alerts need capacity.
-                ask, why = alert_ask(render_monitor_frame(args.db, ["activity", "capacity"], sys_dir=args.sys_dir)["alerts"],
+                ask, why = alert_ask(render_monitor_frame(args.db, ["activity", "capacity"], sys_dir=getattr(args, "sys_dir", None))["alerts"],
                                      ask_id)
             except SchemaVersionError:
                 error_line("schema_version_error", "Unsupported database schema", "peerhub guide")

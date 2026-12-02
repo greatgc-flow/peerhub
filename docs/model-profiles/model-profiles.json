@@ -16,10 +16,11 @@
     }
   },
   "tier_rules": [
-    "standard = cheap/fast triage (cc: haiku, cx: *-luna low, ag: verified Neon low).",
-    "effort = daily driver (cc: newest sonnet high, cx: newest *-sol high, ag: verified Neon medium for lower-cost read-only review and analysis).",
-    "deepthink = hard review and analysis (cc: Opus medium, cx: Sol high via the cx.effort alias, ag: Hydrogen Medium on the Gemini pool for deep read-only review). For cx, opt in with --effort xhigh after a verified miss at high.",
-    "Top tier = one opt-in final-check seat per CLI family. The card says final check and one seat. Use measured effort evidence for the exact binding or mark the choice unmeasured.",
+    "standard = cheap/fast triage (cc: Haiku low, cx: Luna low, ag: Hydrogen Low).",
+    "effort = daily driver (cc: Sonnet medium, cx: Sol medium, ag: Hydrogen Medium for read-only review and analysis).",
+    "deepthink = hard review and analysis (cc: Opus medium, cx: Sol high via the cx.effort alias, ag: Neon Medium for deep read-only review). For cx, opt in with --effort xhigh after a verified miss at high.",
+    "Neon High remains available for hard review. Pair a Neon seat with a Hydrogen seat for Gemini model diversity.",
+    "Top tier = one opt-in profile per CLI family (Fable medium, Astra medium, Hydrogen High), marked top_tier = true. Use at most one seat when the usual stage tier falls short on hard analysis, design or review. Record the effort rationale and exact binding probe status.",
     "max/ultra efforts are explicit per-call overrides, never a default tier.",
     "Never pick models with visibility 'hide'. Keep an effort only if the model lists it as supported.",
     "Each packaged profile has a card with dated evidence and an effort rationale or an unmeasured marker. A pool the provider can disable needs a named fallback when another same-peer seat can take the work."

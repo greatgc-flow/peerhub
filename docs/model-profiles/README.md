@@ -11,6 +11,8 @@ recipe: CLI `sources`, `tier_rules`, `update_targets` and `instructions`. It hol
 Edit the packaged profile table and its card together. Keep `selection_mode`, `model`, `source`,
 `checked`, pools and any effort setting current. Aliases inherit the target binding before applying
 their effort override. For an exact-model pool mapping, update `[exact_model_pools."<model>"]` as needed.
+Mark the one packaged top-tier profile per CLI family with `top_tier = true`. These profiles are opt-in. Use at most
+one seat when the stage's usual tier falls short on hard analysis, design or review. [Choosing profiles](../batch.md#choosing-profiles-and-concurrency-manual)
 For a deletion, remove the profile table and add its qualified ID to `retired_profiles`. Keep files LF.
 
 ## Profile change checklist
@@ -22,7 +24,7 @@ For a deletion, remove the profile table and add its qualified ID to `retired_pr
   effort, date and `PONG` to the cited dated evidence table, or record `PONG pending`. Use
   `python -m peerhub profile show PROFILE` to review the card, including the effort rationale or `Unmeasured`.
 - Run `python -m pytest -q -n 2 tests/communication/adapters tests/communication/package/test_profile_checklist.py`.
-  This checks cards and binding evidence, the single final-check seat per CLI family, pool IDs and fallbacks,
+  This checks cards and binding evidence, one top-tier seat per CLI family, pool IDs and fallbacks,
   retired IDs, suggested-seat diversity and rendered guidance. Review any fallback warning from `profile check`.
 - Run `python tools/command_inventory.py --check` for the generated command index. If the guidance reference changes,
   regenerate it with `python -c "from pathlib import Path; from peerhub.cli.explain_cmd import render_guidance_reference; Path('docs/guidance-reference.md').write_text(render_guidance_reference(), encoding='utf-8', newline='\n')"`.

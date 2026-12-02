@@ -54,7 +54,7 @@ From `profile stats` (the mix of tasks differs between profiles, so this is not 
 The downstream benchmark ran the same tasks on several profiles:
 
 - cx.astra and cx.effort used the same input (123k and 124k) with equal accuracy.
-- Neon Medium and the former Neon High seat spent 25k and 9k of hidden output on short votes for no gain.
+- ag.effort and ag.neon spent 25k and 9k of hidden output on short votes for no gain.
 
 The ag.effort card still says "cheap drafts and cross-reviews, content inlined". It is the most used ag profile (1,385
 asks) and averages 964k input and 25k output per ask.

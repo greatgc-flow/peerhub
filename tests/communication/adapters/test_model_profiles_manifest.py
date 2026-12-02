@@ -40,6 +40,44 @@ def test_toml_metadata_is_well_formed():
     assert set(TOML["observed_versions"]) == set(PEERS)
 
 
+def test_owner_decision_resolves_the_exact_cli_bindings(monkeypatch):
+    from peerhub.extensions.adapters.profiles import list_profiles, resolve_model_pools
+    from peerhub.extensions.adapters.registry import SPECS
+
+    workspace = REPO / "docs"
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
+    expected = {
+        "ag.standard": ("gemini-4-hydrogen-low", None),
+        "ag.effort": ("gemini-4-hydrogen-medium", None),
+        "ag.deepthink": ("gemini-4-neon-medium", None),
+        "ag.neon": ("gemini-4-neon-high", None),
+        "ag.hydrogen": ("gemini-4-hydrogen-high", None),
+        "ag.sonnet": ("claude-sonnet-5-5-medium", None),
+        "ag.opus": ("claude-opus-5-5-medium", None),
+        "cc.standard": ("claude-haiku-5-5", "low"),
+        "cc.effort": ("claude-sonnet-5-5", "medium"),
+        "cc.deepthink": ("claude-opus-5-5", "medium"),
+        "cc.fable": ("claude-fable-5-2", "medium"),
+        "cx.standard": ("gpt-6-luna", "low"),
+        "cx.effort": ("gpt-6.2-sol", "medium"),
+        "cx.deepthink": ("gpt-6.2-sol", "high"),
+        "cx.astra": ("gpt-6.2-astra", "medium"),
+    }
+    profiles = {row["profile"]: row for row in list_profiles(workspace, include_meta=True)
+                if row["profile"].partition(".")[0] in PEERS}
+    assert {name: (row["fields"]["model"]["value"], row["fields"]["effort"]["value"])
+            for name, row in profiles.items()} == expected
+    assert all(row["card"]["effort_evidence"]["value"].startswith("owner decision 2026-12-02 (qualitative): ")
+               for row in profiles.values())
+    assert "ag.neon" not in TOML["retired_profiles"]
+    assert resolve_model_pools("gemini-4-hydrogen-low", workspace) == ["G-5H", "G-7D"]
+    assert resolve_model_pools("claude-opus-5-5-medium", workspace) == ["3P-5H", "3P-7D"]
+    model, effort = expected["cc.standard"]
+    argv = SPECS["cc"].argv(model, effort, "Question")
+    assert argv[argv.index("--model") + 1] == model
+    assert argv[argv.index("--effort") + 1] == "low"
+
+
 def test_every_profile_id_names_a_peer_and_has_required_fields():
     for pid, p in TOML["profiles"].items():
         kind, _, name = pid.partition(".")
@@ -89,9 +127,10 @@ def test_every_profile_model_is_registered_or_peer_scoped():
 
 def test_neon_profiles_and_exact_models_share_the_gemini_quota():
     profiles = packaged_profiles()
-    neon = profiles["ag.effort"]
+    neon = profiles["ag.neon"]
     gemini_pools = profiles["ag.standard"]["pools"]
-    assert neon["pools"] == gemini_pools
+    for name in ("ag.effort", "ag.deepthink", "ag.neon", "ag.hydrogen"):
+        assert profiles[name]["pools"] == gemini_pools
     neon_family = neon["model"].rsplit("-", 1)[0]
     for model, entry in TOML["exact_model_pools"].items():
         if model.startswith(f"{neon_family}-"):

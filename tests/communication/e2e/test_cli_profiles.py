@@ -14,10 +14,10 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     profiles = PACKAGED["profiles"]
     hydrogen = profiles["ag.hydrogen"]
     assert (hydrogen["selection_mode"], hydrogen["model"]) == ("pinned", "gemini-4-hydrogen-high")
-    assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] == "gemini-4-neon-low"
+    assert "suggest" not in hydrogen and profiles["ag.standard"]["model"] == "gemini-4-hydrogen-low"
     assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
     assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
-    assert hydrogen["use_for"] == "final check before a release or merge, one seat"
+    assert hydrogen["top_tier"] is True and "hard read-only analysis, design or review" in hydrogen["use_for"]
     assert "routine work" in hydrogen["avoid_for"] and "inline content, no tools" in hydrogen["avoid_for"]
     assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
     assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
@@ -40,40 +40,29 @@ def test_live_cli_check_advances_verified_cards():
 def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_retired():
     profiles = PACKAGED["profiles"]
     deepthink = profiles["ag.deepthink"]
-    assert deepthink["model"] == "gemini-4-hydrogen-medium" and deepthink["pools"] == ["G-5H", "G-7D"]
+    assert deepthink["model"] == "gemini-4-neon-medium" and deepthink["pools"] == ["G-5H", "G-7D"]
     assert PACKAGED["exact_model_pools"][deepthink["model"]]["pools"] == deepthink["pools"]
-    assert "deep read-only review" in deepthink["use_for"] and "not a top tier" in deepthink["use_for"]
+    assert "deep read-only review" in deepthink["use_for"] and not deepthink.get("top_tier")
     assert not any("3P" in pool for pool in deepthink["pools"]) and "claude" not in deepthink["model"]
     assert not set(PACKAGED["retired_profiles"]) & profiles.keys()
     top = ("cc.fable", "cx.astra", "ag.hydrogen")  # one top seat per family
-    assert {profiles[name]["use_for"] for name in top} == {"final check before a release or merge, one seat"}
+    assert {name for name, profile in profiles.items() if profile.get("top_tier")} == set(top)
     assert all("routine work" in profiles[name]["avoid_for"] for name in top)
-    assert "final verification" not in profiles["cc.deepthink"]["use_for"]
+    neon = profiles["ag.neon"]
+    assert "hard read-only review" in neon["use_for"] and neon["model"] == "gemini-4-neon-high"
+    assert "pairing with another Neon seat" in neon["avoid_for"]
+    assert profiles["ag.effort"]["model"] == "gemini-4-hydrogen-medium"
+    assert "237 asks, OK 94%, P50 1m54s" in neon["traits"]
+    assert profiles["ag.deepthink"]["pools"] == neon["pools"] == ["G-5H", "G-7D"]
+    assert "design review" in profiles["cc.deepthink"]["use_for"] and not profiles["cc.deepthink"].get("top_tier")
     assert "code writing" in profiles["cx.standard"]["avoid_for"]
-
-
-def test_neon_high_is_retired_and_gemini_review_has_two_distinct_models(monkeypatch):
-    from peerhub.extensions.adapters.profiles import resolve_model_pools, resolve_profile
-
-    workspace = Path(__file__).resolve().parents[3] / "docs"
-    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(workspace))
-    retired = ".".join(("ag", "neon"))  # The active-file guard rejects the literal retired profile ID.
-    assert retired in PACKAGED["retired_profiles"]
-    with pytest.raises(ValueError, match="unknown model profile"):
-        resolve_profile("ag", retired, workspace)
-    assert resolve_model_pools("gemini-4-neon-high", workspace) == ["G-5H", "G-7D"]
-    hard = PACKAGED["profiles"]["ag.deepthink"]
-    lower = PACKAGED["profiles"]["ag.effort"]
-    assert (hard["model"], lower["model"]) == ("gemini-4-hydrogen-medium", "gemini-4-neon-medium")
-    assert hard["pools"] == lower["pools"] == ["G-5H", "G-7D"]
-    assert "lower-cost read-only review" in lower["use_for"]
 
 
 def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
     profiles, exact = PACKAGED["profiles"], PACKAGED["exact_model_pools"]
     note = Path("docs/model-profiles/live-check-2026-12-02.md").read_text(encoding="utf-8")
     assert "## 3P catalog" in note and "100% OK" in note
-    for name, model in (("ag.sonnet", "claude-sonnet-5-5-medium"), ("ag.opus", "claude-opus-5-5-high")):
+    for name, model in (("ag.sonnet", "claude-sonnet-5-5-medium"), ("ag.opus", "claude-opus-5-5-medium")):
         card = profiles[name]
         assert (card["selection_mode"], card["model"]) == ("pinned", model)
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
@@ -83,7 +72,8 @@ def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
     assert "review and vote seat on the 3P pool" in profiles["ag.sonnet"]["use_for"]
     assert "same batch as a cc seat" in profiles["ag.sonnet"]["avoid_for"]
     assert "hard read-only review on the 3P pool" in profiles["ag.opus"]["use_for"]
-    assert "not a top tier" in profiles["ag.opus"]["use_for"] and "the final check" in profiles["ag.opus"]["avoid_for"]
+    assert not profiles["ag.opus"].get("top_tier") and "routine work" in profiles["ag.opus"]["avoid_for"]
+    assert "pairing with a cc Opus seat" in profiles["ag.opus"]["avoid_for"]
 
 
 def test_codex_evidence_names_the_benchmarked_models_and_the_timeout():

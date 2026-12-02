@@ -956,7 +956,7 @@ def test_capacity_short_codes_profiles_and_staleness(quota_visual_frame):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
     from peerhub.cli.lessons import lookup_lessons
     quota_visual_frame["groups"]["peers"] = {"data": {"peers": [
-        {"peer_id": "ag", "profile": {"name": "ag.deepthink", "pools": ["P-8H"]}}],
+        {"peer_id": "ag", "profile": {"name": "ag.neon", "pools": ["P-8H"]}}],
         "facts_report": {"status": "needs_recheck", "reasons": ["ag: version_drift", "cc: version_drift", "cx: version_drift"]}}}
     quota_visual_frame["selected_groups"].append("peers")
     quota_visual_frame["groups"]["capacity"]["data"]["observations"][-3]["age_seconds"] = 8 * 86400

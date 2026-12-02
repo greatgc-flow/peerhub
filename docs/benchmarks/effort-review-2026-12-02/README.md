@@ -70,9 +70,9 @@ moves `updated_ms` backwards, reported by four runs at different efforts) looks 
 seed. Stage 1 alone was insufficient for an effort change under the decision rule. Higher effort cost 1.5–4× the time
 with no recall gain on modules of this size.
 
-Neon High used 2.2× the output tokens of Neon Medium. Both found all 18 seeded defects
-and scored 100. The owner retired the Neon High profile on 2026-12-02 and kept Neon
-Medium for lower-cost review and Hydrogen Medium for hard Gemini review.
+Neon High used 2.2× Neon Medium's output tokens. Both found all 18 seeded defects and scored
+100. The packaged profiles keep both review settings. Hydrogen Medium also found 18/18
+and scored 100 in stage 1. [Current bindings](../../model-profiles/live-check-2026-12-02.md#packaged-binding-evidence)
 
 The owner set `cc.deepthink` to Opus 5.5 medium as a qualitative choice on 2026-12-02. Stage 1
 medium and high found all 18 defects and averaged scores of 93.0 and 93.3 at 1.52k and 1.85k
@@ -80,10 +80,10 @@ output tokens per review. Shen et al. found Opus 5.5 medium non-inferior to high
 acceptance within a 15-percentage-point margin across their patch reviews, with a 20% lower
 cost. [Shen et al., arXiv:2611.33639](https://arxiv.org/abs/2611.33639)
 
-**Next (stage 2):** a harder task set: larger modules (500+ lines), defects that need cross-function reasoning, more
+**Stage 2 proposal:** a harder task set: larger modules (500+ lines), defects that need cross-function reasoning, more
 decoys, the out-of-key findings above adjudicated into the key, and duplicates on a matched defect not counted as
-false. Pairs limited to the decisions at stake: Sonnet medium vs high (cc.effort), Sol high vs xhigh (cx.deepthink),
-Opus high vs xhigh (cc.deepthink), Hydrogen medium vs high (ag.deepthink).
+false. The original proposal paired Sonnet medium and high, Sol high and xhigh, Opus high and xhigh, and
+Hydrogen medium and high.
 
 ### Stage 2 design (2026-12-02): why and how
 
@@ -134,13 +134,13 @@ each of three effort settings, for 36 reviews. A blind cross-family semantic jud
 | high | 40 | 3.0k | 0.58 | 5.1 |
 | xhigh | 40 | 5.5k | 0.58 | 5.0 |
 
-The owner set the packaged `cx.deepthink` effort to `high` on 2026-12-02. Use `--effort xhigh` only after a verified
-miss at `high`. Every setting found every seeded defect, so the pilot could not distinguish recall. The full run with
+The owner set `cx.effort` to medium and kept the `cx.deepthink` override at high on 2026-12-02. Use `--effort xhigh`
+after a verified miss at high. Every setting found every seeded defect, so the pilot could not distinguish recall. The full run with
 harder packages is planned after the quota reset. [#551](https://github.com/greatgc-flow/peerhub/issues/551)
 
 ## Earlier evidence for the packaged efforts
 
 - Claude Code recorded Sonnet, Opus and Fable high runs in the [hard benchmark](../profiles-hard-2026-11-10/runs/results.txt) and [regex benchmark](../profiles-top-2026-11-10/runs/results.txt). The [December 1 live check](../../model-profiles/live-check-2026-12-01.md) records acceptance of the effort flag. The answering model is visible in `modelUsage`. The reasoning budget is unverified.
-- Codex completed turns at the packaged settings in the [December 2 live check](../../model-profiles/live-check-2026-12-02.md). GPT-6.2 Astra at ultra [timed out on one probe](../../model-profiles/live-check-2026-12-01.md). The published [November 8 comparisons](../profiles-2026-11-08.md) used earlier bindings.
+- The [December 2 live check](../../model-profiles/live-check-2026-12-02.md) records the initial Codex probes and the lead's PONGs for Sol medium and Astra medium. GPT-6.2 Astra at ultra [timed out on one probe](../../model-profiles/live-check-2026-12-01.md). The published [November 8 comparisons](../profiles-2026-11-08.md) used earlier bindings.
 - The [hard benchmark](../profiles-hard-2026-11-10/runs/results.txt) records Neon Medium at 98/100 and High at 100/100, and Hydrogen Medium at 98/100 in 58 seconds and High at 100/100. Hydrogen High's [top regex run](../profiles-top-2026-11-10/runs/results.txt) scored 18/115. These samples cover the indicated tasks and bindings.
-- The ag Claude Sonnet Medium and Opus High choices remain unmeasured. The [December 2 catalog](../../model-profiles/live-check-2026-12-02.md#3p-catalog-claude-through-agy) lists both settings and records the 3P quota block.
+- The ag Claude Sonnet Medium and Opus Medium choices remain unmeasured. The [December 2 catalog](../../model-profiles/live-check-2026-12-02.md#3p-catalog-claude-through-agy) lists both settings and records the 3P quota block.

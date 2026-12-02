@@ -4,7 +4,7 @@ Status: implemented in PRs #460-#468 (scored in scoring/s1.md to s5.md)
 
 MARGIN amendment status: implemented in lane K (PR number pending).
 
-Three independent seats (cx.astra, Neon High, and the former Argon seat) signed the decision in round 9. The implementation order is at the end. See the archived [debate rounds](../history/design/monitor-pace-health-2026-11-23/rounds/) and [scoring rounds](../history/design/monitor-pace-health-2026-11-23/scoring/).
+Three independent peers (cx.astra, ag.neon, the former Argon seat) signed the decision in round 9. The implementation order is at the end. See the archived [debate rounds](../history/design/monitor-pace-health-2026-11-23/rounds/) and [scoring rounds](../history/design/monitor-pace-health-2026-11-23/scoring/).
 
 Owner questions answered: even burn missing (M3), remaining quota vs pace health (M1), a target pace per quota (M2), time to exhaustion in d/h (M4), family/profile labels from one source (M5), faster RUNNING (M6), the lost Guide help (M7), clickable details (M8), other status and risk facts (M9), and AIs mistaking whose process they see (M10). Everything applies to the compact and the `--expand` monitor alike; `peerhub diag --plan` (the AI view) is covered by C1 and the AI SURFACE section.
 
@@ -55,9 +55,9 @@ Decision: the cell `EXH/RESET` shows both durations with one formatter, the fore
 Tests: exhaustion exactly at the reset (no `!`), before it (`!`), guarded after a reset, stale zero.
 
 ## M5 Family and profile labels from one source
-Purpose (owner Q5): see the configured profiles where their pool is shown. Evidence: F4. Reason: appending the profile IDs from `list_profiles` reuses the source the plan already uses; moving the family text into TOML or replacing FAMILY were rejected (a second source, or a breaking change).
+Purpose (owner Q5): see ag.neon and its siblings where the pool is shown. Evidence: F4. Reason: appending the profile IDs from `list_profiles` reuses the source the plan already uses; moving the family text into TOML or replacing FAMILY were rejected (a second source, or a breaking change).
 Decision: the FAMILY cell keeps its family label from its current single source and appends `<family>: p1,p2` (`+N` when the width requires); the same cell in both modes; the child note stays.
-Tests: a configured Gemini profile appears under G-7D in compact and expand; a new profile file changes the cell without a code change.
+Tests: ag.neon appears under G-7D in compact and expand; a new profile file changes the cell without a code change.
 
 ## M6 Faster RUNNING
 Purpose (owner Q6): a short ask can start and finish between two 60-second reads. Evidence: F5. Reason: RUNNING is a local store read, so a 5-second read costs no provider call; a new flag and a faster whole-screen cadence were rejected.

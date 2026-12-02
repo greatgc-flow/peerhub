@@ -349,7 +349,7 @@ def test_cli_actions_parser_overflow_and_no_probe(store, capsys, monkeypatch):
     text = format_readiness(rep)
     assert "PROFILE POOLS STATE LAST NEXT" in text
     # Packaged profiles fit; JSON has no size promise.
-    assert "ag.hydrogen" in text and "+1 profiles" not in text
+    assert "ag.neon" in text and "+1 profiles" not in text
     assert len(text.split()) < 200
     from peerhub.extensions.diag_readiness import READINESS_ROWS
 

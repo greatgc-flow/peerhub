@@ -24,6 +24,7 @@ from tests.communication.adapters.test_t1_adapters import drain, rec
 SLOT_A = "0123456789abcdef"
 SLOT_B = "fedcba9876543210"
 PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_")
+CALLER_MARKERS = {"PEERHUB_PEER", "PEERHUB_STREAM"}
 
 
 @pytest.fixture
@@ -46,6 +47,8 @@ def parent_env(tmp_path, monkeypatch):
                 "CLAUDE_CODE_SWITCH": "parent-switch",
                 "OPENAI_MODEL": "parent-model",
                 "CODEX_PROFILE": "parent-profile",
+                "PEERHUB_PEER": "ag",
+                "PEERHUB_STREAM": "parent-stream",
                 "UNRELATED_SETTING": "keep-me"})
     monkeypatch.setattr(cli_runtime.os, "environ", env)
     return env
@@ -119,7 +122,7 @@ def test_scrubbed_env_disclosure_parent_unchanged_and_sanitized(tmp_path, parent
     child = target._env
     assert child[root_var] == str(root)
     removed = {name for name in before if name.upper().startswith(PREFIXES) and name.upper() != root_var}
-    expected = {name: value for name, value in before.items() if name not in removed}
+    expected = {name: value for name, value in before.items() if name not in removed | CALLER_MARKERS}
     expected[root_var] = str(root)
     expected["FAKE_MODE"] = "ok"
     expected.update(SPECS[kind].launch_env)  # R-cli-no-self-update
@@ -141,7 +144,8 @@ def test_scrubbed_env_disclosure_parent_unchanged_and_sanitized(tmp_path, parent
 def test_unbound_environment_golden(tmp_path, parent_env, kind):
     before = dict(parent_env)
     target = CliRuntimeTarget(kind, tmp_path, env_extra={"OPENAI_API_KEY": "explicit-override", "NEW": "extra"})
-    assert target._env == {**before, "OPENAI_API_KEY": "explicit-override", "NEW": "extra", **SPECS[kind].launch_env}
+    expected = {name: value for name, value in before.items() if name not in CALLER_MARKERS}
+    assert target._env == {**expected, "OPENAI_API_KEY": "explicit-override", "NEW": "extra", **SPECS[kind].launch_env}
     assert parent_env == before
 
 

@@ -51,15 +51,23 @@ by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for w
 |---|---|---|---|
 | Analysis | Facts with sources, scope, risks, the open questions | `deepthink` of the family with most quota left | the decision is large or contested: one top-tier seat |
 | Design | Alternatives compared, one decision with its reasons | `deepthink` plus one seat of another family | two objections on the same mechanism: a top-tier seat or a new approach |
-| Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`) | repeated failure on the same step: `deepthink` |
+| Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`); `standard` for a mechanical edit | repeated failure on the same step: `deepthink` |
 | Test | Regressions and edge cases found; the lead runs the full suite | `effort` | — |
-| Review | Independent defects found in the diff | the design stage's tier, another family; two seats of different families for a release | the final check before a release or merge: one top-tier seat |
+| Review | Independent defects found in the diff | the design stage's usual tier, another family; two seats of different families for a release | the usual tier is insufficient for a hard review: one top-tier seat |
 
-Review uses the **same tier as the design** (a weaker reviewer misses design intent and deep defects) but **another
-family or model** (one model shares its own blind spots: two runs of the same configuration repeat only 57-63% of their
+A follow-up keeps its stream only at the stage's tier: a mechanical edit (wording, cards, renames, recorded results)
+goes to a fresh `effort` or `standard` lane with a brief card, even when a `deepthink` stream already holds the
+context (owner, 2026-12-02). Session reuse never justifies a higher tier.
+
+Review starts at the **design stage's usual tier** and uses **another model family**. A weaker reviewer can miss
+design intent and deep defects. One model shares its own blind spots (two runs of the same configuration repeat only 57-63% of their
 findings, and pooling reviews raises F1, see [the effort benchmark](benchmarks/effort-review-2026-12-02/README.md)).
 The design seat may check its own result for conformance to the design by resuming its stream (cheap, context kept),
 but that check never replaces the independent review.
+
+Top-tier seats are opt-in. When the usual tier falls short on hard analysis, design or review, use at most one
+top-tier seat within that stage. For a release, the two stage reviews of the change must average at least 80 and
+find no functional defects. [Release requirements](../CONTRIBUTING.md#release-lessons)
 
 Check eligible profile cards for task fit. Use `profile stats --class` to compare the cost of deeper effort on similar work.
 Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's
@@ -168,8 +176,8 @@ downstream benchmarks, 2026-11-28:
 
 - Short cross-family votes with the text inline: fast standard profiles answered as well as the strongest seats, at
   a fraction of the time. Strong reasoning profiles spent minutes and hidden output on the same answer.
-- Rule judgment and design: a strong general profile was the only one that read context beyond the rule text. Keep
-  the strongest seats for hard design and final verification.
+- Rule judgment and design: a strong general profile was the only one that read context beyond the rule text. Use
+  a top-tier seat for hard analysis, design or review when the stage's usual tier falls short.
 
 `peerhub profile list` shows each profile's card, and `peerhub explain <profile>` shows its evidence.
 

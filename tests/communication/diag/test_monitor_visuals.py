@@ -14,7 +14,7 @@ from peerhub.cli.quota_format import BAR_CELLS, EIGHTHS, format_left_percent, qu
 from tests.communication.diag.test_monitor_plain_golden import empty_payload, full_payload
 
 USABLE = [dict(profile="cx.effort", n=52, usable=51, failed=1, open=0, usable_pct=51 / 52 * 100, input_per_usable=1_900_000),
-          dict(profile="ag.effort", n=30, usable=28, failed=2, open=0, usable_pct=28 / 30 * 100, input_per_usable=25_400)]
+          dict(profile="ag.neon", n=30, usable=28, failed=2, open=0, usable_pct=28 / 30 * 100, input_per_usable=25_400)]
 
 
 @pytest.mark.parametrize("expand", [False, True])
@@ -107,7 +107,7 @@ def test_both_views_show_the_usable_line_under_recent() -> None:
         payload["_usable_rows"] = deepcopy(USABLE)
         lines = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=expand).splitlines()
         recent = next(index for index, line in enumerate(lines) if line.startswith("RECENT"))
-        assert lines[recent + 1] == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.effort 93% 2/30 25k", expand
+        assert lines[recent + 1] == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k", expand
         assert not any(line.startswith("usable 24h") for line in
                        render_grouped_frame(deepcopy(make()), view="plain", unicode=False, width=120,
                                             expand=expand).splitlines())  # no rows, no line
