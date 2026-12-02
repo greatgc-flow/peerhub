@@ -4,6 +4,7 @@ Each durable product requirement names the regression test that pins it. A fix i
 
 | ID | requirement | test |
 | --- | --- | --- |
+| R-monitor-restart-history-work | Monitor early-restart detection pairs recent quota captures with at most one preceding capture per source and avoids a per-capture rescan of pool history. | `tests/communication/diag/test_quota_restarts.py::test_monitor_early_restart_does_not_rescan_history_per_capture` |
 | R1 | The monitor's first line stays on screen at 118×37 in compact and expand. | `tests/communication/diag/test_monitor_recent_layout.py::test_heights_stay_within_the_bound_and_keep_the_top` |
 | R2 | Compact and expand hide n/a pools by default. | `tests/communication/diag/test_monitor_na_hidden_400.py::test_pool_visibility_by_layout` |
 | R3 | Compact and expand share section order. | `tests/communication/diag/test_monitor_section_order.py::test_full_frame_section_order` |

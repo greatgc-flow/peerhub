@@ -389,10 +389,8 @@ def universal_json_effect(e, command):
         session_inspection_effect(proxy, "show" if command.endswith("show") else "list", "--json")
     elif root == "profile":
         action = prefix[1] if len(prefix) == 2 else "list"
-        argv = ["profile", action] + (["cx.standard"] if action == "show" else [])
-        from unittest.mock import patch
-        with patch("peerhub.extensions.profile_stats.installed_models", return_value=None):
-            result = machine(e.tmp / "unused.db", *argv)
+        argv = ["profile", action, *{"show": ["cx.standard"], "check": ["--offline"]}.get(action, [])]
+        result = machine(e.tmp / "unused.db", *argv)
         assert result["schema_version"] == "1.0"
     elif root == "outcome":
         db, ask_id = _outcome_ask(e)

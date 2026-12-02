@@ -823,8 +823,27 @@ EFFECT["profile show profile"] = lambda e: profile_effect(e, "show", "profile")
 def profile_store_workspace_effect(e, command, option):
     workspace = e.tmp / f"profiles-{command}"
     workspace.mkdir(exist_ok=True)
-    result = e.j(e.fresh(), "profile", command, option, str(workspace), "--json")
+    flags = ["--offline"] if command == "check" else []
+    result = e.j(e.fresh(), "profile", command, option, str(workspace), *flags)
     assert result["workspace"] == str(workspace)
+
+
+def profile_check_offline_effect(e):
+    db = e.tmp / "unused-profile.db"
+    argv = ("profile", "check", "--workspace", str(e.tmp))
+    with patch.dict(os.environ, {"PEERHUB_CONFIG_HOME": str(e.tmp)}), \
+            patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({}, "test unavailable")) as catalog, \
+            patch("peerhub.extensions.profile_stats._installed_version", return_value=(None, "test unavailable")) as version:
+        online = e.j(db, *argv)
+        assert catalog.called and version.called
+        catalog.reset_mock()
+        version.reset_mock()
+        offline = e.j(db, *argv, "--offline")
+        catalog.assert_not_called()
+        version.assert_not_called()
+    for key in ("catalog_failures", "version_failures"):
+        assert set(online[key].values()) == {"test unavailable"}
+        assert offline[key] == dict.fromkeys(online[key], "offline")
 
 
 def running_option_effect(e, option):
@@ -835,6 +854,7 @@ def running_option_effect(e, option):
 
 EFFECT.update({f"profile {command} {option}": (lambda e, command=command, option=option: profile_store_workspace_effect(e, command, option))
                for command in ("stats", "check") for option in WORKSPACE_OPTIONS})
+EFFECT["profile check --offline"] = profile_check_offline_effect
 EFFECT.update({"diag running --peer": lambda e: running_option_effect(e, "--peer"),
                "diag running --limit": lambda e: running_option_effect(e, "--limit")})
 EFFECT.update({f"session list {option}": (lambda e, option=option: session_inspection_effect(e, "list", option))

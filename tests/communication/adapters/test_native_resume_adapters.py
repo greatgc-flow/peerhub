@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.ag import AgSpec
@@ -217,12 +217,22 @@ def test_binding_includes_canonical_cwd_and_writable_and_version(tmp_path, kind)
 
 
 @pytest.mark.parametrize("kind", ["cc", "cx", "ag"])
-def test_resume_capability_is_static_and_controls_remain_unsupported(kind, tmp_path, monkeypatch):
-    adapter = CliRuntimeTarget(kind, tmp_path)
-    monkeypatch.setattr(adapter, "_run", lambda args, timeout: ProcessResult(
-        123, 0, f"CLI 1.2.3 {SPECS[kind].resume_flag}".encode(), b"", False, False, 0.1))
-    caps = adapter.discover()["capabilities"]
-    assert caps["resume"]["status"] == "supported"
-    assert caps["resume"]["cli_status"] == "supported"
+def test_resume_capability_is_static_and_controls_remain_unsupported(kind, monkeypatch):
+    adapter = CliRuntimeTarget(kind, Path.cwd(), command=["fake-cli"])
+    monkeypatch.setattr(common, "command_identity", lambda *_: None)
+
+    def probe(_base, args, **_kwargs):
+        if args == ["--version"]:
+            stdout = b"CLI 1.2.3"
+        else:
+            assert args == ["--help"]
+            stdout = f"usage: fake-cli {resume_option}".encode()
+        return ProcessResult(123, 0, stdout, b"", False, False, 0.1)
+
+    monkeypatch.setattr(common, "probe_cli", probe)
     assert not adapter.supports_interrupt and not adapter.supports_steer
-    assert caps["interrupt"]["status"] == caps["steer"]["status"] == "unsupported"
+    for resume_option, cli_support in ((SPECS[kind].resume_flag, "supported"), ("", "unsupported")):
+        caps = adapter.discover()["capabilities"]
+        assert caps["resume"]["status"] == "supported"
+        assert caps["resume"]["cli_status"] == cli_support
+        assert caps["interrupt"]["status"] == caps["steer"]["status"] == "unsupported"

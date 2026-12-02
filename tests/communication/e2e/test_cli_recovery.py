@@ -428,6 +428,12 @@ def _standalone_validation_error_codes() -> set[str]:
             check(["--db", db, *argv], expected)
         check(["--db", missing, "peer", "list"], "store_missing")
         assert not Path(missing).exists()
+
+        # A confirmed CLI version mismatch reaches the profile check error renderer.
+        with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({}, "test unavailable")), \
+                patch("peerhub.extensions.profile_stats._installed_version", return_value=("0.0.1", None)):
+            check(["--db", db, "profile", "check", "--workspace", scratch], "profile_check_failed")
+
         config = Path(scratch) / ".peerhub" / "config" / "models.toml"
         config.parent.mkdir(parents=True)
         config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")

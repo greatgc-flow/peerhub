@@ -8,6 +8,9 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Keep monitor snapshots responsive on large stores by looking up one predecessor per quota source for early-restart detection (#546).
+- Update native resume and account isolation tests for the current discovery probe and per-turn launch switches.
+- Cover the `profile check` failure code, clean summary and `--offline` behavior in the CLI contract tests.
 - Add the profile change checklist and package gates for binding evidence, final-check seats, pools, retirements and seat diversity. `profile check` reports CLI version drift, effort support and fallbacks, exits 1 on confirmed failures and supports `--offline`.
 - Share provider `--version` results across processes by executable identity and wait five minutes before retrying a timed-out version probe.
 - Apply per-turn CLI switches to asks and model pings. Claude Code disables background tasks (#545), auto memory, configured MCP connectors and slash commands. Codex disables apps, plugins, browser use, computer use, image generation and tool suggestions. Antigravity disables slash-command expansion on both transports.

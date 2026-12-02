@@ -162,6 +162,35 @@ def test_observed_restarts_match_plan_dashboard_and_both_monitor_views(store, cr
     assert "restarted early" not in render_grouped_frame(frame, view="plain", width=110)
 
 
+def test_monitor_early_restart_does_not_rescan_history_per_capture(store):
+    conn, _ = store
+    now = REDEEMED + EARLY_RESTART_VISIBLE_SECONDS - 10
+    cutoff = now - EARLY_RESTART_VISIBLE_SECONDS
+    for index in range(2_000):
+        captured(conn, cutoff - index - 1, start=PRIOR_START - WEEK, left=.5,
+                 source=SOURCE if index % 2 == 0 else "other-source")
+    # Use the highest capture sequence when predecessors share a timestamp at the cutoff.
+    captured(conn, cutoff, start=PRIOR_START - WEEK, left=.5)
+    captured(conn, cutoff, start=PRIOR_START, left=.5)
+    captured(conn, REDEEMED, start=REDEEMED, left=.9)
+
+    ticks = 0
+
+    def limit_sql_work():
+        nonlocal ticks
+        ticks += 1
+        return int(ticks >= 200)
+
+    # Allow 200,000 VM instructions for the capacity statement, independent of wall time.
+    conn.set_progress_handler(limit_sql_work, 1_000)
+    try:
+        frame = monitor(conn, now)
+    finally:
+        conn.set_progress_handler(None, 0)
+    restart, = frame["groups"]["capacity"]["data"]["early_restarts"]
+    assert (restart["restarted_at"], restart["previous_resets_at"]) == (REDEEMED, PRIOR_START + WEEK)
+
+
 def test_plan_reports_unknown_without_credit_data_for_the_selected_family(store):
     conn, diag = store
     captured(conn, REDEEMED, start=PRIOR_START, left=.74, peer="worker")

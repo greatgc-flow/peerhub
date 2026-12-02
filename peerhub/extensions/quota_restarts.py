@@ -51,15 +51,19 @@ def early_restart_sql(peer: str, pool: str) -> str:
     tolerance = EARLY_RESTART_TOLERANCE_SECONDS
     probe_us = RESTART_PROBE_ORDER_TOLERANCE_SECONDS * _US_PER_SECOND
 
+    # Select a predecessor per source before looking up the row. Filtering rows
+    # with IN would rebuild the source list per row when peer and pool are correlated.
     return f"""
         WITH captures AS (
             SELECT * FROM observations WHERE {scope}
             AND effective_at_us > :restart_after_us AND effective_at_us <= :restart_read_us
             UNION ALL
-            SELECT * FROM observations WHERE {scope} AND capture_seq IN (
-                SELECT (SELECT capture_seq FROM observations WHERE {scope} AND source=sources.source
-                        AND effective_at_us <= :restart_after_us ORDER BY effective_at_us DESC, capture_seq DESC LIMIT 1)
-                FROM (SELECT DISTINCT source FROM observations WHERE {scope}) AS sources
+            SELECT prior.*
+            FROM (SELECT DISTINCT source FROM observations WHERE {scope}
+                  AND effective_at_us <= :restart_after_us) AS sources
+            CROSS JOIN observations AS prior ON prior.capture_seq = (
+                SELECT capture_seq FROM observations WHERE {scope} AND source=sources.source
+                AND effective_at_us <= :restart_after_us ORDER BY effective_at_us DESC, capture_seq DESC LIMIT 1
             )
         ), windows AS (
             SELECT source, effective_at_us, capture_seq, payload_json,
