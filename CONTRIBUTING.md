@@ -5,7 +5,7 @@ multiple AI peers.
 
 ## Development setup
 
-peerhub requires Python 3.11–3.15. Clone the repository, then install its
+Use Windows with Python 3.14 or 3.15. Clone the repository, then install its
 development dependencies with the editable install documented in the
 [README setup section](README.md#develop-from-this-checkout):
 
@@ -44,10 +44,11 @@ serial reference command. CI runs the full deterministic suites with xdist
 and runs the latency checks separately. If a test is flaky under parallelism,
 rerun it serially before treating it as a bug.
 
-On pull requests, Windows runs the platform-sensitive inventory for routine
-changes, including workflow edits. Changes to Windows execution or suite
-selection run the full Windows suite. Prose-only pull requests skip the Windows
-platform suite.
+Code and requirements registry changes run the full deterministic suite, the
+reviewed platform-sensitive inventory and the serial latency checks on Windows
+with Python 3.14. Python 3.15 has an installed-package smoke check. Prose-only
+pull requests skip the full suite. The [platform support decision](docs/design/windows-python-support.md)
+records the temporary scope and restoration criteria.
 
 ## Quota forecast backtesting
 
@@ -194,16 +195,16 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
    For a topic branch before opening its PR, ordinary hosted CI can be
    started directly with `gh workflow run ci.yml --ref <branch>`; ordinary
    branch pushes do not trigger `ci.yml`.
-   A full-matrix job (seen on Windows with Python 3.11) can reach the
-   60 minute limit of `full-matrix`; it is cancelled, which fails `ci-pass`.
+   A job that reaches the 60 minute `full-matrix` limit is cancelled, which
+   fails `ci-pass`.
    This is not a test failure: run `gh run rerun <RUN-ID> --failed`, which
    repeats only the failed and cancelled jobs, and wait for `ci-pass` again.
 2. A push that changes the package version on `main` runs candidate CI on
-   the pushed commit. Wait for `ci-pass` and all ten `full-matrix` cells to
+   the pushed commit. Wait for `ci-pass` and both Windows `full-matrix` cells to
    pass on the merged release SHA before publishing the draft. For recovery,
    dispatch `gh workflow run ci.yml --ref <candidate-ref> -f full_matrix=true`
    on a ref pinned to that SHA (`--ref main` while it is still the head of
-   `main`). The ten source reports must still be available and current when G5 runs.
+   `main`). Both source reports must still be available and current when G5 runs.
    To verify the reports before spending quota, download them with
    `gh run download <RUN-ID> --pattern "junit-g2-rc-matrix-*" --dir <REPORT-DIR>`
    and run `python -m tools.release_evidence --verify-ci-junit <REPORT-DIR> --verify-source-catalog --commit <HEAD-SHA> --release-policy docs/m1_impl/release-policy.json`.
@@ -300,14 +301,14 @@ Every monitor change must look and behave the same in compact and expand.
 
 Publishing the draft triggers `.github/workflows/publish.yml`. The `verify`
 job runs the traceability scan. The `candidate-ci` job selects a successful
-main-push or dispatched matrix for the candidate SHA and verifies all ten
+main-push or dispatched matrix for the candidate SHA and verifies both Windows
 reports, including G0/G1/G2 source catalog coverage. The candidate matrix
 also runs the G7 invariants and M2/M3 catalog tests. The serial monitor latency
-checks run on Python 3.11 on both OSes and are included in those cells' JUnit.
+checks run on Python 3.14 and are included in that cell's JUnit.
 After source verification, `live-validation` fetches the three G3 JUnit assets,
 and `build` produces and tests the wheel and sdist. The local evidence JSON is
-a fourth, informational asset. The ten-cell G4 matrix tests the exact built
-distributions on Ubuntu and Windows with Python 3.11–3.15. `release-evidence`
+a fourth, informational asset. The G4 matrix tests the exact built distributions
+on Windows with Python 3.14 and 3.15. `release-evidence`
 validates G3 and the digest-bound G4 reports, includes the verified source
 reports, and records `ci_run_url` in the evidence bundle.
 `publish` uses PyPI OIDC and runs only for a published release.

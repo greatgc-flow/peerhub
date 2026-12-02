@@ -15,8 +15,7 @@ SHA = "a" * 40
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={SHA}"
 JOBS = f"repos/{REPO}/actions/runs/42/attempts"
-CELLS = [(os_name, py) for os_name in ("ubuntu-latest", "windows-latest")
-         for py in ("3.11", "3.12", "3.13", "3.14", "3.15")]
+CELLS = [("windows-latest", "3.14"), ("windows-latest", "3.15")]
 
 
 def run(**fields):

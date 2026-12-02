@@ -4,7 +4,7 @@ A durable communication layer for collaborating AI peers. The Core owns only Pee
 
 ## Install
 
-Requires Python 3.11–3.15. Choose one:
+Supported on Windows with Python 3.14 or 3.15. Choose one:
 
 ```powershell
 pipx install peerhub
@@ -35,7 +35,7 @@ When something is missing, the ask ends before anything starts (`failed_not_star
 
 ## Develop from this checkout
 
-Requires Python 3.11–3.15.
+Supported on Windows with Python 3.14 or 3.15.
 
 ```powershell
 python -m pip install -e ".[dev]"
