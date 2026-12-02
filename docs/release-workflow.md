@@ -53,6 +53,8 @@ The lead records the base, head, labels, track, tier, classification reasons,
 changed requirement pins, main CI health and the checks due. A red or unknown
 main CI history since the last published tag requires the full local suite and
 the full local timing budget, even when the diff qualifies for a narrower tier.
+At release intake, list ready fixes on stalled draft PRs and record an explicit
+ship, split or defer decision for each.
 
 ## 3. Stages and timing
 
