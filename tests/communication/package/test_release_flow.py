@@ -242,18 +242,19 @@ class Fake:
                 pytest.fail(f"Unexpected git command {cmd}")
         return subprocess.CompletedProcess(cmd, 0, (out + "\n").encode())
 
-    def api(self, cmd, cwd):
+    def api(self, cmd, cwd, *, timeout=None):
         assert cwd == self.root
         assert cmd[2:4] == ["--hostname", "github.com"]
         base = f"repos/{REPO}/actions/runs/{RUN_ID}"
         if cmd[-1] == f"repos/{REPO}/releases" and cmd[4:6] == ["--method", "POST"]:
             assert cmd[6:-1] == ["-f", f"tag_name={TAG}", "-f", f"target_commitish={SHA}", "-f", f"name={TAG}",
-                                 "-F", "draft=true", "-F", f"body=@{self.evidence / 'notes.md'}"]
+                                 "-F", "draft=true", "-F", f"body=@{self.evidence / 'notes.md'}", "--include"]
             assert (self.evidence / "notes.md").read_bytes() == self.notes
             assert self.release is None
             self.initial_upload = True
             self.release = self.created_release | {"assets": []}
-            out = self.release
+            return subprocess.CompletedProcess(cmd, 0, b"HTTP/2.0 201 Created\r\n\r\n"
+                                               + json.dumps(self.release).encode())
         elif cmd[-1] == f"repos/{REPO}/releases":
             assert cmd[4:-1] == ["--paginate", "--slurp"]
             out = [[draft(tag="v1.2.2", is_draft=False, release_id=1)],
@@ -1485,3 +1486,304 @@ def test_interrupt_during_launch_still_stops_the_gate_and_releases_the_lock(fake
     assert fake.state()["live_status"] == "failed"
     assert not fake.lock_path.exists()
     assert PUBLISH not in output.out
+
+def prepared_proof(head=SHA):
+    return {
+        "head": head,
+        "checks": {name: {"head": head, "sha256": "c" * 64, "outcome": "passed"}
+                   for name in ("full-local-suite", "pyright", "full-review")},
+        "cli_approval": {"head": head, "baseline": OTHER_SHA, "fixture": "d" * 64, "capture": "e" * 64},
+        "reviews": [{"head": head, "family": family, "score": score, "functional_defects": []}
+                    for family, score in (("first", 78), ("second", 82))],
+        "writer_family": "writer",
+        "g3_opt_in": True,
+    }
+
+
+def test_prepare_binds_cli_reviews_and_g3():
+    from tools import release_cli_capture
+
+    capture = {name: "public help\n" for name in (*release_cli_capture.VARIANTS, "help")}
+    assert release_cli_capture.capture_digest(capture)
+    for output in ("", "Traceback (most recent call last):", "token=private-value"):
+        with pytest.raises(ValueError):
+            release_cli_capture.capture_digest(dict(capture, guide=output))
+    capture.pop("guide")
+    with pytest.raises(ValueError, match="variant"):
+        release_cli_capture.capture_digest(capture)
+
+    proof = prepared_proof()
+    first_review = dict(proof, reviews=proof["reviews"][:1])
+    release_flow.verify_preparation(first_review, SHA, OTHER_SHA, proof["cli_approval"], tier=3, g3=True)
+    with pytest.raises(release_flow.FlowError, match="two independent reviews"):
+        release_flow.verify_preparation(first_review, SHA, OTHER_SHA, proof["cli_approval"], tier=3)
+    release_flow.verify_preparation(proof, SHA, OTHER_SHA, proof["cli_approval"], tier=3, g3=True)
+    for key, value in (
+        ("cli_approval", dict(proof["cli_approval"], head=OTHER_SHA)),
+        ("reviews", [proof["reviews"][0], dict(proof["reviews"][1], family="first")]),
+        ("reviews", [proof["reviews"][0], dict(proof["reviews"][1], score=81)]),
+        ("reviews", [proof["reviews"][0], dict(proof["reviews"][1], functional_defects=["failure"])]),
+        ("g3_opt_in", False),
+        ("checks", {}),
+    ):
+        with pytest.raises(release_flow.FlowError):
+            release_flow.verify_preparation(dict(proof, **{key: value}), SHA, OTHER_SHA,
+                                            proof["cli_approval"], tier=3, g3=True)
+
+def test_cli_capture_real_help_and_offline_views():
+    from tools import release_cli_capture
+
+    output = release_cli_capture.capture_checkout(release_flow.ROOT)
+    assert "usage:" in output["help"]
+    assert "usage:" in output["help monitor abandon"]
+    assert json.loads(output["monitor-json"])
+    assert output["monitor-compact"] != output["monitor-expanded"]
+    assert output == release_cli_capture.capture_checkout(release_flow.ROOT)
+
+
+def test_prepare_reruns_on_merged_sha(monkeypatch):
+    from tools import release_cli_capture
+
+    proof = prepared_proof()
+    with pytest.raises(release_flow.FlowError, match="head"):
+        release_flow.verify_preparation(proof, OTHER_SHA, SHA, proof["cli_approval"], tier=3)
+    merged = prepared_proof(OTHER_SHA)
+    outputs = {name: "candidate output" for name in (*release_cli_capture.VARIANTS, "help")}
+    digest = release_cli_capture.capture_digest(outputs)
+    capture = {"head": OTHER_SHA, "baseline": SHA, "fixture": release_cli_capture.FIXTURE_DIGEST,
+               "capture": digest, "baseline_capture": digest, "before": outputs, "after": outputs}
+    merged["cli_approval"] = {key: capture[key] for key in ("head", "baseline", "fixture", "capture", "baseline_capture")}
+    with pytest.raises(release_flow.FlowError, match="review"):
+        release_flow.verify_preparation(dict(merged, reviews=proof["reviews"]), OTHER_SHA, SHA,
+                                        merged["cli_approval"], tier=3)
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = OTHER_SHA
+    monkeypatch.setattr(flow, "checkout", lambda: None)
+    monkeypatch.setattr(flow, "pr", lambda number: {"number": number, "merged": True, "merge_commit_sha": OTHER_SHA,
+                                                  "labels": []})
+    monkeypatch.setattr(flow, "check_pr", lambda *args, **kwargs: None)
+    monkeypatch.setattr(flow, "classify_head", lambda *args: {"base": SHA, "tier": 3})
+    monkeypatch.setattr(flow, "first_parent", lambda: "d" * 40)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda root, head: None)
+    records = {}
+    monkeypatch.setattr(flow, "update_prepared", records.__setitem__)
+    with pytest.raises(release_flow.FlowError, match="head"):
+        flow.prepare(proof, capture, 12)
+    assert not records
+    assert flow.prepare(merged, capture, 12)["path"] == "post_merge"
+    assert set(records) == {OTHER_SHA}
+
+
+def test_freeze_replaces_pr_and_bounds_retries(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    actions = []
+    monkeypatch.setattr(flow, "clear_freeze", lambda freeze: actions.append(("clear", freeze["number"])))
+    monkeypatch.setattr(flow, "write_atomic", lambda *args: None)
+    monkeypatch.setattr(flow, "gh", lambda *args: actions.append(args) or subprocess.CompletedProcess(args, 0, b""))
+    record = {"number": 1, "integration_base": SHA, "pr": 23, "pr_run": 24, "candidate_run": 25, "base_moves": []}
+    replacement = flow.invalidate_freeze(record, OTHER_SHA, "lost push race")
+    assert replacement["branch"] == f"rel/{VERSION}-ff2"
+    assert ("pr", "close", "23") in actions
+    assert ("run", "cancel", "24") in actions and ("run", "cancel", "25") in actions
+    assert flow.invalidate_freeze(replacement, SHA, "base moved")["path"] == "post_merge"
+    assert flow.invalidate_freeze(record, OTHER_SHA, "UI merge")["path"] == "post_merge"
+    assert actions.count(("clear", 1)) == 2
+    frozen = dict(record, pr=23)
+    monkeypatch.setattr(flow, "freeze_path", SimpleNamespace(read_bytes=lambda: json.dumps(frozen).encode()))
+    monkeypatch.setattr(flow, "prepared", lambda: {"pr": 23, "path": "pre_merge"})
+    bases = iter([SHA, OTHER_SHA])
+    # Use distinct bases and candidate head to simulate a non-fast-forward rejection.
+    flow.head = "e" * 40
+    monkeypatch.setattr(flow, "fetch_main", lambda: None)
+    monkeypatch.setattr(flow, "main_sha", lambda: next(bases))
+    monkeypatch.setattr(flow, "on_main", lambda: False)
+    monkeypatch.setattr(flow, "state_ci_run", lambda state: {"run_attempt": 1, "status": "completed", "conclusion": "success"})
+    monkeypatch.setattr(release_flow.release_ci, "verify_frozen_candidate", lambda *args, **kwargs: None)
+    def rejected_push(*args):
+        assert args == ("push", "origin", f"{flow.head}:refs/heads/main")
+        raise release_flow.FlowError("non-fast-forward")
+
+    monkeypatch.setattr(flow, "git", rejected_push)
+    state = release_flow.State(flow.head, RUN_ID, report_sha256={"result.xml": "f" * 64})
+    with pytest.raises(release_flow.FlowError, match="fast-forward push failed"):
+        flow.integrate(state)
+    assert actions.count(("run", "cancel", "25")) == 3
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_select_ci_stops_at_reuse_without_dispatching(monkeypatch, recover):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    monkeypatch.setattr(release_flow, "version_changed", lambda *a, **k: True)
+    monkeypatch.setattr(flow, "main_pushes", lambda: [{"id": RUN_ID, "run_attempt": 1, "status": "completed",
+                                                       "conclusion": "success"}])
+    monkeypatch.setattr(flow, "ci_run", lambda *a, **k: flow.main_pushes()[0])
+    monkeypatch.setattr(flow, "jobs", lambda *a: {"candidate-reuse": "success", "ci-pass": "success"})
+    ref = {"head": SHA, "run_id": RUN_ID + 1, "attempt": 1, "path": "pre_merge", "reports": {}}
+    monkeypatch.setattr(flow, "reusable_candidate", lambda: ref if recover else None)
+    monkeypatch.setattr(flow, "api", lambda *args: {"head_branch": "rel/1.2.3-ff1"})
+    monkeypatch.setattr(flow, "dispatch", lambda: pytest.fail("reuse must never dispatch"))
+    if recover:
+        assert flow.select_ci(None).ci_run_id == RUN_ID + 1
+    else:
+        with pytest.raises(release_flow.FlowError, match="reuse"):
+            flow.select_ci(None)
+
+
+def test_r17_holds_when_dispatch_races_main(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    main = iter([SHA, OTHER_SHA])
+    monkeypatch.setattr(flow, "fetch_main", lambda: None)
+    monkeypatch.setattr(flow, "git", lambda *a: next(main))
+    monkeypatch.setattr(flow, "gh", lambda *a: subprocess.CompletedProcess(a, 0, RUN_URL.encode()))
+    with pytest.raises(release_flow.FlowError, match="re-cut"):
+        flow.dispatch()
+
+
+def test_prepared_map_survives_interruption_and_later_cuts(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    rows = {}
+    interruption = True
+
+    def put(name, value):
+        nonlocal interruption
+        assert name == "PEERHUB_RELEASE_PREPARED"
+        rows.clear()
+        rows.update(value)
+        if interruption:
+            interruption = False
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(flow, "read_variable", lambda name: dict(rows))
+    monkeypatch.setattr(flow, "write_variable", put)
+    from threading import Lock
+    local_lock = Lock()
+    monkeypatch.setattr(flow, "prepared_lock", lambda: local_lock)
+    with pytest.raises(KeyboardInterrupt):
+        flow.update_prepared(SHA, {"version": VERSION})
+    heads = [digit * 40 for digit in "bcd"]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(lambda head: flow.update_prepared(head, {"version": VERSION}), heads))
+    assert rows[SHA] == {"version": VERSION}
+    assert set(rows) == {SHA, *heads}
+    flow.update_prepared(heads[-1], {"version": VERSION}, closed={heads[0]})
+    assert set(rows) == {SHA, *heads[1:]}
+    monkeypatch.setattr(flow, "write_variable", lambda name, value: None)
+    with pytest.raises(release_flow.FlowError, match="read back"):
+        flow.update_prepared("e" * 40, {"version": VERSION})
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_publish_stage_only_then_flip_once(monkeypatch, delayed):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    state = release_flow.State(SHA, RUN_ID, release_id=RELEASE_ID)
+    release = draft(names=())
+    events = []
+    raw = b"canonical receipt"
+    monkeypatch.setattr(flow, "release_by_id", lambda rid: release)
+    monkeypatch.setattr(flow, "publication_receipt", lambda state: raw)
+    monkeypatch.setattr(flow, "persist_receipt", lambda data: events.append("persist"))
+
+    def upload(rid, name):
+        events.append("upload")
+        release["assets"].append({"name": name, "id": 99, "state": "uploaded"})
+
+    def api_bytes(endpoint, *flags):
+        assert endpoint == "releases/assets/99"
+        return raw
+
+    def flip(endpoint, *flags):
+        assert endpoint == f"repos/{REPO}/releases/{RELEASE_ID}"
+        events.append("flip")
+        if not delayed:
+            release["draft"] = False
+        raise subprocess.TimeoutExpired("patch", 10)
+
+    monkeypatch.setattr(flow, "upload_asset", upload)
+    monkeypatch.setattr(flow, "api_bytes", api_bytes)
+    monkeypatch.setattr(flow, "api_request", flip)
+    monkeypatch.setattr(flow, "save_state", lambda state: None)
+    monkeypatch.setattr(flow, "check_publish_ancestry", lambda: None)
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    monkeypatch.setattr(flow, "verify_dry_run", lambda run, state: events.append("dry-run"))
+    monkeypatch.setattr(flow, "main_pushes", lambda: [{"status": "in_progress", "conclusion": None}])
+    flow.publish(state, stage_only=True)
+    assert events == ["persist", "upload"]
+    release["assets"].append(dict(release["assets"][0], id=100))
+    with pytest.raises(release_flow.FlowError, match="exactly one"):
+        flow.publish(state, stage_only=True)
+    release["assets"].pop()
+    monkeypatch.setattr(flow, "publication_receipt", lambda state: b"changed receipt")
+    with pytest.raises(release_flow.FlowError, match="bytes differ"):
+        flow.publish(state, stage_only=True)
+    monkeypatch.setattr(flow, "publication_receipt", lambda state: raw)
+    for push in ({"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}):
+        monkeypatch.setattr(flow, "main_pushes", lambda: [push])
+        with pytest.raises(release_flow.FlowError, match="main push"):
+            flow.publish(state, dry_run_id=51)
+    monkeypatch.setattr(flow, "main_pushes", lambda: [{"status": "completed", "conclusion": "success"}])
+    if delayed:
+        with pytest.raises(subprocess.TimeoutExpired):
+            flow.publish(state, dry_run_id=51)
+        with pytest.raises(release_flow.FlowError, match="uncertain flip"):
+            flow.publish(state, dry_run_id=51)
+        release["draft"] = False
+    else:
+        flow.publish(state, dry_run_id=51)
+    flow.publish(state, dry_run_id=51)
+    assert events.count("upload") == events.count("flip") == 1
+
+
+def test_candidate_report_binds_effective_merge_attempt(tmp_path):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    report = tmp_path / "g2-rc-matrix-windows-latest-py3.14.xml"
+    report.write_text(f"""<testsuites><testsuite><properties>
+        <property name="shard.commit" value="{SHA}" />
+        <property name="shard.run_id" value="{RUN_ID}" />
+        <property name="shard.attempt" value="1" />
+        <property name="shard.cell" value="windows-latest-py3.14" />
+        </properties></testsuite></testsuites>""", encoding="utf-8")
+    lane = "candidate-merge (windows-latest, 3.14)"
+    flow.check_report_provenance([report], RUN_ID, {lane: 1})
+    with pytest.raises(release_flow.FlowError, match="effective run, attempt or cell"):
+        flow.check_report_provenance([report], RUN_ID, {lane: 2})
+
+
+@pytest.mark.parametrize("status", [403, 422, None])
+def test_definitive_draft_rejection_allows_resume(monkeypatch, status):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    state = release_flow.State(SHA, RUN_ID)
+    persisted = []
+    monkeypatch.setattr(flow, "save_state", lambda row: persisted.append(row.create_sent))
+
+    def request(path, *flags):
+        if status is None:
+            raise subprocess.TimeoutExpired("create", 10)
+        return subprocess.CompletedProcess(("gh", "api"), 1, f"HTTP/2.0 {status} Rejected\r\n".encode(), b"denied")
+
+    flow.repo = REPO
+    flow.head = SHA
+    monkeypatch.setattr(flow, "api_request", request)
+    with pytest.raises((release_flow.FlowError, subprocess.TimeoutExpired)):
+        flow.create_draft(state, Path("notes.md"))
+    assert persisted == ([True] if status is None else [True, False])
+
+
+def test_timing_keeps_retries_and_wall_time():
+    events = [
+        {"stage": "candidate", "attempt": 1, "queued": 10, "started": 12, "finished": 20, "outcome": "cancelled"},
+        {"stage": "candidate", "attempt": 2, "queued": 20, "started": 24, "finished": 30, "outcome": "success"},
+        {"stage": "g3", "attempt": 1, "queued": 13, "started": 13, "finished": 26, "outcome": "success"},
+    ]
+    timing = release_flow.timing_report(events, classified=0, frozen=10, pypi=35)
+    assert [row["queue_seconds"] for row in timing["attempts"]] == [2, 4, 0]
+    assert [row["execution_seconds"] for row in timing["attempts"]] == [8, 6, 13]
+    assert timing["verify_wall_seconds"] == 20
+    assert timing["frozen_to_pypi_seconds"] == 25
+    assert timing["classify_to_pypi_seconds"] == 35
+
