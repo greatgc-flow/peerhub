@@ -475,12 +475,21 @@ class ReleaseFlow:
         if not require_ci:
             return
         tested = pr["head"]["sha"]
+        head_ref = pr["head"].get("ref")
         endpoint = f"{candidate_runs_endpoint(tested)}&event=pull_request"
         pages = self.api(endpoint, "--paginate", "--slurp")
+
+        def of_this_pr(run: dict[str, Any]) -> bool:
+            # GitHub empties a run's pull_requests once the PR merges; bind by head branch then.
+            pulls = run.get("pull_requests") or []
+            if pulls:
+                return any(pull["number"] == pr["number"] for pull in pulls)
+            return merged and isinstance(head_ref, str) and bool(head_ref) and run.get("head_branch") == head_ref
+
         runs = sorted((run for page in pages for run in page["workflow_runs"]
                        if run.get("event") == "pull_request" and run.get("head_sha") == tested
                        and run.get("path", "").partition("@")[0] == f".github/workflows/{WORKFLOW}"
-                       and any(pull["number"] == pr["number"] for pull in run.get("pull_requests", []))
+                       and of_this_pr(run)
                        and all((run.get(key) or {}).get("full_name", "").casefold() == self.repo.casefold()
                                for key in ("repository", "head_repository"))),
                       key=lambda run: run["id"], reverse=True)

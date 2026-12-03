@@ -1726,6 +1726,39 @@ def test_pr_gate_binds_to_the_pull_request_run(monkeypatch, outcome):
             flow.check_pr(pr, merged=False)
 
 
+@pytest.mark.parametrize("case", ["merged", "other-branch", "open-without-pulls"])
+def test_merged_pr_gate_binds_by_head_branch_when_github_drops_pull_requests(monkeypatch, case):
+    merge_sha = "c" * 40
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = merge_sha if case != "open-without-pulls" else SHA, REPO
+    merged = case != "open-without-pulls"
+    pr = {"number": 23, "state": "closed" if merged else "open", "merged": merged,
+          "merge_commit_sha": merge_sha if merged else None, "head": {"sha": SHA, "ref": "rel/0.30.5"}}
+    repository = {"full_name": REPO}
+    pr_run = {"id": RUN_ID, "run_attempt": 1, "event": "pull_request", "head_sha": SHA,
+              "head_branch": "other" if case == "other-branch" else "rel/0.30.5",
+              "path": ".github/workflows/ci.yml", "pull_requests": [],
+              "repository": repository, "head_repository": repository,
+              "status": "completed", "conclusion": "success"}
+
+    def api(endpoint, *flags):
+        if endpoint == candidate_runs_endpoint(SHA) + "&event=pull_request":
+            return [{"workflow_runs": [pr_run]}]
+        if endpoint == f"actions/runs/{RUN_ID}/attempts/1/jobs":
+            result = job("ci-pass", "success")
+            result["run_id"] = RUN_ID
+            return [{"jobs": [result]}]
+        assert endpoint == f"actions/runs/{RUN_ID}"
+        return pr_run
+
+    monkeypatch.setattr(flow, "api", api)
+    if case == "merged":
+        flow.check_pr(pr, merged=True)
+    else:
+        with pytest.raises(release_flow.FlowError, match="PR .*CI"):
+            flow.check_pr(pr, merged=merged)
+
+
 def reuse_push_record():
     return {"repository": REPO, "ref": "refs/heads/main", "before": OTHER_SHA, "after": SHA,
             "run_id": RUN_ID, "attempt": 2, "reuse_run_id": RUN_ID + 1, "reuse_run_attempt": 3}
