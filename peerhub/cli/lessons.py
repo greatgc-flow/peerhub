@@ -39,6 +39,10 @@ def load_lessons() -> list[Lesson]:
                 pool_states=POOL_STATE_LEGEND,
                 reset_pending=RESET_PENDING_NOTE,
             )
+        elif lesson["id"] == "orchestrator-check":
+            from peerhub.config_data.orchestrator_settings import render_orchestrator_settings
+
+            lesson["fix"] = lesson["fix"].format(settings=render_orchestrator_settings())
     return sorted(lessons, key=lambda lesson: lesson["id"])
 
 

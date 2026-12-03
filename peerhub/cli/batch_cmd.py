@@ -55,6 +55,8 @@ def register_batch_parser(subparsers: Subparsers) -> None:
     batch_run.add_argument("--dry-run", action="store_true", help="Validate the manifest and list the tasks without running them")
     batch_run.add_argument("--json", action="store_true")
     batch_run.add_argument("--responses", action="store_true", help="Include each completed task's reply text in the report")
+    batch_run.add_argument("--receipt-only", action="store_true",
+                           help="Print bounded receipts for at most eight tasks as compact JSON")
 
 
 def _batch_load_sample(db: str) -> dict[str, Any]:
@@ -90,7 +92,9 @@ def run_batch(args: argparse.Namespace) -> int:
     from functools import cache
 
     from peerhub.extensions import batch
+    from peerhub.extensions.adapters.common import assemble_brief
     from peerhub.extensions.adapters.profiles import DispatchConfigError
+    from peerhub.extensions.adapters.registry import SPECS
     from peerhub.extensions.ask import build_ask_target, open_ask_snapshot, provider_traits, read_batch_terminal, read_replay_counts
     from peerhub.extensions.dispatch_policy import DispatchExcluded, stale_pool_warning
     from peerhub.extensions.runtime_contract import PrespawnError
@@ -108,8 +112,15 @@ def run_batch(args: argparse.Namespace) -> int:
         return build_ask_target(kind, workspace, profile=profile, writable=writable)
 
     try:
+        if args.receipt_only and (args.dry_run or args.json or args.responses):
+            error_line("invalid_arguments", "--receipt-only requires execution and cannot be combined with other output options",
+                       "peerhub batch run --help")
+            return 2
         max_parallel = batch.check_max_parallel(args.max_parallel)
         tasks = _load_tasks(args, batch, db)
+        if args.receipt_only and len(tasks) > batch.RECEIPT_MAX_TASKS:
+            error_line("invalid_arguments", "--receipt-only supports at most eight tasks", "peerhub batch run --help")
+            return 2
         kinds: dict[str, str | None] = {}
         for task in tasks:
             try:
@@ -141,6 +152,9 @@ def run_batch(args: argparse.Namespace) -> int:
             kind = cast(str, kinds[task.peer])
             workspace = task.workspace or Path.cwd()
             try:
+                spec = SPECS.get(kind)
+                if task.role is not None:
+                    task = replace(task, prompt=assemble_brief(task.role, task.prompt, spec.brief_tools if spec else None))
                 tasks[index] = replace(task, timeout_policy=batch.task_timeouts(task, kind),
                                        silence_mode=getattr(provider_traits(kind), "silence_mode", None))
                 target = resolved_runtime(kind, str(workspace), task.profile, task.writable)
@@ -221,12 +235,16 @@ def run_batch(args: argparse.Namespace) -> int:
                 previous[signum] = signal.signal(signum, request_cancel)
             report = batch.run_batch(tasks, batch_id=args.batch_id, max_parallel=max_parallel,
                                      db=db, cancel=cancel, argv_builder=batch.default_argv_builder,
-                                     responses=args.responses, read_terminal=lambda task, stream, request: read_batch_terminal(
+                                     responses=args.responses, receipt_only=args.receipt_only,
+                                     read_terminal=lambda task, stream, request: read_batch_terminal(
                                          Path(db), task.peer, stream, request, task.prompt, task.task_class, *identities[task.task_id]))
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
-        print(json.dumps(report, indent=2, ensure_ascii=True) if args.json else batch.render_text(report))
+        if args.receipt_only:
+            print(batch.format_receipt(report["tasks"], batch_id=args.batch_id))
+        else:
+            print(json.dumps(report, indent=2, ensure_ascii=True) if args.json else batch.render_text(report))
         return batch.exit_code(report)
     except batch.ManifestError as exc:
         if args.json:

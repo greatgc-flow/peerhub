@@ -27,6 +27,12 @@ they do not claim new validation or publication evidence.
 - Give lead and hosted pytest runs unique temp roots outside the checkout, and confine the Windows REL-005 preflight's child collection to its fixture (#559).
 - Report lead-session worktree, branch and test-temp cleanup candidates with merge, status and liveness evidence (#559).
 - Start opted-in Tier 3 G3 after local checks and the first independent review, and retire `--ci-first` for 0.30.5 and later (#562).
+- Add the orchestrator self-check to the offline guide and setup, with packaged settings facts and version-aware lesson discovery (#574).
+- Add bounded ask and batch receipts with framed review evidence and exact stored reply locators (#574).
+- Surface measured last-turn input in stream health and warn before the next resume at 5 million input tokens (#574).
+- Assemble role-file briefs with tools advice from the resolved CLI adapter before dispatch (#574).
+- Require gate reviewers to name the violated invariant and pin each affected sibling with a negative test (#574).
+- Report unreadable Claude settings while preserving known permission findings from readable layers (#574).
 - Add compact, classified ask receipts, UTF-8 reply and brief files, cached quota preflight with an explicit probe override, timeout-only ag argv fallback and fenced recovery for dead ask wrappers (#572).
 - Give writable effort asks at least 1800 seconds under packaged policy, report a pre-timeout checkpoint, accept explicit test and doc scopes, and add a one-line `diag --plan --pick` (#573).
 - Hosted publish dry runs read draft release metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.

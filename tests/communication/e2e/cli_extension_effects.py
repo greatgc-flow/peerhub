@@ -116,6 +116,41 @@ def ask_final_only_effect(e):
                      "session": full["session"]["handle"]}
 
 
+def ask_receipt_only_effect(e):
+    db = e.fresh(False)
+    response = "VERDICT: AGREE\nSCORE: 90/100\nREPORT\nChecked.\nEND REPORT"
+    argv = ["ask", "cx", "prompt", "--stream", "receipt", "--request-id", "receipt-proof", "--class", "review"]
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("terminal", {"response": response}))
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", return_value=runtime), \
+         patch("peerhub.cli.monitor_refresh.refresh_dispatch_quota"):
+        for status in ("delivered", "recovered_terminal"):
+            code, out, _ = e.run(db, *argv, "--receipt-only")
+            assert code == 0 and len(out.splitlines()) == 1
+            row, = json.loads(out)["rows"]
+            assert row["status"] == status and row["report"] == "Checked."
+            stored, = e.j(db, "record", "read", "--stream", "receipt",
+                          "--after", str(row["response_position"] - 1), "--limit", "1")
+            assert stored["record_id"] == row["response_record_id"] and stored["body"] == response
+
+
+def batch_receipt_only_effect(e):
+    db = e.fresh()
+    code, out, err = e.run(db, "batch", "run", "unused.json", "--batch-id", "proof",
+                           "--max-parallel", "1", "--dry-run", "--receipt-only")
+    assert code == 2 and not out and "--receipt-only requires execution" in err
+
+
+def ask_role_file_effect(e):
+    db = e.fresh(False)
+    role, task = e.tmp / "role.md", e.tmp / "task.md"
+    role.write_text("Reviewer", encoding="utf-8")
+    task.write_text("Review the change", encoding="utf-8")
+    with patch("peerhub.extensions.ask.ask", return_value={"status": "delivered", "response": "OK"}) as ask:
+        code, _, _ = e.run(db, "ask", "codex", "--role-file", str(role), "--query-file", str(task))
+    assert code == 0
+    assert ask.call_args.args[2] == "Reviewer\n\nTOOLS: Use granted shell reads and named tests only.\n\nReview the change"
+
+
 def ask_compact_effect(e, option):
     db = e.fresh(False)
     runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("terminal", {"response": "hello"}))
@@ -854,6 +889,9 @@ EFFECT["profile stats --class"] = profile_stats_class_effect
 EFFECT["diag permissions --json"] = permissions_json
 EFFECT["explain --since"] = explain_since_effect
 EFFECT["ask --final-only"] = ask_final_only_effect
+EFFECT["ask --receipt-only"] = ask_receipt_only_effect
+EFFECT["ask --role-file"] = ask_role_file_effect
+EFFECT["batch run --receipt-only"] = batch_receipt_only_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
 EFFECT["diag --pick"] = diag_pick_effect

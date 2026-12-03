@@ -174,8 +174,9 @@ def test_rel_008_wheel_and_sdist_contain_all_runtime_data_and_every_module_and_n
     wheel, sdist = _artifact_names(dist)
     expected_data = ({f"peerhub/core/schemas/{n}.schema.json" for n in CORE_SCHEMAS}
                      | {f"peerhub/extensions/schemas/{n}.schema.json" for n in EXT_SCHEMAS}
-                     | {"peerhub/config_data/model-defaults.toml"})
-    assert len(expected_data) == 7
+                     | {f"peerhub/config_data/{name}.toml"
+                        for name in ("model-defaults", "lessons", "orchestrator-settings")})
+    assert len(expected_data) == 9
     retired = {"application", "dispatch", "governance", "persistence", "telemetry", "m1", "m2", "m3"}
     assert not any(len(p.split('/')) > 1 and p.split('/')[1] in retired for p in wheel if p.startswith('peerhub/'))
     for label, names in (("wheel", wheel), ("sdist", sdist)):
@@ -223,6 +224,13 @@ def test_rel_008_both_artifacts_install_and_the_shipped_data_is_loadable(dist, i
     w, s = json.loads(wheel_run.stdout), json.loads(sdist_run.stdout)
     assert str(target) in s.pop("file") and "site-packages" in w.pop("file")
     assert w == s and len(w) == len(CORE_SCHEMAS) + len(EXT_SCHEMAS)
+    lesson_args = ["-m", "peerhub", "explain", "orchestrator-check"]
+    for result in (installed.run(["-I", *lesson_args], cwd=outside),
+                   pkg_env.run([sys.executable, *lesson_args], cwd=outside,
+                               env=pkg_env.clean_env({"PYTHONPATH": str(target)}))):
+        assert result.returncode == 0, result.stderr
+        assert "Orchestrator self-check" in result.stdout
+        assert "default 30000 characters" in result.stdout
 
 
 # ---------------------------------------------------------------------- REL-009

@@ -37,7 +37,7 @@ from peerhub.core.shell import format_shell_command
 from peerhub.core.text import one_line_cause
 from peerhub.core.store import AlreadyExistsError, CoreStore, IdempotencyConflictError, StorageCorruptError, storage_errors
 from peerhub.core.workspace import Workspace
-from peerhub.extensions.stream_health import (downstream_candidate, downstream_lineage, next_downstream_name, stream_metadata,
+from peerhub.extensions.stream_health import (downstream_candidate, downstream_lineage, last_turn_cost, next_downstream_name, stream_metadata,
                                               stream_option, valid_downstream_name)
 
 
@@ -157,9 +157,11 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                     "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options"):
             if key in data:
                 result[key] = data[key]
-    row = conn.execute("SELECT body_json,metadata_json FROM records WHERE record_id=?", (delivery["response_record_id"],)).fetchone()
+    row = conn.execute("SELECT body_json,metadata_json,position FROM records WHERE record_id=? AND stream_id=?",
+                       (delivery["response_record_id"], delivery["stream_id"])).fetchone()
     if row is not None:
         result["response"] = json.loads(row[0])
+        result["response_position"] = row[2]
         metadata = json.loads(row[1])
         # Provider usage stays distinct from session context occupancy; metadata carries its scope.
         result.pop("usage", None)
@@ -192,7 +194,8 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         if settled is None or settled["certainty"] != "TERMINAL":
             return None
         registered = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone()
-        return _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
+        return {**_read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer)),
+                "requested_record_id": row["record_id"], "stream_id": stream}
 
 
 def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
@@ -465,6 +468,10 @@ def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, 
         budget = DEFAULT_STREAM_BUDGET
     with read_snapshot(db) as conn:
         turns = reuse_count(conn, handle)
+        if result.get("certainty") == "TERMINAL" and result.get("record_id") == result.get("requested_record_id"):
+            cost = last_turn_cost(conn, result.get("delivery_id"))
+            if cost["review_resume_advised"]:
+                result["peer_resume_budget"] = cost
     if turns is not None and turns >= budget:
         result["stream_budget"] = {"resumed_turns": turns, "turn_budget": budget}
 
@@ -739,6 +746,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if dry_run:
             session_handle = None
             stream_exists = False
+            resume_cost: dict[str, Any] = {}
             if has_store_data:
                 with storage_errors(), read_store() as conn:
                     stream = conn.execute("SELECT stream_id, state FROM streams WHERE stream_id=?", (sid,)).fetchone()
@@ -777,6 +785,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             return failure
                         if not preflight_exact:
                             session_handle = Bridge.preview_session(conn, tables, target, peer_id, sid, generation, selector, previous)
+                        if session_handle is not None and {"bridge_deliveries", "bridge_evidence"} <= tables:
+                            last = conn.execute("SELECT delivery_id FROM bridge_deliveries WHERE session_handle=? "
+                                                "ORDER BY seq DESC LIMIT 1", (session_handle,)).fetchone()
+                            if last is not None:
+                                resume_cost["peer_resume_budget"] = last_turn_cost(conn, last[0])
             elif selector.startswith("sess:"):
                 Bridge.check_exact_session(None, target, peer_id, sid, None, time.time())
             session_binding: Callable[[], dict[str, Any]] | None = getattr(target, "session_binding", None)
@@ -790,7 +803,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         store_exists=db_exists, stream_id=sid, stream_exists=stream_exists,
                         session_mode=None if settled is not None else ("resumed" if session_handle is not None else "fresh"),
                         session_handle=session_handle,
-                        request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt)
+                        request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt, **resume_cost)
     if before_claim is not None:
         before_claim(db)
     limits = None
@@ -980,10 +993,12 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     result[k] = result["detail"][k]
         response_id = result.get("response_record_id")
         with read_snapshot(db) as conn:
-            row = conn.execute("SELECT body_json, metadata_json FROM records WHERE record_id=?", (response_id,)).fetchone()
+            row = conn.execute("SELECT body_json, metadata_json, position FROM records WHERE record_id=? AND stream_id=?",
+                               (response_id, sid)).fetchone()
         result.update(request_id=rid, stream_id=sid, peer_id=peer_id,
                       requested_record_id=rec.record_id, response=json.loads(row[0]) if row else None)
         if row:
+            result["response_position"] = row[2]
             metadata = json.loads(row[1])
             for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions"):
                 if key in metadata:

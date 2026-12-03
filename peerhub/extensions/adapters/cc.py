@@ -32,6 +32,7 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 
 class CcSpec(ProviderSpec):
+    brief_tools = "Use tools named in your grant."
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox

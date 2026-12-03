@@ -25,6 +25,20 @@ def test_role_index_paths_exist_and_reviewer_sections_are_present() -> None:
         assert duty in implementer
 
 
+def test_reviewer_fix_guide_covers_each_affected_sibling() -> None:
+    reviewer = (REPO / "docs/roles/reviewer.md").read_text(encoding="utf-8")
+    gate = reviewer.split("## Gate review or vote\n", 1)[1].split("\n## ", 1)[0]
+    bullets = [" ".join(bullet.split()) for bullet in gate.split("\n- ")[1:]]
+    assert any("every finding and every further improvement, including edge cases, a fix guide" in bullet
+               for bullet in bullets)
+    assert "For each blocking finding, name the violated invariant" in " ".join(bullets)
+    assert any("Report the defect once." in bullet and
+               "For each affected sibling, name its fix location and the negative test that proves the fix." in bullet
+               for bullet in bullets)
+    assert bullets[-1].startswith("End the reply with a MECE improvement map.")
+    assert "mutually exclusive categories that together cover every item, and list each item once." in bullets[-1]
+
+
 def test_collaboration_doc_has_routing_brief_sync_handoff_and_tiers() -> None:
     doc = (REPO / "docs/collaboration.md").read_text(encoding="utf-8")
     for needle in ("## Route by task class", "**Brief card**", "## Sync before work", "SCOPE: NONE | WRITE:",

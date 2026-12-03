@@ -15,11 +15,31 @@ from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.shell import format_shell_command
+from peerhub.extensions.ask_budgets import ask_delivery_tokens
 from peerhub.extensions.bridge_delivery import BridgeDelivery
 from peerhub.extensions.bridge_recovery import WorkspaceGenerationError, invocation_stopped, read_abandon_generation
 
 VERDICTS = ("OK", "HEAVY", "DRIFTED", "TAINTED", "UNKNOWN")
 _DOWNSTREAM_SUFFIX = re.compile(r"[1-9][0-9]*")
+REVIEW_RESUME_INPUT_TOKENS = 5_000_000
+
+
+def last_turn_cost(conn: sqlite3.Connection, delivery_id: str | None) -> dict[str, Any]:
+    """Keep attributable input totals separate from per-call context evidence."""
+    if delivery_id is None:
+        detail: dict[str, Any] = {}
+        tokens = None
+    else:
+        row = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='session_telemetry' "
+                           "ORDER BY seq DESC LIMIT 1", (delivery_id,)).fetchone()
+        detail = _mapping(json.loads(row[0])) if row else {}
+        tokens = ask_delivery_tokens(conn, delivery_id, detail)["input_tokens"] if detail else None
+    # The receipt writer validates adapter context separately from session usage.
+    raw_context = detail.get("last_input_tokens")
+    context = raw_context if type(raw_context) is int and raw_context >= 0 else None
+    return dict(last_turn_input_tokens=tokens,
+                context_tokens=context, context_source=detail.get("source") if context is not None else None,
+                review_resume_advised=tokens is not None and tokens >= REVIEW_RESUME_INPUT_TOKENS)
 
 
 def valid_downstream_name(old: str, child: str) -> bool:
@@ -188,7 +208,8 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
     budget = _budget(workspace or Path.cwd())
     facts: dict[str, Any] = {"peer_id": peer, "session_handle": None, "generation": None, "resumed_turns": None,
                              "turn_budget": budget, "context_tokens": None, "context_source": None,
-                             "head_at_last_turn": None, "head_now": None}
+                             "head_at_last_turn": None, "head_now": None, "last_turn_input_tokens": None,
+                             "review_resume_advised": False, "last_turn_binding": None}
     unknown = {"verdict": "UNKNOWN", "reasons": ["no_session"], "action": "-", "facts": facts}
     db = Path(db_path).resolve()
     uri = f"{db.as_uri()}?mode=ro"
@@ -238,7 +259,11 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
                                 "JOIN records r ON r.record_id=d.record_id WHERE d.session_handle=? "
                                 "ORDER BY d.seq DESC LIMIT 1", (handle,)).fetchone()
         if delivery is not None:
-            path = _mapping(json.loads(delivery["metadata_json"] or "{}")).get("ask_workspace")
+            metadata = _mapping(json.loads(delivery["metadata_json"] or "{}"))
+            path = metadata.get("ask_workspace")
+            binding = metadata.get("binding")
+            if isinstance(binding, str):
+                facts["last_turn_binding"] = binding
             if isinstance(path, str):  # the ask's own workspace: its turn budget, the same one the HEAVY guard uses
                 facts["turn_budget"] = budget = _budget(path)
             if "bridge_evidence" in tables:
@@ -249,11 +274,7 @@ def stream_health(db_path: str | Path, stream_id: str, *, peer: str | None = Non
                     facts["head_at_last_turn"] = sha
                     now = workspace_head(path)
                     facts["head_now"] = now["head"] if now else None
-                evidence = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='session_telemetry' "
-                                        "ORDER BY seq DESC LIMIT 1", (delivery["delivery_id"],)).fetchone()
-                detail = _mapping(json.loads(evidence["detail"]) if evidence else None)
-                if isinstance(detail.get("last_input_tokens"), int):
-                    facts.update(context_tokens=detail["last_input_tokens"], context_source=detail.get("source"))
+                facts.update(last_turn_cost(conn, delivery["delivery_id"]))
     reasons: list[str] = []
     if session["state"] == "LOST":
         reasons.append("tainted")
@@ -291,6 +312,10 @@ def health_line(health: dict[str, Any]) -> str:
         details.append(f"resumed {facts['resumed_turns']}/{facts['turn_budget']}")
     if facts.get("context_tokens") is not None:
         details.append(f"context {facts['context_tokens']}")
+    if facts.get("last_turn_input_tokens") is not None:
+        details.append(f"last turn input {facts['last_turn_input_tokens']}")
+    if facts.get("review_resume_advised"):
+        details.append("review resume cost")
     inner = f" ({'; '.join(details)})" if details else ""
     line = f"health: {health.get('verdict')}{inner} -> {health.get('action')}"
     downstream = _mapping(health.get("downstream"))

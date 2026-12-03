@@ -23,12 +23,18 @@ _CC_BROAD = re.compile(r"^Bash\((\*|gh (pr|release|repo|api)( \*|:\*)|gh pr (mer
                        r"|gh release (create|upload|delete|edit)\b|git (push|reset|clean|checkout|rebase)\b|rm\b|curl\b|wget\b)")
 
 
+def _read_json_object(path: Path) -> dict[str, Any]:
+    value: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("settings must contain an object")
+    return cast(dict[str, Any], value)
+
+
 def _json(path: Path) -> dict[str, Any] | None:
     try:
-        value: object = json.loads(path.read_text(encoding="utf-8"))
+        return _read_json_object(path)
     except (OSError, ValueError):
         return None
-    return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
 def _rules(settings: Mapping[str, Any], key: str) -> list[str]:
@@ -121,16 +127,25 @@ def _cc(env: Mapping[str, str], home: Path, workspace: Path) -> dict[str, Any]:
     files: list[str] = []
     findings: list[str] = []
     fixes: list[dict[str, str]] = []
+    unreadable = False
     for path in candidates:
-        settings = _json(path) if path.is_file() else None
-        if settings is None:
+        try:
+            settings = _read_json_object(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            unreadable = True
             continue
         files.append(str(path))
         for rule in _rules(settings, "allow"):
             if _CC_BROAD.match(rule):
                 findings.append(f"allow rule deletes, writes or publishes: {rule}")
                 fixes.append({"remove": rule, "file": str(path), "or": "allow exact commands only"})
-    return {"peer": "cc", "status": "WARN" if findings else "OK", "files": files, "findings": findings, "fixes": fixes}
+    status = "WARN" if findings else "UNKNOWN" if unreadable else "OK"
+    if unreadable:
+        findings.insert(0, "Claude settings file is unreadable; check permissions and JSON")
+        fixes.insert(0, {"check": "Claude settings files", "action": "Check access and JSON, then rerun diag permissions"})
+    return {"peer": "cc", "status": status, "files": files, "findings": findings, "fixes": fixes}
 
 
 def permissions_report(*, env: Mapping[str, str] | None = None, home: Path | None = None,

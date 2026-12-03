@@ -24,6 +24,7 @@ def _error_message(event: dict[str, Any]) -> str | None:
 
 
 class CxSpec(ProviderSpec):
+    brief_tools = "Use granted shell reads and named tests only."
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox

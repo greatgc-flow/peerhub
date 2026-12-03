@@ -10,6 +10,10 @@ peerhub batch run tasks.json --batch-id review-001 --max-parallel n --json
 
 `peerhub batch run --help` includes a JSON example for the manifest path argument.
 
+Use `--receipt-only` to receive status and bounded review reports for up to eight tasks in manifest order. The execution exit code is unchanged and each available reply locator can be [checked against the original store](commands.md#ask). Use this flag on its own during execution.
+
+A manifest row with `prompt_file` can set `role_file`. Both paths are relative to the manifest unless absolute. PeerHub joins the role, the resolved CLI adapter's tools advice and the task before starting any worker. Leave the `TOOLS:` header to PeerHub.
+
 Use global `--db PATH` before `batch` to select a store. The parent resolves one
 absolute store path for every worker, including tasks with different workspaces.
 Both dry runs and execution resolve every task's effective profile and timeout policy in its workspace before starting workers or creating the store.

@@ -283,6 +283,16 @@
           "takes_value": false
         },
         {
+          "default": false,
+          "dest": "receipt_only",
+          "flags": [
+            "--receipt-only"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": null,
           "dest": "request_id",
           "flags": [
@@ -297,6 +307,16 @@
           "dest": "response_out",
           "flags": [
             "--response-out"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "role_file",
+          "flags": [
+            "--role-file"
           ],
           "positional": false,
           "required": false,
@@ -458,6 +478,16 @@
           "positional": false,
           "required": false,
           "takes_value": true
+        },
+        {
+          "default": false,
+          "dest": "receipt_only",
+          "flags": [
+            "--receipt-only"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
         },
         {
           "default": false,
@@ -1637,6 +1667,7 @@
     "instruction-diet",
     "invalid-arguments",
     "monitor-states",
+    "orchestrator-check",
     "parallel-quota",
     "peer-subagents",
     "report-issues",

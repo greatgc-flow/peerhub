@@ -26,7 +26,7 @@ ALLOWED: dict[str, set[str]] = {
                         "catchup", "runtime_contract", "session_receipts"},
     "bridge_registry": {"delivery_projections", "session_receipts"},
     "ask_budgets": {"session_receipts"},
-    "stream_health": {"adapters", "bridge_delivery", "bridge_recovery"},
+    "stream_health": {"adapters", "ask_budgets", "bridge_delivery", "bridge_recovery"},
     "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
     "profile_stats": {"adapters", "ask_budgets", "quota_probes", "schema_guard", "session_receipts"},  # adapters: limit_reason

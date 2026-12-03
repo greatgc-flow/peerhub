@@ -41,6 +41,7 @@ PROMPT_FILE_CAP = 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _PROMPT_KEY = "prompt"
 _PROMPT_FILE_KEY = "prompt_file"
+_ROLE_FILE_KEY = "role_file"
 OVERLAP_READ = "read"
 _TASK_FIELDS = {
     "task_id": "review",
@@ -55,7 +56,7 @@ _TASK_FIELDS = {
     "class": "review",
     "overlap": OVERLAP_READ,
 }
-_KEYS = _TASK_FIELDS.keys()
+_KEYS = {*_TASK_FIELDS, _ROLE_FILE_KEY}
 _PROMPT_CHOICE = f"exactly one of {_PROMPT_KEY} or {_PROMPT_FILE_KEY}"
 _WARNING_MESSAGES = {
     **LOAD_WARNING_MESSAGES,
@@ -94,6 +95,7 @@ class Task:
     silence_timeout_s: SilenceInput = UNSET
     timeout_policy: AskTimeouts | None = None
     silence_mode: str | None = None
+    role: str | None = None
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -121,7 +123,7 @@ def check_max_parallel(value: object) -> int:
 
 
 def manifest_help() -> str:
-    example = {key: _TASK_FIELDS[key] for key in _KEYS if key != _PROMPT_FILE_KEY}
+    example = {key: value for key, value in _TASK_FIELDS.items() if key != _PROMPT_FILE_KEY}
     return "\n".join((
         "Manifest example (task_id and peer required):",
         json.dumps({"tasks": [example]}, indent=2),
@@ -185,6 +187,18 @@ def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
     return parse_manifest(doc, base=path.parent, batch_id=batch_id)
 
 
+def _read_brief_file(value: object, *, base: Path, task: str, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ManifestError(f"task {task}: {field} must be a non-empty path")
+    path = base / value
+    try:
+        if path.stat().st_size > PROMPT_FILE_CAP:
+            raise ManifestError(f"task {task}: {field} exceeds {PROMPT_FILE_CAP} bytes")
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise ManifestError(f"task {task}: cannot read {field}: {_os_reason(exc)}") from exc
+
+
 def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
     """Validate a manifest document; relative prompt files resolve against `base`."""
     if not isinstance(doc, dict) or set(cast(dict[str, Any], doc)) != {"tasks"} or not isinstance(doc["tasks"], list):
@@ -208,17 +222,13 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
             raise ManifestError(f"task {tid}: peer is required")
         if (_PROMPT_KEY in row) == (_PROMPT_FILE_KEY in row):
             raise ManifestError(f"task {tid}: give {_PROMPT_CHOICE}")
+        if _ROLE_FILE_KEY in row and _PROMPT_FILE_KEY not in row:
+            raise ManifestError(f"task {tid}: {_ROLE_FILE_KEY} requires {_PROMPT_FILE_KEY}")
+        role = _read_brief_file(row[_ROLE_FILE_KEY], base=base, task=tid, field=_ROLE_FILE_KEY) if _ROLE_FILE_KEY in row else None
         if _PROMPT_KEY in row:
             prompt = row[_PROMPT_KEY]
         else:
-            try:
-                file = Path(row[_PROMPT_FILE_KEY])
-                file = file if file.is_absolute() else base / file
-                if file.stat().st_size > PROMPT_FILE_CAP:
-                    raise ManifestError(f"task {tid}: {_PROMPT_FILE_KEY} exceeds {PROMPT_FILE_CAP} bytes")
-                prompt = file.read_text(encoding="utf-8-sig")
-            except (OSError, ValueError, TypeError) as exc:
-                raise ManifestError(f"task {tid}: cannot read {_PROMPT_FILE_KEY}: {_os_reason(exc)}") from exc
+            prompt = _read_brief_file(row[_PROMPT_FILE_KEY], base=base, task=tid, field=_PROMPT_FILE_KEY)
         if not isinstance(prompt, str) or not prompt.strip():
             raise ManifestError(f"task {tid}: {_PROMPT_KEY} must be non-empty text")
         try:
@@ -241,7 +251,7 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
         overlap = row.get("overlap")
         if "overlap" in row and (overlap != OVERLAP_READ or writable):
             raise ManifestError(f'task {tid}: overlap must be "{OVERLAP_READ}", and only for a task that is not writable')
-        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap, silence))
+        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap, silence, role=role))
     return tasks
 
 
@@ -523,6 +533,7 @@ def _launch_flags() -> dict[str, Any]:
 
 def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: str, argv_builder: ArgvBuilder = default_argv_builder,
               cancel: threading.Event | None = None, grace_s: float = 30.0, responses: bool = False,
+              receipt_only: bool = False,
               resource_reader: Callable[[], ResourceSample] | None = None,
               read_terminal: Callable[[Task, str, str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     check_max_parallel(max_parallel)
@@ -627,6 +638,15 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             out_row["next"] = [explain]
         if responses and status == "COMPLETED" and result is not None:
             out_row["response"] = result["response"]  # the stored reply, as printed by `ask --json`
+        if receipt_only and result is not None:
+            out_row.update({key: result[key] for key in (
+                "record_id", "requested_record_id", "response_record_id", "response_position",
+                "certainty", "response", "output_truncated", "partial_response", "empty_response", "scope_breach"
+            ) if key in result})
+            out_row.update(stream_id=stream)
+            out_row["class"] = t.task_class
+            if status == "COMPLETED" or result.get("status") not in ("delivered", "recovered_terminal"):
+                out_row["ask_status"] = result.get("status") or status
         return out_row
 
     def supervise(t: Task, tmp: Path) -> None:
@@ -699,6 +719,75 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             ]
         results.append(row)
     return {"batch_id": batch_id, "max_parallel": max_parallel, "tasks": results, "outcomes": _outcome_counts(results)}
+
+
+RECEIPT_MAX_TASKS = 8
+_REVIEW_FRAME = re.compile(r"VERDICT: (AGREE|OBJECT)\nSCORE: (0|[1-9][0-9]?|100)/100\nREPORT\n(.+?)\nEND REPORT\n?", re.DOTALL)
+_REVIEW_MARKER = re.compile(r"\s*(?:VERDICT:|SCORE:|(?:END )?REPORT\s*$)", re.IGNORECASE)
+_REVIEW_BLOCKER = re.compile(r"\s*(?:(?:[-*+>]|[0-9]+[.)])\s+)*(?:SAFETY|BLOCKERS?)\b", re.IGNORECASE)
+
+
+def parse_review_receipt(response: str) -> tuple[str, int, str, bool] | None:
+    match = _REVIEW_FRAME.fullmatch(response.replace("\r\n", "\n").replace("\r", "\n"))
+    if match is None:
+        return None
+    verdict, score, report = match.groups()
+    if not report.strip() or any(_REVIEW_MARKER.match(line) for line in report.splitlines()):
+        return None
+    return verdict, int(score), report, any(_REVIEW_BLOCKER.match(line) for line in report.splitlines())
+
+
+def receipt_scope(result: Mapping[str, Any], *, expected: bool = False) -> str:
+    breach = result.get("scope_breach")
+    if isinstance(breach, dict):
+        facts = cast(dict[str, Any], breach)
+        if type(facts.get("count")) is int and facts["count"] > 0:
+            return "breach"
+        if facts.get("status") == "observed" and facts.get("count") == 0 and not facts.get("partial"):
+            return "observed_clean"
+        return "unknown"
+    return "unknown" if expected else "not_requested"
+
+
+def _compact_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None = None) -> str:
+    """Expose bounded evidence attributed to this request, plus the exact stored record locator."""
+    rows: list[dict[str, Any]] = []
+    for result in results:
+        record_id = result.get("record_id")
+        attributed = isinstance(record_id, str) and bool(record_id) and record_id == result.get("requested_record_id")
+        status = result.get("ask_status", result.get("status"))
+        if status not in ("delivered", "recovered_terminal", "not_executed", "failed_not_started",
+                          "uncertain", "blocked_uncertain", "pending_earlier_record", "denied_empty",
+                          "incomplete", "truncated", "COMPLETED", "FAILED", "BLOCKED", "UNCERTAIN", "UNVERIFIED", "error"):
+            status = "error"
+        stream, response_id, position = (result.get(key) for key in ("stream_id", "response_record_id", "response_position"))
+        locator = (attributed and all(isinstance(item, str) and item and len(_compact_json(item)) <= 256
+                                     for item in (stream, response_id))
+                   and type(position) is int and 0 < position <= 2**63 - 1)
+        scope = result.get("scope") or receipt_scope(result)
+        if scope not in ("not_requested", "observed_clean", "breach", "unknown"):
+            scope = "unknown"
+        response = result.get("response")
+        complete = (attributed and status in ("delivered", "recovered_terminal", "COMPLETED")
+                    and result.get("certainty") == "TERMINAL" and not result.get("error")
+                    and isinstance(response, str) and bool(response.strip())
+                    and not (result.get("output_truncated") or result.get("partial_response") or result.get("empty_response")))
+        review = result.get("class") in ("review", "vote")
+        parsed = parse_review_receipt(response) if complete and review and isinstance(response, str) else None
+        verdict, score, report, blocker = parsed if parsed is not None else (None, None, None, False)
+        inspect = (not locator or not complete or bool(result.get("denied_actions"))
+                   or scope in ("breach", "unknown") or blocker or (review and parsed is None)
+                   or (report is not None and len(_compact_json(report)) > 768))
+        rows.append(dict(task_id=result.get("task_id"), status=status, scope=scope,
+                         verdict=verdict if not inspect or verdict == "OBJECT" else None,
+                         score=None if inspect else score, report=None if inspect else report, inspect=inspect,
+                         stream=stream if locator else None, response_record_id=response_id if locator else None,
+                         response_position=position if locator else None))
+    return _compact_json(dict(batch_id=batch_id, rows=rows))
 
 
 def render_text(report: Mapping[str, Any]) -> str:

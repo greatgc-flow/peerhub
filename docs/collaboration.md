@@ -127,6 +127,12 @@ answers the sync alone first and gets the work packet after acceptance. Why ther
 delta; `HEAVY` or `TAINTED` start fresh with a handoff. A resume of a HEAVY session is refused (`stream_heavy`) unless
 `--allow-heavy`, which is recorded.
 
+Review the cost before a second fix round or when health reports at least 5 million input tokens on the last turn.
+Use a narrow delta for a cheap clarification. Use a fresh stream for an independent review or a changed grant,
+and reconcile uncertain effects and any dirty workspace before handing off. Compare total input and wall time
+through acceptance, including fresh-stream orientation. Health shows measured last-turn input separately from
+per-call context, which stays unknown for Codex.
+
 **Handoff** (when a stream reaches its budget or changes hands, at most 2 KB): goal, state, done so far, open
 questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file.
 

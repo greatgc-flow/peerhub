@@ -160,6 +160,25 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a6 A group read failed or model facts need a recheck.
 - Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422
 
+## Orchestrator self-check: environment, permissions and token cost of the lead session (`orchestrator-check`)
+
+- Aliases: `lead-check`, `orchestrator-env`, `token-check`
+- Updated: 0.30.5
+- Keywords: orchestrator, lead, check, environment, settings, token, tokens, context, compact, compaction, output, cap, diff, MCP, skills, permissions, polling, background, brief, session, quota, efficiency
+- Symptom: A lead session spends time and tokens on repeated calls, large context or output, polling, permission prompts or quota surprises.
+- Fix: Run once per lead session and after upgrades. Reduce extra calls first, then context and output. Check managed, user, project, local, launch and environment layers. Treat unresolved layers and keys absent from your version's schema or help as unknown. Leave managed settings to the owner.
+  - Settings: CC bashOutputMaxChars: default 30000 characters (range 4000–128000; checked 2026-12-03). Successful Bash and PowerShell output uses an inline preview and a saved file above the cap. Confirm this key in your CLI version.
+    CC bashEditDiffEnabled: advisory. Controls terminal edit diffs. Check: Compare the modified-file note and hook payload in auto mode with the override unset.
+    CC autoCompactWindow: unverified, do not set. Candidate compaction window. Check: Verify units and trigger for your CLI version.
+    CX tool_output_token_limit: unverified, do not set. Candidate tool-output limit. Check: Confirm key, units and covered tool output in the CLI's schema or help and a before/after run.
+    AG AGY_CLI_AUTO_COMPACT_OVERRIDE: unverified, do not set. Candidate compaction override. Check: Confirm the environment key and trigger in a before/after run.
+  - Workspace settings, lead wait and /clear procedure: https://github.com/greatgc-flow/peerhub/issues/574
+  - Handoff: carry forward the task, grants, relevant commit and receipt IDs, and unresolved effects.
+  - Permissions: peerhub diag permissions checks peers.
+  - Briefs: name role, grant, legal tools, symbols and ranges, tests and reply format. For writable asks use one --expect-paths per glob. Choose a class from peerhub ask --help. Keep stdout and stderr apart.
+  - Sessions and quota: read peerhub diag --plan before launch. Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
+- Issue: owner request 2026-12-03; #574
+
 ## Size parallel work: policy, freshness, task fit, then PACE (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
@@ -191,10 +210,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Setup and onboarding: first steps, peer prerequisites and tool permissions (`setup`)
 
 - Aliases: `onboarding`, `first-use`, `peer-permissions`
-- Updated: 0.30.2
+- Updated: 0.30.5
 - Keywords: onboarding, first, start, setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link, permissions, permission, allow, deny, sandbox, network, trustedWorkspaces, settings, since, upgrade
 - Symptom: An AI starts with PeerHub in a workspace, or an ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), 'set OPENAI_API_KEY' or 'set GEMINI_API_KEY'.
-- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (see [docs/permissions.md](permissions.md) for tool rules and per-ask switches); peerhub diag --plan before each launch; peerhub explain collaboration before delegating. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
+- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (see [docs/permissions.md](permissions.md) for tool rules and per-ask switches); peerhub diag --plan before each launch; peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
   - Missing tool or key: install the CLI from its official page and sign in, or set OPENAI_API_KEY or GEMINI_API_KEY in PeerHub's environment, then retry. Keep keys off the command line and out of files. See [README.md#what-each-peer-needs](../README.md#what-each-peer-needs).
 - Issue: #385, #518
 

@@ -1,0 +1,50 @@
+schema_version = 1
+
+[[settings]]
+cli = "cc"
+key = "bashOutputMaxChars"
+source = "settings"
+status = "verified"
+checked = 2026-12-03
+default = 30000
+min = 4000
+max = 128000
+unit = "characters"
+effect = "Successful Bash and PowerShell output uses an inline preview and a saved file above the cap."
+
+[[settings]]
+cli = "cc"
+key = "bashEditDiffEnabled"
+source = "settings"
+status = "advisory"
+checked = 2026-12-03
+env_override = "CLAUDE_CODE_BASH_EDIT_DIFF"
+effect = "Controls terminal edit diffs."
+settles = "Compare the modified-file note and hook payload in auto mode with the override unset."
+
+[[settings]]
+cli = "cc"
+key = "autoCompactWindow"
+source = "settings"
+status = "unverified"
+checked = 2026-12-03
+effect = "Candidate compaction window."
+settles = "Verify units and trigger for your CLI version."
+
+[[settings]]
+cli = "cx"
+key = "tool_output_token_limit"
+source = "settings"
+status = "unverified"
+checked = 2026-12-03
+effect = "Candidate tool-output limit."
+settles = "Confirm key, units and covered tool output in the CLI's schema or help and a before/after run."
+
+[[settings]]
+cli = "ag"
+key = "AGY_CLI_AUTO_COMPACT_OVERRIDE"
+source = "env"
+status = "unverified"
+checked = 2026-12-03
+effect = "Candidate compaction override."
+settles = "Confirm the environment key and trigger in a before/after run."

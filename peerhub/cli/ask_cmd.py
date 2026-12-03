@@ -46,6 +46,8 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("prompt", nargs="?", help="Prompt text (exclusive with --query-file or --prompt-file)")
     ask_parser.add_argument(*ASK_QUERY_FILE_OPTIONS, action="append", metavar="PATH",
                             help="Repeatable UTF-8 prompt file, exclusive with prompt. Files are joined in order with one blank line.")
+    ask_parser.add_argument("--role-file", metavar="PATH",
+                            help="Prepend a UTF-8 role and the adapter's tools line to query files")
     ask_parser.add_argument("--stream", dest="stream_id", help="Conversation Stream (default: peer:<id>:chat; ca, oa and ga: peer:<id>:<request-id>, one ask per stream). Use a new stream ID for an independent vote or a new task")
     ask_parser.add_argument("--request-id", help="Reuse on retries; uncertain execution is never replayed automatically")
     ask_parser.add_argument("--fresh", action="store_true", help="Allocate a fresh session with bounded Stream catch-up. An independent vote or new task needs a new stream ID")
@@ -77,6 +79,8 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--dry-run", action="store_true", help="Print the resolved ask without contacting a provider or writing the store")
     ask_parser.add_argument("--final-only", action="store_true",
                             help="Print only the final response, status, ask ID and session handle as compact JSON (execution only)")
+    ask_parser.add_argument("--receipt-only", action="store_true",
+                            help="Print bounded status, review evidence and a stored reply locator as compact JSON")
     ask_parser.add_argument("--quiet", action="store_true", help="Print one ASK-RESULT line and the final reply (execution only)")
     ask_parser.add_argument("--response-out", metavar="FILE", help="Write the final reply as UTF-8 and suppress its text on stdout")
     ask_parser.add_argument("--probe-quota", action="store_true", help="Bypass the cached quota gate for an explicit probe")
@@ -108,6 +112,10 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
         parser.error(f"ask requires exactly one of prompt or {opts}")
     if args.final_only and args.dry_run:
         parser.error("ask --final-only applies to execution; remove --dry-run to use it")
+    if args.role_file is not None and not args.query_file:
+        parser.error("ask --role-file requires query files")
+    if args.receipt_only and (args.dry_run or args.final_only or args.json or args.quiet or args.response_out):
+        parser.error("ask --receipt-only requires execution and cannot be combined with other output options")
     if args.dry_run and (args.quiet or args.response_out):
         parser.error("ask --quiet and --response-out apply to execution")
     args.expect_paths = [glob.strip() for value in args.expect_paths for glob in value.split(",")]
@@ -169,7 +177,9 @@ def report_ask_error(
     if _compact(args):
         _print_ask_result(args, result, facts, rc, hint)
         return
-    if args.final_only:
+    if args.receipt_only:
+        _print_bounded_receipt(args, result)
+    elif args.final_only:
         _print_final_result({"status": "error", "session": session})
     elif args.json:
         payload: dict[str, Any] = dict(status="error", response=None, session=session, error=dict(code=code, message=message))
@@ -182,7 +192,7 @@ def report_ask_error(
         payload["stderr"] = getattr(args, "ask_stderr", "")
         print(json.dumps(payload, ensure_ascii=True))
     error_line(guidance_code or code, message, hint)
-    if not (args.json or args.final_only):
+    if not (args.json or args.final_only or args.receipt_only):
         if session is not None:
             print(_session_trailer(session))
 
@@ -348,6 +358,13 @@ def _print_final_result(result: dict[str, Any]) -> None:
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
 
+def _print_bounded_receipt(args: argparse.Namespace, result: dict[str, Any]) -> None:
+    from peerhub.extensions.batch import format_receipt, receipt_scope
+
+    print(format_receipt([{**result, "class": args.task_class,
+                           "scope": receipt_scope(result, expected=bool(args.expect_paths))}]))
+
+
 ASK_RESOURCE_WAIT_SECONDS = ASK_ADMISSION_SECONDS
 ASK_RESOURCE_POLL_SECONDS = 3.0
 
@@ -393,6 +410,11 @@ def _wait_for_ask_resources(
 def read_ask_prompt(args: argparse.Namespace) -> str | None:
     """Resolve the prompt after argument validation, before opening or selecting a store."""
     query_files: list[str] = args.query_file or []
+    if args.role_file is not None:
+        try:
+            args.brief_role = Path(args.role_file).read_bytes().decode("utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            raise ValueError("cannot read --role-file as UTF-8") from exc
     if query_files:
         parts: list[str] = []
         total_bytes = 0
@@ -408,7 +430,9 @@ def read_ask_prompt(args: argparse.Namespace) -> str | None:
                 if _compact(args):
                     _print_ask_result(args, {}, {"class": "invalid_arguments"}, INVALID_ARGUMENTS_EXIT, hint)
                     return None
-                if args.final_only:
+                if args.receipt_only:
+                    _print_bounded_receipt(args, {"status": "error"})
+                elif args.final_only:
                     _print_final_result({"status": "error", "session": None})
                 elif args.json:
                     from peerhub.cli.recovery_render import make_guidance_payload
@@ -419,6 +443,8 @@ def read_ask_prompt(args: argparse.Namespace) -> str | None:
                                           guidance=guidance), ensure_ascii=True))
                 error_line("invalid_arguments", message, hint)
                 return None
+            if args.role_file is not None and not part.strip():
+                raise ValueError("each query file in a role-file brief must contain nonempty text")
             total_bytes += len(contents)
             if index:
                 part = part.lstrip("\n")
@@ -448,7 +474,7 @@ def run_ask(args: argparse.Namespace) -> int:
     query_files: list[str] = args.query_file or []
     compact = _compact(args)
     json_output = args.json and not args.final_only
-    text_output = not (args.json or args.final_only or compact)
+    text_output = not (args.json or args.final_only or args.receipt_only or compact)
     terminal_notices = not args.dry_run and text_output and sys.stderr.isatty() and os.environ.get("PEERHUB_NO_RECEIPT") != "1"
     has_streamed = False
     output_has_newline = False
@@ -485,7 +511,8 @@ def run_ask(args: argparse.Namespace) -> int:
         workspace = Path(args.workspace or Path.cwd())
         output = Path(args.response_out) if args.response_out else None
         if output is not None:
-            protected = [*map(Path, query_files), *(Path(f"{args.db}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
+            brief_files = [*query_files, *([args.role_file] if args.role_file is not None else [])]
+            protected = [*map(Path, brief_files), *(Path(f"{args.db}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
                          Path(args.db).parent / "workspace.generation"]
             if any(output.resolve() == path.resolve() or (output.exists() and path.exists() and output.samefile(path))
                    for path in protected):
@@ -499,7 +526,13 @@ def run_ask(args: argparse.Namespace) -> int:
             scope = batch_timeout_scope(os.environ.get("PEERHUB_BATCH_ID"), os.environ.get("PEERHUB_BATCH_TASK"),
                                         args.db, args.stream_id, args.request_id, args.peer, workspace)
             batch_timeouts = decode_batch_timeouts(payload, scope, args.task_class)
-        kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run) if args.profile else None
+        kind = resolve_peer_kind(args.db, args.peer, offline=args.dry_run) if args.profile or args.role_file else None
+        if args.role_file is not None:
+            from peerhub.extensions.adapters.common import assemble_brief
+            from peerhub.extensions.adapters.registry import SPECS
+
+            spec = SPECS.get(kind) if kind else None
+            args.prompt = assemble_brief(args.brief_role, args.prompt, spec.brief_tools if spec else None)
         if kind and args.profile:
             args.receipt_profile = qualified_profile(kind, args.profile)
             warning = stale_pool_warning(args.db, [(args.peer, kind, args.receipt_profile, workspace)],
@@ -526,7 +559,9 @@ def run_ask(args: argparse.Namespace) -> int:
         if compact:
             _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")
             return exc.exit_code
-        if args.final_only:
+        if args.receipt_only:
+            _print_bounded_receipt(args, {"status": "error"})
+        elif args.final_only:
             _print_final_result({"status": "error", "session": None})
         elif args.json:
             from peerhub.cli.recovery_render import make_guidance_payload
@@ -619,7 +654,9 @@ def run_ask(args: argparse.Namespace) -> int:
             print(response, end="" if response.endswith("\n") else "\n")
         sys.stdout.flush()
         return rc
-    if args.final_only:
+    if args.receipt_only:
+        _print_bounded_receipt(args, result)
+    elif args.final_only:
         _print_final_result(result)
     elif args.json:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
@@ -654,6 +691,9 @@ def run_ask(args: argparse.Namespace) -> int:
             print(changed, file=sys.stderr)  # #515
     if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
         show_budget_warning(result["stream_budget"])  # sync P1: the next resume of this session is refused
+    if not args.json and not args.final_only and (cost := result.get("peer_resume_budget")):
+        print(f"Review resume cost: last turn used {cost['last_turn_input_tokens']} input tokens. "
+              "Check stream health before resuming.", file=sys.stderr)
     breach: object = result.get("scope_breach")
     if not args.json and not args.final_only and isinstance(breach, dict):
         breach = cast(dict[str, Any], breach)

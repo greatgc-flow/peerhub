@@ -40,6 +40,7 @@ def _cause_part(text: str) -> str:
 
 
 class AgSpec(common.ProviderSpec):
+    brief_tools = "Use granted file tools and explicitly granted tests only."
     can_resume = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
     win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"

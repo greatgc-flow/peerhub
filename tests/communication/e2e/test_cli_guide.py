@@ -90,6 +90,13 @@ def test_guide_json_carries_the_same_text(capsys):
     assert json.loads(capsys.readouterr().out)["guide"].strip() == text.strip()
 
 
+def test_guide_lists_orchestrator_check_within_budget(capsys):
+    out = _guide(capsys)
+    assert "More: `peerhub profile list`; peerhub explain <topic> for: setup, ask-basics, writes-and-uncertain, store-and-upgrade, parallel-quota, discovery-commands, report-issues, ag-recipe, api-peers, collaboration, orchestrator-check; `peerhub explain lessons`." in out.splitlines()
+    assert out.count("orchestrator-check") == 1
+    assert len(out.encode("ascii")) <= 1600 and len(out.splitlines()) <= 14 and "\r" not in out
+
+
 def test_readme_quota_peers_match_the_cli_defaults(capsys):
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     peers = " ".join(QUOTA_CAPABLE_PEERS)
@@ -312,5 +319,5 @@ def test_contributing_release_steps_cover_sharded_candidate_ci_the_full_commit_i
         assert job in jobs["ci-pass"]["needs"] and f"`{job}`" in steps
     assert "`gh workflow run ci.yml --ref main -f full_matrix=true`" in steps
     assert "run's `head_sha`" in steps and "junit-g2-rc-matrix-*" in steps
-    assert "the 40-character commit id" in steps and "`git rev-parse HEAD`" in steps
+    assert "the 40-character commit id" in steps.casefold() and "`git rev-parse HEAD`" in steps
     assert "locks `peerhub.exe` on Windows" in steps

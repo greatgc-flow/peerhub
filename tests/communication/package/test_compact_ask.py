@@ -74,6 +74,90 @@ def test_output_file_and_json_keep_the_exact_reply(monkeypatch: pytest.MonkeyPat
     assert calls == [(Path("reply.txt"), reply.encode())] * 2
 
 
+def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatch,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
+    from peerhub.extensions.batch import format_receipt
+
+    reply = "VERDICT: AGREE\r\nSCORE: 90/100\r\nREPORT\r\nRésumé.\r\nEND REPORT\r\n"
+    stored = dict(status="delivered", certainty="TERMINAL", stream_id="s", record_id="ask",
+                  requested_record_id="ask", response_record_id="exact", response_position=51, response=reply)
+
+    def deliver(*_: object, **options: Any) -> dict[str, Any]:
+        assert options["on_output"] is None
+        return stored.copy()
+
+    monkeypatch.setattr(ask_module, "ask", deliver)
+    argv = ["--db", "unused.db", "ask", "cx", "brief", "--class", "review", "--receipt-only"]
+    assert main(argv) == 0
+    captured = capsys.readouterr()
+    row, = json.loads(captured.out)["rows"]
+    assert captured.out.isascii() and len(captured.out) <= 1024
+    assert (row["verdict"], row["score"], row["report"], row["inspect"]) == ("AGREE", 90, "Résumé.", False)
+    assert (row["stream"], row["response_record_id"], row["response_position"]) == ("s", "exact", 51)
+    assert captured.err == ""
+
+    def formatted(**overrides: Any) -> dict[str, Any]:
+        return json.loads(format_receipt([{**stored, "class": "vote", **overrides}]))["rows"][0]
+
+    large = "VERDICT: OBJECT\nSCORE: 90/100\nREPORT\n" + "界" * 17000 + "\n- BLOCKER: broken\nEND REPORT"
+    for unsafe in (formatted(response=large), formatted(response=reply.replace("Résumé.", "  - SAFETY: unsafe")),
+                   formatted(denied_actions=["read_file"]), formatted(response_position=None),
+                   formatted(scope="unknown"), formatted(response=reply.replace("Résumé.", "界" * 129))):
+        assert unsafe["inspect"] and unsafe["report"] is None and unsafe["score"] is None
+    assert formatted(response=large)["verdict"] == "OBJECT"
+    mismatched = formatted(requested_record_id="different", response=large)
+    assert mismatched["inspect"] and all(mismatched[key] is None for key in
+                                         ("verdict", "stream", "response_record_id", "response_position"))
+    assert formatted(response=reply + "OBJECT")["verdict"] is None
+    assert formatted(**{"class": "write"})["inspect"] is False
+    stored.update(status="uncertain", response=None)
+    assert main(argv) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["rows"][0]["inspect"]
+    assert captured.err
+
+
+def test_batch_receipt_uses_the_exact_recovered_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.extensions.batch import format_receipt
+
+    db = Path("unused.db")
+    response = "VERDICT: AGREE\nSCORE: 100/100\nREPORT\nAll checked.\nEND REPORT"
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("""
+            CREATE TABLE records (record_id TEXT, stream_id TEXT, position INTEGER, author_peer_id TEXT,
+                                  idempotency_key TEXT, kind TEXT, targets_json TEXT, body_json TEXT, metadata_json TEXT);
+            CREATE TABLE bridge_deliveries (delivery_id TEXT, stream_id TEXT, peer_id TEXT, record_id TEXT, acked INTEGER,
+                                            attempt INTEGER, result_json TEXT, certainty TEXT, response_record_id TEXT,
+                                            session_generation INTEGER);
+            CREATE TABLE bridge_evidence (delivery_id TEXT, seq INTEGER, kind TEXT, detail TEXT);
+            CREATE TABLE peers (peer_id TEXT, adapter_ref TEXT);
+            INSERT INTO bridge_deliveries VALUES ('d', 's', 'cx', 'prompt-id', 1, 1, '{}', 'TERMINAL', 'reply-id', 1);
+            INSERT INTO peers VALUES ('cx', 'cx');
+            INSERT INTO records VALUES ('later-id', 's', 52, 'user', 'later', 'message', '[]', '"later"', '{}');
+            INSERT INTO records VALUES ('other-id', 'other', 51, 'cx', 'reply', 'response', '[]', '"other"', '{}');
+        """)
+        conn.execute("INSERT INTO records VALUES ('prompt-id', 's', 50, 'user', 'ask:req', 'prompt', '[\"cx\"]', ?, ?)",
+                     (json.dumps("review"), json.dumps(dict(task_class="review", binding="profile", adapter_fingerprint="v2"))))
+        conn.execute("INSERT INTO records VALUES ('reply-id', 's', 51, 'cx', 'reply', 'response', '[]', ?, '{}')",
+                     (json.dumps(response),))
+        conn.commit()
+        expected = conn.execute("SELECT record_id, body_json FROM records WHERE stream_id='s' AND position>50 "
+                                "ORDER BY position LIMIT 1").fetchone()
+        monkeypatch.setattr(ask_module, "open_ask_snapshot", lambda _: conn)
+        result = ask_module.read_batch_terminal(db, "cx", "s", "req", "review", "review", "profile", "v2")
+    assert result is not None
+    results = [{**result, "class": "review", "task_id": "Review"},
+               {"task_id": "Other", "status": "UNCERTAIN"}]
+    first, second = json.loads(format_receipt(results, batch_id="batch"))["rows"]
+    assert first["status"] == "recovered_terminal" and first["task_id"] == "Review" and not first["inspect"]
+    assert first["response_position"] == 51 and first["response_record_id"] == expected[0]
+    assert json.loads(expected[1]) == response and result["response"] == response
+    assert second["task_id"] == "Other" and second["inspect"] and second["response_record_id"] is None
+    eight = [{**results[0], "task_id": f"{i}" * 64, "stream_id": "s" * 250, "response_record_id": "r" * 250,
+              "response": response.replace("All checked.", "a" * 766)} for i in range(8)]
+    assert len(format_receipt(eight, batch_id="b" * 64).encode("ascii")) + 1 <= 16_512
+
+
 def test_repeatable_brief_and_scope_options(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     parser = build_parser()
     prefix = ["ask", "cx", "--writable", "--expect-paths", "src/core.py,src/db.py", "--expect-glob", "tests/unit/*"]
@@ -88,6 +172,77 @@ def test_repeatable_brief_and_scope_options(capsys: pytest.CaptureFixture[str], 
     with pytest.raises(SystemExit):
         ask_cmd.validate_ask_args(args, parser)
     assert "repeat --expect-paths" in capsys.readouterr().err
+
+
+def test_role_brief_matches_resolved_seat(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from peerhub.extensions.adapters.common import assemble_brief
+    from peerhub.extensions.batch import parse_manifest
+
+    calls: list[str] = []
+    files = {"role file.md": b"\xef\xbb\xbfReviewer\r\nGrant: named checks only\r\n",
+             "brief.md": "Résumé\r\n".encode(), "delta.md": b"\r\nDelta"}
+    monkeypatch.setattr(Path, "read_bytes", lambda path: files[path.name])
+
+    def deliver(db: str, peer: str, prompt: str, **options: Any) -> dict[str, Any]:
+        calls.append(prompt)
+        return {"status": "delivered", "response": "OK"}
+
+    monkeypatch.setattr(ask_module, "ask", deliver)
+    argv = ["--db", "unused.db", "ask", "codex", "--role-file", "role file.md",
+            "--query-file", "brief.md", "--query-file", "delta.md"]
+    assert main(argv) == 0
+    assert calls == ["Reviewer\nGrant: named checks only\n\nTOOLS: Use granted shell reads and named tests only.\n\nRésumé\n\nDelta"]
+    capsys.readouterr()
+    files["delta.md"] = b" \ttoOls: unsigned"
+    assert main(argv) == 2
+    assert len(calls) == 1 and "TOOLS" in capsys.readouterr().err
+    files["delta.md"] = b" \r\n"
+    assert main(argv) == 2
+    assert len(calls) == 1 and "nonempty text" in capsys.readouterr().err
+    files["delta.md"] = b"Delta"
+    api_args = ["oa" if value == "codex" else value for value in argv]
+    assert main(api_args) == 2
+    assert len(calls) == 1 and "does not support role-file briefs" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="1000000"):
+        assemble_brief("role", "a" * 1_000_000, "advice")
+    with pytest.raises(ValueError, match="prompt_file"):
+        parse_manifest({"tasks": [{"task_id": "t", "peer": "cx", "prompt": "inline",
+                                  "role_file": "role file.md"}]}, base=Path.cwd(), batch_id="b")
+
+
+def test_manifest_assembles_briefs_before_launch(monkeypatch: pytest.MonkeyPatch,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    from peerhub.extensions import batch
+
+    manifest = Path("package-fixture") / "tasks.json"
+    task = dict(peer="codex", role_file="role notes.md", prompt_file="task.md", **{"class": "review"})
+    files = {manifest: json.dumps({"tasks": [{**task, "task_id": "first"},
+                                           {**task, "task_id": "second", "prompt_file": "second.md"}]}),
+             manifest.parent / "role notes.md": "Reviewer\r\nGrant: reads only",
+             manifest.parent / "task.md": "Résumé\r\n",
+             manifest.parent / "second.md": "Read the sibling"}
+    original_read, original_stat = Path.read_text, Path.stat
+    size = original_stat(Path(__file__))
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: files[path] if path in files else original_read(path, **kw))
+    monkeypatch.setattr(Path, "stat", lambda path, **kw: size if path in files else original_stat(path, **kw))
+    monkeypatch.setattr("peerhub.core.workspace.Workspace", lambda _: None)
+    monkeypatch.setattr("peerhub.extensions.bridge_ledger.reap_dead_asks", lambda _: None)
+    launches: list[list[str]] = []
+
+    def run(tasks: list[batch.Task], **_: Any) -> dict[str, Any]:
+        launches.append([task.prompt for task in tasks])
+        return {"batch_id": "briefs", "max_parallel": 2, "tasks": [
+            {"task_id": task.task_id, "peer": task.peer, "status": "COMPLETED"} for task in tasks]}
+
+    monkeypatch.setattr(batch, "run_batch", run)
+    argv = ["--db", "unused.db", "batch", "run", str(manifest), "--batch-id", "briefs", "--max-parallel", "2"]
+    assert main(argv) == 0
+    base = "Reviewer\nGrant: reads only\n\nTOOLS: Use granted shell reads and named tests only.\n\n"
+    assert launches == [[base + "Résumé", base + "Read the sibling"]]
+    capsys.readouterr()
+    files[manifest.parent / "second.md"] = "  TOOLS: injected"
+    assert main(argv) == 1
+    assert len(launches) == 1 and "task second" in capsys.readouterr().err
 
 
 def test_claim_held_receipt_names_its_owner(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
