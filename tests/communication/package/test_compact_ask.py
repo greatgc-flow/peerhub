@@ -251,30 +251,38 @@ def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatc
     assert captured.err
 
 
-def test_batch_receipt_uses_the_exact_recovered_record(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("defect", [None, "missing", "proofless", "incomplete", "parent", "body"])
+def test_batch_receipt_uses_the_exact_recovered_record(tmp_path, monkeypatch: pytest.MonkeyPatch, defect) -> None:
     from peerhub.extensions.batch import format_receipt
 
-    db = Path("unused.db")
+    db = tmp_path / "core.db"
+    (tmp_path / "workspace.generation").write_text("lineage", encoding="utf-8")
     response = "VERDICT: AGREE\nSCORE: 100/100\nREPORT\nAll checked.\nEND REPORT"
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.executescript("""
             CREATE TABLE records (record_id TEXT, stream_id TEXT, position INTEGER, author_peer_id TEXT,
-                                  idempotency_key TEXT, kind TEXT, targets_json TEXT, body_json TEXT, metadata_json TEXT);
+                                  idempotency_key TEXT, kind TEXT, targets_json TEXT, body_json TEXT, metadata_json TEXT, reply_to TEXT);
             CREATE TABLE bridge_deliveries (delivery_id TEXT, stream_id TEXT, peer_id TEXT, record_id TEXT, acked INTEGER,
                                             attempt INTEGER, result_json TEXT, certainty TEXT, response_record_id TEXT,
-                                            session_generation INTEGER);
+                                            session_generation INTEGER, execution_id TEXT);
             CREATE TABLE bridge_evidence (delivery_id TEXT, seq INTEGER, kind TEXT, detail TEXT);
             CREATE TABLE peers (peer_id TEXT, adapter_ref TEXT);
             INSERT INTO peers VALUES ('cx', 'cx');
-            INSERT INTO records VALUES ('later-id', 's', 52, 'user', 'later', 'message', '[]', '"later"', '{}');
-            INSERT INTO records VALUES ('other-id', 'other', 51, 'cx', 'reply', 'response', '[]', '"other"', '{}');
+            INSERT INTO records VALUES ('later-id', 's', 52, 'user', 'later', 'message', '[]', '"later"', '{}', NULL);
+            INSERT INTO records VALUES ('other-id', 'other', 51, 'cx', 'reply', 'response', '[]', '"other"', '{}', NULL);
         """)
-        conn.execute("INSERT INTO bridge_deliveries VALUES ('d', 's', 'cx', 'prompt-id', 1, 1, ?, 'TERMINAL', 'reply-id', 1)",
-                     (json.dumps(COMPLETE),))
-        conn.execute("INSERT INTO records VALUES ('prompt-id', 's', 50, 'user', 'ask:req', 'prompt', '[\"cx\"]', ?, ?)",
-                     (json.dumps("review"), json.dumps(dict(task_class="review", binding="profile", adapter_fingerprint="v2"))))
-        conn.execute("INSERT INTO records VALUES ('reply-id', 's', 51, 'cx', 'reply', 'response', '[]', ?, '{}')",
-                     (json.dumps(response),))
+        conn.execute("INSERT INTO bridge_deliveries VALUES ('d', 's', 'cx', 'prompt-id', 1, 1, ?, 'TERMINAL', 'reply-id', 1, 'e')",
+                     (json.dumps({**COMPLETE, "response": response}),))
+        conn.execute("INSERT INTO records VALUES ('prompt-id', 's', 50, 'user', 'ask:req', 'prompt', '[\"cx\"]', ?, ?, NULL)",
+                     (json.dumps("review"), json.dumps(dict(task_class="review", binding="profile", adapter_fingerprint="v2",
+                                                           workspace_generation="lineage"))))
+        metadata = {"delivery_id": "d", "execution_id": "e", **({} if defect == "proofless" else COMPLETE)}
+        if defect == "incomplete":
+            metadata["reply_complete"] = False
+        if defect != "missing":
+            conn.execute("INSERT INTO records VALUES ('reply-id', 's', 51, 'cx', 'reply', 'response', '[]', ?, ?, ?)",
+                         (json.dumps("mismatch" if defect == "body" else response), json.dumps(metadata),
+                          "later-id" if defect == "parent" else "prompt-id"))
         conn.commit()
         expected = conn.execute("SELECT record_id, body_json FROM records WHERE stream_id='s' AND position>50 "
                                 "ORDER BY position LIMIT 1").fetchone()
@@ -284,6 +292,9 @@ def test_batch_receipt_uses_the_exact_recovered_record(monkeypatch: pytest.Monke
     results = [{**result, "class": "review", "task_id": "Review"},
                {"task_id": "Other", "status": "UNCERTAIN"}]
     first, second = json.loads(format_receipt(results, batch_id="batch"))["rows"]
+    if defect is not None:
+        assert first["inspect"] and first["verdict"] is None and result["response"] is None
+        return
     assert first["status"] == "recovered_terminal" and first["task_id"] == "Review" and not first["inspect"]
     assert first["response_position"] == 51 and first["response_record_id"] == expected[0]
     assert json.loads(expected[1]) == response and result["response"] == response
@@ -300,6 +311,7 @@ def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, sta
 
     stream, request = batch.derive_ids("batch", "task")
     worker = dict(status="delivered", certainty="TERMINAL", record_id="later",
+                  stream_id=stream, request_id=request, peer_id="cx",
                   requested_record_id="later", response_record_id="reply", response_position=3,
                   response="VERDICT: AGREE\nSCORE: 100/100\nREPORT\nOK\nEND REPORT")
     if state == "pending":
@@ -607,6 +619,8 @@ def test_deadline_checkpoint_fires_once_before_total_timeout(finish_at: int | No
 
     monkeypatch.setattr(process, "time", SimpleNamespace(monotonic=lambda: clock, sleep=sleep))
     monkeypatch.setattr(process, "kill_process_tree", kill)
+    monkeypatch.setattr(process, "snapshot_descendants", lambda _: {})
+    monkeypatch.setattr(process, "descendants_stopped", lambda *_: True)
     policy = resolve_ask_timeouts(None, "cx", None, writable=True, profile="cx.effort", packaged_only=True)
     proc = process.BoundedProcess(["unused"], stdin=None, cwd=".", env={}, timeout_s=policy.total_seconds)
     def poll() -> int | None:
@@ -614,7 +628,15 @@ def test_deadline_checkpoint_fires_once_before_total_timeout(finish_at: int | No
             return 1
         return 0 if finish_at is not None and clock >= finish_at else None
 
-    monkeypatch.setattr(proc, "_proc", SimpleNamespace(pid=1, poll=poll, wait=lambda **_: poll(),
+    def wait(**_kwargs):
+        if poll() is None:
+            sleep(0)
+        rc = poll()
+        if rc is None:
+            raise process.subprocess.TimeoutExpired("unused", 1)
+        return rc
+
+    monkeypatch.setattr(proc, "_proc", SimpleNamespace(pid=1, poll=poll, wait=wait,
                                                       stdout=None, stderr=None, returncode=int(finish_at is None)))
     proc._stdin_done.set()
     notices: list[tuple[float, float]] = []

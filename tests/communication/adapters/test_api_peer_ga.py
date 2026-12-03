@@ -300,9 +300,17 @@ def test_4d_a_malformed_content_is_uncertain_and_never_a_complete_empty_or_parti
     uncertain_without_a_reply(ga, answer(candidates=[candidate(content=content, finishReason=finish)]))
 
 
+@pytest.mark.parametrize("malformed", [1, "true"])
+def test_ga_malformed_thought_flag_cannot_certify_text(ga, malformed):
+    ga.reply({"candidates": [{"finishReason": "STOP", "content": {"parts": [
+        {"text": "progress", "thought": malformed}, {"text": "answer"}]}}]})
+    result = ask(ga.db, "ga", "question", runtime=ga())
+    assert (result["status"], result["response"]) == ("uncertain", None)
+
+
 def test_4e_thought_parts_and_parts_without_text_are_not_reply_text(ga):
     parts = [{"text": "plan: say OK", "thought": True}, {"text": "O"}, {"inlineData": {"mimeType": "image/png", "data": "AA=="}},
-             {"thoughtSignature": "c2ln"}, {"text": "K", "thought": False}, {"text": "!", "thought": "true"}]
+             {"thoughtSignature": "c2ln"}, {"text": "K", "thought": False}, {"text": "!"}]
     ga.reply(answer(candidates=[candidate(content={"parts": parts})]))
     result = ask(ga.db, "ga", "question", runtime=ga())
     assert (result["status"], result["response"]) == ("delivered", "OK!")  # only `thought: true` (the JSON true) is left out

@@ -49,6 +49,11 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Preserve batch termination uncertainty and bounded timeout receipts. Recover only attributed worker outcomes, keep committed failures, and preserve query-file bytes and account lineage during recovery.
+- Resolve CX phase and completion by item ID, reject stale or cut provider results, and require intact provider output pipes and validated answer blocks.
+- Bind replay proof to the exact response record and preserve historical reply access after interrupted materialization.
+- Keep omitted reply text out of monitor activity, search matching, and serialized or returned catch-up records. Preserve explicit metrics and orphan timeout causes.
+- Inspect formatted review blockers and reject terminal callbacks that assert complete proof alongside an error.
 - Keep reply proof on stored records and omit incomplete or unverified answers from catch-up, chained delivery, and inspection views.
 - Prefer CX final fragments, use unphased fragments as fallback, and exclude commentary and analysis from the answer.
 - Restore exact replay of 0.30.4 replies with an unverified indicator while requiring proof for automated acceptance and response files.

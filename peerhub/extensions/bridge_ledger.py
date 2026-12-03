@@ -558,7 +558,7 @@ class BridgeLedger(BridgeControl):
             if certainty == NOT_STARTED:
                 cls._promote_invocation(conn, delivery, invocation, row["generation"], now)
                 certainty = MAY_HAVE_STARTED
-            if row["orphan_timeout"] != "orphan_timeout_signalled":
+            if row["orphan_timeout"] is None:
                 cls._evidence(conn, stream, peer, "processes_dead", delivery, certainty, reason="processes_dead",
                               outcome="UNCERTAIN", invocation_no=invocation, observed_at_s=now)
             else:
@@ -566,6 +566,7 @@ class BridgeLedger(BridgeControl):
                               timeout_kind="total", limit_seconds=launch.limit,
                               error=f"Orphaned runtime reached its total deadline after {launch.limit:g} seconds",
                               termination_confirmed=True,
+                              signal_attribution="confirmed" if row["orphan_timeout"] == "orphan_timeout_signalled" else "unknown",
                               local_invocation_finished=True, outcome="UNCERTAIN", invocation_no=invocation,
                               observed_at_s=now)
             cls._expire_dead_claim(conn, row, workspace_generation, now)
@@ -776,6 +777,9 @@ class BridgeLedger(BridgeControl):
     def _validate_result(result: Any) -> str:
         if not isinstance(result, dict) or "response" not in result:
             raise InvalidTerminalResultError("terminal result must be a dict with a 'response' key")
+        payload = cast(dict[str, Any], result)
+        if payload.get("reply_complete") is True and payload.get("error") is not None:
+            raise InvalidTerminalResultError("a failed terminal result cannot prove a complete reply")
         try:
             return json_digest(result, strict=False)
         except (TypeError, ValueError) as e:
@@ -806,7 +810,8 @@ class BridgeLedger(BridgeControl):
                 self._check_scope(row, token)
                 accepted = session_receipts.snapshot(row)
                 if accepted is not None:
-                    result = dict(result, session=accepted, error=None)
+                    result = dict(result, session=accepted)
+                    result.setdefault("error", None)
                     dig = self._validate_result(result)
                 if row["certainty"] == TERMINAL:
                     if row["result_digest"] == dig:

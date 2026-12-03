@@ -12,7 +12,7 @@
     "peerhub/extensions/accounts.py::<module>::dict-key": 1,
     "peerhub/extensions/accounts.py::bind_account::compare": 1,
     "peerhub/extensions/adapters/cli_runtime.py::CliRuntimeTarget.__init__::compare": 2,
-    "peerhub/extensions/adapters/cli_runtime.py::CliRuntimeTarget.deliver::compare": 5,
+    "peerhub/extensions/adapters/cli_runtime.py::CliRuntimeTarget.deliver::compare": 4,
     "peerhub/extensions/adapters/cli_runtime.py::CliRuntimeTarget.execution_metadata::compare": 1,
     "peerhub/extensions/adapters/cli_runtime.py::CliRuntimeTarget.quota_pools::compare": 2,
     "peerhub/extensions/adapters/event_parser.py::IncrementalEventParser._feed_chunk::compare": 1,

@@ -165,6 +165,10 @@ def denied_action_names(stdout: str) -> list[str]:
         obj = _mapping(json.loads(stdout))
     except ValueError:
         return []
+    return denied_actions_from_result(obj)
+
+
+def denied_actions_from_result(obj: dict[str, Any] | None) -> list[str]:
     denied = obj.get("denied_actions") if obj is not None and "event" not in obj else None
     names: list[object] = []
     if isinstance(denied, list):

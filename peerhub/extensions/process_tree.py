@@ -105,8 +105,10 @@ def provider_descendant(wrapper: int, wrapper_created: float | None, provider: i
     for process in psutil.process_iter():
         try:
             parents.setdefault(process.ppid(), []).append(process)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
             continue
+        except psutil.AccessDenied:
+            return None
 
     roots = {wrapper: wrapper_created}
     if provider is not None:
@@ -133,6 +135,8 @@ def provider_descendant(wrapper: int, wrapper_created: float | None, provider: i
                 pending.append((process.pid, born))
             except psutil.NoSuchProcess:
                 continue
+            except psutil.AccessDenied:
+                return None
     return False
 
 
@@ -150,6 +154,40 @@ def kill_process_tree(proc: subprocess.Popen[bytes] | subprocess.Popen[str], *,
         os.killpg(proc.pid, signal.SIGKILL)  # callers create a private session/process group
         return True
     except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def snapshot_descendants(pid: int) -> dict[int, float] | None:
+    """Capture identities before signalling, including descendants in other sessions."""
+    import psutil
+
+    try:
+        leader = psutil.Process(pid)
+        children = leader.children(recursive=True)
+        if not leader.is_running():
+            return None
+        return {child.pid: child.create_time() for child in children}
+    except (OSError, psutil.Error):
+        return None
+
+
+def descendants_stopped(pid: int, observed: dict[int, float] | None) -> bool:
+    """Absence must be observed through identity reads and the owned POSIX group."""
+    import psutil
+
+    if observed is None:
+        return False
+    try:
+        if any(process_created(child) == created for child, created in observed.items()):
+            return False
+        if sys.platform != "win32":
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+        return True
+    except (OSError, psutil.Error):
         return False
 
 

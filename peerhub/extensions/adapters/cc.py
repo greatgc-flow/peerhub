@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.event_parser import parse_event_reply
 from peerhub.extensions.adapters.process import ProcessResult
 
 
@@ -95,17 +96,7 @@ class CcSpec(ProviderSpec):
         return [*a, "--append-system-prompt", HEADLESS_NOTE]
 
     def parse(self, stdout: str) -> str:
-        results = [e for e in json_lines(stdout) if e.get("type") == "result"]
-        if not results:
-            raise ValueError("no result record in cc output")
-        r = results[-1]
-        if r.get("is_error") is not False:  # explicit completion needs an explicit is_error=false (absent/true/other = not success)
-            raise ValueError("cc result is not explicitly is_error=false")
-        if r.get("subtype", "success") != "success":
-            raise ValueError(f"cc result subtype {r.get('subtype')!r} is not success")
-        if not isinstance(r.get("result"), str):
-            raise ValueError("cc result is not text")
-        return cast(str, r["result"])
+        return parse_event_reply(self, stdout)
 
     def parse_session_id(self, stdout: str) -> str | None:
         events = json_lines(stdout)

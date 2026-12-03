@@ -242,7 +242,7 @@ def test_fake_worker_run(tmp_path, capsys, monkeypatch, mode, status, code):
 
     def builder(task, *, stream, request_id, db, query_file):
         seen.append(db)
-        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id]
+        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id, stream, request_id, task.peer]
 
     monkeypatch.setattr(batch, "default_argv_builder", builder)
     args = argv(tmp_path, manifest(tmp_path, prompt=f"mode:{mode}"), "--json")
@@ -289,7 +289,7 @@ def test_text_output(tmp_path, capsys, monkeypatch):
     assert "TASK PEER STREAM REQUEST_ID WRITABLE" in capsys.readouterr().out
 
     def builder(task, *, stream, request_id, db, query_file):
-        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id]
+        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id, stream, request_id, task.peer]
 
     monkeypatch.setattr(batch, "default_argv_builder", builder)
     assert main(argv(tmp_path, path)) == 0
@@ -300,7 +300,7 @@ def test_text_output(tmp_path, capsys, monkeypatch):
 @pytest.mark.parametrize("json_output", [False, True])
 def test_responses_flag_text_and_json(tmp_path, capsys, monkeypatch, responses, json_output):
     def builder(task, *, stream, request_id, db, query_file):
-        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id]
+        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id, stream, request_id, task.peer]
 
     monkeypatch.setattr(batch, "default_argv_builder", builder)
     options = [*(["--responses"] if responses else []), *(["--json"] if json_output else [])]
@@ -314,7 +314,7 @@ def test_responses_flag_text_and_json(tmp_path, capsys, monkeypatch, responses, 
 
 def test_responses_flag_failed_task_has_no_reply(tmp_path, capsys, monkeypatch):
     def builder(task, *, stream, request_id, db, query_file):
-        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id]
+        return [sys.executable, FAKE, str(query_file), str(tmp_path), task.task_id, stream, request_id, task.peer]
 
     monkeypatch.setattr(batch, "default_argv_builder", builder)
     assert main(argv(tmp_path, manifest(tmp_path, prompt="mode:uncertain"), "--responses", "--json")) == 1

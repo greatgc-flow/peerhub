@@ -770,7 +770,8 @@ def test_progress_only_cannot_complete_ask_or_batch(tmp_path, monkeypatch, capsy
     assert batch.classify_worker(1, out) == ("UNVERIFIED", "reply_incomplete")
 
 
-def test_0304_store_replays_exact_reply_without_provider(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("point", [None, "bridge.after_terminal_evidence_before_response_append", "bridge.after_terminal_evidence_before_offset_ack"])
+def test_0304_store_replays_exact_reply_without_provider(tmp_path, monkeypatch, capsys, point):
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_module, batch
     from tests.communication.fakes import FakeRuntimeTarget
@@ -786,7 +787,22 @@ def test_0304_store_replays_exact_reply_without_provider(tmp_path, monkeypatch, 
     argv = ["--db", str(db), "ask", "cx", "review", "--stream", "s", "--request-id", "r"]
     legacy = LegacyRuntime()
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: legacy)
-    assert main([*argv, "--json"]) == 1  # the historical wire result has no proof
+    if point is None:
+        assert main([*argv, "--json"]) == 1  # the historical wire result has no proof
+    else:
+        from peerhub.extensions.bridge import Bridge
+
+        class Interrupted(BaseException):
+            pass
+
+        def crash(self, stage):
+            if stage == point:
+                raise Interrupted
+
+        with monkeypatch.context() as interruption:
+            interruption.setattr(Bridge, "_fire", crash)
+            with pytest.raises(Interrupted):
+                main([*argv, "--json"])
     capsys.readouterr()
     monkeypatch.setattr(legacy, "deliver", lambda *a: pytest.fail("replay launched a provider"))
     for flags in ([], ["--final-only"], ["--json"]):

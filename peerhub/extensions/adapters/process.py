@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Sequence, cast
 from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_POLL_SECONDS,
                                    NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
 from peerhub.extensions import win_job
-from peerhub.extensions.process_tree import kill_process_tree
+from peerhub.extensions.process_tree import descendants_stopped, kill_process_tree, snapshot_descendants
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 DEFAULT_MAX_BYTES = 1_048_576
@@ -99,6 +99,8 @@ class ProcessResult:
     parser_failed: bool = False
     stdin_state: str = "none"  # none | pending | complete | short | broken | error
     stdin_bytes_written: int = 0
+    stdout_eof: bool = True
+    stderr_eof: bool = True
 
 
 def _write_some(stdin: Any, view: memoryview) -> int | None:
@@ -228,6 +230,8 @@ class BoundedProcess:
         self._display_lock = threading.Lock()
         self._display_max_bytes = max(0, max_bytes)
         self._parser_failed = False
+        self._pipe_eof: set[str] = set()
+        self._kill_descendants: dict[int, float] | None = None
         self._stdin_state = "pending"
         self._stdin_written = 0
         self._stdin_done = threading.Event()
@@ -335,7 +339,7 @@ class BoundedProcess:
                     pass
             try:
                 p.wait(timeout=10)
-                self._termination_confirmed = killed
+                self._termination_confirmed = self._confirmed_exit(p, killed)
             except (OSError, subprocess.TimeoutExpired):
                 pass
             self._on_display = None
@@ -413,7 +417,18 @@ class BoundedProcess:
             self._job = None
 
     def _kill(self, process: subprocess.Popen[bytes]) -> bool:
-        return self._job.terminate() if self._job is not None else kill_process_tree(process)
+        if self._job is not None:
+            return self._job.terminate()
+        self._kill_descendants = snapshot_descendants(process.pid)
+        return kill_process_tree(process)
+
+    def _confirmed_exit(self, process: subprocess.Popen[bytes], signalled: bool) -> bool:
+        if not signalled or process.poll() is None:
+            return False
+        try:
+            return not self._job.active() if self._job is not None else descendants_stopped(process.pid, self._kill_descendants)
+        except OSError:
+            return False
 
     def _drain_display(self) -> None:
         while True:
@@ -436,6 +451,7 @@ class BoundedProcess:
             while True:
                 chunk = stream.read1(65536)
                 if not chunk:
+                    self._pipe_eof.add(key)
                     return
                 with self._activity_lock:
                     self._last_output = time.monotonic()
@@ -514,7 +530,7 @@ class BoundedProcess:
             except subprocess.TimeoutExpired as e:
                 self._termination_confirmed = False
                 raise OSError("process exit could not be confirmed") from e
-            if not killed:
+            if not self._confirmed_exit(p, killed):
                 self._termination_confirmed = False
                 if sys.platform == "win32":
                     raise OSError("process-tree termination could not be confirmed "
@@ -535,7 +551,7 @@ class BoundedProcess:
                     killed = self._kill(p)
                     try:
                         p.wait(timeout=10)
-                        self._termination_confirmed = killed
+                        self._termination_confirmed = self._confirmed_exit(p, killed)
                     except subprocess.TimeoutExpired:
                         self._termination_confirmed = False
         self.wait()
@@ -547,11 +563,11 @@ class BoundedProcess:
         silence_timed_out = False
         deadline = self._t0 + self._timeout_s
         while not self._aborted.is_set():
+            if p.poll() is not None:
+                break
             now = time.monotonic()
             if now >= deadline:
                 timed_out = True
-                break
-            if p.poll() is not None:
                 break
             with self._activity_lock:
                 last_output = self._last_output
@@ -564,7 +580,14 @@ class BoundedProcess:
                 except OSError:
                     pass  # A closed diagnostics stream cannot interrupt delivery.
                 checkpoint = None
-            time.sleep(NATIVE_POLL_SECONDS)
+            remaining = deadline - now
+            try:
+                p.wait(timeout=min(NATIVE_POLL_SECONDS, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                if remaining <= NATIVE_POLL_SECONDS:
+                    timed_out = True
+                    break
         with self._kill_lock:
             needed = timed_out or silence_timed_out or self._aborted.is_set()
             if needed and self._termination_confirmed is None:
@@ -576,7 +599,7 @@ class BoundedProcess:
                     wait_timeout = NATIVE_REAP_SECONDS if killed else 0.2
                     try:
                         p.wait(timeout=wait_timeout)
-                        self._termination_confirmed = killed
+                        self._termination_confirmed = self._confirmed_exit(p, killed)
                     except subprocess.TimeoutExpired:
                         self._termination_confirmed = False
             elif not needed:
@@ -621,6 +644,7 @@ class BoundedProcess:
                              drain_timed_out=drain_timed_out,
                              display_truncated=self._display_truncated,
                              parser_failed=self._parser_failed,
+                             stdout_eof="out" in self._pipe_eof, stderr_eof="err" in self._pipe_eof,
                              stdin_state=self._stdin_state if self._stdin_done.is_set() else "pending",
                              stdin_bytes_written=self._stdin_written)
 

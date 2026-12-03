@@ -5,7 +5,8 @@ import json
 import re
 from typing import Any, cast
 
-from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, consistent_session_id, join_reply_fragments, json_lines, reply_phase, usage_fields
+from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.event_parser import parse_event_reply
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
@@ -14,13 +15,6 @@ _RECONNECT = re.compile(r"Reconnecting\.\.\.\s+(\d+)\s*/\s*(\d+)(?:\s+\((.*?)\)?
 _CONNECTION_BREAK = re.compile(r"stream\s+disconnected|connection\s+(?:reset|closed|lost)|error\s+sending\s+request", re.IGNORECASE)
 _CONTENT_FILTER_PREFIX = "This content was flagged for possible cybersecurity risk."
 _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
-
-
-def _error_message(event: dict[str, Any]) -> str | None:
-    msg: Any = event.get("message")
-    if not msg and isinstance(event.get("error"), dict):
-        msg = cast("dict[str, Any]", event["error"]).get("message")
-    return msg if isinstance(msg, str) else None
 
 
 class CxSpec(ProviderSpec):
@@ -125,38 +119,7 @@ class CxSpec(ProviderSpec):
         return "the provider connection broke before the reply completed" if _CONNECTION_BREAK.search(text) else None
 
     def parse(self, stdout: str) -> str:
-        events = json_lines(stdout)
-        for e in events:
-            if e.get("type") in ("turn.failed", "error"):
-                message = _error_message(e)
-                if e.get("type") == "error" and message is not None and self.retry_notice(message) is not None:
-                    continue  # a retry notice: only what follows decides
-                raise ValueError(f"cx reported {e.get('type')}")
-        activity_indices = [
-            i for i, e in enumerate(events)
-            if e.get("type") in ("turn.started", "item.started", "item.updated", "item.completed")
-        ]
-        if not activity_indices:
-            raise ValueError("no agent_message in cx output")
-        latest_activity = max(activity_indices)
-        if not any(e.get("type") == "turn.completed" for e in events[latest_activity + 1:]):
-            raise ValueError("cx output has no turn.completed after the latest activity (incomplete)")
-
-        final: list[str] = []
-        fallback: list[str] = []
-        for event in events:
-            item = event.get("item")
-            if event.get("type") != "item.completed" or not isinstance(item, dict):
-                continue
-            message = cast(dict[str, Any], item)
-            text = message.get("text")
-            if message.get("type") == "agent_message" and isinstance(text, str):
-                phase = reply_phase(message.get("phase"))
-                if phase == "final":
-                    final.append(text)
-                elif phase == "fallback":
-                    fallback.append(text)
-        return join_reply_fragments(final, fallback)
+        return parse_event_reply(self, stdout)
 
     def parse_session_id(self, stdout: str) -> str | None:
         events = json_lines(stdout)

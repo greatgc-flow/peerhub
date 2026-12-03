@@ -8,6 +8,7 @@ from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from peerhub._reply_completeness import REPLY_COMPLETENESS_VERSION
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_PROJECTION_SAMPLE_COUNT_SQL
@@ -133,6 +134,21 @@ def _sql_list(values: tuple[str, ...]) -> str:
 
 
 _R = "tx.result_json"
+
+
+def _reply_gate(column: str) -> str:
+    return (f"CASE WHEN json_valid({column}) THEN CASE "
+            f"WHEN json_type({column},'$.reply_complete')='false' THEN 'incomplete' "
+            f"WHEN json_type({column},'$.reply_complete')='true' AND "
+            f"json_type({column},'$.reply_completeness_version')='integer' AND "
+            f"json_extract({column},'$.reply_completeness_version')={REPLY_COMPLETENESS_VERSION} THEN 'complete' "
+            "ELSE 'unverified' END ELSE 'unverified' END")
+
+
+_RESULT_PROOF = _reply_gate(_R)
+_INPUT_PROOF = ("CASE WHEN r.kind='response' AND (" + _guarded("r.metadata_json", "$.delivery_id", "json_type({c},'{p}')")
+                + " IS NOT NULL OR " + _guarded("r.metadata_json", "$.reply_complete", "json_type({c},'{p}')")
+                + " IS NOT NULL) THEN " + _reply_gate("r.metadata_json") + " ELSE 'complete' END")
 _LATEST_INDEX = "idx_bd_scope_seq"
 _SUPERSEDED_INDEX = "idx_bd_scope_unresolved"
 _ACTIVITY_SQL = (
@@ -188,6 +204,7 @@ _ACTIVITY_SQL = (
     "scope.scope_total,tx.sup_total,tx.is_detail,tx.seq,tx.certainty,tx.invocation_generation AS claim_generation,"
     "tx.terminal_at,tx.sup,tx.last_kind,tx.start_detail,"
     "tx.caller_detail,tx.provider_detail,tx.abandonment,tx.result_ok,tx.want_text,r.record_id,"
+    + _RESULT_PROOF + " AS reply_verification," + _INPUT_PROOF + " AS ask_verification,"
     "CASE WHEN tx.result_ok=1 THEN json_type(" + _R + ",'$.response') END AS response_type,"
     "CASE WHEN tx.result_ok=1 THEN CASE WHEN json_type(" + _R + ",'$.response')='text' "
     "THEN length(json_extract(" + _R + ",'$.response')) END END AS reply_len,"
@@ -215,10 +232,10 @@ _ACTIVITY_SQL = (
     + _guarded("r.metadata_json", "$.binding",
                "CASE WHEN json_type({c},'{p}')='text' THEN substr(json_extract({c},'{p}'),1,512) END") + " AS binding,"
     + _guarded("r.body_json", "$", "CASE WHEN json_type({c})='text' THEN length(json_extract({c},'{p}')) END") + " AS ask_len,"
-    "CASE WHEN tx.want_text=1 THEN " + _guarded(
+    "CASE WHEN tx.want_text=1 AND (" + _INPUT_PROOF + ")='complete' THEN " + _guarded(
         "r.body_json", "$", "CASE WHEN json_type({c})='text' THEN CASE WHEN length(json_extract({c},'{p}'))<=:max_text "
         "THEN json_extract({c},'{p}') END END") + " END AS ask_text,"
-    "CASE WHEN tx.want_text=1 AND tx.result_ok=1 THEN CASE WHEN json_type(" + _R + ",'$.response')='text' THEN CASE WHEN "
+    "CASE WHEN tx.want_text=1 AND tx.result_ok=1 AND (" + _RESULT_PROOF + ")='complete' THEN CASE WHEN json_type(" + _R + ",'$.response')='text' THEN CASE WHEN "
     "length(json_extract(" + _R + ",'$.response'))<=:max_text THEN json_extract(" + _R + ",'$.response') END END END AS reply_text "
     # Carry scope coverage even when no sampled claim has a delivery.
     "FROM (SELECT scope_total FROM s LIMIT 1) scope LEFT JOIN tx ON 1 "

@@ -148,6 +148,9 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
     state is `usable`, `open`, `refused` (no peer spend: no delivery, a prespawn failure, a provider refusal before
     work) or `failed`; cause is None for usable and open, else one of REFUSED_CAUSES or FAILED_CAUSES, first match wins.
     A runtime error outranks `processes_dead`, which the reaper adds later to the same delivery."""
+    stored = json_object(row["result"]) if isinstance(row["result"], str) else {}
+    if stored.get("reason") in ("truncated", "incomplete") and stored.get("error") is not None:
+        return "failed", "incomplete"
     state = reply_state(row["terminal_at"], row["result"], row["live"])
     if state != "failed":
         return state, None
@@ -161,12 +164,12 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
     if row["ev_prespawn_failure"] is not None and row["certainty"] == "NOT_STARTED":
         return "refused", "prespawn"
     if row["terminal_at"] is not None:
-        stored = json_object(row["result"]) if isinstance(row["result"], str) else {}
         reply = stored.get("response")
+        verification = reply_verification(stored)
         if not (isinstance(reply, str) and reply.strip()):
             denied = json_object(row["terminal"]).get("denied_actions") or stored.get("denied_actions")
-            return "failed", "denied" if denied else "empty"
-        verification = reply_verification(stored)
+            return "failed", ("denied" if denied else "error" if stored.get("error") is not None
+                              else "incomplete" if verification == "incomplete" else "empty")
         if stored.get("error") is None and verification != "complete":
             return "failed", verification
         return "failed", "error"

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 query_file, outdir, task_id = sys.argv[1:4]
+stream, request, peer = sys.argv[4:7] if len(sys.argv) >= 7 else (None, None, None)
 mode = Path(query_file).read_text(encoding="utf-8").splitlines()[0].split(":", 1)[1].strip()
 out = Path(outdir)
 with open(out / f"events-{task_id}.log", "a", encoding="utf-8") as f:
@@ -23,6 +24,8 @@ def finish(code: int, payload: object | None) -> None:
 
 def delivered(response: str = "pong") -> dict:
     return {"status": "delivered", "certainty": "TERMINAL", "response": response, "error": None,
+            "stream_id": stream, "request_id": request, "peer_id": peer,
+            "record_id": "fake-record", "requested_record_id": "fake-record",
             "reply_complete": True, "reply_completeness_version": 3,  # standalone worker uses the wire format
             "session": {"handle": "sess_x", "mode": "fresh", "generation": 1}}
 

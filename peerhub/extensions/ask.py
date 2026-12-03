@@ -135,7 +135,7 @@ def read_replay_counts(db: Path, requests: Iterable[tuple[str, str, str]]) -> di
 
 
 def _mark_reply_verification(result: dict[str, Any]) -> None:
-    if result.get("certainty") != "TERMINAL" or result.get("response_record_id") is None:
+    if result.get("certainty") != "TERMINAL":
         return
     state = reply_verification(result)
     if state != "complete":
@@ -168,17 +168,26 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                     "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options"):
             if key in data:
                 result[key] = data[key]
-    row = conn.execute("SELECT body_json,metadata_json,position FROM records WHERE record_id=? AND stream_id=?",
-                       (delivery["response_record_id"], delivery["stream_id"])).fetchone()
-    if row is not None:
-        result["response"] = json.loads(row[0])
+    row = (conn.execute("SELECT body_json,metadata_json,position,kind,author_peer_id,reply_to FROM records "
+                        "WHERE record_id=? AND stream_id=?", (delivery["response_record_id"], delivery["stream_id"])).fetchone()
+           if delivery["response_record_id"] is not None else None)
+    metadata = _evidence_detail(row[1]) if row is not None else {}
+    linked = (row is not None and tuple(row)[3:] == ("response", delivery["peer_id"], delivery["record_id"])
+              and metadata.get("delivery_id") == delivery["delivery_id"] and metadata.get("execution_id") == delivery["execution_id"]
+              and json.loads(row[0]) == stored.get("response"))
+    if linked and row is not None:
+        record_state = reply_verification(metadata)
+        state = reply_verification(stored)
+        if record_state == "incomplete" or (state == "complete" and record_state != "complete"):
+            result["reply_complete"] = False
         result["response_position"] = row[2]
-        metadata = json.loads(row[1])
         # Provider usage stays distinct from session context occupancy; metadata carries its scope.
         result.pop("usage", None)
         for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions"):
             if key in metadata:
                 result[key] = metadata[key]
+    elif delivery["certainty"] == "TERMINAL":
+        result.update(response=None, response_record_id=None, reply_complete=False)
     if delivery["certainty"] == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
         result["empty_response"] = True
         result["task_effects"] = "unverified"
@@ -189,7 +198,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
 
 
 def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: str,
-                        task_class: str | None, binding: str, fingerprint: str) -> dict[str, Any] | None:
+                        task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None) -> dict[str, Any] | None:
     """Recover a committed batch reply after the worker died before sending its receipt."""
     with closing(open_ask_snapshot(db)) as conn:
         conn.row_factory = sqlite3.Row
@@ -202,12 +211,20 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         metadata = json.loads(row["metadata_json"])
         if (metadata.get("task_class"), metadata.get("binding"), metadata.get("adapter_fingerprint")) != (task_class, binding, fingerprint):
             return None
+        generation = db.parent / "workspace.generation"
+        if not generation.is_file() or metadata.get("workspace_generation") != generation.read_text(encoding="utf-8"):
+            return None
+        if writable is not None and (metadata.get("session_selector") != "latest" or any(
+                metadata.get(key) for key in ("downstream_of", "add_dirs", "expect_paths", "allow_heavy"))):
+            return None
         settled = _settled_delivery(conn, stream, peer, row["record_id"])
-        if settled is None or settled["certainty"] != "TERMINAL":
+        if settled is None or settled["certainty"] not in ("TERMINAL", "STARTED", "NOT_STARTED"):
             return None
         registered = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone()
-        return {**_read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer)),
-                "requested_record_id": row["record_id"], "stream_id": stream}
+        result = _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
+        if settled["certainty"] != "TERMINAL" and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started"):
+            return None
+        return {**result, "requested_record_id": row["record_id"], "stream_id": stream, "request_id": request, "peer_id": peer}
 
 
 def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
@@ -375,8 +392,11 @@ def _runtime_timeout(detail: str | None) -> dict[str, object]:
         limit = None
     confirmation = row["termination_confirmed"] if "termination_confirmed" in row else (payload[1] if len(payload) > 1 else None)
     kind = row.get("timeout_kind")
-    return {"kind": kind if kind in ("total", "silence") else None, "limit_seconds": limit,
-            "termination_confirmed": confirmation if isinstance(confirmation, bool) else None}
+    event: dict[str, object] = {"kind": kind if kind in ("total", "silence") else None, "limit_seconds": limit,
+                                "termination_confirmed": confirmation if isinstance(confirmation, bool) else None}
+    if row.get("signal_attribution") in ("confirmed", "unknown"):
+        event["signal_attribution"] = row["signal_attribution"]
+    return event
 
 
 def _read_delivery_timeouts(conn: sqlite3.Connection, delivery: str) -> dict[str, Any]:
@@ -979,12 +999,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if observe:  # #515: which files differ in the workspace after a writable ask (observed, not attributed)
                 result["workspace_changes"] = workspace_changes.changes(
                     before, workspace_changes.snapshot(cast(str | Path, execution_workspace)))
+        cycle_status = result.get("status")
         if result.get("delivery_id") is not None:
             with read_snapshot(db) as conn:
                 delivered = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result["delivery_id"],)).fetchone()
                 if delivered is not None and delivered["acked"] and delivered["result_json"] and delivered["certainty"] in ("NOT_STARTED", "STARTED", "TERMINAL"):
                     result.update(_read_delivery_result(conn, delivered, peer_id, kind))
-                    if not terminal and not refused and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
+                    if cycle_status == "delivered" and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
                         result["status"] = "delivered"
                 elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
@@ -998,23 +1019,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if result["status"] in ("blocked_uncertain", "uncertain"):
             recovery_result = result
         _add_scope_breach(result, expect_paths)
-        result.update(bridge.delivery_details(result.get("delivery_id")))
+        result.update({key: value for key, value in bridge.delivery_details(result.get("delivery_id")).items()
+                       if key not in REPLY_EVIDENCE_KEYS})
         if isinstance(result.get("detail"), dict):
             for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message"):
                 if k in result["detail"] and k not in result:
                     result[k] = result["detail"][k]
-        response_id = result.get("response_record_id")
-        with read_snapshot(db) as conn:
-            row = conn.execute("SELECT body_json, metadata_json, position FROM records WHERE record_id=? AND stream_id=?",
-                               (response_id, sid)).fetchone()
-        result.update(request_id=rid, stream_id=sid, peer_id=peer_id,
-                      requested_record_id=rec.record_id, response=json.loads(row[0]) if row else None)
-        if row:
-            result["response_position"] = row[2]
-            metadata = json.loads(row[1])
-            for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions"):
-                if key in metadata:
-                    result[key] = metadata[key]
+        result.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=rec.record_id)
+        result.setdefault("response", None)
         if result.get("certainty") == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
             result["empty_response"] = True
             result["task_effects"] = "unverified"

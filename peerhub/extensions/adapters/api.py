@@ -125,22 +125,36 @@ def _joined_text(blocks: object, block_type: str) -> str | None:
     return "".join(parts)
 
 
-def _oa_text(output: object) -> str | None:
+def _oa_text(output: object, *, allow_incomplete: bool = False) -> str | None:
     """The joined `output_text` of the message items of a Responses `output`; None for a wrong shape (not a list, an
     item that is not an object with a type, a message whose content is not a list of well-formed blocks)."""
     if not isinstance(output, list):
         return None
     parts: list[str] = []
+    final: list[str] = []
+    progress = False
     for entry in cast("list[Any]", output):
         if not isinstance(entry, dict) or not isinstance(cast("dict[str, Any]", entry).get("type"), str):
             return None
         item = cast("dict[str, Any]", entry)
         if item["type"] == "message":  # other items (for example reasoning) carry no reply text
+            status = item.get("status", "completed")
+            if (item.get("role", "assistant") != "assistant"
+                    or (status != "completed" and not (allow_incomplete and status == "incomplete"))):
+                return None
+            phase = item.get("phase")
+            if phase in ("commentary", "analysis"):
+                progress = True
+                continue
+            if phase not in (None, "final_answer"):
+                return None
             text = _joined_text(item.get("content"), "output_text")
             if text is None:
                 return None
-            parts.append(text)
-    return "".join(parts)
+            if text and any(block.get("type") == "refusal" for block in item["content"]):
+                return None
+            (final if phase == "final_answer" else parts).append(text)
+    return None if progress and not (final or parts) else "".join(final or parts)
 
 
 def _ga_text(candidate: dict[str, Any]) -> str | None:
@@ -156,6 +170,8 @@ def _ga_text(candidate: dict[str, Any]) -> str | None:
         if not isinstance(entry, dict):
             return None
         part = cast("dict[str, Any]", entry)
+        if "thought" in part and type(part["thought"]) is not bool:
+            return None
         if "text" in part:
             if not isinstance(part["text"], str):
                 return None
@@ -409,6 +425,8 @@ class CaRuntimeTarget(ApiRuntimeTarget):
                 return Outcome("uncertain", detail=f"ca call ended without a reply ({flag})",
                                termination_confirmed=res.termination_confirmed)
         out = res.stdout.decode("utf-8", "replace")
+        if not res.stdout_eof or not res.stderr_eof:
+            return Outcome("uncertain", detail="ca output read did not reach EOF", termination_confirmed=res.termination_confirmed)
         message = _json_object(res.stdout)
         if res.returncode == 0 and message is not None and message.get("type") == "message":
             stop: object = message.get("stop_reason")
@@ -578,7 +596,7 @@ class OaRuntimeTarget(HttpRuntimeTarget):
             return self._error(status, detail.get("code") in OA_LIMIT_CODES,
                                _http_error_detail("oa", status, detail.get("code"), detail.get("message"), san))
         state: object = doc.get("status") if doc is not None else None
-        reply = _oa_text(doc.get("output")) if doc is not None else None
+        reply = _oa_text(doc.get("output"), allow_incomplete=state == "incomplete") if doc is not None else None
         if status != 200 or doc is None or not isinstance(state, str) or reply is None or (state == "completed" and error is not None):
             usage = doc.get("usage") if status == 200 and doc is not None else None
             return Outcome("uncertain", detail=f"oa: HTTP {status}: unexpected answer", usage=self._usage_counters(usage))

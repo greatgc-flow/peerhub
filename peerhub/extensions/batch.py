@@ -30,10 +30,11 @@ from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, Provider
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
-from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
+from peerhub.extensions.process_tree import creation_ticks, descendants_stopped, kill_process_tree, snapshot_descendants
 from peerhub.extensions.runtime_contract import reply_verification, unique_json_object
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
+_creation_time = creation_ticks  # Compatibility for callers of the former local helper.
 RESOURCE_POLL_SECONDS = 3.0
 RESOURCE_SAMPLE_MAX_AGE_SECONDS = 1.0
 STDOUT_CAP = 4 * 1024 * 1024
@@ -350,6 +351,8 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
     if (isinstance(guidance, dict) and cast(dict[str, Any], guidance).get("code") == "ask_claim_held") or status == "pending_earlier_record":
         return "BLOCKED", "ask_claim_held" if status != "pending_earlier_record" else "pending_earlier_record"
     if status in ("delivered", "recovered_terminal"):
+        if result.get("partial_response") is not None or (result.get("empty_response") is True and bool(result.get("response"))):
+            return "UNVERIFIED", "reply_inconsistent"
         verification = reply_verification(result)
         if result.get("certainty") == "TERMINAL" and result.get("error") is None and verification != "complete":
             return "UNVERIFIED", f"reply_{verification}"
@@ -369,7 +372,9 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
         reason = result.get("reason")
         return "FAILED", f"{_NOT_EXECUTED}:{reason}" if isinstance(reason, str) and reason else _NOT_EXECUTED
     if status == "uncertain":
-        return "UNCERTAIN", "uncertain"
+        event = result.get("timeout_event")
+        kind = cast(dict[str, Any], event).get("kind") if isinstance(event, dict) else None
+        return "UNCERTAIN", f"timeout_{kind}" if kind in ("total", "silence") else "uncertain"
     error = result.get("error")
     code = cast(dict[str, Any], error).get("code") if isinstance(error, dict) else None
     if status in ("truncated", "incomplete"):  # API peers (#378): the reply ended and is not usable
@@ -377,6 +382,12 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
     if code == "request_rejected":  # refused before anything was started
         return "FAILED", "request_rejected"
     return "UNCERTAIN", code if isinstance(code, str) and code else f"exit_{returncode}"
+
+
+def _matches_task_reply(result: Mapping[str, Any], peer: str, stream: str, request: str) -> bool:
+    record = result.get("record_id")
+    return (isinstance(record, str) and bool(record) and record == result.get("requested_record_id")
+            and (result.get("peer_id"), result.get("stream_id"), result.get("request_id")) == (peer, stream, request))
 
 
 def exit_code(report: Mapping[str, Any]) -> int:
@@ -444,83 +455,22 @@ def default_argv_builder(t: Task, *, stream: str, request_id: str, db: str, quer
 
 
 # ---- process-tree containment ----------------------------------------------------------------------------------------
-def _descendants(pid: int) -> list[tuple[int, int]]:
-    """(pid, creation-time) of every live descendant, so a kill can be verified without trusting reused PIDs."""
-    if sys.platform != "win32":
-        return []
-    import ctypes
-    from ctypes import wintypes
-
-    class ENTRY(ctypes.Structure):
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
-                    ("szExeFile", ctypes.c_wchar * 260)]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
-    if snap in (None, wintypes.HANDLE(-1).value):
-        return []
-    children: dict[int, list[int]] = {}
-    try:
-        entry = ENTRY()
-        entry.dwSize = ctypes.sizeof(ENTRY)
-        ok = k32.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(entry))
-        while ok:
-            children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
-            ok = k32.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(entry))
-    finally:
-        k32.CloseHandle(wintypes.HANDLE(snap))
-    found: list[int] = []
-    todo = [pid]
-    while todo:
-        for child in children.get(todo.pop(), []):
-            if child not in found and child != pid:
-                found.append(child)
-                todo.append(child)
-    return [(p, _creation_time(p)) for p in found]
-
-
-def _still_alive(pid: int, created: int) -> bool:
-    if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.OpenProcess.restype = wintypes.HANDLE
-        handle = k32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return False
-        try:
-            code = wintypes.DWORD()
-            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
-                return False
-        finally:
-            k32.CloseHandle(handle)
-        return _creation_time(pid) == created
-
-    return False
-
 def kill_tree_confirmed(proc: subprocess.Popen[Any], *, wait_s: float = 5.0) -> bool:
-    """Kill the worker and everything below it; True only when the worker and every recorded descendant are gone."""
-    victims = _descendants(proc.pid) if proc.poll() is None else []
-    kill_process_tree(proc)
+    victims = snapshot_descendants(proc.pid) if proc.poll() is None else None
+    signalled = kill_process_tree(proc)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        gone = proc.poll() is not None and not any(_still_alive(p, c) for p, c in victims)
-        if sys.platform != "win32":
-            try:
-                os.killpg(proc.pid, 0)
-                gone = False
-            except OSError:
-                gone = proc.poll() is not None
-        if gone:
-            return True
+        if proc.poll() is not None:
+            if not signalled or victims is None:
+                return False
+            if descendants_stopped(proc.pid, victims):
+                return True
         time.sleep(0.05)
     return False
 
 
-def _drain(stream: Any, cap: int, sink: bytearray, flag: threading.Event | None) -> None:
+def _drain(stream: Any, cap: int, sink: bytearray, flag: threading.Event | None,
+           eof: threading.Event | None = None) -> None:
     try:
         while chunk := stream.read(65536):
             room = cap - len(sink)
@@ -528,6 +478,8 @@ def _drain(stream: Any, cap: int, sink: bytearray, flag: threading.Event | None)
                 sink.extend(chunk[:room])
             if len(chunk) > room and flag is not None:
                 flag.set()
+        if eof is not None:
+            eof.set()
     except (OSError, ValueError):
         pass
 
@@ -571,11 +523,11 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         # Task IDs are case-sensitive and can be Windows device names.
         query = tmp / f"{request}.txt"
         try:
-            query.write_text(t.prompt, encoding="utf-8")
+            query.write_bytes(t.prompt.encode("utf-8"))
         except OSError as exc:
             return {**row, "status": "FAILED", "reason": f"query_write_failed:{type(exc).__name__}", "elapsed_s": 0.0}
         out, err = bytearray(), bytearray()
-        overflow = threading.Event()
+        overflow, stdout_eof = threading.Event(), threading.Event()
         argv = list(argv_builder(t, stream=stream, request_id=request, db=db, query_file=query))
         try:
             # #374: the child ask records which batch task started it (caller evidence); raw ids as the user gave them.
@@ -587,7 +539,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         except OSError as exc:
             return {**row, "status": "FAILED", "reason": f"spawn_failed:{type(exc).__name__}", "elapsed_s": 0.0}
         launched.append(proc)
-        readers = [threading.Thread(target=_drain, args=(proc.stdout, STDOUT_CAP, out, overflow), daemon=True),
+        readers = [threading.Thread(target=_drain, args=(proc.stdout, STDOUT_CAP, out, overflow, stdout_eof), daemon=True),
                    threading.Thread(target=_drain, args=(proc.stderr, STDERR_CAP, err, None), daemon=True)]
         for r in readers:
             r.start()
@@ -604,20 +556,33 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         for r in readers:
             r.join(5)
         # A valid prefix is not a complete envelope while the stdout pipe is still open.
-        worker_stdout = b"" if readers[0].is_alive() else bytes(out)
+        stdout_open = readers[0].is_alive()
+        worker_stdout = bytes(out) if stdout_eof.is_set() and not overflow.is_set() else b""
         status, reason = classify_worker(proc.returncode, worker_stdout, overflow=overflow.is_set(),
                                          killed=killed, timed_out=timed_out)
         if unconfirmed:
             status, reason = "UNCERTAIN", "kill_unconfirmed"
         elif killed:
             reason = "cancelled"
+        elif stdout_open and not timed_out:
+            reason = "stdout_open"
+        elif not stdout_eof.is_set() and not timed_out and not overflow.is_set():
+            reason = "stdout_read_failed"
         result = _parse_result(worker_stdout)
-        if (timed_out or result is None) and read_terminal is not None:
+        identity_failed = False
+        if result is not None and result.get("status") in ("delivered", "recovered_terminal"):
+            identity_failed = not _matches_task_reply(result, t.peer, stream, request)
+            if identity_failed:
+                result = None
+                if not (killed or unconfirmed or timed_out or overflow.is_set()):
+                    status, reason = "UNVERIFIED", "reply_identity_mismatch"
+        if not (unconfirmed or killed or stdout_open or identity_failed) and (timed_out or result is None) and read_terminal is not None:
             try:
                 settled = read_terminal(t, stream, request)
             except Exception:  # unavailable durable proof leaves the watchdog outcome uncertain
                 settled = None
-            if settled is not None:
+            if settled is not None and (settled.get("status") not in ("delivered", "recovered_terminal")
+                                        or _matches_task_reply(settled, t.peer, stream, request)):
                 result = settled
                 status, reason = classify_worker(0, json.dumps(result))
         session = result.get("session") if isinstance(result, dict) else None
@@ -647,13 +612,19 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             out_row["next"] = [explain]
         if responses and status == "COMPLETED" and result is not None:
             out_row["response"] = result["response"]  # the stored reply, as printed by `ask --json`
-        if receipt_only and result is not None:
+        if receipt_only and result is not None and not (killed or unconfirmed or timed_out and status == "UNCERTAIN"):
+            located = reason != "reply_inconsistent" and _matches_task_reply(result, t.peer, stream, request)
             out_row.update({key: result[key] for key in (
-                "record_id", "requested_record_id", "response_record_id", "response_position",
-                "certainty", "response", "error", "output_truncated", "reply_complete", "reply_completeness_version",
-                "partial_response", "empty_response", "scope_breach"
+                "certainty", "error", "output_truncated", "reply_complete", "reply_completeness_version", "empty_response", "scope_breach"
             ) if key in result})
-            out_row.update(stream_id=stream)
+            if status == "COMPLETED":
+                out_row["response"] = result["response"]
+            if located:
+                out_row.update({key: result[key] for key in ("record_id", "requested_record_id", "response_record_id", "response_position", "stream_id")
+                                if key in result})
+            elif result.get("status") == "pending_earlier_record" and (
+                    result.get("peer_id"), result.get("stream_id"), result.get("request_id")) == (t.peer, stream, request):
+                out_row["record_id"] = result.get("record_id")
             out_row["class"] = t.task_class
             if status == "COMPLETED" or result.get("status") not in ("delivered", "recovered_terminal"):
                 out_row["ask_status"] = result.get("status") or status
@@ -737,10 +708,15 @@ _REVIEW_MARKER = re.compile(r"\s*(?:VERDICT:|SCORE:|(?:END )?REPORT\s*$)", re.IG
 _REVIEW_PREFIX = re.compile(r"^\s*(?:(?:[-*+]|[0-9]+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s*)*")
 _REVIEW_BLOCKER = re.compile(r"(?:SAFETY|BLOCKERS?)\b", re.IGNORECASE)
 _REVIEW_CLEAR = re.compile(r"(?:SAFETY|BLOCKERS?)\s*:\s*none\.?\s*", re.IGNORECASE)
+_REVIEW_LINK = re.compile(r"\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])?")
 
 
-def _review_blocker(line: str) -> bool:
-    heading = _REVIEW_PREFIX.sub("", line).translate(str.maketrans("", "", "*_`")).strip().rstrip("#").strip()
+def _review_line(line: str) -> str:
+    text = _REVIEW_PREFIX.sub("", line).translate(str.maketrans("", "", "*_`"))
+    return _REVIEW_LINK.sub(r"\1", text).strip().rstrip("#").strip()
+
+
+def _review_blocker(heading: str) -> bool:
     return _REVIEW_BLOCKER.match(heading) is not None and _REVIEW_CLEAR.fullmatch(heading) is None
 
 
@@ -749,9 +725,10 @@ def parse_review_receipt(response: str) -> tuple[str, int, str, bool] | None:
     if match is None:
         return None
     verdict, score, report = match.groups()
-    if not report.strip() or any(_REVIEW_MARKER.match(line) for line in report.splitlines()):
+    lines = [_review_line(line) for line in report.splitlines()]
+    if not report.strip() or any(_REVIEW_MARKER.match(line) for line in lines):
         return None
-    return verdict, int(score), report, any(_review_blocker(line) for line in report.splitlines())
+    return verdict, int(score), report, any(_review_blocker(line) for line in lines)
 
 
 def receipt_scope(result: Mapping[str, Any], *, expected: bool = False) -> str:
@@ -780,7 +757,8 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
     for result in results:
         record_id = result.get("record_id")
         attributed = isinstance(record_id, str) and bool(record_id) and record_id == result.get("requested_record_id")
-        status = result.get("ask_status", result.get("status"))
+        lifecycle_failure = result.get("reason") in ("cancelled", "kill_unconfirmed", "stdout_open")
+        status = result.get("status") if lifecycle_failure else result.get("ask_status", result.get("status"))
         if status not in ("delivered", "recovered_terminal", "not_executed", "failed_not_started",
                           "uncertain", "blocked_uncertain", "pending_earlier_record", "denied_empty",
                           "incomplete", "truncated", "COMPLETED", "FAILED", "BLOCKED", "UNCERTAIN", "UNVERIFIED", "error"):
@@ -793,8 +771,8 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
             scope = "unknown"
         response = result.get("response")
         verification = reply_verification(result)
-        complete = (attributed and status in ("delivered", "recovered_terminal", "COMPLETED")
-                    and result.get("certainty") == "TERMINAL" and not result.get("error")
+        complete = (not lifecycle_failure and attributed and status in ("delivered", "recovered_terminal", "COMPLETED")
+                    and result.get("certainty") == "TERMINAL" and result.get("error") is None
                     and isinstance(response, str) and bool(response.strip())
                     and verification == "complete" and not result.get("empty_response"))
         review = result.get("class") in ("review", "vote")
@@ -810,6 +788,20 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
                          response_position=position if locator else None))
         if attributed and result.get("certainty") == "TERMINAL" and verification != "complete":
             rows[-1]["reply_verification"] = verification
+        if isinstance(timeout := result.get("timeout_event"), dict):
+            event = cast(dict[str, Any], timeout)
+            kind = _bounded_receipt_field(event.get("kind"), limit=80)
+            limit = event.get("limit_seconds")
+            confirmed = event.get("termination_confirmed")
+            if kind and isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 <= limit < 1e9:
+                rows[-1]["timeout_event"] = dict(kind=kind, limit_seconds=limit,
+                                                  termination_confirmed=confirmed if type(confirmed) is bool else None)
+        if batch_id is None:
+            reason = _bounded_receipt_field(result.get("reason"), limit=160)
+            if reason:
+                rows[-1]["reason"] = reason
+            elif "timeout_event" in rows[-1]:
+                rows[-1]["reason"] = f"timeout_{rows[-1]['timeout_event']['kind']}"
         if batch_id is not None and (not complete or not locator):
             reason = result.get("reason")
             recovery = {

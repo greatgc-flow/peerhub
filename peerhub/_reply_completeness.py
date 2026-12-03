@@ -18,27 +18,27 @@ def reply_evidence(*, terminal: bool, answer_loss: bool) -> dict[str, bool | int
 
     | Path | Evidence required |
     | --- | --- |
-    | Final and fallback buffers | The selected buffer retained every fragment. |
+    | Final and fallback buffers | The selected buffer retained every fragment. Identified items inherit phase and allow only identical retransmissions. |
     | Oversized records | Discard in a multi-fragment answer leaves a gap. An intact authoritative single result can supersede an earlier event. |
-    | Stdout cap | An intact reply must be recovered by the incremental parser. |
+    | Stdout cap and pipe drains | An intact reply requires observed EOF and the selected incremental buffer when stdout caps. |
     | Stderr and live display | Caps and previews do not cut the authoritative reply. Plain output suppresses the settled text only if the display delivered the same text. |
     | Malformed, partial or invalid UTF-8 records | An unclassified gap defeats proof. |
     | Parser reset or feed after close | A discontinuous parse cannot prove completeness. |
     | Multiple turns or missing completion | Require one unambiguous completed answer and no unfinished fragments. |
-    | API response | Require a successful complete outcome and unambiguous text blocks. |
+    | Terminal events and API response | Require the last completed turn, a successful complete outcome and unambiguous answer text. |
     | Output transformations | Masking replaces secrets explicitly. Display slicing never supplies the stored body. |
 
     | Consumer | Reply policy |
     | --- | --- |
-    | Ledger materialization | Attach the terminal proof to the immutable response Record. |
+    | Ledger materialization | Reject contradictory success and error. Attach terminal proof to the exact immutable response Record. |
     | Record read and exact locator | Expose proof and an omission marker for a reply without verification. |
     | Catch-up and chained delivery | Budget and inject omission markers. Unverified responses cannot start a chained delivery. |
-    | Ask plain, final-only and diagnostic JSON | Replay an exact unverified stored reply with a visible indicator. Omit known incomplete text. |
+    | Ask plain, final-only and diagnostic JSON | Verify linkage and stored bytes, including after interrupted materialization. Exact historical replies display with an unverified indicator. |
     | Compact and response files | Require current proof and attribution. Never replace a file with an unverified reply. |
-    | Batch and review receipts | Require proof for completion or a verdict, including after store recovery. |
-    | Monitor open and reply metrics | Open only shows prompts. Metrics require proof to count a reply as usable. |
+    | Batch and review receipts | Require scheduled-task attribution, a complete envelope or a settled disposition, and independent lifecycle evidence. Preserve timeout confirmation and require inspection for ambiguous review syntax. |
+    | Monitor activity, open and reply metrics | Guard input and outcome previews. Open shows prompts. Preserve recorded failure causes and require proof for usable replies. |
     | MCP record reads and stream resources | Show the same omission marker and verification as record read. |
-    | Search | Index and show reply text only with current proof, including for hits in old indexes. |
+    | Search | Remove old response entries before matching or ranking. Rebuild authored and verified responses from authoritative records. |
 
     Core storage, execution evidence and backups preserve original data for audit and recovery.
     """

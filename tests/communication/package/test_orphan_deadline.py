@@ -115,7 +115,7 @@ def ledger():
         yield conn
 
 
-@pytest.mark.parametrize("mode", ["timeout", "natural", "natural_after_intent", "unverified", "renewed"])
+@pytest.mark.parametrize("mode", ["timeout", "natural", "natural_after_intent", "crash_after_signal", "unverified", "renewed"])
 def test_orphan_sweep_fences_and_records_observed_outcome(ledger, monkeypatch, mode):
     tree = Mock()
     tree.active.return_value = mode != "natural"
@@ -136,15 +136,30 @@ def test_orphan_sweep_fences_and_records_observed_outcome(ledger, monkeypatch, m
         assert bridge.sweep_deadlines(ledger, "workspace", 100, stale) == (0, False)
     elif mode == "unverified":
         assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, False)
-    elif mode in ("natural", "natural_after_intent"):
-        if mode == "natural_after_intent":
+    elif mode in ("natural", "natural_after_intent", "crash_after_signal"):
+        if mode != "natural":
             clock.return_value = 50
             assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, True)
             ledger.commit()
-            tree.active.return_value = False
+            if mode == "crash_after_signal":
+                def crash():
+                    tree.active.return_value = False
+                    raise RuntimeError("crashed before recording the signal")
+
+                tree.terminate.side_effect = crash
+                with pytest.raises(RuntimeError):
+                    bridge.sweep_deadlines(ledger, "workspace", 100, candidates())
+                ledger.rollback()
+            else:
+                tree.active.return_value = False
         assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (1, False)
-        tree.terminate.assert_not_called()
-        assert ledger.execute("SELECT kind FROM bridge_evidence ORDER BY seq DESC").fetchone()[0] == "processes_dead"
+        assert tree.terminate.call_count == int(mode == "crash_after_signal")
+        evidence = ledger.execute("SELECT kind FROM bridge_evidence ORDER BY seq DESC").fetchone()[0]
+        if mode == "natural":
+            assert evidence == "processes_dead"
+        else:
+            assert evidence == "runtime_timeout"
+            assert _read_delivery_timeouts(ledger, "d")["timeout_event"]["signal_attribution"] == "unknown"
     else:
         assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, False)
         clock.return_value = 50
@@ -157,7 +172,7 @@ def test_orphan_sweep_fences_and_records_observed_outcome(ledger, monkeypatch, m
         tree.active.return_value = False
         assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (1, False)
         assert _read_delivery_timeouts(ledger, "d")["timeout_event"] == {
-            "kind": "total", "limit_seconds": 5, "termination_confirmed": True}
+            "kind": "total", "limit_seconds": 5, "termination_confirmed": True, "signal_attribution": "confirmed"}
         assert ledger.execute("SELECT expires_at FROM bridge_claims").fetchone()[0] == 100
         assert not candidates()
     assert tuple(ledger.execute("SELECT certainty,acked,result_json FROM bridge_deliveries").fetchone()) == ("STARTED", 0, None)

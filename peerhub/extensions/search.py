@@ -109,6 +109,7 @@ class SearchIndex:
         try:
             with self._connection() as conn:
                 conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS doc_meta (
@@ -136,6 +137,12 @@ class SearchIndex:
                     );
                     """
                 )
+                if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+                    # Older indexes cannot distinguish authored responses from omitted replies.
+                    where = "doc_type='record' AND json_valid(metadata_json) AND json_extract(metadata_json,'$.kind')='response'"
+                    conn.execute(f"DELETE FROM fts_documents WHERE doc_id IN (SELECT doc_id FROM doc_meta WHERE {where})")
+                    conn.execute(f"DELETE FROM doc_meta WHERE {where}")
+                    conn.execute("PRAGMA user_version = 1")
                 conn.commit()
         except sqlite3.DatabaseError as exc:
             raise SearchIndexCorruptedError(f"Corrupted search index database on init: {exc}") from exc

@@ -491,7 +491,7 @@ class CliRuntimeTarget:
                 detail["background_cause"] = self._spec.background_cause
             yield ("timeout", limit, res.termination_confirmed, detail)
             return
-        if res.drain_timed_out:
+        if res.drain_timed_out or not res.stdout_eof or not res.stderr_eof:
             raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
         if res.parser_failed or parser.parser_failed:
@@ -542,10 +542,6 @@ class CliRuntimeTarget:
         use_incremental_reply = res.stdout_truncated or parser.truncated or parser.oversized_count > 0
         try:
             if use_incremental_reply:
-                if self.runtime_kind == "ag":
-                    raw_head = res.stdout.lstrip()
-                    if (raw_head and not raw_head.startswith(b"{")) or parser.ag_invalid_top_level:
-                        raise ValueError("ag output is not a well-formed top-level object")
                 text = parser.parse()
             else:
                 text = self._spec.parse(stdout_text)
@@ -577,7 +573,9 @@ class CliRuntimeTarget:
             payload["empty_response"] = True
             payload["task_effects"] = "unverified"
         if self.runtime_kind == "ag":
-            if denied := ag.denied_action_names(stdout_text):
+            denied = (ag.denied_action_names(stdout_text) if stream or not use_incremental_reply else
+                      ag.denied_actions_from_result(parser.ag_results[-1] if parser.ag_results else None))
+            if denied:
                 payload["denied_actions"] = denied
         elif self.runtime_kind == "cc":
             # Redact first, then cut to 120 chars; surfaced even with reply text so allow-rule mismatches are never silent (#303).

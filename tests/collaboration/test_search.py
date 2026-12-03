@@ -6,6 +6,7 @@ Core imports M3 = 0.
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 import pytest
 
@@ -57,6 +58,32 @@ def test_src_001_initialization(env):
     results = index.search("anything")
     assert isinstance(results, list)
     assert len(results) == 0
+
+
+def test_search_upgrade_removes_old_reply_terms_before_ranking(env):
+    from peerhub._reply_completeness import reply_evidence
+
+    store, index = env["store"], env["search_index"]
+
+    def append(key, body, **metadata):
+        return store.append_record(stream_id="stream-1", author_peer_id="peer:agent1", kind="response",
+                                   body=body, idempotency_key=key, metadata=metadata, created_at="2026-10-06T00:00:00Z")
+
+    legacy = append("old", "uniquelegacy sharedterm sharedterm sharedterm", delivery_id="d-old")
+    authored = append("authored", "authoredword")
+    verified = append("verified", "sharedterm", delivery_id="d-new", **reply_evidence(terminal=True, answer_loss=False))
+    for record in (legacy, authored):
+        index.index_record(record)
+    with sqlite3.connect(env["search_db"]) as conn:
+        conn.execute("PRAGMA user_version=0")
+        conn.execute("UPDATE fts_documents SET body=? WHERE doc_id=?", (legacy.body, legacy.record_id))
+        conn.execute("UPDATE doc_meta SET metadata_json=json_remove(metadata_json, '$.authored_record')")
+    index = SearchIndex(env["search_db"])
+    assert not index.search("uniquelegacy")
+    assert not index.search("uniquelegacy", metadata={"kind": "response"})
+    index.rebuild_from_sources(store)
+    assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified.record_id]
+    assert [hit.doc_id for hit in SearchIndex(env["search_db"]).search("authoredword")] == [authored.record_id]
 
 
 def test_src_002_provenance_strictly_included(env):

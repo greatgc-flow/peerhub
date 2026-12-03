@@ -28,7 +28,7 @@ def task(tid="t1", peer="cc", mode="ok", ws=None, writable=False, **kw):
 
 def builder(outdir):
     def build(t, *, stream, request_id, db, query_file):
-        return [sys.executable, FAKE, str(query_file), str(outdir), t.task_id]
+        return [sys.executable, FAKE, str(query_file), str(outdir), t.task_id, stream, request_id, t.peer]
     return build
 
 
@@ -347,12 +347,13 @@ def test_prompt_files_preserve_each_task_on_windows(tmp_path, task_ids):
     echo = ("import json,sys; from pathlib import Path; "
             "print(json.dumps(dict(status='delivered',certainty='TERMINAL',error=None,"
             "reply_complete=True,reply_completeness_version=3,"
+            "record_id='r',requested_record_id='r',stream_id=sys.argv[2],request_id=sys.argv[3],peer_id=sys.argv[4],"
             "response=Path(sys.argv[1]).read_text(encoding='utf-8'))))")
 
     def build(t, *, query_file, **kwargs):
         paths.append(query_file)
         ready.wait()  # Both writes happen before either child reads its prompt.
-        return [sys.executable, "-c", echo, str(query_file)]
+        return [sys.executable, "-c", echo, str(query_file), kwargs["stream"], kwargs["request_id"], t.peer]
 
     report = batch.run_batch(tasks, batch_id="filenames", max_parallel=len(tasks), db=str(tmp_path / "core.db"),
                              argv_builder=build, responses=True)
@@ -374,7 +375,7 @@ def test_concurrent_batches_use_independent_store_scratch(tmp_path, db_dir, scra
         queries.append(query_file)
         slot = ready.wait()
         assert query_file.read_text(encoding="utf-8") == t.prompt
-        return [sys.executable, FAKE, str(query_file), str(tmp_path), f"worker-{slot}"]
+        return [sys.executable, FAKE, str(query_file), str(tmp_path), f"worker-{slot}", kwargs["stream"], kwargs["request_id"], t.peer]
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         runs = [
@@ -402,7 +403,7 @@ def test_setup_failure_emits_complete_json_and_continues(tmp_path, monkeypatch, 
     manifest = write(tmp_path, {"tasks": [
         {"task_id": tid, "peer": "cx", "prompt": "mode:ok"} for tid in ("bad", "good")
     ]})
-    real_write = Path.write_text
+    real_write = Path.write_bytes
     real_popen = batch.subprocess.Popen
     build = builder(tmp_path)
     attempted = []
@@ -420,12 +421,12 @@ def test_setup_failure_emits_complete_json_and_continues(tmp_path, monkeypatch, 
         return build(t, **kwargs)
 
     def failing_spawn(argv, **kwargs):
-        if argv[-1] == "bad":
+        if argv[4] == "bad":
             raise OSError(errno.ENOENT, "injected spawn failure")
         return real_popen(argv, **kwargs)
 
     if fault == "write":
-        monkeypatch.setattr(Path, "write_text", failing_write)
+        monkeypatch.setattr(Path, "write_bytes", failing_write)
     if fault == "spawn":
         monkeypatch.setattr(batch.subprocess, "Popen", failing_spawn)
     monkeypatch.setattr(batch, "default_argv_builder", failing_builder)
@@ -564,7 +565,7 @@ def test_argv_builder_receives_derived_ids_and_prompt_file(tmp_path):
 
     def build(t, *, stream, request_id, db, query_file):
         seen.append((t.task_id, stream, request_id, db, Path(query_file).read_text(encoding="utf-8")))
-        return [sys.executable, FAKE, str(query_file), str(tmp_path), t.task_id]
+        return [sys.executable, FAKE, str(query_file), str(tmp_path), t.task_id, stream, request_id, t.peer]
 
     database = str(tmp_path / "abs.db")
     batch.run_batch([task("a")], batch_id="b1", max_parallel=1, db=database, argv_builder=build, resource_reader=ResourceSample)

@@ -262,14 +262,37 @@ def test_other_output_items_and_blocks_are_not_text(oa):
     assert (result["status"], result["response"]) == ("delivered", "OK")
 
 
+@pytest.mark.parametrize("mode", ["progress", "mixed_progress", "incomplete", "mixed_refusal", "wrong_role"])
+def test_oa_completed_envelope_still_requires_an_assistant_answer(oa, mode):
+    progress = dict(type="message", role="assistant", phase="commentary", content=[dict(type="output_text", text="progress")])
+    final = dict(type="message", role="assistant", phase="final_answer", content=[dict(type="output_text", text="OK")])
+    output = [final]
+    if mode == "progress":
+        output = [progress]
+    elif mode == "mixed_progress":
+        output.insert(0, progress)
+    elif mode == "mixed_refusal":
+        final["content"].append(dict(type="refusal", refusal="not completed"))
+    elif mode == "incomplete":
+        final["status"] = "incomplete"
+    else:
+        final["role"] = "user"
+    oa.fake.reply = (200, json.dumps(completed(output=output)).encode(), {})
+    result = ask(oa.db, "oa", "question", runtime=oa())
+    assert (result["status"], result["response"]) == (("delivered", "OK") if mode == "mixed_progress" else ("uncertain", None))
+
+
 def test_empty_text_is_empty_as_for_other_peers(oa):
     oa.fake.reply = (200, json.dumps(completed(output=[{"type": "message", "content": [{"type": "output_text", "text": " "}]}])).encode(), {})
     result = ask(oa.db, "oa", "question", runtime=oa())
     assert result["status"] == "delivered" and result["empty_response"] is True
 
 
-def test_max_output_tokens_is_truncated_and_keeps_text_and_reason(oa):
-    oa.fake.reply = (200, json.dumps(completed(status="incomplete", incomplete_details={"reason": "max_output_tokens"})).encode(), {})
+@pytest.mark.parametrize("item_status", ["completed", "incomplete"])
+def test_max_output_tokens_is_truncated_and_keeps_text_and_reason(oa, item_status):
+    output = [{**MESSAGE, "status": item_status}]
+    oa.fake.reply = (200, json.dumps(completed(output=output, status="incomplete",
+                                               incomplete_details={"reason": "max_output_tokens"})).encode(), {})
     result = ask(oa.db, "oa", "question", runtime=oa())
     assert (result["status"], result["certainty"], result["response"]) == ("truncated", "STARTED", None)
     assert result["error"]["code"] == "truncated" and "max_output_tokens" in result["error"]["message"]

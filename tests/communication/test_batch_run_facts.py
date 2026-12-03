@@ -24,7 +24,13 @@ from tests.communication.test_batch_run import builder, write
 
 
 COMPLETE = reply_evidence(terminal=True, answer_loss=False)
-COMPLETE_REPLY = json.dumps(dict(status="delivered", certainty="TERMINAL", response="reply", **COMPLETE)).encode()
+def _worker_identity(task_id, peer="cx"):
+    stream, request = batch.derive_ids("facts", task_id)
+    return dict(record_id=task_id, requested_record_id=task_id, stream_id=stream, request_id=request, peer_id=peer)
+
+
+def _complete_reply(task_id):
+    return json.dumps(dict(status="delivered", certainty="TERMINAL", response="reply", **_worker_identity(task_id), **COMPLETE)).encode()
 
 
 def _task(task_id, peer="cc", *, excuse=None, **fields):
@@ -350,7 +356,7 @@ def test_dry_run_warns_at_resource_thresholds(dry_run, monkeypatch, capsys, ram_
 def no_scratch(monkeypatch):
     monkeypatch.setattr(batch, "store_scratch_dir", lambda _db: Mock(spec=Path))
     monkeypatch.setattr(batch, "tempfile", SimpleNamespace(TemporaryDirectory=lambda **_: nullcontext(".")))
-    monkeypatch.setattr(Path, "write_text", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(Path, "write_bytes", lambda *_args, **_kwargs: None)
 
 
 def test_runner_waits_on_both_resources_before_launch_and_leaves_running_work_alone(no_scratch, monkeypatch, capsys):
@@ -361,7 +367,6 @@ def test_runner_waits_on_both_resources_before_launch_and_leaves_running_work_al
     sample = load_limits.ResourceSample
     min_ram = load_limits.MIN_FREE_RAM_GB * load_limits._GB
     warn = load_limits.CPU_BUSY_WARN_PCT
-    reply = COMPLETE_REPLY
 
     def spawn(argv, **kwargs):
         task_id, = argv
@@ -374,7 +379,7 @@ def test_runner_waits_on_both_resources_before_launch_and_leaves_running_work_al
                 exited.set()
             return 0
 
-        proc = SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO())
+        proc = SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(_complete_reply(task_id)), stderr=io.BytesIO())
         started.set()
         return proc
 
@@ -412,13 +417,12 @@ def test_runner_cancel_interrupts_resource_wait_without_launch(no_scratch, monke
     cancel = threading.Event()
     started = threading.Event()
     launches = []
-    reply = COMPLETE_REPLY
 
     def spawn(argv, **kwargs):
         launches.append(argv[0])
         started.set()
         return SimpleNamespace(poll=lambda: 0 if cancel.is_set() else None, returncode=0,
-                               stdout=io.BytesIO(reply), stderr=io.BytesIO())
+                               stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO())
 
     real_wait = batch.wait
 
@@ -441,9 +445,8 @@ def test_runner_cancel_interrupts_resource_wait_without_launch(no_scratch, monke
 
 
 def test_runner_reuses_a_recent_sample_for_available_slots(no_scratch, monkeypatch):
-    reply = COMPLETE_REPLY
     monkeypatch.setattr(batch.subprocess, "Popen", lambda argv, **_: SimpleNamespace(
-        poll=lambda: 0, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO()))
+        poll=lambda: 0, returncode=0, stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO()))
     monkeypatch.setattr(batch, "time", SimpleNamespace(monotonic=lambda: 0))
     reader = Mock(return_value=load_limits.ResourceSample())
     tasks = [batch.Task(name, "cx", "prompt", None, None, False, batch.DEFAULT_TIMEOUT_S)
@@ -456,7 +459,6 @@ def test_runner_reuses_a_recent_sample_for_available_slots(no_scratch, monkeypat
 
 def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, capsys):
     first_finish = threading.Event()
-    reply = COMPLETE_REPLY
     real_wait = batch.wait
     waits = []
 
@@ -466,7 +468,7 @@ def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, ca
                 assert first_finish.wait(5)
             return 0
 
-        return SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO())
+        return SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO())
 
     def wait_until_first_finishes(futures, *, timeout, return_when):
         waits.append((len(futures), timeout, return_when))
@@ -489,9 +491,8 @@ def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, ca
 
 
 def test_runner_starts_with_a_warning_when_no_ask_is_running(no_scratch, monkeypatch, capsys):
-    reply = COMPLETE_REPLY
     monkeypatch.setattr(batch.subprocess, "Popen", lambda argv, **_: SimpleNamespace(
-        poll=lambda: 0, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO()))
+        poll=lambda: 0, returncode=0, stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO()))
     task = batch.Task("only", "cx", "prompt", None, None, False, batch.DEFAULT_TIMEOUT_S)
     report = batch.run_batch([task], batch_id="facts", max_parallel=1, db="x.db",
                              argv_builder=lambda task, **_: [task.task_id],
@@ -557,7 +558,7 @@ def test_final_report_exposes_task_diagnostics_and_child_explain(no_scratch):
     def build(t, **_kwargs):
         if t.task_id == "setup-error":
             raise ValueError("worker setup failed")
-        return [sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps(results[t.task_id])]
+        return [sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps({**_worker_identity(t.task_id), **results[t.task_id]})]
 
     tasks = [batch.Task(task_id, "cx", "prompt", None, None, False, batch.DEFAULT_TIMEOUT_S)
              for task_id in [*results, "setup-error"]]
@@ -577,8 +578,9 @@ def test_final_report_exposes_task_diagnostics_and_child_explain(no_scratch):
             commands.append(explain)
         assert row["next"] == commands
         index = next(i for i, line in enumerate(lines) if line.startswith(row["task_id"] + " "))
-        assert lines[index + 1].startswith("    next: ")
-        assert all(part in lines[index + 1] for part in [*commands, request])
+        detail = index + (2 if lines[index + 1].startswith("    cause: ") else 1)
+        assert lines[detail].startswith("    next: ")
+        assert all(part in lines[detail] for part in [*commands, request])
 
 def test_responses_include_all_completed_replies_in_manifest_order(no_scratch, monkeypatch, capsys):
     from peerhub.core import workspace
@@ -589,7 +591,8 @@ def test_responses_include_all_completed_replies_in_manifest_order(no_scratch, m
 
     def spawn(argv, **kwargs):
         task_id = argv[0]
-        result = {"status": "delivered", "certainty": "TERMINAL", "response": f"reply for {task_id}", **COMPLETE}
+        result = {"status": "delivered", "certainty": "TERMINAL", "response": f"reply for {task_id}",
+                  **_worker_identity(task_id), **COMPLETE}
         if task_id == "failed":
             result["status"] = "uncertain"
         return SimpleNamespace(poll=lambda: 0, returncode=0, stdout=io.BytesIO(json.dumps(result).encode()),

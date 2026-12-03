@@ -70,7 +70,7 @@ def claim(db, stream, peer="cx", *, generation=1, expires=NOW + 60.0, lease=120.
 
 def delivery(db, stream, peer="cx", *, certainty="STARTED", claim_generation=1, result=None, result_json=None, terminal_at=None,
              prompt: str | None = "Review the plan", body_json=None, binding=BINDING, metadata_json=None, record=True,
-             kinds=None, started_at=NOW - 30.0, caller_detail=None, seq=None) -> str:
+             kinds=None, started_at=NOW - 30.0, caller_detail=None, seq=None, record_kind="prompt") -> str:
     """One delivery with its record and evidence. `kinds` are extra evidence kinds appended after the start kinds."""
     _SEQ[0] += 1
     n = _SEQ[0] if seq is None else seq
@@ -81,7 +81,7 @@ def delivery(db, stream, peer="cx", *, certainty="STARTED", claim_generation=1, 
         if record:
             c.execute("INSERT INTO records (record_id,stream_id,position,author_peer_id,kind,body_json,metadata_json,idempotency_key,"
                       "payload_digest,created_at,appended_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                      (rid, stream, n, "user", "prompt", body_json if body_json is not None else json.dumps(prompt),
+                      (rid, stream, n, "user", record_kind, body_json if body_json is not None else json.dumps(prompt),
                        metadata_json if metadata_json is not None else json.dumps({"binding": binding}),
                        f"ask:req-{n}", "digest", "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z"))
         c.execute("INSERT INTO bridge_deliveries (delivery_id,seq,stream_id,peer_id,record_id,record_position,attempt,certainty,"
@@ -126,7 +126,29 @@ def asks(db, **kw) -> dict[str, dict[str, Any]]:
 
 
 def ok_result(text="First line\nVERDICT: OK", **kw):
-    return {"response": text, "error": None, **kw}
+    from peerhub._reply_completeness import reply_evidence
+
+    return {"response": text, "error": None, **reply_evidence(terminal=True, answer_loss=False), **kw}
+
+
+@pytest.mark.parametrize("text_on", [False, True])
+@pytest.mark.parametrize("human", [False, True])
+def test_monitor_activity_never_certifies_omitted_replies(db, monkeypatch, text_on, human):
+    claim(db, "known")
+    claim(db, "old")
+    claim(db, "good")
+    terminal = iso(NOW - 15)
+    delivery(db, "known", certainty="TERMINAL", result=ok_result("PRIVATE_KNOWN", reply_complete=False), terminal_at=terminal)
+    delivery(db, "old", certainty="TERMINAL", result={"response": "PRIVATE_OLD"}, terminal_at=terminal,
+             prompt="PRIVATE_CHAINED", record_kind="response", metadata_json='{"delivery_id":"prior"}')
+    delivery(db, "good", certainty="TERMINAL", result=ok_result("public"), terminal_at=terminal)
+    monkeypatch.setenv("PEERHUB_MONITOR_TEXT", "on" if text_on else "off")
+    rows = asks(db, human=human)
+    assert "PRIVATE_" not in json.dumps(rows)
+    assert [rows[name]["state"] for name in ("known", "old", "good")] == ["error", "error", "ok"]
+    if text_on:
+        assert rows["old"]["ask_line"] == "[Unverified reply omitted]"
+        assert rows["known"]["reply_line"] == "[Incomplete reply omitted]"
 
 
 # ---- states ---------------------------------------------------------------------------------------

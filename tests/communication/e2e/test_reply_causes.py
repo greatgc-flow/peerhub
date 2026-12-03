@@ -35,6 +35,13 @@ CASES = [  # (evidence, expected state and cause): one per class of the 2026-11-
     (_row(terminal_at=DONE, result=json.dumps({"response": "ok"})), ("failed", "unverified")),
     (_row(terminal_at=DONE, result=json.dumps({"response": "cut", **reply_evidence(terminal=True, answer_loss=True)})),
      ("failed", "incomplete")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "", **reply_evidence(terminal=True, answer_loss=True)})),
+     ("failed", "incomplete")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "", **reply_evidence(terminal=True, answer_loss=False)})),
+     ("failed", "empty")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "", "error": {"code": "e"}})), ("failed", "error")),
+    *[(_row(live=live, result=json.dumps({"reason": reason, "error": {"code": reason}})), ("failed", "incomplete"))
+      for reason in ("truncated", "incomplete") for live in (0, 1)],
     (_row(live=1), ("open", None)),
     (_row(delivery_id=None, stream_live=1), ("open", None)),  # appended, its claim still about to create the delivery
     (_row(delivery_id=None), ("refused", "no_delivery")),  # C: queued behind an uncertain turn, never claimed

@@ -118,6 +118,8 @@ def project_catch_up(records: Iterable[Any], budget: CatchUpBudget, *, after_pos
         if r.position <= after_position and not is_pin:
             continue
         candidates += 1
+        if omission := reply_record_omission(r.kind, getattr(r, "metadata", {})):
+            r = r.model_copy(update={"body": omission["body"]})
         item = item_json(r)
         b, t = len(item.encode("utf-8")), (est(item) if est is not None else 0)
         if is_pin:
