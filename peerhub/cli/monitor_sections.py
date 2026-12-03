@@ -502,10 +502,18 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 if estimate and percent is not None:  # #376 P2: an estimate with its age and its numbers, never MEASURED
                     rows.append(f"{peer_label(session)} {estimate} {fraction_bar(percent / 100, cells, unicode)}{sep}"
                                 f"{format_count(context.get('occupancy_tokens'))} of {format_count(context.get('window_tokens'))} tokens")
+                elif state == "MEASURED" and context.get("last_input_tokens") is not None:
+                    age = context_estimate_age(finite_number(context.get("observed_at")), now)
+                    sample = f", {compact_age(age)} ago" if age is not None else ""
+                    rows.append(f"{peer_label(session)} {format_count(context.get('last_input_tokens'))} last-call input tokens"
+                                f"{sample}{sep}window unknown")
                 elif percent is not None and 0 <= percent <= 100 and state != "ESTIMATED":
                     rows.append(f"{peer_label(session)} {percent:.0f}% {fraction_bar(percent / 100, cells, unicode)}{sep}{state}")
                 else:
                     rows.append(f"{peer_label(session)} UNKNOWN{sep}{clean_text(context.get('reason') or 'context occupancy unreported')}")
+                ref = session.get("_efficiency_ref")
+                if expand and isinstance(ref, str) and len(ref) + len("inspect ") <= width:
+                    rows[-1] += f"{sep}inspect {ref}"
             if not expand and len(sessions) > 2:
                 rows.append(f"+{len(sessions) - 2} sessions not shown")
         else:

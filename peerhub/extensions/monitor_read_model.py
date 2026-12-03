@@ -1,8 +1,10 @@
 """Assemble a grouped monitor frame from one read-only SQLite snapshot."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -24,6 +26,74 @@ from peerhub.extensions.quota_read_model import pool_states
 
 def _decode_text(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")
+
+
+EFFICIENCY_REF = re.compile(r"(lead|peer_session)-([0-9a-f]{12})-([0-9a-f]{12})-([0-9a-f]{8,64})", re.ASCII | re.IGNORECASE)
+
+
+def _digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode("ascii")).hexdigest()
+
+
+def efficiency_index(kind: str, scope_key: str, entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """Build a digest-prefix index for one bounded publishing sample."""
+    scope = _digest(scope_key)[:12]
+    identities = sorted(digest for digest, _ in entries)
+    sample = _digest(identities)[:12]
+    neighbors = {
+        digest: (identities[i - 1] if i else "", identities[i + 1] if i + 1 < len(identities) else "")
+        for i, digest in enumerate(identities)
+    }
+    actors: list[dict[str, Any]] = []
+    for digest, facts in entries:
+        size = next((size for size in range(8, len(digest) + 1)
+                     if not any(other.startswith(digest[:size]) for other in neighbors[digest])), len(digest))
+        actors.append({**facts, "kind": kind, "ref": f"{kind}-{scope}-{sample}-{digest[:size]}"})
+    return {"scope": scope, "sample": sample, "actors": actors, "digests": [digest for digest, _ in entries]}
+
+
+def resolve_efficiency_ref(ref: str, index: dict[str, Any]) -> dict[str, Any]:
+    match = EFFICIENCY_REF.fullmatch(ref.lower())
+    reason = "invalid_ref"
+    if match is not None:
+        kind, scope, sample, prefix = match.groups()
+        if scope != index.get("scope"):
+            reason = "scope_mismatch"
+        elif sample != index.get("sample"):
+            reason = "expired"
+        else:
+            matches = [actor for actor, digest in zip(index["actors"], index["digests"], strict=True)
+                       if actor["kind"] == kind and digest.startswith(prefix)]
+            if len(matches) == 1:
+                return {"version": 1, "status": "OK", "actor": matches[0]}
+            reason = "ambiguous" if matches else "expired"
+    return {"version": 1, "status": "UNAVAILABLE", "reason": reason}
+
+
+def _context_scope(db_path: Path, workspace: str | Path | None) -> str:
+    info = db_path.stat()
+    generation, reason = monitor_activity._workspace_generation(str(db_path))  # pyright: ignore[reportPrivateUsage]
+    return _digest((os.path.normcase(str(db_path)), info.st_dev, info.st_ino,
+                    os.path.normcase(str(monitor_workspace(str(db_path), workspace).resolve())), generation, reason))
+
+
+def _session_efficiency(sessions: list[dict[str, Any]], scope: str, now: float) -> dict[str, Any]:
+    entries: list[tuple[str, dict[str, Any]]] = []
+    for row in sessions:
+        context = row["telemetry"]["context"]
+        observed = context["observed_at"]
+        reason = context["reason"]
+        reason = ("clock_skew" if observed is not None and observed > now else
+                  "window_unknown" if context["state"] == "MEASURED" and context["window_tokens"] is None else reason)
+        identity = _digest((row["provider"], row["configured_binding"], row["handle"], row["generation"]))
+        entries.append((identity, {"as_of": now, "provider": row["provider"], "generation": row["generation"],
+                                   "binding": row["configured_binding"],
+                                   "context": {"tokens": context.get("last_input_tokens", context["occupancy_tokens"]),
+                                               "window": context["window_tokens"],
+                                               "percent": context["percent"], "at": observed, "source": context["source"],
+                                               "basis": "occupancy_estimate" if context["state"] == "ESTIMATED" else "last_call_input",
+                                               "reason": reason}}))
+    return efficiency_index("peer_session", scope, entries)
 
 
 def _read_peer_group(conn: sqlite3.Connection, groups: list[str], output: dict[str, Any],
@@ -283,7 +353,8 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          workspace: str | Path | None = None, human: bool = False, sys_dir: Path | None = None,
                          liveness: Callable[..., object] | None = None,
                          process_probe: Callable[[int], object] | None = None,
-                         lead_reader: monitor_activity.LeadReader | None = None) -> dict[str, Any]:
+                         lead_reader: monitor_activity.LeadReader | None = None,
+                         efficiency: bool = False) -> dict[str, Any]:
     """Read grouped monitor facts from one query-only SQLite snapshot (five bounded query families).
 
     `lead_reader` (composed in peerhub/cli) gives the lead sessions; it runs only when `activity` was read, after the
@@ -297,6 +368,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
     # A stored "\ud800" escape makes json_extract return invalid UTF-8; decode it with U+FFFD instead of failing the fetch.
     conn.text_factory = _decode_text
     output: dict[str, Any] = {}
+    inspection: dict[str, Any] = {}
     errors: dict[str, str] = {}
     select_count = 0
     try:
@@ -363,9 +435,39 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             quota.facts_report = _current_version_facts(quota.facts_report, sys_dir)
         if "peers" in groups:
             output["peers"]["data"]["facts_report"] = quota.facts_report
+        scope = None
+        if efficiency and ("activity" in groups or "context" in groups):
+            try:
+                scope = _context_scope(Path(db_path).resolve(), workspace)
+            except OSError:
+                inspection["reason"] = "scope_unavailable"
+        if scope is not None and "context" in output and "sessions" not in errors:
+            index = _session_efficiency(sessions, scope, now)
+            inspection["peer_session"] = index
+            for item, actor in zip(output["context"]["data"]["sessions"], index["actors"], strict=True):
+                item["_efficiency_ref"] = actor["ref"]
+
+        def inspect_leads(leads: list[dict[str, Any]]) -> None:
+            assert scope is not None
+            entries: list[tuple[str, dict[str, Any]]] = []
+            for lead in leads:
+                context = dict(lead.pop("_context_evidence", {"tokens": None, "reason": "no_context_measurement"}))
+                if context.get("at") is not None and context["at"] > now:
+                    context["reason"] = "clock_skew"
+                entries.append((lead["key"], {"as_of": now, "context": context}))
+            index = efficiency_index("lead", scope, entries)
+            inspection["lead"] = index
+            for lead, actor in zip(leads, index["actors"], strict=True):
+                lead["_efficiency_ref"] = actor["ref"]
+
         if activity_data is not None:  # only when activity was read, after the read transaction
             monitor_activity.merge_activity_leads(activity_data, lead_reader, now=now, text_on=text_on,
-                                                  process_probe=process_probe)
+                                                  process_probe=process_probe,
+                                                  inspect=inspect_leads if scope is not None else None)
+            lead_read = activity_data["leads_read"]
+            if scope is not None and lead_read is not None and lead_read["state"] == "error" and not inspection["lead"]["actors"]:
+                inspection.pop("lead")
+                inspection["reason"] = "lead_read_error"
         capacity_ok = bool(set(groups) & {"capacity", "peers"}) and "capacity" not in errors
         pools = (pool_states(quota.observations, quota.last_known, now, quota.sample_counts)
                  if capacity_ok else None)
@@ -379,6 +481,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         return {"schema_version": "2.0", "status": "PARTIAL" if errors else "OK", "read_at": now,
                 "groups": output, "errors": errors, "alert_sources": alert_sources, "alerts": alerts,
                 "min_quota": monitor_quota.min_quota(pools) if pools is not None else None, "query_families": select_count,
+                **({"_efficiency": inspection} if efficiency else {}),
                 **({"_human_observations": human_observations, "_human_peer_pools": mapped_pools,
                     "_human_quota_accounts": quota.accounts, **quota_age} if human else {})}
     finally:

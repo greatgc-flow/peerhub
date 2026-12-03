@@ -294,10 +294,16 @@ unknown; `!` after the percentage marks 80% or more. Both layouts show the cappe
 | EXECUTION | bridge delivery certainty (not started, may have started, started, terminal), session reuse and delivery latency. It measures delivery, not task success. |
 | SESSIONS | per peer: sessions sampled and how many were resumed (generation > 1); then the three most-used sessions (uses, then handle). The full list is in `--json`. |
 | USAGE | per peer: provider-reported tokens, sessions with and without usage, cache share; then the three heaviest sessions by provider input. |
-| CONTEXT | context occupancy; an estimate for `cc` asks says `est` and its age, and is not a live measurement. |
+| CONTEXT | cc occupancy estimates include `est` and sample age. ag shows last-call input tokens when reported, with the window and occupancy percentage unknown. |
 
 The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The footer
 reports `Coverage: complete` or `Coverage: partial` when scope evidence is available.
+
+Copy a reference shown after `inspect` in LEADS or CONTEXT and run
+`peerhub monitor inspect-efficiency ACTOR_REF` on the same store. Add
+`--json` for the versioned context facts and their source. An earlier
+reference expires when its actor sample changes. Inspection uses committed
+receipts and the bounded local lead transcript tail. It makes zero provider calls.
 
 QUOTA groups pools by peer. The first pool for each peer in the POOLS `use first` order sets the peer group's rank.
 Within each peer group, families follow that same order and children stay under their parents.

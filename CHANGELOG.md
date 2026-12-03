@@ -8,6 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.6] - unreleased
+
+- Show validated last-call context in expanded monitor, including ag input tokens when the window is unknown.
+- Inspect a lead or peer session's context evidence by scoped actor reference with optional JSON output.
+- Record provider token splits and bounded API rate evidence alongside legacy usage counters.
+- Expose the own and effective PACE inputs in plan JSON with the observed window and sample time.
+
 ## [0.30.5] - 2026-12-03
 
 ### Release path

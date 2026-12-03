@@ -847,6 +847,31 @@
       ]
     },
     {
+      "command": "monitor inspect-efficiency",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "actor_ref",
+          "flags": [
+            "actor_ref"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "monitor open",
       "options": [
         {

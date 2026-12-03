@@ -5,7 +5,8 @@ import json
 from typing import Any, cast
 
 from peerhub.extensions.usage_normalization import (
-    PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, normalize_provider_usage, unknown_usage,
+    FACTOR_FIELDS, PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, USAGE_COUNTER_MAX, cache_creation_details,
+    normalize_provider_usage, unknown_usage,
 )
 
 _TELEMETRY_MAX_BYTES = 1_048_576
@@ -44,19 +45,20 @@ def _cc_context(events: list[dict[str, Any]], result: dict[str, Any]) -> dict[st
     entry: object = cast("dict[str, Any]", listed).get(model) if isinstance(model, str) else None
     if not isinstance(usage, dict) or not isinstance(entry, dict):
         return None
-    values: list[object] = [cast("dict[str, Any]", usage).get(key, 0)
-                            for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+    parts_keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    values: list[object] = [cast("dict[str, Any]", usage).get(key, 0) for key in parts_keys]
     values.append(cast("dict[str, Any]", entry).get("contextWindow"))
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
         return None
     *parts, window = cast("list[int]", values)
-    return {"tokens": sum(parts), "window": window} if sum(parts) and window else None
+    tokens = sum(parts)
+    return {"tokens": tokens, "window": window} if window and (tokens or all(key in usage for key in parts_keys)) else None
 
 
 def _ag_context(envelope: dict[str, Any]) -> dict[str, int] | None:
     """{tokens} of the last model call of an ag turn (#524), from the adapter's flattened result; agy reports no window."""
     tokens: object = envelope.get("last_call_input_tokens")
-    return {"tokens": tokens} if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0 else None
+    return {"tokens": tokens} if type(tokens) is int and tokens >= 0 else None
 
 
 def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
@@ -132,7 +134,7 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
         if key not in raw_usage:
             continue
         value = raw_usage[key]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        if type(value) is not int or not 0 <= value <= USAGE_COUNTER_MAX:
             return unknown_usage("invalid_usage")
         reported[key] = value
     if not reported:
@@ -141,4 +143,7 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
     normalized = normalize_provider_usage(kind, reported)
     context = _cc_context(events, envelope) if kind == "cc" else ag_context
     return {"schema_version": 1, "scope": scope, "source": source, "reported": reported, "normalized": normalized,
-            "coverage": {"state": "MEASURED", "reason": None}, **({"context": context} if context else {})}
+            "coverage": {"state": "MEASURED", "reason": None}, **({"context": context} if context else {}),
+            "factors": {"schema_version": 2, "reported": {key: value for key, value in cache_creation_details(raw_usage).items()
+                                                        if key in FACTOR_FIELDS[kind]},
+                        "request": None}}

@@ -430,6 +430,20 @@ def plan_budget(left: float | None, reset: float | None) -> float | None:
     return left / hours if left is not None and hours else None
 
 
+def _pace_inputs(row: QuotaRow, facts: PoolHealth, frame_time: float) -> Obj | None:
+    """The sample-time inputs of the same projection used for the pool's PACE."""
+    if facts["pace_pt"] is None:
+        return None
+    payload = as_object(row.item.get("payload"))
+    observed = instant_us(str(row.item["observed_at"])) / 1_000_000
+    start = report_number(payload.get("window_started_at"))
+    if start is not None and facts["remaining_fraction"] == 1:
+        start = min(start, observed)  # An unused window can have a provisional start after the sample.
+    return {"resource_pool_ref": row.ref, "remaining_fraction": facts["remaining_fraction"],
+            "measured_at": observed, "window_started_at": start,
+            "resets_at": quota_reset_at(row.item, payload, frame_time)}
+
+
 def plan_action(left_pct: float | None, pace_pt: float | None, forecast: str) -> tuple[str, str]:
     """#339: one window's action from stored evidence and the existing PACE/forecast; never re-derived."""
     if forecast == "expired":
@@ -634,6 +648,11 @@ def plan_pools(report: DiagnosticReport, *,
             health={"state": facts["state"], "pace_band": facts["pace_band"], "reserve": facts["reserve"],
                     "effective_pace_pt": facts["pace_pt"], "effective_reset_in_seconds": facts["reset_in_seconds"]},
         )
+        own_inputs = _pace_inputs(r, own_health, report.read_at)
+        effective_inputs = (_pace_inputs(parent, healths[parent.ref], report.read_at)
+                            if parent is not None and facts["remaining_fraction"] != own_health["remaining_fraction"]
+                            else own_inputs)
+        row["pace_inputs"] = {"own": own_inputs, "effective": effective_inputs}
         if facts["remaining_step"] is not None:
             row["effective_remaining_step"] = facts["remaining_step"]
         if profiles_by_pool is not None:

@@ -424,7 +424,7 @@ def last_call_input(steps: list[dict[str, Any]]) -> int | None:
     if "input_tokens" not in counters and "cache_read_tokens" not in counters:
         return None
     total = counters.get("input_tokens", 0) + counters.get("cache_read_tokens", 0)
-    return total or None
+    return total if total or {"input_tokens", "cache_read_tokens"} <= counters.keys() else None
 
 
 def encode_user_line(prompt: str) -> bytes:

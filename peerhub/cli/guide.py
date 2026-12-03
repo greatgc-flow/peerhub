@@ -32,6 +32,7 @@ def render_guide() -> str:
         "Among peers permitted by this workspace, consider freshness, task fit (capability and minimum tier), "
         "then PACE among comparable pools. See profile cards. API peers (ca/oa/ga) are text-only: see api-peers.",
         "AI: diag --plan | human, read once: monitor --snapshot | live watch with TTY probes: monitor",
+        "Context: monitor --expand shows refs for monitor inspect-efficiency.",
         "Read the plan each turn and before launch. Refresh only the stale pool that would change the decision, using the printed command.",
         "Votes: `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to <peer2>:<profile2> --batch-id ID --max-parallel n --responses`. "
         f"See `peerhub explain {vote['id']}`.",

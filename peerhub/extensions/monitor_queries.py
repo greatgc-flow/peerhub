@@ -309,6 +309,10 @@ def session_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "FROM bridge_session_history ORDER BY rowid DESC LIMIT 101) h "
         "LEFT JOIN bridge_session_monitor_stats s ON s.session_handle=h.session_handle "
         "LEFT JOIN bridge_evidence e ON e.seq=s.latest_telemetry_seq AND e.kind='session_telemetry' "
+        "AND e.stream_id=h.stream_id AND e.peer_id=h.peer_id "
+        "AND EXISTS (SELECT 1 FROM bridge_deliveries d WHERE d.delivery_id=e.delivery_id "
+        "AND d.session_handle=h.session_handle AND d.session_generation=h.session_generation "
+        "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty) "
         "ORDER BY h.rowid DESC"
     ).fetchall()
 

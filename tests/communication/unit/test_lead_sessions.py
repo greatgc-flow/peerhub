@@ -1047,6 +1047,26 @@ def test_the_reader_writes_nothing(tmp_path: Path):
     assert sorted((p.relative_to(tmp_path), p.stat().st_mtime_ns) for p in tmp_path.rglob("*")) == before
 
 
+def test_context_evidence_distinguishes_explicit_zero_from_missing():
+    zero = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    events = [
+        {"type": "assistant", "message": {"usage": {"input_tokens": 12}}},
+        {"type": "assistant", "message": {"usage": zero}},
+        {"type": "assistant", "isSidechain": True, "message": {"usage": {**zero, "input_tokens": 99}}},
+    ]
+    from peerhub.extensions.lead_sessions import _tail_facts  # pyright: ignore[reportPrivateUsage]
+
+    tail = "\n".join(json.dumps(event) for event in events).encode()
+    facts = _tail_facts(tail, 0, False)
+    assert facts["context"][0] == 12
+    assert facts["context_evidence"].components == zero
+    assert facts["context_evidence"].tokens == 0
+    partial = _tail_facts(json.dumps(events[0]).encode(), 0, False)
+    assert partial["context_evidence"].components == {"input_tokens": 12}
+    assert partial["context_evidence"].tokens is None
+    assert "context_evidence" not in _tail_facts(json.dumps(events[0]).encode(), 1, False)
+
+
 def test_the_named_limits():
     assert (ls.LEAD_DIRS_CAP, ls.LEAD_FILES_CAP, ls.LEAD_FILE_MAX, ls.LEAD_PROJECTS_CAP, ls.LEAD_TAIL_BYTES,
             ls.LEAD_CATALOG_MAX, ls.LEAD_PID_SLACK_S, LEAD_CONTEXT_MARK_PCT) == (
