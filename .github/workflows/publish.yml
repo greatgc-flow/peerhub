@@ -29,6 +29,8 @@ jobs:
       contents: write
     outputs:
       sha256: ${{ steps.fetch.outputs.sha256 }}
+      updated-at: ${{ steps.fetch.outputs.updated-at }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Read the draft release and its required assets
         id: fetch
@@ -44,14 +46,17 @@ jobs:
             exit 1
           }
           snapshot_dir="$(mktemp -d)"
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
-            --jq '{id, tag_name, draft, target_commitish, assets: [.assets[] | {id, name}]}' > "$snapshot_dir/release.json"
+          projection='{id, tag_name, draft, target_commitish, updated_at, assets: [.assets[] | {id, name}] | sort_by(.id)}'
+          snapshot="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq "$projection")"
           jq -e --arg id "$RELEASE_ID" --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" '
             (.id | tostring) == $id and .tag_name == $tag and .draft == true and .target_commitish == $sha
-          ' "$snapshot_dir/release.json" > /dev/null || {
+          ' <<< "$snapshot" > /dev/null || {
             echo "::error::Release ID, tag, draft state, or target commit differs from the dispatch"
             exit 1
           }
+          updated_at="$(jq -er '.updated_at | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))' <<< "$snapshot")"
+          jq --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            '. + {run_id: $run_id, run_attempt: $run_attempt}' <<< "$snapshot" > "$snapshot_dir/release.json"
           assets=(g3.xml g3-slow.xml g3-e2e.xml release-receipt.json)
           for name in "${assets[@]}"; do
             asset_id="$(jq -er --arg name "$name" '
@@ -64,16 +69,22 @@ jobs:
             gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$snapshot_dir/$name"
             test -s "$snapshot_dir/$name"
           done
+          current="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq "$projection")"
+          test "$snapshot" = "$current" || {
+            echo "::error::Draft metadata or assets changed during snapshot capture"
+            exit 1
+          }
           tar -cf "$RUNNER_TEMP/draft-release.tar" -C "$snapshot_dir" release.json "${assets[@]}"
           digest="$(sha256sum "$RUNNER_TEMP/draft-release.tar")"
           echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+          echo "updated-at=$updated_at" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: draft-release
+          name: draft-release-${{ github.run_attempt }}
           path: ${{ runner.temp }}/draft-release.tar
           if-no-files-found: error
-          overwrite: true
 
   verify:
     runs-on: ubuntu-latest
@@ -109,7 +120,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: draft-release
+          artifact-ids: ${{ needs.draft-release.outputs.artifact-id }}
           path: ${{ runner.temp }}/draft-release
       - name: Select the exact candidate CI run
         id: candidate-ci
@@ -118,6 +129,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
           DRAFT_SNAPSHOT_SHA256: ${{ needs.draft-release.outputs.sha256 }}
+          DRAFT_SNAPSHOT_UPDATED_AT: ${{ needs.draft-release.outputs.updated-at }}
           PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
           test -n "$RELEASE_ID" || {
@@ -191,7 +203,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: draft-release
+          artifact-ids: ${{ needs.draft-release.outputs.artifact-id }}
           path: ${{ runner.temp }}/draft-release
       - name: Verify staged receipt, classification floor, and G3 assets
         env:
@@ -199,6 +211,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
           DRAFT_SNAPSHOT_SHA256: ${{ needs.draft-release.outputs.sha256 }}
+          DRAFT_SNAPSHOT_UPDATED_AT: ${{ needs.draft-release.outputs.updated-at }}
           EXPECTED_RECEIPT_SHA256: ${{ needs.candidate-ci.outputs.receipt-sha256 }}
           PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
@@ -350,6 +363,8 @@ jobs:
     needs: [verify, candidate-ci, live-validation, build, matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -378,21 +393,22 @@ jobs:
           junit_args=(--junit junit/g3.xml --junit junit/g3-slow.xml --junit junit/g3-e2e.xml --junit junit/g4.xml)
           python -m tools.release_evidence "${junit_args[@]}" --dist dist --out evidence --commit "$(git rev-parse HEAD)" --candidate --policy-file docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json --release-policy docs/m1_impl/release-policy.json --ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL" --g4-matrix-dir junit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         if: always()
         with:
           name: release-evidence
           path: evidence/
+          overwrite: true
 
-  publish:
-    needs: [verify, candidate-ci, live-validation, build, matrix, release-evidence]
-    # Manual dispatch is a safe live-validation/build dry run. Only a published
-    # GitHub Release may mint an OIDC token and publish the resulting artifact.
+  prepare-upload:
+    needs: [candidate-ci, release-evidence]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      has-files: ${{ steps.pypi-plan.outputs.has-files }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -413,15 +429,38 @@ jobs:
           python -m tools.release_ci --verify-receipt-digest "$EXPECTED_RECEIPT_SHA256" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: dist
-          path: dist/
-      - name: Plan deduplicated PyPI upload
+          artifact-ids: ${{ needs.release-evidence.outputs.artifact-id }}
+          path: evidence/
+      - name: Verify evidence packages and plan deduplicated PyPI upload
         id: pypi-plan
         run: |
+          python -m tools.release_evidence --verify-publish-bundle evidence --commit "$GITHUB_SHA"
           PACKAGE_VERSION="$(python -c 'from tools.release_evidence import source_version; print(source_version())')"
-          python -m tools.release_ci --plan-pypi-upload dist --upload-dir upload-dist --version "$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Publish to PyPI
+          python -m tools.release_ci --plan-pypi-upload evidence/packages --upload-dir upload-dist --version "$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         if: steps.pypi-plan.outputs.has-files == 'true'
+        with:
+          name: pypi-upload-${{ github.run_attempt }}
+          path: upload-dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, candidate-ci, live-validation, build, matrix, release-evidence, prepare-upload]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.prepare-upload.outputs.has-files == 'true'
+        with:
+          artifact-ids: ${{ needs.prepare-upload.outputs.artifact-id }}
+          path: upload-dist/
+      - name: Publish to PyPI
+        if: needs.prepare-upload.outputs.has-files == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: upload-dist/

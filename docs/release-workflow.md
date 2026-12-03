@@ -250,12 +250,14 @@ For a hosted dry run, `release_flow publish --dispatch-dry-run` supplies the
 staged release ID and expected tag. The `draft-release` job uses
 `contents: write` for GitHub's draft-read permission, with no checkout or
 repository code. It checks the draft's ID, tag, state and target SHA, then
-hands off the release JSON, staged receipt and three G3 reports as one
-archive. The read-only candidate and live-validation jobs verify the
-archive's SHA-256 and bind its metadata to the requested release, checkout
-and package version before verifying the receipt and reports. Published
-events retain read-only API access, including the receipt reread before
-PyPI upload.
+checks that the metadata and asset IDs remain stable while it downloads
+the staged receipt and three G3 reports. The archive manifest records the
+release ID, draft `updated_at`, workflow run ID and run attempt. The
+read-only candidate and live-validation jobs download by immutable artifact
+ID, verify the archive SHA-256 and compare the manifest with the current run,
+attempt and draft reader's timestamp before verifying the release, receipt
+and reports. If a partial rerun reuses an older snapshot, dispatch a fresh
+dry run to capture the current draft.
 
 Run the verifier code from the fetched `main` checkout. For pre-merge
 evidence, the receipt's `integration_base` must be the candidate's parent
@@ -268,18 +270,24 @@ Its push `before` must match the receipt's `integration_base` and the
 candidate's first parent. Branch dispatches cannot supply post-merge evidence.
 
 Preserve G0/G1/G2 source coverage, G7 invariants, G3 live evidence and
-artifact-bound G4. G5 must pass before PyPI OIDC upload. Keep G4 in Publish
-for the baseline. If its build moves into Candidate, bind G4 to the digest
-of each tested wheel and sdist and upload those same files.
+artifact-bound G4. After G5 passes on a published event, `prepare-upload`
+rereads the staged receipt, checks the G5 bundle and plans the upload using
+the exact packages recorded in that bundle. It has read-only permissions.
+The `publish` job has OIDC permission and runs only the pinned download and
+PyPI publish actions. It downloads the prepared files by immutable artifact
+ID. Keep G4 in Publish for the baseline. If its build moves into Candidate,
+bind G4 to the digest of each tested wheel and sdist and upload those same files.
 
 If the hosted workflow fails after the flip, correct the cause and rerun
 the original `published` event workflow in Actions with the same tag and
-SHA. `workflow_dispatch` stays a dry run. Retain the G4-bound files by tag
+SHA. If upload started before the failure, rerun `prepare-upload` and its
+dependent `publish` job so the plan accounts for files already on PyPI.
+`workflow_dispatch` stays a dry run. Retain the G4-bound files by tag
 and SHA before attempting upload and reuse them on subsequent runs. The
 `pypi-<tag>` group serializes runs. Inside that group, before upload,
 check the exact version on PyPI. A run that finds
-all expected files with matching digests exits successfully without
-uploading. With a matching partial upload, upload only the missing files.
+all expected files with matching digests skips both publisher steps and
+exits successfully. With a matching partial upload, upload only the missing files.
 A conflicting digest blocks upload.
 
 ### Classification receipt

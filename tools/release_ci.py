@@ -618,6 +618,7 @@ class DraftReleaseSnapshot:
 
 def decode_draft_snapshot(
     raw: bytes, *, expected_sha256: str, release_id: int, expected_tag: str,
+    run_id: str, run_attempt: str, updated_at: str,
 ) -> DraftReleaseSnapshot:
     """Verify the draft handoff before reading the release metadata or assets."""
     if hashlib.sha256(raw).hexdigest() != expected_sha256:
@@ -648,6 +649,9 @@ def decode_draft_snapshot(
         raise ValueError(f"Draft snapshot tag_name {release.get('tag_name')!r} != {expected_tag!r}")
     if release.get("draft") is not True:
         raise ValueError(f"Release {release_id} in the snapshot is not a draft")
+    for field, expected in (("run_id", run_id), ("run_attempt", run_attempt), ("updated_at", updated_at)):
+        if not expected or release.get(field) != expected:
+            raise ValueError(f"Draft snapshot {field} does not match the current workflow binding")
     if missing := set(REQUIRED_RELEASE_ASSETS) - _release_assets(release, release_id).keys():
         raise ValueError(f"Draft release {release_id} is missing required assets: {sorted(missing)}")
     return DraftReleaseSnapshot(release, files)
@@ -962,6 +966,9 @@ def main() -> None:
             draft_snapshot = decode_draft_snapshot(
                 args.draft_snapshot.read_bytes(), expected_sha256=args.draft_snapshot_sha256,
                 release_id=release_id, expected_tag=f"v{args.version}",
+                run_id=os.environ.get("GITHUB_RUN_ID", ""),
+                run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+                updated_at=os.environ.get("DRAFT_SNAPSHOT_UPDATED_AT", ""),
             )
         if args.verify_draft_id is not None:
             if not args.repo or not args.commit or args.draft_out is None:

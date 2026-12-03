@@ -436,6 +436,22 @@ def verify_bundle(out: Path) -> list[str]:
     return errs
 
 
+def verify_publish_bundle(bundle: Path, *, commit: str) -> list[str]:
+    """Check that upload planning uses the exact packages approved by G5."""
+    if errors := verify_bundle(bundle):
+        return errors
+    manifest = json.loads((bundle / "evidence.json").read_text(encoding="utf-8"))
+    if manifest.get("release_ready") is not True or manifest.get("commit") != commit:
+        return ["G5 evidence is not release-ready for this commit"]
+    if manifest.get("version") != source_version():
+        return ["G5 evidence version differs from the source version"]
+    expected = {package["file"] for package in manifest["packages"]}
+    actual = {path.name for path in (bundle / "packages").iterdir()}
+    if not expected or actual != expected:
+        return ["G5 evidence package inventory differs from the package directory"]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--junit", action="append", type=Path)
@@ -451,9 +467,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--g4-matrix-dir", type=Path, help="require a digest-bound G4 support matrix report for every cell")
     ap.add_argument("--verify-ci-junit", type=Path, help="verify all downloaded candidate CI reports and exit")
     ap.add_argument("--verify-source-catalog", action="store_true", help="also require passing source catalog coverage in --verify-ci-junit")
+    ap.add_argument("--verify-publish-bundle", type=Path, help="verify the G5 evidence and packages for --commit and exit")
     ap.add_argument("--stamp-junit", type=Path, action="append", default=None,
                     help="bind this JUnit file to the candidate inputs (needs --commit; repeatable) and exit; a missing file is skipped with a warning")
     a = ap.parse_args(argv)
+    if a.verify_publish_bundle is not None:
+        if not a.commit or not re.fullmatch(r"[0-9a-f]{40}", a.commit):
+            ap.error("--verify-publish-bundle requires a full --commit SHA")
+        errors = verify_publish_bundle(a.verify_publish_bundle, commit=a.commit)
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1 if errors else 0
     if a.verify_source_catalog and a.verify_ci_junit is None:
         ap.error("--verify-source-catalog requires --verify-ci-junit")
     if a.verify_ci_junit is not None:
