@@ -105,7 +105,7 @@ def test_quota_pending_requires_cli_identity_and_version(monkeypatch, identity, 
     assert attempt["cli"]["identity"] == identity and attempt["cli"]["version"] == version
     assert attempt["outcome"] == expected
     if expected == "fail":
-        assert attempt["provider_cause"] == "NO EVIDENCE of CLI identity or version"
+        assert "NO EVIDENCE of CLI identity or version" in attempt["provider_cause"]
 
 
 @pytest.mark.parametrize("effort", [None, "low", "high", "xhigh"])
@@ -301,3 +301,16 @@ def test_attempts_append_to_one_evidence_file(tmp_path):
     assert ids[0] != ids[1]
     evidence = profile_evidence.read_evidence(path)
     assert evidence["attempts"] == [{**row, "digest": identifier} for row, identifier in zip((first, second), ids)]
+
+
+def test_missing_cli_identity_retains_quota_cause(monkeypatch):
+    monkeypatch.setattr(model_ping, "executable_fingerprint", lambda *args: None)
+    monkeypatch.setattr(model_ping, "run_version_probe", lambda *args, **kwargs: CliVersion("1.2.3"))
+    monkeypatch.setitem(model_ping.PINGS, "cx", lambda *args: model_ping.Observation(
+        "model-x", "high", quota=True, cause="429: Third-party quota reached",
+    ))
+
+    attempt = model_ping.probe("cx", None, "model-x", "high")
+    assert attempt["outcome"] == "fail"
+    assert "NO EVIDENCE of CLI identity or version" in attempt["provider_cause"]
+    assert "429: Third-party quota reached" in attempt["provider_cause"]

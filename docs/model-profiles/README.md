@@ -73,6 +73,9 @@ Use [the overlay workflow](../config-hierarchy.md#refresh-a-local-overlay) after
 `tools.profile_refresh plan`, review the effective diff, and use `verify` with quota approval before `apply`.
 Keep the plan for `rollback`. Packaged changes follow the recipe and checklist above.
 
+Known limit (#561 item 6): `tools.profile_refresh` serializes cooperating `profile_refresh` writers, but a
+noncooperating manual editor racing with `apply` or `rollback` is not prevented.
+
 For an exact model test, use `python -m tools.model_ping --peer cc --model MODEL [--effort EFFORT]` with quota
 approval. Exact-model attempts record delivery evidence without naming a profile. Model pings resolve launch
 options from `--workspace`, which defaults to the invoking directory. The packaged live-check table uses named
