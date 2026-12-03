@@ -423,6 +423,53 @@ def select_shard(
     return chosen
 
 
+def _resolve_junit_node_id(classname: str, name: str, *, repo: Path) -> str | None:
+    parts = [part for part in classname.split(".") if part]
+    if not parts:
+        return None
+    for cut in range(len(parts), 0, -1):
+        mod = Path(*parts[:cut]).with_suffix(".py")
+        if (repo / mod).is_file():
+            return "::".join([mod.as_posix(), *parts[cut:], name])
+    return None
+
+
+def update_shard_weights(
+    plan_path: Path,
+    report_paths: Sequence[Path],
+    *,
+    repo: Path,
+    threshold: float = 3.0,
+    source: str = "",
+) -> tuple[int, int]:
+    """Update shard plan weights, default_weight, and weights_source from JUnit durations."""
+    if not report_paths:
+        raise ValueError("no JUnit reports provided")
+    plan_data = load_shard_plan(plan_path)
+    times: dict[str, float] = {}
+    missing = 0
+    for xml_path in report_paths:
+        for case in ET.parse(xml_path).getroot().iter("testcase"):
+            nid = _resolve_junit_node_id(case.get("classname", ""), case.get("name", ""), repo=repo)
+            if nid is None:
+                missing += 1
+                continue
+            elapsed = float(case.get("time", "0") or 0)
+            times[nid] = max(times.get(nid, 0.0), elapsed)
+    if not times:
+        raise ValueError("no resolvable test cases in JUnit reports")
+    heavy = {k: round(v, 1) for k, v in sorted(times.items()) if v >= threshold}
+    light = [v for v in times.values() if v < threshold]
+    default_weight = round(sum(light) / len(light), 3) if light else 0.5
+    plan_data["weights"] = heavy
+    plan_data["default_weight"] = default_weight
+    plan_data["weights_source"] = source or (
+        f"max across {len(report_paths)} JUnit report(s); cases under {threshold:g} s use default_weight"
+    )
+    plan_path.write_text(json.dumps(plan_data, indent=2, sort_keys=False) + "\n", encoding="utf-8", newline="\n")
+    return len(times), missing
+
+
 def stamp_shard_junit(
     junit_path: Path,
     *,
@@ -668,6 +715,12 @@ def main(argv: list[str] | None = None) -> int:
     sel_shard.add_argument("--out", type=Path, required=True)
     sel_shard.add_argument("--serial-timing", choices=("true", "false"), default="true")
 
+    shard_weights = sub.add_parser("shard-weights")
+    shard_weights.add_argument("plan", type=Path)
+    shard_weights.add_argument("reports", nargs="+", type=Path)
+    shard_weights.add_argument("--threshold", type=float, default=3.0)
+    shard_weights.add_argument("--source", default="")
+
     stamp_shard = sub.add_parser("stamp-shard-junit")
     stamp_shard.add_argument("junit", type=Path)
     stamp_shard.add_argument("--commit", required=True)
@@ -737,6 +790,15 @@ def main(argv: list[str] | None = None) -> int:
                 args.plan, args.shard, args.out, repo=Path.cwd(),
                 serial_timing=args.serial_timing == "true",
             )
+        elif args.command == "shard-weights":
+            resolved, missing = update_shard_weights(
+                args.plan,
+                args.reports,
+                repo=Path.cwd(),
+                threshold=args.threshold,
+                source=args.source,
+            )
+            print(f"resolved={resolved} missing={missing}")
         elif args.command == "stamp-shard-junit":
             stamp_shard_junit(
                 args.junit, commit=args.commit, run_id=args.run_id, attempt=args.attempt, cell=args.cell,

@@ -135,3 +135,87 @@ def test_shard_union_detects_dropped_and_duplicate_ids(tmp_path: Path):
                 attempt="1",
                 cell="windows-latest-py3.14",
             )
+
+
+def test_shard_weights_from_junit_is_deterministic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = tmp_path / "repo"
+    (repo / "tests" / "sub").mkdir(parents=True)
+    (repo / "tests" / "test_alpha.py").write_text("", encoding="utf-8")
+    (repo / "tests" / "sub" / "test_beta.py").write_text("", encoding="utf-8")
+
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "shard_count": 8,
+                "default_weight": 0.1,
+                "weights": {"stale": 9.9},
+                "weights_source": "old",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    def write_junit(path: Path, cases: list[tuple[str, str, str]]) -> None:
+        root = ET.Element("testsuites")
+        suite = ET.SubElement(root, "testsuite", {"name": "pytest", "tests": str(len(cases))})
+        for classname, name, elapsed in cases:
+            ET.SubElement(suite, "testcase", {"classname": classname, "name": name, "time": elapsed})
+        ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+    cell1 = tmp_path / "cell1.xml"
+    cell2 = tmp_path / "cell2.xml"
+    write_junit(
+        cell1,
+        [
+            ("tests.test_alpha", "test_fast", "1.0"),
+            ("tests.test_alpha", "test_param[x]", "4.2"),
+            ("tests.sub.test_beta.TestGroup", "test_slow", "2.5"),
+            ("tests.missing_mod", "test_ghost", "9.0"),
+        ],
+    )
+    write_junit(
+        cell2,
+        [
+            ("tests.test_alpha", "test_fast", "2.0"),
+            ("tests.test_alpha", "test_param[x]", "3.1"),
+            ("tests.sub.test_beta.TestGroup", "test_slow", "5.54"),
+            ("tests.missing_mod", "test_ghost", "9.0"),
+        ],
+    )
+
+    resolved, missing = ci_platform.update_shard_weights(
+        plan_path,
+        [cell1, cell2],
+        repo=repo,
+        threshold=3.0,
+    )
+    assert resolved == 3
+    assert missing == 2
+
+    raw_first = plan_path.read_bytes()
+    assert b"\r\n" not in raw_first
+    plan = json.loads(raw_first.decode("utf-8"))
+    assert plan["default_weight"] == 2.0
+    assert plan["weights"] == {
+        "tests/sub/test_beta.py::TestGroup::test_slow": 5.5,
+        "tests/test_alpha.py::test_param[x]": 4.2,
+    }
+    assert list(plan["weights"].keys()) == sorted(plan["weights"].keys())
+    assert isinstance(plan["weights_source"], str) and plan["weights_source"] and plan["weights_source"] != "old"
+
+    ci_platform.update_shard_weights(
+        plan_path,
+        [cell2, cell1],
+        repo=repo,
+        threshold=3.0,
+    )
+    assert plan_path.read_bytes() == raw_first
+
+    monkeypatch.chdir(repo)
+    assert ci_platform.main(["shard-weights", str(plan_path), str(cell1), str(cell2)]) == 0
+    assert plan_path.read_bytes() == raw_first
