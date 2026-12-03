@@ -398,7 +398,7 @@ def test_rel_006_publish_evidence_job_runs_the_release_evidence_tool_over_every_
     ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     matrix = ci["jobs"]["full-matrix"]
     assert not _bypass(matrix)  # CI runner is blocking
-    suite = next(step for step in matrix["steps"] if "pytest -q -n auto" in step.get("run", ""))
+    suite = next(step for step in matrix["steps"] if "-q -n auto" in step.get("run", ""))
     assert "g2-rc-matrix-" in suite["run"]
 
 
@@ -420,7 +420,7 @@ def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_wi
     assert candidate.index(select) < candidate.index(download) < candidate.index(check)
     assert all(not step.get("if") and not step.get("continue-on-error") for step in (select, download, check))
     package = next(step["run"] for step in wf["jobs"]["build"]["steps"] if "--junitxml=junit/g4.xml" in step.get("run", ""))
-    assert "pytest -q -n auto" in package
+    assert "-q -n auto" in package
     for job in wf["jobs"].values():
         for step in job["steps"]:
             run = step.get("run", "")

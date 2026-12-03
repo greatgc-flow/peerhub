@@ -207,7 +207,7 @@ jobs:
       - name: Run G4 package tests against the built distributions
         env:
           PEERHUB_DIST_DIR: ${{ github.workspace }}/dist
-        run: python -u -m pytest -q -n auto --junitxml=junit/g4.xml tests/communication/package --ignore=tests/communication/package/test_rel_matrix.py
+        run: python -u -m pytest -c pyproject.toml -q -n auto --junitxml=junit/g4.xml tests/communication/package --ignore=tests/communication/package/test_rel_matrix.py
       - name: Bind G4 JUnit to the cutover candidate (source, policy, gate definitions)
         if: always()
         run: python -m tools.release_evidence --stamp-junit junit/g4.xml --gate G4 --commit "$(git rev-parse HEAD)" --dist dist
@@ -256,7 +256,7 @@ jobs:
       - name: Run the support-matrix tests on this cell
         env:
           PEERHUB_DIST_DIR: ${{ github.workspace }}/dist
-        run: python -u -m pytest -q --durations=25 --junitxml="junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml" tests/communication/package/test_rel_matrix.py
+        run: python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml="junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml" tests/communication/package/test_rel_matrix.py
       - name: Bind this cell's JUnit to the candidate (commit, policy, exact wheels)
         if: always()
         run: python -m tools.release_evidence --stamp-junit "junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml" --gate G4 --commit "$(git rev-parse HEAD)" --dist dist

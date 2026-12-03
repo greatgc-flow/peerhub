@@ -868,6 +868,8 @@ def test_alternative_pytest_config_is_protected():
     protected = manifest["protected"]
     for cfg in ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"):
         assert _matches_any(cfg, protected), f"{cfg} must be protected"
+        nested = f"tests/communication/package/{cfg}"
+        assert _matches_any(nested, protected), f"{nested} must be protected"
 
 
 def test_protected_paths_cover_control_reads(tmp_path):

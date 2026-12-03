@@ -1955,3 +1955,17 @@ def test_timing_keeps_retries_and_wall_time():
     assert timing["frozen_to_pypi_seconds"] == 25
     assert timing["classify_to_pypi_seconds"] == 35
 
+
+
+def test_carried_over_job_keeps_its_own_attempt_locally(monkeypatch):
+    fake = Fake(Path("."))
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), fake, lambda _: None)
+    flow.repo = REPO
+    flow.head = SHA
+    carried = dict(fake.jobs[1][0], run_attempt=1)
+    later = [dict(item, run_attempt=2) for item in fake.jobs[1][1:]]
+    monkeypatch.setattr(flow, "api", lambda path, *flags: [{"jobs": [carried, *later]}])
+    attempts: dict[str, int] = {}
+    flow.jobs(RUN_ID, 2, attempts=attempts)
+    assert attempts[carried["name"]] == 1
+    assert all(attempts[item["name"]] == 2 for item in later)

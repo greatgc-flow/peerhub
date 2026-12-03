@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.package, pytest.mark.ci]
 ROOT = Path(__file__).resolve().parents[3]
 SERIAL_TIMING_REPORT = "junit/monitor-timing.xml"
 SERIAL_TIMING_RUN = (
-    f"python -u -m pytest -q -m serial_timing --junitxml={SERIAL_TIMING_REPORT} "
+    f"python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml={SERIAL_TIMING_REPORT} "
     "-o junit_suite_name=monitor-timing "
     "tests/communication/diag/test_diag_monitor_read_model.py tests/communication/diag/test_monitor_activity.py"
 )
@@ -70,7 +70,7 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     reverse_check = next(i for i, step in enumerate(windows_steps)
                          if "verify-marker-inventory" in step.get("run", ""))
     full_suite = next(i for i, step in enumerate(windows_steps)
-                      if "pytest -q" in step.get("run", ""))
+                      if "pytest -c pyproject.toml -q" in step.get("run", ""))
     assert reverse_check < full_suite
     assert "refs/heads/main" in jobs["windows-platform"]["if"]
     assert "always()" in jobs["ci-pass"]["if"]
@@ -89,7 +89,7 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
         steps = jobs[job_name]["steps"]
         checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
         assert checkout["with"].get("fetch-depth") == 0
-        parallel = next(step for step in steps if "pytest -q -n auto" in step.get("run", ""))
+        parallel = next(step for step in steps if "-q -n auto" in step.get("run", ""))
         serial = next(step for step in steps if step.get("run") == SERIAL_TIMING_RUN)
         assert parallel["env"]["PEERHUB_CI_SERIAL_TIMING"] == "1"
         assert serial.get("if") == (f"matrix.python-version == '{matrix['python-version'][0]}'"
@@ -289,6 +289,16 @@ def test_windows_inventory_rejects_even_allowlisted_skips(tmp_path):
         ci_platform.verify_junit(junit, manifest)
 
 
+def test_every_workflow_pytest_run_pins_pyproject_config():
+    for name in ("ci.yml", "publish.yml"):
+        wf = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+        for job_name, job in wf["jobs"].items():
+            for step in job.get("steps", []):
+                for line in step.get("run", "").splitlines():
+                    if "-m pytest" in line:
+                        assert "-m pytest -c pyproject.toml" in line, (name, job_name, line)
+
+
 def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
     release_text = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     wf = yaml.safe_load(release_text)
@@ -368,7 +378,7 @@ def test_release_matrix_runs_the_whole_excluded_file_against_the_built_dist():
     test_file = "tests/communication/package/test_rel_matrix.py"
     run = next(step for step in matrix["steps"] if "-m pytest" in step.get("run", ""))
     report = '"junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"'
-    assert run["run"] == f"python -u -m pytest -q --durations=25 --junitxml={report} {test_file}"
+    assert run["run"] == f"python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml={report} {test_file}"
     assert run["env"]["PEERHUB_DIST_DIR"] == "${{ github.workspace }}/dist"
     assert not run.get("if") and not run.get("continue-on-error")
     stamp = next(step for step in matrix["steps"] if "--stamp-junit" in step.get("run", ""))
@@ -386,7 +396,7 @@ def test_ci_dispatch_stamps_and_uploads_source_reports_for_every_candidate_cell(
     steps = matrix["steps"]
     name = "g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}"
     report = f"junit/{name}.xml"
-    suite = next(step for step in steps if "pytest -q" in step.get("run", ""))
+    suite = next(step for step in steps if "pytest -c pyproject.toml -q" in step.get("run", ""))
     assert "--durations=25" in suite["run"].split()
     assert f'--junitxml="{report}"' in suite["run"]
     stamp = next(step for step in steps if "--stamp-junit" in step.get("run", ""))

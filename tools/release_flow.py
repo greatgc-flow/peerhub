@@ -830,7 +830,7 @@ class ReleaseFlow:
                     seen.add(name)
                     latest.setdefault(name, conclusion)
                     if attempts is not None:
-                        attempts.setdefault(name, number)
+                        attempts.setdefault(name, int(job.get("run_attempt") or number))
             if self.required_jobs() <= latest.keys():
                 break
         return latest

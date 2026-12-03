@@ -123,19 +123,19 @@ jobs:
         if: needs.plan.outputs.windows_suite == 'full'
         env:
           PEERHUB_CI_SERIAL_TIMING: "1"
-        run: python -u -m pytest -q -n auto --durations=25 --junitxml=junit/windows-full.xml
+        run: python -u -m pytest -c pyproject.toml -q -n auto --durations=25 --junitxml=junit/windows-full.xml
       - name: Run the monitor latency checks serially
         id: monitor-timing
         if: needs.plan.outputs.windows_suite == 'full'
         run: >-
-          python -u -m pytest -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
+          python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
           tests/communication/diag/test_diag_monitor_read_model.py tests/communication/diag/test_monitor_activity.py
       - name: Merge monitor timing JUnit
         if: ${{ !cancelled() && (steps.monitor-timing.outcome == 'success' || steps.monitor-timing.outcome == 'failure') }}
         run: python -m tools.ci_platform merge-junit junit/windows-full.xml junit/monitor-timing.xml
       - name: Run reviewed Windows platform-sensitive inventory
         if: needs.plan.outputs.windows_suite == 'full'
-        run: python -u -m pytest -q -m platform_sensitive --junitxml=junit/windows-platform.xml -rs
+        run: python -u -m pytest -c pyproject.toml -q -m platform_sensitive --junitxml=junit/windows-platform.xml -rs
       - name: Verify platform-sensitive inventory and reject skips
         if: needs.plan.outputs.windows_suite == 'full'
         run: python -m tools.ci_platform verify-junit junit/windows-platform.xml --inventory ci/platform_sensitive_tests.txt
@@ -144,7 +144,7 @@ jobs:
         run: |
           python -m tools.ci_platform doc-tests --out junit/doc-tests.args
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -u -m pytest -q -n auto --junitxml=junit/windows-docs.xml "@junit/doc-tests.args"
+          python -u -m pytest -c pyproject.toml -q -n auto --junitxml=junit/windows-docs.xml "@junit/doc-tests.args"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
@@ -397,12 +397,12 @@ jobs:
       - name: Run full deterministic suite
         env:
           PEERHUB_CI_SERIAL_TIMING: "1"
-        run: python -u -m pytest -q -n auto --durations=25 --junitxml="junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"
+        run: python -u -m pytest -c pyproject.toml -q -n auto --durations=25 --junitxml="junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"
       - name: Run the monitor latency checks serially
         id: monitor-timing
         if: matrix.python-version == '3.14'
         run: >-
-          python -u -m pytest -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
+          python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
           tests/communication/diag/test_diag_monitor_read_model.py tests/communication/diag/test_monitor_activity.py
       - name: Merge monitor timing JUnit
         if: ${{ !cancelled() && (steps.monitor-timing.outcome == 'success' || steps.monitor-timing.outcome == 'failure') }}
@@ -456,7 +456,7 @@ jobs:
       - name: Install development dependencies for the pytest compatibility version
         run: python -m pip install -e ".[dev]" "pytest==${{ matrix.pytest-version }}"
       - name: Run REL-005 oracle and pytest hook contract tests
-        run: python -u -m pytest -q tests/communication/package/test_rel005_oracle.py
+        run: python -u -m pytest -c pyproject.toml -q tests/communication/package/test_rel005_oracle.py
 
   ci-pass:
     if: always()
