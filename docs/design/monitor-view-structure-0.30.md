@@ -76,3 +76,43 @@ rest that day) agreed:
   hidden counts and the width and height limits.
 - **Order**: build the shared renderer inside the 0.30 restructure with today's output pinned by the goldens; switch the
   default to the adaptive view in a separate change, so the routing experience is reviewed on its own.
+
+## 7. Snapshot size experiment
+
+The synthetic frame below uses 100 retained sessions and 600 asks, including 10 running asks. Compact UTF-8 JSON
+uses 471,728 bytes with repeated session objects. Referencing each session by handle uses 305,832 bytes with all
+asks retained. Keeping the 10 running and 100 newest completed asks uses 78,024 bytes and reports 490 omitted
+completed asks. The experiment retains every session, selected group status and alert ID in each shape. Schema
+version and the default cap need an owner and consumer decision before release.
+
+```python
+import json
+
+sessions = [dict(handle=f"sess-{i:03d}", peer_id="cx", stream_id=f"stream-{i}", state="ACTIVE",
+                 generation=2, uses=3, telemetry={
+                     "usage": {"normalized": {"provider_input_tokens": 1200, "output_tokens": 300}},
+                     "context": {"state": "MEASURED", "percent": 20, "source": "fixture"}})
+            for i in range(100)]
+asks = [dict(ask=f"rec-{i:012x}", peer="cx", stream=f"stream-{i % 100}", state="run" if i < 10 else "ok",
+             ask_line="Review the change", ask_line_long="P" * 176, reply_line=None if i < 10 else "Reviewed",
+             reply_line_long=None if i < 10 else "R" * 100, session=sessions[i % 100]) for i in range(600)]
+frame = dict(schema_version="2.0", status="PARTIAL", selected_groups=["activity", "sessions", "usage", "context", "alerts"],
+             alerts=[{"id": "a2:rec-000000000000"}])
+groups = dict(activity=dict(status="OK", data=dict(asks=asks)), sessions=dict(status="OK", data=dict(items=sessions)),
+              usage=dict(status="OK", data=dict(sessions=[dict(handle=s["handle"], peer_id=s["peer_id"],
+                         telemetry=s["telemetry"]["usage"]) for s in sessions])),
+              context=dict(status="OK", data=dict(sessions=[dict(handle=s["handle"], peer_id=s["peer_id"],
+                           generation=s["generation"], context=s["telemetry"]["context"]) for s in sessions])),
+              alerts=dict(status="PARTIAL", data={}))
+
+def size(section_groups):
+    return len(json.dumps(dict(frame, groups=section_groups), separators=(",", ":")).encode("utf-8"))
+
+print(size(groups))
+for completed in (590, 100):
+    handles = [s["handle"] for s in sessions]
+    kept = [dict(row, session=row["session"]["handle"]) for row in asks[:10 + completed]]
+    print(size(dict(groups, activity=dict(status="OK", data=dict(asks=kept, completed_total=590,
+                    completed_omitted=590 - completed)), usage=dict(status="OK", data=dict(sessions=handles)),
+                    context=dict(status="OK", data=dict(sessions=handles)))))
+```

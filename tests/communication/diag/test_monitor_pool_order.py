@@ -89,6 +89,17 @@ def test_quota_groups_peers_and_families_by_pools_rank(view: str) -> None:
                 ("", "", "A-7D"), ("cc", "", "C-7D")]
 
 
+def test_quota_does_not_nest_ag_weekly_families_without_cap_evidence() -> None:
+    from peerhub.cli.monitor_format import quota_layout
+
+    rows = [
+        {"peer": "ag", "pool": name, "pool_ref": f"quota:ag:{account}:{name}", "state": "ok", "profiles": profiles}
+        for account in ("primary", "alternate")
+        for name, profiles in (("G-7D", ["ag.standard", "ag.sonnet"]), ("3P-7D", ["ag.sonnet"]))
+    ]
+    assert not any(row["display_child"] for row in quota_layout(rows, False))
+
+
 def test_quota_family_ranks_by_its_best_member_not_its_root() -> None:
     """A 30D root whose 7D child ranks first in POOLS leads QUOTA ahead of a family ranked between them (R16)."""
     from peerhub.cli.monitor_format import quota_layout
