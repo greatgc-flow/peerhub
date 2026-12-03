@@ -555,12 +555,10 @@ def test_oversized_record_invalidates_earlier_success(tmp_path):
         _drain(target.deliver(sess, _record(), []))
 
 
-def test_ag_stderr_overflow_preserves_multiline_json_completion(tmp_path, bridge_h):
-    """P2 base.py:741: When only stderr overflows, valid multiline AG JSON completes cleanly."""
-    ws = tmp_path / "ws_ag_stderr"
-    ws.mkdir()
+@pytest.fixture
+def ag_stderr_overflow_script():
     # Emits 150KB to stderr (exceeding 50KB max_bytes), and multiline formatted JSON to stdout
-    script = textwrap.dedent("""
+    return textwrap.dedent("""
         import sys
         chunk = "E" * 1024
         for _ in range(150):  # 150 KB to stderr
@@ -578,7 +576,14 @@ def test_ag_stderr_overflow_preserves_multiline_json_completion(tmp_path, bridge
         ''')
         sys.stdout.flush()
     """)
-    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", drain_stdin(script)], timeout_s=15.0, max_bytes=50_000, writable=True)
+
+
+def test_ag_stderr_overflow_preserves_multiline_json_completion(tmp_path, bridge_h, ag_stderr_overflow_script):
+    """P2 base.py:741: When only stderr overflows, valid multiline AG JSON completes cleanly."""
+    ws = tmp_path / "ws_ag_stderr"
+    ws.mkdir()
+    target = CliRuntimeTarget("ag", ws, command=[PY, "-c", drain_stdin(ag_stderr_overflow_script)],
+                              timeout_s=15.0, max_bytes=50_000, writable=True)
     (rec,) = bseed(bridge_h, stream="s_ag_stderr")
     res = bridge_h.delivery_cycle("b", "s_ag_stderr", target)
 
@@ -593,7 +598,47 @@ def test_ag_stderr_overflow_preserves_multiline_json_completion(tmp_path, bridge
     term_evs = [e for e in ev["events"] if e["kind"] == "terminal"]
     assert len(term_evs) == 1
     assert term_evs[0]["detail"].get("output_truncated") is True
+    assert term_evs[0]["detail"]["reply_complete"] is True
     assert term_evs[0]["detail"].get("usage") == {"input_tokens": 120, "output_tokens": 45}
+
+
+@pytest.mark.parametrize("complete", [True, False])
+@pytest.mark.parametrize("mode", ["file", "file-json", "quiet", "final"])
+def test_reply_output_distinguishes_stderr_overflow_from_incomplete_reply(
+    tmp_path, monkeypatch, capsys, ag_stderr_overflow_script, complete, mode,
+):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module
+
+    script = ag_stderr_overflow_script
+    if not complete:
+        script = script[:script.index("sys.stdout.write")] + 'sys.stdout.write(\'{ "response": "unfinished\')\n'
+    runtime = CliRuntimeTarget("ag", tmp_path, command=[PY, "-c", drain_stdin(script)],
+                               timeout_s=15.0, max_bytes=50_000, writable=True)
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
+    db, out = tmp_path / "core.db", tmp_path / "reply.txt"
+    flags = {"file": ["--response-out", str(out)], "file-json": ["--response-out", str(out), "--json"],
+             "quiet": ["--quiet"], "final": ["--final-only"]}[mode]
+    argv = ["--db", str(db), "ask", "ag", "brief", "--stream", "s", "--request-id", "r", *flags]
+    expected = "valid multiline ag response text"
+    for _ in range(2):  # Replay must use the same completeness decision.
+        out.write_bytes(b"old reply")
+        assert main(argv) == (0 if complete else 1)
+        result = capsys.readouterr()
+        if mode in ("file-json", "final"):
+            payload = json.loads(result.out)
+            assert payload["response"] == (expected if complete else None)
+            if mode == "file-json":
+                assert ("response_out" in payload) is complete
+                if complete:
+                    assert payload["output_truncated"] is True and payload["reply_complete"] is True
+            elif not complete:
+                assert payload["status"] in ("uncertain", "blocked_uncertain", "incomplete", "truncated")
+        elif mode == "quiet":
+            lines = result.out.splitlines()
+            assert lines[1:] == ([expected] if complete else [])
+        if mode.startswith("file"):
+            assert out.read_bytes() == (expected.encode() if complete else b"old reply")
 
 
 def test_conflicting_session_ids_enforces_consistency_no_binding():

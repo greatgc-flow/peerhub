@@ -26,7 +26,7 @@ CHECK_LANES = (
 )
 DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
 DEFAULT_SHARD_PLAN = Path("ci/release-shard-plan.json")
-REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / "ci/release-required-cases.txt"
+REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / release_ci.REQUIRED_CASES_REL
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ALLOWED_SKIPS: dict[str, str] = {
     "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
@@ -411,7 +411,7 @@ def verify_reuse(
         for case in cases:
             if case.find("failure") is not None or case.find("error") is not None:
                 raise ValueError(f"{xml_path}: testcase {_testcase_node_id(case)} failed or errored")
-        verify_required_cases(xml_root)
+        verify_required_cases(xml_root, root / release_ci.REQUIRED_CASES_REL)
     policy_path = root / release_evidence.RELEASE_POLICY_REL
     errors = release_evidence.candidate_ci_errors(junit_dir, commit, policy_path, repo_root=root)
     if errors:

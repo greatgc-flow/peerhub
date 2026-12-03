@@ -1604,6 +1604,17 @@ def test_cli_capture_is_host_independent(monkeypatch, tmp_path):
     assert json.loads(first["monitor-json"])["store_selection"]["path"].startswith("<fixture>/")
 
 
+def test_prepare_rejects_unassigned_changelog_changes(tmp_path, monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, tmp_path, Fake(tmp_path), lambda _: None)
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(f"## [Unreleased]\n\n### Fixes\n\n- Unassigned change.\n\n"
+                         f"## [{VERSION}] - 2026-12-03\n\n- Release notes.\n", encoding="utf-8")
+    monkeypatch.setattr(flow, "checkout", lambda: None)
+    monkeypatch.setattr(flow, "pr", lambda number: pytest.fail("unassigned change reached PR verification"))
+    with pytest.raises(release_flow.FlowError, match="Unreleased"):
+        flow.prepare({}, {}, 1)
+
+
 def test_prepare_reruns_on_merged_sha(monkeypatch):
     from tools import release_cli_capture
 

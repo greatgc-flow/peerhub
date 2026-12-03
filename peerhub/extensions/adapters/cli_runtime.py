@@ -577,6 +577,9 @@ class CliRuntimeTarget:
                 payload["denied_actions"] = cc_denied
         if res.output_truncated or parser.truncated:
             payload["output_truncated"] = True
+            # Buffer limits can discard diagnostics or transcript events after the parser
+            # has recovered a complete provider reply.
+            payload["reply_complete"] = True
             if res.stdout_truncated or parser.truncated:
                 usage = parser.parse_usage()
                 vendor_session_id = parser.parse_session_id()

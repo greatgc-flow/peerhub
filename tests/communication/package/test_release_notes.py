@@ -43,9 +43,7 @@ def test_current_package_version_has_changelog_release_body():
     assert release_notes(changelog, previous).strip() not in body
 
 
-def test_current_release_has_no_unreleased_bullets():
-    changelog = (Path(__file__).resolve().parents[3] / "CHANGELOG.md").read_text(encoding="utf-8")
-    latest = re.search(r"^## \[([^]]+)\] - \d{4}-\d{2}-\d{2}$", changelog, re.MULTILINE)
-    if latest is not None and latest[1] == __version__:
-        unreleased = changelog.partition("## [Unreleased]")[2].partition("\n## ")[0]
-        assert not re.search(r"^[ \t]*[-*+]\s+", unreleased, re.MULTILINE)
+def test_release_notes_allow_post_release_fragments():
+    changelog = f"## [Unreleased]\n\n- Next change.\n\n## [{__version__}] - 2026-12-03\n\n- Released change.\n"
+    assert release_notes(changelog, __version__) == "- Released change.\n"
+    assert release_notes(changelog, "Unreleased") == "- Next change.\n"

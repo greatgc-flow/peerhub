@@ -642,9 +642,14 @@ def run_ask(args: argparse.Namespace) -> int:
         response if is_success and result.get("certainty") == "TERMINAL"
         and isinstance(record_id, str) and record_id and record_id == result.get("requested_record_id")
         and isinstance(response, str)
-        and not (result.get("partial_response") or result.get("output_truncated"))
+        and result.get("partial_response") is None and result.get("reply_complete") is not False
         else None
     )
+    if is_success and settled_response is None and (compact or output is not None or args.final_only):
+        rc = 1
+        facts = {"class": "response_output_failed"}
+        result["response_output_error"] = "No complete reply is available for the requested record."
+        notice(result["response_output_error"])
     if output is not None and settled_response is not None:
         try:
             _write_response(output, settled_response.encode("utf-8"))
@@ -656,7 +661,9 @@ def run_ask(args: argparse.Namespace) -> int:
             cause = exc.strerror if isinstance(exc, OSError) else None
             notice(f"Cannot write response file {output}: {cause or type(exc).__name__}")
     if compact:
-        hint = ("retry with the same request ID and a writable --response-out path" if facts["class"] == "response_output_failed"
+        hint = ("retry with the same request ID and a writable --response-out path"
+                if facts["class"] == "response_output_failed" and settled_response is not None
+                else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
                 else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
         _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0)
         if output is None and settled_response:
@@ -666,7 +673,10 @@ def run_ask(args: argparse.Namespace) -> int:
     if args.receipt_only:
         print_bounded_receipt(args, result)
     elif args.final_only:
-        _print_final_result({**result, "response": settled_response})
+        final = {**result, "response": settled_response}
+        if facts["class"] == "response_output_failed":
+            final["status"] = "response_output_failed"
+        _print_final_result(final)
     elif args.json:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))

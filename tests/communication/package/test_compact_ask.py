@@ -42,7 +42,8 @@ def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch
     ("denied_empty", {"denied_actions": ["read_file"]}, "class=tool_denied"),
     ("uncertain", {"timeout_event": {"cause": "total"}}, "class=timeout"),
     ("failed_not_started", {"detail": {"error": "cannot determine agy stdin support"}}, "class=transport"),
-    ("delivered", {"response": ""}, "class=empty_response"),
+    ("delivered", {"response": "", "certainty": "TERMINAL", "record_id": "ask",
+                   "requested_record_id": "ask"}, "class=empty_response"),
 ])
 def test_compact_ask_classifies_outcomes(status: str, facts: dict[str, Any], expected: str,
                                         monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -141,6 +142,9 @@ def test_compact_ask_preserves_queued_reply_ownership(tmp_path, monkeypatch, cap
     ("**SAFETY:** missing evidence", True),
     ("> - ### **SAFETY**: missing evidence", True),
     ("- __BLOCKER:__ missing evidence", True),
+    ("- [ ] **SAFETY:** missing evidence", True),
+    ("1. [x] **SAFETY:** missing evidence", True),
+    ("> - [X] **SAFETY:** none", False),
     ("**SAFETY:** none", False),
 ])
 def test_receipts_check_markdown_safety_findings(heading, inspect, monkeypatch, capsys):
@@ -156,6 +160,26 @@ def test_receipts_check_markdown_safety_findings(heading, inspect, monkeypatch, 
         assert row["inspect"] is inspect
         assert (row["verdict"], row["score"], row["report"]) == (
             (None, None, None) if inspect else ("AGREE", 90, heading))
+
+
+@pytest.mark.parametrize("flags", [
+    ["--response-out", "existing.txt"], ["--response-out", "existing.txt", "--json"],
+    ["--quiet"], ["--final-only"],
+])
+def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, capsys):
+    stored = dict(status="delivered", certainty="TERMINAL", record_id="earlier",
+                  requested_record_id="later", response="unattributed body")
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: stored.copy())
+    assert main(["--db", "unused.db", "ask", "cx", "brief", *flags]) == 1
+    out = capsys.readouterr().out
+    if "--json" in flags:
+        payload = json.loads(out)
+        assert payload["class"] == "response_output_failed" and "response_out" not in payload
+    elif "--final-only" in flags:
+        payload = json.loads(out)
+        assert payload["status"] == "response_output_failed" and payload["response"] is None
+    else:
+        assert "class=response_output_failed" in out and "unattributed body" not in out and "out=" not in out
 
 
 def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatch,
@@ -193,6 +217,8 @@ def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatc
     assert mismatched["inspect"] and all(mismatched[key] is None for key in
                                          ("verdict", "stream", "response_record_id", "response_position"))
     assert formatted(response=reply + "OBJECT")["verdict"] is None
+    assert formatted(output_truncated=True, reply_complete=True)["inspect"] is False
+    assert formatted(reply_complete=False)["inspect"] is True
     assert formatted(**{"class": "write"})["inspect"] is False
     stored.update(status="uncertain", response=None)
     assert main(argv) == 1

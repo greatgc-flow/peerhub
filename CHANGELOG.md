@@ -49,6 +49,12 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Revalidate the published release, its live G3 assets and the receipt-bound candidate CI attempt before planning a PyPI upload.
+- Preserve complete CLI replies across diagnostic truncation and replay, and fail explicitly when compact output cannot produce the requested reply.
+- Let Publish retries replace G4 JUnit reports and distributions from earlier attempts of the same run.
+- Require inspection for safety findings in Markdown task lists.
+- Verify REL-005 report coverage against the candidate checkout's required-case manifest.
+- Reject unassigned changelog bullets during release preparation and allow Unreleased fragments during ordinary development.
 - Require a fresh attempt-scoped upload plan for PyPI publication, including when PyPI already has all files.
 - Bind the final release flip to the metadata and assets verified by the current hosted dry run.
 - Recheck required G5 report hashes, freshness and candidate bindings before upload planning, and match G2 and G3 reports to the verified receipt.

@@ -745,6 +745,8 @@ class BridgeLedger(BridgeControl):
                     out.update({key: data[key] for key in ("effective_mode", "fallback_reason", "injected_record_ids")})
                 if "output_truncated" in data:
                     out["output_truncated"] = data["output_truncated"]
+                if "reply_complete" in data:
+                    out["reply_complete"] = data["reply_complete"]
                 if "display_truncated" in data:
                     out["display_truncated"] = data["display_truncated"]
                 if "ag_stream_validation" in data:
@@ -824,7 +826,7 @@ class BridgeLedger(BridgeControl):
                             conn.execute("UPDATE bridge_session_history SET bootstrap_truncated=? WHERE stream_id=? AND peer_id=? AND session_generation=?",
                                          (int(provenance["bootstrap_truncated"]), token.stream_id, token.peer_id, row["session_generation"]))
                     term_detail: dict[str, Any] = dict(digest=dig, **native)
-                    for key in ("env_scrubbed", "ag_stream_validation"):
+                    for key in ("env_scrubbed", "ag_stream_validation", "reply_complete"):
                         if key in result:
                             term_detail[key] = result[key]
                     if result.get("output_truncated"):

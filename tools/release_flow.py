@@ -535,6 +535,13 @@ class ReleaseFlow:
     def prepare(self, proof: dict[str, Any], capture: dict[str, Any], number: int,
                 *, g3_only: bool = False) -> dict[str, Any]:
         self.checkout()
+        changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        try:
+            unreleased = release_notes(changelog, "Unreleased")
+        except ValueError:
+            unreleased = ""
+        if re.search(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\S", unreleased, re.MULTILINE):
+            raise FlowError(f"move Unreleased changelog entries into the {self.version} section before preparation")
         pr = self.pr(number)
         merged = pr.get("merged") is True and pr.get("merge_commit_sha") == self.head
         if merged:
@@ -997,7 +1004,7 @@ class ReleaseFlow:
                 if any(props.get(key) != value for key, value in expected.items()):
                     raise FlowError(f"{path.name} report differs from its effective run, attempt or cell")
             try:
-                verify_required_cases(root)
+                verify_required_cases(root, self.root / release_ci.REQUIRED_CASES_REL)
             except ValueError as exc:
                 raise FlowError(f"{path.name}: {exc}") from exc
 

@@ -23,6 +23,7 @@ from typing import Any, TypedDict, cast
 from tools.release_receipt import (
     PREPARED_NAME,
     PreparationRef,
+    ReleaseReceipt,
     canonical_json,
     classification_digest,
     classification_inputs,
@@ -39,6 +40,7 @@ BRANCH = "main"
 DISPATCH = "workflow_dispatch"
 PROTECTED_MANIFEST_REL = "ci/release-protected-paths.json"
 SHARD_PLAN_REL = "ci/release-shard-plan.json"
+REQUIRED_CASES_REL = "ci/release-required-cases.txt"
 PUSH_RECORD_ARTIFACT = "push-record"
 PUSH_RECORD_FILE = "push-record.json"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -665,6 +667,23 @@ def _read_release_asset(
     return download_release_asset(repo, assets[name])
 
 
+def _verify_receipt_run(repo: str, receipt: ReleaseReceipt) -> dict[str, Any]:
+    candidate = receipt["candidate"]
+    run_id, attempt, head = candidate["run_id"], candidate["attempt"], receipt["head"]
+    run = fetch_workflow_run(repo, run_id)
+    if (
+        run.get("id") != run_id
+        or run.get("path", "").partition("@")[0] != f".github/workflows/{WORKFLOW}"
+        or not is_candidate_run(run, repo, head, version=receipt["version"])
+    ):
+        raise ValueError(f"Receipt candidate run {run_id} is not a green {WORKFLOW} run for {head}")
+    if run.get("run_attempt") != attempt:
+        raise ValueError(f"Receipt candidate attempt {attempt} superseded by run attempt {run.get('run_attempt')}")
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        raise ValueError(f"Receipt candidate run {run_id} is not a green {WORKFLOW} run for {head}")
+    return run
+
+
 def select_receipt_candidate(
     *,
     repo: str,
@@ -718,17 +737,7 @@ def select_receipt_candidate(
     cand = cast(CandidateRef, receipt["candidate"])
     run_id = int(cand["run_id"])
     attempt = int(cand["attempt"])
-    run = fetch_workflow_run(repo, run_id)
-    if (
-        run.get("id") != run_id
-        or run.get("path", "").partition("@")[0] != f".github/workflows/{WORKFLOW}"
-        or not is_candidate_run(run, repo, head, version=receipt["version"])
-        or run.get("status") != "completed"
-        or run.get("conclusion") != "success"
-    ):
-        raise ValueError(f"Receipt candidate run {run_id} is not a green {WORKFLOW} run for {head}")
-    if run.get("run_attempt") != attempt:
-        raise ValueError(f"Receipt candidate attempt {attempt} superseded by run attempt {run.get('run_attempt')}")
+    run = _verify_receipt_run(repo, receipt)
 
     required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
     effective = _effective_run_job_attempts(repo, run, head, required)
@@ -769,6 +778,7 @@ def verify_ci_reports(
     head: str,
     receipt: dict[str, Any],
     job_attempts: dict[str, int],
+    required_cases: Path,
     plan: dict[str, Any] | Path | None = None,
 ) -> None:
     """Verify downloaded candidate CI JUnit reports match receipt digests and effective merge attempts."""
@@ -785,7 +795,7 @@ def verify_ci_reports(
         raise ValueError("Candidate CI report digests differ from staged receipt")
     report_roots = {path: ET.parse(path).getroot() for path in reports}
     for root in report_roots.values():
-        verify_required_cases(root)
+        verify_required_cases(root, required_cases)
     if plan is None:
         return
     plan_data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
@@ -817,20 +827,38 @@ def verify_receipt_digest(
     *,
     repo: str,
     release_id: int,
+    head: str,
+    version: str,
     expected_receipt_sha256: str,
     receipt_out: Path | None = None,
 ) -> str:
-    """Verify the release's staged receipt asset matches expected_receipt_sha256."""
+    """Revalidate the published release and its candidate before handing off the verified receipt."""
     if not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha256):
         raise ValueError(f"Invalid expected receipt SHA-256: {expected_receipt_sha256!r}")
     release = fetch_release_by_id(repo, release_id)
+    if release.get("id") != release_id:
+        raise ValueError(f"Expected release ID {release_id}, got {release.get('id')!r}")
+    if release.get("draft") is not False:
+        raise ValueError(f"Release {release_id} must be published")
+    if release.get("tag_name") != f"v{version}":
+        raise ValueError(f"Release {release_id} tag does not match v{version}")
+    if release.get("target_commitish") != head:
+        raise ValueError(f"Release {release_id} target_commitish does not match {head}")
     assets = _release_assets(release, release_id)
-    if RECEIPT_ASSET_NAME not in assets:
-        raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
+    if missing := sorted(set(REQUIRED_RELEASE_ASSETS) - assets.keys()):
+        raise ValueError(f"Release {release_id} is missing required assets: {missing}")
     receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
     actual = hashlib.sha256(receipt_raw).hexdigest()
     if actual != expected_receipt_sha256:
         raise ValueError(f"Staged receipt SHA-256 {actual} != expected {expected_receipt_sha256}")
+    receipt = decode_receipt(receipt_raw)
+    if receipt["head"] != head or receipt["version"] != version:
+        raise ValueError(f"Receipt does not match release v{version} at {head}")
+    for name in G3_ASSET_NAMES:
+        digest = hashlib.sha256(download_release_asset(repo, assets[name])).hexdigest()
+        if receipt["g3"].get(name) != digest:
+            raise ValueError(f"Release {release_id} asset {name} digest differs from the receipt")
+    _verify_receipt_run(repo, receipt)
     if receipt_out is not None:
         receipt_out.write_bytes(receipt_raw)
     return actual
@@ -924,6 +952,7 @@ def main() -> None:
     parser.add_argument("--release-id", type=int, default=None)
     parser.add_argument("--candidate-out", type=Path, default=None)
     parser.add_argument("--verify-ci-reports", type=Path, default=None)
+    parser.add_argument("--required-cases", type=Path, help="required release cases from the candidate checkout")
     parser.add_argument("--candidate-state", type=Path, default=None)
     parser.add_argument("--expected-receipt-sha256", default=None)
     parser.add_argument("--verify-receipt-digest", default=None)
@@ -943,23 +972,26 @@ def main() -> None:
             print(f"has-files={'true' if files else 'false'}")
             return
         if args.verify_ci_reports is not None:
-            if not args.commit or args.candidate_state is None:
-                raise ValueError("--verify-ci-reports requires --commit and --candidate-state")
+            if not args.commit or args.candidate_state is None or args.required_cases is None:
+                raise ValueError("--verify-ci-reports requires --commit, --candidate-state and --required-cases")
             state = json.loads(args.candidate_state.read_text(encoding="utf-8"))
             verify_ci_reports(
                 args.verify_ci_reports,
                 head=args.commit,
                 receipt=state["receipt"],
                 job_attempts=state["job_attempts"],
+                required_cases=args.required_cases,
                 plan=args.shard_plan,
             )
             return
         if args.verify_receipt_digest is not None:
-            if not args.repo or args.release_id is None:
-                raise ValueError("--verify-receipt-digest requires --repo and --release-id")
+            if not args.repo or args.release_id is None or not args.commit or not args.version:
+                raise ValueError("--verify-receipt-digest requires --repo, --release-id, --commit and --version")
             verify_receipt_digest(
                 repo=args.repo,
                 release_id=args.release_id,
+                head=args.commit,
+                version=args.version,
                 expected_receipt_sha256=args.verify_receipt_digest,
                 receipt_out=args.receipt_out,
             )

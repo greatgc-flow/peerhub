@@ -641,7 +641,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         if receipt_only and result is not None:
             out_row.update({key: result[key] for key in (
                 "record_id", "requested_record_id", "response_record_id", "response_position",
-                "certainty", "response", "error", "output_truncated", "partial_response", "empty_response", "scope_breach"
+                "certainty", "response", "error", "reply_complete", "partial_response", "empty_response", "scope_breach"
             ) if key in result})
             out_row.update(stream_id=stream)
             out_row["class"] = t.task_class
@@ -724,7 +724,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
 RECEIPT_MAX_TASKS = 8
 _REVIEW_FRAME = re.compile(r"VERDICT: (AGREE|OBJECT)\nSCORE: (0|[1-9][0-9]?|100)/100\nREPORT\n(.+?)\nEND REPORT\n?", re.DOTALL)
 _REVIEW_MARKER = re.compile(r"\s*(?:VERDICT:|SCORE:|(?:END )?REPORT\s*$)", re.IGNORECASE)
-_REVIEW_PREFIX = re.compile(r"^\s*(?:(?:[-*+]|[0-9]+[.)]|#{1,6})\s+|>\s*)*")
+_REVIEW_PREFIX = re.compile(r"^\s*(?:(?:[-*+]|[0-9]+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s*)*")
 _REVIEW_BLOCKER = re.compile(r"(?:SAFETY|BLOCKERS?)\b", re.IGNORECASE)
 _REVIEW_CLEAR = re.compile(r"(?:SAFETY|BLOCKERS?)\s*:\s*none\.?\s*", re.IGNORECASE)
 
@@ -785,7 +785,8 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
         complete = (attributed and status in ("delivered", "recovered_terminal", "COMPLETED")
                     and result.get("certainty") == "TERMINAL" and not result.get("error")
                     and isinstance(response, str) and bool(response.strip())
-                    and not (result.get("output_truncated") or result.get("partial_response") or result.get("empty_response")))
+                    and result.get("reply_complete") is not False and result.get("partial_response") is None
+                    and not result.get("empty_response"))
         review = result.get("class") in ("review", "vote")
         parsed = parse_review_receipt(response) if complete and review and isinstance(response, str) else None
         verdict, score, report, blocker = parsed if parsed is not None else (None, None, None, False)
