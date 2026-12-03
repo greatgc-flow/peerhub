@@ -61,8 +61,21 @@ jobs:
             PYTHONPATH="$RUNNER_TEMP/plan-base"
             export PYTHONPATH
             cd "$RUNNER_TEMP/plan-base"
+            if [ -f tools/ci_shard_plugin.py ]; then
+              python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+            else
+              python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" >> "$GITHUB_OUTPUT"
+              {
+                echo "release_pr_light=false"
+                echo "reuse=false"
+                echo "reuse_run_id="
+                echo "reuse_run_attempt="
+                echo "legacy_matrix=false"
+              } >> "$GITHUB_OUTPUT"
+            fi
+          else
+            python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
           fi
-          python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
       - name: Write run-bound push record
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -225,7 +238,7 @@ jobs:
           PEERHUB_SHARD_PLAN: ci/release-shard-plan.json
           PEERHUB_SHARD_INDEX: ${{ matrix.shard }}
           PEERHUB_SHARD_COUNT: "8"
-        run: python -u -m pytest -q -p tools.ci_shard_plugin --durations=25 --junitxml="junit/shard-${{ matrix.shard }}.xml"
+        run: python -u -m pytest -c pyproject.toml -q -p tools.ci_shard_plugin --durations=25 --junitxml="junit/shard-${{ matrix.shard }}.xml"
       - name: Stamp shard provenance
         shell: bash
         run: python -m tools.ci_platform stamp-shard-junit "junit/shard-${{ matrix.shard }}.xml" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "${{ matrix.os }}-py${{ matrix.python-version }}"
@@ -258,7 +271,7 @@ jobs:
       - name: Run the monitor latency checks serially
         id: monitor-timing
         run: >-
-          python -u -m pytest -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
+          python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
       - name: Stamp serial provenance
         shell: bash
         run: python -m tools.ci_platform stamp-shard-junit junit/monitor-timing.xml --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "windows-latest-py3.14"
@@ -293,7 +306,7 @@ jobs:
       - name: Run pyright
         run: python -m pyright
       - name: Run reviewed Windows platform-sensitive inventory
-        run: python -u -m pytest -q -m platform_sensitive --junitxml=junit/windows-platform.xml -rs
+        run: python -u -m pytest -c pyproject.toml -q -m platform_sensitive --junitxml=junit/windows-platform.xml -rs
       - name: Verify platform-sensitive inventory and reject skips and xfails
         run: python -m tools.ci_platform verify-junit junit/windows-platform.xml --inventory ci/platform_sensitive_tests.txt
 

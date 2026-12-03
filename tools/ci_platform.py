@@ -30,6 +30,29 @@ CHECK_LANES = (
 DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
 DEFAULT_SHARD_PLAN = Path("ci/release-shard-plan.json")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+ALLOWED_SKIPS: dict[str, str] = {
+    "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
+        "needs a Korean OEM code page host"
+    ),
+    "tests/communication/e2e/test_cli_monitor.py::test_monitor_reset_countdown_posix_pty_plain_parity": (
+        "POSIX PTY parity; simulated TTY parity runs on Windows"
+    ),
+    "tests/communication/e2e/test_cli_monitor.py::test_posix_pty_snapshot_obeys_physical_viewport": (
+        "POSIX PTY smoke; Windows TTY behavior is covered by ConPTY/manual tests"
+    ),
+    "tests/communication/package/test_provider_branch_ratchet.py::test_freeze_shrinks_the_allowlist": (
+        "set PEERHUB_RATCHET_FREEZE=1 to shrink the allowlist"
+    ),
+    "tests/communication/unit/test_lead_sessions.py::test_a_fifo_named_like_a_session_file_is_not_opened": (
+        "FIFOs are POSIX only"
+    ),
+    "tests/communication/test_adapters_process_posix.py::test_supervised_process_only_execs_after_approval[False]": (
+        "POSIX launch gate"
+    ),
+    "tests/communication/test_adapters_process_posix.py::test_supervised_process_only_execs_after_approval[True]": (
+        "POSIX launch gate"
+    ),
+}
 
 
 def git_output(root: Path, *args: str) -> str:
@@ -328,6 +351,34 @@ def write_push_record(
     return record
 
 
+def _effective_merge_attempts(
+    repo: str,
+    *,
+    run_id: int,
+    attempt: int,
+    commit: str,
+    root: Path,
+) -> dict[str, str]:
+    plan_file = root / DEFAULT_SHARD_PLAN
+    plan_data = load_shard_plan(plan_file)
+    version = _head_version(commit, repo=root) if (root / ".git").exists() else ""
+    required = release_ci.required_jobs(plan_data, version=version)
+    resolved = release_ci._effective_run_job_attempts(repo, {"id": run_id, "run_attempt": attempt}, commit, required)
+    if resolved is None:
+        raise ValueError(f"candidate run {run_id} is missing effective green required jobs")
+    _, job_attempts = resolved
+    out: dict[str, str] = {}
+    for cell in plan_data.get("cells", []):
+        merge_job = cell.get("merge")
+        if merge_job:
+            cell_name = f"{cell['os']}-py{cell['python']}"
+            eff = job_attempts.get(str(merge_job))
+            if eff is None:
+                raise ValueError(f"missing effective attempt for {merge_job!r} in run {run_id}")
+            out[cell_name] = str(eff)
+    return out
+
+
 def verify_reuse(
     *,
     repo: str,
@@ -348,6 +399,7 @@ def verify_reuse(
     if int(_ref_field(cand, "run_id")) != run_id or int(_ref_field(cand, "attempt")) != attempt:
         raise ValueError("candidate run_id or attempt mismatch")
     _verify_frozen_candidate(root, cand, integration_base=base)
+    merge_attempts = _effective_merge_attempts(repo, run_id=run_id, attempt=attempt, commit=commit, root=root)
     expected_paths = list(zip(release_ci.CELLS, release_ci.matrix_junit_paths(junit_dir), strict=True))
     for (os_name, version), xml_path in expected_paths:
         if not xml_path.is_file():
@@ -357,10 +409,13 @@ def verify_reuse(
         if props.get("candidate.source_revision") != commit:
             raise ValueError(f"{xml_path}: candidate source_revision mismatch")
         expected_cell = f"{os_name}-py{version}"
+        expected_attempt = merge_attempts.get(expected_cell)
+        if expected_attempt is None:
+            raise ValueError(f"{xml_path}: missing effective merge attempt for {expected_cell}")
         expected_shard_props = {
             "shard.commit": commit,
             "shard.run_id": str(run_id),
-            "shard.attempt": str(attempt),
+            "shard.attempt": expected_attempt,
             "shard.cell": expected_cell,
         }
         for key, val in expected_shard_props.items():
@@ -395,7 +450,7 @@ def collect_node_ids(repo: Path, *, serial_timing: bool = False) -> list[str]:
     else:
         env.pop("PEERHUB_CI_EXCLUDE_SERIAL_TIMING", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+        [sys.executable, "-m", "pytest", "-c", "pyproject.toml", "--collect-only", "-q"],
         cwd=repo,
         env=env,
         check=False,
@@ -636,8 +691,6 @@ def verify_and_merge_shards(
     out_path: Path | None = None,
     effective_attempts: Mapping[str, str] | None = None,
 ) -> ET.ElementTree:
-    from tools.ci_shard_plugin import ALLOWED_SKIPS
-
     if not report_paths:
         raise ValueError("no shard or serial JUnit reports provided")
     merged = ET.Element("testsuites")
@@ -687,7 +740,7 @@ def verify_and_merge_shards(
 def verify_marker_inventory(inventory: Path, *, repo: Path | None = None) -> int:
     root = repo or Path.cwd()
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", "platform_sensitive", "-o", "addopts="],
+        [sys.executable, "-m", "pytest", "-c", "pyproject.toml", "--collect-only", "-q", "-m", "platform_sensitive", "-o", "addopts="],
         cwd=root, check=False, capture_output=True, text=True, timeout=120,
     )
     if proc.returncode:
@@ -747,8 +800,6 @@ def verify_ci_results(
 
 
 def verify_junit(path: Path, inventory: Path) -> None:
-    from tools.ci_shard_plugin import ALLOWED_SKIPS
-
     root = ET.parse(path).getroot()
     cases = list(root.iter("testcase"))
     if not cases:

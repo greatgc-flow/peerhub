@@ -294,6 +294,7 @@ def test_collection_keeps_marker_filter(monkeypatch: pytest.MonkeyPatch):
     nodes = ci_platform.collect_node_ids(ROOT)
     assert nodes == ["tests/test_a.py::test_ok"]
     assert seen_cmds and "-o" not in seen_cmds[0] and "addopts=" not in seen_cmds[0]
+    assert "-c" in seen_cmds[0] and seen_cmds[0][seen_cmds[0].index("-c") + 1] == "pyproject.toml"
 
 
 def test_serial_timing_ids_belong_to_one_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -354,9 +355,52 @@ def test_serial_timing_ids_belong_to_one_report(tmp_path: Path, monkeypatch: pyt
 
 
 def test_merge_allows_only_listed_skips(tmp_path: Path):
-    allowed_nid = "tests/communication/package/test_provider_branch_ratchet.py::test_freeze_shrinks_the_allowlist"
-    allowed_reason = "set PEERHUB_RATCHET_FREEZE=1 to shrink the allowlist"
-    expected = ["tests/mod.py::test_ok", allowed_nid]
+    expected_skips = {
+        (
+            "tests.communication.adapters.test_recorded_error_classes",
+            "test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text",
+            "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text",
+            "needs a Korean OEM code page host",
+        ),
+        (
+            "tests.communication.e2e.test_cli_monitor",
+            "test_monitor_reset_countdown_posix_pty_plain_parity",
+            "tests/communication/e2e/test_cli_monitor.py::test_monitor_reset_countdown_posix_pty_plain_parity",
+            "POSIX PTY parity; simulated TTY parity runs on Windows",
+        ),
+        (
+            "tests.communication.e2e.test_cli_monitor",
+            "test_posix_pty_snapshot_obeys_physical_viewport",
+            "tests/communication/e2e/test_cli_monitor.py::test_posix_pty_snapshot_obeys_physical_viewport",
+            "POSIX PTY smoke; Windows TTY behavior is covered by ConPTY/manual tests",
+        ),
+        (
+            "tests.communication.package.test_provider_branch_ratchet",
+            "test_freeze_shrinks_the_allowlist",
+            "tests/communication/package/test_provider_branch_ratchet.py::test_freeze_shrinks_the_allowlist",
+            "set PEERHUB_RATCHET_FREEZE=1 to shrink the allowlist",
+        ),
+        (
+            "tests.communication.unit.test_lead_sessions",
+            "test_a_fifo_named_like_a_session_file_is_not_opened",
+            "tests/communication/unit/test_lead_sessions.py::test_a_fifo_named_like_a_session_file_is_not_opened",
+            "FIFOs are POSIX only",
+        ),
+        (
+            "tests.communication.test_adapters_process_posix",
+            "test_supervised_process_only_execs_after_approval[False]",
+            "tests/communication/test_adapters_process_posix.py::test_supervised_process_only_execs_after_approval[False]",
+            "POSIX launch gate",
+        ),
+        (
+            "tests.communication.test_adapters_process_posix",
+            "test_supervised_process_only_execs_after_approval[True]",
+            "tests/communication/test_adapters_process_posix.py::test_supervised_process_only_execs_after_approval[True]",
+            "POSIX launch gate",
+        ),
+    }
+    assert set(ci_platform.ALLOWED_SKIPS.items()) == {(nid, reason) for _, _, nid, reason in expected_skips}
+    expected = ["tests/mod.py::test_ok", *(nid for _, _, nid, _ in expected_skips)]
 
     def write_xml(path: Path, cases: list[tuple[str, str, str, str | None, str | None]]) -> None:
         root = ET.Element("testsuites")
@@ -380,24 +424,25 @@ def test_merge_allows_only_listed_skips(tmp_path: Path):
         ok_xml,
         [
             ("tests.mod", "test_ok", "tests/mod.py::test_ok", None, None),
-            ("tests.communication.package.test_provider_branch_ratchet", "test_freeze_shrinks_the_allowlist", allowed_nid, "pytest.skip", allowed_reason),
+            *((cls, name, nid, "pytest.skip", reason) for cls, name, nid, reason in expected_skips),
         ],
     )
     ci_platform.verify_and_merge_shards(
         [ok_xml], expected, commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
     )
 
+    sample_cls, sample_name, allowed_nid, allowed_reason = next(iter(expected_skips))
     bad_reason = tmp_path / "bad_reason.xml"
     write_xml(
         bad_reason,
         [
             ("tests.mod", "test_ok", "tests/mod.py::test_ok", None, None),
-            ("tests.communication.package.test_provider_branch_ratchet", "test_freeze_shrinks_the_allowlist", allowed_nid, "pytest.skip", "other reason"),
+            (sample_cls, sample_name, allowed_nid, "pytest.skip", "other reason"),
         ],
     )
     with pytest.raises(ValueError, match="skip"):
         ci_platform.verify_and_merge_shards(
-            [bad_reason], expected, commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
+            [bad_reason], ["tests/mod.py::test_ok", allowed_nid], commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
         )
 
     bad_xfail = tmp_path / "bad_xfail.xml"
@@ -405,12 +450,12 @@ def test_merge_allows_only_listed_skips(tmp_path: Path):
         bad_xfail,
         [
             ("tests.mod", "test_ok", "tests/mod.py::test_ok", None, None),
-            ("tests.communication.package.test_provider_branch_ratchet", "test_freeze_shrinks_the_allowlist", allowed_nid, "pytest.xfail", allowed_reason),
+            (sample_cls, sample_name, allowed_nid, "pytest.xfail", allowed_reason),
         ],
     )
     with pytest.raises(ValueError, match="skip"):
         ci_platform.verify_and_merge_shards(
-            [bad_xfail], expected, commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
+            [bad_xfail], ["tests/mod.py::test_ok", allowed_nid], commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
         )
 
 

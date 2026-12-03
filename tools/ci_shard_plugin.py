@@ -8,12 +8,6 @@ import pytest
 
 from tools.ci_platform import load_shard_plan, pack_shards
 
-ALLOWED_SKIPS: dict[str, str] = {
-    "tests/communication/package/test_provider_branch_ratchet.py::test_freeze_shrinks_the_allowlist": (
-        "set PEERHUB_RATCHET_FREEZE=1 to shrink the allowlist"
-    ),
-}
-
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
