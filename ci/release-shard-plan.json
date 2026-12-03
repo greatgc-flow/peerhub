@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "shard_count": 8,
+  "default_weight": 0.5,
+  "cells": [
+    {
+      "os": "windows-latest",
+      "python": "3.14",
+      "shards": [
+        "candidate-shard (windows-latest, 3.14, 1)",
+        "candidate-shard (windows-latest, 3.14, 2)",
+        "candidate-shard (windows-latest, 3.14, 3)",
+        "candidate-shard (windows-latest, 3.14, 4)",
+        "candidate-shard (windows-latest, 3.14, 5)",
+        "candidate-shard (windows-latest, 3.14, 6)",
+        "candidate-shard (windows-latest, 3.14, 7)",
+        "candidate-shard (windows-latest, 3.14, 8)"
+      ],
+      "serial": [
+        "candidate-serial (windows-latest, 3.14)"
+      ],
+      "merge": "candidate-merge (windows-latest, 3.14)"
+    },
+    {
+      "os": "windows-latest",
+      "python": "3.15",
+      "shards": [
+        "candidate-shard (windows-latest, 3.15, 1)",
+        "candidate-shard (windows-latest, 3.15, 2)",
+        "candidate-shard (windows-latest, 3.15, 3)",
+        "candidate-shard (windows-latest, 3.15, 4)",
+        "candidate-shard (windows-latest, 3.15, 5)",
+        "candidate-shard (windows-latest, 3.15, 6)",
+        "candidate-shard (windows-latest, 3.15, 7)",
+        "candidate-shard (windows-latest, 3.15, 8)"
+      ],
+      "serial": [],
+      "merge": "candidate-merge (windows-latest, 3.15)"
+    }
+  ],
+  "inventory": "candidate-inventory",
+  "aggregate": "ci-pass",
+  "legacy": {
+    "version": "0.30.5",
+    "jobs": [
+      "full-matrix (windows-latest, 3.14)",
+      "full-matrix (windows-latest, 3.15)"
+    ]
+  },
+  "weights": {
+    "tests/communication/package/test_rel_matrix.py::test_rel_010_python_matrix_cell[py3.14-windows-latest]": 18.5,
+    "tests/communication/package/test_rel_matrix.py::test_rel_011_os_matrix_cell_path_and_newline_smoke[py3.14-windows-latest]": 16.0,
+    "tests/communication/package/test_rel_matrix.py::test_rel_010_python_matrix_cell[py3.15-windows-latest]": 18.5,
+    "tests/communication/package/test_rel_matrix.py::test_rel_011_os_matrix_cell_path_and_newline_smoke[py3.15-windows-latest]": 16.0,
+    "tests/communication/package/test_rel_ci_dag.py::test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command": 12.0
+  }
+}

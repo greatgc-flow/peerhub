@@ -27,7 +27,11 @@ SERIAL_TIMING_RUN = (
 def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = wf["jobs"]
-    assert set(jobs) == {"plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat", "full-matrix", "ci-pass"}
+    assert set(jobs) == {
+        "plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat",
+        "candidate-reuse", "candidate-shard", "candidate-serial", "candidate-inventory",
+        "candidate-merge", "full-matrix", "ci-pass",
+    }
     triggers = wf.get("on", wf.get(True, {}))
     assert "schedule" in triggers and "workflow_dispatch" in triggers
     matrix = jobs["full-matrix"]["strategy"]["matrix"]
@@ -38,15 +42,16 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert route["env"]["DISPATCH_MATRIX"] == "${{ inputs.full_matrix || false }}"
     assert plan["outputs"]["full_matrix"] == "${{ steps.route.outputs.full_matrix }}"
     assert plan["outputs"]["windows_suite"] == "${{ steps.route.outputs.windows_suite }}"
-    for job in ("windows-platform", "compatibility-smoke", "full-matrix"):
+    for job in ("windows-platform", "compatibility-smoke"):
         assert jobs[job]["needs"] == "plan"
-        flag = "true" if job == "full-matrix" else "false"
-        assert f"needs.plan.outputs.full_matrix == '{flag}'" in jobs[job]["if"]
+        assert "needs.plan.outputs.full_matrix == 'false'" in jobs[job]["if"]
+    assert jobs["full-matrix"]["needs"] == "plan"
+    assert "needs.plan.outputs.legacy_matrix == 'true'" in jobs["full-matrix"]["if"]
     smoke = jobs["compatibility-smoke"]
     assert smoke["runs-on"] == "windows-latest"
     assert any(step.get("with", {}).get("python-version") == "3.15" for step in smoke["steps"])
     oracle = jobs["pytest-oracle-compat"]
-    assert "if" not in oracle and oracle["runs-on"] == "windows-latest"
+    assert oracle["if"] == "needs.plan.outputs.reuse != 'true'" and oracle["runs-on"] == "windows-latest"
     assert oracle["strategy"]["matrix"] == {"pytest-version": ["8.4.2", "9.1.1"]}
     oracle_setup = next(step for step in oracle["steps"]
                         if step.get("uses", "").startswith("actions/setup-python@"))
@@ -70,7 +75,9 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert "refs/heads/main" in jobs["windows-platform"]["if"]
     assert "always()" in jobs["ci-pass"]["if"]
     assert set(jobs["ci-pass"]["needs"]) == {
-        "plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat", "full-matrix"
+        "plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat",
+        "candidate-reuse", "candidate-shard", "candidate-serial", "candidate-merge",
+        "candidate-inventory", "full-matrix",
     }
     aggregate_run = "\n".join(step.get("run", "") for step in jobs["ci-pass"]["steps"])
     aggregate_env = next(step["env"] for step in jobs["ci-pass"]["steps"] if step.get("name") == "Verify required CI lanes")
@@ -138,7 +145,7 @@ def test_docs_lane_runs_discovered_tests_after_installing_dependencies():
     steps = workflow["jobs"]["windows-platform"]["steps"]
     docs = next(step for step in steps if "tools.ci_platform doc-tests" in step.get("run", ""))
     assert docs["if"] == "needs.plan.outputs.windows_suite == 'docs'"
-    assert "python -u -m pytest" in docs["run"] and "@docTests" in docs["run"]
+    assert "python -u -m pytest" in docs["run"] and '"@junit/doc-tests.args"' in docs["run"]
     install = next(step for step in steps if step.get("name") == "Install dependencies")
     assert steps.index(install) < steps.index(docs)
     assert "pip install" in install["run"] and "if" not in install
@@ -196,7 +203,8 @@ def test_plan_routes_only_version_bumps_and_explicit_dispatches_to_candidate_ci(
 
     monkeypatch.setattr(ci_platform, "git_output", git)
     ref = "refs/heads/main" if event != "pull_request" else "refs/pull/1/merge"
-    assert ci_platform.plan(event, ref, "base", "head", dispatch, repo=ROOT) == {
+    res = ci_platform.plan(event, ref, "base", "head", dispatch, repo=ROOT)
+    assert {k: res[k] for k in ("candidate", "full_matrix", "windows_suite")} == {
         "candidate": candidate, "full_matrix": matrix, "windows_suite": suite,
     }
 
@@ -208,7 +216,8 @@ def test_plan_uses_candidate_matrix_when_main_push_base_is_unavailable(monkeypat
         return '__version__ = "1.2.3"\n'
 
     monkeypatch.setattr(ci_platform, "git_output", git)
-    assert ci_platform.plan("push", "refs/heads/main", "expired", "head", False, repo=ROOT) == {
+    res = ci_platform.plan("push", "refs/heads/main", "expired", "head", False, repo=ROOT)
+    assert {k: res[k] for k in ("candidate", "full_matrix", "windows_suite")} == {
         "candidate": "true", "full_matrix": "true", "windows_suite": "skip",
     }
 
@@ -371,7 +380,7 @@ def test_ci_dispatch_stamps_and_uploads_source_reports_for_every_candidate_cell(
     candidate = "needs.plan.outputs.candidate == 'true'"
     assert stamp["if"] == candidate
     assert f'--stamp-junit "{report}" --gate G2 --commit "$(git rev-parse HEAD)"' in stamp["run"]
-    upload = next(step for step in steps if step.get("with", {}).get("name") == f"junit-{name}")
+    upload = next(step for step in steps if step.get("with", {}).get("name") == f"junit-legacy-{name}")
     assert upload["if"] == candidate
     assert upload["with"]["path"] == report
     assert upload["with"]["if-no-files-found"] == "error"
@@ -459,3 +468,237 @@ def test_monitor_timing_cases_deferred_only_in_ci_workers(monkeypatch, worker, c
     pytest_collection_modifyitems(collected, items)
     assert items == (structural if worker and ci else structural + timing)
     assert deselected == (timing if worker and ci else [])
+
+
+def test_light_pr_checks_freeze_and_exact_head(monkeypatch):
+    import json
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    plan_job = wf["jobs"]["plan"]
+    route = next(step for step in plan_job["steps"] if step.get("id") == "route")
+    assert route["env"]["EVENT_HEAD"] == "${{ github.event.pull_request.head.sha || github.sha }}"
+    assert "PEERHUB_RELEASE_FREEZE" in route["env"]
+    assert plan_job["outputs"]["release_pr_light"] == "${{ steps.route.outputs.release_pr_light }}"
+
+    for job_name in ("compatibility-smoke", "pytest-oracle-compat", "ci-pass"):
+        checkout = next(s for s in wf["jobs"][job_name]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+        ref_expr = checkout["with"]["ref"]
+        assert "needs.plan.outputs.release_pr_light == 'true'" in ref_expr
+        assert "github.event.pull_request.head.sha" in ref_expr
+        assert "github.sha" in ref_expr
+
+    base_sha = "1" * 40
+    head_sha = "2" * 40
+    freeze = json.dumps({
+        "head": head_sha,
+        "integration_base": base_sha,
+        "version": "0.30.5",
+        "written_at": "2026-12-03T00:00:00Z",
+    })
+    monkeypatch.setattr(
+        ci_platform,
+        "git_output",
+        lambda _r, *args: '__version__ = "0.30.5"\n' if args[-1].startswith(head_sha) else '__version__ = "0.30.4"\n',
+    )
+    # Match of head, base, and version alone grants nothing when protected_equal is False.
+    monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: False)
+    res_ineligible = ci_platform.plan(
+        "pull_request", "refs/pull/1/merge", base_sha, head_sha, False,
+        repo=ROOT, base_ref="main", freeze_raw=freeze,
+    )
+    assert res_ineligible["release_pr_light"] == "false"
+    assert res_ineligible["windows_suite"] == "full"
+
+    # When protected_equal is True and freeze matches, light PR route is selected.
+    monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: True)
+    res_light = ci_platform.plan(
+        "pull_request", "refs/pull/1/merge", base_sha, head_sha, False,
+        repo=ROOT, base_ref="main", freeze_raw=freeze,
+    )
+    assert res_light["release_pr_light"] == "true"
+    assert res_light["windows_suite"] == "skip"
+    assert res_light["full_matrix"] == "false"
+
+    # Stale freeze (mismatched head) keeps ordinary routing.
+    stale_freeze = json.dumps({
+        "head": "3" * 40,
+        "integration_base": base_sha,
+        "version": "0.30.5",
+        "written_at": "2026-12-03T00:00:00Z",
+    })
+    res_stale = ci_platform.plan(
+        "pull_request", "refs/pull/1/merge", base_sha, head_sha, False,
+        repo=ROOT, base_ref="main", freeze_raw=stale_freeze,
+    )
+    assert res_stale["release_pr_light"] == "false"
+
+
+def test_push_reuse_checks_sha_and_outcome(monkeypatch):
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    plan_job = wf["jobs"]["plan"]
+    assert plan_job["permissions"]["actions"] == "read"
+    assert plan_job["timeout-minutes"] == 5
+    assert plan_job["outputs"]["reuse"] == "${{ steps.route.outputs.reuse }}"
+    assert plan_job["outputs"]["reuse_run_id"] == "${{ steps.route.outputs.reuse_run_id }}"
+    assert plan_job["outputs"]["reuse_run_attempt"] == "${{ steps.route.outputs.reuse_run_attempt }}"
+
+    reuse_job = wf["jobs"]["candidate-reuse"]
+    assert "needs.plan.outputs.reuse == 'true'" in reuse_job["if"]
+    dl = next(s for s in reuse_job["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
+    assert dl["with"]["run-id"] == "${{ needs.plan.outputs.reuse_run_id }}"
+    verify_step = next(s for s in reuse_job["steps"] if "verify-reuse" in s.get("run", ""))
+    assert "reuse_run_id" in verify_step["run"] and "reuse_run_attempt" in verify_step["run"]
+
+    base_sha = "1" * 40
+    head_sha = "2" * 40
+    monkeypatch.setattr(
+        ci_platform,
+        "git_output",
+        lambda _r, *args: '__version__ = "0.30.5"\n' if args[-1].startswith(head_sha) else '__version__ = "0.30.4"\n',
+    )
+    monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: True)
+    monkeypatch.setattr(
+        ci_platform,
+        "_find_reusable_candidate",
+        lambda _repo_slug, h, root: {"head": h, "run_id": 777, "attempt": 2, "path": "pre_merge", "reports": {}},
+    )
+    res = ci_platform.plan("push", "refs/heads/main", base_sha, head_sha, False, repo=ROOT, repo_slug="o/r")
+    assert res["reuse"] == "true"
+    assert res["reuse_run_id"] == "777"
+    assert res["reuse_run_attempt"] == "2"
+    assert res["windows_suite"] == "skip"
+    assert res["full_matrix"] == "false"
+
+    # Wrong SHA from candidate lookup falls back to candidate matrix.
+    monkeypatch.setattr(
+        ci_platform,
+        "_find_reusable_candidate",
+        lambda _repo_slug, _h, root: {"head": "9" * 40, "run_id": 777, "attempt": 1, "path": "pre_merge", "reports": {}},
+    )
+    res_wrong = ci_platform.plan("push", "refs/heads/main", base_sha, head_sha, False, repo=ROOT, repo_slug="o/r")
+    assert res_wrong["reuse"] == "false"
+    assert res_wrong["candidate"] == "true"
+
+    # Only a successful candidate-reuse verification may turn ci-pass green.
+    ci_platform.verify_ci_results("push", False, "skip", {"candidate-reuse": "success"}, reuse=True)
+    with pytest.raises(ValueError, match="candidate-reuse"):
+        ci_platform.verify_ci_results("push", False, "skip", {"candidate-reuse": "failure"}, reuse=True)
+
+
+def test_push_record_is_run_bound(tmp_path):
+    import json
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    plan_steps = wf["jobs"]["plan"]["steps"]
+    rec_step = next(s for s in plan_steps if "write-push-record" in s.get("run", ""))
+    assert "github.event_name == 'push'" in rec_step["if"]
+    assert "refs/heads/main" in rec_step["if"]
+    upload = next(
+        s for s in plan_steps
+        if s.get("uses", "").startswith("actions/upload-artifact@") and "push-record" in s.get("with", {}).get("name", "")
+    )
+    assert upload["if"] == rec_step["if"]
+    assert "github.run_id" in upload["with"]["name"]
+    assert "github.run_attempt" in upload["with"]["name"]
+
+    out = tmp_path / "push-record.json"
+    ci_platform.write_push_record(
+        out,
+        repository="greatgc-flow/peerhub",
+        ref="refs/heads/main",
+        before="1" * 40,
+        after="2" * 40,
+        run_id="12345",
+        attempt="2",
+    )
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data == {
+        "repository": "greatgc-flow/peerhub",
+        "ref": "refs/heads/main",
+        "before": "1" * 40,
+        "after": "2" * 40,
+        "run_id": 12345,
+        "attempt": 2,
+    }
+
+
+def test_candidate_keeps_inventory_and_legacy_cut():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = wf["jobs"]
+    # uv install used in sharded candidate jobs and inventory job
+    inv = jobs["candidate-inventory"]
+    assert any("uv" in s.get("run", "") or "setup-uv" in s.get("uses", "") for s in inv["steps"])
+    inv_runs = "\n".join(s.get("run", "") for s in inv["steps"])
+    assert "pyright" in inv_runs
+    assert "verify-marker-inventory" in inv_runs
+    assert "-m platform_sensitive" in inv_runs
+    assert "verify-junit" in inv_runs
+
+    # Legacy full-matrix gated on 0.30.5 and uses distinct artifact name.
+    legacy = jobs["full-matrix"]
+    assert "legacy_matrix" in legacy["if"]
+    legacy_upload = next(
+        s for s in legacy["steps"]
+        if s.get("uses", "").startswith("actions/upload-artifact@") and "legacy" in s.get("with", {}).get("name", "")
+    )
+    assert legacy_upload["with"]["name"] == "junit-legacy-g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}"
+
+    # Only candidate-merge publishes junit-g2-rc-matrix-*.
+    merge = jobs["candidate-merge"]
+    merge_upload = next(
+        s for s in merge["steps"]
+        if s.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert merge_upload["with"]["name"] == "junit-g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}"
+
+    # Verify artifact names across all jobs are unique.
+    artifact_names = [
+        s["with"]["name"]
+        for job in jobs.values()
+        for s in job.get("steps", [])
+        if s.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    assert len(artifact_names) == len(set(artifact_names))
+
+    # Missing legacy cell fails ci-pass verification when legacy_matrix is true.
+    with pytest.raises(ValueError, match="full-matrix"):
+        ci_platform.verify_ci_results(
+            "push",
+            True,
+            "skip",
+            {
+                "candidate-shard": "success",
+                "candidate-serial": "success",
+                "candidate-merge": "success",
+                "candidate-inventory": "success",
+                "pytest-oracle-compat": "success",
+                "full-matrix": "skipped",
+            },
+            sharded=True,
+            legacy_matrix=True,
+        )
+
+
+def test_doc_tests_includes_helper_reader(monkeypatch):
+    sources = {
+        ROOT / "tests/test_via_helper.py": "from tests.helper_pkg import doc_reader\n",
+        ROOT / "tests/helper_pkg/doc_reader.py": 'path = root / "docs" / "guide.md"\n',
+        ROOT / "tests/test_unrelated.py": "import os\n",
+        ROOT / "tests/test_unresolved.py": "from tests import missing_helper\n",
+    }
+    monkeypatch.setattr(Path, "rglob", lambda *args: iter(sources))
+    monkeypatch.setattr(Path, "read_text", lambda path, **kwargs: sources[path])
+    selected = ci_platform.doc_tests(ROOT)
+    assert "tests/test_via_helper.py" in selected
+    assert "tests/test_unresolved.py" in selected
+    assert "tests/test_unrelated.py" not in selected
+
+
+def test_docs_step_uses_pytest_args_file():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["windows-platform"]["steps"]
+    docs = next(s for s in steps if "tools.ci_platform doc-tests" in s.get("run", ""))
+    assert "--out" in docs["run"]
+    assert "@docTests" not in docs["run"]
+    assert '"@' in docs["run"] or "'@" in docs["run"]
+
