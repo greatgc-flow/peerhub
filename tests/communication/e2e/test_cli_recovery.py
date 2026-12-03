@@ -157,10 +157,19 @@ def _inventory_ask_path_emission_boundaries() -> tuple[set[str], set[str]]:
     def _extract_raises(file_path: Path) -> None:
         with open(file_path, "r", encoding="utf-8") as f:
             tree = ast.parse(f.read(), str(file_path))
+        # Resolve module-local exception factories such as the one carrying quota reset facts.
+        return_types = {
+            node.name: node.returns.id for node in tree.body
+            if isinstance(node, ast.FunctionDef) and isinstance(node.returns, ast.Name)
+        }
         for node in ast.walk(tree):
             if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
                 func = node.exc.func
-                name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+                name = ""
+                if isinstance(func, ast.Name):
+                    name = return_types.get(func.id, func.id)
+                elif isinstance(func, ast.Attribute):
+                    name = func.attr
                 if name and name[0].isupper():
                     exceptions.add(name)
 
@@ -276,6 +285,7 @@ EXCEPTION_CONTROL_FLOW_ALLOWLIST: dict[str, str] = {
     "ImportError": "Optional dependency loading failure caught during dynamic module import.",
     "LaunchBusyError": "Claim acquisition signals the resource gate to wait and retry without emitting a CLI error.",
     "OSError": "Low-level OS/socket error caught during file/socket operations.",
+    "UnicodeError": "Brief decoding converts it to a validation error. Response output handles it with a same-request retry hint.",
     "FileNotFoundError": "OSError subclass: a read snapshot of a store file that does not exist; handled like OSError.",
     "TypeError": "Standard library type error caught during internal argument validation.",
 }
@@ -1633,7 +1643,7 @@ def test_cli_denied_empty_exits_nonzero_with_json_guidance(monkeypatch, capsys):
     assert main(["--db", str(Path(__file__).parent), "ask", "ag", "hello", "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     guidance = payload.pop("guidance")
-    assert payload == result
+    assert payload == {**result, "class": "tool_denied", "stderr": ""}
     generic = make_guidance_payload("ask_denied_empty", db_path=Path(__file__).parent, stream_id="s")
     assert guidance.keys() == generic.keys()
     assert (guidance["code"], guidance["explain_cmd"]) == (generic["code"], generic["explain_cmd"])

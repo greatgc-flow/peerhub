@@ -8,6 +8,9 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Align cross-suite assertions with timeout-only ag fallback, classified ask JSON, batch model-match facts, promoted profile evidence and the isolated publish upload job.
+- Exercise CA prompt and billing behavior with the supervised process interface, and keep quota-blocking exceptions in the recovery inventory when constructed by a factory.
+
 ## [0.30.5] - 2026-12-03
 
 ### Release path

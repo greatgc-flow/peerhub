@@ -141,7 +141,7 @@ def test_dry_run_no_spawn_or_store(tmp_path, capsys, monkeypatch, peer, writable
     assert plan == {"dry_run": True, "batch_id": "b1", "max_parallel": 2, "tasks": [
         {"task_id": "a", "peer": peer, "stream": stream, "request_id": request, "writable": writable,
          "profile": None, "profile_display": "(peer default)", "workspace": os.path.normcase(os.path.realpath(Path.cwd()))}], "warnings": plan["warnings"],
-        "load": plan["load"]}
+        "load": plan["load"], "shared_configured_models": []}
     assert plan["load"]["active"] is None or isinstance(plan["load"]["active"], int)
     assert set(plan["load"]["active_by_relation"]) == {"mine", "other", "unknown"}
     assert isinstance(plan["warnings"], list)  # facts only (batch_run_facts); never changes the exit code

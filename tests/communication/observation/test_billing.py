@@ -241,7 +241,7 @@ def test_ca_scrubs_collector_credentials_from_child_and_result(monkeypatch, capl
         output = json.dumps({"type": "message", "stop_reason": "end_turn", "content": [
             {"type": "text", "text": f"echo {COLLECTOR_KEY} {KEY_A} {KEY_B}"}]})
         result = ProcessResult(123, 0, output.encode(), b"", False, False, 0.1)
-        return SimpleNamespace(start=lambda: None, wait=lambda: result)
+        return SimpleNamespace(start=lambda *, suspended: None, wait=lambda: result, cancel_launch=lambda: None)
 
     monkeypatch.setattr(api, "BoundedProcess", process)
     target = api.CaRuntimeTarget(Path.cwd(), command=["fake-ant"], model="claude-test")

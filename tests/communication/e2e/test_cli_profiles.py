@@ -33,7 +33,9 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
     assert main(["profile", "show", "ag.hydrogen"]) == 0
     assert all("orchestrator" not in profile.get("model", "") for profile in profiles.values())
-    evidence = Path(hydrogen["evidence"][0]).read_text(encoding="utf-8")
+    benchmark_note = "docs/model-profiles/live-check-2026-12-02.md"
+    assert benchmark_note in hydrogen["evidence"]
+    evidence = Path(benchmark_note).read_text(encoding="utf-8")
     assert all(f"`{model}`" in evidence for model in (hydrogen["model"], "gemini-pro-orchestrator-argon"))
     assert evidence.count("100/100") == 2 and "Each candidate ran once" in evidence
 
@@ -70,15 +72,19 @@ def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_
 
 def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
     profiles, exact = PACKAGED["profiles"], PACKAGED["exact_model_pools"]
-    note = Path("docs/model-profiles/live-check-2026-12-02.md").read_text(encoding="utf-8")
+    catalog_path = "docs/model-profiles/live-check-2026-12-02.md"
+    probe_path = "docs/model-profiles/live-check-2026-12-03.md"
+    note = Path(catalog_path).read_text(encoding="utf-8")
+    probe_rows = Path(probe_path).read_text(encoding="utf-8").splitlines()
     assert "## 3P catalog" in note and "100% OK" in note
     for name in ("ag.sonnet", "ag.opus"):
         card = profiles[name]
         model = card["model"]
         assert card["selection_mode"] == "pinned"
         assert card["pools"] == exact[model]["pools"] == ["3P-5H", "3P-7D"] and card["pools_source"] == "unverified"
-        assert "PONG pending (3P pool out 2026-12-02)" in card["traits"]
-        assert "docs/model-profiles/live-check-2026-12-02.md" in card["evidence"]
+        assert card["checked"] == "2026-12-03" and "PONG 2026-12-03 (agy 1.5.22)" in card["traits"]
+        assert {catalog_path, probe_path} <= set(card["evidence"])
+        assert any(row.startswith(f"| `{name}` | `agy` 1.5.22 | `{model}` | `{model}` | PONG |") for row in probe_rows)
         assert f"`{model.rpartition('-')[0]}`" in note
     assert "review and vote seat on the 3P pool" in profiles["ag.sonnet"]["use_for"]
     assert "same batch as a cc seat" in profiles["ag.sonnet"]["avoid_for"]

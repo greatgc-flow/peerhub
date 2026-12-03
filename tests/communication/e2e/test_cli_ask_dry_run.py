@@ -60,13 +60,14 @@ def test_missing_selected_store_prints_resolved_ask(monkeypatch, capsys):
         "replay": False,
         "load": load_limits.load_snapshot({}, sample),
         "resource_warnings": load_limits.load_warnings(sample.facts()),
+        "stderr": "",
     }
     assert not db.parent.exists()
 
     assert main([*options, "--dry-run"]) == 0
     output = capsys.readouterr()
     lines = [line.split(": ", 1) for line in output.out.splitlines()]
-    assert {key for key, value in lines} == facts.keys() - {"resource_warnings", "timeout_policy"} | {"Timeout policy"}
+    assert {key for key, value in lines} == facts.keys() - {"resource_warnings", "timeout_policy", "stderr"} | {"Timeout policy"}
     assert dict(lines)["store_exists"] == "false"
     assert "at or above warning level" in output.err
     assert not db.parent.exists()

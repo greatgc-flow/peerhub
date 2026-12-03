@@ -517,7 +517,9 @@ def test_receipt_and_query_file_warning(monkeypatch, capsys):
     assert len(stderr) == 2 and "paths or a diff" in stderr[0]
     assert stderr[1].startswith("ask-id - cx.standard - 0") and "tokens 0/-/-" in stderr[1]
     assert main(argv + ["--json"]) == 0
-    assert len(capsys.readouterr().err.splitlines()) == 1
+    captured = capsys.readouterr()
+    assert not captured.err
+    assert json.loads(captured.out)["stderr"] == stderr[0]
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setattr("sys.stderr.isatty", lambda: False)
     assert main(argv) == 0

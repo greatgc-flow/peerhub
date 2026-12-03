@@ -76,7 +76,7 @@ def test_ca_stdin_prompt_preamble(monkeypatch):
 
     def process(*args, stdin, **kwargs):
         rendered.append(json.loads(stdin)["messages"][0]["content"])
-        return SimpleNamespace(start=lambda: None, wait=lambda: result)
+        return SimpleNamespace(start=lambda *, suspended: None, wait=lambda: result, cancel_launch=lambda: None)
 
     monkeypatch.setattr(api, "BoundedProcess", process)
     target = api.CaRuntimeTarget(Path.cwd(), command=["fake-ant"], model="claude-test")

@@ -218,21 +218,21 @@ def test_05_fixture_mutations_fail_closed(kit, bridge_h, name):
 
 # ---- 6-8: transport selection
 
-@pytest.mark.parametrize("env,expected,version", [
-    ({}, "stream", "9.8.7"),
-    ({"FAKE_HELP_STREAM": "0"}, "argv", "9.8.7"),
-    ({"FAKE_HELP_EXIT": "3"}, "undetermined", "9.8.7"),
-    ({"FAKE_PROBE_HANG": "--help"}, "undetermined", "9.8.7"),
-    ({"FAKE_PROBE_HANG": "--version"}, "undetermined", None),
-    ({"FAKE_VERSION": "no version here"}, "undetermined", None),
+@pytest.mark.parametrize("env,expected,source,version", [
+    ({}, "stream", "help", "9.8.7"),
+    ({"FAKE_HELP_STREAM": "0"}, "argv", "help", "9.8.7"),
+    ({"FAKE_HELP_EXIT": "3"}, "undetermined", "help", "9.8.7"),
+    ({"FAKE_PROBE_HANG": "--help"}, "argv", "timeout_fallback", "9.8.7"),
+    ({"FAKE_PROBE_HANG": "--version"}, "argv", "timeout_fallback", None),
+    ({"FAKE_VERSION": "no version here"}, "undetermined", "help", None),
 ], ids=["help-flag", "help-no-flag", "help-exit-3", "help-hang", "version-hang", "no-version"])
-def test_06_detection_matrix(kit, monkeypatch, env, expected, version):
+def test_06_detection_matrix(kit, monkeypatch, env, expected, source, version):
     # Only the probe that hangs gets a 1 s deadline; the others keep the real one, so a slow start-up never decides.
     real_probe, hang = common.probe_cli, env.get("FAKE_PROBE_HANG")
     monkeypatch.setattr(common, "probe_cli", lambda b, args, **kw: real_probe(b, args, **{
         **kw, "timeout_s": 1.0 if args[0] == hang else kw["timeout_s"]}))
     meta = kit.target(env=env).execution_metadata()
-    assert meta == {"launch_options": [], "ag_transport": expected, "ag_transport_source": "help", "ag_cli_version": version}
+    assert meta == {"launch_options": [], "ag_transport": expected, "ag_transport_source": source, "ag_cli_version": version}
 
 
 def test_06_missing_binary_is_undetermined_and_never_launches(kit, tmp_path):
