@@ -39,6 +39,7 @@ jobs:
       actions: read
     outputs:
       run-url: ${{ steps.candidate-ci.outputs.run-url }}
+      receipt-sha256: ${{ steps.candidate-ci.outputs.receipt-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -92,8 +93,9 @@ jobs:
         run: |
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
-          python -m tools.release_ci --verify-ci-reports ci-junit --commit "$GITHUB_SHA" --shard-plan ci/release-shard-plan.json --candidate-state "$RUNNER_TEMP/candidate-state.json"
-          python -m tools.release_evidence --verify-ci-junit ci-junit --verify-source-catalog --commit "$GITHUB_SHA" --release-policy docs/m1_impl/release-policy.json
+          cd "$RUNNER_TEMP/verifier"
+          python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$GITHUB_SHA" --shard-plan "$GITHUB_WORKSPACE/ci/release-shard-plan.json" --candidate-state "$RUNNER_TEMP/candidate-state.json"
+          python -m tools.release_evidence --verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$GITHUB_SHA" --release-policy "$GITHUB_WORKSPACE/docs/m1_impl/release-policy.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-ci-junit
@@ -123,10 +125,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
+          EXPECTED_RECEIPT_SHA256: ${{ needs.candidate-ci.outputs.receipt-sha256 }}
           PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
           test -n "$RELEASE_ID" || {
             echo "::error::Missing release_id (manual runs must pass release_id)"
+            exit 1
+          }
+          test -n "$EXPECTED_RECEIPT_SHA256" || {
+            echo "::error::Missing receipt-sha256 from candidate-ci"
             exit 1
           }
           git fetch --no-tags origin main
@@ -143,13 +150,13 @@ jobs:
             echo "::error::Candidate checkout differs from the event SHA"
             exit 1
           }
-          candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" peerhub/_version.py)"
+          candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" "$GITHUB_WORKSPACE/peerhub/_version.py")"
           main_sha="$(git rev-parse "refs/remotes/origin/main^{commit}")"
           git worktree add --detach "$RUNNER_TEMP/verifier" "$main_sha"
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --verify-draft-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --version "$candidate_version" --draft-out "$GITHUB_WORKSPACE/junit" --verify-classification
+          python -m tools.release_ci --verify-draft-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --version "$candidate_version" --draft-out "$GITHUB_WORKSPACE/junit" --verify-classification --expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256"
           for f in g3.xml g3-slow.xml g3-e2e.xml; do
             test -s "$GITHUB_WORKSPACE/junit/$f" || { echo "::error::Missing or empty $f"; exit 1; }
           done
@@ -314,6 +321,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - name: Verify staged receipt digest matches candidate-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          EXPECTED_RECEIPT_SHA256: ${{ needs.candidate-ci.outputs.receipt-sha256 }}
+        run: |
+          test -n "$EXPECTED_RECEIPT_SHA256" || {
+            echo "::error::Missing receipt-sha256 from candidate-ci"
+            exit 1
+          }
+          python -m tools.release_ci --verify-receipt-digest "$EXPECTED_RECEIPT_SHA256" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dist

@@ -400,7 +400,7 @@ def workflow_problems(wf):
                 or "--verify-ci-junit" in st.get("run", "")]
     if (len(ci_steps) != 3 or any(st.get("if") or st.get("continue-on-error") for st in ci_steps)
             or ci_steps[1].get("with", {}).get("run-id") != "${{ steps.candidate-ci.outputs.run-id }}"
-            or "--verify-ci-junit ci-junit --verify-source-catalog" not in ci_steps[2].get("run", "")
+            or '--verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog' not in ci_steps[2].get("run", "")
             or any("candidate-ci" not in wf["jobs"][name]["needs"] for name in ("live-validation", "build", "release-evidence"))):
         bad.append("live validation, build and evidence must wait for the candidate CI reports and source catalog")
     evj = wf["jobs"]["release-evidence"]
@@ -861,6 +861,13 @@ def _matches_any(rel_path: str, patterns: list[str]) -> bool:
     from pathlib import PurePosixPath
     p = PurePosixPath(rel_path)
     return any(p.full_match(pat) for pat in patterns)
+
+
+def test_alternative_pytest_config_is_protected():
+    manifest = json.loads((REPO / "ci/release-protected-paths.json").read_text(encoding="utf-8"))
+    protected = manifest["protected"]
+    for cfg in ("pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"):
+        assert _matches_any(cfg, protected), f"{cfg} must be protected"
 
 
 def test_protected_paths_cover_control_reads(tmp_path):

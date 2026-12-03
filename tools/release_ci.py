@@ -627,6 +627,7 @@ def select_receipt_candidate(
     if RECEIPT_ASSET_NAME not in assets:
         raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
     receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
     receipt = decode_receipt(receipt_raw)
     if receipt["head"] != head:
         raise ValueError(f"Receipt head {receipt['head']!r} != {head!r}")
@@ -692,7 +693,13 @@ def select_receipt_candidate(
     else:
         raise ValueError(f"Unsupported candidate run event/branch: {event!r} on {branch!r}")
 
-    return {"run_id": run_id, "attempt": attempt, "receipt": receipt, "job_attempts": job_attempts}
+    return {
+        "run_id": run_id,
+        "attempt": attempt,
+        "receipt": receipt,
+        "job_attempts": job_attempts,
+        "receipt_sha256": receipt_sha256,
+    }
 
 
 def verify_ci_reports(
@@ -740,6 +747,26 @@ def verify_ci_reports(
                 raise ValueError(f"{path.name} provenance differs from receipt run {run_id} attempt {attempt}")
 
 
+def verify_receipt_digest(
+    *,
+    repo: str,
+    release_id: int,
+    expected_receipt_sha256: str,
+) -> str:
+    """Verify the release's staged receipt asset matches expected_receipt_sha256."""
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha256):
+        raise ValueError(f"Invalid expected receipt SHA-256: {expected_receipt_sha256!r}")
+    release = fetch_release_by_id(repo, release_id)
+    assets = _release_assets(release, release_id)
+    if RECEIPT_ASSET_NAME not in assets:
+        raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
+    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    actual = hashlib.sha256(receipt_raw).hexdigest()
+    if actual != expected_receipt_sha256:
+        raise ValueError(f"Staged receipt SHA-256 {actual} != expected {expected_receipt_sha256}")
+    return actual
+
+
 def verify_staged_draft(
     *,
     repo: str,
@@ -752,6 +779,7 @@ def verify_staged_draft(
     expected_tag: str | None = None,
     prepared_raw: str | None = None,
     verify_floor: bool = False,
+    expected_receipt_sha256: str | None = None,
 ) -> dict[str, Any]:
     release = fetch_release_by_id(repo, release_id)
     if release.get("target_commitish") != head:
@@ -771,6 +799,11 @@ def verify_staged_draft(
         (out_dir / name).write_bytes(raw)
         g3_shas[name] = hashlib.sha256(raw).hexdigest()
     receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    actual_receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
+    if expected_receipt_sha256 is not None and actual_receipt_sha256 != expected_receipt_sha256:
+        raise ValueError(
+            f"Staged receipt SHA-256 {actual_receipt_sha256} != expected {expected_receipt_sha256}"
+        )
     (out_dir / RECEIPT_ASSET_NAME).write_bytes(receipt_raw)
     receipt = decode_receipt(receipt_raw)
     prep_raw = os.environ.get(PREPARED_NAME, "") if prepared_raw is None else prepared_raw
@@ -820,6 +853,8 @@ def main() -> None:
     parser.add_argument("--candidate-out", type=Path, default=None)
     parser.add_argument("--verify-ci-reports", type=Path, default=None)
     parser.add_argument("--candidate-state", type=Path, default=None)
+    parser.add_argument("--expected-receipt-sha256", default=None)
+    parser.add_argument("--verify-receipt-digest", default=None)
     parser.add_argument("--verify-classification", action="store_true")
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--tier", type=int, default=None)
@@ -846,6 +881,15 @@ def main() -> None:
                 plan=args.shard_plan,
             )
             return
+        if args.verify_receipt_digest is not None:
+            if not args.repo or args.release_id is None:
+                raise ValueError("--verify-receipt-digest requires --repo and --release-id")
+            verify_receipt_digest(
+                repo=args.repo,
+                release_id=args.release_id,
+                expected_receipt_sha256=args.verify_receipt_digest,
+            )
+            return
         if args.verify_draft_id is not None:
             if not args.repo or not args.commit or args.draft_out is None:
                 raise ValueError("--verify-draft-id requires --repo, --commit, and --draft-out")
@@ -853,7 +897,8 @@ def main() -> None:
                                 root=Path.cwd(), out_dir=args.draft_out,
                                 expected_tag=f"v{args.version}" if args.version else None,
                                 prepared_raw=os.environ.get(PREPARED_NAME, ""),
-                                verify_floor=args.verify_classification)
+                                verify_floor=args.verify_classification,
+                                expected_receipt_sha256=args.expected_receipt_sha256)
             return
         if args.verify_classification:
             if not args.base_tag or not args.commit or not args.version or args.tier is None:
@@ -879,13 +924,17 @@ def main() -> None:
                 args.candidate_out.parent.mkdir(parents=True, exist_ok=True)
                 args.candidate_out.write_text(json.dumps(selected), encoding="utf-8")
             run_id = int(selected["run_id"])
+            receipt_sha256 = str(selected["receipt_sha256"])
         else:
             run_id = find_candidate_run(args.repo, args.commit, plan=args.shard_plan, version=args.version,
                                         expected_before=args.expected_before)
+            receipt_sha256 = None
     except (ValueError, subprocess.CalledProcessError, urllib.error.URLError) as exc:
         parser.exit(1, f"{exc}\n")
     print(f"run-id={run_id}")
     print(f"run-url=https://github.com/{args.repo}/actions/runs/{run_id}")
+    if receipt_sha256 is not None:
+        print(f"receipt-sha256={receipt_sha256}")
 
 
 if __name__ == "__main__":
