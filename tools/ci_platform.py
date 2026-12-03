@@ -306,7 +306,10 @@ def write_push_record(
     after: str,
     run_id: str,
     attempt: str,
+    reuse_run_id: str = "",
+    reuse_run_attempt: str = "",
 ) -> dict[str, Any]:
+    """Record the main push and, when plan routed it to reuse, the candidate run and attempt it reuses."""
     record = {
         "repository": repository,
         "ref": ref,
@@ -315,6 +318,11 @@ def write_push_record(
         "run_id": int(run_id) if run_id.isdigit() else run_id,
         "attempt": int(attempt) if attempt.isdigit() else attempt,
     }
+    if reuse_run_id or reuse_run_attempt:
+        if not (reuse_run_id.isdigit() and reuse_run_attempt.isdigit()):
+            raise ValueError("reuse source run and attempt must both be positive integers")
+        record["reuse_run_id"] = int(reuse_run_id)
+        record["reuse_run_attempt"] = int(reuse_run_attempt)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
     return record
@@ -798,6 +806,8 @@ def main(argv: list[str] | None = None) -> int:
     push_rec.add_argument("--before", required=True)
     push_rec.add_argument("--after", required=True)
     push_rec.add_argument("--run-id", required=True)
+    push_rec.add_argument("--reuse-run-id", default="")
+    push_rec.add_argument("--reuse-run-attempt", default="")
     push_rec.add_argument("--attempt", required=True)
 
     reuse_cmd = sub.add_parser("verify-reuse")
@@ -879,6 +889,7 @@ def main(argv: list[str] | None = None) -> int:
             write_push_record(
                 args.out, repository=args.repository, ref=args.ref,
                 before=args.before, after=args.after, run_id=args.run_id, attempt=args.attempt,
+                reuse_run_id=args.reuse_run_id, reuse_run_attempt=args.reuse_run_attempt,
             )
         elif args.command == "verify-reuse":
             verify_reuse(

@@ -622,6 +622,26 @@ def test_push_record_is_run_bound(tmp_path):
     }
 
 
+def test_push_record_names_the_reused_source(tmp_path):
+    """release_flow adopts exactly the run and attempt the main push verified (R-ci-candidate-reuse)."""
+    import json
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    rec_step = next(s for s in wf["jobs"]["plan"]["steps"] if "write-push-record" in s.get("run", ""))
+    assert rec_step["env"]["REUSE_RUN_ID"] == "${{ steps.route.outputs.reuse_run_id }}"
+    assert rec_step["env"]["REUSE_RUN_ATTEMPT"] == "${{ steps.route.outputs.reuse_run_attempt }}"
+    assert '--reuse-run-id "$REUSE_RUN_ID" --reuse-run-attempt "$REUSE_RUN_ATTEMPT"' in rec_step["run"]
+    out = tmp_path / "push-record.json"
+    common = dict(repository="o/r", ref="refs/heads/main", before="1" * 40, after="2" * 40, run_id="9", attempt="1")
+    ci_platform.write_push_record(out, **common, reuse_run_id="77", reuse_run_attempt="3")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert (data["reuse_run_id"], data["reuse_run_attempt"]) == (77, 3)
+    ci_platform.write_push_record(out, **common)
+    assert "reuse_run_id" not in json.loads(out.read_text(encoding="utf-8"))
+    with pytest.raises(ValueError):
+        ci_platform.write_push_record(out, **common, reuse_run_id="77", reuse_run_attempt="")
+
+
 def test_candidate_keeps_inventory_and_legacy_cut():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = wf["jobs"]
