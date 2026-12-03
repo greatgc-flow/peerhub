@@ -1544,6 +1544,54 @@ def test_cli_capture_real_help_and_offline_views():
     assert output == release_cli_capture.capture_checkout(release_flow.ROOT)
 
 
+def test_cli_capture_is_host_independent(monkeypatch, tmp_path):
+    from tools import release_cli_capture, release_receipt
+
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "long second root é" / "nested"
+    for root in (first_root, second_root):
+        root.mkdir(parents=True)
+    host_config = second_root / ".peerhub" / "config" / "models.toml"
+    host_config.parent.mkdir(parents=True)
+    host_config.write_text('[dispatch]\nexclude_peers = ["cx"]\n', encoding="utf-8")
+    temporary_directory = release_cli_capture.TemporaryDirectory
+    run_child = subprocess.run
+
+    def capture(temp_root, ram, busy, cores):
+        facts = (
+            "import os, psutil; from types import SimpleNamespace; "
+            f"psutil.virtual_memory = lambda: SimpleNamespace(available={ram}); "
+            f"psutil.cpu_percent = lambda **kwargs: {busy}; "
+            f"psutil.cpu_count = os.cpu_count = lambda: {cores};\n"
+        )
+
+        def run_on_host(command, **kwargs):
+            child = command.copy()
+            child[child.index("-c") + 1] = facts + child[child.index("-c") + 1]
+            return run_child(child, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(release_cli_capture, "TemporaryDirectory",
+                          lambda **kwargs: temporary_directory(dir=temp_root, **kwargs))
+            patch.setattr(release_cli_capture.subprocess, "run", run_on_host)
+            for key in ("HOME", "USERPROFILE", "TMP", "TEMP", "PEERHUB_CONFIG_HOME", "CLAUDE_CONFIG_DIR"):
+                patch.setenv(key, str(temp_root))
+            patch.setenv("COLUMNS", str(cores * 10))
+            patch.setenv("PEERHUB_MONITOR_VIEW", "plain" if cores == 2 else "rich")
+            patch.setenv("TZ", "EST5" if cores == 2 else "JST-9")
+            return release_cli_capture.capture_checkout(release_flow.ROOT)
+
+    first = capture(first_root, 2**30, 91.0, 2)
+    second = capture(second_root, 32 * 2**30, 7.0, 16)
+    differing = sorted(name for name in first.keys() | second.keys() if first.get(name) != second.get(name))
+    assert release_receipt.canonical_json(first) == release_receipt.canonical_json(second), differing
+    plan = json.loads(first["diag-plan-json"])
+    assert (plan["load"]["ram_free_gb"], plan["load"]["cpu_busy_pct"], plan["load"]["cpu_logical_cores"]) == (16, 12, 8)
+    assert plan["store_selection"]["path"].startswith("<fixture>/")
+    assert all(entry["path"].startswith("<fixture>/") for entry in plan["config_files"])
+    assert json.loads(first["monitor-json"])["store_selection"]["path"].startswith("<fixture>/")
+
+
 def test_prepare_reruns_on_merged_sha(monkeypatch):
     from tools import release_cli_capture
 
