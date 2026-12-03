@@ -132,23 +132,21 @@ def test_retired_profile_ids_do_not_leak_into_active_files():
         "docs/benchmarks/profiles-2026-11-08/rerun-2026-11-09/bindings.json",
     }
     findings = []
-    for folder, dirs, files in os.walk(ROOT):
-        parent = Path(folder)
-        dirs[:] = [d for d in dirs if not parent.joinpath(d).is_symlink() and d != "__pycache__"
-                   and (not d.startswith(".") or d in {".claude", ".github"})
-                   and parent.joinpath(d).relative_to(ROOT).as_posix() not in {"docs/history", "docs/m1_spec"}]
-        for name in files:
-            path = parent / name
-            relative = path.relative_to(ROOT).as_posix()
-            if relative in history or path.is_symlink() or path.suffix not in {
-                ".md", ".py", ".toml", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".csv", ".rst",
-            }:
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8", errors="replace").split("\0")
+    for relative in tracked:
+        if not relative:
+            continue
+        path = ROOT / relative
+        if (relative in history or relative.startswith(("docs/history/", "docs/m1_spec/"))
+                or path.is_symlink() or not path.is_file() or path.suffix not in {
+                    ".md", ".py", ".toml", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".csv", ".rst",
+                }):
+            continue
+        for line, text in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if relative == DEFAULTS and text.startswith("retired_profiles = "):
                 continue
-            for line, text in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                if relative == DEFAULTS and text.startswith("retired_profiles = "):
-                    continue
-                if match := pattern.search(text):
-                    findings.append(f"{relative}:{line}: {match[0]}")
+            if match := pattern.search(text):
+                findings.append(f"{relative}:{line}: {match[0]}")
     assert not findings, "\n".join(findings)
 
 
@@ -243,3 +241,15 @@ def test_profile_check_rejects_missing_or_ineligible_named_fallback(fallback):
     assert set(invalid) == {"ag.optional"} and not warnings
     seat["card"]["fallback"] = {"value": "ag.other"}
     assert profile_stats.fallback_findings(available) == ({}, {})
+
+
+def test_retired_scan_uses_only_tracked_active_text(tmp_path, monkeypatch):
+    retired = PACKAGED["retired_profiles"][0]
+    (tmp_path / "_review").mkdir()
+    (tmp_path / "_review" / "capture.md").write_text(f"untracked {retired}\n", encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(f"history {retired}\n", encoding="utf-8")
+    (tmp_path / "active.md").write_text("clean active file\n", encoding="utf-8")
+
+    monkeypatch.setattr("tests.communication.package.test_profile_checklist.ROOT", tmp_path)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: b"CHANGELOG.md\x00active.md\x00")
+    test_retired_profile_ids_do_not_leak_into_active_files()
