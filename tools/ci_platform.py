@@ -26,6 +26,7 @@ CHECK_LANES = (
 )
 DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
 DEFAULT_SHARD_PLAN = Path("ci/release-shard-plan.json")
+REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / "ci/release-required-cases.txt"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ALLOWED_SKIPS: dict[str, str] = {
     "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
@@ -661,6 +662,19 @@ def _effective_shard_attempts(
     return attempts
 
 
+def verify_required_cases(report: ET.Element, manifest: Path) -> None:
+    required = {line.strip() for line in manifest.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")}
+    if not required:
+        raise ValueError(f"{manifest}: no required release cases")
+    passed = {
+        _testcase_node_id(case) for case in report.iter("testcase")
+        if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+    }
+    if missing := sorted(required - passed):
+        raise ValueError(f"missing passing required release cases: {missing}")
+
+
 def verify_and_merge_shards(
     report_paths: Sequence[Path],
     expected_ids: Sequence[str],
@@ -671,6 +685,7 @@ def verify_and_merge_shards(
     cell: str,
     out_path: Path | None = None,
     effective_attempts: Mapping[str, str] | None = None,
+    required_cases: Path | None = None,
 ) -> ET.ElementTree:
     if not report_paths:
         raise ValueError("no shard or serial JUnit reports provided")
@@ -709,6 +724,8 @@ def verify_and_merge_shards(
     unexpected = sorted(seen_ids - expected_set)
     if missing or unexpected:
         raise ValueError(f"shard union mismatch: missing={missing}, unexpected={unexpected}")
+    if required_cases is not None:
+        verify_required_cases(merged, required_cases)
     tree = ET.ElementTree(merged)
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -861,6 +878,8 @@ def main(argv: list[str] | None = None) -> int:
     merge_shards.add_argument("--serial-timing", choices=("true", "false"), default="false")
     merge_shards.add_argument("--out", type=Path, required=True)
 
+    required = sub.add_parser("verify-required-cases")
+    required.add_argument("junit", type=Path)
     verify = sub.add_parser("verify-junit")
     verify.add_argument("junit", type=Path)
     verify.add_argument("--inventory", type=Path, default=Path("ci/platform_sensitive_tests.txt"))
@@ -941,8 +960,10 @@ def main(argv: list[str] | None = None) -> int:
             verify_and_merge_shards(
                 args.reports, expected, commit=args.commit, run_id=args.run_id,
                 attempt=args.attempt, cell=args.cell, out_path=args.out,
-                effective_attempts=eff,
+                effective_attempts=eff, required_cases=REQUIRED_RELEASE_CASES,
             )
+        elif args.command == "verify-required-cases":
+            verify_required_cases(ET.parse(args.junit).getroot(), REQUIRED_RELEASE_CASES)
         elif args.command == "verify-junit":
             verify_junit(args.junit, args.inventory)
         elif args.command == "verify-marker-inventory":

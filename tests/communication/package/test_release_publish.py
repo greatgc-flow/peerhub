@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import tarfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,38 @@ from tools import release_ci, release_classify, release_evidence as ev, release_
 pytestmark = [pytest.mark.package, pytest.mark.release, pytest.mark.ci]
 
 DRAFT_BINDING = {"run_id": "123", "run_attempt": "1", "updated_at": "2026-12-03T12:00:00Z"}
+
+
+def test_hosted_verifier_uses_candidate_source_catalog(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+):
+    workflow = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    run = next(step["run"] for step in workflow["jobs"]["candidate-ci"]["steps"]
+               if step.get("name") == "Verify all candidate CI reports and source catalog coverage")
+    candidate = REPO / "candidate"
+    verifier = REPO / "verifier"
+
+    def read_catalog(path: Path, *, encoding: str) -> str:
+        assert encoding == "utf-8"
+        assert path.is_relative_to(candidate) or path.is_relative_to(verifier)
+        ids = ["REL-001", "REL-002"] if path.is_relative_to(verifier) else ["REL-001"]
+        if path.name == "test-catalog.json":
+            return json.dumps({"tests": [{"id": tid} for tid in ids]})
+        if path.name == "TEST_RELEASE_GATE_MAP.json":
+            return json.dumps({"entries": [{"test_id": tid, "primary_gate": "G2"} for tid in ids]})
+        return '{"tests": []}'
+
+    monkeypatch.setattr(ev, "ROOT", verifier)
+    monkeypatch.setattr(Path, "read_text", read_catalog)
+    monkeypatch.setattr(ev, "source_binding_errors", lambda *_: [])
+    report = ET.ElementTree(ET.fromstring('<testsuite><testcase name="test_rel_001"/></testsuite>'))
+    monkeypatch.setattr(ev.ET, "parse", lambda *_: report)
+    args = ["--verify-ci-junit", "ci-junit", "--verify-source-catalog", "--commit", "a" * 40,
+            "--release-policy", "policy.json"]
+    assert ev.main(args) == 1
+    assert "blocking source test REL-002" in capsys.readouterr().err
+    assert '--source-catalog-root "$GITHUB_WORKSPACE"' in run
+    assert ev.main([*args, "--source-catalog-root", str(candidate)]) == 0
 
 
 def test_publish_isolates_draft_release_reads():

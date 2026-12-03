@@ -299,6 +299,20 @@ def test_every_workflow_pytest_run_pins_pyproject_config():
                         assert "-m pytest -c pyproject.toml" in line, (name, job_name, line)
 
 
+def test_oracle_compat_verifies_required_cases_from_its_report():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    runs = [step["run"] for step in wf["jobs"]["pytest-oracle-compat"]["steps"] if "run" in step]
+    assert runs[-2].endswith("--junitxml=junit/rel005-oracle.xml")
+    assert runs[-1] == "python -m tools.ci_platform verify-required-cases junit/rel005-oracle.xml"
+
+
+def test_soak_pins_pyproject_config():
+    wf = yaml.safe_load((ROOT / ".github/workflows/soak.yml").read_text(encoding="utf-8"))
+    runs = [step.get("run", "") for job in wf["jobs"].values() for step in job["steps"]]
+    pytest_runs = [run for run in runs if "-m pytest" in run]
+    assert pytest_runs and all("-m pytest -c pyproject.toml" in run for run in pytest_runs)
+
+
 def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
     release_text = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     wf = yaml.safe_load(release_text)

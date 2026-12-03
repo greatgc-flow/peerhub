@@ -20,6 +20,8 @@ they do not claim new validation or publication evidence.
 
 - Isolate PyPI OIDC to pinned download and publish actions. A read-only job verifies the receipt and G5 packages and hands off the deduplicated upload by artifact ID (#576).
 - Bind draft evidence archives to the workflow run and attempt, the release ID and the draft update timestamp. Reject older snapshots on partial reruns (#576).
+- Hosted Publish checks the verified candidate's source catalog using the verifier from pinned main (#567).
+- Verify required REL-005 node IDs against every candidate cell's full shard union and both pytest compatibility reports, and pin the soak workflow's pytest configuration (#568).
 - Hosted publish dry runs read draft release metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.
 - Release path (#562): a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`).
 - Candidate CI runs eight deterministic Windows shards per cell from committed JUnit weights (`tools.ci_platform shard-weights`), a Python 3.14 inventory job and a union check against independent collection; release PRs with a current freeze take a light exact-head route, and a main push reuses verified candidate evidence instead of rerunning the matrix.

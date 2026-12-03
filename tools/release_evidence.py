@@ -467,10 +467,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--g4-matrix-dir", type=Path, help="require a digest-bound G4 support matrix report for every cell")
     ap.add_argument("--verify-ci-junit", type=Path, help="verify all downloaded candidate CI reports and exit")
     ap.add_argument("--verify-source-catalog", action="store_true", help="also require passing source catalog coverage in --verify-ci-junit")
+    ap.add_argument("--source-catalog-root", type=Path, help="candidate checkout for --verify-source-catalog (default: verifier checkout)")
     ap.add_argument("--verify-publish-bundle", type=Path, help="verify the G5 evidence and packages for --commit and exit")
     ap.add_argument("--stamp-junit", type=Path, action="append", default=None,
                     help="bind this JUnit file to the candidate inputs (needs --commit; repeatable) and exit; a missing file is skipped with a warning")
     a = ap.parse_args(argv)
+    if a.source_catalog_root is not None and not a.verify_source_catalog:
+        ap.error("--source-catalog-root requires --verify-source-catalog")
     if a.verify_publish_bundle is not None:
         if not a.commit or not re.fullmatch(r"[0-9a-f]{40}", a.commit):
             ap.error("--verify-publish-bundle requires a full --commit SHA")
@@ -484,8 +487,9 @@ def main(argv: list[str] | None = None) -> int:
         if not a.commit or not re.fullmatch(r"[0-9a-f]{40}", a.commit) or a.release_policy is None:
             ap.error("--verify-ci-junit requires a full --commit SHA and --release-policy")
         try:
+            catalog_root = (a.source_catalog_root or ROOT) if a.verify_source_catalog else None
             errors = candidate_ci_errors(a.verify_ci_junit, a.commit, a.release_policy,
-                                         repo_root=ROOT if a.verify_source_catalog else None)
+                                         repo_root=catalog_root)
         except (ValueError, OSError, ET.ParseError) as e:
             ap.error(str(e))
         for error in errors:
