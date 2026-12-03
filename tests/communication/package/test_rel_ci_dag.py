@@ -396,10 +396,14 @@ def test_rel_006_publish_evidence_job_runs_the_release_evidence_tool_over_every_
     assert '--ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL"' in run
     assert "--g4-matrix-dir junit" in run
     ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    matrix = ci["jobs"]["full-matrix"]
-    assert not _bypass(matrix)  # CI runner is blocking
-    suite = next(step for step in matrix["steps"] if "-q -n auto" in step.get("run", ""))
-    assert "g2-rc-matrix-" in suite["run"]
+    shard = ci["jobs"]["candidate-shard"]
+    merge = ci["jobs"]["candidate-merge"]
+    assert not _bypass(shard) and not _bypass(merge)
+    assert "candidate-shard" in merge["needs"]
+    suite = next(step for step in shard["steps"] if "-p tools.ci_shard_plugin" in step.get("run", ""))
+    assert 'junit/shard-' in suite["run"]
+    verify = next(step for step in merge["steps"] if "verify-and-merge-shards" in step.get("run", ""))
+    assert "g2-rc-matrix-" in verify["run"]
 
 
 def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_without_providers():

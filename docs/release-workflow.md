@@ -12,10 +12,12 @@ recipe](model-profiles/README.md#refresh-from-installed-clis) for profile change
 0.30.3 (#542, restoration tracked in #541). The lead owns Git writes and the
 release. Peers implement in their worktrees or review a fixed diff.
 
-The 0.30.5 cut takes the post-merge path because it changes the release controls. Its
-candidate must pass the version-gated legacy full suite alongside sharding. A hold (failed test,
-corrupt artifact, invalid receipt, failed reuse verification, unresolved review defect) never
-switches paths; the ordinary path is used only when pre-merge eligibility cannot be established.
+The 0.30.5 cut took the post-merge path because it changed the release controls.
+Main push run 47078210830 on 6bdf22f7 passed both the legacy full matrix and
+shards on the same SHA. Issue #571 retired the legacy jobs after that parity run.
+A hold (failed test, corrupt artifact, invalid receipt, failed reuse verification,
+unresolved review defect) never switches paths. The ordinary path is used only
+when pre-merge eligibility cannot be established.
 
 ## 1. Tracks
 
@@ -195,10 +197,12 @@ artifacts `junit-g2-rc-matrix-windows-latest-py3.14` and
 verification. `tools/release_ci.py` expands `REQUIRED_JOBS` from the
 candidate's protected `ci/release-shard-plan.json`. Require all shards,
 serial jobs, the dedicated Python 3.14 inventory job, both cell verification
-and merge jobs, and `ci-pass`. Gate legacy jobs on candidate version 0.30.5; they upload distinct `junit-legacy-*` artifacts.
-In step 4 of the next cut, remove the gated `Run full deterministic suite`
-step and its jobs from `.github/workflows/ci.yml` and their entries from
-the plan. Hosted reruns of 0.30.5 still use that cut's plan.
+and merge jobs, and `ci-pass`. Full PR and ordinary main push CI run the
+same shards, serial timing checks, platform inventory and union verification.
+On those runs and on the weekly schedule, the verifier appears as `windows-merge`.
+Release selection requires the candidate merge job names, and only candidate
+runs upload release artifacts. Prose-only PRs keep the Windows documentation
+lane, and prepared release PRs keep the light checks.
 `retry_is_safe` uses that same plan. Allow one failed-only retry for a
 cancelled shard with only dependent jobs blocked and all other jobs healthy.
 Retain successful reports from earlier attempts only within the same run,
@@ -215,7 +219,7 @@ only for verified evidence on the exact SHA, sets `full_matrix=false` and
 `verify_ci_results` accepts that skip only when re-verification succeeds.
 A reuse push run never counts as a candidate run. When `select_ci` finds
 one, it adopts the original verified candidate or holds if that evidence
-cannot be recovered. It stops selection without dispatching another matrix.
+cannot be recovered. It stops selection without dispatching another candidate run.
 
 Before considering an unchanged-version dispatch, `release_flow run` waits up
 to 30 minutes for the identified exact-SHA main push and attempt to complete.
@@ -223,8 +227,10 @@ It polls every 60 seconds and reports progress at most once every five minutes.
 A failed, cancelled, foreign or superseded run or a timeout blocks selection.
 
 With absent or wrong-SHA evidence, a version-changing push runs post-merge
-Candidate. Under R17, for an unchanged version, dispatch with `--ref main`
-only while its tip matches the intended SHA. Require the resulting run's
+candidate CI. For an unchanged version, wait for any identified ordinary
+push CI run to succeed. Under R17, dispatch sharded candidate CI with
+`gh workflow run ci.yml --ref main -f full_matrix=true` only while the main
+tip matches the intended SHA. Require the resulting run's
 `head_sha` to equal that SHA. If the tip has moved or the run has a different
 SHA, hold and have the lead re-cut. Failed re-verification makes `main` CI
 red. `publish.yml` verifies candidate evidence independently of push CI.
@@ -394,8 +400,8 @@ Preserve frozen owner rows and the exact-SHA evidence policy.
 | Candidate CI and `release_flow run` | `R-release-candidate` — CI installs with uv and uses the frozen or squash-merged SHA. Disjoint shard and serial reports must cover independent per-cell collection, including parametrized IDs. Require the Python 3.14 inventory job with pyright, `verify-marker-inventory`, inventory execution and `verify-junit`. | Drop a parametrized case and reject the reports. Reject missing, duplicate or unexpected cases, missing jobs, stale attempts, either pyright or marker verification failing, and skip/xfail in the inventory. Pin job mapping, artifact merge, safe retry and G3 prerequisites. | 0.30.5 | `shipped` |
 | Pre-merge workflow trust | `R-release-trusted-workflow` — Verify protected bytes and the integration parent before accepting branch evidence. Hosted checks use the base-tag classifier, candidate plan and fetched-main verifier. Unproved equality requires post-merge evidence. | Fail on undeclared control inputs, shallow history, absent base, protected renames, unequal bytes or wrong ancestry. In a skew test, advance main to a different classifier and plan. Assert the base-tag classifier and candidate jobs still apply while the verifier runs from fetched main. | 0.30.5 | `shipped` |
 | Exact-SHA integration | `R-release-fast-forward` — Advance by plain fast-forward after exact-head PR and candidate checks. Close obsolete PRs, cancel both CI runs and log squash fallback after two base moves. | Step 0 proves the protected update. Simulate two moves and confirm new branches, cancellation and rejection of stale evidence. A UI merge abandons the draft and requires fresh preparation. | 0.30.5 | `shipped` |
-| Candidate reuse on main push | `R-ci-candidate-reuse` — `reuse=true` on verified exact-SHA evidence routes push CI to health verification. Reuse runs never qualify as candidate runs. `select_ci` stops at reuse and adopts the original candidate or holds. | Assert candidate selection excludes reuse runs and `select_ci` dispatches no second matrix. Wrong-SHA or absent evidence routes a version-changing push to post-merge CI. Failed reuse makes main CI red. | 0.30.5 | `shipped` |
-| Unchanged-version candidate dispatch | Replacement text for [R17](requirements.md) — On an unchanged-version main push without verified candidate evidence, dispatch the full matrix only for the exact SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Keep `test_dispatches_full_matrix_for_non_candidate_push`. Pin absent evidence, a moved tip and a dispatch race. | 0.30.5 | `shipped` |
+| Candidate reuse on main push | `R-ci-candidate-reuse` — `reuse=true` on verified exact-SHA evidence routes push CI to health verification. Reuse runs never qualify as candidate runs. `select_ci` stops at reuse and adopts the original candidate or holds. | Assert candidate selection excludes reuse runs and `select_ci` dispatches no second run. Wrong-SHA or absent evidence routes a version-changing push to post-merge CI. Failed reuse makes main CI red. | 0.30.5 | `shipped` |
+| Unchanged-version candidate dispatch | [R17 and R-release-push-route-wait](requirements.md) — Wait for the exact-SHA main push attempt. If ordinary push CI succeeds and verified reuse evidence is absent, dispatch sharded candidate CI for that SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Pin active pushes, reuse, successful ordinary shards, a moved tip and a dispatch race. | 0.30.6 | `shipped` |
 | Publish ancestry check | `R-release-on-main` — Hosted Publish fetches full history and requires the exact candidate on the first-parent history of `origin/main` before selecting CI evidence. Evidence comes from `main`, or from a dispatch on the frozen branch at the exact head (0.30.5). | Accept a first-parent SHA after main advances. Reject off-main SHAs including merged side-branch commits, shallow history, a missing `origin/main`, and dispatch evidence from another branch. | 0.30.4 | `shipped (0.30.4)` |
 | `release_flow publish` and closeout | `R-release-close` — Verify one receipt before flipping. Require a completed green exact-SHA main push; an active or failed one holds. Hosted publication verifies receipt, Git diff, label-aware floor, candidate provenance and artifact evidence. Retry the original hosted event. | Simulate interrupted receipt upload or flip and duplicate assets. Reject diff, label or integration-base mismatches and a tier below the floor. An already failed push blocks the flip. Replay duplicate events and require no second upload for matching PyPI files. | 0.30.5 | `shipped` |
 | Release timing records | `R-release-timing` — The flow records stage and attempt timestamps, outcomes and retry provenance for timing reports. | Verify queue and execution intervals and ensure overlapping checks contribute only elapsed wall time to totals. | 0.30.5 | `shipped` |

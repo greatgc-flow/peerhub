@@ -31,7 +31,7 @@ FETCH_MAIN = ("git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/ma
 NOW = datetime(2026, 11, 21, 4, 5, 6, 500, tzinfo=timezone.utc)
 JSON_NAME = f"{NOW.date()}-{TAG}.json"
 NAMES = (*release_flow.JUNIT_NAMES, JSON_NAME)
-CELL = next(name for name in sorted(REQUIRED_JOBS) if name.startswith("full-matrix"))
+CELL = next(name for name in sorted(REQUIRED_JOBS) if name.startswith("candidate-shard ("))
 PUBLISH = f"gh release edit {TAG} --draft=false"
 NOTES = b"### Added\n\n- Candidate note.\n"
 
@@ -609,7 +609,7 @@ def test_resume_refuses_retry_after_interruption_before_the_flag_was_saved(fake,
 
 
 @pytest.mark.parametrize("name", ["other-job", next(name for name in sorted(REQUIRED_JOBS)
-                                                   if name.startswith("full-matrix") and name != CELL)])
+                                                   if name.startswith("candidate-shard (") and name != CELL)])
 @pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure", "neutral", "action_required"])
 def test_failed_or_ambiguous_job_prevents_retry(fake, capsys, name, conclusion):
     fake.conclusions[1] = "failure"
@@ -653,7 +653,7 @@ def test_real_timeout_shape_retries_once(fake, capsys):
 
 
 def test_a_failed_cell_beside_a_cancelled_one_prevents_retry(fake, capsys):
-    other = next(name for name in sorted(REQUIRED_JOBS) if name.startswith("full-matrix") and name != CELL)
+    other = next(name for name in sorted(REQUIRED_JOBS) if name.startswith("candidate-shard (") and name != CELL)
     fake.conclusions[1] = "failure"
     fake.replace_job(CELL, "cancelled")
     fake.replace_job(other, "failure")
@@ -665,7 +665,7 @@ def test_a_failed_cell_beside_a_cancelled_one_prevents_retry(fake, capsys):
 
 @pytest.mark.parametrize("reran_skipped_cell", [True, False])
 def test_skipped_required_cell_allows_retry_but_must_end_green(fake, capsys, reran_skipped_cell):
-    other = next(name for name in sorted(REQUIRED_JOBS) if name.startswith("full-matrix") and name != CELL)
+    other = next(name for name in sorted(REQUIRED_JOBS) if name.startswith("candidate-shard (") and name != CELL)
     fake.conclusions[1] = "failure"
     fake.replace_job(CELL, "cancelled")
     fake.replace_job(other, "skipped")
@@ -1662,6 +1662,21 @@ def test_freeze_replaces_pr_and_bounds_retries(monkeypatch):
     assert actions.count(("run", "cancel", "25")) == 3
 
 
+def test_select_ci_dispatches_after_ordinary_sharded_push(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    monkeypatch.setattr(flow, "_sharded", True)
+    monkeypatch.setattr(release_flow, "version_changed", lambda *a, **k: False)
+    push = {"id": RUN_ID, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+    dispatch = dict(push, id=RUN_ID + 1)
+    monkeypatch.setattr(flow, "main_pushes", lambda: [push])
+    monkeypatch.setattr(flow, "ci_run", lambda run_id, **kwargs: {RUN_ID: push, RUN_ID + 1: dispatch}[run_id])
+    jobs = {name.replace("candidate-merge (", "windows-merge ("): "success" for name in REQUIRED_JOBS}
+    monkeypatch.setattr(flow, "jobs", lambda *_a, **_kw: jobs)
+    monkeypatch.setattr(flow, "dispatch", lambda: dispatch["id"])
+    assert flow.select_ci(None).ci_run_id == dispatch["id"]
+
+
 @pytest.mark.parametrize("recover", [True, False])
 def test_select_ci_stops_at_reuse_without_dispatching(monkeypatch, recover):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
@@ -1689,7 +1704,7 @@ def test_select_ci_stops_at_reuse_without_dispatching(monkeypatch, recover):
             flow.select_ci(None)
 
 
-@pytest.mark.parametrize("outcome", ["success", "ordinary", "failure", "cancelled", "foreign", "rerun", "timeout"])
+@pytest.mark.parametrize("outcome", ["reuse", "ordinary", "failure", "cancelled", "foreign", "rerun", "timeout"])
 def test_select_ci_waits_for_active_main_push(monkeypatch, capsys, outcome):
     elapsed = 0
     sleeps = []
@@ -1731,8 +1746,20 @@ def test_select_ci_waits_for_active_main_push(monkeypatch, capsys, outcome):
 
     def jobs(run_id, attempt, *, attempts):
         assert (run_id, attempt) == (RUN_ID, 2)
-        assert outcome in {"ordinary", "success"}
-        return {"ci-pass": "success"} if outcome == "ordinary" else dict.fromkeys(REQUIRED_JOBS, "success")
+        assert outcome in {"ordinary", "reuse"}
+        if outcome == "reuse":
+            attempts.update({"candidate-reuse": attempt, "ci-pass": attempt})
+            return {"candidate-reuse": "success", "ci-pass": "success"}
+        return {
+            name.replace("candidate-merge (", "windows-merge ("): "success"
+            for name in REQUIRED_JOBS
+        }
+
+    def adopt_reuse(run, job_results, job_attempts):
+        assert outcome == "reuse" and elapsed == 7 * 60
+        assert run["id"] == RUN_ID and run["run_attempt"] == 2
+        assert job_results["candidate-reuse"] == "success" and job_attempts["candidate-reuse"] == 2
+        return release_flow.State(SHA, RUN_ID + 2, initial_ci_attempt=3)
 
     def dispatch():
         assert outcome == "ordinary" and elapsed == 7 * 60
@@ -1741,13 +1768,13 @@ def test_select_ci_waits_for_active_main_push(monkeypatch, capsys, outcome):
     monkeypatch.setattr(flow, "_sharded", True)
     monkeypatch.setattr(release_flow, "version_changed", lambda *args, **kwargs: False)
     monkeypatch.setattr(flow, "api", api)
-    monkeypatch.setattr(flow, "required_jobs", lambda: REQUIRED_JOBS)
     monkeypatch.setattr(flow, "jobs", jobs)
+    monkeypatch.setattr(flow, "adopt_reuse", adopt_reuse)
     monkeypatch.setattr(flow, "dispatch", dispatch)
 
-    if outcome in {"success", "ordinary"}:
+    if outcome in {"reuse", "ordinary"}:
         state = flow.select_ci(None)
-        expected = (RUN_ID, 2) if outcome == "success" else (RUN_ID + 1, 1)
+        expected = (RUN_ID + 2, 3) if outcome == "reuse" else (RUN_ID + 1, 1)
         assert (state.ci_run_id, state.initial_ci_attempt) == expected
     else:
         messages = {"failure": "concluded failure", "cancelled": "concluded cancelled",

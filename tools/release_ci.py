@@ -32,7 +32,6 @@ from tools.release_receipt import (
 )
 
 CELLS = [("windows-latest", version) for version in ("3.14", "3.15")]
-REQUIRED_JOBS = {"ci-pass", *(f"full-matrix ({os_name}, {version})" for os_name, version in CELLS)}
 REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 REPORT_PATTERN = "junit-g2-rc-matrix-*"
 WORKFLOW = "ci.yml"
@@ -230,8 +229,8 @@ def verify_frozen_candidate(root: Path, ref: CandidateRef, *, integration_base: 
     verify_protected_paths(root, integration_base, ref["head"])
 
 
-def required_jobs(plan: dict[str, Any] | Path, *, version: str) -> set[str]:
-    """Expand required CI job names from a shard plan for the given candidate version."""
+def required_jobs(plan: dict[str, Any] | Path) -> set[str]:
+    """Expand the CI job names required for candidate evidence."""
     data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
     jobs: set[str] = {str(data["inventory"]), str(data["aggregate"])}
     for cell in data.get("cells", []):
@@ -241,10 +240,10 @@ def required_jobs(plan: dict[str, Any] | Path, *, version: str) -> set[str]:
             jobs.add(str(cell["merge"]))
         if cell.get("verify"):
             jobs.add(str(cell["verify"]))
-    legacy = data.get("legacy") or {}
-    if legacy.get("version") == version:
-        jobs.update(str(j) for j in legacy.get("jobs", []))
     return jobs
+
+
+REQUIRED_JOBS = required_jobs(Path(__file__).resolve().parents[1] / SHARD_PLAN_REL)
 
 
 def push_record_artifact_name(commit: str, run_id: int | str, attempt: int | str) -> str:
@@ -361,7 +360,7 @@ def find_reusable_candidate(
 ) -> CandidateRef | None:
     if not SHA_RE.fullmatch(head):
         raise ValueError("The candidate commit must be a full Git SHA")
-    required = required_jobs(plan, version=version or "") if plan is not None else REQUIRED_JOBS
+    required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
     for run in runs:
         if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
@@ -387,7 +386,7 @@ def find_candidate_run(
     ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, version=version, expected_before=expected_before)
     if ref is not None:
         return ref["run_id"]
-    raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all {len(CELLS)} full-matrix cells; "
+    raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all required shard jobs; "
                      "dispatch with full_matrix=true on the candidate ref")
 
 
@@ -727,7 +726,7 @@ def select_receipt_candidate(
     if run.get("run_attempt") != attempt:
         raise ValueError(f"Receipt candidate attempt {attempt} superseded by run attempt {run.get('run_attempt')}")
 
-    required = required_jobs(plan, version=receipt["version"]) if plan is not None else REQUIRED_JOBS
+    required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
     effective = _effective_run_job_attempts(repo, run, head, required)
     if effective is None:
         raise ValueError(f"Receipt candidate run {run_id} is missing effective green required jobs")

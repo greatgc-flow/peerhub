@@ -529,7 +529,7 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
 
 def test_publish_selects_candidate_with_candidate_plan_and_version():
     """The hosted selector reads the shard plan and version from the verified candidate tree, so a frozen-branch
-    candidate with shard jobs is selectable and legacy-only job lists are never assumed."""
+    candidate with shard jobs is selectable and unsharded job lists are never assumed."""
     from pathlib import Path
     workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     step = workflow[workflow.index("id: candidate-ci"):workflow.index("Download candidate CI reports")]
@@ -640,7 +640,7 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
     _deny_draft_api(monkeypatch)
     monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
 
-    req = release_ci.required_jobs(plan_path, version="0.30.5")
+    req = release_ci.required_jobs(plan_path)
     run_obj = {
         "id": 42, "run_attempt": 1, "status": "completed", "conclusion": "success",
         "head_sha": head, "event": "push", "head_branch": "main",
@@ -721,7 +721,7 @@ def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Pat
     monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
     monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: current_receipt)
     monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
-    req = release_ci.required_jobs(plan_path, version="0.30.5")
+    req = release_ci.required_jobs(plan_path)
     run_obj = {
         "id": 42, "run_attempt": 1, "status": "completed", "conclusion": "success",
         "head_sha": real_head, "event": "push", "head_branch": "main",
@@ -769,7 +769,7 @@ def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Pat
 def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch):
     repo, base, head = _seed_release_repo(tmp_path)
     plan_path = repo / "ci/release-shard-plan.json"
-    req = release_ci.required_jobs(plan_path, version="0.30.5")
+    req = release_ci.required_jobs(plan_path)
     prep_entry = {
         "head": head,
         "version": "0.30.5",

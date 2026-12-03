@@ -8,13 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-- Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map.
-- `release_flow run` waits for active exact-SHA main push CI before deciding whether to adopt candidate evidence or dispatch full-matrix CI for an unchanged version.
-- Cover merged pull request preparation when the recorded CI attempt changes during `ci-pass` verification.
-
 ## [0.30.6] - 2026-12-03
 
 - Refresh packaged model-profile defaults to revision `2026-12-03.1` (#551) with eight live PONGs. All four `cc` profiles passed on Claude Code 2.1.335, and `ag.hydrogen`, `ag.neon`, `ag.opus`, and `ag.sonnet` passed on agy 1.5.22. The Sonnet and Opus profiles passed after the 3P quota reset. See the [2026-12-03 probe evidence](docs/model-profiles/live-check-2026-12-03.md).
+- Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map.
+- `release_flow run` waits for active exact-SHA main push CI before deciding whether to adopt candidate evidence or dispatch sharded candidate CI for an unchanged version.
+- Cover merged pull request preparation when the recorded CI attempt changes during `ci-pass` verification.
+- CI uses verified Windows shards for full PR and main suites and retires the legacy full matrix after same-SHA parity in run 47078210830 (#571).
 
 ## [0.30.5] - 2026-12-03
 

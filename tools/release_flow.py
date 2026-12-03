@@ -62,7 +62,7 @@ query($owner: String!, $name: String!, $endCursor: String) {
 def retry_is_safe(jobs: dict[str, str], *, required: set[str] = REQUIRED_JOBS) -> bool:
     """Recognize the matrix cancellation eligible for a failed-only rerun."""
     cells = {jobs.get(name) for name in required - {"ci-pass"}}
-    rerunnable = any(jobs.get(name) == "cancelled" and name.startswith(("candidate-shard (", "full-matrix ("))
+    rerunnable = any(jobs.get(name) == "cancelled" and name.startswith("candidate-shard (")
                      for name in required)
     return (rerunnable and cells <= {"success", "cancelled", "skipped"}
             and jobs.get("ci-pass") in {"failure", "success", "skipped"}
@@ -735,7 +735,7 @@ class ReleaseFlow:
     def required_jobs(self) -> set[str]:
         if not self.sharded():
             return REQUIRED_JOBS
-        return release_ci.required_jobs(self.root / release_ci.SHARD_PLAN_REL, version=self.version)
+        return release_ci.required_jobs(self.root / release_ci.SHARD_PLAN_REL)
 
     def ci_run(self, run_id: int, *, event: str | None = None, branch: str | None = BRANCH) -> dict[str, Any]:
         row = self.api(f"actions/runs/{run_id}")
@@ -850,8 +850,10 @@ class ReleaseFlow:
                     jobs = self.jobs(run_id, attempt, attempts=job_attempts)
                     if jobs.get("candidate-reuse") not in (None, "skipped"):
                         return self.adopt_reuse(run, jobs, job_attempts)
-                    if not any(jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}):
-                        # Ordinary push CI (including runs from before push routing).
+                    if not changed or not any(
+                        jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}
+                    ):
+                        # Only version-changing pushes run the candidate route.
                         continue
                 return State(self.head, run_id, initial_ci_attempt=attempt)
             if pushes:

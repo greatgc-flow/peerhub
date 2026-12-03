@@ -377,7 +377,7 @@ def workflow_problems(wf):
     if mx is None:
         bad.append("publish.yml needs a `matrix` job that proves every declared Python x OS cell for this candidate")
     else:
-        ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["full-matrix"]["strategy"]["matrix"]
+        ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["candidate-merge"]["strategy"]["matrix"]
         declared = {"os": sorted(ci["os"]), "python-version": sorted(ci["python-version"])}
         got = mx.get("strategy", {}).get("matrix", {})
         if {"os": sorted(got.get("os", [])), "python-version": sorted(got.get("python-version", []))} != declared:
