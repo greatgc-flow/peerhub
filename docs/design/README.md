@@ -4,6 +4,7 @@
 
 ## Current decisions and contracts
 
+- **Proposed for 0.30.5** — [Remaining issues for the combined cut](remaining-issues-2026-12-03.md) gives the TDD slices, evidence gates and integration order for #552, #557, #551 and #504.
 - **Active** — [Monitor pace health and caller ownership](monitor-pace-health-2026-11-23.md) records the quota column grammar and ownership rules used by the [monitor guide](../monitor.md) and `peerhub explain caller-ownership`.
 - **Active** — [Inbound A2A server](a2a-inbound-server.md) records the deferred proposal and the conditions for implementation referenced by the [remote ask guide](../remote-ask.md).
 - **Active** — [Per-peer prompt-cache TTL](backlog-cache-ttl-2026-11-20.md) defines the measurements and start trigger referenced by the [current backlog](../STATUS.md).
