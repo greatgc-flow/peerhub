@@ -6,6 +6,16 @@ PeerHub remains on 0.x; breaking changes are called out explicitly.
 Historical entries are reconstructed from Git tags, commit subjects and PR titles;
 they do not claim new validation or publication evidence.
 
+## [0.30.5] - 2026-12-03
+
+- Release path (#562): a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`).
+- Candidate CI runs eight deterministic Windows shards per cell from committed JUnit weights (`tools.ci_platform shard-weights`), a Python 3.14 inventory job and a union check against independent collection; release PRs with a current freeze take a light exact-head route, and a main push reuses verified candidate evidence instead of rerunning the matrix.
+- Hosted Publish verifies protected controls and the evidence path from pinned main, reads the prepared record through `env:`, verifies a staged receipt and deduplicates PyPI uploads; `release_flow` prepares, freezes, adopts, stages and flips once by release ID, and records timing.
+- 0.30.5 itself is the Tier 3 bootstrap: post-merge candidate with the legacy full matrix kept alongside the shards.
+- Profile tools keep the quota cause when CLI identity is missing, name a shadowing workspace file and treat `verified: null` on rollback as a conflict; the retired-profile scan reads tracked files only (#561, #564).
+- Ask settlement reads use the bounded snapshot helper, legacy timeout payloads decode limit and confirmation independently, and the admission budget is named `STORAGE_ADMISSION_SECONDS` (#564).
+- Draft creation resumes after a definitive HTTP 403 or 422; doc-test selection follows test helpers and uses an argument file; the `rel_005` child pytest gets its own temp folders (#561).
+
 ## [0.30.4] - 2026-12-03
 
 - Preserve timeout settlement under SQLite contention, show the timeout cause and event in receipts, and inherit main-worktree configuration for new batch workspaces (#536).
