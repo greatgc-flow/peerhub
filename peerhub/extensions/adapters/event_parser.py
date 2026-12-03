@@ -47,6 +47,7 @@ class IncrementalEventParser:
         self._cx_agent_messages_tail: deque[str] = deque()
         self._cx_head_bytes: int = 0
         self._cx_tail_bytes: int = 0
+        self._cx_agent_evicted = False
         self.cx_turn_completed: dict[str, Any] | None = None
         self._cx_has_completed_item = False
         self._cx_latest_activity_has_turn_completed = False
@@ -55,6 +56,7 @@ class IncrementalEventParser:
         self._cx_final_head_bytes: int = 0
         self._cx_final_tail_bytes: int = 0
         self._cx_final_tail_started = False
+        self._cx_final_evicted = False
         self.cx_errors: deque[str] = deque(maxlen=10)
         self._cx_tail_started = False
 
@@ -91,6 +93,17 @@ class IncrementalEventParser:
     def ag_invalid_top_level(self) -> bool:
         return self._ag_invalid_top_level
 
+    @property
+    def reply_complete(self) -> bool:
+        """Whether the buffer selected by parse retained every reply fragment."""
+        # Only the multi-message buffers can evict part of a reply. The other
+        # parsers return a single intact result event.
+        return not (self._cx_final_evicted if self._cx_has_final_reply else self._cx_agent_evicted)
+
+    @property
+    def _cx_has_final_reply(self) -> bool:
+        return bool(self._cx_final_messages_head or self._cx_final_tail_started)
+
     def _add_cx_agent_message(self, text: str) -> None:
         text_bytes = max(1, len(text.encode("utf-8", "replace")))
         head_limit = max(0, self.max_bytes // 2)
@@ -113,6 +126,9 @@ class IncrementalEventParser:
                 while self._cx_tail_bytes > tail_limit and len(self._cx_agent_messages_tail) > 1:
                     popped = self._cx_agent_messages_tail.popleft()
                     self._cx_tail_bytes -= max(1, len(popped.encode("utf-8", "replace")))
+                    self._cx_agent_evicted = True
+            else:
+                self._cx_agent_evicted = True
 
     @property
     def cx_final_messages(self) -> list[str]:
@@ -140,6 +156,9 @@ class IncrementalEventParser:
                 while self._cx_final_tail_bytes > tail_limit and len(self._cx_final_messages_tail) > 1:
                     popped = self._cx_final_messages_tail.popleft()
                     self._cx_final_tail_bytes -= max(1, len(popped.encode("utf-8", "replace")))
+                    self._cx_final_evicted = True
+            else:
+                self._cx_final_evicted = True
 
     def _note_oversized(self) -> None:
         self.oversized_count += 1
@@ -479,7 +498,7 @@ class IncrementalEventParser:
                 if self._cx_has_completed_item:
                     return ""
                 raise ValueError("no agent_message in cx output")
-            if self.cx_final_messages:
+            if self._cx_has_final_reply:
                 return "\n".join(self.cx_final_messages)
             return "\n".join(self.cx_agent_messages)
         elif self.kind == "ag":

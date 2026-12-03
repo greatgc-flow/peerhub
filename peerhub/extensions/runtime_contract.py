@@ -6,7 +6,21 @@ The port describes capabilities; it never owns execution certainty or persistenc
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, Protocol
+from typing import Any, Iterable, Mapping, Protocol
+
+
+REPLY_COMPLETENESS_VERSION = 1
+
+
+def has_complete_reply(result: Mapping[str, object]) -> bool:
+    """Apply completeness evidence to a reply whose delivery is already settled."""
+    if result.get("partial_response") is not None or result.get("reply_complete") is False:
+        return False
+    # The original flag on capped records did not track reply-buffer eviction.
+    version = result.get("reply_completeness_version")
+    return (not result.get("output_truncated")
+            or (result.get("reply_complete") is True
+                and type(version) is int and version == REPLY_COMPLETENESS_VERSION))
 
 
 class RuntimeTargetError(RuntimeError):

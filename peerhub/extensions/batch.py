@@ -31,6 +31,7 @@ from peerhub.core.shell import format_shell_command
 from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
+from peerhub.extensions.runtime_contract import has_complete_reply
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 RESOURCE_POLL_SECONDS = 3.0
@@ -346,6 +347,8 @@ def classify_worker(returncode: int | None, stdout: str, *, overflow: bool = Fal
     if (isinstance(guidance, dict) and cast(dict[str, Any], guidance).get("code") == "ask_claim_held") or status == "pending_earlier_record":
         return "BLOCKED", "ask_claim_held" if status != "pending_earlier_record" else "pending_earlier_record"
     if status in ("delivered", "recovered_terminal"):
+        if result.get("certainty") == "TERMINAL" and result.get("error") is None and not has_complete_reply(result):
+            return "UNVERIFIED", "reply_incomplete"
         if returncode != 0:
             return "UNCERTAIN", f"exit_{returncode}"
         if result.get("error") is not None:
@@ -641,7 +644,8 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         if receipt_only and result is not None:
             out_row.update({key: result[key] for key in (
                 "record_id", "requested_record_id", "response_record_id", "response_position",
-                "certainty", "response", "error", "reply_complete", "partial_response", "empty_response", "scope_breach"
+                "certainty", "response", "error", "output_truncated", "reply_complete", "reply_completeness_version",
+                "partial_response", "empty_response", "scope_breach"
             ) if key in result})
             out_row.update(stream_id=stream)
             out_row["class"] = t.task_class
@@ -785,8 +789,7 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
         complete = (attributed and status in ("delivered", "recovered_terminal", "COMPLETED")
                     and result.get("certainty") == "TERMINAL" and not result.get("error")
                     and isinstance(response, str) and bool(response.strip())
-                    and result.get("reply_complete") is not False and result.get("partial_response") is None
-                    and not result.get("empty_response"))
+                    and has_complete_reply(result) and not result.get("empty_response"))
         review = result.get("class") in ("review", "vote")
         parsed = parse_review_receipt(response) if complete and review and isinstance(response, str) else None
         verdict, score, report, blocker = parsed if parsed is not None else (None, None, None, False)

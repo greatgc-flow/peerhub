@@ -49,6 +49,9 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Require proof that the selected reply buffer retained every fragment before accepting capped CLI replies in ask, batch or review receipts.
+- Recheck the published release snapshot after downloading its assets and again after G5 validation before authorizing a PyPI upload or no-op.
+- Document that every Publish retry needs a fresh upload plan, including after a failure before any files reached PyPI.
 - Revalidate the published release, its live G3 assets and the receipt-bound candidate CI attempt before planning a PyPI upload.
 - Preserve complete CLI replies across diagnostic truncation and replay, and fail explicitly when compact output cannot produce the requested reply.
 - Let Publish retries replace G4 JUnit reports and distributions from earlier attempts of the same run.

@@ -185,6 +185,7 @@ def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, c
 def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatch,
                                              capsys: pytest.CaptureFixture[str]) -> None:
     from peerhub.extensions.batch import format_receipt
+    from peerhub.extensions.runtime_contract import REPLY_COMPLETENESS_VERSION
 
     reply = "VERDICT: AGREE\r\nSCORE: 90/100\r\nREPORT\r\nRésumé.\r\nEND REPORT\r\n"
     stored = dict(status="delivered", certainty="TERMINAL", stream_id="s", record_id="ask",
@@ -217,7 +218,8 @@ def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatc
     assert mismatched["inspect"] and all(mismatched[key] is None for key in
                                          ("verdict", "stream", "response_record_id", "response_position"))
     assert formatted(response=reply + "OBJECT")["verdict"] is None
-    assert formatted(output_truncated=True, reply_complete=True)["inspect"] is False
+    assert formatted(output_truncated=True, reply_complete=True,
+                     reply_completeness_version=REPLY_COMPLETENESS_VERSION)["inspect"] is False
     assert formatted(reply_complete=False)["inspect"] is True
     assert formatted(**{"class": "write"})["inspect"] is False
     stored.update(status="uncertain", response=None)
@@ -268,7 +270,7 @@ def test_batch_receipt_uses_the_exact_recovered_record(monkeypatch: pytest.Monke
     assert len(format_receipt(eight, batch_id="b" * 64).encode("ascii")) + 1 <= 16_512
 
 
-@pytest.mark.parametrize("state", ["spawn", "pending", "worker-error"])
+@pytest.mark.parametrize("state", ["spawn", "pending", "worker-error", "incomplete"])
 def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, state):
     from peerhub.core.load_limits import ResourceSample
     from peerhub.extensions import batch
@@ -281,6 +283,8 @@ def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, sta
         worker.update(status="pending_earlier_record", record_id="earlier")
     if state == "worker-error":
         worker["error"] = {"code": "error"}
+    if state == "incomplete":
+        worker.update(output_truncated=True, reply_complete=False)
 
     def popen(*args, **kwargs):
         if state == "spawn":
@@ -301,8 +305,9 @@ def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, sta
         return original(rows, **kwargs)
 
     monkeypatch.setattr(batch, "format_receipt", render)
-    assert main(["--db", str(tmp_path / "store.db"), "batch", "run", str(manifest), "--batch-id", "batch",
-                 "--max-parallel", "1", "--receipt-only"]) == 1
+    argv = ["--db", str(tmp_path / "store.db"), "batch", "run", str(manifest), "--batch-id", "batch",
+            "--max-parallel", "1"]
+    assert main([*argv, "--receipt-only"]) == 1
     captured = capsys.readouterr()
     assert captured.out, captured.err
     row, = json.loads(captured.out)["rows"]
@@ -314,6 +319,11 @@ def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, sta
     elif state == "pending":
         assert row["reason"] == "pending_earlier_record" and row["blocking_record_id"] == "earlier"
         assert row["response_record_id"] is None
+    elif state == "incomplete":
+        assert row["status"] == "UNVERIFIED" and row["reason"] == "reply_incomplete"
+        assert main([*argv, "--json", "--responses"]) == 1
+        task, = json.loads(capsys.readouterr().out)["tasks"]
+        assert task["status"] == "UNVERIFIED" and "response" not in task
 
 
 @pytest.mark.parametrize("mode", ["ask-missing", "batch-missing", "batch-invalid"])

@@ -29,7 +29,7 @@ from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIME
 from peerhub.extensions.adapters.profiles import enabled_launch_options
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError
+from peerhub.extensions.runtime_contract import REPLY_COMPLETENESS_VERSION, PrespawnError, RuntimeEvent, RuntimeTargetError
 
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountRef, AccountSnapshot
@@ -539,8 +539,9 @@ class CliRuntimeTarget:
                     excerpt = common.provider_text(f"{term_err} | {excerpt}" if excerpt else term_err, san, common.EXCERPT_CHARS)
             raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}{f' ({cause})' if cause else ''}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed)
+        use_incremental_reply = res.stdout_truncated or parser.truncated or parser.oversized_count > 0
         try:
-            if res.stdout_truncated or parser.truncated or parser.oversized_count > 0:
+            if use_incremental_reply:
                 if self.runtime_kind == "ag":
                     raw_head = res.stdout.lstrip()
                     if (raw_head and not raw_head.startswith(b"{")) or parser.ag_invalid_top_level:
@@ -577,9 +578,8 @@ class CliRuntimeTarget:
                 payload["denied_actions"] = cc_denied
         if res.output_truncated or parser.truncated:
             payload["output_truncated"] = True
-            # Buffer limits can discard diagnostics or transcript events after the parser
-            # has recovered a complete provider reply.
-            payload["reply_complete"] = True
+            payload["reply_complete"] = not use_incremental_reply or parser.reply_complete
+            payload["reply_completeness_version"] = REPLY_COMPLETENESS_VERSION
             if res.stdout_truncated or parser.truncated:
                 usage = parser.parse_usage()
                 vendor_session_id = parser.parse_session_id()

@@ -595,6 +595,7 @@ def run_ask(args: argparse.Namespace) -> int:
         return 0
     from peerhub.cli.recovery_render import get_guidance, make_guidance_payload, render_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
+    from peerhub.extensions.runtime_contract import has_complete_reply
     is_success = result.get("status") in ("delivered", "recovered_terminal") and result.get("error") is None
     denied = result.get("denied_actions")
     ag_denied = cast(list[str], denied) if (
@@ -638,14 +639,15 @@ def run_ask(args: argparse.Namespace) -> int:
     facts = _outcome_facts(result, detail_error)
     response = result.get("response")
     record_id = result.get("record_id")
+    reply_complete = has_complete_reply(result)
     settled_response = (
         response if is_success and result.get("certainty") == "TERMINAL"
         and isinstance(record_id, str) and record_id and record_id == result.get("requested_record_id")
         and isinstance(response, str)
-        and result.get("partial_response") is None and result.get("reply_complete") is not False
+        and reply_complete
         else None
     )
-    if is_success and settled_response is None and (compact or output is not None or args.final_only):
+    if is_success and settled_response is None and (not reply_complete or compact or output is not None or args.final_only):
         rc = 1
         facts = {"class": "response_output_failed"}
         result["response_output_error"] = "No complete reply is available for the requested record."
@@ -680,7 +682,7 @@ def run_ask(args: argparse.Namespace) -> int:
     elif args.json:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))
-    elif result["status"] in ("delivered", "recovered_terminal") and result.get("response") is not None:
+    elif reply_complete and result["status"] in ("delivered", "recovered_terminal") and result.get("response") is not None:
         if result["response"] == "":
             print("note: empty response (see --json)", file=sys.stderr)
         if has_streamed and not result.get("display_truncated"):

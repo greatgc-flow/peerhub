@@ -273,9 +273,10 @@ Its push `before` must match the receipt's `integration_base` and the
 candidate's first parent. Branch dispatches cannot supply post-merge evidence.
 
 Preserve G0/G1/G2 source coverage, G7 invariants, G3 live evidence and
-artifact-bound G4. After G5 passes on a published event, `prepare-upload`
-rereads the staged receipt, checks the G5 bundle and plans the upload using
-the exact packages recorded in that bundle. It has read-only permissions.
+artifact-bound G4. After G5 passes on a published event, the read-only
+`prepare-upload` job verifies the staged receipt and live release assets,
+checks the G5 bundle, then rechecks the release binding before planning an
+upload of the exact packages recorded in that bundle.
 The `publish` job has OIDC permission and runs only the pinned download and
 PyPI publish actions. It downloads the prepared files by immutable artifact
 ID. Keep G4 in Publish for the baseline. If its build moves into Candidate,
@@ -283,14 +284,15 @@ bind G4 to the digest of each tested wheel and sdist and upload those same files
 
 If the hosted workflow fails after the flip, correct the cause and rerun
 the original `published` event workflow in Actions with the same tag and
-SHA. If upload started before the failure, rerun `prepare-upload` and its
-dependent `publish` job so the plan accounts for files already on PyPI.
+SHA. Every retry of `publish` needs `prepare-upload` in the same attempt,
+including a retry after a plan download failure before any PyPI upload.
+The fresh plan accounts for files already on PyPI.
 `workflow_dispatch` stays a dry run. Retain the G4-bound files by tag
 and SHA before attempting upload and reuse them on subsequent runs. The
 `pypi-<tag>` group serializes runs. Inside that group, before upload,
 check the exact version on PyPI. A run that finds
-all expected files with matching digests skips both publisher steps and
-exits successfully. With a matching partial upload, upload only the missing files.
+all expected files with matching digests still verifies the current attempt's
+plan and exits successfully. With a matching partial upload, upload only the missing files.
 A conflicting digest blocks upload.
 
 ### Classification receipt

@@ -823,6 +823,18 @@ def verify_ci_reports(
                 raise ValueError(f"{path.name} provenance differs from receipt run {run_id} attempt {attempt}")
 
 
+def _release_binding(release: dict[str, Any], assets: dict[str, int]) -> dict[str, Any]:
+    binding = {key: release.get(key) for key in ("id", "tag_name", "target_commitish", "draft", "updated_at")}
+    binding["assets"] = {name: assets.get(name) for name in REQUIRED_RELEASE_ASSETS}
+    return binding
+
+
+def verify_release_binding(repo: str, release_id: int, expected: dict[str, Any]) -> None:
+    current = fetch_release_by_id(repo, release_id)
+    if _release_binding(current, _release_assets(current, release_id)) != expected:
+        raise ValueError(f"Published release {release_id} metadata or required assets changed during verification")
+
+
 def verify_receipt_digest(
     *,
     repo: str,
@@ -831,6 +843,7 @@ def verify_receipt_digest(
     version: str,
     expected_receipt_sha256: str,
     receipt_out: Path | None = None,
+    release_binding_out: Path | None = None,
 ) -> str:
     """Revalidate the published release and its candidate before handing off the verified receipt."""
     if not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha256):
@@ -844,9 +857,13 @@ def verify_receipt_digest(
         raise ValueError(f"Release {release_id} tag does not match v{version}")
     if release.get("target_commitish") != head:
         raise ValueError(f"Release {release_id} target_commitish does not match {head}")
+    updated_at = release.get("updated_at")
+    if not isinstance(updated_at, str) or not updated_at:
+        raise ValueError(f"Release {release_id} is missing its update timestamp")
     assets = _release_assets(release, release_id)
     if missing := sorted(set(REQUIRED_RELEASE_ASSETS) - assets.keys()):
         raise ValueError(f"Release {release_id} is missing required assets: {missing}")
+    binding = _release_binding(release, assets)
     receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
     actual = hashlib.sha256(receipt_raw).hexdigest()
     if actual != expected_receipt_sha256:
@@ -859,8 +876,11 @@ def verify_receipt_digest(
         if receipt["g3"].get(name) != digest:
             raise ValueError(f"Release {release_id} asset {name} digest differs from the receipt")
     _verify_receipt_run(repo, receipt)
+    verify_release_binding(repo, release_id, binding)
     if receipt_out is not None:
         receipt_out.write_bytes(receipt_raw)
+    if release_binding_out is not None:
+        release_binding_out.write_bytes(canonical_json(binding))
     return actual
 
 
@@ -957,6 +977,8 @@ def main() -> None:
     parser.add_argument("--expected-receipt-sha256", default=None)
     parser.add_argument("--verify-receipt-digest", default=None)
     parser.add_argument("--receipt-out", type=Path, help="write the verified receipt bytes after checking their digest")
+    parser.add_argument("--release-binding-out", type=Path, help="write the verified published release binding")
+    parser.add_argument("--verify-release-binding", type=Path, help="recheck a verified release binding before planning the upload")
     parser.add_argument("--verify-classification", action="store_true")
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--tier", type=int, default=None)
@@ -994,7 +1016,14 @@ def main() -> None:
                 version=args.version,
                 expected_receipt_sha256=args.verify_receipt_digest,
                 receipt_out=args.receipt_out,
+                release_binding_out=args.release_binding_out,
             )
+            return
+        if args.verify_release_binding is not None:
+            if not args.repo or args.release_id is None:
+                raise ValueError("--verify-release-binding requires --repo and --release-id")
+            binding = json.loads(args.verify_release_binding.read_bytes())
+            verify_release_binding(args.repo, args.release_id, binding)
             return
         draft_snapshot = None
         release_id = args.verify_draft_id if args.verify_draft_id is not None else args.release_id

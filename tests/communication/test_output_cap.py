@@ -641,6 +641,66 @@ def test_reply_output_distinguishes_stderr_overflow_from_incomplete_reply(
             assert out.read_bytes() == (expected.encode() if complete else b"old reply")
 
 
+@pytest.mark.parametrize("phase", ["fallback", "final", "commentary"])
+def test_cx_output_proves_completeness_of_selected_reply(tmp_path, monkeypatch, capsys, phase):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module, batch
+
+    first = "VERDICT: AGREE\nSCORE: 90/100\nREPORT\nTests passed."
+    middle = "SAFETY: missing evidence " + "x" * 60
+    last = "END REPORT"
+    items = []
+    for index, text in enumerate((first, middle, last)):
+        item = dict(type="agent_message", id=f"item-{index}", text=text)
+        if phase != "fallback":
+            item["phase"] = "commentary" if phase == "commentary" and index == 1 else "final"
+        items.append(dict(type="item.completed", item=item))
+    events = "\n".join(json.dumps(event) for event in [*items, {"type": "turn.completed"}]) + "\n"
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", drain_stdin(f"print({events!r}, end='')")],
+                               timeout_s=15.0, max_bytes=120, writable=True)
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
+    db, out = tmp_path / "core.db", tmp_path / "reply.txt"
+    argv = ["--db", str(db), "ask", "cx", "review", "--class", "review", "--stream", "s", "--request-id", "r"]
+    usable = phase == "commentary"
+    expected = f"{first}\n{last}"
+    for status in ("delivered", "recovered_terminal"):
+        out.write_text("old reply", encoding="utf-8")
+        assert main([*argv, "--response-out", str(out), "--json"]) == (0 if usable else 1)
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == status and payload["response"] == expected
+        assert payload["output_truncated"] is True and payload["reply_complete"] is usable
+        assert out.read_text(encoding="utf-8") == (expected if usable else "old reply")
+        assert ("response_out" in payload) is usable
+        if not usable:
+            assert payload["class"] == "response_output_failed"
+        assert batch.classify_worker(0, json.dumps(payload)) == (
+            ("COMPLETED", None) if usable else ("UNVERIFIED", "reply_incomplete"))
+        assert main([*argv, "--receipt-only"]) == (0 if usable else 1)
+        row, = json.loads(capsys.readouterr().out)["rows"]
+        assert row["inspect"] is not usable and row["verdict"] == ("AGREE" if usable else None)
+        batch_row, = json.loads(batch.format_receipt([{**payload, "class": "review"}], batch_id="b"))["rows"]
+        assert batch_row["inspect"] is not usable and batch_row["verdict"] == row["verdict"]
+
+
+@pytest.mark.parametrize("legacy_flag", [None, True])
+def test_capped_legacy_reply_without_buffer_proof_is_unverified(legacy_flag, monkeypatch, capsys):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module, batch
+
+    result = dict(status="recovered_terminal", record_id="ask", requested_record_id="ask", certainty="TERMINAL",
+                  stream_id="s", response_record_id="reply", response_position=2, output_truncated=True,
+                  response="VERDICT: AGREE\nSCORE: 90/100\nREPORT\nTests passed.\nEND REPORT")
+    if legacy_flag is not None:
+        result["reply_complete"] = legacy_flag
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: result.copy())
+    assert main(["--db", "unused.db", "ask", "cx", "review", "--quiet"]) == 1
+    out = capsys.readouterr().out
+    assert "class=response_output_failed" in out and "VERDICT" not in out
+    assert batch.classify_worker(0, json.dumps(result)) == ("UNVERIFIED", "reply_incomplete")
+    row, = json.loads(batch.format_receipt([{**result, "class": "review"}]))["rows"]
+    assert row["inspect"] is True and row["verdict"] is None
+
+
 def test_conflicting_session_ids_enforces_consistency_no_binding():
     """P2 base.py:280: Conflicting session IDs across events are rejected as ambiguous (no binding)."""
     # 1. cx provider with conflicting thread IDs

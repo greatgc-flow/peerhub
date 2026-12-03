@@ -240,25 +240,29 @@ def _make_receipt(root: Path, *, base: str, head: str, integration_base: str, ti
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-@pytest.mark.parametrize(("prepared_attempt", "has_files", "publishes"), [
-    (1, "true", False),  # previous upload may have partially succeeded
-    (1, "false", False),  # previous no-op cannot authorize success either
-    (2, "true", True),
-    (2, "false", False),
+@pytest.mark.parametrize(("prepared_attempt", "attempt", "has_files", "download_ok", "result"), [
+    pytest.param(1, 1, "true", False, "blocked", id="first-plan-download-fails"),
+    pytest.param(1, 2, "true", True, "blocked", id="publish-only-retry"),
+    pytest.param(1, 2, "false", True, "blocked", id="stale-no-op"),
+    pytest.param(2, 2, "true", True, "upload", id="retry-with-preparation"),
+    pytest.param(2, 2, "false", True, "no-op", id="verified-no-op"),
 ])
-def test_publish_requires_current_upload_plan(prepared_attempt, has_files, publishes):
+def test_publish_requires_current_upload_plan(prepared_attempt, attempt, has_files, download_ok, result):
     jobs = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]
     prepare, publish = jobs["prepare-upload"], jobs["publish"]
     marker = next(step for step in prepare["steps"] if step.get("id") == "upload-plan")
     download = publish["steps"][0]
     plan_name = marker["with"]["name"].replace("${{ github.run_attempt }}", str(prepared_attempt))
-    required = download["with"]["name"].replace("${{ github.run_attempt }}", "2")
+    required = download["with"]["name"].replace("${{ github.run_attempt }}", str(attempt))
     assert "if" not in marker and "if" not in download
+    assert not download.get("continue-on-error")
     assert marker["with"]["if-no-files-found"] == "error"
-    assert (plan_name == required) is (prepared_attempt == 2)
     condition = publish["steps"][-1]["if"]
     assert condition == "needs.prepare-upload.outputs.has-files == 'true'"
-    assert (plan_name == required and has_files == "true") is publishes
+    observed = "blocked"
+    if plan_name == required and download_ok:
+        observed = "upload" if has_files == "true" else "no-op"
+    assert observed == result
 
 
 def test_publish_preserves_gates_and_deduplicates_upload():
@@ -293,7 +297,9 @@ def test_publish_preserves_gates_and_deduplicates_upload():
     assert prepare["outputs"]["has-files"] == f"${{{{ steps.{plan['id']}.outputs.has-files }}}}"
     assert upload["if"] == f"steps.{plan['id']}.outputs.has-files == 'true'"
     assert upload["with"]["path"] == download["with"]["path"]
-    assert plan["run"].index("--verify-publish-bundle") < plan["run"].index("--plan-pypi-upload evidence/packages")
+    assert (plan["run"].index("--verify-publish-bundle") < plan["run"].index("--verify-release-binding")
+            < plan["run"].index("--plan-pypi-upload evidence/packages") < plan["run"].index('>> "$GITHUB_OUTPUT"'))
+    assert plan["env"]["RELEASE_ID"] == "${{ github.event.release.id }}"
 
 
 @pytest.mark.parametrize(("change", "message"), [
@@ -1238,6 +1244,9 @@ def test_hosted_verification_runs_inside_the_verifier_worktree():
     ("draft", "published"),
     ("delete-g3", "g3.xml"),
     ("replace-g3", "g3.xml"),
+    ("replace-g3-mid-read", "changed during verification"),
+    ("update-mid-read", "changed during verification"),
+    ("replace-g3-after-g5", ""),
     ("supersede-ci", "superseded"),
 ])
 def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, capsys, change, message):
@@ -1249,6 +1258,7 @@ def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, caps
     assets = {**g3, release_ci.RECEIPT_ASSET_NAME: raw}
     ids = {name: i for i, name in enumerate(assets, start=1)}
     release = dict(id=777, tag_name="v0.30.5", draft=False, target_commitish=head,
+                   updated_at="2026-12-03T12:00:00Z",
                    assets=[dict(name=name, id=asset_id) for name, asset_id in ids.items()])
     data = {ids[name]: value for name, value in assets.items()}
     run = dict(id=42, path=".github/workflows/ci.yml", head_sha=head, event="push", head_branch="main",
@@ -1270,19 +1280,40 @@ def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, caps
         run["run_attempt"] = 2
 
     monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda *a: release)
-    monkeypatch.setattr(release_ci, "download_release_asset", lambda _, asset_id: data[asset_id])
+    def download(_, asset_id):
+        raw_asset = data[asset_id]
+        if asset_id == ids["g3-slow.xml"]:
+            if change == "replace-g3-mid-read":
+                release["assets"][0]["id"] = 20  # g3.xml was already downloaded
+            elif change == "update-mid-read":
+                release["updated_at"] = "2026-12-03T12:01:00Z"
+        return raw_asset
+
+    monkeypatch.setattr(release_ci, "download_release_asset", download)
     monkeypatch.setattr(release_ci, "fetch_workflow_run", lambda *a: run)
     verified = tmp_path / "verified-receipt.json"
+    binding = tmp_path / "release-binding.json"
     monkeypatch.setattr("sys.argv", ["release_ci", "--verify-receipt-digest", hashlib.sha256(raw).hexdigest(),
                                     "--repo", repo, "--release-id", "777", "--commit", head,
-                                    "--version", "0.30.5", "--receipt-out", str(verified)])
+                                    "--version", "0.30.5", "--receipt-out", str(verified),
+                                    "--release-binding-out", str(binding)])
     if message:
         with pytest.raises(SystemExit):
             release_ci.main()
-        assert message in capsys.readouterr().err and not verified.exists()
+        assert message in capsys.readouterr().err and not verified.exists() and not binding.exists()
     else:
         release_ci.main()
         assert verified.read_bytes() == raw
+        monkeypatch.setattr("sys.argv", ["release_ci", "--verify-release-binding", str(binding),
+                                        "--repo", repo, "--release-id", "777"])
+        if change == "replace-g3-after-g5":
+            release["assets"][0]["id"] = 20
+            with pytest.raises(SystemExit):
+                release_ci.main()
+            err = capsys.readouterr()
+            assert "changed during verification" in err.err and err.out == ""
+        else:
+            release_ci.main()
 
 
 @pytest.mark.parametrize("rerun", ["failed-matrix", "full"])
@@ -1349,7 +1380,7 @@ def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
         repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
         out_dir=tmp_path / "out", base_sha=base, prepared_raw=prep_raw, expected_receipt_sha256=good_digest,
     )
-    release_obj["draft"] = False
+    release_obj.update(draft=False, updated_at="2026-12-03T12:00:00Z")
     monkeypatch.setattr(release_ci, "fetch_workflow_run", lambda repo, run_id: {
         "id": run_id, "head_sha": head, "run_attempt": 1, "path": ".github/workflows/ci.yml", "event": "push",
         "head_branch": "main", "status": "completed", "conclusion": "success",
