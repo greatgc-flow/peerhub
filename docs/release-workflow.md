@@ -233,6 +233,17 @@ require an exact SHA match in `git rev-list --first-parent origin/main`.
 A later main tip is allowed. A side-branch ancestor, failed fetch or
 unverifiable history blocks publication.
 
+For a hosted dry run, `release_flow publish --dispatch-dry-run` supplies the
+staged release ID and expected tag. The `draft-release` job uses
+`contents: write` for GitHub's draft-read permission, with no checkout or
+repository code. It checks the draft's ID, tag, state and target SHA, then
+hands off the release JSON, staged receipt and three G3 reports as one
+archive. The read-only candidate and live-validation jobs verify the
+archive's SHA-256 and bind its metadata to the requested release, checkout
+and package version before verifying the receipt and reports. Published
+events retain read-only API access, including the receipt reread before
+PyPI upload.
+
 Run the verifier code from the fetched `main` checkout. For pre-merge
 evidence, the receipt's `integration_base` must be the candidate's parent
 on that first-parent history. Prove byte equality of protected inputs

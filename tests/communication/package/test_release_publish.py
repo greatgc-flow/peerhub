@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -13,6 +16,112 @@ from tests.communication.harness.pkg_env import REPO
 from tools import release_ci, release_classify, release_evidence as ev, release_receipt
 
 pytestmark = [pytest.mark.package, pytest.mark.release, pytest.mark.ci]
+
+
+def test_publish_isolates_draft_release_reads():
+    wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    jobs = wf["jobs"]
+    assert {
+        name for name, job in jobs.items()
+        if job.get("permissions", wf["permissions"]).get("contents") == "write"
+    } == {"draft-release"}
+    reader = jobs["draft-release"]
+    assert reader["permissions"] == {"contents": "write"}
+    fetch, upload = reader["steps"]
+    dispatch_only = "github.event_name == 'workflow_dispatch'"
+    assert fetch["if"] == upload["if"] == dispatch_only
+    assert "uses" not in fetch
+    assert not re.search(r"\b(?:git|python\w*|bash|source)\b|\btools/", fetch["run"])
+    assert "gh api \"repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID\"" in fetch["run"]
+    assert "/releases/assets/$asset_id" in fetch["run"]
+    assert "sha256sum" in fetch["run"]
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert reader["outputs"]["sha256"] == "${{ steps.fetch.outputs.sha256 }}"
+
+    for name, job in jobs.items():
+        if name != "draft-release":
+            assert all(not re.search(r"/releases/|\bgh\s+release\b", step.get("run", "")) for step in job["steps"])
+    for name, option in (("candidate-ci", "--candidate-out"), ("live-validation", "--verify-draft-id")):
+        job = jobs[name]
+        assert job.get("permissions", wf["permissions"])["contents"] == "read"
+        assert "draft-release" in job["needs"]
+        download = next(step for step in job["steps"]
+                        if step.get("with", {}).get("name") == upload["with"]["name"])
+        verify = next(step for step in job["steps"] if option in step.get("run", ""))
+        assert job["steps"].index(download) < job["steps"].index(verify)
+        assert download["uses"].startswith("actions/download-artifact@")
+        assert download["if"] == dispatch_only
+        assert verify["env"]["DRAFT_SNAPSHOT_SHA256"] == "${{ needs.draft-release.outputs.sha256 }}"
+        assert '--draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256"' in verify["run"]
+        assert '"${draft_args[@]}"' in next(line for line in verify["run"].splitlines() if option in line)
+    assert jobs["publish"]["if"] == "github.event_name == 'release'"
+
+
+def _draft_tar(release: dict, assets: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, raw in {"release.json": json.dumps(release).encode(), **assets}.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(raw)
+            archive.addfile(member, io.BytesIO(raw))
+    return buffer.getvalue()
+
+
+def _deny_draft_api(monkeypatch):
+    def unexpected_fetch(*args):
+        pytest.fail("read-only workflow attempted to fetch draft release metadata or assets")
+
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", unexpected_fetch)
+    monkeypatch.setattr(release_ci, "download_release_asset", unexpected_fetch)
+
+
+@pytest.mark.parametrize(("failure", "message"), [
+    ("tampered-json", "snapshot SHA-256"),
+    ("wrong-id", "release ID"),
+    ("wrong-tag", "tag_name"),
+    ("not-draft", "not a draft"),
+    ("missing-metadata-asset", "missing required assets"),
+    ("missing-file", "missing required files"),
+])
+def test_draft_snapshot_rejects_invalid_handoff(failure, message):
+    assets = {name: b"test evidence" for name in (*release_ci.G3_ASSET_NAMES, release_ci.RECEIPT_ASSET_NAME)}
+    release = {
+        "id": 777, "tag_name": "v0.30.5", "draft": True,
+        "assets": [{"name": name, "id": i} for i, name in enumerate(assets, 1)],
+    }
+    original_digest = hashlib.sha256(_draft_tar(release, assets)).hexdigest()
+    if failure == "tampered-json":
+        release["body"] = "edited"
+    elif failure == "wrong-id":
+        release["id"] = 778
+    elif failure == "wrong-tag":
+        release["tag_name"] = "v0.30.4"
+    elif failure == "not-draft":
+        release["draft"] = False
+    elif failure == "missing-metadata-asset":
+        release["assets"].pop()
+    elif failure == "missing-file":
+        assets.pop(release_ci.RECEIPT_ASSET_NAME)
+    raw = _draft_tar(release, assets)
+    digest = original_digest if failure == "tampered-json" else hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError, match=message):
+        release_ci.decode_draft_snapshot(raw, expected_sha256=digest, release_id=777, expected_tag="v0.30.5")
+
+
+@pytest.mark.parametrize("mode", ["candidate", "live"])
+def test_dispatched_publish_requires_snapshot_before_draft_api(monkeypatch, capsys, mode):
+    import sys
+
+    _deny_draft_api(monkeypatch)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    options = ["--release-id", "777"] if mode == "candidate" else ["--verify-draft-id", "777", "--draft-out", "unused"]
+    monkeypatch.setattr(sys, "argv", [
+        "release_ci", "--repo", "example/example", "--commit", "a" * 40, "--version", "0.30.5", *options,
+    ])
+    with pytest.raises(SystemExit) as exc:
+        release_ci.main()
+    assert exc.value.code == 1
+    assert "requires --draft-snapshot and --draft-snapshot-sha256" in capsys.readouterr().err
 
 
 def _git(root: Path, *args: str) -> str:
@@ -191,10 +300,12 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
             {"id": 4, "name": "release-receipt.json"},
         ],
     }
-    asset_data = {1: g3_bytes["g3.xml"], 2: g3_bytes["g3-slow.xml"], 3: g3_bytes["g3-e2e.xml"], 4: receipt_bytes}
-
-    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
-    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
+    assets = {**g3_bytes, release_ci.RECEIPT_ASSET_NAME: receipt_bytes}
+    archive = _draft_tar(release_obj, assets)
+    snapshot = release_ci.decode_draft_snapshot(
+        archive, expected_sha256=hashlib.sha256(archive).hexdigest(), release_id=777, expected_tag="v0.30.5",
+    )
+    _deny_draft_api(monkeypatch)
 
     out_dir = tmp_path / "draft-assets"
     verified = release_ci.verify_staged_draft(
@@ -205,17 +316,21 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
         out_dir=out_dir,
         base_sha=base,
         prepared_raw=prep_raw,
+        draft_snapshot=snapshot,
     )
     assert verified["head"] == head
     assert (out_dir / "g3.xml").read_bytes() == g3_bytes["g3.xml"]
 
     # Wrong target_commitish -> rejected
     bad_release = {**release_obj, "target_commitish": "f" * 40}
-    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: bad_release)
+    archive = _draft_tar(bad_release, assets)
+    bad_snapshot = release_ci.decode_draft_snapshot(
+        archive, expected_sha256=hashlib.sha256(archive).hexdigest(), release_id=777, expected_tag="v0.30.5",
+    )
     with pytest.raises(ValueError, match="target_commitish|SHA"):
         release_ci.verify_staged_draft(
             repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo, out_dir=out_dir, base_sha=base,
-            prepared_raw=prep_raw,
+            prepared_raw=prep_raw, draft_snapshot=bad_snapshot,
         )
 
 
@@ -373,18 +488,20 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
             {"id": 4, "name": "release-receipt.json"},
         ],
     }
-    asset_data = {1: g3_bytes["g3.xml"], 2: g3_bytes["g3-slow.xml"], 3: g3_bytes["g3-e2e.xml"], 4: receipt_bytes}
-
-    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
-    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
+    archive = _draft_tar(release_obj, {**g3_bytes, release_ci.RECEIPT_ASSET_NAME: receipt_bytes})
+    snapshot_path = tmp_path / "draft-release.tar"
+    snapshot_path.write_bytes(archive)
+    _deny_draft_api(monkeypatch)
     monkeypatch.setattr(release_ci, "classification_base_for_tag", lambda root, repo_slug, **kw: ("v0.30.4", base))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.chdir(repo)
 
     out_dir = tmp_path / "draft-assets"
     monkeypatch.setattr(
         sys, "argv",
         ["release_ci", "--verify-draft-id", "777", "--repo", "greatgc-flow/peerhub",
-         "--commit", head, "--draft-out", str(out_dir)],
+         "--commit", head, "--draft-out", str(out_dir), "--version", "0.30.5",
+         "--draft-snapshot", str(snapshot_path), "--draft-snapshot-sha256", hashlib.sha256(archive).hexdigest()],
     )
 
     # Matching PEERHUB_RELEASE_PREPARED entry in env -> passes.
@@ -508,15 +625,19 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
         "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
     }
     receipt_bytes = release_receipt.encode_receipt(receipt_obj)
+    assets = {**dict.fromkeys(release_ci.G3_ASSET_NAMES, b"<testsuite/>"), release_ci.RECEIPT_ASSET_NAME: receipt_bytes}
     release_obj = {
         "id": 777,
         "draft": True,
         "tag_name": "v0.30.5",
         "target_commitish": head,
-        "assets": [{"id": 4, "name": "release-receipt.json"}],
+        "assets": [{"id": i, "name": name} for i, name in enumerate(assets, 1)],
     }
-    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
-    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: receipt_bytes)
+    archive = _draft_tar(release_obj, assets)
+    snapshot = release_ci.decode_draft_snapshot(
+        archive, expected_sha256=hashlib.sha256(archive).hexdigest(), release_id=777, expected_tag="v0.30.5",
+    )
+    _deny_draft_api(monkeypatch)
     monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
 
     req = release_ci.required_jobs(plan_path, version="0.30.5")
@@ -536,7 +657,7 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
     # Attempt 1 is current -> accepted and reports verify.
     selected = release_ci.select_receipt_candidate(
         repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
-        plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+        plan=plan_path, version="0.30.5", prepared_raw=prep_raw, draft_snapshot=snapshot,
     )
     assert selected["run_id"] == 42
     release_ci.verify_ci_reports(ci_dir, head=head, receipt=selected["receipt"], job_attempts=selected["job_attempts"], plan=plan_path)
@@ -547,7 +668,7 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
     with pytest.raises(ValueError, match="attempt|superseded"):
         release_ci.select_receipt_candidate(
             repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
-            plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+            plan=plan_path, version="0.30.5", prepared_raw=prep_raw, draft_snapshot=snapshot,
         )
 
 
@@ -789,6 +910,7 @@ def test_manual_dispatch_requires_release_id_and_cuts_evidence_tag_route():
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert "evidence_tag" not in inputs
     assert inputs["release_id"]["required"] is True
+    assert inputs["release_tag"]["required"] is True
     wf_text = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     assert "evidence_tag" not in wf_text
     assert "gh release download" not in wf_text

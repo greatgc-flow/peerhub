@@ -1485,7 +1485,9 @@ class ReleaseFlow:
             if self.main_sha() != self.head:
                 ref = f"rel/{self.version}-dry-run"
                 self.git("push", "origin", f"{self.head}:refs/heads/{ref}")
-            state.dry_run_id = self.dispatch_workflow(PUBLISH_WORKFLOW, ref, f"release_id={release_id}")
+            state.dry_run_id = self.dispatch_workflow(
+                PUBLISH_WORKFLOW, ref, f"release_id={release_id}", f"release_tag={self.tag}",
+            )
             self.save_state(state)
             print(f"Hosted dry run {state.dry_run_id} dispatched for {self.tag}.")
             return

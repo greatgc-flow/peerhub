@@ -3,17 +3,20 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, cast
 
@@ -44,6 +47,7 @@ BOOTSTRAP_VERSION = "0.30.5"
 BOOTSTRAP_BASE_TAG = "v0.30.4"
 G3_ASSET_NAMES = ("g3.xml", "g3-slow.xml", "g3-e2e.xml")
 RECEIPT_ASSET_NAME = "release-receipt.json"
+REQUIRED_RELEASE_ASSETS = (*G3_ASSET_NAMES, RECEIPT_ASSET_NAME)
 
 
 class CandidateRef(TypedDict):
@@ -607,6 +611,57 @@ def _release_assets(release: dict[str, Any], release_id: int) -> dict[str, int]:
     return assets
 
 
+@dataclass(frozen=True)
+class DraftReleaseSnapshot:
+    release: dict[str, Any]
+    assets: dict[str, bytes]
+
+
+def decode_draft_snapshot(
+    raw: bytes, *, expected_sha256: str, release_id: int, expected_tag: str,
+) -> DraftReleaseSnapshot:
+    """Verify the draft handoff before reading the release metadata or assets."""
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("Draft snapshot SHA-256 differs from the draft-release job output")
+
+    metadata_name = "release.json"
+    expected_names = {metadata_name, *REQUIRED_RELEASE_ASSETS}
+    files: dict[str, bytes] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+            for member in archive:
+                if not member.isfile() or member.name not in expected_names or member.name in files:
+                    raise ValueError(f"Unexpected draft snapshot member: {member.name!r}")
+                stream = archive.extractfile(member)
+                if stream is None or member.size == 0:
+                    raise ValueError(f"Empty draft snapshot member: {member.name!r}")
+                with stream:
+                    files[member.name] = stream.read()
+    except tarfile.TarError as exc:
+        raise ValueError(f"Invalid draft snapshot archive: {exc}") from exc
+    if missing := expected_names - files.keys():
+        raise ValueError(f"Draft snapshot is missing required files: {sorted(missing)}")
+
+    release = json.loads(files.pop(metadata_name))
+    if not isinstance(release, dict) or type(release.get("id")) is not int or release["id"] != release_id:
+        raise ValueError(f"Draft snapshot release ID does not match {release_id}")
+    if release.get("tag_name") != expected_tag:
+        raise ValueError(f"Draft snapshot tag_name {release.get('tag_name')!r} != {expected_tag!r}")
+    if release.get("draft") is not True:
+        raise ValueError(f"Release {release_id} in the snapshot is not a draft")
+    if missing := set(REQUIRED_RELEASE_ASSETS) - _release_assets(release, release_id).keys():
+        raise ValueError(f"Draft release {release_id} is missing required assets: {sorted(missing)}")
+    return DraftReleaseSnapshot(release, files)
+
+
+def _read_release_asset(
+    repo: str, name: str, assets: dict[str, int], draft_snapshot: DraftReleaseSnapshot | None,
+) -> bytes:
+    if draft_snapshot is not None:
+        return draft_snapshot.assets[name]
+    return download_release_asset(repo, assets[name])
+
+
 def select_receipt_candidate(
     *,
     repo: str,
@@ -618,9 +673,10 @@ def select_receipt_candidate(
     prepared_raw: str | None = None,
     base_sha: str | None = None,
     base_tag: str | None = None,
+    draft_snapshot: DraftReleaseSnapshot | None = None,
 ) -> dict[str, Any]:
     """Select and verify the exact CI run named by the staged release receipt."""
-    release = fetch_release_by_id(repo, release_id)
+    release = draft_snapshot.release if draft_snapshot is not None else fetch_release_by_id(repo, release_id)
     if release.get("target_commitish") != head:
         raise ValueError(f"Release {release_id} target_commitish {release.get('target_commitish')!r} != {head!r}")
     if version and release.get("tag_name") != f"v{version}":
@@ -628,7 +684,7 @@ def select_receipt_candidate(
     assets = _release_assets(release, release_id)
     if RECEIPT_ASSET_NAME not in assets:
         raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
-    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    receipt_raw = _read_release_asset(repo, RECEIPT_ASSET_NAME, assets, draft_snapshot)
     receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
     receipt = decode_receipt(receipt_raw)
     if receipt["head"] != head:
@@ -782,25 +838,26 @@ def verify_staged_draft(
     prepared_raw: str | None = None,
     verify_floor: bool = False,
     expected_receipt_sha256: str | None = None,
+    draft_snapshot: DraftReleaseSnapshot | None = None,
 ) -> dict[str, Any]:
-    release = fetch_release_by_id(repo, release_id)
+    release = draft_snapshot.release if draft_snapshot is not None else fetch_release_by_id(repo, release_id)
     if release.get("target_commitish") != head:
         raise ValueError(f"Draft target_commitish {release.get('target_commitish')!r} != dispatched SHA {head!r}")
     if expected_tag and release.get("tag_name") != expected_tag:
         raise ValueError(f"Draft tag_name {release.get('tag_name')!r} != {expected_tag!r}")
     assets = _release_assets(release, release_id)
-    missing = [name for name in (*G3_ASSET_NAMES, RECEIPT_ASSET_NAME) if name not in assets]
+    missing = [name for name in REQUIRED_RELEASE_ASSETS if name not in assets]
     if missing:
         raise ValueError(f"Draft release {release_id} is missing required assets: {missing}")
     out_dir.mkdir(parents=True, exist_ok=True)
     g3_shas: dict[str, str] = {}
     for name in G3_ASSET_NAMES:
-        raw = download_release_asset(repo, assets[name])
+        raw = _read_release_asset(repo, name, assets, draft_snapshot)
         if not raw:
             raise ValueError(f"Draft release {release_id} has empty asset {name!r}")
         (out_dir / name).write_bytes(raw)
         g3_shas[name] = hashlib.sha256(raw).hexdigest()
-    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    receipt_raw = _read_release_asset(repo, RECEIPT_ASSET_NAME, assets, draft_snapshot)
     actual_receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
     if expected_receipt_sha256 is not None and actual_receipt_sha256 != expected_receipt_sha256:
         raise ValueError(
@@ -851,6 +908,8 @@ def main() -> None:
     parser.add_argument("--upload-dir", type=Path, default=None)
     parser.add_argument("--verify-draft-id", type=int, default=None)
     parser.add_argument("--draft-out", type=Path, default=None)
+    parser.add_argument("--draft-snapshot", type=Path, default=None)
+    parser.add_argument("--draft-snapshot-sha256", default=None)
     parser.add_argument("--release-id", type=int, default=None)
     parser.add_argument("--candidate-out", type=Path, default=None)
     parser.add_argument("--verify-ci-reports", type=Path, default=None)
@@ -892,6 +951,19 @@ def main() -> None:
                 expected_receipt_sha256=args.verify_receipt_digest,
             )
             return
+        draft_snapshot = None
+        release_id = args.verify_draft_id if args.verify_draft_id is not None else args.release_id
+        if release_id is not None and (
+            os.environ.get("GITHUB_EVENT_NAME") == DISPATCH
+            or args.draft_snapshot is not None
+            or args.draft_snapshot_sha256 is not None
+        ):
+            if args.draft_snapshot is None or not args.draft_snapshot_sha256 or not args.version:
+                raise ValueError("Draft verification requires --draft-snapshot and --draft-snapshot-sha256 with --version")
+            draft_snapshot = decode_draft_snapshot(
+                args.draft_snapshot.read_bytes(), expected_sha256=args.draft_snapshot_sha256,
+                release_id=release_id, expected_tag=f"v{args.version}",
+            )
         if args.verify_draft_id is not None:
             if not args.repo or not args.commit or args.draft_out is None:
                 raise ValueError("--verify-draft-id requires --repo, --commit, and --draft-out")
@@ -900,7 +972,8 @@ def main() -> None:
                                 expected_tag=f"v{args.version}" if args.version else None,
                                 prepared_raw=os.environ.get(PREPARED_NAME, ""),
                                 verify_floor=args.verify_classification,
-                                expected_receipt_sha256=args.expected_receipt_sha256)
+                                expected_receipt_sha256=args.expected_receipt_sha256,
+                                draft_snapshot=draft_snapshot)
             return
         if args.verify_classification:
             if not args.base_tag or not args.commit or not args.version or args.tier is None:
@@ -921,6 +994,7 @@ def main() -> None:
                 plan=args.shard_plan,
                 version=args.version,
                 prepared_raw=os.environ.get(PREPARED_NAME, ""),
+                draft_snapshot=draft_snapshot,
             )
             if args.candidate_out is not None:
                 args.candidate_out.parent.mkdir(parents=True, exist_ok=True)
@@ -931,7 +1005,7 @@ def main() -> None:
             run_id = find_candidate_run(args.repo, args.commit, plan=args.shard_plan, version=args.version,
                                         expected_before=args.expected_before)
             receipt_sha256 = None
-    except (ValueError, subprocess.CalledProcessError, urllib.error.URLError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")
     print(f"run-id={run_id}")
     print(f"run-url=https://github.com/{args.repo}/actions/runs/{run_id}")

@@ -2000,6 +2000,30 @@ def test_publish_stage_only_then_flip_once(monkeypatch, delayed):
     assert events.count("upload") == events.count("flip") == 1
 
 
+def test_publish_dispatch_binds_draft_id_and_tag(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    state = release_flow.State(SHA, RUN_ID, release_id=RELEASE_ID, staged_asset_id=99)
+    monkeypatch.setattr(flow, "check_publish_ancestry", lambda: None)
+    monkeypatch.setattr(flow, "release_by_id", lambda rid: draft())
+    monkeypatch.setattr(flow, "publication_receipt", lambda state: b"receipt")
+    monkeypatch.setattr(flow, "persist_receipt", lambda raw: None)
+    monkeypatch.setattr(flow, "receipt_asset", lambda release, raw: 99)
+    monkeypatch.setattr(flow, "check_draft", lambda release: None)
+    monkeypatch.setattr(flow, "main_sha", lambda: SHA)
+    monkeypatch.setattr(flow, "save_state", lambda state: None)
+
+    def dispatch(workflow, ref, *inputs):
+        assert workflow == "publish.yml"
+        assert ref == "main"
+        assert inputs == (f"release_id={RELEASE_ID}", f"release_tag={TAG}")
+        return 51
+
+    monkeypatch.setattr(flow, "dispatch_workflow", dispatch)
+    flow.publish(state, dispatch_dry_run=True)
+    assert state.dry_run_id == 51
+
+
 def test_candidate_report_binds_effective_merge_attempt(tmp_path):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head = SHA

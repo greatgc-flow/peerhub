@@ -324,9 +324,9 @@ def test_rel_006_every_blocking_gate_in_release_gates_json_maps_to_a_job_in_publ
     for job in clo:  # no bypass anywhere in the closure or on publish itself
         assert not _bypass(wf["jobs"][job]), f"{job}: continue-on-error/always() bypass"
     assert not _bypass(wf["jobs"]["publish"])
-    assert closure(wf, "publish") == {"verify", "candidate-ci", "live-validation", "build", "matrix", "release-evidence"}
+    assert closure(wf, "publish") == {"verify", "draft-release", "candidate-ci", "live-validation", "build", "matrix", "release-evidence"}
     assert _needs(wf["jobs"]["verify"]) == []
-    assert set(_needs(wf["jobs"]["live-validation"])) == {"verify", "candidate-ci"}
+    assert set(_needs(wf["jobs"]["live-validation"])) == {"verify", "draft-release", "candidate-ci"}
     assert set(_needs(wf["jobs"]["build"])) == {"verify", "candidate-ci"}
     assert {"matrix", "verify"} <= set(_needs(wf["jobs"]["publish"]))
     assert {"candidate-ci", "live-validation", "build", "matrix", "verify"} <= closure(wf, "release-evidence")
@@ -404,7 +404,7 @@ def test_rel_006_publish_evidence_job_runs_the_release_evidence_tool_over_every_
 
 def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_without_providers():
     wf = _wf("publish.yml")
-    assert set(wf["jobs"]) == {"verify", "candidate-ci", "live-validation", "build", "matrix", "release-evidence", "publish"}
+    assert set(wf["jobs"]) == {"verify", "draft-release", "candidate-ci", "live-validation", "build", "matrix", "release-evidence", "publish"}
     verify = wf["jobs"]["verify"]
     assert _needs(verify) == []
     scans = [step for step in verify["steps"] if "run" in step]
