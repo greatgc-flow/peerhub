@@ -441,7 +441,7 @@ def test_ci_is_dispatchable_on_topic_branches_and_pins_external_actions():
     publisher = publish["jobs"]["publish"]
     assert publisher["if"] == "github.event_name == 'release'"
     assert publisher["environment"] == "pypi"
-    assert publisher["permissions"] == {"id-token": "write"}
+    assert publisher["permissions"] == {"contents": "read", "id-token": "write"}
     assert "workflow_dispatch" in publish_triggers
     assert runs(publish, "release-evidence", {}, event="workflow_dispatch")
     assert not runs(publish, "publish", {}, event="workflow_dispatch")

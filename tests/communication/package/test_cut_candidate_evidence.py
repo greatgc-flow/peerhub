@@ -866,7 +866,7 @@ def _matches_any(rel_path: str, patterns: list[str]) -> bool:
 def test_alternative_pytest_config_is_protected():
     manifest = json.loads((REPO / "ci/release-protected-paths.json").read_text(encoding="utf-8"))
     protected = manifest["protected"]
-    for cfg in ("pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"):
+    for cfg in ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"):
         assert _matches_any(cfg, protected), f"{cfg} must be protected"
 
 

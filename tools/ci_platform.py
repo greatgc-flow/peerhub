@@ -656,7 +656,7 @@ def _effective_shard_attempts(
         jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
         for job in jobs:
             name = str(job.get("name", ""))
-            latest.setdefault(name, (att, job))
+            latest.setdefault(name, (int(job.get("run_attempt") or att), job))
     attempts: dict[str, str] = {}
     for path in report_paths:
         if path.name == "monitor-timing.xml":
@@ -804,7 +804,7 @@ def verify_junit(path: Path, inventory: Path) -> None:
     cases = list(root.iter("testcase"))
     if not cases:
         raise ValueError("platform-sensitive JUnit contains no test cases")
-    skipped = [case for case in cases if not _is_allowed_skip(case, ALLOWED_SKIPS)]
+    skipped = [case for case in cases if case.find("skipped") is not None]
     if skipped:
         raise ValueError(f"platform-sensitive JUnit contains {len(skipped)} skipped/xfail tests")
     expected = {line.strip() for line in inventory.read_text(encoding="utf-8").splitlines()

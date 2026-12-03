@@ -191,6 +191,18 @@ def test_failed_only_rerun_uses_latest_result_per_job(actions_api):
         release_ci.find_candidate_run(REPO, SHA)
 
 
+def test_carried_over_job_keeps_its_own_attempt(actions_api):
+    actions_api[RUNS] = [run(run_attempt=2)]
+    first_attempt = actions_api[f"{JOBS}/1/jobs"]
+    cell = first_attempt[-1]["name"]
+    first_attempt[-1]["conclusion"] = "failure"
+    actions_api[f"{JOBS}/2/jobs"] = [job(cell), job("ci-pass", run_attempt=1)]
+    required = {item["name"] for item in first_attempt}
+    resolved = release_ci._effective_run_job_attempts(REPO, actions_api[RUNS][0], SHA, required)
+    assert resolved is not None
+    assert resolved[1]["ci-pass"] == 1 and resolved[1][cell] == 2
+
+
 def test_actions_api_paginates_and_propagates_failure(monkeypatch):
     def fetch(args, **kwargs):
         assert args == ["gh", "api", "--paginate", "--slurp", RUNS]

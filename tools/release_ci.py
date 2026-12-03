@@ -309,7 +309,8 @@ def _effective_run_job_attempts(
                 seen.add(name)
                 if name not in latest:
                     latest[name] = job
-                    job_attempts[name] = attempt
+                    # A carried-over job may be listed under a later attempt; trust its own attempt.
+                    job_attempts[name] = int(job.get("run_attempt") or attempt)
         if latest.keys() == required:
             break
     if latest.keys() != required:

@@ -10,6 +10,8 @@
     "tools/live_gate.py",
     "tools/render_model_profiles.py",
     "pyproject.toml",
+    "pytest.toml",
+    ".pytest.toml",
     "pytest.ini",
     ".pytest.ini",
     "tox.ini",

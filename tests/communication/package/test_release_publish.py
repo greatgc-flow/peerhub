@@ -60,7 +60,7 @@ def test_publish_preserves_gates_and_deduplicates_upload(tmp_path: Path):
     publish_job = wf["jobs"]["publish"]
     assert "release-evidence" in publish_job["needs"]
     assert publish_job["if"] == "github.event_name == 'release'"
-    assert publish_job["permissions"] == {"id-token": "write"}
+    assert publish_job["permissions"] == {"contents": "read", "id-token": "write"}
     assert wf["concurrency"]["group"] == "pypi-${{ github.event.release.tag_name || github.run_id }}"
     assert wf["concurrency"]["cancel-in-progress"] is False
     # Only publish job has id-token: write, and it plans PyPI upload before gh-action-pypi-publish.

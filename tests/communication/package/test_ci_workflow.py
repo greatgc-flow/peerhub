@@ -276,6 +276,19 @@ def test_windows_inventory_guard_rejects_skips_and_missing_modules(tmp_path):
         ci_platform.verify_junit(junit, manifest)
 
 
+def test_windows_inventory_rejects_even_allowlisted_skips(tmp_path):
+    manifest = tmp_path / "inventory.txt"
+    manifest.write_text("tests.communication.unit.test_lead_sessions\n", encoding="utf-8")
+    junit = tmp_path / "tests.xml"
+    junit.write_text(
+        '<testsuite><testcase classname="tests.communication.unit.test_lead_sessions" '
+        'name="test_a_fifo_named_like_a_session_file_is_not_opened">'
+        '<skipped message="FIFOs are POSIX only"/></testcase></testsuite>',
+        encoding="utf-8")
+    with pytest.raises(ValueError, match="skipped"):
+        ci_platform.verify_junit(junit, manifest)
+
+
 def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
     release_text = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     wf = yaml.safe_load(release_text)
