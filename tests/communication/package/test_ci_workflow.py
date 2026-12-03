@@ -438,6 +438,8 @@ def test_merge_junit_preserves_serial_failure_and_suite_counts():
 
 @pytest.mark.parametrize("worker, ci", [(True, True), (False, True), (True, False)])
 def test_monitor_timing_cases_deferred_only_in_ci_workers(monkeypatch, worker, ci):
+    monkeypatch.delenv("PEERHUB_SHARD_INDEX", raising=False)
+    monkeypatch.delenv("PEERHUB_CI_EXCLUDE_SERIAL_TIMING", raising=False)
     if ci:
         monkeypatch.setenv("PEERHUB_CI_SERIAL_TIMING", "1")
     else:
@@ -468,6 +470,17 @@ def test_monitor_timing_cases_deferred_only_in_ci_workers(monkeypatch, worker, c
     pytest_collection_modifyitems(collected, items)
     assert items == (structural if worker and ci else structural + timing)
     assert deselected == (timing if worker and ci else [])
+
+    if ci and not worker:
+        monkeypatch.setenv("PEERHUB_SHARD_INDEX", "1")
+        sharded_deselected = []
+        sharded_session = SimpleNamespace(config=SimpleNamespace(
+            hook=SimpleNamespace(pytest_deselected=lambda *, items: sharded_deselected.extend(items)),
+        ))
+        sharded_items = structural + timing
+        pytest_collection_modifyitems(sharded_session, sharded_items)
+        assert sharded_items == structural
+        assert sharded_deselected == timing
 
 
 def test_light_pr_checks_freeze_and_exact_head(monkeypatch):
@@ -821,6 +834,11 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
         lambda _repo, _h, root: {"head": commit, "run_id": 777, "attempt": 2, "path": "pre_merge", "reports": {}},
     )
     monkeypatch.setattr(ci_platform, "_verify_frozen_candidate", lambda _r, _c, integration_base: None)
+    monkeypatch.setattr(
+        ci_platform,
+        "_effective_merge_attempts",
+        lambda *_a, **_k: {"windows-latest-py3.14": "2", "windows-latest-py3.15": "2"},
+    )
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
 
     def write_report(cell: str, *, include_candidate_rev: bool = True, run_id: str = "777",
@@ -875,4 +893,115 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
     # Valid both cells and no candidate_ci_errors passes.
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
     ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+
+def test_plan_supports_a_bootstrap_base_planner():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    route = next(s for s in wf["jobs"]["plan"]["steps"] if s.get("id") == "route")
+    run_script = route["run"]
+    assert "tools/ci_shard_plugin.py" in run_script
+    assert "release_pr_light=false" in run_script
+    assert "reuse=false" in run_script
+    assert "reuse_run_id=" in run_script
+    assert "reuse_run_attempt=" in run_script
+
+
+def test_candidate_pytest_invocations_pin_pyproject_config(monkeypatch: pytest.MonkeyPatch):
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    for job_name in ("candidate-shard", "candidate-serial", "candidate-inventory"):
+        pytest_steps = [s for s in wf["jobs"][job_name]["steps"] if "pytest" in s.get("run", "")]
+        assert pytest_steps, job_name
+        for step in pytest_steps:
+            assert "-c pyproject.toml" in step["run"], (job_name, step["run"])
+
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        seen_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="tests/communication/test_a.py::test_ok\n", stderr="")
+
+    monkeypatch.setattr(ci_platform.subprocess, "run", fake_run)
+    ci_platform.collect_node_ids(ROOT)
+    assert seen_cmds[-1][:5] == [sys.executable, "-m", "pytest", "-c", "pyproject.toml"]
+
+    inv = ROOT / "ci/platform_sensitive_tests.txt"
+    monkeypatch.setattr(
+        ci_platform.subprocess,
+        "run",
+        lambda cmd, **_kwargs: (seen_cmds.append(list(cmd)) or SimpleNamespace(
+            returncode=0,
+            stdout="\n".join(
+                line.strip().replace(".", "/") + ".py::test_x"
+                for line in inv.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ) + "\n",
+            stderr="",
+        )),
+    )
+    ci_platform.verify_marker_inventory(inv, repo=ROOT)
+    assert seen_cmds[-1][:5] == [sys.executable, "-m", "pytest", "-c", "pyproject.toml"]
+
+
+def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json
+    from tools import release_evidence
+
+    commit = "2" * 40
+    base = "1" * 40
+    repo_slug = "greatgc-flow/peerhub"
+    plan_data = json.loads((ROOT / "ci/release-shard-plan.json").read_text(encoding="utf-8"))
+    all_jobs: list[str] = [str(plan_data["inventory"]), str(plan_data["aggregate"])]
+    for cell in plan_data["cells"]:
+        all_jobs.extend(str(j) for j in cell.get("shards", []))
+        all_jobs.extend(str(j) for j in cell.get("serial", []))
+        if cell.get("merge"):
+            all_jobs.append(str(cell["merge"]))
+
+    attempt1_jobs = [
+        {
+            "name": name,
+            "run_id": 777,
+            "head_sha": commit,
+            "status": "completed",
+            "conclusion": "failure" if name == "candidate-merge (windows-latest, 3.15)" else "success",
+        }
+        for name in all_jobs
+    ]
+    attempt2_jobs = [
+        {"name": "candidate-merge (windows-latest, 3.15)", "run_id": 777, "head_sha": commit, "status": "completed", "conclusion": "success"},
+    ]
+    api_rows = {
+        f"repos/{repo_slug}/actions/runs/777/attempts/1/jobs": attempt1_jobs,
+        f"repos/{repo_slug}/actions/runs/777/attempts/2/jobs": attempt2_jobs,
+    }
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: api_rows[endpoint])
+    monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: True)
+    monkeypatch.setattr(
+        ci_platform,
+        "_find_reusable_candidate",
+        lambda _repo, _h, root: {"head": commit, "run_id": 777, "attempt": 2, "path": "pre_merge", "reports": {}},
+    )
+    monkeypatch.setattr(ci_platform, "_verify_frozen_candidate", lambda _r, _c, integration_base: None)
+    monkeypatch.setattr(ci_platform, "_head_version", lambda _h, repo: "0.30.6")
+    monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
+
+    for cell, eff_attempt in (("windows-latest-py3.14", "1"), ("windows-latest-py3.15", "2")):
+        name = f"g2-rc-matrix-{cell}"
+        path = tmp_path / f"junit-{name}" / f"{name}.xml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        root = ET.Element("testsuites")
+        suite = ET.SubElement(root, "testsuite", {"name": "pytest", "tests": "1", "failures": "0"})
+        props = ET.SubElement(suite, "properties")
+        for k, v in (
+            ("candidate.source_revision", commit),
+            ("shard.commit", commit),
+            ("shard.run_id", "777"),
+            ("shard.attempt", eff_attempt),
+            ("shard.cell", cell),
+        ):
+            ET.SubElement(props, "property", {"name": k, "value": v})
+        ET.SubElement(suite, "testcase", {"classname": "tests.mod", "name": "test_ok"})
+        ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+    ci_platform.verify_reuse(repo=repo_slug, commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
