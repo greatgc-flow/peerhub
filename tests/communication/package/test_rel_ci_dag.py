@@ -216,10 +216,18 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
     monkeypatch.setenv("PYTEST_ADDOPTS", "-q -m live")
     monkeypatch.setenv("PYTEST_PLUGINS", "_rel005_missing_parent_plugin")
     (tmp_path / "conftest.py").write_text("raise RuntimeError('parent conftest loaded')\n", encoding="utf-8")
+    child_tmp = tmp_path / "child-tmp"
+    child_tmp.mkdir()
     env = {k: v for k, v in pkg_env.clean_env().items() if not k.upper().startswith("PYTEST_")}
-    env.update(PYTHONPATH=str(REPO / "tests"), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    env.update(
+        PYTHONPATH=str(REPO / "tests"),
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        TEMP=str(child_tmp),
+        TMP=str(child_tmp),
+    )
     base = [sys.executable, "-m", "pytest", "-q", "--noconftest", "-p", "no:cacheprovider",
-            "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t), str(marked), str(plain)]
+            "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t),
+            "--basetemp", str(tmp_path / "child-basetemp"), str(marked), str(plain)]
 
     def run(label: str, *options: str):
         report_file = tmp_path / f"{label}.json"
