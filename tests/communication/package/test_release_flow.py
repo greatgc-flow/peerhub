@@ -1386,7 +1386,10 @@ def test_dry_run_executes_nothing(fake, capsys, flags):
     assert not fake.evidence.exists()
     assert not fake.state_path.exists()
     assert not fake.lock_path.exists()
-    assert "Publishing is manual" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    for step in ("freeze", "squash", "prepare", "publish --stage-only", "publish --dispatch-dry-run", "flip"):
+        assert step in output
+    assert "Publishing is manual" not in output
 
 
 def test_ci_first_waits_for_all_jobs_before_starting_live_gate(fake):
@@ -1615,19 +1618,136 @@ def test_select_ci_stops_at_reuse_without_dispatching(monkeypatch, recover):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
     monkeypatch.setattr(release_flow, "version_changed", lambda *a, **k: True)
-    monkeypatch.setattr(flow, "main_pushes", lambda: [{"id": RUN_ID, "run_attempt": 1, "status": "completed",
-                                                       "conclusion": "success"}])
-    monkeypatch.setattr(flow, "ci_run", lambda *a, **k: flow.main_pushes()[0])
-    monkeypatch.setattr(flow, "jobs", lambda *a: {"candidate-reuse": "success", "ci-pass": "success"})
-    ref = {"head": SHA, "run_id": RUN_ID + 1, "attempt": 1, "path": "pre_merge", "reports": {}}
-    monkeypatch.setattr(flow, "reusable_candidate", lambda: ref if recover else None)
-    monkeypatch.setattr(flow, "api", lambda *args: {"head_branch": "rel/1.2.3-ff1"})
+    push = {"id": RUN_ID, "run_attempt": 2, "status": "completed", "conclusion": "success"}
+    source = dict(push, id=RUN_ID + 1, run_attempt=3, head_branch=f"rel/{VERSION}-ff1")
+    monkeypatch.setattr(flow, "main_pushes", lambda: [push])
+    monkeypatch.setattr(flow, "ci_run", lambda run_id, **kwargs: {RUN_ID: push, RUN_ID + 1: source}[run_id])
+    monkeypatch.setattr(flow, "first_parent", lambda: OTHER_SHA)
+    monkeypatch.setattr(release_flow.release_ci, "fetch_push_record",
+                        lambda *args, **kwargs: reuse_push_record() if recover else None)
+    monkeypatch.setattr(release_flow.release_ci, "verify_frozen_candidate", lambda *args, **kwargs: None)
+
+    def jobs(run_id, attempt, *, attempts):
+        attempts.update({"candidate-reuse": attempt, "ci-pass": attempt})
+        return {"candidate-reuse": "success", "ci-pass": "success"}
+
+    monkeypatch.setattr(flow, "jobs", jobs)
     monkeypatch.setattr(flow, "dispatch", lambda: pytest.fail("reuse must never dispatch"))
     if recover:
         assert flow.select_ci(None).ci_run_id == RUN_ID + 1
     else:
         with pytest.raises(release_flow.FlowError, match="reuse"):
             flow.select_ci(None)
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "wrong-job", "stale-attempt"])
+def test_pr_gate_binds_to_the_pull_request_run(monkeypatch, outcome):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    pr = {"number": 23, "state": "open", "head": {"sha": SHA}}
+    freeze = {"head": SHA, "pr": pr["number"]}
+    monkeypatch.setattr(flow, "freeze_path", SimpleNamespace(
+        is_file=lambda: True, read_bytes=lambda: json.dumps(freeze).encode(),
+    ))
+    repository = {"full_name": REPO}
+    pr_run = {"id": RUN_ID, "run_attempt": 2, "event": "pull_request", "head_sha": SHA,
+              "path": ".github/workflows/ci.yml", "pull_requests": [{"number": pr["number"]}],
+              "repository": repository, "head_repository": repository,
+              "status": "completed", "conclusion": "success"}
+    dispatch = dict(pr_run, id=RUN_ID + 1, event="workflow_dispatch")
+    unrelated_pr = dict(pr_run, id=RUN_ID + 2, pull_requests=[{"number": 24}])
+
+    def api(endpoint, *flags):
+        if endpoint.startswith("commits/"):
+            check = {"name": "ci-pass", "app": {"slug": "github-actions"}, "conclusion": "success"}
+            return [{"check_runs": [check] * (2 if outcome == "success" else 1)}]
+        if endpoint == candidate_runs_endpoint(SHA) + "&event=pull_request":
+            return [{"workflow_runs": [unrelated_pr, dispatch, pr_run]}]
+        if endpoint == f"actions/runs/{RUN_ID}/attempts/2/jobs":
+            result = job("ci-pass", "failure" if outcome == "failure" else "success")
+            result["run_id"] = RUN_ID + 1 if outcome == "wrong-job" else RUN_ID
+            return [{"jobs": [result]}]
+        assert endpoint == f"actions/runs/{RUN_ID}"
+        return dict(pr_run, run_attempt=3) if outcome == "stale-attempt" else pr_run
+
+    monkeypatch.setattr(flow, "api", api)
+    if outcome == "success":
+        flow.check_pr(pr, merged=False)
+    else:
+        with pytest.raises(release_flow.FlowError, match="PR .*CI|PR .*ci-pass"):
+            flow.check_pr(pr, merged=False)
+
+
+def reuse_push_record():
+    return {"repository": REPO, "ref": "refs/heads/main", "before": OTHER_SHA, "after": SHA,
+            "run_id": RUN_ID, "attempt": 2, "reuse_run_id": RUN_ID + 1, "reuse_run_attempt": 3}
+
+
+@pytest.mark.parametrize("problem", [None, "missing-source", "wrong-push", "rerun", "earlier-job"])
+def test_adoption_uses_the_verified_reuse_source(monkeypatch, problem):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    push = {"id": RUN_ID, "run_attempt": 2, "event": "push", "status": "completed", "conclusion": "success"}
+    record = reuse_push_record()
+    if problem == "missing-source":
+        record.pop("reuse_run_id")
+    elif problem == "wrong-push":
+        record["attempt"] = 1
+    branch = f"rel/{VERSION}-ff1"
+    repository = {"full_name": REPO}
+    source = {"id": RUN_ID + 1, "run_attempt": 4 if problem == "rerun" else 3,
+              "head_sha": SHA, "head_branch": branch, "event": "workflow_dispatch",
+              "path": ".github/workflows/ci.yml", "status": "completed", "conclusion": "success",
+              "repository": repository, "head_repository": repository}
+    monkeypatch.setattr(flow, "first_parent", lambda: OTHER_SHA)
+    monkeypatch.setattr(flow, "main_pushes", lambda: [push])
+    monkeypatch.setattr(release_flow, "version_changed", lambda *args, **kwargs: True)
+    monkeypatch.setattr(release_flow.release_ci, "verify_frozen_candidate", lambda *args, **kwargs: None)
+
+    def fetch_push_record(repo, run_id, attempt, *, commit):
+        assert (repo, run_id, attempt, commit) == (REPO, RUN_ID, 2, SHA)
+        return record
+
+    def api(endpoint, *flags):
+        if endpoint == f"actions/runs/{RUN_ID}":
+            return dict(push, head_sha=SHA, head_branch="main", path=".github/workflows/ci.yml",
+                        repository=repository, head_repository=repository)
+        assert endpoint == f"actions/runs/{RUN_ID + 1}"
+        return source
+
+    def jobs(run_id, attempt, *, attempts=None):
+        assert (run_id, attempt) == (RUN_ID, 2)
+        if attempts is not None:
+            attempts.update({"candidate-reuse": 1 if problem == "earlier-job" else 2, "ci-pass": 2})
+        return {"candidate-reuse": "success", "ci-pass": "success"}
+
+    monkeypatch.setattr(release_flow.release_ci, "fetch_push_record", fetch_push_record)
+    monkeypatch.setattr(flow, "api", api)
+    monkeypatch.setattr(flow, "jobs", jobs)
+    monkeypatch.setattr(flow, "dispatch", lambda: pytest.fail("reuse must never dispatch"))
+    monkeypatch.setattr(release_flow.release_ci, "find_reusable_candidate",
+                        lambda *args, **kwargs: pytest.fail("adoption must use the verified source"))
+    if problem:
+        with pytest.raises(release_flow.FlowError, match="reuse"):
+            flow.select_ci(None)
+    else:
+        state = flow.select_ci(None)
+        assert (state.ci_run_id, state.initial_ci_attempt, state.candidate_branch) == (RUN_ID + 1, 3, branch)
+
+
+@pytest.mark.parametrize("branch", [f"rel/{VERSION}-ff2", "rel/9.9.9-ff2"])
+def test_ci_run_checks_frozen_branch_version(monkeypatch, branch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    repository = {"full_name": REPO}
+    row = {"id": RUN_ID, "head_branch": branch, "head_sha": SHA, "event": "workflow_dispatch",
+           "path": ".github/workflows/ci.yml", "repository": repository, "head_repository": repository}
+    monkeypatch.setattr(flow, "api", lambda endpoint: row)
+    if branch == f"rel/{VERSION}-ff2":
+        assert flow.ci_run(RUN_ID, branch=branch) == row
+    else:
+        with pytest.raises(release_flow.FlowError, match="identity mismatch"):
+            flow.ci_run(RUN_ID, branch=branch)
 
 
 def test_r17_holds_when_dispatch_races_main(monkeypatch):

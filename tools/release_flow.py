@@ -475,33 +475,33 @@ class ReleaseFlow:
         if not require_ci:
             return
         tested = pr["head"]["sha"]
-        if not merged and self.freeze_path.is_file():
-            freeze = json.loads(self.freeze_path.read_bytes())
-            if freeze.get("head") == self.head and freeze.get("pr") == pr["number"]:
-                self.check_pr_head(tested)
-                return
         endpoint = f"{candidate_runs_endpoint(tested)}&event=pull_request"
         pages = self.api(endpoint, "--paginate", "--slurp")
         runs = sorted((run for page in pages for run in page["workflow_runs"]
                        if run.get("event") == "pull_request" and run.get("head_sha") == tested
                        and run.get("path", "").partition("@")[0] == f".github/workflows/{WORKFLOW}"
                        and any(pull["number"] == pr["number"] for pull in run.get("pull_requests", []))
-                       and (run.get("head_repository") or {}).get("full_name", "").casefold() == self.repo.casefold()),
+                       and all((run.get(key) or {}).get("full_name", "").casefold() == self.repo.casefold()
+                               for key in ("repository", "head_repository"))),
                       key=lambda run: run["id"], reverse=True)
         if not runs or runs[0]["status"] != "completed" or runs[0]["conclusion"] != "success":
             raise FlowError("release PR is missing a green CI attempt")
         run = runs[0]
-        pages = self.api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "--paginate", "--slurp")
+        run_id = positive_id(run.get("id"), "release PR CI run")
+        attempt = positive_id(run.get("run_attempt"), "release PR CI attempt")
+        pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
         checks = [job for page in pages for job in page["jobs"] if job.get("name") == "ci-pass"]
-        if len(checks) != 1 or checks[0].get("conclusion") != "success":
+        if len(checks) != 1:
             raise FlowError("release PR is missing green ci-pass")
-
-    def check_pr_head(self, tested: str) -> None:
-        pages = self.api(f"commits/{tested}/check-runs?check_name=ci-pass&filter=latest", "--paginate", "--slurp")
-        checks = [check for page in pages for check in page["check_runs"]
-                  if check.get("name") == "ci-pass" and check["app"]["slug"] == "github-actions"]
-        if len(checks) != 1 or checks[0].get("conclusion") != "success":
-            raise FlowError("release PR is missing green ci-pass")
+        check = checks[0]
+        if (check.get("run_id") != run_id or check.get("run_attempt", attempt) != attempt
+                or check.get("head_sha") != tested or check.get("status") != "completed"
+                or check.get("conclusion") != "success"):
+            raise FlowError("release PR ci-pass is not green for its CI run and attempt")
+        latest = self.api(f"actions/runs/{run_id}")
+        fields = ("id", "head_sha", "event", "run_attempt", "status", "conclusion")
+        if any(latest.get(field) != run[field] for field in fields):
+            raise FlowError("release PR CI attempt changed while verifying ci-pass")
 
     def prepare(self, proof: dict[str, Any], capture: dict[str, Any], number: int,
                 *, g3_only: bool = False) -> dict[str, Any]:
@@ -708,18 +708,16 @@ class ReleaseFlow:
             return REQUIRED_JOBS
         return release_ci.required_jobs(self.root / release_ci.SHARD_PLAN_REL, version=self.version)
 
-    def ci_run(self, run_id: int, *, event: str | None = None, branch: str = BRANCH) -> dict[str, Any]:
+    def ci_run(self, run_id: int, *, event: str | None = None, branch: str | None = BRANCH) -> dict[str, Any]:
         row = self.api(f"actions/runs/{run_id}")
         if row["head_sha"] != self.head:
             raise FlowError(f"CI run {run_id} head SHA {row['head_sha']} differs from HEAD {self.head}")
         if event is not None and row["event"] != event:
             raise FlowError(f"CI run {run_id} event {row['event']!r}; expected {event}")
-        identity = dict(row, head_branch=BRANCH)
-        if (row["id"] != run_id or row["head_branch"] != branch
+        if (row["id"] != run_id or (branch is not None and row["head_branch"] != branch)
                 or row["path"].partition("@")[0] != f".github/workflows/{WORKFLOW}"
-                or (branch != BRANCH and row["event"] != DISPATCH)
-                or not is_candidate_run(identity, self.repo, self.head)):
-            raise FlowError(f"CI run {run_id} identity mismatch for {self.repo} {WORKFLOW} on {branch}")
+                or not is_candidate_run(row, self.repo, self.head, version=self.version)):
+            raise FlowError(f"CI run {run_id} identity mismatch for {self.repo} {WORKFLOW} on {branch or row['head_branch']}")
         return row
 
     def dispatch_workflow(self, workflow: str, ref: str, *inputs: str) -> int:
@@ -752,25 +750,33 @@ class ReleaseFlow:
                        if row.get("event") == "push" and is_candidate_run(row, self.repo, sha)),
                       key=lambda row: row["id"], reverse=True)
 
-    def reusable_candidate(self) -> release_ci.CandidateRef | None:
-        plan = self.root / release_ci.SHARD_PLAN_REL
-        ref = release_ci.find_reusable_candidate(
-            self.repo, self.head, root=self.root, plan=plan, version=self.version,
-        )
-        if ref is None or ref["path"] != "pre_merge":
-            return None
-        release_ci.verify_frozen_candidate(self.root, ref, integration_base=self.first_parent())
-        return ref
-
-    def adopt_reuse(self, run: dict[str, Any], jobs: dict[str, str]) -> State:
-        if (run["conclusion"] != "success" or jobs["candidate-reuse"] != "success"
-                or jobs.get("ci-pass") != "success"):
+    def adopt_reuse(self, run: dict[str, Any], jobs: dict[str, str], job_attempts: dict[str, int]) -> State:
+        push_id = positive_id(run.get("id"), "main reuse push")
+        attempt = positive_id(run.get("run_attempt"), "main reuse push attempt")
+        if (run["conclusion"] != "success"
+                or any(jobs.get(name) != "success" or job_attempts.get(name) != attempt
+                       for name in ("candidate-reuse", "ci-pass"))):
             raise FlowError("main candidate reuse failed")
-        source = self.reusable_candidate()
-        if source is None:
-            raise FlowError("main candidate reuse source could not be recovered")
-        row = self.api(f"actions/runs/{source['run_id']}")
-        return State(self.head, source["run_id"], initial_ci_attempt=source["attempt"],
+        base = self.first_parent()
+        try:
+            record = release_ci.fetch_push_record(self.repo, push_id, attempt, commit=self.head)
+            release_ci.verify_push_record(record, repo=self.repo, commit=self.head,
+                                          expected_before=base, run_id=push_id, attempt=attempt)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise FlowError(f"main candidate reuse push record is invalid: {exc}") from exc
+        assert record is not None  # verify_push_record rejects missing records
+        source_id = positive_id(record.get("reuse_run_id"), "candidate reuse source run")
+        source_attempt = positive_id(record.get("reuse_run_attempt"), "candidate reuse source attempt")
+        if source_id == push_id:
+            raise FlowError("reuse selected the push as its own source")
+        row = self.ci_run(source_id, event=DISPATCH, branch=None)
+        if (row["run_attempt"] != source_attempt or row["status"] != "completed"
+                or row["conclusion"] != "success"):
+            raise FlowError("candidate reuse source attempt is no longer current and green")
+        source: release_ci.CandidateRef = {"head": self.head, "run_id": source_id, "attempt": source_attempt,
+                                          "path": "pre_merge", "reports": {}}
+        release_ci.verify_frozen_candidate(self.root, source, integration_base=base)
+        return State(self.head, source_id, initial_ci_attempt=source_attempt,
                      candidate_branch=row["head_branch"], candidate_path="pre_merge")
 
     def select_ci(self, explicit_run: int | None) -> State:
@@ -786,9 +792,10 @@ class ReleaseFlow:
                 run = self.ci_run(run_id, event="push")
                 attempt = run["run_attempt"]
                 if run["status"] == "completed":
-                    jobs = self.jobs(run_id, attempt)
+                    job_attempts: dict[str, int] = {}
+                    jobs = self.jobs(run_id, attempt, attempts=job_attempts)
                     if jobs.get("candidate-reuse") not in (None, "skipped"):
-                        return self.adopt_reuse(run, jobs)
+                        return self.adopt_reuse(run, jobs, job_attempts)
                     if not any(jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}):
                         # Ordinary push CI (including runs from before push routing).
                         continue
@@ -850,9 +857,7 @@ class ReleaseFlow:
                 job_attempts: dict[str, int] = {}
                 jobs = self.jobs(run_id, attempt, attempts=job_attempts)
                 if row["event"] == "push" and jobs.get("candidate-reuse") not in (None, "skipped"):
-                    source = self.adopt_reuse(row, jobs)
-                    if source.ci_run_id == run_id:
-                        raise FlowError("reuse selected the push as its own source")
+                    source = self.adopt_reuse(row, jobs, job_attempts)
                     state.ci_run_id = source.ci_run_id
                     state.initial_ci_attempt = source.initial_ci_attempt
                     state.candidate_branch = source.candidate_branch
@@ -1522,16 +1527,22 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     if args.command == "run" and args.ci_run_id is not None and (args.ci_run_id < 1 or args.resume):
         command.error("--ci-run-id must be positive and cannot be combined with --resume")
     if args.command == "run" and args.dry_run:
-        print(f"1. Fetch origin and preflight v{args.version} on clean origin/{BRANCH}.")
+        print(f"1. Fetch origin and verify a clean checkout for v{args.version}.")
+        print("2. For the fast-forward path, use freeze and prepare on the exact PR head. "
+              "On the ordinary path, squash and run prepare again on the merged SHA.")
         if args.resume:
-            print("2. Validate the recorded SHA, CI run, and completed live evidence hashes.")
-            print("3. Wait for the recorded CI matrix and run any remaining live stages.")
+            print("3. Validate the recorded SHA, candidate CI attempt and completed live evidence hashes. "
+                  "Wait for CI and finish any remaining live stages.")
         else:
-            print(f"2. Bind CI run {args.ci_run_id} to HEAD." if args.ci_run_id is not None else
-                  f"2. Reuse the main-push candidate matrix or dispatch {WORKFLOW} with full_matrix=true on HEAD.")
-            print("3. Wait for green CI, then run the live gate."
-                  if args.ci_first else "3. Wait for CI while the local live gate runs.")
-        print("4. Prepare and verify the draft. Publishing is manual.")
+            print(f"3. Bind main CI run {args.ci_run_id} to HEAD." if args.ci_run_id is not None else
+                  "3. Run candidate CI on the frozen branch or select exact-SHA evidence on main. "
+                  "Dispatch on main only for the unchanged-version recovery path when needed.")
+            print("   Wait for green CI, then run the opted-in live gate." if args.ci_first
+                  else "   Wait for CI while the opted-in local live gate runs.")
+        print("4. Fast-forward the verified frozen head when applicable, then prepare and verify the draft.")
+        print("5. Use publish --stage-only to stage and verify the receipt. "
+              "Use publish --dispatch-dry-run to start the hosted dry run.")
+        print("6. After the hosted dry run and exact-SHA main push are green, use publish to flip the draft once by ID.")
         return 0
     flow = ReleaseFlow(args.version, root, runner, sleep, clock)
     try:
