@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from peerhub.cli.app import main
-from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
+from peerhub.cli.store_select import DEFAULT_DB_PATH, StoreSelection, select_store
 from peerhub.extensions.adapters.profiles import dispatch_exclusions, profile_config_paths
 
 
@@ -93,3 +93,27 @@ def test_batch_new_workspace_inherits_main_worktree_timeout(tmp_path, monkeypatc
     missing = checkout / "missing"
     selection = select_store(DEFAULT_DB_PATH, use_env=False, workspace_root=missing, allow_process=False)
     assert selection.source == "default" and selection.path == str(missing / DEFAULT_DB_PATH)
+
+
+def test_store_select_allow_process_missing_workspace_root(tmp_path):
+    import subprocess
+
+    main_repo = tmp_path / "main"
+    checkout = tmp_path / "linked"
+    main_repo.mkdir()
+    subprocess.run(["git", "init"], cwd=main_repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=main_repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=main_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "init"], cwd=main_repo, check=True, capture_output=True)
+    subprocess.run(["git", "worktree", "add", str(checkout)], cwd=main_repo, check=True, capture_output=True)
+
+    config = main_repo / ".peerhub" / "config" / "models.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[ask_timeouts.review]\ntotal_seconds = 900\n", encoding="utf-8")
+    (main_repo / DEFAULT_DB_PATH).touch()
+
+    missing = checkout / "missing"
+    assert profile_config_paths(missing)[1] == ("workspace", config)
+    assert select_store(DEFAULT_DB_PATH, use_env=False, workspace_root=missing, allow_process=True) == StoreSelection(
+        str((missing / DEFAULT_DB_PATH).resolve()), "default"
+    )
