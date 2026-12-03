@@ -1,5 +1,6 @@
 import json
 import tomllib
+from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
 
@@ -8,6 +9,15 @@ import pytest
 from peerhub.cli.app import main
 
 PACKAGED = tomllib.loads(resources.files("peerhub.config_data").joinpath("model-defaults.toml").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def _reset_profile_stats_state() -> Iterator[None]:
+    from peerhub.extensions import profile_stats
+
+    profile_stats.catalog_failures.clear()
+    yield
+    profile_stats.catalog_failures.clear()
 
 
 def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence():
@@ -174,6 +184,22 @@ def test_agy_models_catalog_reads_rows_agy_prints_on_stderr(monkeypatch):
     monkeypatch.setattr(profile_stats.subprocess, "run",
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", AGY_MODELS_OUTPUT))
     assert "gemini-4-neon-low" in profile_stats.installed_models("ag", Path(".")) and not profile_stats.catalog_failures
+
+
+def test_cx_catalog_failure_before_agy_check(monkeypatch):
+    import subprocess
+
+    from peerhub.extensions import profile_stats
+
+    monkeypatch.setattr(profile_stats, "real_command", lambda *_: ["fake"])
+    monkeypatch.setattr(profile_stats.subprocess, "run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, '{"models": []}', ""))
+    assert profile_stats.installed_models("cx", Path(".")) is None
+    assert profile_stats.catalog_failures == {"cx": "no model rows"}
+
+
+def test_catalog_failures_do_not_leak_between_tests(monkeypatch):
+    test_agy_models_catalog_reads_rows_agy_prints_on_stderr(monkeypatch)
 
 
 @pytest.mark.parametrize("outcome,reason", [

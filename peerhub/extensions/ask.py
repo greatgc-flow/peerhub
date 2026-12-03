@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
 
-from peerhub._model_config import (STORAGE_SETTLEMENT_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
+from peerhub._model_config import (STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
                                    positive_seconds, read_timeout_policy, resolve_ask_timeouts, timeout_policy_payload)
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
@@ -28,7 +28,8 @@ from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, reap_dea
 from peerhub.extensions.bridge_sessions import normalize_session_selector
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTarget
 from peerhub.extensions.caller import detect_caller
-from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError
+from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
+                                            read_snapshot)
 from peerhub.core.models import Peer, Stream, json_digest, utc_now_iso
 from peerhub.core.connection import finish_storage_admission, storage_timeout, storage_wait, storage_wait_budget
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
@@ -352,11 +353,12 @@ def _evidence_detail(detail: str | None) -> dict[str, Any]:
 def _runtime_timeout(detail: str | None) -> dict[str, object]:
     row = _evidence_detail(detail)
     payload: list[object] = row["payload"] if isinstance(row.get("payload"), list) else []
+    raw_limit = row["limit_seconds"] if "limit_seconds" in row else (payload[0] if payload else None)
     try:
-        limit = positive_seconds(row.get("limit_seconds"), "limit_seconds")
+        limit = positive_seconds(raw_limit, "limit_seconds")
     except ValueError:
         limit = None
-    confirmation = row.get("termination_confirmed", payload[1] if len(payload) > 1 else None)
+    confirmation = row["termination_confirmed"] if "termination_confirmed" in row else (payload[1] if len(payload) > 1 else None)
     kind = row.get("timeout_kind")
     return {"kind": kind if kind in ("total", "silence") else None, "limit_seconds": limit,
             "termination_confirmed": confirmation if isinstance(confirmation, bool) else None}
@@ -461,7 +463,7 @@ def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, 
         budget = stream_budget(workspace)
     except (OSError, ValueError):
         budget = DEFAULT_STREAM_BUDGET
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+    with read_snapshot(db) as conn:
         turns = reuse_count(conn, handle)
     if turns is not None and turns >= budget:
         result["stream_budget"] = {"resumed_turns": turns, "turn_budget": budget}
@@ -533,7 +535,7 @@ def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> No
         result["scope_breach"] = workspace_changes.scope_breach(result["workspace_changes"], expect_paths)
 
 
-@storage_wait_budget(STORAGE_SETTLEMENT_SECONDS)
+@storage_wait_budget(STORAGE_ADMISSION_SECONDS)
 def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None = None,
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
         model: str | None = None, effort: str | None = None, timeout_s: TotalInput = UNSET,
@@ -958,8 +960,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 result["workspace_changes"] = workspace_changes.changes(
                     before, workspace_changes.snapshot(cast(str | Path, execution_workspace)))
         if result.get("delivery_id") is not None:
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-                conn.row_factory = sqlite3.Row
+            with read_snapshot(db) as conn:
                 delivered = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result["delivery_id"],)).fetchone()
                 if delivered is not None and delivered["acked"] and delivered["result_json"] and delivered["certainty"] in ("NOT_STARTED", "STARTED", "TERMINAL"):
                     result.update(_read_delivery_result(conn, delivered, peer_id, kind))
@@ -983,7 +984,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 if k in result["detail"] and k not in result:
                     result[k] = result["detail"][k]
         response_id = result.get("response_record_id")
-        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        with read_snapshot(db) as conn:
             row = conn.execute("SELECT body_json, metadata_json FROM records WHERE record_id=?", (response_id,)).fetchone()
         result.update(request_id=rid, stream_id=sid, peer_id=peer_id,
                       requested_record_id=rec.record_id, response=json.loads(row[0]) if row else None)

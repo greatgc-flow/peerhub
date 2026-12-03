@@ -12,7 +12,9 @@ from peerhub.core import load_limits
 
 
 def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
-    if os.environ.get("PEERHUB_CI_SERIAL_TIMING") != "1" or not is_xdist_worker(session):
+    if os.environ.get("PEERHUB_CI_SERIAL_TIMING") != "1":
+        return
+    if not (is_xdist_worker(session) or os.environ.get("PEERHUB_SHARD_INDEX") or os.environ.get("PEERHUB_CI_EXCLUDE_SERIAL_TIMING") == "1"):
         return
     timing = [item for item in items if item.get_closest_marker("serial_timing") is not None]
     if timing:

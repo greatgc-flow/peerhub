@@ -1,5 +1,7 @@
 # 0.30.4 release path TDD plan
 
+> Superseded for the cut line, lanes and release order by [the 0.30.5 plan](release-path-0.30.5.md), which also amends the lane contracts below.
+
 Implement the approved [release workflow](../release-workflow.md) at
 `888f5efb` in separate worktrees. Write the listed tests first and confirm
 red. Stub collaborators only in tests. Production fails closed on missing proof.

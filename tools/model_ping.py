@@ -275,7 +275,8 @@ def probe(peer: str, profile: str | None, model: str, effort: str | None, *,
             if identity and executable_fingerprint(command, env) != identity:
                 outcome, cause = "mismatch", "CLI executable changed during the probe"
             elif outcome in {"pass", "pending-quota"} and (identity is None or version is None):
-                outcome, cause = "fail", "NO EVIDENCE of CLI identity or version"
+                missing = "NO EVIDENCE of CLI identity or version"
+                outcome, cause = "fail", f"{missing}; {cause}" if cause else missing
     except subprocess.TimeoutExpired:
         outcome, cause = "timeout", "CLI version probe timed out"
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:

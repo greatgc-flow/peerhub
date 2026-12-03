@@ -246,7 +246,7 @@ def _verify(plan: dict[str, Any], evidence: Path) -> dict[str, dict[str, str]]:
     _check_plan(plan)
     approval = plan["approval"]
     if approval["shadowed"]:
-        raise ValueError("workspace shadows a proposed global field")
+        raise ValueError(f"workspace {approval['paths']['workspace']} shadows a proposed global field")
     bindings = _bindings(plan)
     workspace = Path(approval["workspace"])
     _, _, layers = _context(workspace)
@@ -340,10 +340,10 @@ def _rollback(plan: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
     layer = layers[scope]
     receipts = layer.get(RECEIPTS, {})
     affected = approval["effective"]
-    verified = plan.get("verified", {})
+    verified = plan.get("verified")
     owned = {
         name for name in affected
-        if isinstance(receipts, dict) and isinstance(receipt := receipts.get(name), dict)
+        if isinstance(receipts, dict) and isinstance(verified, dict) and isinstance(receipt := receipts.get(name), dict)
         and receipt == verified.get(name) and receipt.get("revision") == plan["revision"]
     }
     if dry_run and not owned and revisions == approval["base"]:

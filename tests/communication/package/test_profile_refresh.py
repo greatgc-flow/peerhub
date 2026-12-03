@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -292,3 +293,26 @@ def test_apply_and_rollback_dry_run_do_not_write_overlay(tmp_path, monkeypatch, 
         diff = json.loads(capsys.readouterr().out)["effective"]["cx.effort"]
         assert diff["after" if action == "apply" else "before"]["fields"]["model"]["value"] == "new-example"
     assert not overlay.exists() and not evidence.exists()
+
+
+def test_shadowed_noop_names_workspace_file(example):
+    paths, files = example
+    files[paths["global"]] += b'[profiles."cx.effort"]\nmodel="global-example"\n'
+    files[paths["workspace"]] = b'[profiles."cx.effort"]\nmodel="workspace-example"\n'
+    plan = _plan("global", {"cx.effort": {"model": "global-example"}})
+    with pytest.raises(ValueError, match=re.escape(str(paths["workspace"]))):
+        profile_refresh._verify(plan, Path("unused.json"))
+
+
+def test_null_verified_rollback_is_conflict(example, monkeypatch):
+    paths, files = example
+    path = paths["global"]
+    plan = _plan("global", {"cx.effort": {"model": "new-example"}})
+    _fake_probes(monkeypatch)
+    plan["verified"] = profile_refresh._verify(plan, Path("unused.json"))
+    profile_refresh._apply(plan, Path("unused.json"))
+    before = files[path]
+    plan["verified"] = None
+    with pytest.raises(ValueError, match="rollback conflict"):
+        profile_refresh._rollback(plan, dry_run=False)
+    assert files[path] == before

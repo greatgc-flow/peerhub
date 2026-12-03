@@ -6,14 +6,16 @@ pyright. Candidate CI runs on the merged SHA, the lead walks through the CLI by
 eye, and draft publication is manual. Follow the [profile checklist and refresh
 recipe](model-profiles/README.md#refresh-from-installed-clis) for profile changes.
 
-**Target procedure for 0.30.4.** Release tiers and
+**Procedure since 0.30.5** (cut line, lanes and corrections: [the 0.30.5 plan](design/release-path-0.30.5.md)). Release tiers and
 `release_flow prepare → run → publish` follow the owner-approved decisions in
 #562. The supported matrix is Windows with Python 3.14 and 3.15, shipped in
 0.30.3 (#542, restoration tracked in #541). The lead owns Git writes and the
 release. Peers implement in their worktrees or review a fixed diff.
 
-The 0.30.4 cut takes the post-merge path because it changes `ci.yml`. Its
-candidate must pass the version-gated legacy full suite alongside sharding.
+The 0.30.5 cut takes the post-merge path because it changes the release controls. Its
+candidate must pass the version-gated legacy full suite alongside sharding. A hold (failed test,
+corrupt artifact, invalid receipt, failed reuse verification, unresolved review defect) never
+switches paths; the ordinary path is used only when pre-merge eligibility cannot be established.
 
 ## 1. Tracks
 
@@ -67,9 +69,9 @@ ship, split or defer decision for each.
    fast-forward, without a ruleset bypass. Record the PR check's SHA and the
    resulting ref SHA. A check on a synthetic PR merge SHA cannot satisfy this
    design. Keep the post-merge path if the dry run cannot prove the update.
-   Run the timing spike with six parallel shards per Windows Python cell as a
-   starting point. The 37.7-minute candidate baseline divided by six is roughly
-   6.3 minutes before accounting for setup, queues, imbalance and serial checks.
+   Step 0 measured six shards per cell at about 8.5 minutes balanced (#562), so
+   candidates run eight shards per cell, balanced by committed JUnit weights
+   (`python -m tools.ci_platform shard-weights`).
    Measure the entire candidate run, including the two cells, shard JUnit
    verification and the Python 3.14 checks. Adjust the split using measured
    timings. If the spike cannot reach 6–8 minutes, re-baseline the target with
@@ -193,10 +195,10 @@ artifacts `junit-g2-rc-matrix-windows-latest-py3.14` and
 verification. `tools/release_ci.py` expands `REQUIRED_JOBS` from the
 candidate's protected `ci/release-shard-plan.json`. Require all shards,
 serial jobs, the dedicated Python 3.14 inventory job, both cell verification
-and merge jobs, and `ci-pass`. Gate legacy jobs on candidate version 0.30.4.
+and merge jobs, and `ci-pass`. Gate legacy jobs on candidate version 0.30.5; they upload distinct `junit-legacy-*` artifacts.
 In step 4 of the next cut, remove the gated `Run full deterministic suite`
 step and its jobs from `.github/workflows/ci.yml` and their entries from
-the plan. Hosted reruns of 0.30.4 still use that cut's plan.
+the plan. Hosted reruns of 0.30.5 still use that cut's plan.
 `retry_is_safe` uses that same plan. Allow one failed-only retry for a
 cancelled shard with only dependent jobs blocked and all other jobs healthy.
 Retain successful reports from earlier attempts only within the same run,
@@ -280,7 +282,7 @@ the diff digest against Git and verifies the classification digest and
 recorded labels against preparation evidence. Run the classifier from the
 classification-base tag and require `floor_tier(diff, labels) <= receipt.tier`
 using those verified labels. Changes to the classifier or its rules force
-Tier 3. For the 0.30.4 bootstrap, the 0.30.3 base predates the classifier,
+Tier 3. For the 0.30.5 bootstrap, the 0.30.4 base predates the classifier,
 so the hosted gate sets the floor to Tier 3 directly. An absent base
 classifier blocks later cuts.
 
@@ -369,18 +371,18 @@ Preserve frozen owner rows and the exact-SHA evidence policy.
 | Profile renderer with `--check` | `R-profile-derived-views` — Packaged resolution matches the approved effective matrix and generated views reproduce the cited evidence. | Reject a different catalog-valid model, a hand-edited generated row, replayed evidence and a moved alias target. | 0.30.3 | `shipped (0.30.3)` |
 | CI and package support (#542) | `R-release-platform` — Supported interpreters, candidate source cells and built-distribution cells agree on Windows with Python 3.14 and 3.15. | Compare package support declarations, CI cell sets, required jobs and evidence verifier expectations. Reject either missing cell. | 0.30.3 | `shipped (0.30.3)` |
 | Windows PR routing | `R-ci-prose-doc-tests` — Prose-only PRs install dependencies and run Windows pytest modules discovered from repository docs references. | Pin prose routing, installation before execution, docs test discovery and the full-suite route for non-prose. See the [registry](requirements.md). | 0.30.3 | `shipped (0.30.3)` |
-| Shared classifier | `R-release-tier` — Preparation derives track, tier and checks from the cumulative diff and risk labels and records main CI health. Classifier changes force Tier 3. | Cover renames, deletions, README metadata, mixed and unknown paths, pinned tests and an attempted lower label. Select the preceding published tag by history, excluding the current tag. Red or unknown main CI preserves tier-local checks and the full candidate matrix. | 0.30.4 | `planned` |
-| `release_flow prepare` and CLI capture | `R-release-prepare` — Integration requires current local checks, applicable CLI approval, PR CI and two qualifying independent reviews for the release head. | Reject a missing variant, traceback, stale approval, same-family reviews, a below-bar mean or an unresolved defect. | 0.30.4 | `planned` |
-| Profile promotion check in `prepare` | `R-profile-promotion` — Tier 1 data promotion verifies the approved effective delta in a clean packaged configuration and requires the normal review and exact-SHA gates. | Reject a personal overlay masking a bad default, a mixed code/data diff claiming the Tier 1 data criterion, a missing Windows cell and a stale receipt. | 0.30.4 | `planned` |
-| Release PR routing | `R-ci-release-pr-light` — Amends `R-ci-prose-doc-tests` and `R-ci-checked-docs`. Only a version-changing PR to `main` with a current freeze uses the head SHA and smoke/oracle route. Ordinary PR checks use `github.sha`. | Reject a synthetic light checkout or failed lane. Missing freeze, changed head or changed base selects ordinary CI. Cover ordinary prose, checked docs and code. | 0.30.4 | `planned` |
-| Candidate CI and `release_flow run` | `R-release-candidate` — CI installs with uv and uses the frozen or squash-merged SHA. Disjoint shard and serial reports must cover independent per-cell collection, including parametrized IDs. Require the Python 3.14 inventory job with pyright, `verify-marker-inventory`, inventory execution and `verify-junit`. | Drop a parametrized case and reject the reports. Reject missing, duplicate or unexpected cases, missing jobs, stale attempts, either pyright or marker verification failing, and skip/xfail in the inventory. Pin job mapping, artifact merge, safe retry and G3 prerequisites. | 0.30.4 | `planned` |
-| Pre-merge workflow trust | `R-release-trusted-workflow` — Verify protected bytes and the integration parent before accepting branch evidence. Hosted checks use the base-tag classifier, candidate plan and fetched-main verifier. Unproved equality requires post-merge evidence. | Fail on undeclared control inputs, shallow history, absent base, protected renames, unequal bytes or wrong ancestry. In a skew test, advance main to a different classifier and plan. Assert the base-tag classifier and candidate jobs still apply while the verifier runs from fetched main. | 0.30.4 | `planned` |
-| Exact-SHA integration | `R-release-fast-forward` — Advance by plain fast-forward after exact-head PR and candidate checks. Close obsolete PRs, cancel both CI runs and log squash fallback after two base moves. | Step 0 proves the protected update. Simulate two moves and confirm new branches, cancellation and rejection of stale evidence. A UI merge abandons the draft and requires fresh preparation. | 0.30.4 | `planned` |
-| Candidate reuse on main push | `R-ci-candidate-reuse` — `reuse=true` on verified exact-SHA evidence routes push CI to health verification. Reuse runs never qualify as candidate runs. `select_ci` stops at reuse and adopts the original candidate or holds. | Assert candidate selection excludes reuse runs and `select_ci` dispatches no second matrix. Wrong-SHA or absent evidence routes a version-changing push to post-merge CI. Failed reuse makes main CI red. | 0.30.4 | `planned` |
-| Unchanged-version candidate dispatch | Replacement text for [R17](requirements.md) (line 47) — On an unchanged-version main push without verified candidate evidence, dispatch the full matrix only for the exact SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Keep `test_dispatches_full_matrix_for_non_candidate_push`. Pin absent evidence, a moved tip and a dispatch race. | 0.30.4 | `planned` |
-| Publish ancestry check | `R-release-on-main` — Hosted Publish fetches full history and requires the exact candidate on the first-parent history of `origin/main` before selecting CI evidence. Both push and dispatch evidence must come from `main`. | Accept a first-parent SHA after main advances. Reject off-main SHAs including merged side-branch commits, shallow history, a missing `origin/main`, and dispatch evidence from another branch. | 0.30.4 | `shipped (0.30.4)` |
-| `release_flow publish` and closeout | `R-release-close` — Verify one receipt before flipping. Hold on an already failed exact-SHA main push without waiting for an active one. Hosted publication verifies receipt, Git diff, label-aware floor, candidate provenance and artifact evidence. Retry the original hosted event. | Simulate interrupted receipt upload or flip and duplicate assets. Reject diff, label or integration-base mismatches and a tier below the floor. An already failed push blocks the flip. An active push adds no wait. Replay duplicate events and require no second upload for matching PyPI files. | 0.30.4 | `planned` |
-| Release timing records | `R-release-timing` — The flow records stage and attempt timestamps, outcomes and retry provenance for timing reports. | Verify queue and execution intervals and ensure overlapping checks contribute only elapsed wall time to totals. | 0.30.4 | `planned` |
+| Shared classifier | `R-release-tier` — Preparation derives track, tier and checks from the cumulative diff and risk labels and records main CI health. Classifier changes force Tier 3. | Cover renames, deletions, README metadata, mixed and unknown paths, pinned tests and an attempted lower label. Select the preceding published tag by history, excluding the current tag. Red or unknown main CI preserves tier-local checks and the full candidate matrix. | 0.30.5 | `shipped` |
+| `release_flow prepare` and CLI capture | `R-release-prepare` — Integration requires current local checks, applicable CLI approval, PR CI and two qualifying independent reviews for the release head. | Reject a missing variant, traceback, stale approval, same-family reviews, a below-bar mean or an unresolved defect. | 0.30.5 | `shipped` |
+| Profile promotion check in `prepare` | `R-profile-promotion` — Tier 1 data promotion verifies the approved effective delta in a clean packaged configuration and requires the normal review and exact-SHA gates. | Reject a personal overlay masking a bad default, a mixed code/data diff claiming the Tier 1 data criterion, a missing Windows cell and a stale receipt. | 0.30.5 | `shipped` |
+| Release PR routing | `R-ci-release-pr-light` — Amends `R-ci-prose-doc-tests` and `R-ci-checked-docs`. Only a version-changing PR to `main` with a current freeze uses the head SHA and smoke/oracle route. Ordinary PR checks use `github.sha`. | Reject a synthetic light checkout or failed lane. Missing freeze, changed head or changed base selects ordinary CI. Cover ordinary prose, checked docs and code. | 0.30.5 | `shipped` |
+| Candidate CI and `release_flow run` | `R-release-candidate` — CI installs with uv and uses the frozen or squash-merged SHA. Disjoint shard and serial reports must cover independent per-cell collection, including parametrized IDs. Require the Python 3.14 inventory job with pyright, `verify-marker-inventory`, inventory execution and `verify-junit`. | Drop a parametrized case and reject the reports. Reject missing, duplicate or unexpected cases, missing jobs, stale attempts, either pyright or marker verification failing, and skip/xfail in the inventory. Pin job mapping, artifact merge, safe retry and G3 prerequisites. | 0.30.5 | `shipped` |
+| Pre-merge workflow trust | `R-release-trusted-workflow` — Verify protected bytes and the integration parent before accepting branch evidence. Hosted checks use the base-tag classifier, candidate plan and fetched-main verifier. Unproved equality requires post-merge evidence. | Fail on undeclared control inputs, shallow history, absent base, protected renames, unequal bytes or wrong ancestry. In a skew test, advance main to a different classifier and plan. Assert the base-tag classifier and candidate jobs still apply while the verifier runs from fetched main. | 0.30.5 | `shipped` |
+| Exact-SHA integration | `R-release-fast-forward` — Advance by plain fast-forward after exact-head PR and candidate checks. Close obsolete PRs, cancel both CI runs and log squash fallback after two base moves. | Step 0 proves the protected update. Simulate two moves and confirm new branches, cancellation and rejection of stale evidence. A UI merge abandons the draft and requires fresh preparation. | 0.30.5 | `shipped` |
+| Candidate reuse on main push | `R-ci-candidate-reuse` — `reuse=true` on verified exact-SHA evidence routes push CI to health verification. Reuse runs never qualify as candidate runs. `select_ci` stops at reuse and adopts the original candidate or holds. | Assert candidate selection excludes reuse runs and `select_ci` dispatches no second matrix. Wrong-SHA or absent evidence routes a version-changing push to post-merge CI. Failed reuse makes main CI red. | 0.30.5 | `shipped` |
+| Unchanged-version candidate dispatch | Replacement text for [R17](requirements.md) — On an unchanged-version main push without verified candidate evidence, dispatch the full matrix only for the exact SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Keep `test_dispatches_full_matrix_for_non_candidate_push`. Pin absent evidence, a moved tip and a dispatch race. | 0.30.5 | `shipped` |
+| Publish ancestry check | `R-release-on-main` — Hosted Publish fetches full history and requires the exact candidate on the first-parent history of `origin/main` before selecting CI evidence. Evidence comes from `main`, or from a dispatch on the frozen branch at the exact head (0.30.5). | Accept a first-parent SHA after main advances. Reject off-main SHAs including merged side-branch commits, shallow history, a missing `origin/main`, and dispatch evidence from another branch. | 0.30.4 | `shipped (0.30.4)` |
+| `release_flow publish` and closeout | `R-release-close` — Verify one receipt before flipping. Require a completed green exact-SHA main push; an active or failed one holds. Hosted publication verifies receipt, Git diff, label-aware floor, candidate provenance and artifact evidence. Retry the original hosted event. | Simulate interrupted receipt upload or flip and duplicate assets. Reject diff, label or integration-base mismatches and a tier below the floor. An already failed push blocks the flip. Replay duplicate events and require no second upload for matching PyPI files. | 0.30.5 | `shipped` |
+| Release timing records | `R-release-timing` — The flow records stage and attempt timestamps, outcomes and retry provenance for timing reports. | Verify queue and execution intervals and ensure overlapping checks contribute only elapsed wall time to totals. | 0.30.5 | `shipped` |
 
 ## 7. Measurement
 
@@ -391,6 +393,11 @@ Measure shard setup, queue pressure, imbalance, evidence aggregation and serial
 work in the step 0 spike and in subsequent candidate runs. Keep review wait,
 runner queue, active execution, quota delays and rework visible. Record failed
 and retried attempts.
+
+Watch hosted runs with `gh run watch --interval 60` (or one `gh run view` per
+check). The default three-second poll of a 40-minute full matrix, run beside
+other API reads, spent the 5,000-request hourly REST budget during the 0.30.5
+spikes, and every release step that reads the Actions API then fails.
 
 Report sample counts and p50/p95 by tier for frozen head to PyPI and intake to
 close. Track post-merge fallback releases separately. For Tier 0 report intake

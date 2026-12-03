@@ -435,24 +435,129 @@ def test_legacy_timeout_and_missing_policy_are_unknown(tmp_path, monkeypatch):
         detail.pop("timeout_policy", None)
         return mark(self, token, delivery_id, **detail)
 
+    cases = [
+        ("legacy_pair", {"payload": [17, False]}, {"kind": None, "limit_seconds": 17, "termination_confirmed": False}, "runtime_timeout"),
+        ("missing_payload", {}, {"kind": None, "limit_seconds": None, "termination_confirmed": None}, "no_terminal"),
+        ("truncated_payload", {"payload": [17]}, {"kind": None, "limit_seconds": 17, "termination_confirmed": None}, "runtime_timeout"),
+        ("malformed_values", {"payload": ["bad", "no"]}, {"kind": None, "limit_seconds": None, "termination_confirmed": None}, "no"),
+        ("malformed_bool_and_int", {"payload": [True, 1]}, {"kind": None, "limit_seconds": None, "termination_confirmed": None}, "runtime_timeout"),
+        ("malformed_nonlist", {"payload": "not-a-list"}, {"kind": None, "limit_seconds": None, "termination_confirmed": None}, "runtime_timeout"),
+        ("independent_limit", {"payload": [17, "bad"]}, {"kind": None, "limit_seconds": 17, "termination_confirmed": None}, "bad"),
+        ("independent_confirm", {"payload": [0, True]}, {"kind": None, "limit_seconds": None, "termination_confirmed": True}, "runtime_timeout"),
+        ("named_preferred", {"timeout_kind": "silence", "limit_seconds": 25, "termination_confirmed": True, "payload": [17, False]},
+         {"kind": "silence", "limit_seconds": 25, "termination_confirmed": True}, "runtime_timeout"),
+    ]
+    current_detail: dict[str, object] = {}
+
     def older_note(self, token, delivery_id, kind, certainty=None, **detail):
         if kind == "runtime_timeout":
-            detail = {"payload": [17, False]}
+            detail = dict(current_detail)
         elif kind == "no_terminal":
             detail.pop("error", None)
         return note(self, token, delivery_id, kind, certainty, **detail)
 
     monkeypatch.setattr(Bridge, "_mark_invocation", older_mark)
     monkeypatch.setattr(Bridge, "_note", older_note)
+    for stream, detail, expected, expected_cause in cases:
+        current_detail = detail
+        runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 17, False))
+        scope = dict(stream_id=stream, request_id="one", runtime=runtime)
+        first = ask(db, "worker", "Question", **scope)
+        replay = ask(db, "worker", "Question", **scope)
+        for result in (first, replay):
+            assert result["timeout_policy"] == policy.read_timeout_policy(None)
+        assert first["timeout_event"] == expected
+        assert replay["blocked_by"]["timeout_event"] == expected
+        assert replay["blocked_by"]["cause"] == expected_cause
+
+
+def test_settlement_busy_timeout_is_pinned(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from peerhub.extensions import ask as ask_module
+    from peerhub.extensions.bridge_claims import read_snapshot
+
+    assert policy.STORAGE_ADMISSION_SECONDS == 60
+    assert not hasattr(policy, "STORAGE_SETTLEMENT_SECONDS")
+    assert ask_module.read_snapshot is read_snapshot
+
+    db = tmp_path / "core.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)")
+    with read_snapshot(db) as conn:
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
+
+
+@pytest.mark.parametrize("write_kind", ["no_terminal", "mark_lost", "release"])
+def test_each_settlement_write_survives_writer_lock(tmp_path, monkeypatch, write_kind):
+    import sqlite3
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Event
+
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_claims import ClaimStore
+
+    db = tmp_path / "core.db"
+    locked, released = Event(), Event()
+
+    def hold_lock():
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            locked.set()
+            time.sleep(0.2)
+            conn.commit()
+        released.set()
+
+    def run_under_lock(fn, *args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(hold_lock)
+            assert locked.wait(5)
+            started = time.monotonic()
+            out = fn(*args, **kwargs)
+            assert released.is_set()
+            assert time.monotonic() - started >= 0.12
+            pending.result()
+            return out
+
+    if write_kind == "no_terminal":
+        orig_note = Bridge._note
+
+        def wrap_note(self, token, delivery_id, kind, certainty=None, **detail):
+            if kind == "no_terminal":
+                return run_under_lock(orig_note, self, token, delivery_id, kind, certainty, **detail)
+            return orig_note(self, token, delivery_id, kind, certainty, **detail)
+
+        monkeypatch.setattr(Bridge, "_note", wrap_note)
+    elif write_kind == "mark_lost":
+        orig_lost = Bridge._mark_lost
+
+        def wrap_lost(self, token, reason):
+            return run_under_lock(orig_lost, self, token, reason)
+
+        monkeypatch.setattr(Bridge, "_mark_lost", wrap_lost)
+    else:
+        orig_release = ClaimStore.release
+
+        def wrap_release(self, token):
+            return run_under_lock(orig_release, self, token)
+
+        monkeypatch.setattr(ClaimStore, "release", wrap_release)
+
     runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 17, False))
-    scope = dict(stream_id="lane", request_id="one", runtime=runtime)
-    first = ask(db, "worker", "Question", **scope)
-    replay = ask(db, "worker", "Question", **scope)
-    for result in (first, replay):
-        assert result["timeout_policy"] == policy.read_timeout_policy(None)
-    assert first["timeout_event"] == {"kind": None, "limit_seconds": None, "termination_confirmed": False}
-    assert replay["blocked_by"]["timeout_event"] == first["timeout_event"]
-    assert replay["blocked_by"]["cause"] == "runtime_timeout"
+    runtime.runtime_kind = "cx"
+    result = ask(db, "worker", "Question", stream_id="lane", request_id="one", runtime=runtime)
+    assert result["status"] == "uncertain" and result["certainty"] == "STARTED"
+    assert released.is_set()
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM bridge_evidence WHERE kind='runtime_timeout'").fetchone() == (1,)
+        assert conn.execute("SELECT COUNT(*) FROM bridge_evidence WHERE kind='no_terminal'").fetchone() == (1,)
+        claim_row = conn.execute("SELECT expires_at FROM bridge_claims WHERE stream_id='lane' AND peer_id='worker'").fetchone()
+        assert claim_row is not None and claim_row[0] <= time.time()
+        assert conn.execute("SELECT state FROM bridge_session_history WHERE stream_id='lane' AND peer_id='worker'").fetchone() == ("LOST",)
 
 
 def test_batch_terminal_recovery_normalizes_registered_adapter_denials(tmp_path):

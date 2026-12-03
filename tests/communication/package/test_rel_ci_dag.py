@@ -216,10 +216,18 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
     monkeypatch.setenv("PYTEST_ADDOPTS", "-q -m live")
     monkeypatch.setenv("PYTEST_PLUGINS", "_rel005_missing_parent_plugin")
     (tmp_path / "conftest.py").write_text("raise RuntimeError('parent conftest loaded')\n", encoding="utf-8")
+    child_tmp = tmp_path / "child-tmp"
+    child_tmp.mkdir()
     env = {k: v for k, v in pkg_env.clean_env().items() if not k.upper().startswith("PYTEST_")}
-    env.update(PYTHONPATH=str(REPO / "tests"), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    env.update(
+        PYTHONPATH=str(REPO / "tests"),
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        TEMP=str(child_tmp),
+        TMP=str(child_tmp),
+    )
     base = [sys.executable, "-m", "pytest", "-q", "--noconftest", "-p", "no:cacheprovider",
-            "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t), str(marked), str(plain)]
+            "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t),
+            "--basetemp", str(tmp_path / "child-basetemp"), str(marked), str(plain)]
 
     def run(label: str, *options: str):
         report_file = tmp_path / f"{label}.json"
@@ -390,7 +398,7 @@ def test_rel_006_publish_evidence_job_runs_the_release_evidence_tool_over_every_
     ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     matrix = ci["jobs"]["full-matrix"]
     assert not _bypass(matrix)  # CI runner is blocking
-    suite = next(step for step in matrix["steps"] if "pytest -q -n auto" in step.get("run", ""))
+    suite = next(step for step in matrix["steps"] if "-q -n auto" in step.get("run", ""))
     assert "g2-rc-matrix-" in suite["run"]
 
 
@@ -408,11 +416,11 @@ def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_wi
     check = next(step for step in candidate if "--verify-ci-junit" in step.get("run", ""))
     assert 'tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha"' in select["run"]
     assert download["with"]["run-id"] == "${{ steps.candidate-ci.outputs.run-id }}"
-    assert '--verify-ci-junit ci-junit --verify-source-catalog --commit "$GITHUB_SHA"' in check["run"]
+    assert '--verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$GITHUB_SHA"' in check["run"]
     assert candidate.index(select) < candidate.index(download) < candidate.index(check)
     assert all(not step.get("if") and not step.get("continue-on-error") for step in (select, download, check))
     package = next(step["run"] for step in wf["jobs"]["build"]["steps"] if "--junitxml=junit/g4.xml" in step.get("run", ""))
-    assert "pytest -q -n auto" in package
+    assert "-q -n auto" in package
     for job in wf["jobs"].values():
         for step in job["steps"]:
             run = step.get("run", "")
@@ -433,7 +441,7 @@ def test_ci_is_dispatchable_on_topic_branches_and_pins_external_actions():
     publisher = publish["jobs"]["publish"]
     assert publisher["if"] == "github.event_name == 'release'"
     assert publisher["environment"] == "pypi"
-    assert publisher["permissions"] == {"id-token": "write"}
+    assert publisher["permissions"] == {"contents": "read", "id-token": "write"}
     assert "workflow_dispatch" in publish_triggers
     assert runs(publish, "release-evidence", {}, event="workflow_dispatch")
     assert not runs(publish, "publish", {}, event="workflow_dispatch")

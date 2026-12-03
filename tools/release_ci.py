@@ -1,12 +1,32 @@
-"""Select the exact candidate's successful CI matrix for publishing."""
+"""Select and verify the exact candidate's CI matrix, controls, receipt, and PyPI upload plan."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
-from pathlib import Path
-from typing import Any
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any, TypedDict, cast
+
+from tools.release_receipt import (
+    PREPARED_NAME,
+    PreparationRef,
+    canonical_json,
+    classification_digest,
+    classification_inputs,
+    decode_receipt,
+    diff_digest,
+    verify_receipt,
+)
 
 CELLS = [("windows-latest", version) for version in ("3.14", "3.15")]
 REQUIRED_JOBS = {"ci-pass", *(f"full-matrix ({os_name}, {version})" for os_name, version in CELLS)}
@@ -15,6 +35,23 @@ REPORT_PATTERN = "junit-g2-rc-matrix-*"
 WORKFLOW = "ci.yml"
 BRANCH = "main"
 DISPATCH = "workflow_dispatch"
+PROTECTED_MANIFEST_REL = "ci/release-protected-paths.json"
+SHARD_PLAN_REL = "ci/release-shard-plan.json"
+PUSH_RECORD_ARTIFACT = "push-record"
+PUSH_RECORD_FILE = "push-record.json"
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+BOOTSTRAP_VERSION = "0.30.5"
+BOOTSTRAP_BASE_TAG = "v0.30.4"
+G3_ASSET_NAMES = ("g3.xml", "g3-slow.xml", "g3-e2e.xml")
+RECEIPT_ASSET_NAME = "release-receipt.json"
+
+
+class CandidateRef(TypedDict):
+    head: str
+    run_id: int
+    attempt: int
+    path: str
+    reports: dict[str, str]
 
 
 def matrix_junit_paths(root: Path) -> list[Path]:
@@ -27,84 +64,879 @@ def github_rows(endpoint: str, key: str) -> list[dict[str, Any]]:
     return [row for page in json.loads(result.stdout) for row in page[key]]
 
 
+def fetch_workflow_run(repo: str, run_id: int) -> dict[str, Any]:
+    proc = subprocess.run(
+        ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"],
+        check=True, capture_output=True, encoding="utf-8", timeout=30,
+    )
+    return json.loads(proc.stdout)
+
+
+def fetch_releases(repo: str) -> list[dict[str, Any]]:
+    proc = subprocess.run(
+        ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases"],
+        check=True, capture_output=True, encoding="utf-8", timeout=30,
+    )
+    return [row for page in json.loads(proc.stdout) for row in page]
+
+
 def candidate_runs_endpoint(commit: str) -> str:
     return f"actions/workflows/{WORKFLOW}/runs?head_sha={commit}"
 
 
-def is_candidate_run(run: dict[str, Any], repo: str, commit: str) -> bool:
-    return (run.get("head_sha") == commit
-            and run.get("event") in (DISPATCH, "push")
-            and run.get("head_branch") == BRANCH
-            and all((run.get(key) or {}).get("full_name", "").casefold() == repo.casefold()
-                    for key in ("repository", "head_repository")))
+def is_candidate_run(run: dict[str, Any], repo: str, commit: str, *, version: str | None = None) -> bool:
+    if run.get("head_sha") != commit:
+        return False
+    if not all((run.get(key) or {}).get("full_name", "").casefold() == repo.casefold()
+               for key in ("repository", "head_repository")):
+        return False
+    event = run.get("event")
+    branch = run.get("head_branch")
+    if event == "push":
+        return branch == BRANCH
+    if event == DISPATCH:
+        if branch == BRANCH:
+            return True
+        return (bool(version)
+                and isinstance(branch, str)
+                and re.fullmatch(rf"rel/{re.escape(str(version))}-ff[1-9][0-9]*", branch) is not None)
+    return False
+
+
+def _git(root: Path, *args: str, stdin_text: str | None = None) -> str:
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        input=stdin_text,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    ).stdout
+
+
+def _is_shallow(root: Path) -> bool:
+    return _git(root, "rev-parse", "--is-shallow-repository").strip() != "false"
 
 
 def require_on_main(root: Path, head: str) -> None:
     history_error = "Cannot verify origin/main history. Run git fetch to fetch full history for origin/main."
     try:
-        shallow = subprocess.run(
-            ["git", "rev-parse", "--is-shallow-repository"],
-            cwd=root, check=True, capture_output=True, encoding="utf-8", timeout=30,
-        )
-        if shallow.stdout.strip() != "false":
+        if _is_shallow(root):
             raise ValueError(history_error)
-        history = subprocess.run(
-            ["git", "rev-list", "--first-parent", f"refs/remotes/origin/{BRANCH}", "--"],
-            cwd=root, check=True, capture_output=True, encoding="utf-8", timeout=30,
-        )
+        history = _git(root, "rev-list", "--first-parent", f"refs/remotes/origin/{BRANCH}", "--")
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(history_error) from exc
-    if head not in history.stdout.splitlines():
+    if head not in history.splitlines():
         raise ValueError(f"Candidate {head} is not on the first-parent history of origin/main")
 
 
-def find_candidate_run(repo: str, commit: str) -> int:
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("The candidate commit must be a full Git SHA")
-    actions = f"repos/{repo}/actions"
-    runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(commit)}", "workflow_runs")
-    for run in runs:
-        if not is_candidate_run(run, repo, commit) or run["status"] != "completed" or run["conclusion"] != "success":
+def _resolve_commit(root: Path, ref: str) -> str:
+    sha = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+    if not SHA_RE.fullmatch(sha):
+        raise ValueError(f"Invalid commit {ref!r}")
+    return sha
+
+
+def _first_parent(root: Path, head: str) -> str:
+    if not SHA_RE.fullmatch(head):
+        raise ValueError("Candidate commit must be a full Git SHA")
+    parents_line = _git(root, "rev-list", "--parents", "-n", "1", head).strip().split()
+    parents = parents_line[1:]
+    if len(parents) != 1 or not SHA_RE.fullmatch(parents[0]) or parents[0] == "0" * 40:
+        raise ValueError(f"Candidate {head} must have a single parent, got {parents}")
+    return parents[0]
+
+
+def _tree_entries(root: Path, commit: str) -> dict[str, tuple[str, str]]:
+    out = _git(root, "ls-tree", "-r", "-z", "--full-tree", commit)
+    entries: dict[str, tuple[str, str]] = {}
+    for record in out.split("\0"):
+        if not record:
             continue
-        run_id = run["id"]
-        latest = {}
-        # A failed-only rerun leaves successful jobs in earlier attempts.
-        for attempt in range(run["run_attempt"], 0, -1):
-            seen = set()
-            for job in github_rows(f"{actions}/runs/{run_id}/attempts/{attempt}/jobs", "jobs"):
-                name = job["name"]
-                if name in REQUIRED_JOBS:
-                    if name in seen:
-                        raise ValueError(f"CI run {run_id} has duplicate job {name} in attempt {attempt}")
-                    seen.add(name)
-                    latest.setdefault(name, job)
-            if latest.keys() == REQUIRED_JOBS:
-                break
-        if latest.keys() == REQUIRED_JOBS and all(
-            job["head_sha"] == commit and job["run_id"] == run_id
-            and job["status"] == "completed" and job["conclusion"] == "success"
-            for job in latest.values()
-        ):
-            return run_id
+        meta, path = record.split("\t", 1)
+        mode, kind, oid = meta.split(" ", 2)
+        if kind == "blob":
+            entries[path] = (mode.zfill(6), oid)
+    return entries
+
+
+def _verify_blobs_present(root: Path, oids: Iterable[str]) -> None:
+    unique = sorted(set(oids))
+    if not unique:
+        return
+    out = _git(root, "cat-file", "--batch-check", stdin_text="\n".join(unique) + "\n")
+    for line in out.splitlines():
+        if line.endswith(" missing"):
+            raise ValueError(f"Missing protected Git blob: {line}")
+
+
+def _load_protected_patterns(root: Path, base: str) -> list[str]:
+    raw = _git(root, "show", f"{base}:{PROTECTED_MANIFEST_REL}")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("protected"), list):
+        raise ValueError(f"Invalid protected manifest at {base}:{PROTECTED_MANIFEST_REL}")
+    return [str(p) for p in data["protected"]]
+
+
+def _is_protected(path: str, patterns: Sequence[str]) -> bool:
+    posix = PurePosixPath(path)
+    # Windows runners resolve file names case-insensitively, so `Pytest.ini` is still pytest configuration.
+    return any(posix.full_match(pat, case_sensitive=False) for pat in patterns)
+
+
+def verify_protected_paths(root: Path, base: str, head: str) -> None:
+    """Verify protected control inputs match in path, mode, and blob bytes between base and head."""
+    try:
+        if _is_shallow(root):
+            raise ValueError("Cannot verify protected paths in a shallow clone")
+        base_sha = _resolve_commit(root, base)
+        head_sha = _resolve_commit(root, head)
+        patterns = _load_protected_patterns(root, base_sha)
+        base_tree = {p: v for p, v in _tree_entries(root, base_sha).items() if _is_protected(p, patterns)}
+        head_tree = {p: v for p, v in _tree_entries(root, head_sha).items() if _is_protected(p, patterns)}
+        _verify_blobs_present(root, [oid for _, oid in (*base_tree.values(), *head_tree.values())])
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot verify protected paths: {exc}") from exc
+    if base_tree != head_tree:
+        changed = sorted(set(base_tree) ^ set(head_tree) | {p for p in set(base_tree) & set(head_tree) if base_tree[p] != head_tree[p]})
+        raise ValueError(f"Protected control paths differ between {base_sha[:8]} and {head_sha[:8]}: {changed}")
+
+
+def protected_equal(root: Path, base: str, head: str) -> bool:
+    """Return True only when protected control paths are provably identical in base and head."""
+    try:
+        verify_protected_paths(root, base, head)
+    except ValueError:
+        return False
+    return True
+
+
+def verify_frozen_candidate(root: Path, ref: CandidateRef, *, integration_base: str) -> None:
+    """Verify pre-merge candidate ancestry and protected-control equality against integration_base."""
+    if not SHA_RE.fullmatch(integration_base) or not SHA_RE.fullmatch(ref["head"]):
+        raise ValueError("Candidate and integration_base must be full Git SHAs")
+    require_on_main(root, integration_base)
+    parents_line = _git(root, "rev-list", "--parents", "-n", "1", ref["head"]).strip().split()
+    parents = parents_line[1:]
+    if len(parents) != 1:
+        raise ValueError(f"Candidate {ref['head']} must have a single parent (no merge side parents), got {parents}")
+    if parents[0] != integration_base:
+        raise ValueError(f"Candidate {ref['head']} parent {parents[0]} does not match integration_base {integration_base}")
+    verify_protected_paths(root, integration_base, ref["head"])
+
+
+def required_jobs(plan: dict[str, Any] | Path, *, version: str) -> set[str]:
+    """Expand required CI job names from a shard plan for the given candidate version."""
+    data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
+    jobs: set[str] = {str(data["inventory"]), str(data["aggregate"])}
+    for cell in data.get("cells", []):
+        jobs.update(str(j) for j in cell.get("shards", []))
+        jobs.update(str(j) for j in cell.get("serial", []))
+        if cell.get("merge"):
+            jobs.add(str(cell["merge"]))
+        if cell.get("verify"):
+            jobs.add(str(cell["verify"]))
+    legacy = data.get("legacy") or {}
+    if legacy.get("version") == version:
+        jobs.update(str(j) for j in legacy.get("jobs", []))
+    return jobs
+
+
+def push_record_artifact_name(commit: str, run_id: int | str, attempt: int | str) -> str:
+    """Return the run-bound artifact name for a main push record."""
+    return f"{PUSH_RECORD_ARTIFACT}-{commit}-{run_id}-{attempt}"
+
+
+def fetch_push_record(repo: str, run_id: int, attempt: int, *, commit: str = "") -> dict[str, Any] | None:
+    """Download the run-bound main push record artifact for a push workflow run."""
+    artifact_name = push_record_artifact_name(commit, run_id, attempt) if commit else PUSH_RECORD_ARTIFACT
+    with tempfile.TemporaryDirectory() as tmp:
+        out_dir = Path(tmp)
+        proc = subprocess.run(
+            ["gh", "run", "download", str(run_id), "--repo", repo, "--name", artifact_name, "--dir", str(out_dir)],
+            check=False, capture_output=True, encoding="utf-8", timeout=30,
+        )
+        if proc.returncode != 0:
+            return None
+        record_path = out_dir / PUSH_RECORD_FILE
+        if not record_path.is_file():
+            return None
+        return json.loads(record_path.read_text(encoding="utf-8"))
+
+
+def verify_push_record(
+    record: dict[str, Any] | None,
+    *,
+    repo: str,
+    commit: str,
+    expected_before: str,
+    run_id: int,
+    attempt: int,
+    ref: str = f"refs/heads/{BRANCH}",
+) -> None:
+    if not isinstance(record, dict):
+        raise ValueError("Missing R17 main push record")
+    if str(record.get("repository", "")).casefold() != repo.casefold():
+        raise ValueError(f"Push record repository mismatch: {record.get('repository')!r}")
+    if record.get("ref") != ref:
+        raise ValueError(f"Push record ref mismatch: {record.get('ref')!r}")
+    if record.get("after") != commit:
+        raise ValueError(f"Push record after mismatch: {record.get('after')!r}")
+    if record.get("before") != expected_before:
+        raise ValueError(f"Push record before {record.get('before')!r} != candidate first parent {expected_before!r}")
+    if record.get("run_id") != run_id or record.get("attempt") != attempt:
+        raise ValueError(f"Push record run/attempt mismatch: {record.get('run_id')}/{record.get('attempt')} != {run_id}/{attempt}")
+
+
+def _effective_run_job_attempts(
+    repo: str, run: dict[str, Any], commit: str, required: set[str],
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]] | None:
+    run_id = int(run["id"])
+    actions = f"repos/{repo}/actions"
+    latest: dict[str, dict[str, Any]] = {}
+    job_attempts: dict[str, int] = {}
+    # A failed-only rerun leaves successful jobs in earlier attempts; reuse runs never qualify.
+    for attempt in range(int(run["run_attempt"]), 0, -1):
+        seen: set[str] = set()
+        jobs = github_rows(f"{actions}/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+        if any(job.get("name") == "candidate-reuse" and job.get("conclusion") != "skipped" for job in jobs):
+            return None
+        for job in jobs:
+            name = str(job["name"])
+            if name in required:
+                if name in seen:
+                    raise ValueError(f"CI run {run_id} has duplicate job {name} in attempt {attempt}")
+                seen.add(name)
+                if name not in latest:
+                    latest[name] = job
+                    # A carried-over job may be listed under a later attempt; trust its own attempt.
+                    job_attempts[name] = int(job.get("run_attempt") or attempt)
+        if latest.keys() == required:
+            break
+    if latest.keys() != required:
+        return None
+    if not all(
+        job["head_sha"] == commit and job["run_id"] == run_id
+        and job["status"] == "completed" and job["conclusion"] == "success"
+        for job in latest.values()
+    ):
+        return None
+    return latest, job_attempts
+
+
+def _effective_run_jobs(repo: str, run: dict[str, Any], commit: str, required: set[str]) -> dict[str, dict[str, Any]] | None:
+    resolved = _effective_run_job_attempts(repo, run, commit, required)
+    return None if resolved is None else resolved[0]
+
+
+def _has_matching_push_record(repo: str, runs: list[dict[str, Any]], commit: str, expected_before: str) -> bool:
+    for run in runs:
+        if (run.get("event") == "push" and run.get("head_branch") == BRANCH and run.get("head_sha") == commit
+                and all((run.get(k) or {}).get("full_name", "").casefold() == repo.casefold()
+                        for k in ("repository", "head_repository"))):
+            run_id = int(run["id"])
+            attempt = int(run.get("run_attempt", 1))
+            record = fetch_push_record(repo, run_id, attempt, commit=commit)
+            try:
+                verify_push_record(record, repo=repo, commit=commit, expected_before=expected_before, run_id=run_id, attempt=attempt)
+                return True
+            except ValueError:
+                continue
+    return False
+
+
+def find_reusable_candidate(
+    repo: str,
+    head: str,
+    *,
+    root: Path,
+    plan: dict[str, Any] | Path | None = None,
+    version: str | None = None,
+    expected_before: str | None = None,
+) -> CandidateRef | None:
+    if not SHA_RE.fullmatch(head):
+        raise ValueError("The candidate commit must be a full Git SHA")
+    required = required_jobs(plan, version=version or "") if plan is not None else REQUIRED_JOBS
+    runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
+    for run in runs:
+        if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
+            continue
+        if _effective_run_jobs(repo, run, head, required) is None:
+            continue
+        if expected_before is not None and run.get("event") == DISPATCH:
+            if not _has_matching_push_record(repo, runs, head, expected_before):
+                continue
+        path = "post_merge" if run.get("event") == "push" and run.get("head_branch") == BRANCH else "pre_merge"
+        return {"head": head, "run_id": int(run["id"]), "attempt": int(run["run_attempt"]), "path": path, "reports": {}}
+    return None
+
+
+def find_candidate_run(
+    repo: str,
+    commit: str,
+    *,
+    plan: dict[str, Any] | Path | None = None,
+    version: str | None = None,
+    expected_before: str | None = None,
+) -> int:
+    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, version=version, expected_before=expected_before)
+    if ref is not None:
+        return ref["run_id"]
     raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all {len(CELLS)} full-matrix cells; "
                      "dispatch with full_matrix=true on the candidate ref")
 
 
+def compute_diff_digest(root: Path, base: str, head: str) -> str:
+    """Compute SHA-256 over NUL-delimited changed tree entries using lane A's encoding."""
+    from tools.release_classify import read_diff
+
+    return diff_digest(read_diff(root, base, head))
+
+
+def compute_classification_digest(classification: dict[str, Any]) -> str:
+    return classification_digest(classification_inputs(
+        classification["base"],
+        classification["head"],
+        classification["diff_digest"],
+        classification["labels"],
+    ))
+
+
+def verify_classification_floor(
+    root: Path,
+    *,
+    base_tag: str,
+    head: str,
+    candidate_version: str,
+    tier: int,
+    labels: Sequence[str],
+) -> int:
+    """Run the base-tag classifier from a detached worktree and enforce floor_tier <= tier."""
+    base_sha = _resolve_commit(root, f"refs/tags/{base_tag}")
+    with tempfile.TemporaryDirectory() as tmp:
+        wt = Path(tmp) / "classifier"
+        _git(root, "worktree", "add", "--detach", str(wt), base_sha)
+        try:
+            classifier = wt / "tools/release_classify.py"
+            if not classifier.is_file():
+                if candidate_version == BOOTSTRAP_VERSION and base_tag == BOOTSTRAP_BASE_TAG:
+                    floor = 3
+                else:
+                    raise ValueError(f"Missing base classifier tools/release_classify.py at {base_tag} ({base_sha[:8]})")
+            else:
+                code = (
+                    "import json, sys; from pathlib import Path; "
+                    "from tools.release_classify import floor_tier, read_diff; "
+                    "diff = read_diff(Path(sys.argv[1]), sys.argv[2], sys.argv[3]); "
+                    "print(floor_tier(diff, json.loads(sys.argv[4])))"
+                )
+                env = {"PYTHONPATH": str(wt)}
+                proc = subprocess.run(
+                    [sys.executable, "-c", code, str(root), base_sha, head, json.dumps(list(labels))],
+                    cwd=wt, env=env, check=True, capture_output=True, encoding="utf-8", timeout=60,
+                )
+                floor = int(proc.stdout.strip().splitlines()[-1])
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=root, check=False, capture_output=True)
+    if tier < floor:
+        raise ValueError(f"Receipt tier {tier} is below required Tier {floor}")
+    return floor
+
+
+def classification_base_for_tag(
+    root: Path, repo: str, *, tag: str, published_at: str | None = None,
+) -> tuple[str, str]:
+    """Resolve the immutable predecessor tag and commit SHA from published GitHub releases."""
+    from tools.release_classify import ReleaseRecord, classification_base
+
+    rows = fetch_releases(repo)
+    history = [
+        ReleaseRecord(
+            str(row["tag_name"]),
+            _resolve_commit(root, f"refs/tags/{row['tag_name']}"),
+            row.get("published_at"),
+            draft=bool(row.get("draft", False)),
+        )
+        for row in rows
+        if row.get("draft") is False and row.get("published_at") and row.get("tag_name")
+    ]
+    base = classification_base(history, tag=tag, published_at=published_at)
+    return base.tag, base.sha
+
+
+def prepared_entry(prepared_raw: str, *, head: str, version: str | None = None) -> dict[str, Any]:
+    """Parse PEERHUB_RELEASE_PREPARED JSON and return the validated entry for head."""
+    if not prepared_raw or not prepared_raw.strip():
+        raise ValueError(f"Missing {PREPARED_NAME} environment variable")
+    try:
+        rows = json.loads(prepared_raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid {PREPARED_NAME} JSON") from exc
+    if not isinstance(rows, dict):
+        raise ValueError(f"{PREPARED_NAME} must be a JSON object")
+    entry = rows.get(head)
+    if not isinstance(entry, dict):
+        raise ValueError(f"{PREPARED_NAME} has no entry for head {head}")
+    if entry.get("head") != head:
+        raise ValueError(f"{PREPARED_NAME} entry head mismatch for {head}")
+    if version is not None and entry.get("version") != version:
+        raise ValueError(f"{PREPARED_NAME} entry version mismatch for {head}")
+    return cast(dict[str, Any], entry)
+
+
+def _prepared_labels(entry: dict[str, Any], *, head: str) -> list[str]:
+    classification = entry.get("classification")
+    if not isinstance(classification, dict) or not isinstance(classification.get("labels"), list):
+        raise ValueError(f"{PREPARED_NAME} entry for {head} is missing classification.labels")
+    return [str(label) for label in classification["labels"]]
+
+
+def prepared_binding(prepared_raw: str, *, head: str, version: str | None = None) -> PreparationRef:
+    """Parse PEERHUB_RELEASE_PREPARED JSON and return the canonical preparation binding for head."""
+    entry = prepared_entry(prepared_raw, head=head, version=version)
+    return {
+        "name": PREPARED_NAME,
+        "sha256": hashlib.sha256(canonical_json(entry)).hexdigest(),
+    }
+
+
+def verify_release_receipt(
+    receipt_raw: bytes,
+    *,
+    root: Path,
+    head: str,
+    base_sha: str | None = None,
+    expected_labels: Sequence[str] | None = None,
+    expected_g3_shas: dict[str, str] | None = None,
+    expected_integration_base: str | None = None,
+    expected_candidate: CandidateRef | dict[str, Any] | None = None,
+    prepared_raw: str | None = None,
+) -> dict[str, Any]:
+    from tools.release_classify import read_diff
+
+    receipt = decode_receipt(receipt_raw)
+    if base_sha is None:
+        raise ValueError("base_sha is required to verify release receipt")
+    if expected_g3_shas is None:
+        raise ValueError("expected_g3_shas is required to verify release receipt")
+    if expected_candidate is None:
+        raise ValueError("expected_candidate is required to verify release receipt")
+    if prepared_raw is None:
+        raise ValueError("prepared_raw is required to verify release receipt")
+    actual_integration_base = (
+        expected_integration_base if expected_integration_base is not None else _first_parent(root, head)
+    )
+    entry = prepared_entry(prepared_raw, head=head, version=receipt["version"])
+    actual_labels = expected_labels if expected_labels is not None else _prepared_labels(entry, head=head)
+    actual_preparation = prepared_binding(prepared_raw, head=head, version=receipt["version"])
+    actual_diff_digest = diff_digest(read_diff(root, base_sha, head))
+    verify_receipt(
+        receipt,
+        version=receipt["version"],
+        head=head,
+        integration_base=actual_integration_base,
+        base=base_sha,
+        diff_digest=actual_diff_digest,
+        labels=actual_labels,
+        preparation=actual_preparation,
+        candidate=cast(Any, expected_candidate),
+        g3=expected_g3_shas,
+    )
+    return cast(dict[str, Any], receipt)
+
+
+def fetch_pypi_files(package: str, version: str) -> list[dict[str, Any]]:
+    url = f"https://pypi.org/pypi/{package}/{version}/json"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return []
+        raise
+    return list(payload.get("urls", []))
+
+
+def plan_pypi_upload(
+    dist_dir: Path,
+    *,
+    version: str,
+    package: str = "peerhub",
+    pypi_files: list[dict[str, Any]] | None = None,
+) -> list[Path]:
+    local_files = sorted(p for p in Path(dist_dir).glob("*") if p.suffix == ".whl" or p.name.endswith(".tar.gz"))
+    if not local_files:
+        raise ValueError(f"No distribution files found in {dist_dir}")
+    remote = fetch_pypi_files(package, version) if pypi_files is None else pypi_files
+    by_name = {str(entry["filename"]): str((entry.get("digests") or {}).get("sha256", "")) for entry in remote}
+    to_upload: list[Path] = []
+    for path in local_files:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if path.name in by_name:
+            if by_name[path.name] != digest:
+                raise ValueError(f"Conflicting PyPI digest for {path.name}: local {digest} != PyPI {by_name[path.name]}")
+        else:
+            to_upload.append(path)
+    return to_upload
+
+
+def fetch_release_by_id(repo: str, release_id: int) -> dict[str, Any]:
+    proc = subprocess.run(
+        ["gh", "api", f"repos/{repo}/releases/{release_id}"],
+        check=True, capture_output=True, encoding="utf-8", timeout=30,
+    )
+    return json.loads(proc.stdout)
+
+
+def download_release_asset(repo: str, asset_id: int) -> bytes:
+    proc = subprocess.run(
+        ["gh", "api", "-H", "Accept: application/octet-stream", f"repos/{repo}/releases/assets/{asset_id}"],
+        check=True, capture_output=True, timeout=60,
+    )
+    return proc.stdout
+
+
+def _release_assets(release: dict[str, Any], release_id: int) -> dict[str, int]:
+    assets: dict[str, int] = {}
+    for asset in release.get("assets", []):
+        name = str(asset["name"])
+        if name in assets:
+            raise ValueError(f"Draft release {release_id} has duplicate asset {name!r}")
+        assets[name] = int(asset["id"])
+    return assets
+
+
+def select_receipt_candidate(
+    *,
+    repo: str,
+    release_id: int,
+    head: str,
+    root: Path,
+    plan: dict[str, Any] | Path | None = None,
+    version: str | None = None,
+    prepared_raw: str | None = None,
+    base_sha: str | None = None,
+    base_tag: str | None = None,
+) -> dict[str, Any]:
+    """Select and verify the exact CI run named by the staged release receipt."""
+    release = fetch_release_by_id(repo, release_id)
+    if release.get("target_commitish") != head:
+        raise ValueError(f"Release {release_id} target_commitish {release.get('target_commitish')!r} != {head!r}")
+    if version and release.get("tag_name") != f"v{version}":
+        raise ValueError(f"Release {release_id} tag_name {release.get('tag_name')!r} != v{version!r}")
+    assets = _release_assets(release, release_id)
+    if RECEIPT_ASSET_NAME not in assets:
+        raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
+    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
+    receipt = decode_receipt(receipt_raw)
+    if receipt["head"] != head:
+        raise ValueError(f"Receipt head {receipt['head']!r} != {head!r}")
+    if version and receipt["version"] != version:
+        raise ValueError(f"Receipt version {receipt['version']!r} != {version!r}")
+
+    integration_base = _first_parent(root, head)
+    prep_raw = os.environ.get(PREPARED_NAME, "") if prepared_raw is None else prepared_raw
+    if base_sha is not None:
+        resolved_base_sha = base_sha
+    else:
+        published_at = release.get("published_at") if release.get("draft") is False else None
+        _, resolved_base_sha = classification_base_for_tag(
+            root, repo, tag=f"v{receipt['version']}", published_at=published_at,
+        )
+    verify_release_receipt(
+        receipt_raw,
+        root=root,
+        head=head,
+        base_sha=resolved_base_sha,
+        expected_g3_shas=receipt["g3"],
+        expected_integration_base=integration_base,
+        expected_candidate=receipt["candidate"],
+        prepared_raw=prep_raw,
+    )
+
+    cand = cast(CandidateRef, receipt["candidate"])
+    run_id = int(cand["run_id"])
+    attempt = int(cand["attempt"])
+    run = fetch_workflow_run(repo, run_id)
+    if (
+        run.get("id") != run_id
+        or run.get("path", "").partition("@")[0] != f".github/workflows/{WORKFLOW}"
+        or not is_candidate_run(run, repo, head, version=receipt["version"])
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+    ):
+        raise ValueError(f"Receipt candidate run {run_id} is not a green {WORKFLOW} run for {head}")
+    if run.get("run_attempt") != attempt:
+        raise ValueError(f"Receipt candidate attempt {attempt} superseded by run attempt {run.get('run_attempt')}")
+
+    required = required_jobs(plan, version=receipt["version"]) if plan is not None else REQUIRED_JOBS
+    effective = _effective_run_job_attempts(repo, run, head, required)
+    if effective is None:
+        raise ValueError(f"Receipt candidate run {run_id} is missing effective green required jobs")
+    _, job_attempts = effective
+
+    event = run.get("event")
+    branch = run.get("head_branch")
+    if event == "push" and branch == BRANCH:
+        if cand["path"] != "post_merge":
+            raise ValueError(f"Push candidate run {run_id} cannot claim path {cand['path']!r}")
+    elif event == DISPATCH and branch == BRANCH:
+        if cand["path"] != "post_merge":
+            raise ValueError(f"Main dispatch candidate run {run_id} cannot claim path {cand['path']!r}")
+        runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
+        if not _has_matching_push_record(repo, runs, head, integration_base):
+            raise ValueError("Main dispatch candidate is missing a matching R17 push record for the candidate first parent")
+    elif event == DISPATCH:
+        if cand["path"] != "pre_merge":
+            raise ValueError(f"Frozen-branch dispatch candidate run {run_id} cannot claim path {cand['path']!r}")
+        verify_frozen_candidate(root, cand, integration_base=integration_base)
+    else:
+        raise ValueError(f"Unsupported candidate run event/branch: {event!r} on {branch!r}")
+
+    return {
+        "run_id": run_id,
+        "attempt": attempt,
+        "receipt": receipt,
+        "job_attempts": job_attempts,
+        "receipt_sha256": receipt_sha256,
+    }
+
+
+def verify_ci_reports(
+    ci_dir: Path,
+    *,
+    head: str,
+    receipt: dict[str, Any],
+    job_attempts: dict[str, int],
+    plan: dict[str, Any] | Path | None = None,
+) -> None:
+    """Verify downloaded candidate CI JUnit reports match receipt digests and effective merge attempts."""
+    reports = matrix_junit_paths(ci_dir)
+    actual_digests: dict[str, str] = {}
+    for path in reports:
+        if not path.is_file():
+            raise ValueError(f"Missing candidate CI report: {path}")
+        actual_digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    expected_reports = receipt["candidate"]["reports"]
+    if actual_digests != expected_reports:
+        raise ValueError("Candidate CI report digests differ from staged receipt")
+    if plan is None:
+        return
+    plan_data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
+    merge_cells = {f"{cell['os']}-py{cell['python']}": str(cell["merge"])
+                   for cell in plan_data.get("cells", []) if cell.get("merge")}
+    run_id = str(receipt["candidate"]["run_id"])
+    for path in reports:
+        cell = path.stem.removeprefix("g2-rc-matrix-")
+        merge_job = merge_cells.get(cell)
+        if merge_job is None:
+            continue
+        attempt = job_attempts.get(merge_job)
+        suites = list(ET.parse(path).getroot().iter("testsuite"))
+        if attempt is None or not suites:
+            raise ValueError(f"{path.name} is missing an effective candidate merge")
+        expected_props = {
+            "shard.commit": head,
+            "shard.run_id": run_id,
+            "shard.attempt": str(attempt),
+            "shard.cell": cell,
+        }
+        for suite in suites:
+            props = {prop.get("name"): prop.get("value") for prop in suite.findall("properties/property")}
+            if any(props.get(key) != value for key, value in expected_props.items()):
+                raise ValueError(f"{path.name} provenance differs from receipt run {run_id} attempt {attempt}")
+
+
+def verify_receipt_digest(
+    *,
+    repo: str,
+    release_id: int,
+    expected_receipt_sha256: str,
+) -> str:
+    """Verify the release's staged receipt asset matches expected_receipt_sha256."""
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha256):
+        raise ValueError(f"Invalid expected receipt SHA-256: {expected_receipt_sha256!r}")
+    release = fetch_release_by_id(repo, release_id)
+    assets = _release_assets(release, release_id)
+    if RECEIPT_ASSET_NAME not in assets:
+        raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
+    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    actual = hashlib.sha256(receipt_raw).hexdigest()
+    if actual != expected_receipt_sha256:
+        raise ValueError(f"Staged receipt SHA-256 {actual} != expected {expected_receipt_sha256}")
+    return actual
+
+
+def verify_staged_draft(
+    *,
+    repo: str,
+    release_id: int,
+    head: str,
+    root: Path,
+    out_dir: Path,
+    base_sha: str | None = None,
+    base_tag: str | None = None,
+    expected_tag: str | None = None,
+    prepared_raw: str | None = None,
+    verify_floor: bool = False,
+    expected_receipt_sha256: str | None = None,
+) -> dict[str, Any]:
+    release = fetch_release_by_id(repo, release_id)
+    if release.get("target_commitish") != head:
+        raise ValueError(f"Draft target_commitish {release.get('target_commitish')!r} != dispatched SHA {head!r}")
+    if expected_tag and release.get("tag_name") != expected_tag:
+        raise ValueError(f"Draft tag_name {release.get('tag_name')!r} != {expected_tag!r}")
+    assets = _release_assets(release, release_id)
+    missing = [name for name in (*G3_ASSET_NAMES, RECEIPT_ASSET_NAME) if name not in assets]
+    if missing:
+        raise ValueError(f"Draft release {release_id} is missing required assets: {missing}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    g3_shas: dict[str, str] = {}
+    for name in G3_ASSET_NAMES:
+        raw = download_release_asset(repo, assets[name])
+        if not raw:
+            raise ValueError(f"Draft release {release_id} has empty asset {name!r}")
+        (out_dir / name).write_bytes(raw)
+        g3_shas[name] = hashlib.sha256(raw).hexdigest()
+    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    actual_receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
+    if expected_receipt_sha256 is not None and actual_receipt_sha256 != expected_receipt_sha256:
+        raise ValueError(
+            f"Staged receipt SHA-256 {actual_receipt_sha256} != expected {expected_receipt_sha256}"
+        )
+    (out_dir / RECEIPT_ASSET_NAME).write_bytes(receipt_raw)
+    receipt = decode_receipt(receipt_raw)
+    prep_raw = os.environ.get(PREPARED_NAME, "") if prepared_raw is None else prepared_raw
+    if base_sha is not None:
+        resolved_base_tag = base_tag or f"v{receipt['version']}"
+        resolved_base_sha = base_sha
+    else:
+        published_at = release.get("published_at") if release.get("draft") is False else None
+        resolved_base_tag, resolved_base_sha = classification_base_for_tag(
+            root, repo, tag=f"v{receipt['version']}", published_at=published_at,
+        )
+    verified = verify_release_receipt(
+        receipt_raw,
+        root=root,
+        head=head,
+        base_sha=resolved_base_sha,
+        expected_g3_shas=g3_shas,
+        expected_candidate=receipt["candidate"],
+        prepared_raw=prep_raw,
+    )
+    if verify_floor:
+        verify_classification_floor(
+            root,
+            base_tag=resolved_base_tag,
+            head=head,
+            candidate_version=verified["version"],
+            tier=verified["tier"],
+            labels=verified["classification"]["labels"],
+        )
+    return verified
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", required=True)
-    parser.add_argument("--commit", required=True)
+    parser.add_argument("--repo")
+    parser.add_argument("--commit")
     parser.add_argument("--require-on-main", action="store_true",
                         help="Require the commit on the first-parent history of origin/main before selecting CI")
+    parser.add_argument("--shard-plan", type=Path, default=None)
+    parser.add_argument("--version", default=None)
+    parser.add_argument("--expected-before", default=None)
+    parser.add_argument("--plan-pypi-upload", type=Path, default=None)
+    parser.add_argument("--upload-dir", type=Path, default=None)
+    parser.add_argument("--verify-draft-id", type=int, default=None)
+    parser.add_argument("--draft-out", type=Path, default=None)
+    parser.add_argument("--release-id", type=int, default=None)
+    parser.add_argument("--candidate-out", type=Path, default=None)
+    parser.add_argument("--verify-ci-reports", type=Path, default=None)
+    parser.add_argument("--candidate-state", type=Path, default=None)
+    parser.add_argument("--expected-receipt-sha256", default=None)
+    parser.add_argument("--verify-receipt-digest", default=None)
+    parser.add_argument("--verify-classification", action="store_true")
+    parser.add_argument("--base-tag", default=None)
+    parser.add_argument("--tier", type=int, default=None)
     args = parser.parse_args()
     try:
+        if args.plan_pypi_upload is not None:
+            if not args.version or args.upload_dir is None:
+                raise ValueError("--plan-pypi-upload requires --version and --upload-dir")
+            files = plan_pypi_upload(args.plan_pypi_upload, version=args.version)
+            args.upload_dir.mkdir(parents=True, exist_ok=True)
+            for path in files:
+                shutil.copy2(path, args.upload_dir / path.name)
+            print(f"has-files={'true' if files else 'false'}")
+            return
+        if args.verify_ci_reports is not None:
+            if not args.commit or args.candidate_state is None:
+                raise ValueError("--verify-ci-reports requires --commit and --candidate-state")
+            state = json.loads(args.candidate_state.read_text(encoding="utf-8"))
+            verify_ci_reports(
+                args.verify_ci_reports,
+                head=args.commit,
+                receipt=state["receipt"],
+                job_attempts=state["job_attempts"],
+                plan=args.shard_plan,
+            )
+            return
+        if args.verify_receipt_digest is not None:
+            if not args.repo or args.release_id is None:
+                raise ValueError("--verify-receipt-digest requires --repo and --release-id")
+            verify_receipt_digest(
+                repo=args.repo,
+                release_id=args.release_id,
+                expected_receipt_sha256=args.verify_receipt_digest,
+            )
+            return
+        if args.verify_draft_id is not None:
+            if not args.repo or not args.commit or args.draft_out is None:
+                raise ValueError("--verify-draft-id requires --repo, --commit, and --draft-out")
+            verify_staged_draft(repo=args.repo, release_id=args.verify_draft_id, head=args.commit,
+                                root=Path.cwd(), out_dir=args.draft_out,
+                                expected_tag=f"v{args.version}" if args.version else None,
+                                prepared_raw=os.environ.get(PREPARED_NAME, ""),
+                                verify_floor=args.verify_classification,
+                                expected_receipt_sha256=args.expected_receipt_sha256)
+            return
+        if args.verify_classification:
+            if not args.base_tag or not args.commit or not args.version or args.tier is None:
+                raise ValueError("--verify-classification requires --base-tag, --commit, --version, and --tier")
+            verify_classification_floor(Path.cwd(), base_tag=args.base_tag, head=args.commit,
+                                        candidate_version=args.version, tier=args.tier, labels=[])
+            return
+        if not args.repo or not args.commit:
+            raise ValueError("--repo and --commit are required")
         if args.require_on_main:
             require_on_main(Path.cwd(), args.commit)
-        run_id = find_candidate_run(args.repo, args.commit)
-    except (ValueError, subprocess.CalledProcessError) as exc:
+        if args.release_id is not None:
+            selected = select_receipt_candidate(
+                repo=args.repo,
+                release_id=args.release_id,
+                head=args.commit,
+                root=Path.cwd(),
+                plan=args.shard_plan,
+                version=args.version,
+                prepared_raw=os.environ.get(PREPARED_NAME, ""),
+            )
+            if args.candidate_out is not None:
+                args.candidate_out.parent.mkdir(parents=True, exist_ok=True)
+                args.candidate_out.write_text(json.dumps(selected), encoding="utf-8")
+            run_id = int(selected["run_id"])
+            receipt_sha256 = str(selected["receipt_sha256"])
+        else:
+            run_id = find_candidate_run(args.repo, args.commit, plan=args.shard_plan, version=args.version,
+                                        expected_before=args.expected_before)
+            receipt_sha256 = None
+    except (ValueError, subprocess.CalledProcessError, urllib.error.URLError) as exc:
         parser.exit(1, f"{exc}\n")
     print(f"run-id={run_id}")
     print(f"run-url=https://github.com/{args.repo}/actions/runs/{run_id}")
+    if receipt_sha256 is not None:
+        print(f"receipt-sha256={receipt_sha256}")
 
 
 if __name__ == "__main__":
