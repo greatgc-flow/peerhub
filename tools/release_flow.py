@@ -36,6 +36,10 @@ from tools.release_notes import release_notes
 JUNIT_NAMES = tuple(name for _, _, name in STAGES)
 POLL_SECONDS = 10
 PUSH_DISCOVERY_POLLS = 3
+PUSH_ROUTE_POLL_SECONDS = 60
+PUSH_ROUTE_PROGRESS_SECONDS = 5 * 60
+PUSH_ROUTE_WAIT_SECONDS = 30 * 60
+ACTIVE_CI_STATUSES = {"queued", "in_progress", "requested", "waiting", "pending"}
 LIVE_WAIT_SECONDS = 1
 LIVE_STOP_SECONDS = 30
 RETRY_POLLS = 18
@@ -804,6 +808,28 @@ class ReleaseFlow:
         return State(self.head, source_id, initial_ci_attempt=source_attempt,
                      candidate_branch=row["head_branch"], candidate_path="pre_merge")
 
+    def wait_for_push_route(self, run_id: int, run: dict[str, Any]) -> dict[str, Any]:
+        attempt = positive_id(run.get("run_attempt"), "main push attempt")
+        next_progress = self.clock()
+        deadline = next_progress + PUSH_ROUTE_WAIT_SECONDS
+        while run["status"] in ACTIVE_CI_STATUSES:
+            now = self.clock()
+            if now >= deadline:
+                raise FlowError(f"timed out after {PUSH_ROUTE_WAIT_SECONDS // 60} minutes waiting for "
+                                f"main push CI run {run_id} attempt {attempt} ({run['status']})")
+            if now >= next_progress:
+                print(f"Waiting for main push CI run {run_id} attempt {attempt} ({run['status']}).", flush=True)
+                next_progress = now + PUSH_ROUTE_PROGRESS_SECONDS
+            self.sleep(min(PUSH_ROUTE_POLL_SECONDS, deadline - now))
+            run = self.ci_run(run_id, event="push")
+            if run.get("run_attempt") != attempt:
+                raise FlowError(f"main push CI run {run_id} changed attempt while waiting for CI selection")
+        if run["status"] != "completed":
+            raise FlowError(f"main push CI run {run_id} has unknown status {run['status']!r}")
+        if run["conclusion"] != "success":
+            raise FlowError(f"main push CI run {run_id} attempt {attempt} concluded {run['conclusion']}")
+        return run
+
     def select_ci(self, explicit_run: int | None) -> State:
         if explicit_run is not None:
             return State(self.head, explicit_run, initial_ci_attempt=self.ci_run(explicit_run)["run_attempt"])
@@ -815,6 +841,9 @@ class ReleaseFlow:
             for row in pushes:
                 run_id = row["id"]
                 run = self.ci_run(run_id, event="push")
+                if not changed and self.sharded():
+                    # An unchanged-version push can still be running the reuse verifier.
+                    run = self.wait_for_push_route(run_id, run)
                 attempt = run["run_attempt"]
                 if run["status"] == "completed":
                     job_attempts: dict[str, int] = {}
@@ -824,9 +853,6 @@ class ReleaseFlow:
                     if not any(jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}):
                         # Ordinary push CI (including runs from before push routing).
                         continue
-                elif not changed and self.sharded():
-                    # An unchanged-version push can still be running the reuse verifier.
-                    raise FlowError("main push is active; retry CI selection when its route is known")
                 return State(self.head, run_id, initial_ci_attempt=attempt)
             if pushes:
                 break
@@ -917,7 +943,7 @@ class ReleaseFlow:
                 self.checked(self.gh("run", "rerun", str(run_id), "--failed"))
                 state.retry_requested = True
                 self.save_state(state)
-            elif row["status"] not in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            elif row["status"] not in ACTIVE_CI_STATUSES:
                 raise FlowError(f"CI run {run_id} has unknown status {row['status']!r}")
             self.sleep(POLL_SECONDS)
 

@@ -217,6 +217,11 @@ A reuse push run never counts as a candidate run. When `select_ci` finds
 one, it adopts the original verified candidate or holds if that evidence
 cannot be recovered. It stops selection without dispatching another matrix.
 
+Before considering an unchanged-version dispatch, `release_flow run` waits up
+to 30 minutes for the identified exact-SHA main push and attempt to complete.
+It polls every 60 seconds and reports progress at most once every five minutes.
+A failed, cancelled, foreign or superseded run or a timeout blocks selection.
+
 With absent or wrong-SHA evidence, a version-changing push runs post-merge
 Candidate. Under R17, for an unchanged version, dispatch with `--ref main`
 only while its tip matches the intended SHA. Require the resulting run's

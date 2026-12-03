@@ -1689,6 +1689,81 @@ def test_select_ci_stops_at_reuse_without_dispatching(monkeypatch, recover):
             flow.select_ci(None)
 
 
+@pytest.mark.parametrize("outcome", ["success", "ordinary", "failure", "cancelled", "foreign", "rerun", "timeout"])
+def test_select_ci_waits_for_active_main_push(monkeypatch, capsys, outcome):
+    elapsed = 0
+    sleeps = []
+    reads = []
+    progress_times = []
+
+    def sleep(seconds):
+        nonlocal elapsed
+        for line in capsys.readouterr().out.splitlines():
+            assert f"main push CI run {RUN_ID} attempt 2" in line
+            progress_times.append(elapsed)
+        sleeps.append(seconds)
+        elapsed += seconds
+
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), sleep, clock=lambda: elapsed)
+    flow.head, flow.repo = SHA, REPO
+    repository = {"full_name": REPO}
+    push = {"id": RUN_ID, "run_attempt": 2, "event": "push", "head_branch": "main", "head_sha": SHA,
+            "path": ".github/workflows/ci.yml", "repository": repository, "head_repository": repository,
+            "status": "in_progress", "conclusion": None}
+
+    def api(endpoint, *flags):
+        if endpoint == candidate_runs_endpoint(SHA):
+            assert not reads, "selection should keep polling the identified run"
+            return [{"workflow_runs": [push]}]
+        if outcome == "ordinary" and endpoint == f"actions/runs/{RUN_ID + 1}":
+            return dict(push, id=RUN_ID + 1, run_attempt=1, event="workflow_dispatch")
+        assert endpoint == f"actions/runs/{RUN_ID}"
+        reads.append(elapsed)
+        if not elapsed:
+            return dict(push, status="queued")
+        if elapsed < 7 * 60 or outcome == "timeout":
+            return push
+        if outcome == "foreign":
+            return dict(push, head_repository={"full_name": "fork/peerhub"})
+        conclusion = outcome if outcome in {"failure", "cancelled"} else "success"
+        return dict(push, status="completed", conclusion=conclusion,
+                    run_attempt=3 if outcome == "rerun" else 2)
+
+    def jobs(run_id, attempt, *, attempts):
+        assert (run_id, attempt) == (RUN_ID, 2)
+        assert outcome in {"ordinary", "success"}
+        return {"ci-pass": "success"} if outcome == "ordinary" else dict.fromkeys(REQUIRED_JOBS, "success")
+
+    def dispatch():
+        assert outcome == "ordinary" and elapsed == 7 * 60
+        return RUN_ID + 1
+
+    monkeypatch.setattr(flow, "_sharded", True)
+    monkeypatch.setattr(release_flow, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(flow, "api", api)
+    monkeypatch.setattr(flow, "required_jobs", lambda: REQUIRED_JOBS)
+    monkeypatch.setattr(flow, "jobs", jobs)
+    monkeypatch.setattr(flow, "dispatch", dispatch)
+
+    if outcome in {"success", "ordinary"}:
+        state = flow.select_ci(None)
+        expected = (RUN_ID, 2) if outcome == "success" else (RUN_ID + 1, 1)
+        assert (state.ci_run_id, state.initial_ci_attempt) == expected
+    else:
+        messages = {"failure": "concluded failure", "cancelled": "concluded cancelled",
+                    "foreign": "identity mismatch", "rerun": "changed attempt", "timeout": "timed out"}
+        with pytest.raises(release_flow.FlowError, match=messages[outcome]):
+            flow.select_ci(None)
+
+    assert sleeps and set(sleeps) == {60}
+    assert not capsys.readouterr().out
+    assert progress_times == list(range(0, elapsed, 5 * 60))
+    if outcome == "timeout":
+        assert elapsed == 30 * 60
+    else:
+        assert reads == list(range(0, 7 * 60 + 1, 60))
+
+
 @pytest.mark.parametrize("outcome", ["success", "failure", "wrong-job", "stale-attempt"])
 def test_pr_gate_binds_to_the_pull_request_run(monkeypatch, outcome):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
@@ -1730,7 +1805,7 @@ def test_pr_gate_binds_to_the_pull_request_run(monkeypatch, outcome):
 @pytest.mark.parametrize("case", [
     "squash", "same-head-merge", "newer-unrelated", "explicit-association", "other-pr-run",
     "other-pr-binding", "explicit-other-pr", "no-record", "wrong-head", "wrong-bound-head",
-    "fork", "wrong-attempt", "open-without-pulls",
+    "fork", "wrong-attempt", "stale-attempt", "open-without-pulls",
 ])
 def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, case):
     from tools import release_cli_capture, release_receipt
@@ -1754,6 +1829,8 @@ def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, 
         if endpoint == f"actions/runs/{RUN_ID}/attempts/1/jobs":
             return [{"jobs": [job("ci-pass", "success")]}]
         assert endpoint == f"actions/runs/{RUN_ID}"
+        if case == "stale-attempt" and pr["merged"]:
+            return dict(pr_run, run_attempt=2)
         return pr_run
 
     monkeypatch.setattr(flow, "checkout", lambda: None)
@@ -1815,7 +1892,8 @@ def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, 
         assert record["path"] == "post_merge"
         assert flow.prepared() == record
     else:
-        message = "missing a green CI attempt" if case == "open-without-pulls" else "run prepare while the PR is open"
+        message = {"stale-attempt": "changed while verifying ci-pass",
+                   "open-without-pulls": "missing a green CI attempt"}.get(case, "run prepare while the PR is open")
         with pytest.raises(release_flow.FlowError, match=message):
             prepare_current_head()
 

@@ -9,6 +9,8 @@ they do not claim new validation or publication evidence.
 ## [Unreleased]
 
 - Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map.
+- `release_flow run` waits for active exact-SHA main push CI before deciding whether to adopt candidate evidence or dispatch full-matrix CI for an unchanged version.
+- Cover merged pull request preparation when the recorded CI attempt changes during `ci-pass` verification.
 
 ## [0.30.6] - 2026-12-03
 
