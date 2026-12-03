@@ -189,6 +189,10 @@ class ProviderSpec:
              add_dirs: tuple[str, ...] = ()) -> list[str]:
         raise NotImplementedError
 
+    def enforces_read_only(self, argv: list[str]) -> bool:
+        """Recognize this adapter's OS-enforced read-only invocation."""
+        return False
+
     def parse(self, stdout: str) -> str:
         """Return canonical response text or raise ValueError (garbage / vendor error)."""
         raise NotImplementedError

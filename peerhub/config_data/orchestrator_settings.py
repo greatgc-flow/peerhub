@@ -65,7 +65,7 @@ def load_orchestrator_settings(source: str | None = None) -> list[dict[str, Any]
             if (type(low) is not int or type(default) is not int or type(high) is not int
                     or not 1 <= low <= default <= high <= 128000 or row.get("unit") != "characters"):
                 raise ValueError(invalid)
-        if status == "advisory" and rules[1] is not None and row.get("env_override") == rules[1]:
+        if rules[1] is not None and row.get("env_override") == rules[1]:
             allowed.add("env_override")
         if row.keys() - allowed:
             raise ValueError(invalid)

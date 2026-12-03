@@ -57,6 +57,8 @@ def register_batch_parser(subparsers: Subparsers) -> None:
     batch_run.add_argument("--responses", action="store_true", help="Include each completed task's reply text in the report")
     batch_run.add_argument("--receipt-only", action="store_true",
                            help="Print bounded receipts for at most eight tasks as compact JSON")
+    batch_run.add_argument("--chain", action="store_true",
+                           help="Run a single-use chain of read-only tasks serially and print its committed receipt")
 
 
 def _batch_load_sample(db: str) -> dict[str, Any]:
@@ -80,7 +82,7 @@ def _load_tasks(args: argparse.Namespace, batch: Any, db: str) -> list[Any]:
         if (getattr(args, "task_class", None) is not None or getattr(args, "timeout_seconds", UNSET) is not UNSET
                 or getattr(args, "silence_timeout_seconds", UNSET) is not UNSET):
             raise batch.ManifestError("--class, --timeout-seconds and --silence-timeout-seconds belong to the --to form; a manifest row carries its own")
-        return batch.load_manifest(args.manifest, batch_id=args.batch_id)
+        return batch.load_manifest(args.manifest, batch_id=args.batch_id, **({"chain": True} if args.chain else {}))
     return batch.targets_manifest(prompt_file, targets, batch_id=args.batch_id, store_dir=Path(db).parent,
                                   task_class=args.task_class or "review", timeout_s=args.timeout_seconds,
                                   silence_timeout_s=args.silence_timeout_seconds, create_workspaces=False)
@@ -100,6 +102,7 @@ def run_batch(args: argparse.Namespace) -> int:
     from peerhub.extensions.runtime_contract import PrespawnError
 
     db = os.path.abspath(args.db)
+    chain = args.chain
     warnings: list[str] | None = [] if args.dry_run else None
 
     @cache
@@ -112,6 +115,8 @@ def run_batch(args: argparse.Namespace) -> int:
         return build_ask_target(kind, workspace, profile=profile, writable=writable)
 
     try:
+        if chain and (not args.manifest or args.max_parallel != 1 or args.json or args.responses or args.receipt_only):
+            raise batch.ManifestError("--chain requires a manifest, --max-parallel 1 and default output")
         if args.receipt_only and (args.dry_run or args.json or args.responses):
             error_line("invalid_arguments", "--receipt-only requires execution and cannot be combined with other output options",
                        "peerhub batch run --help")
@@ -144,7 +149,7 @@ def run_batch(args: argparse.Namespace) -> int:
                 return exit_code
         consultation = args.manifest is None
         workspaces = batch.validate_tasks(tasks, kind_of=kinds.get, traits_of=provider_traits, warnings=warnings,
-                                          create_workspaces=consultation)
+                                          create_workspaces=consultation, chain=chain)
         profiles: dict[str, str | None] = {}
         identities: dict[str, tuple[str, str]] = {}
         selected_profiles: set[tuple[str, str, str, Path]] = set()
@@ -166,7 +171,25 @@ def run_batch(args: argparse.Namespace) -> int:
                     task = replace(task, prompt=assemble_brief(task.role, task.prompt, spec.brief_tools if spec else None))
                 tasks[index] = replace(task, timeout_policy=batch.task_timeouts(task, kind),
                                        silence_mode=getattr(provider_traits(kind), "silence_mode", None))
-                target = resolved_runtime(kind, str(workspace), task.profile, task.writable)
+                if chain:
+                    from peerhub.extensions.accounts import AccountRef, get_binding
+                    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+
+                    workspace = workspace.resolve(strict=True)
+                    account = get_binding(db, task.peer)
+                    target = build_ask_target(kind, workspace, profile=task.profile, writable=False,
+                                              task_class=task.task_class,
+                                              account=AccountRef(account.slot_id) if account else None)
+                    if not isinstance(target, CliRuntimeTarget):
+                        raise batch.ManifestError("a chain requires a CLI runtime")
+                    frozen = target.read_only_chain_binding()
+                    prompt = task.prompt.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+                    if task.task_class in ("review", "vote"):
+                        prompt += batch.CHAIN_REVIEW_FRAME
+                    tasks[index] = replace(tasks[index], workspace=workspace, profile=frozen[2], prompt=prompt,
+                                           chain_binding=frozen)
+                else:
+                    target = resolved_runtime(kind, str(workspace), task.profile, task.writable)
                 binding = target.session_binding()
                 profile = binding["profile"]
                 if args.dry_run:
@@ -193,7 +216,7 @@ def run_batch(args: argparse.Namespace) -> int:
             warnings.extend(load_warnings(load))
             rows: list[dict[str, Any]] = []
             for task in tasks:
-                stream, request = batch.derive_ids(args.batch_id, task.task_id)
+                stream, request = batch.derive_ids(args.batch_id, task.task_id, chain=chain)
                 profile = profiles[task.task_id]
                 display = task.profile or (batch.RESOLVED_DEFAULT_PROFILE_DISPLAY.format(profile=profile)
                                            if profile else batch.DEFAULT_PROFILE_DISPLAY)
@@ -204,7 +227,8 @@ def run_batch(args: argparse.Namespace) -> int:
                 rows[-1]["timeout_policy"] = timeout_policy_payload(task.timeout_policy, task.silence_mode)
                 if task.task_class is not None:
                     rows[-1]["class"] = task.task_class
-            replay = read_replay_counts(Path(db), ((row["stream"], row["peer"], row["request_id"]) for row in rows))
+            replay = (None if chain else read_replay_counts(
+                Path(db), ((row["stream"], row["peer"], row["request_id"]) for row in rows)))
             shared_configured_models = [
                 {"model": model, "task_ids": list(seats)}
                 for model, seats in sorted(model_seats.items())
@@ -242,8 +266,9 @@ def run_batch(args: argparse.Namespace) -> int:
         # Workers race to create workspace.generation on first use of a new workspace (WinError 32): create it once here.
         from peerhub.core.workspace import Workspace
         from peerhub.extensions.bridge_ledger import reap_dead_asks
-        Workspace(Path(db).parent)
-        reap_dead_asks(db)
+        if not chain:
+            Workspace(Path(db).parent)
+            reap_dead_asks(db)
         cancel = threading.Event()
 
         def request_cancel(signum: int, frame: object) -> None:
@@ -253,14 +278,26 @@ def run_batch(args: argparse.Namespace) -> int:
         if sys.platform == "win32":
             signals.append(signal.SIGBREAK)
         previous: dict[int, Any] = {}
+
+        def read_terminal(task: batch.Task, stream: str, request: str) -> dict[str, Any] | None:
+            return read_batch_terminal(Path(db), task.peer, stream, request, task.prompt, task.task_class,
+                                       *identities[task.task_id])
+
         try:
             for signum in signals:
                 previous[signum] = signal.signal(signum, request_cancel)
+            if chain:
+                raw = batch.run_chain(tasks, batch_id=args.batch_id, db=db, cancel=cancel,
+                                      read_terminal=read_terminal, raw_db=getattr(args, "chain_store_input", None))
+                if hasattr(sys.stdout, "buffer"):
+                    sys.stdout.buffer.write(raw)
+                    sys.stdout.buffer.flush()
+                else:
+                    sys.stdout.write(raw.decode("ascii"))
+                return 0 if json.loads(raw)["status"] == "completed" else 1
             report = batch.run_batch(tasks, batch_id=args.batch_id, max_parallel=max_parallel,
                                      db=db, cancel=cancel, argv_builder=batch.default_argv_builder,
-                                     responses=args.responses, receipt_only=args.receipt_only,
-                                     read_terminal=lambda task, stream, request: read_batch_terminal(
-                                         Path(db), task.peer, stream, request, task.prompt, task.task_class, *identities[task.task_id]))
+                                     responses=args.responses, receipt_only=args.receipt_only, read_terminal=read_terminal)
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
@@ -269,8 +306,16 @@ def run_batch(args: argparse.Namespace) -> int:
         else:
             print(json.dumps(report, indent=2, ensure_ascii=True) if args.json else batch.render_text(report))
         return batch.exit_code(report)
+    except batch.ChainAlreadyUsed as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
+    except OSError as exc:
+        if not chain:
+            raise
+        error_line("storage_corrupt", f"cannot commit chain evidence ({type(exc).__name__})", "inspect saved evidence")
+        return 4
     except batch.ManifestError as exc:
-        if args.receipt_only:
+        if args.receipt_only and not chain:
             print(batch.format_receipt([], batch_id=args.batch_id))
         elif args.json:
             error: dict[str, Any] = dict(status="error", error=dict(code="invalid_manifest", message=str(exc)))
@@ -288,4 +333,4 @@ def run_batch(args: argparse.Namespace) -> int:
         error_line("invalid_manifest", str(exc), hint)
         if not args.json and warnings:
             print_warnings({"warnings": warnings})
-        return 1
+        return 2 if chain else 1

@@ -96,6 +96,12 @@ class CxSpec(ProviderSpec):
                     a += ["--add-dir", directory]
         return [*a, *self.model_turn_args(options), "--json", "-"]
 
+    def enforces_read_only(self, argv: list[str]) -> bool:
+        return (argv[:4] == ["exec", "--skip-git-repo-check", "-s", "read-only"]
+                and argv.count("-s") == 1
+                and not any(arg.startswith(("--sandbox", "--add-dir", "--yolo", "--full-auto", "--dangerously",
+                                            "sandbox_mode=", "sandbox_workspace_write.")) for arg in argv))
+
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         if res.returncode is None or res.returncode <= 0 or res.output_truncated or res.stdout_truncated:
             return None

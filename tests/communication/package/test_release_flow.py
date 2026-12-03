@@ -1694,9 +1694,111 @@ def test_select_ci_dispatches_after_ordinary_sharded_push(monkeypatch):
     monkeypatch.setattr(flow, "main_pushes", lambda: [push])
     monkeypatch.setattr(flow, "ci_run", lambda run_id, **kwargs: {RUN_ID: push, RUN_ID + 1: dispatch}[run_id])
     jobs = {name.replace("candidate-merge (", "windows-merge ("): "success" for name in REQUIRED_JOBS}
-    monkeypatch.setattr(flow, "jobs", lambda *_a, **_kw: jobs)
+    jobs.update({"plan": "success", "candidate-reuse": "skipped"})
+
+    def read_jobs(*args, attempts):
+        attempts.update(dict.fromkeys(jobs, 1))
+        return jobs
+
+    monkeypatch.setattr(flow, "jobs", read_jobs)
+    monkeypatch.setattr(flow, "git", lambda *args: f"{SHA}\trefs/heads/main")
     monkeypatch.setattr(flow, "dispatch", lambda: dispatch["id"])
     assert flow.select_ci(None).ci_run_id == dispatch["id"]
+
+
+@pytest.mark.parametrize("initially_active", [False, True])
+@pytest.mark.parametrize("route, expected", [
+    ("ordinary", None), ("reuse", None), ("failure", "ended without success"),
+    ("cancelled", "ended without success"), ("missing", "missing"),
+    ("newer", "superseded"), ("attempt", "superseded"), ("main", "superseded"),
+    ("source", "superseded"), ("source-sha", "superseded"), ("foreign", "superseded"),
+    ("jobs", "routing evidence incomplete"),
+    ("never-visible", "missing"), ("never-finished", "wait deadline exceeded"),
+    ("api-timeout", "wait deadline exceeded"), ("verify-timeout", "wait deadline exceeded"),
+])
+def test_select_ci_waits_for_pinned_main_push(monkeypatch, initially_active, route, expected):
+    from tools import release_ci
+
+    elapsed = 0.0
+    listed = 0
+    source_reads = 0
+    dispatches = []
+    repo = {"full_name": REPO}
+    push = {"id": RUN_ID, "run_attempt": 2, "event": "push", "head_branch": "main", "head_sha": SHA,
+            "path": ".github/workflows/ci.yml", "repository": repo, "head_repository": repo,
+            "status": "completed", "conclusion": route if route in {"failure", "cancelled"} else "success"}
+    source = dict(push, id=RUN_ID + 1, event="workflow_dispatch", run_attempt=3)
+    candidate_jobs = REQUIRED_JOBS - {"ci-pass"}
+    reuse = route in {"reuse", "source", "source-sha", "verify-timeout"}
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def runner(cmd, *, cwd, timeout=None):
+        nonlocal listed, source_reads
+        assert 0 < timeout <= 30 - elapsed
+        if cmd[0] == "git":
+            if cmd[1] == "ls-remote":
+                head = OTHER_SHA if route == "main" else SHA
+                return subprocess.CompletedProcess(cmd, 0, f"{head}\trefs/heads/main\n".encode(), b"")
+            assert cmd[1] == "rev-list"
+            return subprocess.CompletedProcess(cmd, 0, f"{SHA} {OTHER_SHA}\n".encode(), b"")
+        endpoint = cmd[-1].removeprefix(f"repos/{REPO}/")
+        if endpoint == candidate_runs_endpoint(SHA):
+            listed += 1
+            if route == "api-timeout":
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            if route == "never-visible" or (route == "missing" and listed > 1):
+                rows = []
+            elif route == "newer" and listed > 1:
+                rows = [dict(push, id=RUN_ID + 3), push]
+            else:
+                rows = [push]
+            value = [{"workflow_runs": rows}]
+        elif endpoint == f"actions/runs/{RUN_ID}":
+            value = dict(push)
+            if route == "never-finished" or (initially_active and not elapsed):
+                value.update(status="in_progress", conclusion=None)
+            if route == "foreign":
+                value["head_repository"] = {"full_name": "fork/peerhub"}
+            if route == "attempt" and listed > 1:
+                value["run_attempt"] = 3
+        elif endpoint == f"actions/runs/{RUN_ID + 1}":
+            source_reads += 1
+            value = dict(source)
+            if source_reads > 1 and route == "source":
+                value["run_attempt"] = 4
+            if source_reads > 1 and route == "source-sha":
+                value["head_sha"] = OTHER_SHA
+        else:
+            assert endpoint == f"actions/runs/{RUN_ID}/attempts/2/jobs"
+            results = {name: "skipped" for name in candidate_jobs}
+            results.update({"plan": "success", "ci-pass": "success", "candidate-reuse": "success" if reuse else "skipped"})
+            if route == "jobs":
+                del results["candidate-reuse"]
+            value = [{"jobs": [job(name, result) for name, result in results.items()]}]
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(value).encode(), b"")
+
+    def verify(*args, **kwargs):
+        if route == "verify-timeout":
+            sleep(30)
+
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), runner, sleep, clock=lambda: elapsed)
+    flow.head, flow.repo = SHA, REPO
+    monkeypatch.setattr(flow, "_sharded", True)
+    monkeypatch.setattr(release_flow, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda *args, **kwargs: reuse_push_record())
+    monkeypatch.setattr(release_ci, "verify_frozen_candidate", verify)
+    monkeypatch.setattr(flow, "dispatch", lambda: dispatches.append(RUN_ID + 1) or RUN_ID + 1)
+    if expected:
+        with pytest.raises(release_flow.FlowError, match=f"main push {expected}"):
+            flow.select_ci(None)
+        assert dispatches == []
+    else:
+        state = flow.select_ci(None)
+        assert (state.head, state.ci_run_id, state.initial_ci_attempt) == (SHA, RUN_ID + 1, 3)
+        assert dispatches == ([] if reuse else [RUN_ID + 1])
 
 
 @pytest.mark.parametrize("recover", [True, False])
@@ -1724,93 +1826,6 @@ def test_select_ci_stops_at_reuse_without_dispatching(monkeypatch, recover):
     else:
         with pytest.raises(release_flow.FlowError, match="reuse"):
             flow.select_ci(None)
-
-
-@pytest.mark.parametrize("outcome", ["reuse", "ordinary", "failure", "cancelled", "foreign", "rerun", "timeout"])
-def test_select_ci_waits_for_active_main_push(monkeypatch, capsys, outcome):
-    elapsed = 0
-    sleeps = []
-    reads = []
-    progress_times = []
-
-    def sleep(seconds):
-        nonlocal elapsed
-        for line in capsys.readouterr().out.splitlines():
-            assert f"main push CI run {RUN_ID} attempt 2" in line
-            progress_times.append(elapsed)
-        sleeps.append(seconds)
-        elapsed += seconds
-
-    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), sleep, clock=lambda: elapsed)
-    flow.head, flow.repo = SHA, REPO
-    repository = {"full_name": REPO}
-    push = {"id": RUN_ID, "run_attempt": 2, "event": "push", "head_branch": "main", "head_sha": SHA,
-            "path": ".github/workflows/ci.yml", "repository": repository, "head_repository": repository,
-            "status": "in_progress", "conclusion": None}
-
-    def api(endpoint, *flags):
-        if endpoint == candidate_runs_endpoint(SHA):
-            assert not reads, "selection should keep polling the identified run"
-            return [{"workflow_runs": [push]}]
-        if outcome == "ordinary" and endpoint == f"actions/runs/{RUN_ID + 1}":
-            return dict(push, id=RUN_ID + 1, run_attempt=1, event="workflow_dispatch")
-        assert endpoint == f"actions/runs/{RUN_ID}"
-        reads.append(elapsed)
-        if not elapsed:
-            return dict(push, status="queued")
-        if elapsed < 7 * 60 or outcome == "timeout":
-            return push
-        if outcome == "foreign":
-            return dict(push, head_repository={"full_name": "fork/peerhub"})
-        conclusion = outcome if outcome in {"failure", "cancelled"} else "success"
-        return dict(push, status="completed", conclusion=conclusion,
-                    run_attempt=3 if outcome == "rerun" else 2)
-
-    def jobs(run_id, attempt, *, attempts):
-        assert (run_id, attempt) == (RUN_ID, 2)
-        assert outcome in {"ordinary", "reuse"}
-        if outcome == "reuse":
-            attempts.update({"candidate-reuse": attempt, "ci-pass": attempt})
-            return {"candidate-reuse": "success", "ci-pass": "success"}
-        return {
-            name.replace("candidate-merge (", "windows-merge ("): "success"
-            for name in REQUIRED_JOBS
-        }
-
-    def adopt_reuse(run, job_results, job_attempts):
-        assert outcome == "reuse" and elapsed == 7 * 60
-        assert run["id"] == RUN_ID and run["run_attempt"] == 2
-        assert job_results["candidate-reuse"] == "success" and job_attempts["candidate-reuse"] == 2
-        return release_flow.State(SHA, RUN_ID + 2, initial_ci_attempt=3)
-
-    def dispatch():
-        assert outcome == "ordinary" and elapsed == 7 * 60
-        return RUN_ID + 1
-
-    monkeypatch.setattr(flow, "_sharded", True)
-    monkeypatch.setattr(release_flow, "version_changed", lambda *args, **kwargs: False)
-    monkeypatch.setattr(flow, "api", api)
-    monkeypatch.setattr(flow, "jobs", jobs)
-    monkeypatch.setattr(flow, "adopt_reuse", adopt_reuse)
-    monkeypatch.setattr(flow, "dispatch", dispatch)
-
-    if outcome in {"reuse", "ordinary"}:
-        state = flow.select_ci(None)
-        expected = (RUN_ID + 2, 3) if outcome == "reuse" else (RUN_ID + 1, 1)
-        assert (state.ci_run_id, state.initial_ci_attempt) == expected
-    else:
-        messages = {"failure": "concluded failure", "cancelled": "concluded cancelled",
-                    "foreign": "identity mismatch", "rerun": "changed attempt", "timeout": "timed out"}
-        with pytest.raises(release_flow.FlowError, match=messages[outcome]):
-            flow.select_ci(None)
-
-    assert sleeps and set(sleeps) == {60}
-    assert not capsys.readouterr().out
-    assert progress_times == list(range(0, elapsed, 5 * 60))
-    if outcome == "timeout":
-        assert elapsed == 30 * 60
-    else:
-        assert reads == list(range(0, 7 * 60 + 1, 60))
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "wrong-job", "stale-attempt"])

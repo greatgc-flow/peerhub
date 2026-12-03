@@ -1,6 +1,7 @@
 """One-peer ask over the durable Session Bridge, independent of v0 dispatch."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -547,7 +548,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         launch_gate: Callable[[Callable[[bool], ClaimToken | None]], ClaimToken] | None = None,
         before_dispatch: Callable[[Path, str], None] | None = None,
         query_file: str | Path | None = None, notice_alias: bool = False,
-        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
+        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None,
+        _chain_binding: str | None = None) -> dict[str, Any]:
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     if not prompt.strip():
@@ -642,6 +644,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = runtime
             # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
             check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
+        if _chain_binding is not None:
+            if (not isinstance(target, CliRuntimeTarget) or not fresh or runtime is not None
+                    or json.dumps([target.read_only_chain_binding(), hashlib.sha256(prompt.encode("utf-8")).hexdigest()],
+                                  ensure_ascii=True, separators=(",", ":")) != _chain_binding):
+                raise PrespawnError("chain binding changed since preflight")
         applied_policy = timeout_policy_payload(policy, getattr(target, "silence_mode", None), runtime=runtime)
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
@@ -680,6 +687,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             with storage_errors(), read_store() as conn:
                 conn.row_factory = sqlite3.Row
                 previous = _request_record(conn, sid, author, key)
+                if previous is not None and _chain_binding is not None:
+                    raise PrespawnError("chain request already exists; inspect saved evidence")
                 if lineage_facts := downstream_lineage(conn, sid):
                     lineage_receipt = dict(from_stream=lineage_facts["from_stream"], downstream=lineage_facts)
                 if previous is None:

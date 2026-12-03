@@ -135,6 +135,7 @@ Pass `--effort xhigh` to opt in for a review after a verified miss at `high`.
 
 `batch run --responses` includes every completed reply in the report. Dry runs show no replies.
 `batch run --receipt-only` emits the same bounded receipt format as ask, with one row per task in manifest order and a limit of eight tasks.
+`peerhub batch run MANIFEST --chain --batch-id ID --max-parallel 1` runs two to eight dependent read-only tasks and emits the committed chain receipt. See [dependent read-only tasks](batch.md#dependent-read-only-tasks).
 
 ## Guide and explain
 

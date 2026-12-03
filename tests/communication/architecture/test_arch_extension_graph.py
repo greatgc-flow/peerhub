@@ -69,7 +69,7 @@ ALLOWED: dict[str, set[str]] = {
     "quota_windows": {"observation_model", "quota_projection"},
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
-    "batch": {"process_tree"},
+    "batch": {"chain_storage", "process_tree"},
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
     "skills": {"authoritative", "skill_models", "skill_projection", "skill_source", "sqlite_tx"},
@@ -163,6 +163,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},
+        {"batch", "chain_storage"},
         {"skills", "skill_models", "skill_projection", "skill_source"},
         {"orchestration", "orchestration_deadline", "orchestration_journal", "orchestration_model"},
     )

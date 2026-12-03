@@ -1,5 +1,6 @@
 """`peerhub batch run`: flat bounded-parallel asks (spec: batch B1-B10). Workers are fakes; no provider is called."""
 import errno
+import hashlib
 import json
 import ntpath
 import os
@@ -7,6 +8,8 @@ import re
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -66,6 +69,167 @@ def test_ids_are_stable_prefixed_and_collision_free():
     assert s1 != s2 and r1 != r2
     assert re.fullmatch(r"batch-[0-9a-f]{20}", s1) and re.fullmatch(r"b-[0-9a-f]{20}", r1)
     assert s1[len("batch-"):] != r1[len("b-"):]  # stream and request digests are domain-separated
+
+
+@pytest.mark.parametrize("stop, stopped_after", [(None, 3), ("middle-object", 2), ("final-object", 3),
+                                                  ("cancelled", 2), ("unconfirmed", 2), ("before-gate", 1),
+                                                  ("after-gate", 1), ("after-final", 3)])
+def test_chain_orders_gates_and_completes_once(tmp_path, monkeypatch, stop, stopped_after):
+    from peerhub.extensions.chain_storage import ChainEvidence
+
+    batch_id = "CON"
+    db = tmp_path / "chain-store.db"
+    claim = db.with_name(db.name + ".chains") / hashlib.sha256(b"peerhub:chain:claim:v1\0CON").hexdigest()
+    tasks = [replace(task(str(i), "cx", ws=tmp_path), task_class="review", after=str(i - 1) if i > 1 else None,
+                     chain_binding=("cx", str(tmp_path), "cx.standard", "binding", "fingerprint")) for i in range(1, 4)]
+    launches = []
+    cancel = threading.Event()
+    publish = ChainEvidence.publish
+
+    def interrupt(evidence, name, raw):
+        if name == "step-1.json" and stop == "before-gate":
+            raise OSError("interrupted")
+        publish(evidence, name, raw)
+        if (name, stop) in {("step-1.json", "after-gate"), ("final.json", "after-final")}:
+            raise OSError("interrupted")
+
+    def run_worker(one, **options):
+        t, = one
+        step = int(t.task_id)
+        launches.append(step)
+        assert options["chain"] is True and options["max_parallel"] == 1
+        assert json.loads((claim / "claim.json").read_text(encoding="ascii"))["batch_id"] == batch_id
+        if step > 1:
+            gate = json.loads((claim / f"step-{step - 1}.json").read_text(encoding="ascii"))
+            assert gate["decision"] == "advance" and gate["verdict"] == "AGREE"
+        stream, _ = batch.derive_ids(batch_id, t.task_id, chain=True)
+        verdict = "OBJECT" if (stop, step) in {("middle-object", 2), ("final-object", 3)} else "AGREE"
+        response = f"VERDICT: {verdict}\nSCORE: 100/100\nREPORT\nChecked.\nEND REPORT"
+        if step == 2 and stop == "cancelled":
+            cancel.set()
+        status = "UNCERTAIN" if step == 2 and stop == "unconfirmed" else "COMPLETED"
+        return {"tasks": [dict(task_id=t.task_id, **{"class": "review"}, status=status, certainty="TERMINAL",
+                               record_id=t.task_id, requested_record_id=t.task_id, response=response,
+                               stream_id=stream, response_record_id="response", response_position=1)]}
+
+    monkeypatch.setattr(batch, "run_batch", run_worker)
+    monkeypatch.setattr(ChainEvidence, "publish", interrupt)
+    run_once = lambda: batch.run_chain(tasks, batch_id=batch_id, db=str(db), cancel=cancel)
+    if stop in {"before-gate", "after-gate", "after-final"}:
+        with pytest.raises(OSError, match="interrupted"):
+            run_once()
+        assert (claim / "step-1.json").exists() == (stop != "before-gate")
+        assert (claim / "final.json").exists() == (stop == "after-final")
+    else:
+        receipt = run_once()
+        assert receipt == (claim / "final.json").read_bytes()
+        final = json.loads(receipt)
+        assert final["event"] == "chain_completed" and final["status"] == ("completed" if stop is None else "blocked")
+    assert launches == list(range(1, stopped_after + 1))
+    assert batch.derive_ids(batch_id, "1", chain=True) != batch.derive_ids(batch_id, "1")
+    with pytest.raises(batch.ChainAlreadyUsed, match="chain ID already used; inspect saved evidence"):
+        batch.run_chain([replace(tasks[0], prompt="Changed"), *tasks[1:]], batch_id=batch_id, db=str(db), cancel=cancel)
+    assert len(launches) == stopped_after
+
+
+@pytest.mark.parametrize("batch_id", [".", "..", "CON", "trailing."])
+def test_chain_claims_are_handle_bound_and_exclusive(tmp_path, batch_id):
+    from peerhub.extensions.chain_storage import claim_chain
+
+    db = tmp_path / "store.db"
+    claim = hashlib.sha256(b"peerhub:chain:claim:v1\0" + batch_id.encode("ascii")).hexdigest()
+    path = db.with_suffix(".db.chains") / claim
+    with claim_chain(str(db), claim) as evidence, ThreadPoolExecutor(max_workers=1) as executor:
+        def claim_again():
+            with claim_chain(str(db), claim):
+                pytest.fail("an already claimed ID was accepted")
+
+        with pytest.raises(batch.ChainAlreadyUsed):
+            executor.submit(claim_again).result(timeout=10)
+        out = tmp_path / "replacement"
+        with pytest.raises(PermissionError):
+            path.rename(out)
+        evidence.publish("claim.json", b"{}\n")
+        assert path.is_dir() and not out.exists()
+        with pytest.raises(FileExistsError):
+            evidence.publish("claim.json", b"new")
+        assert (path / "claim.json").read_bytes() == b"{}\n"
+
+
+def test_chain_max_receipt_and_case_distinct_ids(tmp_path, monkeypatch):
+    tasks = [replace(task(str(i) * 64, "cx", ws=tmp_path), task_class="review", after=str(i - 1) * 64 if i else None,
+                     chain_binding=("cx", str(tmp_path), None, "binding", "fingerprint")) for i in range(8)]
+    calls = []
+
+    def worker(one, *, batch_id, **options):
+        t, = one
+        calls.append(batch.derive_ids(batch_id, t.task_id, chain=True))
+        response = "VERDICT: AGREE\nSCORE: 100/100\nREPORT\n" + "a" * 766 + "\nEND REPORT"
+        row = {"task_id": t.task_id, "class": "review", "status": "COMPLETED", "certainty": "TERMINAL",
+               "record_id": t.task_id, "requested_record_id": t.task_id, "response": response,
+               "stream_id": "s" * 254, "response_record_id": "r" * 254, "response_position": 2**63 - 1}
+        return {"tasks": [row]}
+
+    monkeypatch.setattr(batch, "run_batch", worker)
+    db = str(tmp_path / "store.db")
+    for batch_id in ("A" * 64, "a" * 64):
+        raw = batch.run_chain(tasks, batch_id=batch_id, db=db, cancel=threading.Event())
+        receipt = json.loads(raw)
+        assert len(raw) <= 16528 and raw.isascii() and raw.endswith(b"\n")
+        assert receipt["batch_id"] == batch_id and receipt["status"] == "completed"
+        assert len(receipt["rows"]) == 8 and all(row["report"] == "a" * 766 for row in receipt["rows"])
+    assert len(set(calls)) == len(calls) == 16
+
+
+def test_chain_refuses_aliased_store_and_changed_claim_before_launch(tmp_path, monkeypatch):
+    from peerhub.extensions.chain_storage import _Handles
+
+    db = tmp_path / "store.db"
+    alias = tmp_path / "alias.db"
+    db.touch()
+    os.link(db, alias)
+    binding = ("cx", str(tmp_path), None, "binding", "fingerprint")
+    tasks = [replace(task("a", "cx", ws=tmp_path), task_class="lookup", chain_binding=binding),
+             replace(task("b", "cx", ws=tmp_path), task_class="lookup", after="a", chain_binding=binding)]
+    monkeypatch.setattr(batch, "run_batch", lambda *a, **kw: pytest.fail("unexpected worker"))
+    with pytest.raises(OSError, match="multiple hard links"):
+        batch.run_chain(tasks, batch_id="claim", db=str(alias), cancel=threading.Event())
+    assert not alias.with_name("alias.db.chains").exists()
+    alias.unlink()
+
+    digest = hashlib.sha256(b"peerhub:chain:claim:v1\0claim").hexdigest()
+    parent = tmp_path / "store.db.chains"
+    verify = _Handles.verify_entry
+
+    def replaced(handles, parent_handle, name, child_handle):
+        if name == digest:
+            raise OSError("chain storage directory changed identity")
+        verify(handles, parent_handle, name, child_handle)
+
+    monkeypatch.setattr(_Handles, "verify_entry", replaced)
+    with pytest.raises(OSError, match="changed identity"):
+        batch.run_chain(tasks, batch_id="claim", db=str(db), cancel=threading.Event())
+    assert (parent / digest).is_dir() and not list((parent / digest).iterdir())
+
+
+@pytest.mark.parametrize("drift", ["profile", "workspace", "grant", "prompt"])
+def test_chain_worker_refuses_binding_drift_before_store_mutation(tmp_path, monkeypatch, drift):
+    from peerhub.extensions.ask import ask, build_ask_target
+    from peerhub.extensions.runtime_contract import PrespawnError
+
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "no-global"))
+    db = tmp_path / "core.db"
+    target = build_ask_target("cx", tmp_path, profile="cx.standard")
+    binding = json.dumps([target.read_only_chain_binding(), hashlib.sha256(b"Original").hexdigest()],
+                         ensure_ascii=True, separators=(",", ":"))
+    monkeypatch.setattr(batch.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected launch"))
+    cwd = tmp_path / "moved"
+    cwd.mkdir()
+    options = dict(workspace=cwd if drift == "workspace" else tmp_path,
+                   profile="cx.effort" if drift == "profile" else "cx.standard", writable=drift == "grant")
+    with pytest.raises(PrespawnError, match="chain"):
+        ask(db, "cx", "Changed" if drift == "prompt" else "Original", fresh=True, _chain_binding=binding, **options)
+    assert not db.exists()
 
 
 @pytest.mark.parametrize("bad", ["", "a b", "a/b", "x" * 65, "a\0b", "é"])

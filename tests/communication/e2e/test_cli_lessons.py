@@ -427,7 +427,9 @@ def test_orchestrator_check_lesson_and_upgrade_discovery(capsys):
     assert "peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once." in setup["fix"]
     ids = {"setup", "orchestrator-check"}
     assert ids <= {row["id"] for row in lesson_index("0.30.4")}
+    assert {row["id"] for row in lesson_index("0.30.5")} & ids == {"orchestrator-check"}
     assert not ids & {row["id"] for row in lesson_index(__version__)}
+    assert "peerhub batch run MANIFEST --chain --batch-id ID --max-parallel 1" in lesson["fix"]
 
 
 def test_parallel_quota_lesson_names_the_decision_order():

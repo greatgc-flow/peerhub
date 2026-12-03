@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -105,10 +106,33 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return core_cmd.run_core(args)
 
 
+def _prepare_ask_args(args: argparse.Namespace, parser: ArgumentParser, timeout_payload: str | None,
+                      chain_payload: str | None) -> None:
+    args.batch_timeout_payload = timeout_payload
+    if chain_payload is not None:
+        if timeout_payload is None:
+            raise ValueError("chain binding requires a scoped batch worker")
+        args.chain_binding_payload = chain_payload
+    ask_cmd.validate_ask_args(args, parser)
+    args.prompt = ask_cmd.read_ask_prompt(args)
+
+
+def _select_command_store(args: argparse.Namespace, explicit_db: bool) -> None:
+    if args.subcommand == "batch" and args.chain:
+        args.chain_store_input = args.db if explicit_db else os.environ.get("PEERHUB_DB")
+    workspace = Path(args.workspace) if args.subcommand in ("ask", "profile") and getattr(args, "workspace", None) else None
+    if args.subcommand == "ask" and args.dry_run:
+        selection = select_store(args.db, discover=not explicit_db, workspace_root=workspace, allow_process=False)
+    else:
+        selection = select_store(args.db, discover=not explicit_db, workspace_root=workspace)
+    args.db, args.db_source = selection.path, selection.source
+
+
 def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
-    from peerhub._model_config import pop_batch_timeouts
+    from peerhub._model_config import pop_batch_timeouts, pop_chain_binding
 
     batch_timeout_payload = pop_batch_timeouts()
+    chain_binding_payload = pop_chain_binding()
     tolerant_streams()
     parser = build_parser(prog=prog)
     actual = sys.argv[1:] if argv is None else argv
@@ -135,9 +159,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         if batch_timeout_payload is not None and args.subcommand != "ask":
             raise ValueError("batch timeout policy requires an ask worker")
         if args.subcommand == "ask":
-            args.batch_timeout_payload = batch_timeout_payload
-            ask_cmd.validate_ask_args(args, parser)
-            args.prompt = ask_cmd.read_ask_prompt(args)
+            _prepare_ask_args(args, parser, batch_timeout_payload, chain_binding_payload)
             if args.prompt is None:
                 return INVALID_ARGUMENTS_EXIT
         if args.subcommand == "update":
@@ -145,12 +167,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
         if hasattr(args, "db") and args.db and not getattr(args, "update_check", False):
-            workspace = Path(args.workspace) if args.subcommand in ("ask", "profile") and getattr(args, "workspace", None) else None
-            if args.subcommand == "ask" and args.dry_run:
-                selection = select_store(args.db, discover=not explicit_db, workspace_root=workspace, allow_process=False)
-            else:
-                selection = select_store(args.db, discover=not explicit_db, workspace_root=workspace)
-            args.db, args.db_source = selection.path, selection.source
+            _select_command_store(args, explicit_db)
         if getattr(args, "json", False) and hasattr(args, "format"):
             args.format = "json"
         # Configuration/help commands remain usable without a store. Store consumers

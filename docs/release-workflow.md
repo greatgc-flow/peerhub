@@ -226,10 +226,13 @@ A reuse push run never counts as a candidate run. When `select_ci` finds
 one, it adopts the original verified candidate or holds if that evidence
 cannot be recovered. It stops selection without dispatching another candidate run.
 
-Before considering an unchanged-version dispatch, `release_flow run` waits up
-to 30 minutes for the identified exact-SHA main push and attempt to complete.
-It polls every 60 seconds and reports progress at most once every five minutes.
-A failed, cancelled, foreign or superseded run or a timeout blocks selection.
+For an unchanged version, `release_flow run` gives main-push discovery, polling,
+and evidence verification one 30-second budget. It pins the latest exact-SHA
+push run and attempt, then checks the current main tip, push and attempt before
+adopting reuse or dispatching. Reuse also checks the source run and attempt
+again after verification. A failed, cancelled, missing or superseded push, an
+incomplete route, or an expired budget stops selection. If the push is still
+active at the deadline, rerun selection after it completes.
 
 With absent or wrong-SHA evidence, a version-changing push runs post-merge
 candidate CI. For an unchanged version, wait for any identified ordinary
@@ -436,7 +439,7 @@ Preserve frozen owner rows and the exact-SHA evidence policy.
 | Pre-merge workflow trust | `R-release-trusted-workflow` — Verify protected bytes and the integration parent before accepting branch evidence. Hosted checks use the base-tag classifier, candidate plan and fetched-main verifier. Unproved equality requires post-merge evidence. | Fail on undeclared control inputs, shallow history, absent base, protected renames, unequal bytes or wrong ancestry. In a skew test, advance main to a different classifier and plan. Assert the base-tag classifier and candidate jobs still apply while the verifier runs from fetched main. | 0.30.5 | `shipped` |
 | Exact-SHA integration | `R-release-fast-forward` — Advance by plain fast-forward after exact-head PR and candidate checks. Close obsolete PRs, cancel both CI runs and log squash fallback after two base moves. | Step 0 proves the protected update. Simulate two moves and confirm new branches, cancellation and rejection of stale evidence. A UI merge abandons the draft and requires fresh preparation. | 0.30.5 | `shipped` |
 | Candidate reuse on main push | `R-ci-candidate-reuse` — `reuse=true` on verified exact-SHA evidence routes push CI to health verification. Reuse runs never qualify as candidate runs. `select_ci` stops at reuse and adopts the original candidate or holds. | Assert candidate selection excludes reuse runs and `select_ci` dispatches no second run. Wrong-SHA or absent evidence routes a version-changing push to post-merge CI. Failed reuse makes main CI red. | 0.30.5 | `shipped` |
-| Unchanged-version candidate dispatch | [R17 and R-release-push-route-wait](requirements.md) — Wait for the exact-SHA main push attempt. If ordinary push CI succeeds and verified reuse evidence is absent, dispatch sharded candidate CI for that SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Pin active pushes, reuse, successful ordinary shards, a moved tip and a dispatch race. | 0.30.5 | `shipped` |
+| Unchanged-version candidate dispatch | [R17 and R-release-active-push](requirements.md) — Wait within the selection budget for the exact-SHA main push attempt. If ordinary push CI succeeds and the job evidence establishes that reuse was skipped, dispatch sharded candidate CI for that SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Pin active pushes, reuse, successful ordinary shards, a moved tip and a dispatch race. | 0.30.6 | `unreleased` |
 | Publish ancestry check | `R-release-on-main` — Hosted Publish fetches full history and requires the exact candidate on the first-parent history of `origin/main` before selecting CI evidence. Evidence comes from `main`, or from a dispatch on the frozen branch at the exact head (0.30.5). | Accept a first-parent SHA after main advances. Reject off-main SHAs including merged side-branch commits, shallow history, a missing `origin/main`, and dispatch evidence from another branch. | 0.30.4 | `shipped (0.30.4)` |
 | `release_flow publish` and closeout | `R-release-close` — Verify one receipt before flipping. Require a completed green exact-SHA main push; an active or failed one holds. Hosted publication verifies receipt, Git diff, label-aware floor, candidate provenance and artifact evidence. Retry the original hosted event. | Simulate interrupted receipt upload or flip and duplicate assets. Reject diff, label or integration-base mismatches and a tier below the floor. An already failed push blocks the flip. Replay duplicate events and require no second upload for matching PyPI files. | 0.30.5 | `shipped` |
 | Release timing records | `R-release-timing` — The flow records stage and attempt timestamps, outcomes and retry provenance for timing reports. | Verify queue and execution intervals and ensure overlapping checks contribute only elapsed wall time to totals. | 0.30.5 | `shipped` |

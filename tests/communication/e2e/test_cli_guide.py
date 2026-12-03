@@ -9,6 +9,7 @@ Tests:
 """
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from pathlib import Path
@@ -92,9 +93,16 @@ def test_guide_json_carries_the_same_text(capsys):
 
 def test_guide_lists_orchestrator_check_within_budget(capsys):
     out = _guide(capsys)
-    assert "More: `peerhub profile list`; peerhub explain <topic> for: setup, ask-basics, writes-and-uncertain, store-and-upgrade, parallel-quota, discovery-commands, report-issues, ag-recipe, api-peers, collaboration, orchestrator-check; `peerhub explain lessons`." in out.splitlines()
-    assert out.count("orchestrator-check") == 1
+    topic_line = "More: `peerhub profile list`; peerhub explain <topic> for: setup, ask-basics, writes-and-uncertain, store-and-upgrade, parallel-quota, discovery-commands, report-issues, ag-recipe, api-peers, collaboration, orchestrator-check; `peerhub explain lessons`."
+    lines = out.splitlines()
+    assert lines.count(topic_line) == 1
+    lead = "Lead: Chain read-only tasks; read receipts first. See orchestrator-check."
+    assert lines[-2] == lead and lines[-1].startswith("Uncertain:")
     assert len(out.encode("ascii")) <= 1600 and len(out.splitlines()) <= 14 and "\r" not in out
+    assert main(["guide", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["guide"] == out.removesuffix("\n")
+    assert main(["explain", "orchestrator-check"]) == 0
+    assert capsys.readouterr().out.startswith("orchestrator-check:")
 
 
 def test_readme_quota_peers_match_the_cli_defaults(capsys):
@@ -210,8 +218,12 @@ def test_no_fixed_parallelism_in_guide_docs_or_lessons(capsys):
     texts = {"guide": _guide(capsys)}
     for rel in ("README.md", "docs/batch.md", "peerhub/config_data/lessons.toml", "docs/lessons.md"):
         texts[rel] = (REPO / rel).read_text(encoding="utf-8")
+    serial_chain = "peerhub batch run MANIFEST --chain --batch-id ID --max-parallel 1"
+    exception = re.compile(r"(?<![\w-])" + re.escape(serial_chain) + r"(?=\n|`| for dependent read-only tasks\.)")
     for name, text in texts.items():
-        assert "--max-parallel n" in text and not re.search(r"--max-parallel \d", text), name
+        remaining = exception.sub("", text)
+        assert "--max-parallel n" in remaining and not re.search(r"--max-parallel \d", remaining), name
+    assert re.search(r"--max-parallel \d", exception.sub("", serial_chain.replace(" --chain", "") + "\n"))
 
 
 # ---- the former guide: every fact is still reachable --------------------------------------------------------------
