@@ -26,6 +26,7 @@ import re
 import shutil
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -33,7 +34,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Iterable, Mapping, Sequence, cast
 
-from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
+from peerhub._model_config import BATCH_TIMEOUT_ENV, positive_seconds
+from peerhub.core.peer_kinds import ReadOnlyIsolation, SilenceMode, WorkspaceAccess
 from peerhub.extensions.adapters.common import EXCERPT_CHARS, MAX_PROMPT_BYTES, SETUP_HINT, executable_not_found, render_prompt
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, SpawnFailure,
                                                  decode_stderr)
@@ -80,6 +82,8 @@ class Outcome:
     detail: str = ""  # sanitized, bounded text for the error
     usage: dict[str, int] = field(default_factory=dict[str, int])
     termination_confirmed: bool | None = None
+    timeout_kind: str = "total"
+    local_invocation_finished: bool | None = None
 
 
 def _json_object(text: str) -> dict[str, Any] | None:
@@ -172,6 +176,7 @@ def _ga_usage(meta: object) -> dict[str, int] | None:
 
 
 class ApiRuntimeTarget:
+    silence_mode: ClassVar[SilenceMode]
     """What ca, oa and ga share: the refusal rules, the binding, the outcome table. A subclass implements `_call`."""
 
     runtime_kind: str
@@ -209,7 +214,17 @@ class ApiRuntimeTarget:
             raise RequestRejected(f"{kind} model must match ^{self._model.pattern}$")
         self._workspace = str(workspace)
         self._model_id, self._profile = model, profile
-        self._timeout_s, self._silence_timeout_s, self._max_bytes = timeout_s, silence_timeout_s, max_bytes
+        self._timeout_s = positive_seconds(timeout_s, "timeout_s")
+        self._silence_timeout_s = None if silence_timeout_s is None else positive_seconds(silence_timeout_s, "silence_timeout_s")
+        self._max_bytes = max_bytes
+
+    @property
+    def timeout_s(self) -> float:
+        return self._timeout_s
+
+    @property
+    def silence_timeout_s(self) -> float | None:
+        return self._silence_timeout_s
 
     # ---- RuntimeTarget
     def fingerprint(self) -> str:
@@ -250,7 +265,11 @@ class ApiRuntimeTarget:
             raise PrespawnError(outcome.detail)
         yield ("started", f"{kind}:{uuid.uuid4().hex[:8]}")
         if outcome.kind == "timeout":
-            yield ("timeout", self._timeout_s, outcome.termination_confirmed)
+            limit = self._silence_timeout_s if outcome.timeout_kind == "silence" else self._timeout_s
+            cause = (f"{kind} reached its silence timeout after {limit} seconds" if outcome.timeout_kind == "silence"
+                     else f"{kind} timed out after {limit} seconds")
+            yield ("timeout", limit, outcome.termination_confirmed, {"kind": outcome.timeout_kind,
+                   "error": cause, "local_invocation_finished": outcome.local_invocation_finished})
             return
         if outcome.kind == "provider_limit":
             yield ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted", "message": outcome.detail,
@@ -306,6 +325,7 @@ class CaRuntimeTarget(ApiRuntimeTarget):
     """`ant messages create --format json` with the request body on stdin. `command` replaces `ant` (tests)."""
 
     runtime_kind = "ca"
+    silence_mode = "pipe_activity"
     billing_signed = False  # ca is billed unsigned
     _model = CA_MODEL
     _usage_source = PROVIDER_USAGE_CONTRACT["ca"][1]
@@ -329,7 +349,7 @@ class CaRuntimeTarget(ApiRuntimeTarget):
         env = {name: value for name, value in merged.items()
                if not name.upper().startswith(("ANTHROPIC_", "PEERHUB_BILLING_"))
                and name.upper() not in (OA_KEY_ENV, GA_KEY_ENV, "PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK",
-                                           "PEERHUB_PEER", "PEERHUB_STREAM")}
+                                           BATCH_TIMEOUT_ENV, "PEERHUB_PEER", "PEERHUB_STREAM")}
         body = json.dumps({"model": self._model_id, "max_tokens": self.max_output_tokens,
                            "messages": [{"role": "user", "content": f"{CA_HEADER}\n\n{prompt}"}]}).encode("utf-8")
         proc = BoundedProcess([*base, "messages", "create", "--format", "json"], stdin=body, cwd=self._workspace, env=env,
@@ -347,7 +367,9 @@ class CaRuntimeTarget(ApiRuntimeTarget):
                 proc.abort()
         if res.timed_out:
             return Outcome("timeout", termination_confirmed=res.termination_confirmed)
-        for flag in ("silence_timed_out", "aborted", "drain_timed_out", "stdout_truncated"):
+        if res.silence_timed_out:
+            return Outcome("timeout", termination_confirmed=res.termination_confirmed, timeout_kind="silence")
+        for flag in ("aborted", "drain_timed_out", "stdout_truncated"):
             if getattr(res, flag):
                 return Outcome("uncertain", detail=f"ca call ended without a reply ({flag})",
                                termination_confirmed=res.termination_confirmed)
@@ -420,6 +442,7 @@ class HttpRuntimeTarget(ApiRuntimeTarget):
     the silence timeout, when given, limits one socket operation.
     """
 
+    silence_mode = "socket_operation"
     key_env: str
     url: str
 
@@ -441,29 +464,34 @@ class HttpRuntimeTarget(ApiRuntimeTarget):
         san = reply_san.with_prompt(prompt)
         request = self._request(prompt, key)
         per_operation = min(self._timeout_s, self._silence_timeout_s or self._timeout_s)
-        answers: list[tuple[int, bytes] | Exception] = []
+        answers: list[tuple[float, tuple[int, bytes] | Exception]] = []
 
         def exchange() -> None:
             try:
                 try:
                     with http_opener().open(request, timeout=per_operation) as response:
-                        answers.append((int(response.status), cast(bytes, response.read(self._max_bytes + 1))))
+                        answer: tuple[int, bytes] | Exception = (int(response.status), cast(bytes, response.read(self._max_bytes + 1)))
                 except urllib.error.HTTPError as e:
                     with e:
-                        answers.append((int(e.code), e.read(self._max_bytes + 1)))
-            except Exception as e:  # URLError, a timeout, a dropped connection: all uncertain
-                answers.append(e)
+                        answer = (int(e.code), e.read(self._max_bytes + 1))
+            except Exception as e:
+                answer = e
+            answers.append((time.monotonic(), answer))
 
         # A socket timeout limits one operation, so a slow drip would never end: the whole call waits on one deadline.
         # After the deadline the daemon thread and its socket live until the server stops sending or the process exits
         # (fine for the CLI: one ask per process).
+        deadline = time.monotonic() + self._timeout_s
         worker = threading.Thread(target=exchange, daemon=True)
         worker.start()
-        worker.join(self._timeout_s)
-        answer = answers[0] if answers else TimeoutError()
+        worker.join(max(0.0, deadline - time.monotonic()))
+        if not answers or answers[0][0] >= deadline:
+            return Outcome("timeout", local_invocation_finished=bool(answers))
+        _, answer = answers[0]
         if isinstance(answer, Exception):
             if isinstance(answer, TimeoutError) or isinstance(getattr(answer, "reason", None), TimeoutError):
-                return Outcome("timeout")
+                return Outcome("timeout", timeout_kind="silence" if per_operation < self._timeout_s else "total",
+                               local_invocation_finished=True)
             return Outcome("uncertain", detail=f"{self.runtime_kind} request failed")
         outcome = self._classify(*answer, san)
         return replace(outcome, text=reply_san.clean(outcome.text))

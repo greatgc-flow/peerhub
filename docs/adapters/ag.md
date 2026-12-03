@@ -105,15 +105,19 @@ to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
 
 In headless mode agy auto-denies tools needing an interactive permission prompt
-and can still exit successfully with an empty `response` and a `denied_actions`
-list. PeerHub surfaces those names in the ask result and prints a one-line note.
+and can still exit successfully. PeerHub reports denied tool names in
+`denied_actions` and in one text receipt line, including on replay. A non-empty
+reply stays delivered. An empty reply with denials is `denied_empty`.
 The names were read on both transports in the agy 1.5.9 measurement ([packaged observations of CLI versions](../../peerhub/config_data/model-defaults.toml)): the top-level
 `denied_actions` of the argv transport and `result.denied_actions` of the
 terminal event on the stdin stream transport (#371).
-Shell access needs a matching `command(...)` or broad `command(*)` allow rule
-under `permissions.allow` in agy's `settings.json`; accept-edits alone does not
-approve shell commands. Prefer the narrow matching rule when shell access is
-intended. PeerHub never passes `--dangerously-skip-permissions` (#195).
+**COMMANDS** in a worker brief lists the exact commands the task authorizes.
+Each command needs a matching agy allow rule under `permissions.allow` in
+`settings.json`. On Windows, use `cmd` syntax. PeerHub never passes
+`--dangerously-skip-permissions` (#195). Use direct asks for writable
+`ag` work so every turn can carry `--writable` and `--expect-paths`. Batch
+cannot carry `--expect-paths`. See the [collaboration playbook](../collaboration.md)
+for the lead and CI boundary.
 
 `ag` can read files with its file reader when `-w` is inside a folder listed in agy `trustedWorkspaces` (a git worktree under a trusted root works, measured 2026-11-27). agy reads only the `GEMINI.md` of its `-w` folder, so copy the project's `GEMINI.md` into a narrowed folder when it matters (#514). The private empty workspace is only for votes (independence, and `batch` still treats every ag task as a writer when it checks overlapping workspaces); inlining via `--query-file` and saying "no tools" is the reliable recipe for votes, not a capability limit. Keep one task per ask and name files explicitly; a literal `*` is never expanded. When file reads are needed, ask for the file reader and leave out shell fallbacks (#406). `denied_actions` shows tool names only. Use a new stream after an empty or `denied_empty` reply and inline the content. For a prompt over the argv limit, split it or use cc/cx on a separate stream and use a new request ID for changed text. Verify Flash-tier claims against the source.
 

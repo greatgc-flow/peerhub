@@ -407,6 +407,17 @@ REGISTRY: dict[str, GuidanceEntry] = {
             {"code": 2, "context": "Target stream is already bound to a different peer (StreamPeerMismatchError)."}
         ],
     ),
+    "ask_downstream_unavailable": GuidanceEntry(
+        code="ask_downstream_unavailable",
+        meaning="The requested downstream stream is unavailable for this ask.",
+        why="The predecessor lacks a stopped, blocked or tainted invocation, or the child name is occupied or reserved.",
+        recover=[{"argv": ["peerhub", "diag", "health", "--stream", "STREAM_ID"],
+                  "purpose": "Inspect the predecessor and its suggested downstream stream",
+                  "prereqs": "Use the same store and name the predecessor."}],
+        avoid="Wait for an active or unverified predecessor before scheduling any downstream continuation.",
+        docs="docs/commands.md#ask",
+        exits=[{"code": INVALID_ARGUMENTS_EXIT, "context": "An ask cannot use the requested downstream stream."}],
+    ),
     "ask_delivery_failed": GuidanceEntry(
         code="ask_delivery_failed",
         meaning="Adapter invocation failed before execution started or failed critically during delivery.",

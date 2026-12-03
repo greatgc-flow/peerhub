@@ -72,6 +72,7 @@ class ProviderSpec:
     kind: str
     workspace_access: WorkspaceAccess
     read_only_isolation: ReadOnlyIsolation
+    silence_mode: Literal["pipe_activity"] = "pipe_activity"
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
     session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`
@@ -141,6 +142,10 @@ class ProviderSpec:
     def requests_background_task(self, event: dict[str, Any]) -> bool:
         """True when one decoded stream event requests a background task the headless run cannot wait for."""
         return False
+
+    def normalize_denied_actions(self, items: list[Any]) -> list[Any]:
+        """Prepare stored tool denials for a public receipt."""
+        return items
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         """A provider refusal of the launch itself that proves no work began (`reason`, `reset_time`, `message`),

@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Callable, ClassVar, Mapping, Sequence, cast
 
+from peerhub._model_config import QUOTA_HEAD_START_SECONDS
 from peerhub.core.peer_kinds import ALIASES, QUOTA_CAPABLE_PEERS
 from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
 
@@ -21,7 +22,7 @@ MONITOR_PROBE_MAX_TIMEOUT_SECONDS = MONITOR_REFRESH_LEAD_SECONDS - MONITOR_TICK_
 assert 0 < MONITOR_PROBE_MAX_TIMEOUT_SECONDS < MONITOR_REFRESH_LEAD_SECONDS < QUOTA_TTL_SECONDS
 
 QUOTA_REFRESH_COOLDOWN_SECONDS = 60
-DISPATCH_QUOTA_WAIT_SECONDS = 1.0
+DISPATCH_QUOTA_WAIT_SECONDS = QUOTA_HEAD_START_SECONDS
 
 
 def quota_workspace(db_path: str | Path) -> Path:

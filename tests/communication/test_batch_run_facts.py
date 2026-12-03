@@ -37,12 +37,12 @@ def _argv(db, manifest, max_parallel=1):
 def dry_run(monkeypatch):
     db = Path.cwd() / "batch-facts-missing.db"
     manifest = Path("batch-facts.json")
+    read_text = Path.read_text
     monkeypatch.setattr(diag_running, "sample_load", lambda _db: load_limits.load_snapshot(None, load_limits.ResourceSample()))
 
     def prepare(tasks, max_parallel=1):
         def read_manifest(path, **kwargs):
-            assert path == manifest
-            return json.dumps({"tasks": tasks})
+            return json.dumps({"tasks": tasks}) if path == manifest else read_text(path, **kwargs)
 
         def fail_to_launch(*args, **kwargs):
             pytest.fail("manifest validation must finish before launching workers")
@@ -67,6 +67,8 @@ def test_dry_run_reports_large_batches_and_active_counts_without_warnings(dry_ru
     assert report["load"] == sample and report["warnings"] == []
     assert main([*argv, "--dry-run"]) == 0
     lines = capsys.readouterr().out.splitlines()
+    assert sum(line.startswith("    Timeout policy: ") for line in lines) == count
+    lines = [line for line in lines if not line.startswith("    Timeout policy: ")]
     assert lines[1].startswith("TASK PEER")
     assert [line.split()[0] for line in lines[2:2 + count]] == [row["task_id"] for row in report["tasks"]]
     assert lines[2 + count:] == [load_limits.format_load(sample)]
@@ -152,7 +154,7 @@ def test_dry_run_reports_replay_counts_from_the_selected_store(dry_run, monkeypa
         assert report["replay"] == {"settled": 2, "uncertain": 2}
 
         assert main([*argv, "--dry-run"]) == 0
-        lines = capsys.readouterr().out.splitlines()
+        lines = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("    Timeout policy: ")]
         assert lines[2 + len(cases):] == [batch.REPLAY_LINE.format(**report["replay"]), load_limits.format_load(report["load"]), *report["warnings"]]
 
         argv[argv.index("--batch-id") + 1] = "unseen"
@@ -160,7 +162,8 @@ def test_dry_run_reports_replay_counts_from_the_selected_store(dry_run, monkeypa
         fresh = json.loads(capsys.readouterr().out)
         assert "replay" not in fresh
         assert main([*argv, "--dry-run"]) == 0
-        assert capsys.readouterr().out.splitlines()[2 + len(cases):] == [load_limits.format_load(fresh["load"]), *fresh["warnings"]]
+        lines = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("    Timeout policy: ")]
+        assert lines[2 + len(cases):] == [load_limits.format_load(fresh["load"]), *fresh["warnings"]]
 
 
 def test_batch_docs_list_all_dry_run_warning_kinds():
@@ -211,7 +214,8 @@ def test_dry_run_shows_manifest_profile_and_resolved_workspaces(dry_run, capsys)
     assert defaults["profile_display"] == batch.DEFAULT_PROFILE_DISPLAY
 
     assert main([*argv, "--dry-run"]) == 0
-    _, headings, configured_line, defaults_line, *_ = capsys.readouterr().out.splitlines()
+    lines = capsys.readouterr().out.splitlines()
+    _, headings, configured_line, defaults_line, *_ = [line for line in lines if not line.startswith("    Timeout policy: ")]
     assert headings.split()[-2:] == ["PROFILE", "WORKSPACE"]
     assert configured_line.endswith(f" {profile} {configured['workspace']}")
     assert defaults_line.endswith(f" {defaults['profile_display']} {defaults['workspace']}")

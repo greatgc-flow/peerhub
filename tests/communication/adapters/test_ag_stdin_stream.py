@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1218,12 +1220,17 @@ def _stdout(events: list[dict], stream: bool) -> str:
 
 
 def _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout: str, stream: bool, *args: str) -> tuple[int, dict]:
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, stdout, stream)
+    code = main([*argv, "--writable", "--json", *args])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[str]:
     env = kit.replay_env(stdout)
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: CliRuntimeTarget(
         kind, workspace, command=[PY, FAKE], env_extra=kit.env("replay", stream=stream, **env), **kw))
-    code = main(["--db", str(tmp_path / "store" / "peerhub.db"), "ask", "ag", "run the probe", "--writable", "--json",
-                 "-w", str(kit.ws), *args])
-    return code, json.loads(capsys.readouterr().out)
+    return ["--db", str(tmp_path / "store" / "peerhub.db"), "ask", "ag", "Implement the change",
+            "-w", str(kit.ws)]
 
 
 @TRANSPORTS
@@ -1244,8 +1251,14 @@ def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tm
         assert guidance["explain_cmd"] == "peerhub explain ask_denied_empty"
         step = guidance["recover"][0]
         assert "NEW_STREAM_ID" in step["argv"] and "--query-file" in step["argv"]
-        instruction = '"use only your file read tool; if a file cannot be read, say so"'
-        assert instruction in step["purpose"] and instruction in guidance["summary"]
+        for message in (step["purpose"], guidance["summary"]):
+            assert "accept-edits mode does not approve shell commands" in message
+            assert "agy allow rule" in message
+            assert "edits may already have landed" in message.lower()
+            assert "workspace_changes" in message and "scope_breach" in message
+            assert "If the ask ran without `--writable`, agy was in plan mode:" in message
+            assert "only if the brief grants WRITE" in message
+            assert "use only your file read tool" not in message
 
 
 def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage(kit):
@@ -1262,13 +1275,88 @@ def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage(kit):
     assert "ag_stream_validation" not in payload
 
 
+@pytest.mark.parametrize("output", ["json", "text"])
 @TRANSPORTS
-def test_e_c_denied_actions_next_to_a_reply_are_delivered_alike(kit, tmp_path, monkeypatch, capsys, stream):
+def test_ag_nonempty_denied_action_receipt(kit, tmp_path, monkeypatch, capsys, stream, output):
     events = _denied_events()
-    events[-1]["result"]["response"] = "answer-fragment-sentinel"
-    code, out = _ask_ag(kit, tmp_path, monkeypatch, capsys, _stdout(events, stream), stream)
-    assert (out["status"], out["response"], code) == ("delivered", "answer-fragment-sentinel", 0)
-    assert "denied_actions" not in out and "empty_response" not in out  # names are read for an empty reply only
+    events[-1]["result"].update(response="done", denied_actions=[{"action": "command"}])
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
+    argv += ["--writable", "--request-id", "r1"]
+    if output == "json":
+        argv.append("--json")
+    for status in ("delivered", "recovered_terminal"):
+        assert main(argv) == 0
+        captured = capsys.readouterr()
+        if output == "json":
+            out = json.loads(captured.out)
+            assert (out["status"], out["response"], out["denied_actions"]) == (status, "done", ["command"])
+            assert "empty_response" not in out
+        else:
+            assert "done" in captured.out.splitlines()
+            assert [line for line in captured.err.splitlines() if "denied" in line] == ["denied: command"]
+    assert kit.launches == 1
+    (launch,) = _lines(kit.launch_log)
+    assert launch["argv"][launch["argv"].index("--mode") + 1] == "accept-edits"
+
+
+@TRANSPORTS
+def test_ag_read_only_implement_stays_in_plan_mode(kit, tmp_path, monkeypatch, capsys, stream):
+    events = _denied_events()
+    events[-1]["result"].update(response="I can't edit", denied_actions=[])
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
+    argv += ["--class", "implement", "--json", "--stream", "work"]
+    for request, status in (("r1", "delivered"), ("r1", "recovered_terminal"), ("r2", "delivered")):
+        assert main([*argv, "--request-id", request]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert (result["status"], result["response"]) == (status, "I can't edit")
+        if request == "r2":
+            assert result["effective_mode"] == "resumed"
+    assert kit.launches == 2
+    for launch in _lines(kit.launch_log):
+        args = launch["argv"]
+        assert args[args.index("--mode") + 1] == "plan"
+        assert "--dangerously-skip-permissions" not in args
+
+
+@TRANSPORTS
+def test_ag_unknown_denied_action_uses_neutral_guidance(kit, tmp_path, monkeypatch, capsys, stream):
+    events = _denied_events()
+    events[-1]["result"]["denied_actions"] = [
+        {"action": "future_tool"}, {"action": "private/path"}, {"action": "another\nline"}, {"action": "x" * 65},
+    ]
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
+    code = main([*argv, "--json", "--class", "implement"])
+    result = json.loads(capsys.readouterr().out)
+    assert (code, result["status"], result["denied_actions"]) == (1, "denied_empty", ["future_tool", "<other>"])
+    assert _stored_denied_actions(tmp_path, result) == ["future_tool", "<other>"]
+    purpose = result["guidance"]["recover"][0]["purpose"]
+    assert "Denied tool actions: future_tool, <other>" in purpose
+    assert "trustedWorkspaces" not in purpose and "was in plan mode" not in purpose
+    assert 'say "no tools"' not in purpose
+
+
+def _stored_denied_actions(tmp_path, result: dict) -> list[str]:
+    db = tmp_path / "store" / "peerhub.db"
+    with closing(sqlite3.connect(db)) as conn:
+        row = conn.execute("SELECT result_json FROM bridge_deliveries WHERE delivery_id=?",
+                           (result["delivery_id"],)).fetchone()
+    return json.loads(row[0])["denied_actions"]
+
+
+def test_ag_replay_sanitizes_legacy_denied_names(kit, tmp_path, monkeypatch, capsys):
+    stdout = _stdout(_denied_events(), False)
+    legacy_names = ["command", "read_file", "private/path", "private detail", "x" * 41]
+    with monkeypatch.context() as legacy:
+        legacy.setattr(ag, "denied_action_names", lambda _: legacy_names)
+        code, first = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, False)
+    assert code == 1
+    assert _stored_denied_actions(tmp_path, first) == legacy_names
+    code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, False, "--request-id", first["request_id"])
+    assert (code, replay["status"], replay["denied_actions"]) == (1, "denied_empty", ["command", "read_file", "<other>"])
+    assert "command, read_file, <other>" in replay["error"]["message"]
+    assert "A file read was denied" in replay["guidance"]["summary"]
+    assert all(raw not in json.dumps(replay) for raw in ("private/path", "private detail", "x" * 41))
+    assert kit.launches == 1
 
 
 def _denied_only_mentioned() -> str:
@@ -1298,6 +1386,7 @@ def test_e_e_names_come_from_a_flat_object_only():
     # The stream transport hands over the validated terminal's `result.denied_actions` as one flat object (#371).
     flat = '{"response":"","denied_actions":[{"action":"command"},{"action":"edit"}]}'
     assert ag.denied_action_names(flat) == ["command", "edit"]
+    assert ag.denied_action_names(json.dumps(json.loads(flat), indent=2)) == ["command", "edit"]
     listed = [{"action": "command"}]
     for event in ({"event": "step_update", "denied_actions": listed}, {"event": "init", "denied_actions": listed},
                   {"event": "result", "result": {"denied_actions": listed}}):

@@ -16,8 +16,9 @@ from typing import AbstractSet, Any, cast
 
 from peerhub.extensions.adapters.common import executable_fingerprint, probe_cache_lock
 from peerhub.extensions.adapters.profiles import (
-    BINDING_KEYS, CARD_KEYS, META_KEYS, list_profiles_from_layers, model_pools_from_layers, packaged_profile_layer,
-    profile_binding_digest, profile_config_paths, profile_pool_mapping, validate_profile_layer,
+    BINDING_KEYS, CARD_KEYS, META_KEYS, WORKSPACE_PROFILE_CONFIG, list_profiles_from_layers,
+    model_pools_from_layers, packaged_profile_layer, profile_binding_digest, profile_config_paths,
+    profile_pool_mapping, validate_profile_layer,
 )
 from peerhub.extensions.profile_stats import check_profiles
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
@@ -410,11 +411,15 @@ def main(argv: list[str] | None = None) -> int:
             if not workspace.is_dir():
                 raise ValueError("workspace must be a directory")
             plan_path = args.plan.resolve()
-            excluded = {args.proposal.resolve(), EVIDENCE.resolve(), *(path.resolve() for _, path in profile_config_paths(workspace))}
+            approval = _compute(workspace, scope, edits)
+            paths = {name: Path(path) for name, path in approval["paths"].items()}
+            overlay = paths["workspace"]
+            if scope == "workspace" and overlay != (workspace / WORKSPACE_PROFILE_CONFIG).resolve():
+                raise ValueError(f"workspace inherits {overlay}; select its directory with --workspace to edit it")
+            excluded = {args.proposal.resolve(), EVIDENCE.resolve(), *paths.values()}
             if plan_path in excluded or plan_path.exists():
                 raise ValueError("use a new plan file outside the input files")
-            approval = {**_compute(workspace, scope, edits),
-                        "created_at": datetime.now(timezone.utc).isoformat()}
+            approval["created_at"] = datetime.now(timezone.utc).isoformat()
             plan = {"schema_version": 1, "revision": digest(approval), "approval": approval}
             atomic_write(plan_path, json_bytes(plan))
             sys.stdout.write(json_bytes(plan).decode("ascii"))

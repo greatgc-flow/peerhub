@@ -10,10 +10,62 @@ Every checkout asserts PRAGMA foreign_keys == 1.
 from __future__ import annotations
 
 import os
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import sqlite3
+from collections.abc import Generator
 
 from .migrations import enable_wal
+
+_storage_seconds: ContextVar[float | None] = ContextVar("storage_seconds", default=None)
+_storage_started: ContextVar[float | None] = ContextVar("storage_started", default=None)
+
+
+@contextmanager
+def storage_wait_budget(seconds: float) -> Generator[None]:
+    """Share a storage wait budget until admission is complete or the operation exits."""
+    budget = _storage_seconds.set(seconds)
+    started = _storage_started.set(None)
+    try:
+        yield
+    finally:
+        _storage_started.reset(started)
+        _storage_seconds.reset(budget)
+
+
+def finish_storage_admission() -> None:
+    """Restore normal timeouts before delivery, settlement or release of an admitted claim."""
+    _storage_seconds.set(None)
+
+
+@contextmanager
+def storage_wait() -> Generator[None]:
+    seconds = _storage_seconds.get()
+    if seconds is None or _storage_started.get() is not None:
+        yield
+        return
+    started = time.monotonic()
+    token = _storage_started.set(started)
+    try:
+        yield
+    finally:
+        _storage_seconds.set(max(0.0, seconds - (time.monotonic() - started)))
+        _storage_started.reset(token)
+
+
+def storage_timeout(seconds: float) -> float:
+    budget, started = _storage_seconds.get(), _storage_started.get()
+    if budget is None:
+        return seconds
+    elapsed = time.monotonic() - started if started is not None else 0.0
+    return max(0.0, min(seconds, budget - elapsed))
+
+
+def cap_busy_timeout(conn: sqlite3.Connection, seconds: float) -> None:
+    if _storage_seconds.get() is not None:
+        conn.execute(f"PRAGMA busy_timeout = {int(storage_timeout(seconds) * 1000)}")
 
 
 def _sqlite3_module():
@@ -33,6 +85,7 @@ def create_connection(
     """Create and configure a SQLite connection enforcing standard pragmas."""
     sql = _sqlite3_module()
     db_path = Path(path)
+    timeout_ms = int(storage_timeout(timeout_ms / 1000) * 1000)
     if readonly:
         uri = db_path.resolve().as_uri() + "?mode=ro"
         conn = sql.connect(uri, uri=True, timeout=timeout_ms / 1000.0)

@@ -16,19 +16,23 @@ import tempfile
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, cast
 
+from peerhub._model_config import (BATCH_TIMEOUT_ENV, UNSET, AskTimeouts, SilenceInput, TotalInput,
+                                   batch_timeout_scope, batch_worker_seconds, encode_batch_timeouts, format_timeout_event, format_timeout_policy,
+                                   packaged_total_seconds, positive_seconds, resolve_ask_timeouts, silence_seconds,
+                                   timeout_policy_payload, without_batch_timeout)
 from peerhub.core import load_limits
 from peerhub.core.load_limits import LOAD_WARNING_MESSAGES, ResourceSample
-from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits
+from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits, peer_kind
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
 
-DEFAULT_TIMEOUT_S = 600.0
+DEFAULT_TIMEOUT_S = packaged_total_seconds()
 RESOURCE_POLL_SECONDS = 3.0
 RESOURCE_SAMPLE_MAX_AGE_SECONDS = 1.0
 STDOUT_CAP = 4 * 1024 * 1024
@@ -46,7 +50,8 @@ _TASK_FIELDS = {
     "workspace": ".",
     "profile": "<profile>",
     "writable": False,
-    "timeout_s": DEFAULT_TIMEOUT_S,
+    "timeout_s": packaged_total_seconds("review"),
+    "silence_timeout_s": "off",
     "class": "review",
     "overlap": OVERLAP_READ,
 }
@@ -83,9 +88,12 @@ class Task:
     workspace: Path | None
     profile: str | None
     writable: bool
-    timeout_s: float
+    timeout_s: TotalInput = UNSET
     task_class: str | None = None
     overlap: str | None = None  # "read": a read-only task whose provider has no OS sandbox counts as a reader (#544)
+    silence_timeout_s: SilenceInput = UNSET
+    timeout_policy: AskTimeouts | None = None
+    silence_mode: str | None = None
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -129,7 +137,8 @@ def _os_reason(exc: BaseException) -> str:
 
 
 def targets_manifest(prompt_file: str | Path, targets: Sequence[str], *, batch_id: str, store_dir: str | Path,
-                     task_class: str | None = None, timeout_s: float | None = None) -> list[Task]:
+                     task_class: str = "review", timeout_s: TotalInput = UNSET,
+                     silence_timeout_s: SilenceInput = UNSET, create_workspaces: bool = True) -> list[Task]:
     """The one-command consultation (#523): one fresh read-only task per `PEER[:PROFILE]`, each in its own empty
     directory `<store dir>/work/batch/<batch-id>/<task-id>` (created when missing), through the manifest validator."""
     _check_id("batch_id", batch_id)
@@ -152,14 +161,18 @@ def targets_manifest(prompt_file: str | Path, targets: Sequence[str], *, batch_i
                                "workspace": str(workspace)}
         if profile:
             row["profile"] = profile
-        if task_class is not None:
-            row["class"] = task_class
-        if timeout_s is not None:
+        row["class"] = task_class
+        if timeout_s is not UNSET:
             row["timeout_s"] = timeout_s
+        if silence_timeout_s is not UNSET:
+            row["silence_timeout_s"] = "off" if silence_timeout_s is None else silence_timeout_s
         rows.append(row)
     tasks = parse_manifest({"tasks": rows}, base=Path.cwd(), batch_id=batch_id)
-    for task in tasks:
-        cast(Path, task.workspace).mkdir(parents=True, exist_ok=True)
+    if create_workspaces:
+        for task in tasks:
+            task_timeouts(task, peer_kind(None, task.peer))
+        for task in tasks:
+            cast(Path, task.workspace).mkdir(parents=True, exist_ok=True)
     return tasks
 
 
@@ -208,9 +221,11 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
                 raise ManifestError(f"task {tid}: cannot read {_PROMPT_FILE_KEY}: {_os_reason(exc)}") from exc
         if not isinstance(prompt, str) or not prompt.strip():
             raise ManifestError(f"task {tid}: {_PROMPT_KEY} must be non-empty text")
-        timeout = row.get("timeout_s", DEFAULT_TIMEOUT_S)
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
-            raise ManifestError(f"task {tid}: timeout_s must be a finite positive number")
+        try:
+            timeout = positive_seconds(row["timeout_s"], "timeout_s") if "timeout_s" in row else UNSET
+            silence = silence_seconds(row["silence_timeout_s"], "silence_timeout_s") if "silence_timeout_s" in row else UNSET
+        except ValueError as exc:
+            raise ManifestError(f"task {tid}: {exc}") from exc
         writable = row.get("writable", False)
         if not isinstance(writable, bool):
             raise ManifestError(f"task {tid}: writable must be true or false")
@@ -226,12 +241,17 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
         overlap = row.get("overlap")
         if "overlap" in row and (overlap != OVERLAP_READ or writable):
             raise ManifestError(f'task {tid}: overlap must be "{OVERLAP_READ}", and only for a task that is not writable')
-        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, float(timeout), task_class, overlap))
+        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap, silence))
     return tasks
 
 
 def _real(path: Path | None) -> str:
     return os.path.normcase(os.path.realpath(path if path is not None else Path.cwd()))
+
+
+def task_timeouts(task: Task, adapter_kind: str | None) -> AskTimeouts:
+    return resolve_ask_timeouts(task.task_class, adapter_kind, task.workspace or Path.cwd(),
+                                total=task.timeout_s, silence=task.silence_timeout_s)
 
 
 def _related(a: str, b: str) -> bool:
@@ -240,7 +260,7 @@ def _related(a: str, b: str) -> bool:
 
 def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None],
                    traits_of: Callable[[str | None], ProviderTraits | None],
-                   warnings: list[str] | None = None) -> dict[str, str]:
+                   warnings: list[str] | None = None, create_workspaces: bool = False) -> dict[str, str]:
     """Validate the entire manifest and return the workspace paths used for overlap checks.
     `traits_of(kind)` gives a provider's workspace facts (composed by the CLI, which knows the adapters)."""
     spaces: list[tuple[Task, str, bool]] = []
@@ -252,7 +272,7 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
             raise ManifestError(f"task {t.task_id}: unknown peer {t.peer!r} (register it with --adapter {BUILTIN_PEER_CHOICES})")
         if t.writable and traits.workspace_access == "none":
             raise ManifestError(f"task {t.task_id}: {kind} has no workspace access; remove writable")
-        if t.workspace is not None and not t.workspace.is_dir():
+        if t.workspace is not None and not t.workspace.is_dir() and (not create_workspaces or t.workspace.exists()):
             raise ManifestError(f"task {t.task_id}: workspace {t.workspace} is not an existing directory")
         # A read-only task is a reader only when the OS enforces it (a sandbox) or the task opts in with `"overlap": "read"`.
         # A provider whose read-only mode is its own policy (plan mode, headless permission rules) counts as a writer:
@@ -389,7 +409,12 @@ def _outcome_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
 
 def default_argv_builder(t: Task, *, stream: str, request_id: str, db: str, query_file: Path) -> list[str]:
     argv = [sys.executable, "-m", "peerhub", "--db", os.path.abspath(db), "ask", t.peer, "--query-file", str(query_file),
-            "--stream", stream, "--request-id", request_id, "--json", "--timeout-seconds", str(t.timeout_s)]
+            "--stream", stream, "--request-id", request_id, "--json"]
+    if t.timeout_policy is None:
+        if t.timeout_s is not UNSET:
+            argv += ["--timeout-seconds", str(t.timeout_s)]
+        if t.silence_timeout_s is not UNSET:
+            argv += ["--silence-timeout-seconds", "off" if t.silence_timeout_s is None else str(t.silence_timeout_s)]
     if t.profile:
         argv += [f"--profile={t.profile}"] if t.profile.startswith("-") else ["--profile", t.profile]
     if t.workspace is not None:
@@ -498,33 +523,47 @@ def _launch_flags() -> dict[str, Any]:
 
 def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: str, argv_builder: ArgvBuilder = default_argv_builder,
               cancel: threading.Event | None = None, grace_s: float = 30.0, responses: bool = False,
-              resource_reader: Callable[[], ResourceSample] | None = None) -> dict[str, Any]:
+              resource_reader: Callable[[], ResourceSample] | None = None,
+              read_terminal: Callable[[Task, str, str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     check_max_parallel(max_parallel)
+    tasks = [t if t.timeout_policy is not None else replace(t, timeout_policy=task_timeouts(t, peer_kind(None, t.peer)))
+             for t in tasks]
+    payloads: dict[str, str] = {}
+    for t in tasks:
+        stream, request = derive_ids(batch_id, t.task_id)
+        assert t.timeout_policy is not None
+        scope = batch_timeout_scope(batch_id, t.task_id, db, stream, request, t.peer, t.workspace)
+        payloads[t.task_id] = encode_batch_timeouts(scope, t.timeout_policy)
     cancel = cancel or threading.Event()
     resource_reader = resource_reader or load_limits.read_resources
     rows: dict[str, dict[str, Any]] = {}
 
     def blocked(t: Task, reason: str) -> dict[str, Any]:
         stream, request = derive_ids(batch_id, t.task_id)
+        assert t.timeout_policy is not None
         return {"task_id": t.task_id, "peer": t.peer, "stream": stream, "status": "BLOCKED", "request_id": request,
-                "elapsed_s": 0.0, "reason": reason}
+                "elapsed_s": 0.0, "reason": reason, "timeout_event": None,
+                "timeout_policy": timeout_policy_payload(t.timeout_policy, t.silence_mode)}
 
     def work(t: Task, tmp: Path, launched: list[subprocess.Popen[Any]]) -> dict[str, Any]:
         stream, request = derive_ids(batch_id, t.task_id)
-        row = {"task_id": t.task_id, "peer": t.peer, "stream": stream, "request_id": request}
+        assert t.timeout_policy is not None
+        row = {"task_id": t.task_id, "peer": t.peer, "stream": stream, "request_id": request,
+               "timeout_policy": timeout_policy_payload(t.timeout_policy, t.silence_mode), "timeout_event": None}
         # Task IDs are case-sensitive and can be Windows device names.
         query = tmp / f"{request}.txt"
         try:
             query.write_text(t.prompt, encoding="utf-8")
         except OSError as exc:
             return {**row, "status": "FAILED", "reason": f"query_write_failed:{type(exc).__name__}", "elapsed_s": 0.0}
-        started = time.monotonic()
         out, err = bytearray(), bytearray()
         overflow = threading.Event()
         argv = list(argv_builder(t, stream=stream, request_id=request, db=db, query_file=query))
         try:
             # #374: the child ask records which batch task started it (caller evidence); raw ids as the user gave them.
-            env = {**os.environ, "PEERHUB_BATCH_ID": batch_id, "PEERHUB_BATCH_TASK": t.task_id}
+            env = {**without_batch_timeout(os.environ), "PEERHUB_BATCH_ID": batch_id, "PEERHUB_BATCH_TASK": t.task_id,
+                   BATCH_TIMEOUT_ENV: payloads[t.task_id]}
+            started = time.monotonic()
             proc = subprocess.Popen(argv, env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_launch_flags())
         except OSError as exc:
@@ -534,10 +573,11 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
                    threading.Thread(target=_drain, args=(proc.stderr, STDERR_CAP, err, None), daemon=True)]
         for r in readers:
             r.start()
-        deadline = started + t.timeout_s + grace_s
+        worker_limit = batch_worker_seconds(t.timeout_policy.total_seconds, grace_s)
+        deadline = started + worker_limit
         killed = timed_out = unconfirmed = False
         while proc.poll() is None:
-            if cancel.is_set() or overflow.is_set() or time.monotonic() > deadline:
+            if cancel.is_set() or overflow.is_set() or time.monotonic() >= deadline:
                 timed_out = not cancel.is_set() and not overflow.is_set()
                 killed = cancel.is_set()
                 unconfirmed = not kill_tree_confirmed(proc)
@@ -552,8 +592,22 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         elif killed:
             reason = "cancelled"
         result = _parse_result(out.decode("utf-8", "replace"))
+        if (timed_out or result is None) and read_terminal is not None:
+            try:
+                settled = read_terminal(t, stream, request)
+            except Exception:  # unavailable durable proof leaves the watchdog outcome uncertain
+                settled = None
+            if settled is not None:
+                result = settled
+                status, reason = classify_worker(0, json.dumps(result))
         session = result.get("session") if isinstance(result, dict) else None
         out_row: dict[str, Any] = {**row, "status": status, "elapsed_s": round(time.monotonic() - started, 3)}
+        if result is not None:
+            out_row.update({key: result[key] for key in ("timeout_policy", "timeout_event", "blocked_by", "background_cause")
+                            if key in result})
+        if timed_out:
+            out_row["timeout_event"] = dict(kind="batch_watchdog", limit_seconds=worker_limit,
+                                            termination_confirmed=not unconfirmed)
         if reason:
             out_row["reason"] = reason
         if isinstance(session, dict) and isinstance(cast(dict[str, Any], session).get("handle"), str):
@@ -661,6 +715,10 @@ def render_text(report: Mapping[str, Any]) -> str:
             lines.append(f"    {changed}")
         if r.get("next"):
             lines.append(f"    next: {', '.join(r['next'])} (request_id={r['request_id']})")
+        if "timeout_policy" in r:
+            lines.append(f"    {format_timeout_policy(r['timeout_policy'])}")
+        if event_line := format_timeout_event(r):
+            lines.append(f"    {event_line}")
     outcomes = report.get("outcomes")
     if outcomes is None:
         outcomes = _outcome_counts(report["tasks"])

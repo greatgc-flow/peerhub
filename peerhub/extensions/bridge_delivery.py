@@ -26,6 +26,7 @@ class BridgeDelivery(BridgeSessions):
     owner_id: str
     _stream_budget: int | None
     _on_stream_budget: Callable[[], None] | None
+    _timeout_policy: dict[str, object] | None
 
     @staticmethod
     def check_preview_claim(conn: sqlite3.Connection, tables: set[str], peer: str, stream: str,
@@ -250,6 +251,7 @@ class BridgeDelivery(BridgeSessions):
         incomplete: dict[str, Any] | None = None
         last_termination_confirmed: bool | None = None
         runtime_cause: str | None = None  # an adapter's text for why a timed-out run is uncertain (#545)
+        timeout_seen = False
         prepared_events = None
         billing_binding: dict[str, str | None] = {}
         prepare_billing = getattr(runtime, "prepare_billing_delivery", None)
@@ -263,8 +265,10 @@ class BridgeDelivery(BridgeSessions):
         # D-OWN-A4/TD-11: durable invocation marker BEFORE the runtime can possibly act; certainty stays NOT_STARTED while pending,
         # an unresolved marker after a crash is promoted to MAY_HAVE_STARTED by recovery (never re-invoked)
         quota_scope: Callable[[], list[str] | None] | None = getattr(runtime, "quota_pools", None)
+        timeout_detail = {"timeout_policy": self._timeout_policy} if self._timeout_policy is not None else {}
         invocation = self._mark_invocation(token, did, external_session_id=ext, session_generation=gen,
-                                           quota_pools=quota_scope() if quota_scope is not None else None, **billing_binding)
+                                           quota_pools=quota_scope() if quota_scope is not None else None,
+                                           **billing_binding, **timeout_detail)
         self._fire("bridge.before_runtime_invoke")
         gated = self._gate(token, runtime, rec, did, after_marker=True)  # intent committed up to the very invoke still wins
         if gated is not None:
@@ -282,6 +286,11 @@ class BridgeDelivery(BridgeSessions):
             self._note(token, did, "launch_reserved", NOT_STARTED, invocation_no=invocation, **process)
             self._fire("bridge.after_launch_reserved")
 
+        try:
+            self.claims.heartbeat(token)
+        except StaleClaimError as e:
+            self._late(token, did, "fenced_before_invoke", error=str(e))
+            return CycleResult("fenced", rec.record_id, did, NOT_STARTED, session_generation=gen)
         try:
             supervised = getattr(runtime, "deliver_supervised", None)
             events = prepared_events
@@ -328,15 +337,29 @@ class BridgeDelivery(BridgeSessions):
                         raise RuntimeTargetError("invalid incomplete reply evidence")
                     break
                 else:  # timeout / disconnect / error: evidence only, certainty by durable start evidence
+                    timeout_seen = kind == "timeout"
                     term_conf = ev[2] if len(ev) > 2 and (isinstance(ev[2], bool) or ev[2] is None) else None
-                    if len(ev) > 3 and isinstance(ev[3], str) and ev[3]:
-                        runtime_cause = ev[3]
+                    cause_fields: dict[str, Any] = {}
+                    if len(ev) > 3:
+                        if isinstance(ev[3], str) and ev[3]:
+                            runtime_cause = ev[3]
+                        elif kind == "timeout" and isinstance(ev[3], dict):
+                            fields = cast(dict[str, Any], ev[3])
+                            cause_fields = {key: fields[key] for key in ("error", "background_cause", "local_invocation_finished")
+                                            if key in fields}
+                            cause_fields["timeout_kind"] = fields.get("kind")
+                            runtime_cause = fields.get("error")
+                    if timeout_seen:
+                        limit = ev[1] if len(ev) > 1 and type(ev[1]) in (int, float) else None
+                        if not runtime_cause:
+                            runtime_cause = f"Runtime timed out after {limit} seconds" if limit is not None else "Runtime timed out"
+                        cause_fields.update(limit_seconds=limit, error=runtime_cause)
                     if term_conf is not None:
                         last_termination_confirmed = term_conf
                         self._note(token, did, f"runtime_{kind}", STARTED if started else None, payload=list(ev[1:]),
-                                   termination_confirmed=term_conf)
+                                   termination_confirmed=term_conf, **cause_fields)
                     else:
-                        self._note(token, did, f"runtime_{kind}", STARTED if started else None, payload=list(ev[1:]))
+                        self._note(token, did, f"runtime_{kind}", STARTED if started else None, payload=list(ev[1:]), **cause_fields)
                     break
         except PrespawnError as e:
             term_conf = getattr(e, "termination_confirmed", None)
@@ -403,6 +426,8 @@ class BridgeDelivery(BridgeSessions):
             return CycleResult("delivered", rec.record_id, did, TERMINAL, out.response_record_id, gen)
         if not started:  # delivery was attempted but no start evidence either way
             self.transition(token, did, MAY_HAVE_STARTED, "start_uncertain")
+            if timeout_seen:
+                self._mark_lost(token, "tainted")
             return CycleResult("uncertain", rec.record_id, did, MAY_HAVE_STARTED, session_generation=gen)
         no_term_detail: dict[str, Any] = {}
         if last_termination_confirmed is not None:

@@ -33,7 +33,7 @@ from peerhub.extensions.bridge_errors import (
 )
 from peerhub.extensions.recovery_classification import select_guidance_code
 from peerhub.extensions.runtime_contract import PrespawnError
-from peerhub.extensions.ask import LegacySelectorUnsupported, PeerNotFoundError, StreamPeerMismatchError
+from peerhub.extensions.ask import DownstreamReservationError, LegacySelectorUnsupported, PeerNotFoundError, StreamPeerMismatchError
 from peerhub.core.store import (
     CasMismatchError,
     IdempotencyConflictError,
@@ -270,6 +270,7 @@ STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
 }
 
 EXCEPTION_CONTROL_FLOW_ALLOWLIST: dict[str, str] = {
+    "BrokenPipeError": "A closed output pipe exits without changing or diagnosing the stored delivery.",
     "Exception": "Standard library exception base class caught in top-level app error dispatch.",
     "SystemExit": "Process exit handler; translates exit code without guidance output.",
     "ImportError": "Optional dependency loading failure caught during dynamic module import.",
@@ -305,6 +306,7 @@ class SessionValueError(ValueError):
 
 
 EXCEPTION_SCENARIOS: dict[str, list[tuple[Exception, str]]] = {
+    "DownstreamReservationError": [(DownstreamReservationError("occupied child"), "ask_downstream_unavailable")],
     "CasMismatchError": [(CasMismatchError("revision changed"), "ask_cas_conflict")],
     "IdempotencyConflictError": [(IdempotencyConflictError("conflicting request"), "ask_idempotency_conflict")],
     "SchemaVersionError": [(SchemaVersionError("unsupported schema"), "ask_schema_version_error")],
@@ -803,7 +805,7 @@ def test_scenario_uncertain_and_pending_earlier_record(tmp_path, monkeypatch, ca
     err = capsys.readouterr().err
     assert "[ask_uncertain]" in err
     assert "Do not retry" in err
-    assert len(err.splitlines()) == 1
+    assert sum(line.startswith("Timeout policy: ") for line in err.splitlines()) == 1
     assert "next:" in err
     assert "peerhub explain" in err
     assert "peerhub explain ask_uncertain" in err
@@ -829,7 +831,7 @@ def test_scenario_uncertain_and_pending_earlier_record(tmp_path, monkeypatch, ca
     assert code == 1
     err = capsys.readouterr().err
     assert "[ask_blocked_uncertain]" in err
-    assert len(err.splitlines()) == 1
+    assert sum(line.startswith("Timeout policy: ") for line in err.splitlines()) == 1
     assert "Do not retry" in err
     assert "peerhub explain ask_blocked_uncertain" in err
     assert rt2.count("deliver") == 0
@@ -1587,11 +1589,11 @@ def test_denied_empty_next_hint_is_new_stream_with_inlined_content(monkeypatch, 
     assert "new stream" in err and "--query-file" in err and "do not resume this stream" in err
     entry = REGISTRY["ask_denied_empty"]
     assert entry.recover[0]["argv"][:3] == ["peerhub", "ask", "PEER_ID"] and "--stream" in entry.recover[0]["argv"]
-    instruction = '"use only your file read tool; if a file cannot be read, say so"'
+    instruction = "accept-edits mode does not approve shell commands"
     assert (instruction in err) == command_hint
     assert ("A file read was denied" in err) == (peer == "ag" and "read_file" in denied)  # 0.29.2: the read variant
     assert 'say "no tools"' in entry.recover[0]["purpose"]
-    assert 'say "no tools"' in err
+    assert ('say "no tools"' in err) == (not command_hint)
     assert "diag health" not in err
 
 
@@ -1639,7 +1641,7 @@ def test_cli_denied_empty_exits_nonzero_with_json_guidance(monkeypatch, capsys):
     (generic_step,) = generic["recover"]
     assert step.keys() == generic_step.keys()
     assert (step["argv"], step["prereqs"]) == (generic_step["argv"], generic_step["prereqs"])
-    instruction = '"use only your file read tool; if a file cannot be read, say so"'
+    instruction = "accept-edits mode does not approve shell commands"
     assert instruction in step["purpose"] and instruction in guidance["summary"]
 
 

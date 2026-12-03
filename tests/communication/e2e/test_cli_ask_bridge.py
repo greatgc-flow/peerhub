@@ -154,10 +154,11 @@ def test_cli_usage_is_json_only(tmp_path, monkeypatch, capsys, json_output):
     argv = ["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"]
     assert cli.main(argv + (["--json"] if json_output else [])) == 0
     output = capsys.readouterr()
-    assert output.err == ""
     if json_output:
+        assert output.err == ""
         assert json.loads(output.out)["usage"] == usage
     else:
+        assert output.err.startswith("Timeout policy: ") and "usage" not in output.err
         assert output.out.startswith("answer\nsession: sess_")
         assert output.out.endswith(" fresh gen1 reason=no_prior\n")
 

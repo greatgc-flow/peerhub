@@ -33,9 +33,29 @@ def candidate_runs_endpoint(commit: str) -> str:
 
 def is_candidate_run(run: dict[str, Any], repo: str, commit: str) -> bool:
     return (run.get("head_sha") == commit
-            and (run.get("event") == DISPATCH or (run.get("event") == "push" and run.get("head_branch") == BRANCH))
+            and run.get("event") in (DISPATCH, "push")
+            and run.get("head_branch") == BRANCH
             and all((run.get(key) or {}).get("full_name", "").casefold() == repo.casefold()
                     for key in ("repository", "head_repository")))
+
+
+def require_on_main(root: Path, head: str) -> None:
+    history_error = "Cannot verify origin/main history. Run git fetch to fetch full history for origin/main."
+    try:
+        shallow = subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            cwd=root, check=True, capture_output=True, encoding="utf-8", timeout=30,
+        )
+        if shallow.stdout.strip() != "false":
+            raise ValueError(history_error)
+        history = subprocess.run(
+            ["git", "rev-list", "--first-parent", f"refs/remotes/origin/{BRANCH}", "--"],
+            cwd=root, check=True, capture_output=True, encoding="utf-8", timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(history_error) from exc
+    if head not in history.stdout.splitlines():
+        raise ValueError(f"Candidate {head} is not on the first-parent history of origin/main")
 
 
 def find_candidate_run(repo: str, commit: str) -> int:
@@ -74,8 +94,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--require-on-main", action="store_true",
+                        help="Require the commit on the first-parent history of origin/main before selecting CI")
     args = parser.parse_args()
     try:
+        if args.require_on_main:
+            require_on_main(Path.cwd(), args.commit)
         run_id = find_candidate_run(args.repo, args.commit)
     except (ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")

@@ -106,6 +106,9 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
 
 def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
+    from peerhub._model_config import pop_batch_timeouts
+
+    batch_timeout_payload = pop_batch_timeouts()
     tolerant_streams()
     parser = build_parser(prog=prog)
     actual = sys.argv[1:] if argv is None else argv
@@ -128,7 +131,10 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
     explicit_db = any(a == "--db" or a.startswith("--db=") for a in actual)
     try:
         # Pure ask usage errors must win over store discovery and missing stores.
+        if batch_timeout_payload is not None and args.subcommand != "ask":
+            raise ValueError("batch timeout policy requires an ask worker")
         if args.subcommand == "ask":
+            args.batch_timeout_payload = batch_timeout_payload
             ask_cmd.validate_ask_args(args, parser)
             args.prompt = ask_cmd.read_ask_prompt(args)
             if args.prompt is None:
@@ -185,6 +191,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         if args.subcommand == "ask" and args.json and e.code == INVALID_ARGUMENTS_EXIT:
             return ask_cmd.report_ask_validation_error(e)
         raise
+    except BrokenPipeError:
+        return 1
     except Exception as e:
         error_output("delivery_failed", f"ERROR: {e}", getattr(e, "session", None), exception=e)
         return 1

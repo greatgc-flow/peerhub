@@ -69,10 +69,6 @@ def test_structured_ping_resolves_options_for_the_selected_workspace(monkeypatch
     global_home = WORKSPACE / "global-config"
     probe_cwd = WORKSPACE / "isolated-probe"
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(global_home))
-    assert profiles.profile_config_paths(workspace) == [
-        ("global", global_home / "models.toml"),
-        ("workspace", workspace / ".peerhub" / "config" / "models.toml"),
-    ]
     assert profiles.launch_probe_path() == global_home / "launch-option-probes.json"
 
     packaged = profiles.packaged_profile_layer()

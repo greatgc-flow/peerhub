@@ -259,6 +259,24 @@ def test_prune_only_offers_still_owned_promoted_values(example, monkeypatch):
     assert profile_refresh._prunable(WORKSPACE, "global", plan) == {"cx.deepthink": {"effort_override": None}}
 
 
+def test_workspace_refresh_requires_selecting_the_inherited_overlay_root(tmp_path, capsys):
+    overlay = tmp_path / ".peerhub" / "config" / "models.toml"
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text("[profiles]\n", encoding="utf-8")
+    nested = tmp_path / "src"
+    nested.mkdir()
+    proposal = tmp_path / "proposed.toml"
+    proposal.write_text('[profiles."cx.standard"]\nmodel="example"\n', encoding="utf-8")
+    plan = tmp_path / "plan.json"
+
+    args = ["plan", str(proposal), str(plan), "--workspace"]
+    assert profile_refresh.main([*args, str(nested)]) == 1
+    assert str(overlay) in capsys.readouterr().err
+    assert not plan.exists()
+    assert profile_refresh.main([*args, str(tmp_path)]) == 0
+    assert read_json(plan)["approval"]["paths"]["workspace"] == str(overlay)
+
+
 def test_apply_and_rollback_dry_run_do_not_write_overlay(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "global"))
     proposal = tmp_path / "proposed.toml"
