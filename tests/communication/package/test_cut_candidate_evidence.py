@@ -855,3 +855,153 @@ def test_cut_stamp_needs_only_source_and_package_identity(env, tmp_path):
     props = {e.get("name") for e in ET.parse(j).getroot().iter("property")}
     assert props == {"candidate.gate", "candidate.source_revision", "candidate.stamped_at", "candidate.package_sha256", "candidate.id"}
     assert env.manifest([j])["release_ready"]
+
+
+def _matches_any(rel_path: str, patterns: list[str]) -> bool:
+    from pathlib import PurePosixPath
+    p = PurePosixPath(rel_path)
+    return any(p.full_match(pat) for pat in patterns)
+
+
+def test_protected_paths_cover_control_reads(tmp_path):
+    manifest_path = REPO / "ci/release-protected-paths.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    protected = manifest["protected"]
+    payload = manifest["payload"]
+    assert _matches_any("ci/release-protected-paths.json", protected)
+    assert _matches_any("tests/conftest.py", protected)
+    assert _matches_any("peerhub/_version.py", payload)
+    assert not _matches_any("peerhub/_version.py", protected)
+
+    # Audit open events during hermetic plan and verify runs.
+    ci_dir = tmp_path / "ci-junit"
+    for path in ev.matrix_junit_paths(ci_dir):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cases = {i: "passed" for i, gate in GATE_OF.items() if gate in ("G0", "G1", "G2", "G7")}
+        ev.stamp_junit(junit(path, cases), commit=SHA, gate="G2", at=ev._now())
+
+    audit_script = tmp_path / "audit_runner.py"
+    audit_log = tmp_path / "opened.json"
+    audit_script.write_text(
+        "import json, os, runpy, sys\n"
+        "from pathlib import Path\n"
+        "opened = []\n"
+        "repo = Path(sys.argv[1]).resolve()\n"
+        "def hook(event, args):\n"
+        "    if event == 'open' and args and isinstance(args[0], (str, os.PathLike)):\n"
+        "        try:\n"
+        "            p = Path(args[0]).resolve()\n"
+        "            rel = p.relative_to(repo).as_posix()\n"
+        "            opened.append(rel)\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "sys.addaudithook(hook)\n"
+        "mod = sys.argv[2]\n"
+        "sys.argv = [mod, *sys.argv[3:]]\n"
+        "try:\n"
+        "    runpy.run_module(mod, run_name='__main__')\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        f"Path({str(audit_log)!r}).write_text(json.dumps(sorted(set(opened))), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+
+    opened_paths: set[str] = set()
+    commands = [
+        ["tools.ci_platform", "plan", "--event", "pull_request", "--ref", "refs/pull/1/merge", "--base", "HEAD", "--head", "HEAD"],
+        ["tools.release_evidence", "--verify-ci-junit", str(ci_dir), "--verify-source-catalog", "--commit", SHA, "--release-policy", str(RELEASE_POLICY)],
+    ]
+    import os
+    env = {**os.environ, "PYTHONPATH": str(REPO)}
+    for cmd in commands:
+        subprocess.run([sys.executable, str(audit_script), str(REPO), *cmd], cwd=REPO, env=env, check=True, capture_output=True, text=True)
+        opened_paths.update(json.loads(audit_log.read_text(encoding="utf-8")))
+
+    assert opened_paths, "audit hook captured no repo open events"
+    for rel in sorted(opened_paths):
+        if rel.startswith("__pycache__") or "/__pycache__/" in rel or rel.endswith(".pyc"):
+            continue
+        assert _matches_any(rel, protected) or _matches_any(rel, payload), f"undeclared opened path: {rel}"
+        if not _matches_any(rel, payload):
+            assert _matches_any(rel, protected), f"control read not protected: {rel}"
+
+    # Statically parse workflow run: steps for control paths.
+    path_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:ci|tools|docs|\.github)/[A-Za-z0-9_./-]+|pyproject\.toml)")
+    for wf_name in ("ci.yml", "publish.yml"):
+        wf = yaml.safe_load((REPO / ".github/workflows" / wf_name).read_text(encoding="utf-8"))
+        for job in wf["jobs"].values():
+            for step in job.get("steps", []):
+                run_text = step.get("run", "")
+                for match in path_re.findall(run_text):
+                    if "*" in match or match.endswith("/"):
+                        continue
+                    assert _matches_any(match, protected), f"{wf_name} run: path not protected: {match}"
+                for mod in re.findall(r"python(?:\s+-[A-Za-z0-9_]+)*\s+-m\s+(tools\.[a-zA-Z0-9_]+)", run_text):
+                    mod_path = mod.replace(".", "/") + ".py"
+                    assert _matches_any(mod_path, protected), f"{wf_name} module not protected: {mod_path}"
+
+
+def test_hosted_revision_skew(tmp_path):
+    from tools import release_ci
+
+    wf_text = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    wf = yaml.safe_load(wf_text)
+    cand_steps = wf["jobs"]["candidate-ci"]["steps"]
+    checkout = next(s for s in cand_steps if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["fetch-depth"] == 0
+    assert "git fetch" in wf_text
+    assert "git worktree add --detach" in wf_text
+    assert "PYTHONPATH=" in wf_text
+
+    # Test Tier 3 bootstrap (0.30.5 from v0.30.4) vs fail-closed after 0.30.5.
+    repo = tmp_path / "skew-repo"
+    repo.mkdir()
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgSign=false", *args],
+            cwd=repo, check=True, capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+
+    git("init", "-b", "main")
+    (repo / "peerhub").mkdir()
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.4"\n', encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "v0.30.4")
+    git("tag", "v0.30.4")
+
+    # 0.30.5 bootstrap: base v0.30.4 has no release_classify.py -> floor is Tier 3.
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.5"\n', encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "v0.30.5")
+    head_0305 = git("rev-parse", "HEAD")
+    assert release_ci.verify_classification_floor(repo, base_tag="v0.30.4", head=head_0305, candidate_version="0.30.5", tier=3, labels=[]) == 3
+    with pytest.raises(ValueError, match="Tier 3|tier"):
+        release_ci.verify_classification_floor(repo, base_tag="v0.30.4", head=head_0305, candidate_version="0.30.5", tier=1, labels=[])
+
+    # After 0.30.5: missing base classifier fails closed.
+    git("tag", "v0.30.5")
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.6"\n', encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "v0.30.6")
+    head_0306 = git("rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="classifier|release_classify"):
+        release_ci.verify_classification_floor(repo, base_tag="v0.30.5", head=head_0306, candidate_version="0.30.6", tier=1, labels=[])
+
+    # When base tag has a classifier in its own detached worktree, it is invoked from that worktree.
+    (repo / "tools").mkdir()
+    (repo / "tools/release_classify.py").write_text(
+        "from dataclasses import dataclass\n"
+        "def read_diff(root, base, head): return ()\n"
+        "def floor_tier(diff, labels): return 2 if 'raise' in labels else 1\n",
+        encoding="utf-8",
+    )
+    git("add", "tools/release_classify.py")
+    git("commit", "-m", "v0.30.6 with classifier")
+    git("tag", "v0.30.6")
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.7"\n', encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "v0.30.7")
+    head_0307 = git("rev-parse", "HEAD")
+    assert release_ci.verify_classification_floor(repo, base_tag="v0.30.6", head=head_0307, candidate_version="0.30.7", tier=1, labels=[]) == 1
+    with pytest.raises(ValueError, match="floor|tier"):
+        release_ci.verify_classification_floor(repo, base_tag="v0.30.6", head=head_0307, candidate_version="0.30.7", tier=1, labels=["raise"])

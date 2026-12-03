@@ -1,6 +1,7 @@
 """Offline fixtures for the release workflow's Actions API handoff."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -205,3 +206,203 @@ def test_actions_api_paginates_and_propagates_failure(monkeypatch):
     monkeypatch.setattr(release_ci.subprocess, "run", failed_fetch)
     with pytest.raises(subprocess.CalledProcessError):
         release_ci.find_candidate_run(REPO, SHA)
+
+
+def _init_protected_repo(root: Path) -> str:
+    manifest = {
+        "schema_version": 1,
+        "protected": [
+            "ci/release-protected-paths.json",
+            "ci/**",
+            ".github/workflows/**",
+            "tools/ci_*",
+            "tools/release_*",
+            "pyproject.toml",
+            "**/conftest.py",
+        ],
+        "payload": ["peerhub/**", "tests/**"],
+    }
+    (root / "ci").mkdir(exist_ok=True)
+    (root / "ci/release-protected-paths.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (root / "ci/release-shard-plan.json").write_text('{"cells": []}', encoding="utf-8")
+    (root / "peerhub").mkdir(exist_ok=True)
+    (root / "peerhub/_version.py").write_text('__version__ = "0.30.5"\n', encoding="utf-8")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "Seed protected controls")
+    base = git(root, "rev-parse", "HEAD")
+    git(root, "update-ref", "refs/remotes/origin/main", base)
+    return base
+
+
+def test_hosted_rejects_wrong_ancestry_or_controls(release_repo: Path):
+    base = _init_protected_repo(release_repo)
+
+    # Positive control: payload-only fast-forward commit on top of integration_base.
+    git(release_repo, "switch", "-c", "ff")
+    (release_repo / "peerhub/_version.py").write_text('__version__ = "0.30.6"\n', encoding="utf-8")
+    git(release_repo, "add", "peerhub/_version.py")
+    git(release_repo, "commit", "-m", "Bump version")
+    good_head = git(release_repo, "rev-parse", "HEAD")
+    assert release_ci.protected_equal(release_repo, base, good_head) is True
+    ref = {"head": good_head, "run_id": 10, "attempt": 1, "path": "pre_merge", "reports": {}}
+    release_ci.verify_frozen_candidate(release_repo, ref, integration_base=base)
+
+    # Reject wrong integration base.
+    initial = git(release_repo, "rev-list", "--max-parents=0", "HEAD")
+    with pytest.raises(ValueError, match="parent|integration_base"):
+        release_ci.verify_frozen_candidate(release_repo, ref, integration_base=initial)
+
+    # Reject side parents (merge commit candidate).
+    git(release_repo, "switch", "-c", "side", base)
+    (release_repo / "peerhub/extra.py").write_text("x = 1\n", encoding="utf-8")
+    git(release_repo, "add", "peerhub/extra.py")
+    git(release_repo, "commit", "-m", "Side work")
+    side = git(release_repo, "rev-parse", "HEAD")
+    git(release_repo, "switch", "ff")
+    git(release_repo, "merge", "--no-ff", "-m", "Merge side", side)
+    merge_head = git(release_repo, "rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="parent|merge"):
+        release_ci.verify_frozen_candidate(release_repo, {**ref, "head": merge_head}, integration_base=base)
+
+    # Reject changed mode on a protected file.
+    git(release_repo, "switch", "-c", "mode-change", base)
+    git(release_repo, "update-index", "--chmod=+x", "ci/release-shard-plan.json")
+    git(release_repo, "commit", "-m", "Chmod protected file")
+    mode_head = git(release_repo, "rev-parse", "HEAD")
+    assert release_ci.protected_equal(release_repo, base, mode_head) is False
+    with pytest.raises(ValueError, match="(?i)protected"):
+        release_ci.verify_frozen_candidate(release_repo, {**ref, "head": mode_head}, integration_base=base)
+
+    # Reject protected rename (both rename-out and rename-in).
+    git(release_repo, "switch", "-c", "rename-out", base)
+    git(release_repo, "mv", "ci/release-shard-plan.json", "peerhub/moved-plan.json")
+    git(release_repo, "commit", "-m", "Rename protected out")
+    rename_head = git(release_repo, "rev-parse", "HEAD")
+    assert release_ci.protected_equal(release_repo, base, rename_head) is False
+
+    # Reject missing blob in object database.
+    git(release_repo, "switch", "-c", "blob-test", base)
+    (release_repo / "ci/extra.json").write_text("{}\n", encoding="utf-8")
+    git(release_repo, "add", "ci/extra.json")
+    git(release_repo, "commit", "-m", "Add protected blob")
+    blob_head = git(release_repo, "rev-parse", "HEAD")
+    oid = git(release_repo, "rev-parse", f"{blob_head}:ci/extra.json")
+    obj_path = release_repo / ".git/objects" / oid[:2] / oid[2:]
+    if obj_path.exists():
+        obj_path.chmod(0o644)
+        obj_path.unlink()
+        assert release_ci.protected_equal(release_repo, base, blob_head) is False
+
+    # Reject shallow clone.
+    (release_repo / ".git/shallow").write_text(f"{good_head}\n", encoding="utf-8")
+    assert git(release_repo, "rev-parse", "--is-shallow-repository") == "true"
+    assert release_ci.protected_equal(release_repo, base, good_head) is False
+
+
+def test_selection_requires_effective_jobs(actions_api):
+    plan = {
+        "cells": [
+            {
+                "os": "windows-latest",
+                "python": "3.14",
+                "shards": ["shard (windows-latest, 3.14, 1)", "shard (windows-latest, 3.14, 2)"],
+                "serial": ["serial (windows-latest, 3.14)"],
+                "merge": "merge (windows-latest, 3.14)",
+            },
+            {
+                "os": "windows-latest",
+                "python": "3.15",
+                "shards": ["shard (windows-latest, 3.15, 1)"],
+                "serial": ["serial (windows-latest, 3.15)"],
+                "merge": "merge (windows-latest, 3.15)",
+            },
+        ],
+        "inventory": "inventory-3.14",
+        "aggregate": "ci-pass",
+        "legacy": {"version": "0.30.5", "jobs": ["full-matrix (windows-latest, 3.14)", "full-matrix (windows-latest, 3.15)"]},
+    }
+    req_0305 = release_ci.required_jobs(plan, version="0.30.5")
+    assert "full-matrix (windows-latest, 3.14)" in req_0305
+    assert "inventory-3.14" in req_0305
+    assert "shard (windows-latest, 3.14, 1)" in req_0305
+    req_0306 = release_ci.required_jobs(plan, version="0.30.6")
+    assert "full-matrix (windows-latest, 3.14)" not in req_0306
+
+    # Candidate-reuse run must never be selected as a candidate, even if ci-pass succeeded.
+    reuse_run = run(id=99, event="push", head_branch="main")
+    actions_api[RUNS] = [reuse_run]
+    actions_api[f"repos/{REPO}/actions/runs/99/attempts/1/jobs"] = [
+        job("plan", run_id=99),
+        job("candidate-reuse", run_id=99),
+        job("ci-pass", run_id=99),
+    ]
+    assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan, version="0.30.5") is None
+
+    # Stale attempt: attempt 1 succeeded, attempt 2 failed a required shard -> rejected.
+    cand_run = run(id=100, run_attempt=2, event="push", head_branch="main")
+    actions_api[RUNS] = [reuse_run, cand_run]
+    actions_api[f"repos/{REPO}/actions/runs/100/attempts/1/jobs"] = [
+        job(name, run_id=100) for name in sorted(req_0305)
+    ]
+    actions_api[f"repos/{REPO}/actions/runs/100/attempts/2/jobs"] = [
+        job("shard (windows-latest, 3.14, 1)", run_id=100, conclusion="failure"),
+        job("ci-pass", run_id=100, conclusion="failure"),
+    ]
+    assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan, version="0.30.5") is None
+
+    # Effective attempt 2 succeeds -> selected!
+    actions_api[f"repos/{REPO}/actions/runs/100/attempts/2/jobs"] = [
+        job("shard (windows-latest, 3.14, 1)", run_id=100, conclusion="success"),
+        job("ci-pass", run_id=100, conclusion="success"),
+    ]
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan, version="0.30.5")
+    assert selected is not None
+    assert selected["run_id"] == 100
+    assert selected["attempt"] == 2
+    assert selected["path"] == "post_merge"
+
+
+def test_r17_dispatch_needs_matching_push_record(actions_api, monkeypatch):
+    parent = "b" * 40
+    dispatch_run = run(id=50, event="workflow_dispatch", head_branch="main")
+    push_run = run(id=51, run_attempt=1, event="push", head_branch="main")
+    actions_api[RUNS] = [dispatch_run, push_run]
+    actions_api[f"repos/{REPO}/actions/runs/50/attempts/1/jobs"] = [
+        job("ci-pass", run_id=50),
+        *(job(f"full-matrix ({os_name}, {py})", run_id=50) for os_name, py in CELLS),
+    ]
+    actions_api[f"repos/{REPO}/actions/runs/51/attempts/1/jobs"] = [
+        job("plan", run_id=51),
+        job("candidate-reuse", run_id=51),
+        job("ci-pass", run_id=51),
+    ]
+    # Push run only ran reuse/light or failed, or succeeded; either way dispatch needs push_run's push record.
+    push_record = {
+        "repository": REPO,
+        "ref": "refs/heads/main",
+        "before": parent,
+        "after": SHA,
+        "run_id": 51,
+        "attempt": 1,
+    }
+
+    # Matching push record -> accepted.
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: push_record if run_id == 51 else None)
+    assert release_ci.find_candidate_run(REPO, SHA, expected_before=parent) == 50
+
+    # Wrong `before` -> holds.
+    bad_before = {**push_record, "before": "c" * 40}
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: bad_before)
+    with pytest.raises(ValueError, match="push record|before|No successful"):
+        release_ci.find_candidate_run(REPO, SHA, expected_before=parent)
+
+    # Record from another run -> holds.
+    wrong_run = {**push_record, "run_id": 999}
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: wrong_run)
+    with pytest.raises(ValueError, match="push record|run_id|No successful"):
+        release_ci.find_candidate_run(REPO, SHA, expected_before=parent)
+
+    # Missing push record -> holds.
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: None)
+    with pytest.raises(ValueError, match="push record|No successful"):
+        release_ci.find_candidate_run(REPO, SHA, expected_before=parent)
