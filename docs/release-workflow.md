@@ -76,10 +76,11 @@ ship, split or defer decision for each.
    Step 0 measured six shards per cell at about 8.5 minutes balanced (#562), so
    candidates run eight shards per cell, balanced by committed JUnit weights
    (`python -m tools.ci_platform shard-weights`).
-   Measure the entire candidate run, including the two cells, shard JUnit
-   verification and the Python 3.14 checks. Adjust the split using measured
-   timings. If the spike cannot reach 6–8 minutes, re-baseline the target with
-   the owner before landing the implementation.
+   Measure dispatch-to-green across both cells, including the union verifier
+   and Python 3.14 inventory. The eight-shard spike took about 12 minutes from
+   plan to merge. Rehearse the recurring path without bootstrap parity and
+   meet the 6–8 minute target or obtain the owner's revised budget before its
+   first production use.
 1. **Classify.** Record the classification and acceptance checks. Recompute it
    on the final cumulative diff.
 2. **Analyze.** Gather facts, reproduce bounded or risky failures, and identify
@@ -98,7 +99,7 @@ ship, split or defer decision for each.
    1 and 2 and the full local suite for full review.
    - **PR routing.** Use the light route only for a version-changing PR
      with `github.base_ref == "main"` and an active freeze record from
-     `release_flow prepare`. Before pushing an eligible head, the flow writes
+     `release_flow freeze`. Before pushing an eligible head, the flow writes
      JSON `{head, integration_base, version, written_at}` to the lead-controlled
      Actions variable `PEERHUB_RELEASE_FREEZE`. The record is stale when
      `head` differs from `pull_request.head.sha` or `integration_base` differs
@@ -128,6 +129,8 @@ ship, split or defer decision for each.
    - **G3 and evidence.** Start G3 in a clean checkout of the candidate after
      local tests and preflight pass, the first independent review pass completes
      with no outstanding functional defect, and the lead opts in to quota spend.
+     Use `prepare --g3-only` for that preliminary approval. Tier 3 full review
+     and both reviews are required for integration.
      Candidate CI and the remaining verification can continue during G3. Bind
      source and live evidence to the tested SHA.
      Record the trusted CI workflow, run and attempt and the source and live
@@ -153,9 +156,9 @@ ship, split or defer decision for each.
    verify the binding. If a crash left the matching receipt on the draft,
    reuse it. Multiple receipt assets, different bytes or an uncertain asset
    read block the flip. Fetch `origin/main` and require the SHA on its
-   first-parent history. Refuse to flip if the latest exact-SHA `main` push
-   attempt has already failed. Proceed without waiting for a push run still
-   in progress. On a lost flip response, reread the release by ID.
+   first-parent history. Require a completed green latest exact-SHA `main` push
+   and a green hosted dry run for the staged receipt. On a lost flip response,
+   reread the release by ID.
    [Hosted publication](#hosted-publication) gates PyPI upload.
 8. **Close.** Check the clean exact-version PyPI install and version. Verify
    the shipped wheel against the tag, including license, long description and
@@ -388,6 +391,28 @@ was about 52 minutes. Decision 8 uses the measured 4.6 minutes to budget
 ## 5. Profile track
 
 See [Profile refresh and release](model-profiles/README.md#profile-refresh-and-release) for local overlays, promotion and evidence.
+
+### Issue 562 verification
+
+| Finding | 0.30.5 verification |
+|---|---|
+| Publish ancestry | [Publish selects using `--require-on-main`](../.github/workflows/publish.yml#L152). [The verifier checks first-parent ancestry](../tools/release_ci.py#L126) and rejects shallow history. |
+| Trusted branch workflow | [Protected tree comparison and first-parent check](../tools/release_ci.py#L210) precede branch evidence acceptance. [The freeze path](../tools/release_flow.py#L1277) checks them before dispatch. The [manifest](../ci/release-protected-paths.json) covers the workflow and tools. |
+| Platform inventory | [Candidate inventory](../.github/workflows/ci.yml#L286) runs Python 3.14 pyright, marker inventory and platform pytest. [Strict JUnit verification](../tools/ci_platform.py#L806) rejects skip and xfail. |
+| Exact-SHA integration | [Freeze](../tools/release_flow.py#L594) and [integrate](../tools/release_flow.py#L1317) check the base and exact-head PR gate before the plain fast-forward. The Step 0 ruleset probe showed the push blocked before `ci-pass` and succeeded after. |
+| Candidate budget and coverage | [Eight weighted shards per Windows cell](../.github/workflows/ci.yml#L211) and [independent collection and union verification](../tools/ci_platform.py#L687) landed. Spike A's 12 minutes exceeded the recurring target. |
+| Light PR and push reuse | [CI plan](../tools/ci_platform.py#L262) selects the light exact-head route only for a current eligible freeze, or reuse for an exact-SHA candidate. [Candidate reuse](../.github/workflows/ci.yml#L178) verifies the original reports. [R17](requirements.md) governs only the unchanged-version recovery dispatch. |
+| Publish budget and receipt | Publish budgets 4–5 minutes. [Canonical JSON](../tools/release_receipt.py#L53) binds the SHA, tier, classification and evidence digests in one staged asset. |
+| Automated publication | [The publish command](../tools/release_flow.py#L1456) stages and flips by release ID after dry-run and main push checks. [Hosted upload](../.github/workflows/publish.yml#L418) deduplicates matching PyPI files. |
+| Simplifications | Verification and candidate are one stage before Integrate and Publish. Approved profile data is a Tier 1 criterion and its procedure lives in the [profile README](model-profiles/README.md#profile-refresh-and-release). [Classification](../tools/release_classify.py#L571) preserves tier-local checks and candidate coverage after red main. [G3 preparation](../tools/release_flow.py#L77) allows the first defect-free review to unblock opted-in live checks, and [the CLI retires CI-first](../tools/release_flow.py#L1556) for 0.30.5 onward. |
+
+Before using the fast path in production, run Spike B on a disposable protected
+repository seeded with the assembled 0.30.5 controls. Rehearse freeze, light PR,
+branch candidate, plain fast-forward, push reuse with zero new matrix jobs,
+and the staged-receipt hosted dry run. Repeat with a protected change and verify
+the post-merge path. Record run IDs, attempts, refs, report hashes and
+dispatch-to-green time. If the recurring path still exceeds eight minutes,
+measure an alternate shard split or obtain the owner's revised target.
 
 ## 6. Enforcement and tooling roadmap
 

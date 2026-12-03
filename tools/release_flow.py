@@ -83,7 +83,9 @@ def verify_preparation(
 ) -> None:
     if proof.get("head") != head:
         raise FlowError("preparation head differs from the checked-out head")
-    names = {"full-local-suite", "full-review"} if tier == 3 else {"focused-tests"}
+    names = {"full-local-suite"} if tier == 3 else {"focused-tests"}
+    if tier == 3 and not g3:
+        names.add("full-review")
     checks = proof.get("checks", {})
     for name in names | {"pyright"}:
         result = checks.get(name, {})
@@ -1562,7 +1564,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     command.add_argument("--ci-run-id", type=int, help="use an exact-HEAD main CI run, such as a recovery dispatch")
     mode = command.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse recorded CI and evidence and repair partial draft uploads")
-    mode.add_argument("--ci-first", action="store_true", help="wait for green matrix CI before spending provider quota")
+    mode.add_argument("--ci-first", action="store_true", help=argparse.SUPPRESS)
     prepare = commands.add_parser("prepare", parents=[common])
     prepare.add_argument("--pr", required=True, type=int)
     prepare.add_argument("--evidence", required=True, type=Path)
@@ -1579,6 +1581,9 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
         parser.error("--version must be X.Y.Z")
+    if (args.command == "run" and args.ci_first
+            and tuple(map(int, args.version.split("."))) >= tuple(map(int, release_ci.BOOTSTRAP_VERSION.split(".")))):
+        command.error("unrecognized arguments: --ci-first")
     if args.command == "run" and args.ci_run_id is not None and (args.ci_run_id < 1 or args.resume):
         command.error("--ci-run-id must be positive and cannot be combined with --resume")
     if args.command == "run" and args.dry_run:

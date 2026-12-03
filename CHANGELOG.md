@@ -23,6 +23,10 @@ they do not claim new validation or publication evidence.
 - Hosted Publish checks the verified candidate's source catalog using the verifier from pinned main (#567).
 - Verify required REL-005 node IDs against every candidate cell's full shard union and both pytest compatibility reports, and pin the soak workflow's pytest configuration (#568).
 - Enforce the stored total deadline on orphaned CLI asks, including `ca`, with a detached reaper and a recovery sweep. Record verified local cleanup before releasing the matching claim (#563).
+- Classify local prose changes with the CI rules and check relative links before a fresh review (#559).
+- Give lead and hosted pytest runs unique temp roots outside the checkout, and confine the Windows REL-005 preflight's child collection to its fixture (#559).
+- Report lead-session worktree, branch and test-temp cleanup candidates with merge, status and liveness evidence (#559).
+- Start opted-in Tier 3 G3 after local checks and the first independent review, and retire `--ci-first` for 0.30.5 and later (#562).
 - Hosted publish dry runs read draft release metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.
 - Release path (#562): a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`).
 - Candidate CI runs eight deterministic Windows shards per cell from committed JUnit weights (`tools.ci_platform shard-weights`), a Python 3.14 inventory job and a union check against independent collection; release PRs with a current freeze take a light exact-head route, and a main push reuses verified candidate evidence instead of rerunning the matrix.

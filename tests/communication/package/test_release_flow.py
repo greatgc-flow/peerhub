@@ -19,7 +19,7 @@ from tools.release_ci import REPORT_PATTERN, REQUIRED_JOBS, candidate_runs_endpo
 from tools.release_evidence import RELEASE_POLICY_REL, stamp_junit
 
 pytestmark = [pytest.mark.package, pytest.mark.release]
-VERSION = "1.2.3"
+VERSION = "0.30.4"
 TAG = f"v{VERSION}"
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -1490,6 +1490,15 @@ def test_interrupt_during_launch_still_stops_the_gate_and_releases_the_lock(fake
     assert fake.state()["live_status"] == "failed"
     assert not fake.lock_path.exists()
     assert PUBLISH not in output.out
+
+def test_tier_three_g3_can_start_before_full_review_finishes():
+    proof = prepared_proof()
+    del proof["checks"]["full-review"]
+    proof["reviews"] = proof["reviews"][:1]
+    release_flow.verify_preparation(proof, SHA, OTHER_SHA, proof["cli_approval"], tier=3, g3=True)
+    with pytest.raises(release_flow.FlowError, match="full-review"):
+        release_flow.verify_preparation(proof, SHA, OTHER_SHA, proof["cli_approval"], tier=3)
+
 
 def prepared_proof(head=SHA):
     return {

@@ -111,7 +111,7 @@ jobs:
         run: |
           python -m tools.ci_platform doc-tests --out junit/doc-tests.args
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -u -m pytest -c pyproject.toml -q -n auto --junitxml=junit/windows-docs.xml "@junit/doc-tests.args"
+          python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -n auto --junitxml=junit/windows-docs.xml "@junit/doc-tests.args"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
@@ -205,7 +205,7 @@ jobs:
           PEERHUB_SHARD_PLAN: ci/release-shard-plan.json
           PEERHUB_SHARD_INDEX: ${{ matrix.shard }}
           PEERHUB_SHARD_COUNT: "8"
-        run: python -u -m pytest -c pyproject.toml -q -p tools.ci_shard_plugin --durations=25 --junitxml="junit/shard-${{ matrix.shard }}.xml"
+        run: python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -p tools.ci_shard_plugin --durations=25 --junitxml="junit/shard-${{ matrix.shard }}.xml"
       - name: Stamp shard provenance
         shell: bash
         run: python -m tools.ci_platform stamp-shard-junit "junit/shard-${{ matrix.shard }}.xml" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "${{ matrix.os }}-py${{ matrix.python-version }}"
@@ -238,7 +238,7 @@ jobs:
       - name: Run the monitor latency checks serially
         id: monitor-timing
         run: >-
-          python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
+          python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
       - name: Stamp serial provenance
         shell: bash
         run: python -m tools.ci_platform stamp-shard-junit junit/monitor-timing.xml --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "windows-latest-py3.14"
@@ -273,7 +273,7 @@ jobs:
       - name: Run pyright
         run: python -m pyright
       - name: Run reviewed Windows platform-sensitive inventory
-        run: python -u -m pytest -c pyproject.toml -q -m platform_sensitive --junitxml=junit/platform-inventory.xml -rs
+        run: python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -m platform_sensitive --junitxml=junit/platform-inventory.xml -rs
       - name: Verify platform-sensitive inventory and reject skips and xfails
         run: python -m tools.ci_platform verify-junit junit/platform-inventory.xml --inventory ci/platform_sensitive_tests.txt
 
@@ -354,7 +354,7 @@ jobs:
       - name: Install development dependencies for the pytest compatibility version
         run: python -m pip install -e ".[dev]" "pytest==${{ matrix.pytest-version }}"
       - name: Run REL-005 oracle and pytest hook contract tests
-        run: python -u -m pytest -c pyproject.toml -q tests/communication/package/test_rel005_oracle.py --junitxml=junit/rel005-oracle.xml
+        run: python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q tests/communication/package/test_rel005_oracle.py --junitxml=junit/rel005-oracle.xml
       - name: Verify required REL-005 cases passed
         run: python -m tools.ci_platform verify-required-cases junit/rel005-oracle.xml
 

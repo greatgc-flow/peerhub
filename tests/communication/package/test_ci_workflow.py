@@ -16,6 +16,11 @@ from tools import ci_platform, release_ci
 
 pytestmark = [pytest.mark.package, pytest.mark.ci]
 ROOT = Path(__file__).resolve().parents[3]
+SERIAL_TIMING_REPORT = "junit/monitor-timing.xml"
+SERIAL_TIMING_RUN = (
+    f"python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml={SERIAL_TIMING_REPORT} "
+    "-o junit_suite_name=monitor-timing"
+)
 
 
 def test_full_pr_requires_shard_union_and_retires_superseded_jobs():
@@ -392,7 +397,7 @@ def test_release_matrix_runs_the_whole_excluded_file_against_the_built_dist():
     test_file = "tests/communication/package/test_rel_matrix.py"
     run = next(step for step in matrix["steps"] if "-m pytest" in step.get("run", ""))
     report = '"junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"'
-    assert run["run"] == f"python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml={report} {test_file}"
+    assert run["run"] == f"python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml={report} {test_file}"
     assert run["env"]["PEERHUB_DIST_DIR"] == "${{ github.workspace }}/dist"
     assert not run.get("if") and not run.get("continue-on-error")
     stamp = next(step for step in matrix["steps"] if "--stamp-junit" in step.get("run", ""))
@@ -428,6 +433,13 @@ def test_ci_dispatch_stamps_and_uploads_source_reports_for_every_candidate_cell(
         and step["with"]["name"].startswith("junit-g2-rc-matrix-")
     ]
     assert uploads == [f"junit-{name}"]
+    artifact_names = [
+        step["with"]["name"]
+        for job in jobs.values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    assert len(artifact_names) == len(set(artifact_names))
 
 
 def test_sharded_ci_keeps_platform_inventory():
@@ -449,8 +461,8 @@ def test_monitor_timing_junit_is_verified_with_shards():
     assert shard["env"]["PEERHUB_CI_SERIAL_TIMING"] == "${{ matrix.python-version == '3.14' && '1' || '0' }}"
     steps = jobs["candidate-serial"]["steps"]
     run = next(step for step in steps if step.get("id") == "monitor-timing")
-    report = "junit/monitor-timing.xml"
-    assert f"-m serial_timing --junitxml={report}" in run["run"]
+    report = SERIAL_TIMING_REPORT
+    assert run["run"].strip() == SERIAL_TIMING_RUN
     assert "PEERHUB_CI_SERIAL_TIMING" not in run.get("env", {})
     assert not run.get("continue-on-error")
     upload = next(step for step in steps if step.get("with", {}).get("path") == report)
@@ -460,6 +472,67 @@ def test_monitor_timing_junit_is_verified_with_shards():
     download = next(step for step in merge["steps"] if step.get("with", {}).get("name") == upload["with"]["name"])
     assert download["if"] == "matrix.python-version == '3.14'"
     assert download["with"]["path"] == "shard-junit/serial/"
+
+
+def test_monitor_timing_junit_is_verified_before_candidate_evidence():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    serial = jobs["candidate-serial"]["steps"]
+    run = next(i for i, step in enumerate(serial) if step.get("id") == "monitor-timing")
+    stamp = next(i for i, step in enumerate(serial) if "stamp-shard-junit" in step.get("run", ""))
+    upload = next(i for i, step in enumerate(serial) if step.get("with", {}).get("path") == SERIAL_TIMING_REPORT)
+    assert run < stamp < upload
+    assert SERIAL_TIMING_REPORT in serial[stamp]["run"]
+    assert all("if" not in serial[i] and not serial[i].get("continue-on-error") for i in (run, stamp, upload))
+
+    merge = jobs["candidate-merge"]["steps"]
+    verify = next(i for i, step in enumerate(merge) if "verify-and-merge-shards" in step.get("run", ""))
+    stamp = next(i for i, step in enumerate(merge) if "--stamp-junit" in step.get("run", ""))
+    upload = next(i for i, step in enumerate(merge) if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert verify < stamp < upload
+    assert "if" not in merge[verify] and not merge[verify].get("continue-on-error")
+
+
+def test_shard_merge_preserves_serial_suite_counts_and_rejects_failures(monkeypatch):
+    commit, run_id, attempt, cell = "a" * 40, "42", "1", "windows-latest-py3.14"
+    shard_path = Path("shard-1.xml")
+    serial_path = Path(SERIAL_TIMING_REPORT)
+    suites = {
+        shard_path: ET.fromstring(
+            '<testsuite name="pytest" tests="1" failures="0">'
+            '<testcase classname="monitor" name="test_work_bound"/></testsuite>'
+        ),
+        serial_path: ET.fromstring(
+            '<testsuite name="monitor-timing" tests="2" failures="0">'
+            '<testcase classname="monitor" name="test_p95"/>'
+            '<testcase classname="monitor" name="test_activity_wall_clock"/></testsuite>'
+        ),
+    }
+    ids = []
+    for suite in suites.values():
+        props = ET.SubElement(suite, "properties")
+        for key, value in (("commit", commit), ("run_id", run_id), ("attempt", attempt), ("cell", cell)):
+            ET.SubElement(props, "property", name=f"shard.{key}", value=value)
+        for case in suite.findall("testcase"):
+            node_id = f"tests/monitor.py::{case.get('name')}"
+            ids.append(node_id)
+            ET.SubElement(ET.SubElement(case, "properties"), "property", name="node_id", value=node_id)
+
+    monkeypatch.setattr(ci_platform.ET, "parse", lambda path: ET.ElementTree(suites[path]))
+    evidence = {"commit": commit, "run_id": run_id, "attempt": attempt, "cell": cell}
+    merged = ci_platform.verify_and_merge_shards(list(suites), ids, **evidence)
+    assert [(s.get("name"), s.get("tests"), s.get("failures")) for s in merged.findall("testsuite")] == [
+        ("pytest", "1", "0"), ("monitor-timing", "2", "0"),
+    ]
+    with pytest.raises(ValueError, match="duplicate testcase node ID"):
+        ci_platform.verify_and_merge_shards([shard_path, serial_path, serial_path], ids, **evidence)
+
+    timing = suites[serial_path]
+    timing.set("failures", "1")
+    case = next(case for case in timing.findall("testcase") if case.get("name") == "test_p95")
+    ET.SubElement(case, "failure").text = "260 ms"
+    with pytest.raises(ValueError, match="test_p95 failed"):
+        ci_platform.verify_and_merge_shards(list(suites), ids, **evidence)
+
 
 @pytest.mark.parametrize("worker, ci", [(True, True), (False, True), (True, False)])
 def test_monitor_timing_cases_deferred_only_in_ci_workers(monkeypatch, worker, ci):

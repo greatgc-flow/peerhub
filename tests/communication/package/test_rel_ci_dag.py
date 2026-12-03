@@ -225,7 +225,9 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
         TEMP=str(child_tmp),
         TMP=str(child_tmp),
     )
-    base = [sys.executable, "-m", "pytest", "-q", "--noconftest", "-p", "no:cacheprovider",
+    # Stop collection at the fixture directory so pytest cannot scan siblings
+    # in the shared temp parent while other workers remove them.
+    base = [sys.executable, "-m", "pytest", "-q", "--noconftest", "--confcutdir", str(t), "-p", "no:cacheprovider",
             "-p", "_rel005_oracle", "-c", str(REPO / "pyproject.toml"), "--rootdir", str(t),
             "--basetemp", str(tmp_path / "child-basetemp"), str(marked), str(plain)]
 

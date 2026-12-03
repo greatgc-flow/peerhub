@@ -103,15 +103,7 @@ def version_changed(base: str, head: str, *, repo: Path) -> bool:
     return previous != current
 
 
-def windows_suite(event: str, base: str, head: str, force_full: bool = False, *, ref: str = "", repo: Path | None = None) -> str:
-    if force_full or event != "pull_request" or not base or set(base) == {"0"}:
-        return "full"
-    root = repo or Path.cwd()
-    try:
-        paths = set(git_output(root, "diff", "--no-renames", "--name-only", "-z", base, head).split("\0")) - {""}
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return "full"
-
+def prose_suite(paths: set[str]) -> str:
     def prose_doc(path: str) -> bool:
         lowered = path.lower()
         if lowered in {"docs/requirements.md", "docs/lessons.md"} or lowered.startswith("docs/model-profiles/"):
@@ -123,6 +115,18 @@ def windows_suite(event: str, base: str, head: str, force_full: bool = False, *,
             for part in lowered.split("/")
         )
     return "docs" if paths and all(prose_doc(path) for path in paths) else "full"
+
+
+def windows_suite(event: str, base: str, head: str, force_full: bool = False, *, ref: str = "", repo: Path | None = None) -> str:
+    if force_full or event != "pull_request" or not base or set(base) == {"0"}:
+        return "full"
+    root = repo or Path.cwd()
+    try:
+        paths = set(git_output(root, "diff", "--no-renames", "--name-only", "-z", base, head).split("\0")) - {""}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "full"
+
+    return prose_suite(paths)
 
 
 def _module_name_for(path: Path, repo: Path) -> str:
