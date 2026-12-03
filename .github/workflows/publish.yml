@@ -5,13 +5,9 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
-      evidence_tag:
-        description: "Release tag whose assets hold the locally produced G3 evidence (dry runs)"
-        required: false
-        type: string
       release_id:
         description: "Draft GitHub Release ID to verify in dry-run mode"
-        required: false
+        required: true
         type: string
 
 permissions:
@@ -56,7 +52,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
+          PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
+          test -n "$RELEASE_ID" || {
+            echo "::error::Missing release_id (manual runs must pass release_id)"
+            exit 1
+          }
           git fetch --no-tags origin main
           git fetch --tags --force origin
           candidate_sha="$(git rev-parse HEAD)"
@@ -78,7 +80,7 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" >> "$GITHUB_OUTPUT"
+          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" >> "$GITHUB_OUTPUT"
       - name: Download candidate CI reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -90,6 +92,7 @@ jobs:
         run: |
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
+          python -m tools.release_ci --verify-ci-reports ci-junit --commit "$GITHUB_SHA" --shard-plan ci/release-shard-plan.json --candidate-state "$RUNNER_TEMP/candidate-state.json"
           python -m tools.release_evidence --verify-ci-junit ci-junit --verify-source-catalog --commit "$GITHUB_SHA" --release-policy docs/m1_impl/release-policy.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -115,28 +118,41 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
-      - name: Fetch the locally produced G3 evidence from the Release assets
+      - name: Verify staged receipt, classification floor, and G3 assets
         env:
           GH_TOKEN: ${{ github.token }}
-          EVIDENCE_TAG: ${{ github.event.release.tag_name || inputs.evidence_tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
           PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
-          mkdir -p g3-assets junit
-          if [ -n "$RELEASE_ID" ]; then
-            python -m tools.release_ci --verify-draft-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --draft-out junit
-          else
-            if [ -z "$EVIDENCE_TAG" ]; then
-              echo "::error::No release tag or release_id to read G3 evidence from (manual runs need evidence_tag or release_id)"
+          test -n "$RELEASE_ID" || {
+            echo "::error::Missing release_id (manual runs must pass release_id)"
+            exit 1
+          }
+          git fetch --no-tags origin main
+          git fetch --tags --force origin
+          candidate_sha="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            tag_sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+            test "$tag_sha" = "$candidate_sha" || {
+              echo "::error::Release tag $RELEASE_TAG differs from the checkout"
               exit 1
-            fi
-            gh release download "$EVIDENCE_TAG" --repo "$GITHUB_REPOSITORY" --dir g3-assets \
-              --pattern g3.xml --pattern g3-slow.xml --pattern g3-e2e.xml
-            for f in g3.xml g3-slow.xml g3-e2e.xml; do
-              test -s "g3-assets/$f" || { echo "::error::Release $EVIDENCE_TAG has no $f (run tools.live_gate locally and upload it)"; exit 1; }
-              cp "g3-assets/$f" "junit/$f"
-            done
+            }
           fi
+          test "$candidate_sha" = "$GITHUB_SHA" || {
+            echo "::error::Candidate checkout differs from the event SHA"
+            exit 1
+          }
+          candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" peerhub/_version.py)"
+          main_sha="$(git rev-parse "refs/remotes/origin/main^{commit}")"
+          git worktree add --detach "$RUNNER_TEMP/verifier" "$main_sha"
+          PYTHONPATH="$RUNNER_TEMP/verifier"
+          export PYTHONPATH
+          cd "$RUNNER_TEMP/verifier"
+          python -m tools.release_ci --verify-draft-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --version "$candidate_version" --draft-out "$GITHUB_WORKSPACE/junit" --verify-classification
+          for f in g3.xml g3-slow.xml g3-e2e.xml; do
+            test -s "$GITHUB_WORKSPACE/junit/$f" || { echo "::error::Missing or empty $f"; exit 1; }
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: junit-g3
