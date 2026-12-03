@@ -49,12 +49,19 @@ jobs:
       - name: Select the CI lanes
         id: route
         env:
+          GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           EVENT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE_REF: ${{ github.base_ref }}
           DISPATCH_MATRIX: ${{ inputs.full_matrix || false }}
           PEERHUB_RELEASE_FREEZE: ${{ vars.PEERHUB_RELEASE_FREEZE }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git worktree add --detach "$RUNNER_TEMP/plan-base" "$BASE_SHA"
+            PYTHONPATH="$RUNNER_TEMP/plan-base"
+            export PYTHONPATH
+            cd "$RUNNER_TEMP/plan-base"
+          fi
           python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
       - name: Write run-bound push record
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -173,7 +180,7 @@ jobs:
         run: |
           python -m pip install uv
           uv pip install --system -e ".[dev]"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.plan.outputs.reuse_run_id }}
@@ -181,6 +188,7 @@ jobs:
           path: ci-junit/
       - name: Verify reused candidate evidence
         env:
+          GH_TOKEN: ${{ github.token }}
           BEFORE_SHA: ${{ github.event.before }}
         run: |
           python -m tools.ci_platform verify-reuse --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --base "$BEFORE_SHA" --run-id "${{ needs.plan.outputs.reuse_run_id }}" --attempt "${{ needs.plan.outputs.reuse_run_attempt }}" --junit-dir ci-junit
@@ -209,13 +217,13 @@ jobs:
         run: |
           python -m pip install uv
           uv pip install --system -e ".[dev]"
-      - name: Select deterministic shard
-        run: |
-          python -m tools.ci_platform select-shard --plan ci/release-shard-plan.json --shard ${{ matrix.shard }} --out junit/shard.args --serial-timing ${{ matrix.python-version == '3.14' && 'true' || 'false' }}
       - name: Run shard tests
         env:
           PEERHUB_CI_SERIAL_TIMING: ${{ matrix.python-version == '3.14' && '1' || '0' }}
-        run: python -u -m pytest -q --durations=25 --junitxml="junit/shard-${{ matrix.shard }}.xml" "@junit/shard.args"
+          PEERHUB_SHARD_PLAN: ci/release-shard-plan.json
+          PEERHUB_SHARD_INDEX: ${{ matrix.shard }}
+          PEERHUB_SHARD_COUNT: "8"
+        run: python -u -m pytest -q -p tools.ci_shard_plugin --durations=25 --junitxml="junit/shard-${{ matrix.shard }}.xml"
       - name: Stamp shard provenance
         shell: bash
         run: python -m tools.ci_platform stamp-shard-junit "junit/shard-${{ matrix.shard }}.xml" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "${{ matrix.os }}-py${{ matrix.python-version }}"
@@ -249,7 +257,6 @@ jobs:
         id: monitor-timing
         run: >-
           python -u -m pytest -q -m serial_timing --junitxml=junit/monitor-timing.xml -o junit_suite_name=monitor-timing
-          tests/communication/diag/test_diag_monitor_read_model.py tests/communication/diag/test_monitor_activity.py
       - name: Stamp serial provenance
         shell: bash
         run: python -m tools.ci_platform stamp-shard-junit junit/monitor-timing.xml --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "windows-latest-py3.14"
@@ -294,6 +301,9 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.full_matrix == 'true' && needs.candidate-shard.result == 'success' && (needs.candidate-serial.result == 'success' || needs.candidate-serial.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -311,20 +321,22 @@ jobs:
         run: |
           python -m pip install uv
           uv pip install --system -e ".[dev]"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: junit-shard-${{ matrix.os }}-py${{ matrix.python-version }}-*
           path: shard-junit/
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: matrix.python-version == '3.14'
         with:
           name: junit-serial-windows-latest-py3.14
           path: shard-junit/serial/
       - name: Verify shard union and merge JUnit
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mapfile -t reports < <(find shard-junit -name '*.xml' | sort)
-          python -m tools.ci_platform verify-and-merge-shards "${reports[@]}" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "${{ matrix.os }}-py${{ matrix.python-version }}" --serial-timing "false" --out "junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"
+          python -m tools.ci_platform verify-and-merge-shards "${reports[@]}" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "${{ matrix.os }}-py${{ matrix.python-version }}" --serial-timing "false" --out "junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"
       - name: Stamp candidate CI evidence
         if: needs.plan.outputs.candidate == 'true'
         shell: bash

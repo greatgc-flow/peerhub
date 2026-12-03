@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -219,3 +223,229 @@ def test_shard_weights_from_junit_is_deterministic(tmp_path: Path, monkeypatch: 
     monkeypatch.chdir(repo)
     assert ci_platform.main(["shard-weights", str(plan_path), str(cell1), str(cell2)]) == 0
     assert plan_path.read_bytes() == raw_first
+
+
+def test_shard_plugin_selects_disjoint_complete_sets(tmp_path: Path):
+    test_dir = tmp_path / "tests"
+    test_dir.mkdir()
+    (test_dir / "test_special.py").write_text(
+        'import pytest\n\n'
+        '@pytest.mark.parametrize("val", [\n'
+        '    "line1\\nline2",\n'
+        '    "quote \\"double\\" and \'single\'",\n'
+        '    "braces {a} and [b]",\n'
+        '    "with spaces",\n'
+        '])\n'
+        'def test_param(val):\n'
+        '    assert val\n\n'
+        'def test_plain():\n'
+        '    assert True\n',
+        encoding="utf-8",
+    )
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(
+        json.dumps({"schema_version": 1, "shard_count": 3, "default_weight": 0.5, "weights": {}}),
+        encoding="utf-8",
+    )
+
+    def collect(env_extra: dict[str, str], *args: str) -> list[str]:
+        env = {**os.environ, "PYTHONPATH": str(ROOT), **env_extra}
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *args, str(test_dir)],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return [line.strip() for line in proc.stdout.splitlines() if "::" in line]
+
+    full = collect({})
+    assert len(full) == 5
+
+    per_shard: list[list[str]] = []
+    for idx in range(1, 4):
+        items = collect(
+            {
+                "PEERHUB_SHARD_PLAN": str(plan_path),
+                "PEERHUB_SHARD_INDEX": str(idx),
+                "PEERHUB_SHARD_COUNT": "3",
+            },
+            "-p",
+            "tools.ci_shard_plugin",
+        )
+        per_shard.append(items)
+
+    combined = [nid for shard in per_shard for nid in shard]
+    assert len(combined) == len(full)
+    assert len(set(combined)) == len(full)
+    assert set(combined) == set(full)
+
+
+def test_collection_keeps_marker_filter(monkeypatch: pytest.MonkeyPatch):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        seen_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="tests/test_a.py::test_ok\n1 test collected\n", stderr="")
+
+    monkeypatch.setattr(ci_platform.subprocess, "run", fake_run)
+    nodes = ci_platform.collect_node_ids(ROOT)
+    assert nodes == ["tests/test_a.py::test_ok"]
+    assert seen_cmds and "-o" not in seen_cmds[0] and "addopts=" not in seen_cmds[0]
+
+
+def test_serial_timing_ids_belong_to_one_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from tests.conftest import pytest_collection_modifyitems
+
+    monkeypatch.setenv("PEERHUB_CI_SERIAL_TIMING", "1")
+    monkeypatch.setenv("PEERHUB_SHARD_INDEX", "1")
+    deselected: list[object] = []
+    session = SimpleNamespace(
+        config=SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda *, items: deselected.extend(items)))
+    )
+
+    class Item:
+        def __init__(self, nodeid: str, serial: bool = False):
+            self.nodeid = nodeid
+            self._serial = serial
+
+        def get_closest_marker(self, name: str):
+            return object() if (self._serial and name == "serial_timing") else None
+
+    normal = Item("tests/mod.py::test_normal", serial=False)
+    timing = Item("tests/mod.py::test_timing", serial=True)
+    items = [normal, timing]
+    pytest_collection_modifyitems(session, items)
+    assert items == [normal]
+    assert deselected == [timing]
+
+    # Union check counts serial_timing once and rejects duplicates across shard and serial reports.
+    s1 = tmp_path / "shard-1.xml"
+    ser = tmp_path / "serial.xml"
+    _make_shard_xml(s1, [("tests.mod", "test_normal", "tests/mod.py::test_normal")])
+    _make_shard_xml(ser, [("tests.mod", "test_timing", "tests/mod.py::test_timing")])
+    ci_platform.verify_and_merge_shards(
+        [s1, ser],
+        ["tests/mod.py::test_normal", "tests/mod.py::test_timing"],
+        commit="a" * 40,
+        run_id="1001",
+        attempt="1",
+        cell="windows-latest-py3.14",
+    )
+    s1_dup = tmp_path / "shard-1-dup.xml"
+    _make_shard_xml(
+        s1_dup,
+        [
+            ("tests.mod", "test_normal", "tests/mod.py::test_normal"),
+            ("tests.mod", "test_timing", "tests/mod.py::test_timing"),
+        ],
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        ci_platform.verify_and_merge_shards(
+            [s1_dup, ser],
+            ["tests/mod.py::test_normal", "tests/mod.py::test_timing"],
+            commit="a" * 40,
+            run_id="1001",
+            attempt="1",
+            cell="windows-latest-py3.14",
+        )
+
+
+def test_merge_allows_only_listed_skips(tmp_path: Path):
+    allowed_nid = "tests/communication/package/test_provider_branch_ratchet.py::test_freeze_shrinks_the_allowlist"
+    allowed_reason = "set PEERHUB_RATCHET_FREEZE=1 to shrink the allowlist"
+    expected = ["tests/mod.py::test_ok", allowed_nid]
+
+    def write_xml(path: Path, cases: list[tuple[str, str, str, str | None, str | None]]) -> None:
+        root = ET.Element("testsuites")
+        suite = ET.SubElement(root, "testsuite", {"name": "pytest", "tests": str(len(cases))})
+        props = ET.SubElement(suite, "properties")
+        for k, v in (("shard.commit", "a" * 40), ("shard.run_id", "1001"), ("shard.attempt", "1"), ("shard.cell", "windows-latest-py3.14")):
+            ET.SubElement(props, "property", {"name": k, "value": v})
+        for classname, name, nid, skip_type, skip_msg in cases:
+            tc = ET.SubElement(suite, "testcase", {"classname": classname, "name": name})
+            tp = ET.SubElement(tc, "properties")
+            ET.SubElement(tp, "property", {"name": "node_id", "value": nid})
+            if skip_type is not None:
+                attrs = {"type": skip_type}
+                if skip_msg is not None:
+                    attrs["message"] = skip_msg
+                ET.SubElement(tc, "skipped", attrs)
+        ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+    ok_xml = tmp_path / "ok.xml"
+    write_xml(
+        ok_xml,
+        [
+            ("tests.mod", "test_ok", "tests/mod.py::test_ok", None, None),
+            ("tests.communication.package.test_provider_branch_ratchet", "test_freeze_shrinks_the_allowlist", allowed_nid, "pytest.skip", allowed_reason),
+        ],
+    )
+    ci_platform.verify_and_merge_shards(
+        [ok_xml], expected, commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
+    )
+
+    bad_reason = tmp_path / "bad_reason.xml"
+    write_xml(
+        bad_reason,
+        [
+            ("tests.mod", "test_ok", "tests/mod.py::test_ok", None, None),
+            ("tests.communication.package.test_provider_branch_ratchet", "test_freeze_shrinks_the_allowlist", allowed_nid, "pytest.skip", "other reason"),
+        ],
+    )
+    with pytest.raises(ValueError, match="skip"):
+        ci_platform.verify_and_merge_shards(
+            [bad_reason], expected, commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
+        )
+
+    bad_xfail = tmp_path / "bad_xfail.xml"
+    write_xml(
+        bad_xfail,
+        [
+            ("tests.mod", "test_ok", "tests/mod.py::test_ok", None, None),
+            ("tests.communication.package.test_provider_branch_ratchet", "test_freeze_shrinks_the_allowlist", allowed_nid, "pytest.xfail", allowed_reason),
+        ],
+    )
+    with pytest.raises(ValueError, match="skip"):
+        ci_platform.verify_and_merge_shards(
+            [bad_xfail], expected, commit="a" * 40, run_id="1001", attempt="1", cell="windows-latest-py3.14",
+        )
+
+
+def test_merge_accepts_shards_from_their_effective_attempts(tmp_path: Path):
+    s1 = tmp_path / "shard-1.xml"
+    s2 = tmp_path / "shard-2.xml"
+    _make_shard_xml(s1, [("tests.mod", "test_a", "tests/mod.py::test_a")], attempt="1")
+    _make_shard_xml(s2, [("tests.mod", "test_b", "tests/mod.py::test_b")], attempt="2")
+    out = tmp_path / "merged.xml"
+
+    tree = ci_platform.verify_and_merge_shards(
+        [s1, s2],
+        ["tests/mod.py::test_a", "tests/mod.py::test_b"],
+        commit="a" * 40,
+        run_id="1001",
+        attempt="2",
+        cell="windows-latest-py3.14",
+        out_path=out,
+        effective_attempts={"shard-1.xml": "1", "shard-2.xml": "2"},
+    )
+    attempts = [
+        prop.get("value")
+        for suite in tree.getroot().findall("testsuite")
+        for prop in suite.findall("properties/property")
+        if prop.get("name") == "shard.attempt"
+    ]
+    assert attempts == ["2", "2"]
+
+    with pytest.raises(ValueError, match="attempt|provenance"):
+        ci_platform.verify_and_merge_shards(
+            [s1, s2],
+            ["tests/mod.py::test_a", "tests/mod.py::test_b"],
+            commit="a" * 40,
+            run_id="1001",
+            attempt="2",
+            cell="windows-latest-py3.14",
+            effective_attempts={"shard-1.xml": "2", "shard-2.xml": "2"},
+        )
