@@ -6,6 +6,14 @@ PeerHub remains on 0.x; breaking changes are called out explicitly.
 Historical entries are reconstructed from Git tags, commit subjects and PR titles;
 they do not claim new validation or publication evidence.
 
+## [Unreleased]
+
+- Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map.
+
+## [0.30.6] - 2026-12-03
+
+- Refresh packaged model-profile defaults to revision `2026-12-03.1` (#551) with eight live PONGs. All four `cc` profiles passed on Claude Code 2.1.335, and `ag.hydrogen`, `ag.neon`, `ag.opus`, and `ag.sonnet` passed on agy 1.5.22. The Sonnet and Opus profiles passed after the 3P quota reset. See the [2026-12-03 probe evidence](docs/model-profiles/live-check-2026-12-03.md).
+
 ## [0.30.5] - 2026-12-03
 
 - Hosted publish dry runs read draft release metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.
