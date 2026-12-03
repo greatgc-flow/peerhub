@@ -13,7 +13,15 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
+
+from tools.release_receipt import (
+    classification_digest,
+    classification_inputs,
+    decode_receipt,
+    diff_digest,
+    verify_receipt,
+)
 
 CELLS = [("windows-latest", version) for version in ("3.14", "3.15")]
 REQUIRED_JOBS = {"ci-pass", *(f"full-matrix ({os_name}, {version})" for os_name, version in CELLS)}
@@ -320,29 +328,19 @@ def find_candidate_run(
 
 
 def compute_diff_digest(root: Path, base: str, head: str) -> str:
-    """Compute SHA-256 over NUL-delimited changed tree entries (renames as delete + add)."""
-    base_tree = _tree_entries(root, base)
-    head_tree = _tree_entries(root, head)
-    zero_mode, zero_oid = "000000", "0" * 40
-    buf = bytearray()
-    for path in sorted(set(base_tree) | set(head_tree), key=lambda p: p.encode("utf-8")):
-        old_mode, old_oid = base_tree.get(path, (zero_mode, zero_oid))
-        new_mode, new_oid = head_tree.get(path, (zero_mode, zero_oid))
-        if (old_mode, old_oid) != (new_mode, new_oid):
-            buf.extend(f"{path}\0{old_mode}\0{old_oid}\0{new_mode}\0{new_oid}\0".encode("utf-8"))
-    return hashlib.sha256(buf).hexdigest()
+    """Compute SHA-256 over NUL-delimited changed tree entries using lane A's encoding."""
+    from tools.release_classify import read_diff
+
+    return diff_digest(read_diff(root, base, head))
 
 
 def compute_classification_digest(classification: dict[str, Any]) -> str:
-    labels = sorted({str(lbl) for lbl in classification["labels"]}, key=lambda s: s.encode("utf-8"))
-    canonical = {
-        "base": classification["base"],
-        "head": classification["head"],
-        "diff_digest": classification["diff_digest"],
-        "labels": labels,
-    }
-    encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return classification_digest(classification_inputs(
+        classification["base"],
+        classification["head"],
+        classification["diff_digest"],
+        classification["labels"],
+    ))
 
 
 def verify_classification_floor(
@@ -396,31 +394,29 @@ def verify_release_receipt(
     expected_g3_shas: dict[str, str] | None = None,
     expected_integration_base: str | None = None,
 ) -> dict[str, Any]:
-    data = json.loads(receipt_raw.decode("utf-8"))
-    if data.get("schema_version") != 1:
-        raise ValueError(f"Unsupported receipt schema_version: {data.get('schema_version')!r}")
-    if data.get("head") != head:
-        raise ValueError(f"Receipt head {data.get('head')!r} != {head!r}")
-    if expected_integration_base is not None and data.get("integration_base") != expected_integration_base:
-        raise ValueError("Receipt integration_base mismatch")
-    classification = data.get("classification") or {}
-    if classification.get("head") != head:
-        raise ValueError("Receipt classification.head mismatch")
-    c_base = str(classification.get("base", ""))
-    if base_sha is not None and c_base != base_sha:
-        raise ValueError(f"Receipt classification.base {c_base!r} != {base_sha!r}")
-    if compute_diff_digest(root, c_base, head) != classification.get("diff_digest"):
-        raise ValueError("Receipt diff_digest does not match Git tree diff")
-    if compute_classification_digest(classification) != data.get("classification_digest"):
-        raise ValueError("Receipt classification_digest mismatch")
-    if expected_labels is not None:
-        want = sorted(set(expected_labels), key=lambda s: s.encode("utf-8"))
-        got = sorted(set(classification.get("labels", [])), key=lambda s: s.encode("utf-8"))
-        if got != want:
-            raise ValueError(f"Receipt labels {got!r} != expected {want!r}")
-    if expected_g3_shas is not None and data.get("g3") != expected_g3_shas:
-        raise ValueError("Receipt G3 asset digests do not match downloaded G3 files")
-    return data
+    from tools.release_classify import read_diff
+
+    receipt = decode_receipt(receipt_raw)
+    actual_base = base_sha if base_sha is not None else receipt["classification"]["base"]
+    actual_diff_digest = diff_digest(read_diff(root, actual_base, head))
+    actual_labels = expected_labels if expected_labels is not None else receipt["classification"]["labels"]
+    actual_integration_base = (
+        expected_integration_base if expected_integration_base is not None else receipt["integration_base"]
+    )
+    actual_g3 = expected_g3_shas if expected_g3_shas is not None else receipt["g3"]
+    verify_receipt(
+        receipt,
+        version=receipt["version"],
+        head=head,
+        integration_base=actual_integration_base,
+        base=actual_base,
+        diff_digest=actual_diff_digest,
+        labels=actual_labels,
+        preparation=receipt["preparation"],
+        candidate=receipt["candidate"],
+        g3=actual_g3,
+    )
+    return cast(dict[str, Any], receipt)
 
 
 def fetch_pypi_files(package: str, version: str) -> list[dict[str, Any]]:
