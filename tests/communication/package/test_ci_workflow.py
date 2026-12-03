@@ -310,7 +310,7 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
         "pattern": "junit-g2-rc-matrix-*",
         "path": "ci-junit/",
     }
-    verify = next(step for step in candidate["steps"] if "--verify-ci-junit ci-junit" in step.get("run", ""))
+    verify = next(step for step in candidate["steps"] if "--verify-ci-junit \"$GITHUB_WORKSPACE/ci-junit\"" in step.get("run", ""))
     assert '--commit "$GITHUB_SHA"' in verify["run"] and "--verify-source-catalog" in verify["run"]
     upload = next(step for step in candidate["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert upload["with"]["name"] == "candidate-ci-junit" and upload["with"]["path"] == "ci-junit/"

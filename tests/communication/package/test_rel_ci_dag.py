@@ -416,7 +416,7 @@ def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_wi
     check = next(step for step in candidate if "--verify-ci-junit" in step.get("run", ""))
     assert 'tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha"' in select["run"]
     assert download["with"]["run-id"] == "${{ steps.candidate-ci.outputs.run-id }}"
-    assert '--verify-ci-junit ci-junit --verify-source-catalog --commit "$GITHUB_SHA"' in check["run"]
+    assert '--verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$GITHUB_SHA"' in check["run"]
     assert candidate.index(select) < candidate.index(download) < candidate.index(check)
     assert all(not step.get("if") and not step.get("continue-on-error") for step in (select, download, check))
     package = next(step["run"] for step in wf["jobs"]["build"]["steps"] if "--junitxml=junit/g4.xml" in step.get("run", ""))
