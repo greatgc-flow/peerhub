@@ -583,6 +583,16 @@
           "positional": false,
           "required": false,
           "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "touches",
+          "flags": [
+            "--touches"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
         }
       ]
     },

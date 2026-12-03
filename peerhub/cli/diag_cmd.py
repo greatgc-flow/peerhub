@@ -6,8 +6,9 @@ import json
 import sqlite3
 import sys
 from copy import copy
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
+from unicodedata import category
 
 from peerhub._exit_codes import DIAG_EXIT_BY_STATUS
 from peerhub.cli.output import emit
@@ -16,6 +17,7 @@ from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
+from peerhub.core.text import clean_text
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -33,6 +35,24 @@ class _DiagRunningHelpFormatter(argparse.HelpFormatter):
                 action = copy(action)
                 action.help = f"{action.help} By default, read up to {MAX_ROWS} rows."
         super().add_argument(action)
+
+
+def _touch_paths(value: str) -> list[str]:
+    paths: list[str] = []
+    for component in value.split(","):
+        path = component.strip().replace("\\", "/")
+        if (path.startswith("/") or PureWindowsPath(path).drive
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or any(char in "*?[]" for char in path)
+                or any(category(char) == "Cc" for char in component)):
+            raise argparse.ArgumentTypeError("--touches requires literal relative file paths")
+        paths.append(path)
+    return paths
+
+
+def validate_health_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if args.action == "health" and args.touches is not None and not args.stream_id:
+        parser.error("--touches requires --stream")
 
 
 def register_diag_parser(subparsers: Subparsers) -> None:
@@ -59,6 +79,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                           help="Optional stream ID to inspect (default: inspects the store and a bounded stream sample)")
     d_health.add_argument("--peer", dest="health_peer", default=None, metavar="PEER",
                           help="With --stream: the peer whose session health to judge; unset: the stream's latest peer")
+    d_health.add_argument("--touches", action="extend", type=_touch_paths, metavar="PATHS",
+                          help="Show which listed files are dirty in the active ask workspace (comma-separated, repeatable).")
     d_health.add_argument("--observation-db", dest="obs_db", default=None, metavar="PATH",
                           help="Read the observations summary from this OTHER PeerHub workspace database (opened read-only, never created); "
                                "default: the --db database. The stream part always comes from --db.")
@@ -138,7 +160,13 @@ def _format_health_text(result: dict[str, Any], *, db: str, db_source: str, obs_
             lines.append("offsets: " + (", ".join(f"{k}={v}" for k, v in offsets.items()) if offsets else "-"))
             if isinstance(result.get("health"), dict):
                 from peerhub.extensions.stream_health import health_line
-                lines.append(health_line(cast(dict[str, Any], result["health"])))
+                health = cast(dict[str, Any], result["health"])
+                lines.append(health_line(health))
+                if overlap := health.get("overlap"):
+                    dirty = overlap["dirty"]
+                    detail = (f"unknown ({overlap['reason']})" if dirty is None
+                              else ", ".join(clean_text(path) for path in dirty) or "none")
+                    lines.append(f"dirty overlap: {detail}")
             if ref := cast("dict[str, Any] | None", result.get("last_refusal")):
                 reset = f" reset={ref['reset_time']}" if ref.get("reset_time") else ""
                 lines.append(f"last_refusal: {ref.get('reason') or '-'} ({ref.get('task_outcome') or '-'}){reset}")
@@ -398,7 +426,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             result = diag.inspect_stream_health(args.stream_id)
             if result.get("status") == "OK":  # #522: verdict, reasons, action and the facts of the stream's session
                 from peerhub.extensions.stream_health import stream_health
-                result["health"] = stream_health(args.db, args.stream_id, peer=getattr(args, "health_peer", None))
+                touches = list(dict.fromkeys(args.touches)) if args.touches is not None else None
+                result["health"] = stream_health(args.db, args.stream_id, peer=args.health_peer, touches=touches)
         else:
             rep = diag.render(["peers", "streams", "resource_pools", "observations"])
             if rep.status == "FAILED":

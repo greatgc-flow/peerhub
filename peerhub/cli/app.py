@@ -142,6 +142,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
                 return INVALID_ARGUMENTS_EXIT
         if args.subcommand == "update":
             validate_update_args(args, parser)
+        if args.subcommand == "diag":
+            diag_cmd.validate_health_args(args, parser)
         if hasattr(args, "db") and args.db and not getattr(args, "update_check", False):
             workspace = Path(args.workspace) if args.subcommand in ("ask", "profile") and getattr(args, "workspace", None) else None
             if args.subcommand == "ask" and args.dry_run:

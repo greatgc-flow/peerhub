@@ -172,6 +172,15 @@ discussion, 2026-12-02: cx and cc both chose the same-stream follow-up as the de
    stream once the lane ends, carrying what changed and the revised acceptance checks. Check `diag health --stream`
    first. This keeps the context and the work, avoids a second writer, and the peer never acts on a stale brief.
 
+Record the batch ID, task ID, stream and pending prompt in the lead's supervised job. Stage additions as a local
+draft with zero provider calls. The lead can edit or remove them before sending. On completion, check the receipt
+and stream health. Check duplicate notifications against the receipt before sending. Send pending additions in
+arrival order as one next turn and wake only tasks that depend on this result. If health calls for a fresh turn,
+carry the delta and the partial worktree into the fresh brief. Resuming a HEAVY stream requires `--allow-heavy`.
+
+Use `peerhub diag health --stream STREAM --touches a.py,b.md` to see which listed files are currently dirty in
+the active delivery's workspace. The result records the workspace state at the time of the check.
+
 A file the running peer is told to re-read at checkpoints was rejected: nothing confirms the peer read it, and it
 can be read half-written or after the part it affects.
 

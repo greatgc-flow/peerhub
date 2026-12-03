@@ -2,18 +2,25 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from peerhub.cli import app
 from peerhub.cli.app import main
+from peerhub.core.models import Peer, Stream
+from peerhub.extensions import bridge_claims, bridge_schema, stream_health, workspace_changes
 from peerhub.extensions.ask import ask
 from peerhub.extensions.stream_health import StreamHeavyError, workspace_head
+from tests.communication.diag.test_diag_running import add
 from tests.communication.e2e.test_ask_metrics import ScriptedCodex
+from tests.communication.harness.core import CoreHarness
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
@@ -179,3 +186,163 @@ def test_cli_reports_stream_heavy_with_the_renewal_path(monkeypatch, capsys) -> 
     assert main(["explain", "stream_heavy"]) == 0
     explained = capsys.readouterr().out
     assert "--fresh" in explained and "--allow-heavy" in explained
+
+
+@pytest.fixture
+def touches_db(tmp_path: Path) -> Path:
+    harness = CoreHarness(tmp_path / "store")
+    for peer in ("user", "cx", "cc"):
+        harness.store.register_peer(Peer(peer_id=peer))
+    for stream in ("work", "decoy", "another"):
+        harness.store.create_stream(Stream(stream_id=stream, members=["user", "cx", "cc"]))
+    with closing(sqlite3.connect(harness.db_path)) as conn, conn:
+        for statement in bridge_schema._DDL:  # pyright: ignore[reportPrivateUsage]
+            conn.execute(statement)
+        conn.execute(bridge_claims._DDL)  # pyright: ignore[reportPrivateUsage]
+    return harness.db_path
+
+
+def test_touches_reports_dirty_paths_for_active_delivery(
+    repo: Path, touches_db: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lane = repo.parent / "lane"
+    _git(repo, "worktree", "add", "--detach", str(lane))
+    (lane / "clean.txt").touch()
+    _git(lane, "add", "clean.txt")
+    _git(lane, "commit", "-qm", "clean path")
+    (lane / "sub").mkdir()
+    _git(lane, "mv", "a.txt", "sub/renamed.txt")
+    (lane / "café.txt").touch()
+    (repo / "decoy.txt").touch()
+    expires = time.time() + 3600
+    for n, stream in enumerate(("decoy", "another", "work"), 1):
+        add(touches_db, n, stream=stream, claim_expires=expires,
+            metadata={"ask_workspace": str(lane if stream == "work" else repo)})
+    selection_reads: list[sqlite3.Connection] = []
+    running_delivery_rows = stream_health.running_delivery_rows
+    working_tree_paths = stream_health.working_tree_paths
+
+    def read_deliveries(conn: sqlite3.Connection, **kwargs):
+        selection_reads.append(conn)
+        return running_delivery_rows(conn, **kwargs)
+
+    def sample_worktree(path: Path) -> set[str] | None:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            selection_reads[-1].execute("SELECT 1")
+        return working_tree_paths(path)
+
+    monkeypatch.setattr(stream_health, "running_delivery_rows", read_deliveries)
+    monkeypatch.setattr(stream_health, "working_tree_paths", sample_worktree)
+    monkeypatch.chdir(repo)
+    command = ["--db", str(touches_db), "diag", "health", "--stream", "work"]
+    options = ["--touches", " café.txt, sub\\renamed.txt, clean.txt ",
+               "--touches", "a.txt,café.txt,decoy.txt,CAFÉ.txt"]
+    assert main([*command, *options, "--json"]) == 0
+    health = json.loads(capsys.readouterr().out)["health"]
+    assert health["verdict"] == "UNKNOWN" and health["reasons"] == ["no_session"]
+    assert health["overlap"] == {
+        "status": "observed", "delivery_id": "d3",
+        "requested": ["café.txt", "sub/renamed.txt", "clean.txt", "a.txt", "decoy.txt", "CAFÉ.txt"],
+        "dirty": ["café.txt", "sub/renamed.txt", "a.txt"], "reason": None,
+    }
+    assert main([*command, *options]) == 0
+    assert [line for line in capsys.readouterr().out.splitlines() if line.startswith("dirty overlap:")] == [
+        "dirty overlap: café.txt, sub/renamed.txt, a.txt",
+    ]
+
+    def unexpected_git(*args: object, **kwargs: object) -> None:
+        pytest.fail("spawned Git without --touches")
+
+    monkeypatch.setattr(subprocess, "Popen", unexpected_git)
+    assert main([*command, "--json"]) == 0
+    assert "overlap" not in json.loads(capsys.readouterr().out)["health"]
+
+
+@pytest.mark.parametrize(("case", "reason", "delivery_id"), [
+    ("clean", None, "d1"),
+    ("expired", "no_active_delivery", None),
+    ("other_generation", "no_active_delivery", None),
+    ("not_started", "no_active_delivery", None),
+    ("ambiguous", "ambiguous_delivery", None),
+    ("selected_peer", None, "d1"),
+    ("legacy", None, "d1"),
+    ("missing_workspace", "workspace_unavailable", "d1"),
+    ("inaccessible_workspace", "workspace_unavailable", "d1"),
+    ("remote_workspace", "workspace_unavailable", "d1"),
+    ("failed_git", "status_unavailable", "d1"),
+    ("failed_read", "status_unavailable", None),
+    ("dead", "no_active_delivery", None),
+    ("terminal", "no_active_delivery", None),
+])
+def test_touches_unknown_is_distinct_from_clean(
+    case: str, reason: str | None, delivery_id: str | None, repo: Path, touches_db: Path,
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expires = time.time() + (-1 if case == "expired" else 3600)
+    workspace = "//server/share/worktree" if case == "remote_workspace" else str(repo)
+    evidence = [("processes_dead", "STARTED", "{}")] if case == "dead" else None
+    add(touches_db, 1, stream="work", claim_expires=expires,
+        certainty={"terminal": "TERMINAL", "not_started": "NOT_STARTED"}.get(case, "STARTED"),
+        workspace_generation="old" if case in ("other_generation", "legacy") else None,
+        metadata={} if case == "missing_workspace" else {"ask_workspace": workspace},
+        evidence_rows=evidence)
+    if case == "legacy":
+        (touches_db.parent / "workspace.generation").unlink()
+    if case in ("ambiguous", "selected_peer"):
+        add(touches_db, 2, stream="work", peer="cc", claim_expires=expires, with_record=False)
+    if case == "inaccessible_workspace":
+        scandir = os.scandir
+
+        def deny_access(path):
+            if path == repo:
+                raise PermissionError("workspace is unreadable")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", deny_access)
+    if case == "failed_git":
+        def fail_git(*args: object, **kwargs: object) -> bytes | None:
+            return None
+
+        monkeypatch.setattr(workspace_changes, "_git", fail_git)
+    if case == "failed_read":
+        def fail_read(*args: object, **kwargs: object) -> None:
+            raise sqlite3.OperationalError("cannot read active deliveries")
+
+        monkeypatch.setattr(stream_health, "running_delivery_rows", fail_read)
+    command = ["--db", str(touches_db), "diag", "health", "--stream", "work"]
+    if case == "selected_peer":
+        command += ["--peer", "cx"]
+    assert main([*command, "--json"]) == 0
+    baseline = json.loads(capsys.readouterr().out)["health"]
+    options = ["--touches", "a.txt"]
+    assert main([*command, *options, "--json"]) == 0
+    health = json.loads(capsys.readouterr().out)["health"]
+    overlap = health.pop("overlap")
+    assert health == baseline
+    assert overlap == {
+        "status": "unavailable" if reason else "observed", "delivery_id": delivery_id,
+        "requested": ["a.txt"], "dirty": None if reason else [], "reason": reason,
+    }
+    assert main([*command, *options]) == 0
+    expected = f"unknown ({reason})" if reason else "none"
+    assert capsys.readouterr().out.splitlines().count(f"dirty overlap: {expected}") == 1
+
+
+@pytest.mark.parametrize("path", [
+    "", "a.txt,,b.txt", "a.txt, ", "/a.txt", "\\a.txt", "C:a.txt", "C:/a.txt",
+    "sub/../a.txt", "a/./b.txt", "a//b.txt", "a.txt\x1f", "a\x7f.txt", "*.txt", "a?.txt", "a[bc].txt", None,
+])
+def test_touches_rejects_invalid_paths_before_store_read(
+    path: str | None, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_io(*args: object, **kwargs: object) -> None:
+        pytest.fail("touched the store or spawned Git for invalid arguments")
+
+    monkeypatch.setattr(app, "select_store", unexpected_io)
+    monkeypatch.setattr(subprocess, "Popen", unexpected_io)
+    options = ["--touches", "a.txt"] if path is None else ["--stream", "work", f"--touches={path}"]
+    with pytest.raises(SystemExit) as raised:
+        main(["--db", "unused.db", "diag", "health", *options])
+    assert raised.value.code == 2
+    detail = "--touches requires --stream" if path is None else "--touches requires literal relative file paths"
+    assert detail in capsys.readouterr().err

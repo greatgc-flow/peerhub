@@ -282,6 +282,16 @@ def dh_obsdb(e):
     assert other["source_db"] == str(q) and other["latest_total"] == 2 and other["status"] == "OK"
 
 
+def dh_touches(e):
+    db = e.fresh()
+    command = ("diag", "health", "--stream", "s")
+    assert "overlap" not in e.j(db, *command)["health"]
+    assert e.j(db, *command, "--touches", "a.py,b.md")["health"]["overlap"] == {
+        "status": "unavailable", "delivery_id": None, "requested": ["a.py", "b.md"],
+        "dirty": None, "reason": "no_active_delivery",
+    }
+
+
 def dq_obsdb(e):
     db, q = e.fresh(), _quota_world(e)
     assert e.j(db, "diag", "quota", "--json", code=5)["status"] == "UNAVAILABLE"
@@ -347,7 +357,7 @@ EFFECT = {
     "record read --stream": rr_stream, "record read --after": rr_after, "record read --limit": rr_limit,
     "offset get --peer": og_peer, "offset get --stream": og_stream, "offset advance --peer": oa_peer, "offset advance --stream": oa_stream,
     "offset advance --position": oa_position, "offset advance --revision": oa_revision,
-    "diag health --stream": dh_stream, "diag health --observation-db": dh_obsdb,
+    "diag health --stream": dh_stream, "diag health --observation-db": dh_obsdb, "diag health --touches": dh_touches,
     "diag quota --observation-db": dq_obsdb, "diag quota --peer": dq_peer, "diag quota --pool": dq_pool, "diag quota --json": dq_json,
     "update --check": lambda e: update_effect(e, "--check"),
     "update --plan": lambda e: update_effect(e, "--plan"),
