@@ -14,7 +14,9 @@ from peerhub.extensions import ask_budgets, session_receipts
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL, is_control_kind
-from peerhub.extensions.bridge_errors import InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError
+from peerhub.extensions.bridge_errors import (
+    InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError, TerminalConflictError,
+)
 from peerhub.extensions.bridge_ledger import CycleResult, arm_ask_reaper
 from peerhub.extensions.bridge_sessions import BridgeSessions
 from peerhub._reply_completeness import managed_reply, projected_reply_omission, unresolved_reply_lifecycle
@@ -112,6 +114,12 @@ class BridgeDelivery(BridgeSessions):
         infl = self._inflight(token)
         if infl is not None and infl["certainty"] == NOT_STARTED:
             rec = self._record_by_id(stream, infl["record_position"], infl["record_id"])
+            with self.claims.snapshot() as conn:
+                cancelled = conn.execute("SELECT json_extract(detail,'$.cancel_record_id') FROM bridge_evidence "
+                                         "WHERE delivery_id=? AND kind='cancelled_before_invoke'", (infl["delivery_id"],)).fetchone()
+            if cancelled is not None:
+                self._cancel_attempt(token, rec, infl["delivery_id"], cancelled[0])
+                return CycleResult("cancelled", rec.record_id, infl["delivery_id"], NOT_STARTED, detail={"cancel_record_id": cancelled[0]})
             if rec.metadata.get("binding", runtime.binding()) != runtime.binding():
                 with self.claims.fenced(token) as conn:
                     failure = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='prespawn_failure' ORDER BY seq DESC LIMIT 1",
@@ -213,10 +221,16 @@ class BridgeDelivery(BridgeSessions):
             if row["certainty"] != NOT_STARTED or self.open_invocation(conn, did) is not None:
                 raise InvocationMarkerError("selector failure cannot be consumed after possible execution")
             result = dict(response=None, error=error, session=session_receipts.snapshot(row))
-            if row["result_digest"] is None:
+            if row["acked"]:
+                return CycleResult("failed_not_started", rec.record_id, did, NOT_STARTED, detail=json.loads(row["result_json"] or "{}"))
+            if conn.execute("SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'", (did,)).fetchone():
+                raise TerminalConflictError("selector rejection conflicts with the committed cancellation")
+            if row["result_json"] is None and row["result_digest"] is None:
                 conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=? WHERE delivery_id=?",
                              (session_receipts.dumps(result), json_digest(result, strict=False), did))
                 self._evidence(conn, token.stream_id, token.peer_id, "request_rejected", did, NOT_STARTED, **result)
+            else:
+                result = json.loads(row["result_json"])
             off = conn.execute("SELECT revision,read_through_position FROM offsets WHERE stream_id=? AND peer_id=?", (token.stream_id, token.peer_id)).fetchone()
             if off is None:
                 conn.execute("INSERT INTO offsets(peer_id,stream_id,read_through_position,revision) VALUES (?,?,?,2)", (token.peer_id, token.stream_id, rec.position))
@@ -478,7 +492,16 @@ class BridgeDelivery(BridgeSessions):
         an API peer (#378, with its usage)."""
         with self.claims.fenced(token) as conn:
             row = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
-            if row["result_digest"] is None:
+            self._check_scope(row, token)
+            if row["certainty"] != STARTED:
+                raise TerminalConflictError("failure settlement cannot change the execution disposition")
+            if row["result_json"] is not None:
+                saved = json.loads(row["result_json"])
+                if (saved.get("reason"), saved.get("task_outcome")) != (detail["reason"], detail.get("task_outcome")):
+                    raise TerminalConflictError("failure settlement conflicts with the committed disposition")
+            if row["acked"]:
+                return
+            if row["result_json"] is None and row["result_digest"] is None:
                 refused = dict(response=None, session=session_receipts.snapshot(row), error=dict(code=detail["reason"], message=detail.get("message", detail["reason"])), **detail)
                 conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=? WHERE delivery_id=?",
                              (session_receipts.dumps(refused), json_digest(refused, strict=False), did))

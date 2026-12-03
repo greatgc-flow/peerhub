@@ -130,8 +130,13 @@ def _settle(conn: sqlite3.Connection, token: ClaimToken, did: str, certainty: st
     row = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
     result = {"disposition": disposition, "reason": "operator_closed", "cause": cause, "response": None, "closure": closure,
               "session": session_receipts.snapshot(row), "error": {"code": disposition, "message": cause}}
-    conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=?,acked=1 WHERE delivery_id=?",
-                 (session_receipts.dumps(result), json_digest(result, strict=False), did))
+    updated = conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=?,acked=1 WHERE delivery_id=? "
+                           "AND stream_id=? AND peer_id=? AND certainty=? AND acked=0 "
+                           "AND result_json IS NULL AND result_digest IS NULL",
+                           (session_receipts.dumps(result), json_digest(result, strict=False), did,
+                            token.stream_id, token.peer_id, certainty)).rowcount
+    if updated != 1:
+        raise ValueError("Delivery already has a settled disposition")
     conn.execute("INSERT INTO bridge_evidence(stream_id,peer_id,delivery_id,certainty,kind,detail) "
                  "VALUES (?,?,?,?,'operator_closed',?)", (token.stream_id, token.peer_id, did, certainty,
                                                           session_receipts.dumps({"disposition": disposition, **closure})))

@@ -54,11 +54,13 @@ def add(db, n, *, certainty="STARTED", acked=0, claim_expires=NOW + 60.0, claim_
         c.execute("INSERT OR REPLACE INTO bridge_claims (stream_id,peer_id,owner_id,generation,expires_at,lease_sec,workspace_generation) "
                   "VALUES (?,?,?,?,?,?,?)", (stream, peer, "owner", claim_generation, claim_expires, 60.0, generation))
         c.execute("INSERT INTO bridge_deliveries (delivery_id,seq,stream_id,peer_id,record_id,record_position,attempt,certainty,"
-                  "claim_generation,acked) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                  (f"d{n}", n, stream, peer, f"r{n}", 1, 1, "NOT_STARTED", delivery_generation, acked))
+                  "claim_generation) VALUES (?,?,?,?,?,?,?,?,?)",
+                  (f"d{n}", n, stream, peer, f"r{n}", 1, 1, "NOT_STARTED", delivery_generation))
         for step in {"NOT_STARTED": [], "MAY_HAVE_STARTED": ["MAY_HAVE_STARTED"], "STARTED": ["STARTED"],
                      "TERMINAL": ["STARTED", "TERMINAL"]}[certainty]:  # certainty is forward-only (DB trigger)
             c.execute("UPDATE bridge_deliveries SET certainty=? WHERE delivery_id=?", (step, f"d{n}"))
+        if acked:
+            c.execute("UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=?", (f"d{n}",))
         rows = evidence_rows
         if rows is None and start == "valid":
             rows = [("session_call", "STARTED", json.dumps({"started_at": NOW - 30.0}))]

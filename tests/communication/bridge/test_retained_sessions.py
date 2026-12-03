@@ -335,6 +335,7 @@ def test_same_terminal_transition_does_not_count_latency_twice(tmp_path, monkeyp
     token = h.acquire_claim("b", "s", h.bridge.owner_id)
     delivery_id = result.delivery_id
     h.bridge.transition(token, delivery_id, "TERMINAL", "terminal")
+    assert sql(h, "SELECT COUNT(*) FROM bridge_evidence WHERE delivery_id=? AND kind='terminal'", (delivery_id,)) == [(1,)]
     assert sql(h, "SELECT latency_count FROM bridge_monitor_delivery_scope") == [(1,)]
     assert sql(h, "SELECT latency_count FROM bridge_monitor_delivery_day") == [(1,)]
 
@@ -374,6 +375,7 @@ def test_projection_rebuild_rejects_missing_terminal_day_without_replacing_old_p
     before = sql(h, "SELECT * FROM bridge_monitor_delivery_day")
     with h.cs.transaction() as conn:
         conn.execute("DROP TRIGGER bridge_terminal_immutable")
+        conn.execute("DROP TRIGGER bridge_result_write_once")
         conn.execute("UPDATE bridge_deliveries SET terminal_at=NULL WHERE delivery_id=?", (result.delivery_id,))
     with pytest.raises(ValueError, match="terminal_at"):
         delivery_projection_rebuild.rebuild_delivery_projections(h.db_path, chunk_size=1)

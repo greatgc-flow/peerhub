@@ -542,6 +542,124 @@ def test_late_legacy_callback_is_audit_evidence_only(bridge_h):
     assert receipt["inspect"] and receipt["reason"] == "uncertain"
 
 
+@pytest.mark.parametrize("kind", ["refusal", "refusal_evidence", "incomplete", "cancel", "cancel_pending", "rejected", "operator",
+                                   "processes_dead", "orphan_timeout_requested", "orphan_timeout_signalled", "orphan_reaped"])
+def test_callback_cannot_replace_settled_disposition(bridge_h, monkeypatch, kind):
+    from peerhub.extensions.bridge_errors import TerminalConflictError
+    from peerhub.extensions.bridge_recovery import _settle
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import CrashInjected, FakeRuntimeTarget
+
+    record, = bseed(bridge_h)
+    token = bridge_h.acquire_claim("b", "s", bridge_h.bridge.owner_id)
+    did = bridge_h.bridge.begin_attempt(token, record)
+    if kind == "cancel":
+        bridge_h.bridge._cancel_attempt(token, record, did, "cancel-fixture")
+    elif kind == "cancel_pending":
+        def crash(point):
+            if point == "bridge.cancel_skip_before_ack":
+                raise CrashInjected(point)
+
+        with monkeypatch.context() as interruption:
+            interruption.setattr(bridge_h.bridge, "_hook", crash)
+            with pytest.raises(CrashInjected):
+                bridge_h.bridge._cancel_attempt(token, record, did, "cancel-fixture")
+    elif kind == "rejected":
+        bridge_h.bridge._reject_selector(token, record, did, {"code": "delivery_failed", "message": "fixture"})
+    else:
+        bridge_h.bridge.transition(token, did, "STARTED", "started")
+        if kind == "operator":
+            with bridge_h.cs.fenced(token) as conn:
+                _settle(conn, token, did, "STARTED", "abandoned", {"cause": "fixture"})
+                with pytest.raises(ValueError, match="settled disposition"):
+                    _settle(conn, token, did, "STARTED", "abandoned", {"cause": "another cause"})
+        elif kind == "refusal":
+            detail = dict(task_outcome="NOT_EXECUTED", reason="quota_exhausted", message="original refusal")
+            bridge_h.bridge._note(token, did, "refusal_detected", "STARTED", **detail)
+            bridge_h.bridge._settle_refusal(token, record, did, 1, detail)
+        elif kind == "incomplete":
+            def crash(point):
+                if point == "bridge.after_refusal_offset_before_ack":
+                    raise CrashInjected(point)
+
+            with monkeypatch.context() as interruption:
+                interruption.setattr(bridge_h.bridge, "_hook", crash)
+                with pytest.raises(CrashInjected):
+                    bridge_h.bridge._settle_without_response(token, record, did, {"reason": "incomplete", "partial_response": "prefix"}, "incomplete")
+        else:
+            event = {"refusal_evidence": "refusal_detected", "orphan_reaped": "runtime_timeout"}.get(kind, kind)
+            bridge_h.bridge._note(token, did, event, "STARTED", outcome="UNCERTAIN", orphan_deadline=kind == "orphan_reaped")
+
+    def disposition():
+        with bridge_h.cs.snapshot() as conn:
+            row = conn.execute("SELECT certainty,result_json,result_digest,acked,response_record_id FROM bridge_deliveries "
+                               "WHERE delivery_id=?", (did,)).fetchone()
+            return tuple(row)
+
+    before = disposition()
+    with pytest.raises(TerminalConflictError, match="settled disposition"):
+        bridge_h.finalize_terminal(token, envelope("cx", "s", "r"), did)
+    assert disposition() == before
+    assert all(r.kind != "response" for r in bridge_h.store.read_records("s"))
+    with bridge_h.cs.snapshot() as conn:
+        assert conn.execute("SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='conflicting_terminal'", (did,)).fetchone()
+    if kind == "incomplete":
+        runtime = FakeRuntimeTarget()
+        recovered = bridge_h.bridge.run_cycle(token, runtime)
+        assert recovered.status == "incomplete" and not runtime.count("deliver")
+        assert disposition() == (*before[:3], 1, None)
+    if kind == "cancel_pending":
+        runtime = FakeRuntimeTarget()
+        assert bridge_h.bridge.run_cycle(token, runtime).status == "cancelled" and not runtime.count("deliver")
+        assert disposition() == (*before[:3], 1, None)
+    if kind != "refusal_evidence" and before[3]:
+        with bridge_h.cs.fenced(token) as conn:
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                conn.execute("UPDATE bridge_deliveries SET result_json='{}' WHERE delivery_id=?", (did,))
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                conn.execute("UPDATE bridge_deliveries SET acked=0 WHERE delivery_id=?", (did,))
+
+
+@pytest.mark.parametrize("kind", ["processes_dead", "invocation_unresolved_recovered", "fenced_mid_delivery", "refusal_detected", "request_rejected"])
+def test_unresolved_evidence_blocks_readers_of_an_old_terminal_reply(bridge_h, kind):
+    from peerhub.extensions.ask import _read_delivery_result
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    bseed(bridge_h)
+    result = bridge_h.delivery_cycle("b", "s", FakeRuntimeTarget())
+    assert bridge_h.store.read_records("s", project_replies=True)[-1].metadata["reply_complete"] is True
+    token = bridge_h.acquire_claim("b", "s", bridge_h.bridge.owner_id)
+    bridge_h.bridge._note(token, result.delivery_id, kind, "STARTED", outcome="UNCERTAIN")
+    with bridge_h.cs.snapshot() as conn:
+        row = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result.delivery_id,)).fetchone()
+        assert _read_delivery_result(conn, row)["response"] is None
+    projected = bridge_h.store.read_records("s", project_replies=True)[-1]
+    assert projected.metadata["reply_complete"] is False
+
+
+@pytest.mark.parametrize("kind", ["refusal", "incomplete"])
+def test_batch_recovery_keeps_disposition_after_callback(tmp_path, kind):
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.ask import ask, read_batch_terminal
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_claims import ClaimStore
+    from peerhub.extensions.bridge_errors import TerminalConflictError
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    db = tmp_path / "core.db"
+    outcome = (("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted"}) if kind == "refusal"
+               else ("incomplete", {"code": "incomplete", "response": "prefix"}))
+    runtime = FakeRuntimeTarget().script_deliver(("started", "e1"), outcome)
+    first = ask(db, "cx", "brief", stream_id="s", request_id="r", runtime=runtime)
+    bridge = Bridge(CoreStore(db), ClaimStore(db, generation=lambda: (db.parent / "workspace.generation").read_text(encoding="utf-8")))
+    token = bridge.claims.acquire("cx", "s", bridge.owner_id, 30)
+    with pytest.raises(TerminalConflictError):
+        bridge.finalize_terminal(token, envelope("cx", "s", "r"), first["delivery_id"])
+    recovered = read_batch_terminal(db, "cx", "s", "r", "brief", None, runtime.binding(), runtime.fingerprint())
+    assert recovered is not None and recovered["status"] == first["status"] and recovered["response"] is None
+
+
 @pytest.mark.parametrize("reader", ["record", "mcp-tool", "mcp-resource", "catch-up", "fresh", "chain", "allocated", "search"])
 def test_unlinked_record_is_omitted_by_reply_readers(bridge_h, tmp_path, capsys, reader):
     from peerhub.cli.app import main

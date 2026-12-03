@@ -85,6 +85,15 @@ def test_search_upgrade_removes_old_reply_terms_before_ranking(env):
     assert not index.search("uniquelegacy", metadata={"kind": "response"})
     index.rebuild_from_sources(store)
     assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified["response_record_id"]]
+    source = Path(store.db_path)
+    unavailable = source.with_name("offline.db")
+    source.rename(unavailable)
+    try:
+        with pytest.raises(SearchProvenanceMissingError):
+            index.search("sharedterm")
+    finally:
+        unavailable.rename(source)
+    assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified["response_record_id"]]
     assert [hit.doc_id for hit in SearchIndex(env["search_db"]).search("authoredword")] == [authored.record_id]
 
 

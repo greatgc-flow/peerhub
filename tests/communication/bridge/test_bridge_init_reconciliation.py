@@ -87,7 +87,7 @@ TRIGGERS = (
     "bridge_deliveries_insert_not_started", "bridge_deliveries_no_rowid_replace",
     "bridge_reconciliations_no_rowid_replace", "bridge_controls_no_rowid_replace", "bridge_invocations_no_rowid_replace",
     "bridge_invocation_resolutions_no_rowid_replace", "bridge_deliveries_no_delete",
-    "bridge_delivery_session_immutable", "bridge_result_write_once",
+    "bridge_delivery_session_immutable", "bridge_result_write_once", "bridge_ack_monotonic",
 )
 
 

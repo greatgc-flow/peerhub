@@ -596,7 +596,10 @@ class CliRuntimeTarget:
         else:
             usage = answer_parser.parse_usage()
             vendor_session_id = None if answer_parser.turn_attribution_lost else answer_parser.parse_session_id()
-        if requested_vendor_session is not None and vendor_session_id not in (None, requested_vendor_session):
+        if requested_vendor_session is not None and vendor_session_id is None:
+            raise RuntimeTargetError(f"{self.runtime_kind} could not confirm the requested resume session",
+                                     termination_confirmed=res.termination_confirmed)
+        if requested_vendor_session is not None and vendor_session_id != requested_vendor_session:
             raise RuntimeTargetError(f"{self.runtime_kind} returned a different session from the requested resume",
                                      termination_confirmed=res.termination_confirmed)
         if parser.oversized_count:

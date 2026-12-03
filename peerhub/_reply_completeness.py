@@ -9,7 +9,8 @@ REPLY_EVIDENCE_KEYS = ("reply_complete", "reply_completeness_version")
 BRIDGE_RESPONSE_KEY_PREFIX = "bridge-response:"
 _LIFECYCLE_FAILURES = ("cancelled", "kill_unconfirmed", "stdout_open", "stderr_open", "killed",
                        "stdout_read_failed", "stderr_read_failed",
-                       "uncertain", "timeout", "timeout_total", "timeout_silence", "timeout_batch_watchdog")
+                       "uncertain", "timeout", "timeout_total", "timeout_silence", "timeout_batch_watchdog",
+                       "processes_dead", "orphan_timeout_requested", "orphan_timeout_signalled")
 ReplyVerification = Literal["complete", "incomplete", "unverified"]
 REPLY_OMISSION = {
     "incomplete": "[Incomplete reply omitted]",
@@ -160,7 +161,9 @@ def unresolved_lifecycle_evidence_sql(delivery_id: str) -> str:
     # These events end the runtime invocation without a terminal reply. A new
     # authorized attempt has a different delivery ID and its own evidence.
     return (f"EXISTS(SELECT 1 FROM bridge_evidence be WHERE be.delivery_id={delivery_id} "
-            "AND be.kind IN ('start_uncertain','runtime_timeout','runtime_disconnect','runtime_error','no_terminal'))")
+            "AND be.kind IN ('start_uncertain','runtime_timeout','runtime_disconnect','runtime_error','no_terminal',"
+            "'invocation_unresolved_recovered','fenced_mid_delivery','processes_dead','orphan_timeout_requested',"
+            "'orphan_timeout_signalled','cancelled_before_invoke','operator_closed','refusal_detected','request_rejected'))")
 
 
 def record_reply_proof_sql(record: str) -> str:

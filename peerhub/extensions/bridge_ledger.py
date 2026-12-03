@@ -286,6 +286,10 @@ class BridgeLedger(BridgeControl):
         old_certainty = str(row["certainty"])
         if cls.operator_closed(row):
             raise IllegalCertaintyTransition("operator-closed delivery cannot change execution certainty")
+        if to == old_certainty == TERMINAL and kind == "terminal":
+            return  # The committed terminal receipt already accounts for this transition.
+        if row["acked"] or (row["result_json"] is not None and row["terminal_at"] is None):
+            raise IllegalCertaintyTransition("settled delivery cannot change execution certainty")
         if to not in _ALLOWED.get(old_certainty, set()):
             raise IllegalCertaintyTransition(f"{row['certainty']} -> {to} is forbidden (TD-11/TD-26)")
         if to != row["certainty"]:
@@ -399,7 +403,8 @@ class BridgeLedger(BridgeControl):
     def _promote_unresolved(self, token: ClaimToken) -> None:
         """Recovery: an unresolved marker means the runtime may have been invoked -> durable MAY_HAVE_STARTED with evidence."""
         q = ("SELECT d.delivery_id, i.invocation_no FROM bridge_deliveries d JOIN bridge_invocations i ON i.delivery_id=d.delivery_id "
-             "WHERE d.stream_id=? AND d.peer_id=? AND d.certainty=? AND NOT EXISTS (SELECT 1 FROM bridge_invocation_resolutions r "
+             "WHERE d.stream_id=? AND d.peer_id=? AND d.certainty=? AND d.acked=0 "
+             "AND d.result_json IS NULL AND d.result_digest IS NULL AND NOT EXISTS (SELECT 1 FROM bridge_invocation_resolutions r "
              "WHERE r.delivery_id=i.delivery_id AND r.invocation_no=i.invocation_no)")
         args = (token.stream_id, token.peer_id, NOT_STARTED)
         with self.claims.snapshot() as conn:
@@ -795,6 +800,17 @@ class BridgeLedger(BridgeControl):
         return self._finalize(token, delivery_id, result)
 
     def _finalize(self, token: ClaimToken, did: str, result: Any, provenance: dict[str, Any] | None = None) -> "BridgeLedger.FinalizeOutcome":
+        """Commit terminal truth under the claim fence.
+
+        | Disposition path | Allowed write |
+        | --- | --- |
+        | Terminal, duplicate and late callbacks | Commit once; record conflicts without touching the result. |
+        | Refusal or incomplete settlement and recovery | Persist the failure once; recovery only completes acknowledgement. |
+        | Selector rejection and pre-invoke cancel | Consume the attempt once, including an acknowledgement without a result. |
+        | Operator closure | Close a still-open attempt and eligible queue entries in the fenced transaction. |
+        | Reaper and orphan deadline | Record lifecycle evidence and release the lease; callbacks cannot turn reaping into success. |
+        | Materialization and schema repair | Recovery attaches the original response and acknowledges it; repaired guards preserve existing dispositions. |
+        """
         # Validate the outer terminal payload before inspecting optional fields;
         # direct callers and malformed runtime callbacks may violate the type hint.
         if not isinstance(result, dict):
@@ -818,28 +834,36 @@ class BridgeLedger(BridgeControl):
                     result = dict(result, session=accepted)
                     result.setdefault("error", None)
                     dig = self._validate_result(result)
-                if row["certainty"] == TERMINAL:
-                    if row["result_digest"] == dig:
+                settled = row["acked"] or row["result_json"] is not None or row["result_digest"] is not None
+                barred = conn.execute(
+                    "SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND "
+                    "(kind IN ('refusal_detected','request_rejected','cancelled_before_invoke','operator_closed','processes_dead',"
+                    "'orphan_timeout_requested','orphan_timeout_signalled') OR "
+                    "(kind='runtime_timeout' AND json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.orphan_deadline')=1)) "
+                    "LIMIT 1", (did,),
+                ).fetchone() is not None
+                if row["certainty"] == TERMINAL or settled or barred:
+                    if row["certainty"] == TERMINAL and row["result_digest"] == dig:
                         outcome = "duplicate"
                         self._evidence(conn, row["stream_id"], row["peer_id"], "duplicate_terminal", did, TERMINAL, digest=dig)
                     else:
                         conflict, outcome = True, "conflict"
-                        self._evidence(conn, row["stream_id"], row["peer_id"], "conflicting_terminal", did, TERMINAL,
+                        self._evidence(conn, row["stream_id"], row["peer_id"], "conflicting_terminal", did, row["certainty"],
                                        digest=dig, committed_digest=row["result_digest"], result=supplied_result)
                 else:
                     # Legacy callbacks can add late evidence. Record readers still
                     # withhold reply acceptance whenever lifecycle remains uncertain.
-                    if (has_complete_reply(result)
-                            and conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (did,)).fetchone()[0]):
+                    unresolved = bool(conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (did,)).fetchone()[0])
+                    if has_complete_reply(result) and unresolved:
                         raise InvalidTerminalResultError("terminal result follows unresolved runtime evidence")
                     stopped = self.claims.now()
                     conn.execute("UPDATE bridge_deliveries SET result_json=?, result_digest=?, terminal_at=? WHERE delivery_id=?",
                                  (json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False), dig,
                                   iso_timestamp(stopped), did))
-                    native = self._commit_native_terminal(conn, token, row, result)
+                    native = self._commit_native_terminal(conn, token, row, result, unresolved=unresolved)
                     if native and provenance is not None:
                         native.update(provenance)
-                        if provenance["effective_mode"] == "fresh":
+                        if "session_bound" in native and provenance["effective_mode"] == "fresh":
                             conn.execute("UPDATE bridge_session_history SET bootstrap_truncated=? WHERE stream_id=? AND peer_id=? AND session_generation=?",
                                          (int(provenance["bootstrap_truncated"]), token.stream_id, token.peer_id, row["session_generation"]))
                     term_detail: dict[str, Any] = dict(digest=dig, **native)
@@ -856,7 +880,9 @@ class BridgeLedger(BridgeControl):
                     delivery_projections.record_usage_coverage(conn, completed, self.claims.now())
                     ask_budgets.record_ask_pool_delta(conn, completed, stopped)
                     mapping = bridge_registry.generation(conn, token.stream_id, token.peer_id, row["session_generation"])
-                    if mapping is not None and mapping["state"] not in ("LOST", "TOMBSTONED") and mapping["external_session_id"] == row["external_session_id"]:
+                    if (mapping is not None and not unresolved and mapping["state"] not in ("LOST", "TOMBSTONED")
+                            and mapping["external_session_id"] == row["external_session_id"]
+                            and (not bridge_registry.native_mapping(mapping) or "session_bound" in native)):
                         conn.execute("UPDATE bridge_session_history SET last_seen=? WHERE session_handle=?", (self.claims.now(), mapping["session_handle"]))
                         bridge_registry.point(conn, mapping, self.claims.now())
                     outcome = "first"
@@ -864,13 +890,22 @@ class BridgeLedger(BridgeControl):
             self._late(token, did, "stale_terminal_callback", digest=dig, error=str(e))
             raise
         if conflict:
-            raise TerminalConflictError(f"delivery {did} already has committed terminal truth; differing result rejected")
+            raise TerminalConflictError(f"delivery {did} already has committed terminal truth or a settled disposition; differing result rejected")
         self._fire("bridge.after_terminal_evidence_before_response_append")
         rid = self._materialize(token, did)
         return BridgeLedger.FinalizeOutcome(outcome, rid)
 
     def _commit_native_terminal(self, conn: sqlite3.Connection, token: ClaimToken,
-                                delivery: sqlite3.Row, result: dict[str, Any]) -> dict[str, Any]:
+                                delivery: sqlite3.Row, result: dict[str, Any], *, unresolved: bool) -> dict[str, Any]:
+        """Advance native history on explicit evidence for the accepted session.
+
+        | Advance path | Required proof |
+        | --- | --- |
+        | CC, CX and AG first turn | Terminal output names the observed session before binding its first watermark. |
+        | CC, CX and AG resumed turn | Terminal output confirms the requested vendor ID; session selection alone changes no history. |
+        | Terminal callback or recovery | Only a first, attributable terminal commit advances history; duplicates only materialize. |
+        | Legacy reconstruction and retained-history repair | Every consumed turn needs an explicit matching terminal ID and linked context evidence. |
+        """
         m = bridge_registry.generation(conn, token.stream_id, token.peer_id, delivery["session_generation"])
         usage = result.get("usage")
         detail: dict[str, Any] = {}
@@ -880,13 +915,12 @@ class BridgeLedger(BridgeControl):
             detail.update(usage=raw_usage, usage_scope="session_cumulative", usage_attribution="unattributed")
         elif m is not None and m["runtime_kind"] in ("ca", "oa", "ga") and isinstance(raw_usage, dict):  # one API call per ask (#378)
             detail.update(usage=raw_usage, usage_scope="delivery", usage_attribution="delivery")
-        if (m is not None and m["state"] not in ("LOST", "TOMBSTONED") and m["session_generation"] == delivery["session_generation"]
+        if (m is not None and not unresolved and m["state"] not in ("LOST", "TOMBSTONED") and m["session_generation"] == delivery["session_generation"]
                     and m["external_session_id"] == delivery["external_session_id"]):
-            vendor = result.get("vendor_session")
-            vendor_id = cast("dict[str, Any]", vendor).get("id") if isinstance(vendor, dict) else None
-            if not isinstance(vendor_id, str) or re.fullmatch(r"[A-Za-z0-9._:-]{1,200}", vendor_id) is None:
-                vendor_id = m["vendor_session_id"]
-            if vendor_id is None:
+            vendor_id = bridge_registry.observed_vendor_session(result)
+            if vendor_id is None or m["vendor_session_id"] not in (None, vendor_id):
+                if bridge_registry.native_mapping(m):
+                    detail["session_attribution"] = "unverified"
                 return detail
             watermark = max(m["context_watermark"] or 0, delivery["record_position"])
             won = conn.execute(
@@ -917,7 +951,6 @@ class BridgeLedger(BridgeControl):
         if not isinstance(did, str):
             return False
         # The metadata locates the delivery. The ledger must link it to this exact response and native session.
-        # A bound watermark can inherit the mapping's vendor ID when the provider did not confirm it.
         vendor_id = mapping["vendor_session_id"]
         receipts = conn.execute(
             "SELECT e.detail, d.result_digest, d.record_position, d.execution_id "
@@ -954,6 +987,8 @@ class BridgeLedger(BridgeControl):
         with self.claims.transaction() as conn:
             d = dict(conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone())
         self._check_scope(d, token)
+        if d["certainty"] != TERMINAL or d["result_json"] is None:
+            raise TerminalConflictError("only a committed terminal result can be materialized")
         result = json.loads(d["result_json"])
         with self.claims.transaction() as conn:
             ev = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='terminal' ORDER BY seq LIMIT 1", (did,)).fetchone()

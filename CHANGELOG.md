@@ -49,6 +49,9 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Preserve settled delivery dispositions through late callbacks, recovery, and reaping. Record conflicts without replacing the original outcome.
+- Advance native session history only when terminal provider evidence confirms the session. Invalidate older watermarks that relied on inherited identity.
+- Preserve verified search entries during temporary source outages and report that their provenance is unavailable.
 - Require both batch worker pipes to close before accepting a reply. Carry unresolved lifecycle reasons and timeout signal attribution into receipts.
 - Scope terminal replies, sessions and usage to the requested provider turn. Earlier reply proofs remain available as unverified historical replies.
 - Verify the exact materialized reply before showing it in monitor, record and catch-up views, counting it in profile statistics, using it in a chain, or matching its text in search.

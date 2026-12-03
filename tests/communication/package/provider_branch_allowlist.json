@@ -30,7 +30,6 @@
     "peerhub/extensions/ask_budgets.py::_token_counts::compare": 1,
     "peerhub/extensions/ask_budgets.py::ask_tokens::compare": 1,
     "peerhub/extensions/bridge_ledger.py::BridgeLedger._commit_native_terminal::compare": 2,
-    "peerhub/extensions/bridge_registry.py::eligible::compare": 1,
     "peerhub/extensions/bridge_schema.py::upgrade_session_context::compare": 1,
     "peerhub/extensions/monitor_activity.py::_caller::compare": 1,
     "peerhub/extensions/monitor_quota.py::<module>::dict-key": 1,

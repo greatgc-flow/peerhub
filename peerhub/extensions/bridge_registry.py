@@ -1,10 +1,12 @@
 """Retained Bridge sessions, MRU pointers and fenced transaction operations."""
 from __future__ import annotations
 
+import re
 import secrets
 import sqlite3
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, cast
 
+from peerhub.core.peer_kinds import CLI_PEER_ALIASES
 from peerhub.extensions import delivery_projections, session_receipts
 
 MAX_RETAINED = 20
@@ -82,10 +84,21 @@ def point(conn: sqlite3.Connection, row: Mapping[str, Any] | sqlite3.Row, now: f
                  (row["stream_id"], row["peer_id"], row["session_handle"], row["session_generation"], now))
 
 
+def native_mapping(row: Mapping[str, Any] | sqlite3.Row) -> bool:
+    return row["runtime_kind"] in CLI_PEER_ALIASES or row["vendor_session_id"] is not None
+
+
+def observed_vendor_session(result: Mapping[str, Any]) -> str | None:
+    vendor = result.get("vendor_session")
+    identity = cast(Mapping[str, Any], vendor).get("id") if isinstance(vendor, dict) else None
+    return identity if (result.get("error") is None and isinstance(identity, str)
+                        and re.fullmatch(r"[A-Za-z0-9._:-]{1,200}", identity)) else None
+
+
 def eligible(row: Mapping[str, Any] | sqlite3.Row, now: float) -> bool:
     if row["state"] not in ("ACTIVE", "FRESH") or not row["resumable"] or not 0 <= now-row["last_seen"] <= MAX_AGE_S:
         return False
-    if row["runtime_kind"] in ("cc", "cx", "ag") or row["vendor_session_id"] is not None:
+    if native_mapping(row):
         return row["vendor_session_id"] is not None and row["context_watermark"] is not None and row["context_watermark_version"] == 1
     return True  # custom local RuntimeTarget continuity needs no native watermark
 

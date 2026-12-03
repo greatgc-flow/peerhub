@@ -273,11 +273,16 @@ class BridgeSessions(BridgeLedger):
                     outcome = "rejected"
                 if outcome == "ok":
                     with self.claims.fenced(token) as conn:
-                        won = conn.execute("UPDATE bridge_session_history SET state='ACTIVE' WHERE session_handle=? AND state=? AND vendor_session_id IS ? AND context_watermark IS ?",
-                                           (m["session_handle"], m["state"], m["vendor_session_id"], m["context_watermark"])).rowcount
+                        same_mapping = "session_handle=? AND state=? AND vendor_session_id IS ? AND context_watermark IS ?"
+                        params = (m["session_handle"], m["state"], m["vendor_session_id"], m["context_watermark"])
+                        if native:
+                            won = conn.execute(f"SELECT 1 FROM bridge_session_history WHERE {same_mapping}", params).fetchone() is not None
+                        else:
+                            won = conn.execute(f"UPDATE bridge_session_history SET state='ACTIVE' WHERE {same_mapping}", params).rowcount == 1
                         if won:
-                            self._session_event(conn, token, "resume_ok", m["state"], "ACTIVE", m["session_generation"])
-                            bridge_registry.point(conn, m, now)
+                            self._session_event(conn, token, "resume_ok", m["state"], m["state"] if native else "ACTIVE", m["session_generation"])
+                            if not native:
+                                bridge_registry.point(conn, m, now)
                             self._bind_delivery(conn, did, m, "resumed", None, prior)
                     if won:
                         return m["external_session_id"], m["session_generation"]

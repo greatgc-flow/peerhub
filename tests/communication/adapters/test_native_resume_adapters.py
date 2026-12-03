@@ -229,6 +229,24 @@ def test_resume_rejects_reply_for_different_vendor_session(kind, sample, monkeyp
         list(adapter.deliver("session", SimpleNamespace(body="question"), []))
 
 
+@pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX), ("ag", AG)])
+def test_native_resume_requires_terminal_identity(kind, sample, monkeypatch):
+    if kind == "cc":
+        stdout = sample.replace(',"session_id":"opaque.A_1:-"', "")
+    elif kind == "cx":
+        stdout = "\n".join(sample.splitlines()[1:])
+    else:
+        stdout = sample.replace(',"conversation_id":"opaque.A_1:-"', "")
+    result = ProcessResult(123, 0, stdout.encode(), b"", False, False, 0.1,
+                           stdin_state="none" if kind == "ag" else "complete", stdin_bytes_written=8)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
+        pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
+    assert adapter.resume_session("session", vendor_session_id="expected") == "ok"
+    with pytest.raises(RuntimeTargetError, match="could not confirm"):
+        list(adapter.deliver("session", SimpleNamespace(body="question"), []))
+
+
 @pytest.mark.parametrize("kind", ["cc", "cx", "ag"])
 def test_binding_includes_canonical_cwd_and_writable_and_version(tmp_path, kind):
     adapter = CliRuntimeTarget(kind, tmp_path)

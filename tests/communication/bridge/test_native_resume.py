@@ -61,6 +61,82 @@ def test_restart_persists_mapping_and_watermark(tmp_path):
     assert evidence and all("native-ext-1" not in row[0] for row in evidence)
 
 
+@pytest.mark.parametrize("kind", ["cc", "cx", "ag"])
+@pytest.mark.parametrize("identity", [None, "foreign"])
+def test_native_watermark_requires_identity_and_preserves_unseen_context(bridge_h, kind, identity):
+    h = bridge_h
+    bseed(h)
+    rt = NativeRuntimeTarget()
+    rt.runtime_kind = kind
+    h.delivery_cycle("b", "s", rt)
+    previous = h.current_mapping("b", "s")
+    withheld = add(h, "withheld")
+    terminal = {"response": "unattributed"}
+    if identity is not None:
+        terminal["vendor_session"] = {"id": identity}
+    rt.script_deliver(("started", "unattributed"), ("terminal", terminal))
+    h.clock.advance(2)
+    h.delivery_cycle("b", "s", rt)
+    assert h.current_mapping("b", "s") == previous
+    confirmed = add(h, "confirmed")
+    result = h.delivery_cycle("b", "s", rt)
+    assert result.status == "delivered" and rt.vendor_ids[-1] == previous["vendor_session_id"]
+    assert withheld.record_id in rt.catch_ups[-1]
+    assert h.current_mapping("b", "s")["context_watermark"] == confirmed.position
+
+
+def test_native_first_turn_without_identity_does_not_refresh_history(bridge_h):
+    h = bridge_h
+    bseed(h)
+    rt = NativeRuntimeTarget()
+    rt.runtime_kind = "cc"
+    rt.script_deliver(("started", "execution"), ("call", lambda: h.clock.advance(9)),
+                      ("terminal", {"response": "unattributed", "usage": {"input_tokens": 7}}))
+    started = h.clock.now()
+    h.delivery_cycle("b", "s", rt)
+    mapping = h.current_mapping("b", "s")
+    assert mapping["last_seen"] == started
+    assert all(mapping[key] is None for key in ("vendor_session_id", "context_watermark", "bootstrap_truncated", "usage_json"))
+
+
+def test_unresolved_native_callback_does_not_bind_history(bridge_h):
+    h = bridge_h
+    record, = bseed(h)
+    rt = NativeRuntimeTarget()
+    token = h.acquire_claim("b", "s", h.bridge.owner_id)
+    did = h.bridge.begin_attempt(token, record)
+    h.bridge._resolve_session(token, rt, record, did)
+    h.bridge.transition(token, did, "MAY_HAVE_STARTED", "start_uncertain")
+    previous = h.current_mapping("b", "s")
+    h.clock.advance(9)
+    h.finalize_terminal(token, {"response": "audit only", "vendor_session": {"id": "native-ext-1"}}, did)
+    assert h.current_mapping("b", "s") == previous
+
+
+@pytest.mark.parametrize("legacy_layout", [False, True])
+def test_retained_history_repair_invalidates_inherited_identity(bridge_h, legacy_layout):
+    h = bridge_h
+    bseed(h)
+    result = h.delivery_cycle("b", "s", NativeRuntimeTarget())
+    with h.cs.transaction() as conn:
+        for trigger in ("bridge_result_write_once", "bridge_terminal_immutable", "bridge_ack_monotonic", "bridge_evidence_no_update"):
+            conn.execute(f"DROP TRIGGER {trigger}")
+        raw = conn.execute("SELECT result_json FROM bridge_deliveries WHERE delivery_id=?", (result.delivery_id,)).fetchone()[0]
+        payload = json.loads(raw)
+        del payload["vendor_session"]
+        digest = json_digest(payload, strict=False)
+        conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=? WHERE delivery_id=?",
+                     (json.dumps(payload), digest, result.delivery_id))
+        conn.execute("UPDATE bridge_evidence SET detail=json_set(detail,'$.digest',?) WHERE delivery_id=? AND kind='terminal'",
+                     (digest, result.delivery_id))
+        if legacy_layout:
+            downgrade_registry(conn)
+            conn.execute("UPDATE bridge_sessions SET context_watermark_version=0")
+    h.reopen()
+    mapping = h.current_mapping("b", "s")
+    assert mapping["state"] == "LOST" and mapping["context_watermark"] is None
+
+
 @pytest.mark.parametrize("change,reason", [("binding", "binding_change"), ("fingerprint", "fingerprint_change"),
                                          ("workspace", "workspace_generation_change"), ("missing", "resume_rejected"),
                                          ("rejected", "resume_rejected")])

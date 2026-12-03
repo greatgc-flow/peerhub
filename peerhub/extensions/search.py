@@ -369,13 +369,18 @@ class SearchIndex:
         if not candidates:
             return
         source = conn.execute("SELECT source_path FROM reply_source").fetchone()
-        stale = [row[0] for row in candidates]
-        if source is not None and Path(source[0]).is_file():
+        if source is None or not Path(source[0]).is_file():
+            raise SearchProvenanceMissingError("Authoritative reply source is unavailable")
+        try:
             with closing(create_connection(source[0], readonly=True)) as authority:
                 authority.execute("BEGIN")
+                if authority.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='records'").fetchone() is None:
+                    raise SearchProvenanceMissingError("Authoritative reply source has no records table")
                 stale = [doc_id for doc_id, indexed in candidates
                          if (body := CoreStore.reply_body_from(authority, doc_id)) is None
                          or json.dumps(body, ensure_ascii=False) != indexed]
+        except (OSError, sqlite3.Error) as exc:
+            raise SearchProvenanceMissingError("Authoritative reply source could not be read") from exc
         conn.executemany("DELETE FROM fts_documents WHERE doc_id=?", ((doc_id,) for doc_id in stale))
         conn.executemany("DELETE FROM doc_meta WHERE doc_id=?", ((doc_id,) for doc_id in stale))
 

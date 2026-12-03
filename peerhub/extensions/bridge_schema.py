@@ -6,6 +6,7 @@ import re
 import sqlite3
 from typing import Any, Callable, cast
 
+from peerhub._reply_completeness import unresolved_lifecycle_evidence_sql
 from peerhub.core.models import json_digest
 from peerhub.extensions import ask_budgets, bridge_registry
 from peerhub.extensions.bridge_claims import ClaimStore
@@ -179,8 +180,13 @@ _POST_REGISTRY_DDL = (
                         (SELECT 1 FROM bridge_invocation_resolutions r WHERE r.delivery_id=i.delivery_id AND r.invocation_no=i.invocation_no))
                 BEGIN SELECT RAISE(ABORT,'accepted session is immutable after execution or settlement'); END""",
     """CREATE TRIGGER IF NOT EXISTS bridge_result_write_once
-                BEFORE UPDATE OF result_json,result_digest ON bridge_deliveries WHEN OLD.result_digest IS NOT NULL
+                BEFORE UPDATE OF result_json,result_digest,terminal_at ON bridge_deliveries
+                WHEN OLD.result_digest IS NOT NULL OR OLD.result_json IS NOT NULL OR OLD.acked=1
                 BEGIN SELECT RAISE(ABORT,'settled result is immutable'); END""",
+    """CREATE TRIGGER IF NOT EXISTS bridge_ack_monotonic
+                BEFORE UPDATE OF acked,certainty ON bridge_deliveries
+                WHEN OLD.acked=1 AND (NEW.acked!=1 OR NEW.certainty!=OLD.certainty)
+                BEGIN SELECT RAISE(ABORT,'acknowledged disposition is immutable'); END""",
 )
 
 
@@ -234,6 +240,8 @@ def initialize(claims: ClaimStore, fire: Callable[[str], None]) -> None:
         for stmt in _DDL:
             conn.execute(stmt)
         bridge_registry.initialize(conn, upgrade_session_context, fire)
+        if "bridge_ack_monotonic" not in installed:
+            _repair_native_history(conn, claims.now())
         ask_budgets.install_ask_metrics(conn)
         for stmt in (*ask_budgets.WRITE_PATH_INDEXES, *_POST_REGISTRY_DDL):
             conn.execute(stmt)
@@ -252,7 +260,8 @@ def _reconstruct_consumed_prompt(conn: sqlite3.Connection, m: sqlite3.Row) -> in
         (m["stream_id"], m["peer_id"], m["session_generation"])).fetchall()
     watermark = 0
     for index, d in enumerate(deliveries):
-        if d["certainty"] != TERMINAL or d["external_session_id"] != m["external_session_id"] or d["record_position"] <= watermark:
+        if (d["certainty"] != TERMINAL or d["external_session_id"] != m["external_session_id"] or d["record_position"] <= watermark
+                or conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (d["delivery_id"],)).fetchone()[0]):
             return None
         receipts = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='terminal'", (d["delivery_id"],)).fetchall()
         if len(receipts) != 1:
@@ -263,6 +272,8 @@ def _reconstruct_consumed_prompt(conn: sqlite3.Connection, m: sqlite3.Row) -> in
             if not isinstance(detail, dict) or not isinstance(result, dict):
                 return None
             detail = cast("dict[str, Any]", detail)
+            if bridge_registry.observed_vendor_session(cast("dict[str, Any]", result)) != m["vendor_session_id"]:
+                return None
             if detail.get("digest") != d["result_digest"] or json_digest(result, strict=False) != d["result_digest"]:
                 return None
             bound = detail.get("session_bound")
@@ -292,6 +303,54 @@ def _reconstruct_consumed_prompt(conn: sqlite3.Connection, m: sqlite3.Row) -> in
             return None
         watermark = d["record_position"]
     return watermark or None
+
+
+def _repair_native_history(conn: sqlite3.Connection, now: float) -> None:
+    """Invalidate retained watermarks that were built by inheriting a vendor ID."""
+    affected: set[tuple[str, str]] = set()
+    for mapping in conn.execute(
+        "SELECT * FROM bridge_session_history WHERE state IN ('ACTIVE','FRESH') "
+        "AND vendor_session_id IS NOT NULL AND context_watermark IS NOT NULL"
+    ).fetchall():
+        turns = conn.execute(
+            "SELECT d.record_position,d.result_json,d.result_digest,d.external_session_id,e.detail,"
+            f"{unresolved_lifecycle_evidence_sql('d.delivery_id')} AS unresolved "
+            "FROM bridge_deliveries d LEFT JOIN bridge_evidence e ON e.delivery_id=d.delivery_id AND e.kind='terminal' "
+            "WHERE d.stream_id=? AND d.peer_id=? AND d.session_generation=? AND d.certainty='TERMINAL' "
+            "AND d.record_position<=? ORDER BY d.record_position",
+            (mapping["stream_id"], mapping["peer_id"], mapping["session_generation"], mapping["context_watermark"]),
+        ).fetchall()
+        if (turns and turns[-1]["record_position"] == mapping["context_watermark"]
+                and all(_retained_turn_proves_session(turn, mapping) for turn in turns)):
+            continue
+        conn.execute("UPDATE bridge_session_history SET state='LOST',vendor_session_id=NULL,context_watermark=NULL,"
+                     "bootstrap_truncated=NULL,usage_json=NULL WHERE session_handle=?", (mapping["session_handle"],))
+        conn.execute(
+            "INSERT INTO bridge_session_events (stream_id,peer_id,event,from_state,to_state,generation,detail) "
+            "VALUES (?,?,'session_lost',?,'LOST',?,?)",
+            (mapping["stream_id"], mapping["peer_id"], mapping["state"], mapping["session_generation"],
+             json.dumps({"reason": "continuity_unproven"})),
+        )
+        affected.add((mapping["stream_id"], mapping["peer_id"]))
+    for stream, peer in affected:
+        bridge_registry.repair(conn, stream, peer, now)
+
+
+def _retained_turn_proves_session(turn: sqlite3.Row, mapping: sqlite3.Row) -> bool:
+    if turn["unresolved"] or turn["external_session_id"] != mapping["external_session_id"]:
+        return False
+    try:
+        result: object = json.loads(turn["result_json"])
+        detail: object = json.loads(turn["detail"])
+        if not isinstance(result, dict) or not isinstance(detail, dict):
+            return False
+        bound = cast("dict[str, Any]", detail).get("session_bound")
+        return (bridge_registry.observed_vendor_session(cast("dict[str, Any]", result)) == mapping["vendor_session_id"]
+                and json_digest(result, strict=False) == turn["result_digest"] == cast("dict[str, Any]", detail).get("digest")
+                and isinstance(bound, dict) and cast("dict[str, Any]", bound).get("watermark") == turn["record_position"]
+                and cast("dict[str, Any]", bound).get("vendor_session_digest") == json_digest(mapping["vendor_session_id"], strict=False))
+    except (TypeError, ValueError, RecursionError):
+        return False
 
 
 def upgrade_session_context(conn: sqlite3.Connection) -> None:
