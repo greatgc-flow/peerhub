@@ -406,7 +406,7 @@ def _bookkeeping(entry: DiffEntry) -> bool:
 
 
 def _control(path: bytes) -> bool:
-    return (path.startswith(_CONTROLS) or path.rsplit(b"/", 1)[-1] == b"conftest.py"
+    return (path.startswith(_CONTROLS) or path.rsplit(b"/", 1)[-1].lower() == b"conftest.py"
             or path.startswith(b"tests/") and path.rsplit(b"/", 1)[-1] in {b"__init__.py", b"helpers.py"}
             or path in _MAINTAINER_TOOLS
             or path in {_REQUIREMENTS.encode(), b"docs/release-workflow.md",

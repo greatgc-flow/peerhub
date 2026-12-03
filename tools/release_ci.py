@@ -181,7 +181,8 @@ def _load_protected_patterns(root: Path, base: str) -> list[str]:
 
 def _is_protected(path: str, patterns: Sequence[str]) -> bool:
     posix = PurePosixPath(path)
-    return any(posix.full_match(pat) for pat in patterns)
+    # Windows runners resolve file names case-insensitively, so `Pytest.ini` is still pytest configuration.
+    return any(posix.full_match(pat, case_sensitive=False) for pat in patterns)
 
 
 def verify_protected_paths(root: Path, base: str, head: str) -> None:

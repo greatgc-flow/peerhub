@@ -872,6 +872,13 @@ def test_alternative_pytest_config_is_protected():
         assert _matches_any(nested, protected), f"{nested} must be protected"
 
 
+def test_protected_paths_ignore_case():
+    from tools import release_ci
+    patterns = json.loads((REPO / "ci/release-protected-paths.json").read_text(encoding="utf-8"))["protected"]
+    for path in ("Pytest.ini", "tests/communication/package/PYTEST.TOML", "tests/Conftest.py", "PyProject.toml"):
+        assert release_ci._is_protected(path, patterns), path
+
+
 def test_protected_paths_cover_control_reads(tmp_path):
     manifest_path = REPO / "ci/release-protected-paths.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
