@@ -119,6 +119,7 @@ Before a pull request, check [what to update together](docs/co-change.md); `test
 10. **Safety Preservation Under Cap Pressure**: Under line or byte cap pressure, never drop essential safety guidance. Eliminate duplication, condense prose, or link to docs before removing safety boundaries.
 11. **Atomic PR Updates for Safety**: Any code change or fix that alters a safety-relevant fact (peer write boundaries, retry/uncertain handling, store/upgrade hazards, cost side effects, secrets) MUST update guidance and add regression tests in the same PR.
 12. **Behavioral and Scenario Testing**: Test coverage for guidance must assert guide bounds, parser-valid example commands, safety scenarios, and generated-data parity; avoid brittle keyword-only correctness tests in favor of executable behavior and scenario assertions.
+13. **Facts, Not Decisions**: PeerHub output (plan, monitor, receipts) states facts and leaves the decision to the AI. Every threshold has one named source (packaged config or one named constant), never a scattered literal. Monitor compact and expand views show the same facts at different density (owner, 2026-12-02).
 
 ## Reporting issues and requesting features
 
