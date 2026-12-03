@@ -393,6 +393,191 @@
       "source": "live-check-2026-11-16.md"
     }
   ],
-  "attempts": [],
+  "attempts": [
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "3c20b6710f380718875eca8689da3fb8ca357612f2452d37d7bf6c104f4e4a88",
+        "version": "1.5.22"
+      },
+      "digest": "eab2ce88e854905214860d9d4df8890758070eaa3d48a16e6ca3354f25457a6a",
+      "finished_at": "2026-12-03T00:23:02.289671+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.opus",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-opus-5-5-medium"
+      },
+      "started_at": "2026-12-03T00:22:55.245155+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "3c20b6710f380718875eca8689da3fb8ca357612f2452d37d7bf6c104f4e4a88",
+        "version": "1.5.22"
+      },
+      "digest": "e84fc255cd9b9b02494280d924ba4cd64f1d6930e223994f0cbd9359e79c5b73",
+      "finished_at": "2026-12-03T00:23:09.035266+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.sonnet",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "claude-sonnet-5-5-medium"
+      },
+      "started_at": "2026-12-03T00:23:02.301303+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "3c20b6710f380718875eca8689da3fb8ca357612f2452d37d7bf6c104f4e4a88",
+        "version": "1.5.22"
+      },
+      "digest": "75f77434428df08828beba1f74070c9ca8dde6211945a91fe427b2e19e9618bb",
+      "finished_at": "2026-12-03T00:25:08.941896+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.hydrogen",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-hydrogen-high"
+      },
+      "started_at": "2026-12-03T00:25:00.695666+00:00"
+    },
+    {
+      "cli": {
+        "binary": "agy",
+        "identity": "3c20b6710f380718875eca8689da3fb8ca357612f2452d37d7bf6c104f4e4a88",
+        "version": "1.5.22"
+      },
+      "digest": "c0bb87882a74ed0ba9cc020cfd5200fc3244bd65732db1199432651fcc8f6249",
+      "finished_at": "2026-12-03T00:25:16.628346+00:00",
+      "observed": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "outcome": "pass",
+      "peer": "ag",
+      "probe_version": 1,
+      "profile": "ag.neon",
+      "provider_cause": null,
+      "requested": {
+        "effort": null,
+        "model": "gemini-4-neon-high"
+      },
+      "started_at": "2026-12-03T00:25:08.945893+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "87b971ae7f1179e08231c1ec3192a37dbeebfed5da56c6e035d1da2ebbff7d1d",
+        "version": "2.1.335"
+      },
+      "digest": "c84cefcbd126ff53013e0ce19e07995378c3593ef1d53011de1f0d612e2bd5f1",
+      "finished_at": "2026-12-03T00:25:19.323930+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-opus-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.deepthink",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-opus-5-5"
+      },
+      "started_at": "2026-12-03T00:25:16.640101+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "87b971ae7f1179e08231c1ec3192a37dbeebfed5da56c6e035d1da2ebbff7d1d",
+        "version": "2.1.335"
+      },
+      "digest": "e3d3f08a3986a9f0a15701163cc8a219a56dabf17cc3d000ba37ef62a8431c53",
+      "finished_at": "2026-12-03T00:25:22.384776+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-haiku-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.standard",
+      "provider_cause": null,
+      "requested": {
+        "effort": "low",
+        "model": "claude-haiku-5-5"
+      },
+      "started_at": "2026-12-03T00:25:19.335029+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "87b971ae7f1179e08231c1ec3192a37dbeebfed5da56c6e035d1da2ebbff7d1d",
+        "version": "2.1.335"
+      },
+      "digest": "c7219db1526f2ecd0dfce5cc5697069384c2e8cd7bb2318d016fa590d29d1e6e",
+      "finished_at": "2026-12-03T00:25:49.238915+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-sonnet-5-5"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.effort",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-sonnet-5-5"
+      },
+      "started_at": "2026-12-03T00:25:41.275198+00:00"
+    },
+    {
+      "cli": {
+        "binary": "claude",
+        "identity": "87b971ae7f1179e08231c1ec3192a37dbeebfed5da56c6e035d1da2ebbff7d1d",
+        "version": "2.1.335"
+      },
+      "digest": "443fd9b527688a3e579eb60b9fbb217582a74521e8b97cf0a65102c74da5d5d2",
+      "finished_at": "2026-12-03T00:25:52.336272+00:00",
+      "observed": {
+        "effort": null,
+        "model": "claude-fable-5-2"
+      },
+      "outcome": "pass",
+      "peer": "cc",
+      "probe_version": 1,
+      "profile": "cc.fable",
+      "provider_cause": null,
+      "requested": {
+        "effort": "medium",
+        "model": "claude-fable-5-2"
+      },
+      "started_at": "2026-12-03T00:25:49.252922+00:00"
+    }
+  ],
   "schema_version": 1
 }
