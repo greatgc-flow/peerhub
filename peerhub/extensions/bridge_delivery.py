@@ -17,7 +17,7 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from peerhub.extensions.bridge_errors import InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError
 from peerhub.extensions.bridge_ledger import CycleResult, arm_ask_reaper
 from peerhub.extensions.bridge_sessions import BridgeSessions
-from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
+from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError, reply_record_omission
 from peerhub.extensions.usage_normalization import validate_provider_usage
 
 
@@ -165,6 +165,9 @@ class BridgeDelivery(BridgeSessions):
             if rec is None:
                 return CycleResult("idle", detail={"consumed_controls": consumed} if consumed else {})
         did = self.begin_attempt(token, rec, reconcile_of=reconcile_of)
+        # A response allocated before this policy may still be queued for execution.
+        if omission := reply_record_omission(rec.kind, rec.metadata):
+            return self._reject_selector(token, rec, did, {"code": "delivery_failed", "message": omission["body"]})
         execution_metadata = getattr(runtime, "execution_metadata", None)
         if callable(execution_metadata):
             metadata = cast("dict[str, Any]", execution_metadata(renew=lambda: self.claims.heartbeat(token)))
@@ -232,7 +235,8 @@ class BridgeDelivery(BridgeSessions):
             if not recs:
                 return None
             for r in recs:
-                if r.record_id in closed or r.author_peer_id == peer or r.kind == "control.reconcile":
+                if (r.record_id in closed or r.author_peer_id == peer or r.kind == "control.reconcile"
+                        or reply_record_omission(r.kind, r.metadata)):
                     self._advance_to(token, r.position)
                 elif is_control_kind(r.kind):  # control intent is never a prompt: apply (idempotent), then consume
                     if not r.targets or peer in r.targets:

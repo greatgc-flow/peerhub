@@ -26,6 +26,7 @@ from peerhub.core.models import Record, iso_timestamp, json_digest
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.core.store import CasMismatchError
 from peerhub.extensions import ask_budgets, bridge_registry, delivery_projections, session_receipts
+from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
 from peerhub.extensions.bridge_claims import ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError, read_snapshot
 from peerhub.extensions.bridge_control import BUILTIN_PEER_MARKS, MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL, BridgeControl
@@ -745,7 +746,7 @@ class BridgeLedger(BridgeControl):
                     out.update({key: data[key] for key in ("effective_mode", "fallback_reason", "injected_record_ids")})
                 if "output_truncated" in data:
                     out["output_truncated"] = data["output_truncated"]
-                for key in ("reply_complete", "reply_completeness_version"):
+                for key in REPLY_EVIDENCE_KEYS:
                     if key in data:
                         out[key] = data[key]
                 if "display_truncated" in data:
@@ -827,7 +828,7 @@ class BridgeLedger(BridgeControl):
                             conn.execute("UPDATE bridge_session_history SET bootstrap_truncated=? WHERE stream_id=? AND peer_id=? AND session_generation=?",
                                          (int(provenance["bootstrap_truncated"]), token.stream_id, token.peer_id, row["session_generation"]))
                     term_detail: dict[str, Any] = dict(digest=dig, **native)
-                    for key in ("env_scrubbed", "ag_stream_validation", "reply_complete", "reply_completeness_version"):
+                    for key in ("env_scrubbed", "ag_stream_validation", *REPLY_EVIDENCE_KEYS):
                         if key in result:
                             term_detail[key] = result[key]
                     if result.get("output_truncated"):
@@ -954,10 +955,17 @@ class BridgeLedger(BridgeControl):
             resp_metadata["output_truncated"] = True
         if result.get("display_truncated") or terminal_detail.get("display_truncated"):
             resp_metadata["display_truncated"] = True
+        key = f"bridge-response:{did}"
+        proof = {field: result[field] for field in REPLY_EVIDENCE_KEYS if field in result}
+        if proof:
+            existing = self.store.find_record_by_idempotency(d["stream_id"], d["peer_id"], key)
+            # Replay an append made by earlier code using its original digest and metadata.
+            if existing is None or any(field in existing.metadata for field in REPLY_EVIDENCE_KEYS):
+                resp_metadata.update(proof)
         resp = self.store.append_record(
             guard=self.claims.guard(token), stream_id=d["stream_id"], author_peer_id=d["peer_id"], kind="response",
             body=result.get("response", result), reply_to=d["record_id"], created_at=d["terminal_at"],
-            idempotency_key=f"bridge-response:{did}", metadata=resp_metadata)
+            idempotency_key=key, metadata=resp_metadata)
         with self.claims.fenced(token) as conn:
             if conn.execute("UPDATE bridge_deliveries SET response_record_id=? WHERE delivery_id=? AND response_record_id IS NULL",
                             (resp.record_id, did)).rowcount:

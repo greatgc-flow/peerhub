@@ -20,7 +20,7 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_delivery": {"ask_budgets", "billing_port", "bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger",
                         "bridge_sessions", "runtime_contract", "session_receipts", "usage_normalization"},
     "bridge_ledger": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_errors", "bridge_registry",
-                      "delivery_projections", "delivery_reads", "liveness", "process_tree", "schema_guard", "session_receipts", "win_job"},
+                      "delivery_projections", "delivery_reads", "liveness", "process_tree", "runtime_contract", "schema_guard", "session_receipts", "win_job"},
     "bridge_schema": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_registry", "schema_guard"},
     "bridge_sessions": {"bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger", "bridge_registry",
                         "catchup", "runtime_contract", "session_receipts"},
@@ -29,7 +29,8 @@ ALLOWED: dict[str, set[str]] = {
     "stream_health": {"adapters", "ask_budgets", "bridge_delivery", "bridge_recovery", "delivery_reads", "workspace_changes"},
     "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
-    "profile_stats": {"adapters", "ask_budgets", "quota_probes", "schema_guard", "session_receipts"},  # adapters: limit_reason
+    "profile_stats": {"adapters", "ask_budgets", "quota_probes", "runtime_contract", "schema_guard", "session_receipts"},  # adapters: limit_reason
+    "catchup": {"runtime_contract"},
     "quota_refusal": {"adapters", "diag_quota", "diag_read_model", "observation", "observation_model", "pool_health", "quota_windows"},
     "delivery_projection_rebuild": {"delivery_projections", "session_receipts"},
     "delivery_projections": {"session_receipts", "usage_normalization"},
@@ -70,6 +71,7 @@ ALLOWED: dict[str, set[str]] = {
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
     "batch": {"process_tree", "runtime_contract"},
+    "mcp": {"runtime_contract"},
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
     "skills": {"authoritative", "skill_models", "skill_projection", "skill_source", "sqlite_tx"},
@@ -77,6 +79,7 @@ ALLOWED: dict[str, set[str]] = {
     "skill_source": {"boundary", "skill_models"},
     "artifact": {"boundary"},
     # M3
+    "search": {"runtime_contract"},
     "a2a_http": {"a2a"},
     "a2a_journal": {"a2a"},
     "orchestration": {"orchestration_deadline", "orchestration_journal", "orchestration_model"},

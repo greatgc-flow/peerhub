@@ -346,7 +346,7 @@ def test_prompt_files_preserve_each_task_on_windows(tmp_path, task_ids):
     paths = []
     echo = ("import json,sys; from pathlib import Path; "
             "print(json.dumps(dict(status='delivered',certainty='TERMINAL',error=None,"
-            "reply_complete=True,reply_completeness_version=2,"
+            "reply_complete=True,reply_completeness_version=3,"
             "response=Path(sys.argv[1]).read_text(encoding='utf-8'))))")
 
     def build(t, *, query_file, **kwargs):

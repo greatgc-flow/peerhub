@@ -17,6 +17,7 @@ from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
+from peerhub.extensions.runtime_contract import reply_record_omission
 
 MAX_PROMPT_BYTES = 1_000_000
 EXCERPT_CHARS = 300
@@ -35,9 +36,23 @@ _LAUNCHER_EXE = re.compile(r'^[ \t]*@?(?:call[ \t]+)?(?:"([^"\r\n]+\.exe)"|([^\s
 _LAUNCHER_ENV = re.compile(r"%([^%]+)%")
 
 
+def reply_phase(phase: object) -> Literal["final", "fallback", "progress", "unknown"]:
+    if phase is None:
+        return "fallback"
+    if phase == "final":
+        return "final"
+    if phase in ("commentary", "analysis"):
+        return "progress"
+    return "unknown"
+
+
+def join_reply_fragments(final: list[str], fallback: list[str]) -> str:
+    return "\n".join(final or fallback)
+
+
 def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None) -> str:
     def txt(r: Any) -> str:
-        b = getattr(r, "body", None)
+        b = reply_record_omission(getattr(r, "kind", None), getattr(r, "metadata", {})).get("body", getattr(r, "body", None))
         return b if isinstance(b, str) else json.dumps(b, ensure_ascii=False, sort_keys=True)
     parts: list[str] = []
     boundary: object = getattr(catch_up, "boundary", None)

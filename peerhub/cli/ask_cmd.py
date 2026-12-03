@@ -356,6 +356,7 @@ def _print_final_result(result: dict[str, Any]) -> None:
         "requested_record_id": result.get("requested_record_id"),
         "session": cast("dict[str, Any]", session).get("handle") if isinstance(session, dict) else None,
     }
+    payload.update({key: result[key] for key in ("reply_verification", "reply_omission") if key in result})
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
 
@@ -598,7 +599,7 @@ def run_ask(args: argparse.Namespace) -> int:
         return 0
     from peerhub.cli.recovery_render import get_guidance, make_guidance_payload, render_guidance_hint
     from peerhub.extensions.recovery_classification import select_guidance_code
-    from peerhub.extensions.runtime_contract import has_complete_reply
+    from peerhub.extensions.runtime_contract import REPLY_OMISSION, reply_verification
     is_success = result.get("status") in ("delivered", "recovered_terminal") and result.get("error") is None
     denied = result.get("denied_actions")
     ag_denied = cast(list[str], denied) if (
@@ -642,19 +643,28 @@ def run_ask(args: argparse.Namespace) -> int:
     facts = _outcome_facts(result, detail_error)
     response = result.get("response")
     record_id = result.get("record_id")
-    reply_complete = has_complete_reply(result)
-    settled_response = (
-        response if is_success and result.get("certainty") == "TERMINAL"
+    verification = reply_verification(result)
+    attributed = (is_success and result.get("certainty") == "TERMINAL"
         and isinstance(record_id, str) and record_id and record_id == result.get("requested_record_id")
-        and isinstance(response, str)
-        and reply_complete
-        else None
     )
-    if is_success and settled_response is None and (not reply_complete or text_output or compact or output is not None or args.final_only):
+    settled_response = response if attributed and isinstance(response, str) and verification == "complete" else None
+    legacy_response = (response if attributed and isinstance(response, str) and verification == "unverified"
+                       and result.get("status") == "recovered_terminal" and result.get("response_record_id")
+                       and type(result.get("response_position")) is int and result["response_position"] > 0
+                       and output is None and not args.quiet and not args.receipt_only else None)
+    display_response = settled_response if legacy_response is None else legacy_response
+    if is_success and verification != "complete":
+        result["reply_verification"] = verification
+        if legacy_response is None:
+            result["response"] = None
+            result["reply_omission"] = REPLY_OMISSION[verification]
+        elif text_output:
+            notice("Historical reply is unverified.")
+    if is_success and display_response is None and (verification != "complete" or text_output or compact or output is not None or args.final_only):
         rc = 1
         facts = {"class": "response_output_failed"}
         result["response_output_error"] = "No complete reply is available for the requested record."
-        notice(result["response_output_error"])
+        notice(result.get("reply_omission", result["response_output_error"]))
     if output is not None and settled_response is not None:
         try:
             _write_response(output, settled_response.encode("utf-8"))
@@ -678,26 +688,26 @@ def run_ask(args: argparse.Namespace) -> int:
     if args.receipt_only:
         print_bounded_receipt(args, result)
     elif args.final_only:
-        final = {**result, "response": settled_response}
+        final = {**result, "response": display_response}
         if facts["class"] == "response_output_failed":
             final["status"] = "response_output_failed"
         _print_final_result(final)
     elif args.json:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))
-    elif settled_response is not None:
-        if settled_response == "":
+    elif display_response is not None:
+        if display_response == "":
             print("note: empty response (see --json)", file=sys.stderr)
         # Live provider text can be intermediate or omit separators in the settled reply.
         same_as_streamed = (has_streamed and not result.get("display_truncated")
-                            and streamed_digest.digest() == hashlib.sha256(settled_response.encode("utf-8", "surrogatepass")).digest())
+                            and streamed_digest.digest() == hashlib.sha256(display_response.encode("utf-8", "surrogatepass")).digest())
         if same_as_streamed:
             if not output_has_newline:
                 print()
         else:
             if has_streamed:
                 print()
-            print(settled_response)
+            print(display_response, end="" if legacy_response is not None and display_response.endswith("\n") else "\n")
     changes: object = result.get("workspace_changes")
     if text_output and os.environ.get("PEERHUB_NO_RECEIPT") != "1":
         if "timeout_policy" in result:
@@ -757,7 +767,7 @@ def run_ask(args: argparse.Namespace) -> int:
     session = result.get("session")
     if text_output and isinstance(session, dict):
         session = cast("dict[str, Any]", session)
-        if has_streamed and not output_has_newline and settled_response is None:
+        if has_streamed and not output_has_newline and display_response is None:
             print()
         from peerhub.extensions.ask import default_stream
         if args.stream_id is None and result.get("stream_id") not in (None, default_stream(args.peer, None, stateless=False)):

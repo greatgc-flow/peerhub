@@ -23,7 +23,7 @@ def finish(code: int, payload: object | None) -> None:
 
 def delivered(response: str = "pong") -> dict:
     return {"status": "delivered", "certainty": "TERMINAL", "response": response, "error": None,
-            "reply_complete": True, "reply_completeness_version": 2,  # standalone worker uses the wire format
+            "reply_complete": True, "reply_completeness_version": 3,  # standalone worker uses the wire format
             "session": {"handle": "sess_x", "mode": "fresh", "generation": 1}}
 
 

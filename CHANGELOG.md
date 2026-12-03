@@ -49,6 +49,9 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Keep reply proof on stored records and omit incomplete or unverified answers from catch-up, chained delivery, and inspection views.
+- Prefer CX final fragments, use unphased fragments as fallback, and exclude commentary and analysis from the answer.
+- Restore exact replay of 0.30.4 replies with an unverified indicator while requiring proof for automated acceptance and response files.
 - Persist one reply-completeness decision across ask, replay, batches and review receipts, and reject unknown proof or gaps in the selected answer.
 - Recheck release metadata, asset bytes, the G5 receipt, candidate CI attempt and remote tag immediately before exporting the upload decision.
 - End the streamed line before printing the session trailer when plain ask suppresses an incomplete reply.

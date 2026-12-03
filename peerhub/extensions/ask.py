@@ -26,7 +26,7 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX as _ASK_KEY_PREFIX
 from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, reap_dead_asks
 from peerhub.extensions.bridge_sessions import normalize_session_selector
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTarget
+from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, REPLY_OMISSION, PrespawnError, RuntimeTarget, reply_verification
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
                                             read_snapshot)
@@ -134,6 +134,17 @@ def read_replay_counts(db: Path, requests: Iterable[tuple[str, str, str]]) -> di
     return {"settled": settled, "uncertain": uncertain} if settled or uncertain else None
 
 
+def _mark_reply_verification(result: dict[str, Any]) -> None:
+    if result.get("certainty") != "TERMINAL" or result.get("response_record_id") is None:
+        return
+    state = reply_verification(result)
+    if state != "complete":
+        result["reply_verification"] = state
+    if state == "incomplete":
+        result["response"] = None
+        result["reply_omission"] = REPLY_OMISSION[state]
+
+
 def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_id: str | None = None,
                           kind: str | None = None) -> dict[str, Any]:
     stored = json.loads(delivery["result_json"])
@@ -149,8 +160,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     # The private terminal payload may contain vendor/runner identity. Only the
     # final public envelope and allowlisted delivery fields cross the API boundary.
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
-                  "reset_time", "resets_at", "message", "output_truncated", "display_truncated", "reply_complete",
-                  "reply_completeness_version",
+                  "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "env_scrubbed", "partial_response", "usage") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
@@ -173,6 +183,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
         result["empty_response"] = True
         result["task_effects"] = "unverified"
     _mark_denied_empty(result, peer_id, kind)
+    _mark_reply_verification(result)
     result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
     return result
 
@@ -1008,6 +1019,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             result["empty_response"] = True
             result["task_effects"] = "unverified"
         _mark_denied_empty(result, peer_id, kind)
+        _mark_reply_verification(result)
         _mark_progress(result, rec.record_id)
         _add_stream_budget(result, db, target, workspace or Path.cwd())
         if not terminal and not refused:

@@ -690,13 +690,14 @@ def test_cx_output_proves_completeness_of_selected_reply(tmp_path, monkeypatch, 
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
     db, out = tmp_path / "core.db", tmp_path / "reply.txt"
     argv = ["--db", str(db), "ask", "cx", "review", "--class", "review", "--stream", "s", "--request-id", "r"]
-    usable = loss == "stdout-cap" or (phase == "commentary" and loss == "eviction")
+    usable = loss == "stdout-cap" or (phase == "commentary" and loss in ("eviction", "unfinished-item"))
     expected = f"{first}\n{last}"
     for status in ("delivered", "recovered_terminal"):
         out.write_text("old reply", encoding="utf-8")
         assert main([*argv, "--response-out", str(out), "--json"]) == (0 if usable else 1)
         payload = json.loads(capsys.readouterr().out)
-        assert payload["status"] == status and payload["response"].startswith(first)
+        assert payload["status"] == status
+        assert payload["response"] == (expected if usable else None)
         if loss == "stdout-cap":
             assert payload["output_truncated"] is True
         assert payload["reply_complete"] is usable
@@ -704,6 +705,7 @@ def test_cx_output_proves_completeness_of_selected_reply(tmp_path, monkeypatch, 
         assert ("response_out" in payload) is usable
         if not usable:
             assert payload["class"] == "response_output_failed"
+            assert payload["reply_omission"] == "[Incomplete reply omitted]"
         assert batch.classify_worker(0, json.dumps(payload)) == (
             ("COMPLETED", None) if usable else ("UNVERIFIED", "reply_incomplete"))
         assert main([*argv, "--receipt-only"]) == (0 if usable else 1)
@@ -728,9 +730,164 @@ def test_capped_legacy_reply_without_buffer_proof_is_unverified(legacy_flag, cap
     assert main(["--db", "unused.db", "ask", "cx", "review", "--quiet"]) == 1
     out = capsys.readouterr().out
     assert "class=response_output_failed" in out and "VERDICT" not in out
-    assert batch.classify_worker(0, json.dumps(result)) == ("UNVERIFIED", "reply_incomplete")
+    assert batch.classify_worker(0, json.dumps(result)) == ("UNVERIFIED", "reply_unverified")
     row, = json.loads(batch.format_receipt([{**result, "class": "review"}]))["rows"]
     assert row["inspect"] is True and row["verdict"] is None
+
+
+@pytest.mark.parametrize(("phases", "expected"), [
+    (("commentary", "analysis"), ""),
+    (("commentary", None, "analysis"), "part-1"),
+    ((None, "final", "commentary", "final"), "part-1\npart-3"),
+])
+def test_cx_reply_phase_matches_full_and_incremental_capture(phases, expected):
+    from peerhub.extensions.adapters.cx import CxSpec
+
+    events = [dict(type="item.completed", item=dict(type="agent_message", phase=phase, text=f"part-{i}"))
+              for i, phase in enumerate(phases)]
+    events.append(dict(type="turn.completed"))
+    raw = "\n".join(map(json.dumps, events))
+    parser = IncrementalEventParser("cx")
+    parser.feed(raw.encode())
+    parser.close()
+    assert CxSpec().parse(raw) == parser.parse() == expected
+    assert parser.answer_loss is (not expected)
+
+
+@pytest.mark.parametrize("max_bytes", [64, 4096])
+def test_progress_only_cannot_complete_ask_or_batch(tmp_path, monkeypatch, capsys, max_bytes):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module, batch
+
+    events = '\n'.join(['{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"working"}}',
+                        '{"type":"turn.completed"}'])
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", drain_stdin(f"print({events!r})")],
+                               timeout_s=15, max_bytes=max_bytes)
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "cx", "review", "--json"]) == 1
+    out = capsys.readouterr().out
+    assert json.loads(out)["reply_verification"] == "incomplete" and "working" not in out
+    assert batch.classify_worker(1, out) == ("UNVERIFIED", "reply_incomplete")
+
+
+def test_0304_store_replays_exact_reply_without_provider(tmp_path, monkeypatch, capsys):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module, batch
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    answer = "VERDICT: AGREE\nSCORE: 90/100\nREPORT\nHistorical reply.\nEND REPORT\n"
+
+    class LegacyRuntime(FakeRuntimeTarget):
+        def deliver(self, external_session_id, record, catch_up):
+            yield "started", "legacy-execution"
+            yield "terminal", {"response": answer}
+
+    db = tmp_path / "legacy.db"
+    argv = ["--db", str(db), "ask", "cx", "review", "--stream", "s", "--request-id", "r"]
+    legacy = LegacyRuntime()
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: legacy)
+    assert main([*argv, "--json"]) == 1  # the historical wire result has no proof
+    capsys.readouterr()
+    monkeypatch.setattr(legacy, "deliver", lambda *a: pytest.fail("replay launched a provider"))
+    for flags in ([], ["--final-only"], ["--json"]):
+        assert main([*argv, *flags]) == 0
+        captured = capsys.readouterr()
+        if flags:
+            payload = json.loads(captured.out)
+            assert payload["response"] == answer and payload["reply_verification"] == "unverified"
+        else:
+            assert captured.out.startswith(answer) and "unverified" in captured.err.lower()
+    assert batch.classify_worker(0, json.dumps(payload))[0] == "UNVERIFIED"
+    row, = json.loads(batch.format_receipt([{**payload, "class": "review"}]))["rows"]
+    assert row["inspect"] and row["verdict"] is None
+
+
+def test_incomplete_reply_locator_and_fresh_prompt_omit_oversized_answer(tmp_path, monkeypatch, capsys):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module
+
+    def cx_event(text):
+        return json.dumps(dict(type="item.completed", item=dict(type="agent_message", text=text)))
+
+    source = tmp_path / "events.jsonl"
+    source.write_text("\n".join([cx_event("shortened beginning"), cx_event("SAFETY: " + "x" * MAX_EVENT_BYTES),
+                                 cx_event("shortened ending"), '{"type":"turn.completed"}']), encoding="utf-8")
+    script = ("import sys; from pathlib import Path; "
+              "Path('sent-prompt.txt').write_bytes(sys.stdin.buffer.read()); "
+              "sys.stdout.buffer.write(Path('events.jsonl').read_bytes())")
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", script], timeout_s=15, max_bytes=2 * MAX_EVENT_BYTES)
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
+    db = ["--db", str(tmp_path / "core.db")]
+    assert main([*db, "ask", "cx", "review", "--stream", "s", "--request-id", "first", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert main([*db, "record", "read", "--stream", "s", "--after", str(payload["response_position"] - 1),
+                 "--limit", "1", "--json"]) == 0
+    row, = json.loads(capsys.readouterr().out)
+    assert row["record_id"] == payload["response_record_id"]
+    assert row["metadata"]["reply_complete"] is False
+    assert row["body"] == "[Incomplete reply omitted]" and row["reply_verification"] == "incomplete"
+    assert main([*db, "monitor", "open", row["record_id"], "--json"]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "no stored prompt" in captured.err
+    source.write_text(cx_event("verified next reply") + '\n{"type":"turn.completed"}', encoding="utf-8")
+    assert main([*db, "ask", "cx", "next", "--stream", "s", "--request-id", "second", "--fresh", "--json"]) == 0
+    sent = (tmp_path / "sent-prompt.txt").read_text(encoding="utf-8")
+    assert "[Incomplete reply omitted]" in sent and "shortened" not in sent
+
+
+@pytest.mark.parametrize("verification", ["complete", "incomplete", "unverified"])
+@pytest.mark.parametrize("allocated", [False, True])
+def test_reply_proof_controls_chained_delivery(bridge_h, verification, allocated):
+    from peerhub.extensions.runtime_contract import REPLY_COMPLETENESS_VERSION
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    bseed(bridge_h)
+    rt = FakeRuntimeTarget().script_deliver(("started", "one"), ("terminal", {
+        "response": "prior reply", "reply_complete": verification != "incomplete",
+        "reply_completeness_version": REPLY_COMPLETENESS_VERSION if verification != "unverified" else 2,
+    }))
+    first = bridge_h.delivery_cycle("b", "s", rt)
+    if allocated:  # a prior build may have allocated this response before the upgrade
+        token = bridge_h.acquire_claim("a", "s", bridge_h.bridge.owner_id)
+        reply = next(r for r in bridge_h.store.read_records("s", 0, 10) if r.record_id == first.response_record_id)
+        bridge_h.bridge.begin_attempt(token, reply)
+    chained = FakeRuntimeTarget()
+    second = bridge_h.delivery_cycle("a", "s", chained)
+    assert bool(chained.count("deliver")) is (verification == "complete")
+    if verification == "complete":
+        assert second.record_id == first.response_record_id
+
+
+@pytest.mark.parametrize("surface", ["mcp-tool", "mcp-resource", "search"])
+def test_reply_proof_controls_mcp_and_search(bridge_h, tmp_path, surface):
+    from peerhub.extensions.mcp import MCPServer
+    from peerhub.extensions.runtime_contract import reply_evidence
+    from peerhub.extensions.search import SearchIndex
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    bseed(bridge_h)
+    rt = FakeRuntimeTarget().script_deliver(("started", "one"), ("terminal", {
+        "response": "missing safety details", **reply_evidence(terminal=True, answer_loss=True),
+    }))
+    delivery = bridge_h.delivery_cycle("b", "s", rt)
+    reply = next(r for r in bridge_h.store.read_records("s", 0, 10) if r.record_id == delivery.response_record_id)
+    assert reply.body == "missing safety details"  # the audit record retains the original bytes
+    server = MCPServer(bridge_h.store)
+    if surface == "mcp-tool":
+        records = server._call_tool({"name": "peerhub_get_stream_slice", "arguments": {"stream_id": "s"}})["records"]
+    elif surface == "mcp-resource":
+        records = json.loads(server._read_resource({"uri": "peerhub://stream/s"})["contents"][0]["text"])
+    else:
+        index = SearchIndex(tmp_path / "search.db")
+        index.index_record(reply)
+        assert not index.search("safety")
+        hit, = index.search("omitted")
+        assert hit.snippet == "[Incomplete reply omitted]" and hit.metadata["reply_verification"] == "incomplete"
+        return
+    found = next(r for r in records if r["record_id"] == reply.record_id)
+    assert found["body"] == "[Incomplete reply omitted]" and found["reply_verification"] == "incomplete"
 
 
 def test_parser_reset_cannot_certify_a_reply():

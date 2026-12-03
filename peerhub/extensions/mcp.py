@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO, cast
 
+from peerhub.extensions.runtime_contract import reply_record_omission
+
 
 class MCPError(Exception):
     """Base class for MCP errors."""
@@ -374,6 +376,7 @@ class MCPServer:
                     "author_peer_id": r.author_peer_id,
                     "kind": r.kind,
                     "body": mask_secrets(r.body),
+                    **reply_record_omission(r.kind, r.metadata),
                 }
                 for r in records
             ]
@@ -454,6 +457,7 @@ class MCPServer:
                     "position": r.position,
                     "kind": r.kind,
                     "body": mask_secrets(r.body),
+                    **reply_record_omission(r.kind, r.metadata),
                 }
                 for r in records
             ]

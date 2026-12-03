@@ -19,6 +19,7 @@ from typing import Any, cast
 
 from peerhub.core.models import Record
 from peerhub.core.store import CoreStore
+from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, reply_record_omission
 
 
 class SearchError(Exception):
@@ -158,13 +159,19 @@ class SearchIndex:
         source_ref = f"{record.stream_id}:{record.position}"
         source_watermark = f"pos-{record.position}"
         title = f"Record {record.kind} on {record.stream_id}"
-        body_text = json.dumps(record.body, ensure_ascii=False) if record.body is not None else ""
+        omission = reply_record_omission(record.kind, record.metadata)
+        body = omission.get("body", record.body)
+        body_text = json.dumps(body, ensure_ascii=False) if body is not None else ""
         meta_dict: dict[str, Any] = {
             "kind": record.kind,
             "author_peer_id": record.author_peer_id,
             "stream_id": record.stream_id,
             "position": record.position,
         }
+        if record.kind == "response":
+            meta_dict.update({key: record.metadata[key] for key in REPLY_EVIDENCE_KEYS if key in record.metadata})
+            meta_dict["authored_record"] = "delivery_id" not in record.metadata and not omission and not any(
+                key in record.metadata for key in REPLY_EVIDENCE_KEYS)
         meta_json = json.dumps(meta_dict, ensure_ascii=False)
         indexed_at = datetime.now(timezone.utc).isoformat()
 
@@ -306,13 +313,18 @@ class SearchIndex:
             # Convert bm25 (lower is better, typically negative in SQLite FTS5) to positive relevance score
             raw_rank = float(r["rank_score"])
             norm_score = max(0.1, round(abs(raw_rank), 3))
+            # Old indexes have no proof or evidence that this was a manually authored record.
+            policy_metadata = {**meta, "delivery_id": None} if not meta.get("authored_record") else meta
+            omission = reply_record_omission(meta.get("kind"), policy_metadata) if r["doc_type"] == "record" else {}
+            if omission:
+                meta["reply_verification"] = omission["reply_verification"]
 
             results.append(
                 SearchResult(
                     doc_id=r["doc_id"],
                     doc_type=r["doc_type"],
                     source_ref=r["source_ref"],
-                    snippet=r["snip"] or r["title"],
+                    snippet=omission.get("body") or cast(str, r["snip"] or r["title"]),
                     score=norm_score,
                     retrieval_method="LEXICAL_FTS",
                     source_watermark=r["source_watermark"],

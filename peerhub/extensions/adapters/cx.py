@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, cast
 
-from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, consistent_session_id, join_reply_fragments, json_lines, reply_phase, usage_fields
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
@@ -142,15 +142,21 @@ class CxSpec(ProviderSpec):
         if not any(e.get("type") == "turn.completed" for e in events[latest_activity + 1:]):
             raise ValueError("cx output has no turn.completed after the latest activity (incomplete)")
 
-        msgs = [e["item"]["text"] for e in events if e.get("type") == "item.completed" and isinstance(e.get("item"), dict)
-                and e["item"].get("type") == "agent_message" and isinstance(e["item"].get("text"), str)]
-        if not msgs:
-            return ""
-        phase_msgs = [e["item"]["text"] for e in events if e.get("type") == "item.completed" and isinstance(e.get("item"), dict)
-                      and e["item"].get("type") == "agent_message" and e["item"].get("phase") == "final" and isinstance(e["item"].get("text"), str)]
-        if phase_msgs:
-            return "\n".join(phase_msgs)
-        return "\n".join(msgs)
+        final: list[str] = []
+        fallback: list[str] = []
+        for event in events:
+            item = event.get("item")
+            if event.get("type") != "item.completed" or not isinstance(item, dict):
+                continue
+            message = cast(dict[str, Any], item)
+            text = message.get("text")
+            if message.get("type") == "agent_message" and isinstance(text, str):
+                phase = reply_phase(message.get("phase"))
+                if phase == "final":
+                    final.append(text)
+                elif phase == "fallback":
+                    fallback.append(text)
+        return join_reply_fragments(final, fallback)
 
     def parse_session_id(self, stdout: str) -> str | None:
         events = json_lines(stdout)

@@ -23,7 +23,7 @@ from peerhub.extensions.bridge_errors import (
 )
 from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, PersistedRecord
 from peerhub.extensions.catchup import CatchUpBudget, CatchUpProjection, ProjectedRecords, project_catch_up
-from peerhub.extensions.runtime_contract import RuntimeTarget
+from peerhub.extensions.runtime_contract import RuntimeTarget, reply_record_omission
 
 DEFAULT_CATCH_UP_BYTES = 24_000
 _RecordReader = Callable[[str, int, int], list[Record]]
@@ -478,15 +478,23 @@ class BridgeSessions(BridgeLedger):
             else:
                 assert mapping is not None
                 proj = self._local_history_delta(mapping, rec) or project_catch_up(self._unseen_redirects(peer, stream, rec), self.catch_up_budget, before_position=rec.position)
-            out = ProjectedRecords(proj.records)
+            out = self._runtime_history(proj)
             out.boundary = {**proj.boundary(), "session_generation": gen, "mode": "resumed" if native else "resumed_unseen_redirects"}
             return out
         proj = self._fresh_history(peer, stream, rec.position)
-        out = ProjectedRecords(proj.records)
+        out = self._runtime_history(proj)
         out.boundary = {**proj.boundary(), "session_generation": gen, "mode": "fresh_generation"}
         if gen > 1:
             self._write_boundary(token, gen, proj)
         return out
+
+    @staticmethod
+    def _runtime_history(projection: CatchUpProjection) -> ProjectedRecords:
+        records: list[Record] = []
+        for record in projection.records:
+            omission = reply_record_omission(record.kind, record.metadata)
+            records.append(record.model_copy(update={"body": omission["body"]}) if omission else record)
+        return ProjectedRecords(records)
 
     @staticmethod
     def _boundary_payload_ok(body_in: object, peer: str, gen: int, reason: str | None, template: dict[str, Any]) -> bool:

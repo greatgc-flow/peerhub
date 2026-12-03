@@ -16,6 +16,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator
 
+from peerhub.extensions.runtime_contract import reply_record_omission
+
 _Entry = tuple[Any, int, int]  # (record, bytes, tokens)
 
 
@@ -47,8 +49,9 @@ class CatchUpBudget:
 
 
 def item_json(record: Any) -> str:
+    body = reply_record_omission(record.kind, getattr(record, "metadata", {})).get("body", record.body)
     return json.dumps({"position": record.position, "record_id": record.record_id, "author_peer_id": record.author_peer_id,
-                       "kind": record.kind, "body": record.body}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                       "kind": record.kind, "body": body}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 @dataclass(frozen=True)

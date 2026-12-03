@@ -56,6 +56,7 @@ class IncrementalEventParser:
         self._cx_agent_evicted = False
         self.cx_turn_completed: dict[str, Any] | None = None
         self._cx_has_completed_item = False
+        self._cx_saw_progress = False
         self._cx_latest_activity_has_turn_completed = False
         self._cx_turn_started = False
         self._cx_open_reply_items: set[str] = set()
@@ -105,8 +106,9 @@ class IncrementalEventParser:
     def answer_loss(self) -> bool:
         """Whether the selected reply may have lost fragments during capture."""
         evicted = self._cx_final_evicted if self._cx_has_final_reply else self._cx_agent_evicted
+        progress_only = self._cx_saw_progress and not (self._cx_has_final_reply or self.cx_agent_messages)
         return bool(not self._closed or self.parser_failed or self._answer_gap or self._ag_invalid_top_level
-                    or self._cc_oversized_unresolved or evicted or self._cx_thread_conflict
+                    or self._cc_oversized_unresolved or evicted or progress_only or self._cx_thread_conflict
                     or self._cx_open_reply_items)
 
     @property
@@ -435,7 +437,7 @@ class IncrementalEventParser:
                     self.has_tool_calls = True
                     if item_type not in _CX_TOOL_ITEMS:
                         self._answer_gap = True
-                elif item_type == "agent_message":
+                elif item_type == "agent_message" and common.reply_phase(cast("dict[str, Any]", item).get("phase")) != "progress":
                     assert isinstance(item, dict)
                     item_id = common.session_id(cast("dict[str, Any]", item).get("id"))
                     if ev_type == "item.completed":
@@ -481,14 +483,21 @@ class IncrementalEventParser:
                     item_dict = cast("dict[str, Any]", item)
                     if item_dict.get("type") == "agent_message" and isinstance(item_dict.get("text"), str):
                         text_val = cast(str, item_dict["text"])
-                        phase = item_dict.get("phase")
-                        if phase not in (None, "commentary", "analysis", "final"):
+                        phase = common.reply_phase(item_dict.get("phase"))
+                        if phase == "unknown":
                             self._answer_gap = True
-                        if phase != "commentary":
+                        elif phase == "progress":
+                            self._cx_saw_progress = True
+                            # A progress completion may follow an unphased start of the same item.
+                            item_id = common.session_id(item_dict.get("id"))
+                            if item_id is not None:
+                                self._cx_open_reply_items.discard(item_id)
+                        else:
                             self._cx_oversized_unresolved = False
-                        self._add_cx_agent_message(text_val)
-                        if phase == "final":
-                            self._add_cx_final_message(text_val)
+                            if phase == "final":
+                                self._add_cx_final_message(text_val)
+                            else:
+                                self._add_cx_agent_message(text_val)
                     elif item_dict.get("type") == "agent_message":
                         self._answer_gap = True
             elif ev_type == "turn.completed":
@@ -549,13 +558,9 @@ class IncrementalEventParser:
                 raise ValueError(f"cx reported {self.cx_errors[-1]}")
             if not self._cx_latest_activity_has_turn_completed:
                 raise ValueError("cx output has no turn.completed after the latest activity (incomplete)")
-            if not self.cx_agent_messages:
-                if self._cx_has_completed_item:
-                    return ""
+            if not self._cx_has_completed_item:
                 raise ValueError("no agent_message in cx output")
-            if self._cx_has_final_reply:
-                return "\n".join(self.cx_final_messages)
-            return "\n".join(self.cx_agent_messages)
+            return common.join_reply_fragments(self.cx_final_messages, self.cx_agent_messages)
         elif self.kind == "ag":
             if self._ag_invalid_top_level:
                 raise ValueError("ag output is not a well-formed top-level object")

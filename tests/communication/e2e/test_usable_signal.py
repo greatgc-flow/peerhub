@@ -9,6 +9,7 @@ import pytest
 from peerhub.cli.app import main
 from peerhub.extensions.ask import ask
 from peerhub.extensions.profile_stats import aggregate_profile, reply_state
+from peerhub.extensions.runtime_contract import reply_evidence
 from tests.communication.fakes import FakeRuntimeTarget
 
 
@@ -25,7 +26,11 @@ class ScriptedCodex(FakeRuntimeTarget):
 def test_reply_state_reads_the_stored_terminal_result() -> None:
     assert reply_state(None, None, live=True) == "open"  # still running: its claim lease is live
     assert reply_state(None, None) == "failed"  # ended without a result (timeout, refusal, lost process)
-    assert reply_state("2026-11-30T00:00:00Z", json.dumps({"response": "ok", "error": None})) == "usable"
+    result = {"response": "ok", "error": None}
+    assert reply_state("2026-11-30T00:00:00Z", json.dumps(result)) == "failed"
+    for lost in (False, True):
+        proof = reply_evidence(terminal=True, answer_loss=lost)
+        assert reply_state("2026-11-30T00:00:00Z", json.dumps({**result, **proof})) == ("failed" if lost else "usable")
     assert reply_state("2026-11-30T00:00:00Z", json.dumps({"response": "  \n", "error": None})) == "failed"
     assert reply_state("2026-11-30T00:00:00Z", json.dumps({"response": "partial", "error": {"code": "timeout"}})) == "failed"
     assert reply_state("2026-11-30T00:00:00Z", None) == "failed"  # terminal without a stored result

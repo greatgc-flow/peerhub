@@ -31,7 +31,7 @@ from peerhub.core.shell import format_shell_command
 from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
-from peerhub.extensions.runtime_contract import has_complete_reply, unique_json_object
+from peerhub.extensions.runtime_contract import reply_verification, unique_json_object
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 RESOURCE_POLL_SECONDS = 3.0
@@ -350,8 +350,9 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
     if (isinstance(guidance, dict) and cast(dict[str, Any], guidance).get("code") == "ask_claim_held") or status == "pending_earlier_record":
         return "BLOCKED", "ask_claim_held" if status != "pending_earlier_record" else "pending_earlier_record"
     if status in ("delivered", "recovered_terminal"):
-        if result.get("certainty") == "TERMINAL" and result.get("error") is None and not has_complete_reply(result):
-            return "UNVERIFIED", "reply_incomplete"
+        verification = reply_verification(result)
+        if result.get("certainty") == "TERMINAL" and result.get("error") is None and verification != "complete":
+            return "UNVERIFIED", f"reply_{verification}"
         if returncode != 0:
             return "UNCERTAIN", f"exit_{returncode}"
         if result.get("error") is not None:
@@ -791,10 +792,11 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
         if scope not in ("not_requested", "observed_clean", "breach", "unknown"):
             scope = "unknown"
         response = result.get("response")
+        verification = reply_verification(result)
         complete = (attributed and status in ("delivered", "recovered_terminal", "COMPLETED")
                     and result.get("certainty") == "TERMINAL" and not result.get("error")
                     and isinstance(response, str) and bool(response.strip())
-                    and has_complete_reply(result) and not result.get("empty_response"))
+                    and verification == "complete" and not result.get("empty_response"))
         review = result.get("class") in ("review", "vote")
         parsed = parse_review_receipt(response) if complete and review and isinstance(response, str) else None
         verdict, score, report, blocker = parsed if parsed is not None else (None, None, None, False)
@@ -806,6 +808,8 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
                          score=None if inspect else score, report=None if inspect else report, inspect=inspect,
                          stream=stream if locator else None, response_record_id=response_id if locator else None,
                          response_position=position if locator else None))
+        if attributed and result.get("certainty") == "TERMINAL" and verification != "complete":
+            rows[-1]["reply_verification"] = verification
         if batch_id is not None and (not complete or not locator):
             reason = result.get("reason")
             recovery = {
