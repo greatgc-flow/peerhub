@@ -78,6 +78,8 @@ E uses redacted in-workspace fixtures for #515 cx command/result and #516 ag den
 
 ## 3. Token efficiency
 
+Lead-session settings, the `orchestrator-check` lesson and its measurements: [orchestrator check](orchestrator-check-2026-12-03.md).
+
 ### Where tokens go
 
 Count first-pass content by type and extra rounds/status reads separately. Resume and fan-out multiply work.
