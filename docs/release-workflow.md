@@ -394,6 +394,11 @@ work in the step 0 spike and in subsequent candidate runs. Keep review wait,
 runner queue, active execution, quota delays and rework visible. Record failed
 and retried attempts.
 
+Watch hosted runs with `gh run watch --interval 60` (or one `gh run view` per
+check). The default three-second poll of a 40-minute full matrix, run beside
+other API reads, spent the 5,000-request hourly REST budget during the 0.30.5
+spikes, and every release step that reads the Actions API then fails.
+
 Report sample counts and p50/p95 by tier for frozen head to PyPI and intake to
 close. Track post-merge fallback releases separately. For Tier 0 report intake
 to close only. Report the apply-now path from
