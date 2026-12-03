@@ -16,7 +16,7 @@ they do not claim new validation or publication evidence.
 - Ask settlement reads use the bounded snapshot helper, legacy timeout payloads decode limit and confirmation independently, and the admission budget is named `STORAGE_ADMISSION_SECONDS` (#564).
 - Draft creation resumes after a definitive HTTP 403 or 422; doc-test selection follows test helpers and uses an argument file; the `rel_005` child pytest gets its own temp folders (#561).
 - Hosted verification runs inside the pinned verifier worktree and both publish jobs bind one staged receipt digest; every CI and Publish pytest run pins `-c pyproject.toml` and alternative pytest configuration at any depth and in any letter case (including `pytest.toml`) is protected; the platform inventory rejects every skip; effective attempts come from each job's own `run_attempt`; the PyPI job reads contents explicitly; the merge allows only the listed Windows platform skips; reuse compares each report with its merge job's effective attempt; the 0.30.4 base planner is supported for the bootstrap PR; the release CLI capture is host-independent.
-- `release_flow prepare` on a merged release PR finds the PR's CI run by head SHA and head branch, because GitHub empties a run's pull request list once the PR merges.
+- `release_flow prepare` records the open release PR's number, head SHA, green CI run ID and attempt, and requires that binding after merge when GitHub clears the run's pull request association.
 
 ## [0.30.4] - 2026-12-03
 

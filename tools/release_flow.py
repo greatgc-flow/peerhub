@@ -286,6 +286,10 @@ class ReleaseFlow:
             previous = rows.get(head)
             if previous and "prepared_at" in previous and "prepared_at" in record:
                 record["prepared_at"] = previous["prepared_at"]
+            if (previous and previous.get("pr") == record.get("pr")
+                    and "pr_ci" in previous and "pr_ci" not in record):
+                # A same-head merge or G3-only preparation must retain the open PR's binding.
+                record["pr_ci"] = previous["pr_ci"]
             rows[head] = record
             self.write_variable(release_receipt.PREPARED_NAME, rows)
             actual = self.read_variable(release_receipt.PREPARED_NAME)
@@ -465,7 +469,7 @@ class ReleaseFlow:
             raise FlowError("release PR must target main within the release repository")
         return pr
 
-    def check_pr(self, pr: dict[str, Any], *, merged: bool, require_ci: bool = True) -> None:
+    def check_pr(self, pr: dict[str, Any], *, merged: bool, require_ci: bool = True) -> dict[str, Any] | None:
         if merged:
             if pr.get("merged") is not True or pr.get("merge_commit_sha") != self.head:
                 raise FlowError("prepare must identify the PR that produced this merged head")
@@ -473,26 +477,33 @@ class ReleaseFlow:
             if pr.get("state") != "open" or pr["head"]["sha"] != self.head:
                 raise FlowError("release PR changed or closed")
         if not require_ci:
-            return
+            return None
         tested = pr["head"]["sha"]
-        head_ref = pr["head"].get("ref")
         endpoint = f"{candidate_runs_endpoint(tested)}&event=pull_request"
         pages = self.api(endpoint, "--paginate", "--slurp")
+        candidates = [run for page in pages for run in page["workflow_runs"]
+                      if run.get("event") == "pull_request" and run.get("head_sha") == tested
+                      and run.get("path", "").partition("@")[0] == f".github/workflows/{WORKFLOW}"
+                      and all((run.get(key) or {}).get("full_name", "").casefold() == self.repo.casefold()
+                              for key in ("repository", "head_repository"))]
+
+        binding = None
+        if merged and any(not run.get("pull_requests") for run in candidates):
+            record = self.read_variable(release_receipt.PREPARED_NAME).get(tested)
+            if isinstance(record, dict):
+                binding = record.get("pr_ci")
 
         def of_this_pr(run: dict[str, Any]) -> bool:
-            # GitHub empties a run's pull_requests once the PR merges; bind by head branch then.
             pulls = run.get("pull_requests") or []
             if pulls:
                 return any(pull["number"] == pr["number"] for pull in pulls)
-            return merged and isinstance(head_ref, str) and bool(head_ref) and run.get("head_branch") == head_ref
+            # GitHub can clear this association after merge. Use the proof recorded while open.
+            return binding == {"pr": pr["number"], "head": tested,
+                               "run_id": run.get("id"), "attempt": run.get("run_attempt")}
 
-        runs = sorted((run for page in pages for run in page["workflow_runs"]
-                       if run.get("event") == "pull_request" and run.get("head_sha") == tested
-                       and run.get("path", "").partition("@")[0] == f".github/workflows/{WORKFLOW}"
-                       and of_this_pr(run)
-                       and all((run.get(key) or {}).get("full_name", "").casefold() == self.repo.casefold()
-                               for key in ("repository", "head_repository"))),
-                      key=lambda run: run["id"], reverse=True)
+        runs = sorted(filter(of_this_pr, candidates), key=lambda run: run["id"], reverse=True)
+        if merged and not runs:
+            raise FlowError("release PR is missing a bound CI attempt; run prepare while the PR is open")
         if not runs or runs[0]["status"] != "completed" or runs[0]["conclusion"] != "success":
             raise FlowError("release PR is missing a green CI attempt")
         run = runs[0]
@@ -511,6 +522,9 @@ class ReleaseFlow:
         fields = ("id", "head_sha", "event", "run_attempt", "status", "conclusion")
         if any(latest.get(field) != run[field] for field in fields):
             raise FlowError("release PR CI attempt changed while verifying ci-pass")
+        if merged:
+            return None
+        return {"pr": pr["number"], "head": tested, "run_id": run_id, "attempt": attempt}
 
     def prepare(self, proof: dict[str, Any], capture: dict[str, Any], number: int,
                 *, g3_only: bool = False) -> dict[str, Any]:
@@ -523,7 +537,7 @@ class ReleaseFlow:
             freeze = json.loads(self.freeze_path.read_bytes())
             if freeze.get("head") != self.head and freeze.get("path") != "post_merge":
                 self.invalidate_freeze(freeze, self.main_sha(), "UI merge")
-        self.check_pr(pr, merged=merged, require_ci=not g3_only)
+        pr_ci = self.check_pr(pr, merged=merged, require_ci=not g3_only)
         labels = [row["name"] for row in pr["labels"]]
         record = self.classify_head(labels, proof.get("promotion_approval"))
         approval = {
@@ -538,6 +552,8 @@ class ReleaseFlow:
         record.update(version=self.version, head=self.head, integration_base=self.first_parent(),
                       pr=number, proof=proof, path="post_merge" if merged else "pre_merge",
                       prepared_at=datetime.now(timezone.utc).isoformat(), g3_only=g3_only)
+        if pr_ci is not None:
+            record["pr_ci"] = pr_ci
         self.update_prepared(self.head, record)
         return record
 
