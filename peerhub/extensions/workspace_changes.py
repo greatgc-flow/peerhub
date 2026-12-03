@@ -221,7 +221,7 @@ def summary(evidence: object) -> str | None:
 def scope_breach(evidence: object, expected: Sequence[str]) -> dict[str, Any]:
     """Changed files that match none of the expected shell-style globs (`*` also crosses `/`); `--expect-paths`.
 
-    Both ends of a rename are checked, and a glob written with backslashes matches the Git-style `/` paths.
+    A literal directory covers descendants. Both ends of a rename are checked, using Git-style `/` paths.
     """
     globs = list(expected)
     patterns = [glob.replace("\\", "/") for glob in globs]
@@ -234,7 +234,9 @@ def scope_breach(evidence: object, expected: Sequence[str]) -> dict[str, Any]:
         if isinstance(item, dict):
             entry = cast(dict[str, Any], item)
             listed += [str(entry[key]) for key in ("from", "path") if entry.get(key)]  # a rename moves both ends
-    outside = [path for path in dict.fromkeys(listed) if not any(fnmatch.fnmatchcase(path, glob) for glob in patterns)]
+    directories = tuple(pattern.rstrip("/") + "/" for pattern in patterns if not any(c in pattern for c in "*?["))
+    outside = [path for path in dict.fromkeys(listed)
+               if not path.startswith(directories) and not any(fnmatch.fnmatchcase(path, glob) for glob in patterns)]
     result: dict[str, Any] = {"status": "observed", "expected": globs, "count": len(outside), "files": outside}
     if evidence.get("partial"):
         result["partial"] = True  # more files changed than were listed; the list may miss some

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
-from peerhub._model_config import BATCH_TIMEOUT_ENV, positive_seconds
+from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
@@ -56,7 +56,7 @@ class CliRuntimeTarget:
                  profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
                  command: Sequence[str] | None = None, timeout_s: float = DEFAULT_TIMEOUT_S, max_bytes: int = DEFAULT_MAX_BYTES,
                  env_extra: Mapping[str, str] | None = None, extra_secrets: Iterable[str] = (),
-                 on_output: Callable[[str], None] | None = None,
+                 on_output: Callable[[str], None] | None = None, on_timeout_checkpoint: Callable[[float], None] | None = None,
                  account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
                  add_dirs: Iterable[str | Path] = (), task_class: str | None = None, file_only: bool = False) -> None:
         if kind not in registry.SPECS:
@@ -102,6 +102,7 @@ class CliRuntimeTarget:
         self._command = list(command) if command is not None else None
         self._timeout_s, self._max_bytes = positive_seconds(timeout_s, "timeout_s"), max_bytes
         self._on_output = on_output
+        self._on_timeout_checkpoint = on_timeout_checkpoint
         self._active_lock = threading.Lock()
         self._active: dict[str, BoundedProcess] = {}
         self._account = account
@@ -448,7 +449,11 @@ class CliRuntimeTarget:
                 except OSError as e:
                     raise RuntimeTargetError(san.clean(str(e), common.EXCERPT_CHARS)) from e
             yield ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
-            res = proc.wait()
+            checkpoint = self._on_timeout_checkpoint
+            if checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS:
+                res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint))
+            else:
+                res = proc.wait()
             parser.close()
             finished = True
         finally:

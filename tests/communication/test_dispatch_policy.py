@@ -223,6 +223,7 @@ def test_stale_pool_warning_allows_launch(configs, monkeypatch, capsys, command)
         args = ["ask", "codex", "hello", "-p", "standard"]
     assert main(["--db", str(db), *args, "--json"]) == 0
     launch.assert_called_once()
-    warning = capsys.readouterr().err
+    output = capsys.readouterr()
+    warning = output.err if command == "batch" else json.loads(output.out)["stderr"]
     assert len(warning.splitlines()) == 1 and "stale pool reading: quota:cx:X-7D" in warning
     assert "peerhub observation refresh --peers cx" in warning and "X-5H" not in warning and "C-7D" not in warning

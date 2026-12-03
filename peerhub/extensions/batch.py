@@ -251,7 +251,7 @@ def _real(path: Path | None) -> str:
 
 def task_timeouts(task: Task, adapter_kind: str | None) -> AskTimeouts:
     return resolve_ask_timeouts(task.task_class, adapter_kind, task.workspace or Path.cwd(),
-                                total=task.timeout_s, silence=task.silence_timeout_s)
+                                total=task.timeout_s, silence=task.silence_timeout_s, writable=task.writable, profile=task.profile)
 
 
 def _related(a: str, b: str) -> bool:

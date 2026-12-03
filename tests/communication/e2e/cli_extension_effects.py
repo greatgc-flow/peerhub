@@ -116,6 +116,34 @@ def ask_final_only_effect(e):
                      "session": full["session"]["handle"]}
 
 
+def ask_compact_effect(e, option):
+    db = e.fresh(False)
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("terminal", {"response": "hello"}))
+    output = e.tmp / "response.txt"
+    args = [option, str(output)] if option == "--response-out" else [option]
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", return_value=runtime), \
+         patch("peerhub.cli.monitor_refresh.refresh_dispatch_quota"):
+        code, out, err = e.run(db, "ask", "cx", "prompt", *args)
+    assert code == 0 and not err and out.startswith("ASK-RESULT rc=0 ")
+    if option == "--response-out":
+        assert len(out.splitlines()) == 1 and output.read_bytes() == b"hello"
+    else:
+        assert out.splitlines()[1:] == ["hello"]
+
+
+def ask_probe_quota_effect(e):
+    from peerhub.extensions.quota_refusal import QuotaBlockedError
+
+    db = e.fresh(False)
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("terminal", {"response": "hello"}))
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", return_value=runtime), \
+         patch("peerhub.cli.monitor_refresh.refresh_dispatch_quota"), \
+         patch("peerhub.extensions.quota_refusal.refuse_blocked_pool", side_effect=QuotaBlockedError("quota exhausted")) as gate:
+        blocked = e.j(db, "ask", "cx", "probe", code=2)
+        reply = e.j(db, "ask", "cx", "probe", "--probe-quota")
+    assert blocked["class"] == "quota" and reply["response"] == "hello" and gate.call_count == 1
+
+
 def diag_json(e):
     from peerhub.extensions.observation import ObservationStore
     db = e.fresh()
@@ -165,6 +193,13 @@ def diag_plan(e):
     assert "asks owned by another caller 1" in table
     assert code == 0 and not err and "ACTION " in table and PLAN_BUDGET_COLUMN not in e.run(db, "diag")[1]
     assert db.read_bytes() == before
+
+
+def diag_pick_effect(e):
+    db = e.fresh()
+    seed_view_pool(db)
+    code, out, err = e.run(db, "diag", "--plan", "--pick")
+    assert code == 0 and not err and len(out.splitlines()) == 1 and out.startswith("PICK profile=- pool=- ")
 
 
 def diag_plan_filter_effect(e, option):
@@ -685,9 +720,9 @@ def ask_class_effect(e):
     assert prompt.metadata["task_class"] == "review"
 
 
-def ask_expect_paths_effect(e):
+def ask_expect_paths_effect(e, option):
     # peer efficiency: the globs are stored, and the result carries scope_breach for the observed changes.
-    _, result, prompt = _ask_with_options(e, "--writable", "--expect-paths", "docs/*")
+    _, result, prompt = _ask_with_options(e, "--writable", option, "docs/*")
     assert prompt.metadata["expect_paths"] == ["docs/*"]
     assert result["scope_breach"]["expected"] == ["docs/*"]
 
@@ -805,7 +840,11 @@ EFFECT.update({f"account {action} {option}": (lambda e, action=action, option=op
 EFFECT["ask --dry-run"] = ask_dry_run_effect
 EFFECT["ask --add-dir"] = ask_add_dir_effect
 EFFECT["ask --class"] = ask_class_effect
-EFFECT["ask --expect-paths"] = ask_expect_paths_effect
+EFFECT.update({f"ask {option}": (lambda e, option=option: ask_expect_paths_effect(e, option))
+               for option in ("--expect-paths", "--expect-glob")})
+EFFECT.update({f"ask {option}": (lambda e, option=option: ask_compact_effect(e, option))
+               for option in ("--quiet", "--response-out")})
+EFFECT["ask --probe-quota"] = ask_probe_quota_effect
 EFFECT["ask --allow-heavy"] = ask_allow_heavy_effect
 EFFECT["ask --downstream-of"] = ask_downstream_effect
 EFFECT.update({f"batch run {option}": (lambda e, option=option: batch_to_effect(e, option))
@@ -817,6 +856,7 @@ EFFECT["explain --since"] = explain_since_effect
 EFFECT["ask --final-only"] = ask_final_only_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
+EFFECT["diag --pick"] = diag_pick_effect
 EFFECT.update({f"diag {option}": (lambda e, option=option: diag_plan_filter_effect(e, option))
                for option in ("--peer", "--observation-db", "--class")})
 EFFECT["diag quota --max-age-seconds"] = diag_quota_age_effect

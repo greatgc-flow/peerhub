@@ -28,6 +28,21 @@ _THIRD_PARTY = re.compile(r"third-party", re.IGNORECASE)
 class QuotaBlockedError(ValueError):
     code = "quota_blocked"
 
+    def __init__(self, message: str, *, pool: str | None = None, reset_in: str | None = None) -> None:
+        super().__init__(message)
+        self.pool = pool
+        self.reset_in = reset_in
+
+
+def _quota_block(peer: str, pool: str, seconds: float | None, *, provider_refusal: bool = False) -> QuotaBlockedError:
+    left = int(seconds) if seconds is not None else None
+    reset_in = f"{left // 3600}h{left % 3600 // 60:02d}m" if left is not None else None
+    cause = "was refused by the provider" if provider_refusal else "is exhausted in the cached plan"
+    reset = f"; it resets in {reset_in}" if reset_in else ""
+    return QuotaBlockedError(f"{peer} {pool} quota {cause}{reset}. "
+                             "Pick a profile on another pool (peerhub diag --plan) or wait for the reset",
+                             pool=f"quota:{peer}:{pool}", reset_in=reset_in)
+
 
 def reset_in_seconds(text: str) -> float | None:
     """Seconds until a relative provider reset (`Resets in 50m1s`, `try again in 2h`); None for a clock time."""
@@ -99,12 +114,17 @@ def record_refusal(db: str | Path, peer: str, pools: Sequence[str], result: dict
 
 
 def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now: float | None = None) -> None:
-    """Raise QuotaBlockedError when a pool of the profile's latest quota reading is a provider refusal that has not
-    reset; a newer probe reading of the pool lifts it."""
+    """Refuse current plan exhaustion and a recorded provider refusal that has yet to reset."""
+    from peerhub.extensions.diag_quota import read_quota_snapshot
+    from peerhub.extensions.diag_read_model import plan_observations
+    from peerhub.extensions.pool_health import pool_health
+
     path = Path(db)
     if not pools or not path.is_file():
         return
-    now = time.time() if now is None else now
+    report = read_quota_snapshot(db, read_at=now)
+    now = report.read_at
+    refs = {f"quota:{peer}:{pool}": pool for pool in pools}
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observations'").fetchone():
@@ -118,9 +138,13 @@ def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now:
                     continue
                 resets_at = json.loads(row[1] or "{}").get("resets_at")
                 if isinstance(resets_at, (int, float)) and resets_at > now:
-                    left = int(resets_at - now)
-                    raise QuotaBlockedError(
-                        f"{peer} {pool} quota was refused by the provider; it resets in {left // 3600}h{left % 3600 // 60:02d}m. "
-                        f"Pick a profile on another pool (peerhub diag --plan) or wait for the reset")
+                    raise _quota_block(peer, pool, resets_at - now, provider_refusal=True)
     except sqlite3.Error:
-        return  # advisory: a store that cannot be read here fails later with its own error
+        pass  # A store that cannot be read here reports its own error later.
+    for item in plan_observations(report):
+        ref = item.get("resource_pool_ref")
+        if not isinstance(ref, str) or ref not in refs:
+            continue
+        health = pool_health(item, None, now)
+        if health["state"] == "out":
+            raise _quota_block(peer, refs[ref], health["reset_in_seconds"])

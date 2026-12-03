@@ -30,7 +30,7 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
     "profile_stats": {"adapters", "ask_budgets", "quota_probes", "schema_guard", "session_receipts"},  # adapters: limit_reason
-    "quota_refusal": {"adapters", "observation", "observation_model", "quota_windows"},  # 0.29.2: a refusal becomes quota evidence
+    "quota_refusal": {"adapters", "diag_quota", "diag_read_model", "observation", "observation_model", "pool_health", "quota_windows"},
     "delivery_projection_rebuild": {"delivery_projections", "session_receipts"},
     "delivery_projections": {"session_receipts", "usage_normalization"},
     "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},

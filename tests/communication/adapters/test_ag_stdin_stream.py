@@ -454,8 +454,7 @@ def test_slow_preflight_renews_before_each_probe_and_retry(monkeypatch):
 
 
 @pytest.mark.parametrize("probe", ["--version", "--help"])
-@pytest.mark.parametrize("flag", ["stdout_truncated", "output_truncated", "timed_out", "drain_timed_out", "silence_timed_out",
-                                  "aborted"])  # output_truncated alone = a truncated stderr, which the help is also read from
+@pytest.mark.parametrize("flag", ["stdout_truncated", "output_truncated", "aborted"])
 def test_06b_unusable_probe_is_undetermined_without_caching_bad_output(kit, bridge_h, monkeypatch, probe, flag):
     probes = Probes(fail=(probe, flag))
     monkeypatch.setattr(common, "probe_cli", probes)
@@ -465,7 +464,7 @@ def test_06b_unusable_probe_is_undetermined_without_caching_bad_output(kit, brid
         result = bridge_h.delivery_cycle("b", "s", target)
         assert result.status == "failed_not_started"
         assert _error(result).startswith("cannot determine agy stdin support: ")
-    times = 2 if probe == "--version" and flag not in common.PROBE_TIMEOUT_FLAGS else 1
+    times = 2 if probe == "--version" else 1
     assert probes.calls.count("--version") == times
     assert kit.launches == 0
 

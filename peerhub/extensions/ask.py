@@ -499,19 +499,6 @@ def _refuse_heavy_resume(read_store: Callable[[], Any], target: RuntimeTarget, p
             f"(--fresh --stream NEW --query-file HANDOFF.md) or pass --allow-heavy to resume anyway")
 
 
-def _profile_pools(binding: object, workspace: str | Path) -> list[str]:
-    """The quota pools of the ask's profile (`profile/model/effort#scope`), or [] when it has none or cannot be read."""
-    from peerhub.extensions.adapters.profiles import inspect_profile
-    parts = str(binding).partition("#")[0].split("/")
-    if len(parts) != 3:
-        return []
-    try:
-        pools: object = inspect_profile(parts[0], workspace)["fields"]["pools"]["value"]
-    except Exception:
-        return []
-    return [str(pool) for pool in cast(list[object], pools)] if isinstance(pools, list) else []
-
-
 def provider_traits(kind: str | None) -> ProviderTraits | None:
     """The workspace facts of a built-in peer kind (a CLI spec or an API target class), or None for an unknown kind.
     Shared code asks these instead of naming a provider (R-adapter-boundary)."""
@@ -520,13 +507,15 @@ def provider_traits(kind: str | None) -> ProviderTraits | None:
 
 def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | None = None,
                      task_class: str | None = None, file_only: bool = False,
+                     on_timeout_checkpoint: Callable[[float], None] | None = None,
                      **options: Any) -> CliRuntimeTarget | ApiRuntimeTarget:
     """Resolve the local runtime settings shared by asks and batch previews."""
     if kind in API_TARGETS:
         return API_TARGETS[kind](workspace, **options)
     if account is not None:
         options["account"] = account
-    return CliRuntimeTarget(kind, workspace, task_class=task_class, file_only=file_only, **options)
+    return CliRuntimeTarget(kind, workspace, task_class=task_class, file_only=file_only,
+                            on_timeout_checkpoint=on_timeout_checkpoint, **options)
 
 
 def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> None:
@@ -545,12 +534,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None, downstream_of: str | None = None,
         on_output: Callable[[str], None] | None = None,
+        on_timeout_checkpoint: Callable[[float], None] | None = None,
         on_stream_budget: Callable[[], None] | None = None,
         before_claim: Callable[[Path], None] | None = None,
         launch_gate: Callable[[Callable[[bool], ClaimToken | None]], ClaimToken] | None = None,
         before_dispatch: Callable[[Path, str], None] | None = None,
         query_file: str | Path | None = None, notice_alias: bool = False,
-        dry_run: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
+        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     if not prompt.strip():
@@ -614,7 +604,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         exclusions = dispatch_exclusions(workspace)
         check_dispatch(peer_id, kind, exclusions)
         policy = _batch_timeouts or resolve_ask_timeouts(task_class, kind, workspace or Path.cwd(),
-                                                        total=timeout_s, silence=silence_timeout_s)
+                                                        total=timeout_s, silence=silence_timeout_s,
+                                                        writable=writable, profile=profile)
         target: RuntimeTarget
         execution_workspace: str | Path | None = None
         account: AccountRef | None = None
@@ -637,6 +628,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = build_ask_target(kind, execution_workspace, account=account, model=model, effort=effort, profile=profile,
                                       silence_timeout_s=policy.silence_seconds, writable=writable, timeout_s=policy.total_seconds,
                                       task_class=task_class, file_only=file_only,
+                                      on_timeout_checkpoint=on_timeout_checkpoint if writable else None,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
@@ -738,9 +730,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 and not getattr(target, "stateless", False)):
             _refuse_heavy_resume(read_store, target, peer_id, sid, identity_metadata["workspace_generation"], selector,
                                  workspace or Path.cwd())
-        quota_pools = (_profile_pools(prompt_metadata["binding"], workspace or Path.cwd())
-                       if settled is None and runtime is None and kind in SPECS else [])  # a CLI peer has quota pools
-        if not dry_run:  # R-quota-refusal-gate: a pool the provider refused stays refused until its reset
+        quota_refs: Callable[[], list[str] | None] | None = getattr(target, "quota_pools", None)
+        quota_pools = [ref.rsplit(":", 1)[-1] for ref in (quota_refs() or [])] if (
+            settled is None and runtime is None and kind in SPECS and callable(quota_refs)) else []
+        if not dry_run and not probe_quota:
             from peerhub.extensions.quota_refusal import refuse_blocked_pool
             refuse_blocked_pool(db, kind or peer_id, quota_pools)
         if dry_run:
@@ -949,9 +942,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if quota_pools and result.get("record_id") == rec.record_id:  # not an earlier queued ask's turn
                 from peerhub.extensions.quota_refusal import record_refusal
                 try:
-                    record_refusal(db, kind or peer_id, quota_pools,
-                                   {**result, **bridge.delivery_details(result.get("delivery_id")),
-                                    "requested_record_id": rec.record_id})
+                    ref = record_refusal(db, kind or peer_id, quota_pools,
+                                         {**result, **bridge.delivery_details(result.get("delivery_id")),
+                                          "requested_record_id": rec.record_id})
+                    if ref is not None:
+                        result["quota_pool"] = ref
                 except Exception:
                     pass  # advisory: the committed turn stays authoritative
             if not getattr(target, "stateless", False):

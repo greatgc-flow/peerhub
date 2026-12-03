@@ -122,9 +122,10 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             return ask_cmd.report_ask_parse_error(exc)
         raise
 
-    def error_output(code: str, message: str, session: dict[str, Any] | None = None, exception: BaseException | None = None) -> None:
+    def error_output(code: str, message: str, rc: int, session: dict[str, Any] | None = None,
+                     exception: BaseException | None = None) -> None:
         if args.subcommand == "ask":
-            ask_cmd.report_ask_error(args, actual, code, message, session, exception)
+            ask_cmd.report_ask_error(args, code, message, session, exception, rc)
         else:
             error_line(code, message)
 
@@ -159,6 +160,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         # Diag owns its read-only missing-store reports; batch validates its
         # manifest and supports dry runs before checking the execution store.
         if store_command and getattr(args, "db_source", None) not in ("explicit", "env"):
+            if args.subcommand == "ask" and ask_cmd.report_compact_missing_store(args):
+                return 5
             if report_missing_store(args.db, json_output=bool(getattr(args, "json", False) or getattr(args, "format", None) == "json"),
                                     selected=False, source=args.db_source):
                 return 5
@@ -169,24 +172,24 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         return _dispatch_command(args, parser)
 
     except (StorageReadOnlyError, StorageFullError, StorageCorruptError) as e:
-        error_output("storage_corrupt", f"STORAGE ERROR ({type(e).__name__}): {e}", getattr(e, "session", None), exception=e)
+        error_output("storage_corrupt", f"STORAGE ERROR ({type(e).__name__}): {e}", 4, getattr(e, "session", None), exception=e)
         return 4
     except SchemaVersionError as e:
-        error_output("schema_version_error", f"SCHEMA VERSION ERROR: {e}", exception=e)
+        error_output("schema_version_error", f"SCHEMA VERSION ERROR: {e}", 6, exception=e)
         return 6
     except IdempotencyConflictError as e:
-        error_output("idempotency_conflict", f"CONFLICT ERROR: {e}", exception=e)
+        error_output("idempotency_conflict", f"CONFLICT ERROR: {e}", 2, exception=e)
         return 2
     except CasMismatchError as e:
-        error_output("cas_conflict", f"CAS ERROR: {e}", exception=e)
+        error_output("cas_conflict", f"CAS ERROR: {e}", 3, exception=e)
         return 3
     except ValueError as e:
         code = getattr(e, "code", "invalid_arguments")
         message = str(e) if code == "peer_not_found" else f"ERROR: {e}"
-        error_output(code, message, exception=e)
-        if code == "invalid_arguments" or (args.subcommand == "ask" and code not in ("session_lost", "peer_not_found")):
-            return INVALID_ARGUMENTS_EXIT
-        return 1
+        rc = (INVALID_ARGUMENTS_EXIT if code == "invalid_arguments" or
+              (args.subcommand == "ask" and code not in ("session_lost", "peer_not_found")) else 1)
+        error_output(code, message, rc, exception=e)
+        return rc
     except SystemExit as e:
         if args.subcommand == "ask" and args.json and e.code == INVALID_ARGUMENTS_EXIT:
             return ask_cmd.report_ask_validation_error(e)
@@ -194,7 +197,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
     except BrokenPipeError:
         return 1
     except Exception as e:
-        error_output("delivery_failed", f"ERROR: {e}", getattr(e, "session", None), exception=e)
+        error_output("delivery_failed", f"ERROR: {e}", 1, getattr(e, "session", None), exception=e)
         return 1
 
 

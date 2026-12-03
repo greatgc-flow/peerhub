@@ -82,7 +82,7 @@ def claim_wrapper_alive(caller_detail: object, *, reused_is_gone: bool = False) 
 
 
 def ask_process_state(caller_detail: object, provider_detail: object, *, this_host: str | None = None,
-                      this_ns: str | None = None, process_info: ProcessInfo | None = None
+                      this_ns: str | None = None, process_info: ProcessInfo | None = None, require_parent_exit: bool = True
                       ) -> Literal["alive", "gone, processes dead", "orphan running"] | None:
     """Classify the local lease's recorded processes. None means the evidence is incomplete."""
     try:
@@ -90,7 +90,7 @@ def ask_process_state(caller_detail: object, provider_detail: object, *, this_ho
         if detail.get("v") != 1 or not _local(detail.get("host"), detail.get("ns"), this_host, this_ns):
             return None
         wrapper = _pid(detail.get("ask_pid"))
-        parent = _pid(detail.get("caller_pid", wrapper))  # legacy rows named the ask wrapper as the caller
+        parent = _pid(detail.get("caller_pid", wrapper)) if require_parent_exit else wrapper
         if wrapper is None or parent is None:
             return None
         probe = process_info or process_tree.process_created

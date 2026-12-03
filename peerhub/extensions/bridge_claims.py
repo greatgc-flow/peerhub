@@ -26,6 +26,10 @@ from peerhub.core.store import UnknownReferenceError, storage_errors
 class ClaimHeldError(RuntimeError):
     """Another owner holds an unexpired claim."""
 
+    def __init__(self, message: str, *, owner_id: str | None = None) -> None:
+        super().__init__(message)
+        self.owner_id = owner_id
+
 
 class LaunchBusyError(RuntimeError):
     """The store already has activity and the resource gate is waiting."""
@@ -186,7 +190,7 @@ class ClaimStore:
                         workspace_generation: str | None, now: float) -> bool:
         live = row["workspace_generation"] == workspace_generation and now < row["expires_at"]
         if live and row["owner_id"] != owner_id:
-            raise ClaimHeldError(f"claim for ({peer_id}, {stream_id}) held by {row['owner_id']!r}")
+            raise ClaimHeldError(f"claim for ({peer_id}, {stream_id}) held by {row['owner_id']!r}", owner_id=row["owner_id"])
         return live
 
     def acquire(self, peer_id: str, stream_id: str, owner_id: str, lease_sec: float, *,

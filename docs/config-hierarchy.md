@@ -56,6 +56,11 @@ directory. See the [option list and lead verification command](adapters/cli-opti
 
 The packaged total is 1800 seconds for `vote`, `review`, and `plan`, 3600 for
 `implement`, and 600 for `lookup` and `other`. Unclassified asks use `other`.
+With `--writable -p effort` (including qualified effort profile IDs), the
+packaged total is at least 1800 seconds. Configured totals and
+`--timeout-seconds` take precedence. A writable CLI ask with a total budget
+over a minute reports one checkpoint in the final minute. Text modes show it
+on stderr as it happens. Ask JSON includes it in the `stderr` field on completion.
 Packaged silence is `off`. Set fields in `[ask_timeouts.<class>]` in `models.toml`.
 
 ```toml

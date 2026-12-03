@@ -83,16 +83,17 @@ def test_ask_cli_waits_for_an_active_claim_under_load(tmp_path, monkeypatch, cap
                  "--request-id", "cpu", "--json"]) == 0
     cpu_output = capsys.readouterr()
     assert sleeps == []
-    assert "CPU load" in cpu_output.err
-    assert json.loads(cpu_output.out)["response"] == "cpu-answer"
+    cpu_result = json.loads(cpu_output.out)
+    assert not cpu_output.err and "CPU load" in cpu_result["stderr"]
+    assert cpu_result["response"] == "cpu-answer"
 
     busy = load_limits.ResourceSample(cpu_busy_pct=load_limits.CPU_BUSY_WARN_PCT, ram_available_bytes=1)
     assert main(["--db", str(harness.db_path), "ask", "cx", "second prompt", "--stream", "second",
                  "--request-id", "second", "--json"]) == 0
     output = capsys.readouterr()
     assert sleeps == [ask_cmd.ASK_RESOURCE_POLL_SECONDS]
-    assert "CPU load" in output.err and "free RAM" in output.err
     result = json.loads(output.out)
+    assert not output.err and "CPU load" in result["stderr"] and "free RAM" in result["stderr"]
     assert result["status"] == "delivered" and result["response"] == "answer"
     assert target.count("deliver") == 2
 

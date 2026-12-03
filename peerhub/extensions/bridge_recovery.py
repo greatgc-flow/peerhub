@@ -70,7 +70,7 @@ def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
                 return tree is None or not tree.active()
         except (OSError, ValueError):
             return False
-    return ask_process_state(evidence["caller_detail"], evidence["provider_detail"]) == PROCESSES_DEAD
+    return ask_process_state(evidence["caller_detail"], evidence["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD
 
 
 def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:

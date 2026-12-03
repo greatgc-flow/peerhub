@@ -540,7 +540,7 @@ class BoundedProcess:
                         self._termination_confirmed = False
         self.wait()
 
-    def wait(self) -> ProcessResult:
+    def wait(self, *, checkpoint: tuple[float, Callable[[float], None]] | None = None) -> ProcessResult:
         p = self._proc
         assert p is not None
         timed_out = False
@@ -558,6 +558,12 @@ class BoundedProcess:
             if self._silence_timeout_s is not None and now - last_output >= self._silence_timeout_s:
                 silence_timed_out = True
                 break
+            if checkpoint is not None and deadline - now <= checkpoint[0]:
+                try:
+                    checkpoint[1](deadline - now)
+                except OSError:
+                    pass  # A closed diagnostics stream cannot interrupt delivery.
+                checkpoint = None
             time.sleep(NATIVE_POLL_SECONDS)
         with self._kill_lock:
             needed = timed_out or silence_timed_out or self._aborted.is_set()

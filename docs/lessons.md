@@ -47,11 +47,11 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Ask timeout policy by task class (`ask-timeouts`)
 
-- Updated: 0.30.4
+- Updated: 0.30.5
 - Keywords: timeout, timeout-seconds, 600, implementer, review, writer, ask_uncertain, runtime_timeout, cc, cx
 - Symptom: A long implementer or review ask ends as ask_uncertain (evidence runtime_timeout) with partial edits in the workspace.
-- Fix: Use --class implement for a packaged total of 3600 seconds, or --class vote, review or plan for 1800 seconds. Lookup, other and unclassified asks default to 600 seconds. The packaged silence limit is off. Use --dry-run to see the resolved policy and its sources. After losing the caller, check diag running in the same store before repeating the identical command and request ID. Inspect the workspace after an uncertain result. See [docs/commands.md#ask](commands.md#ask) and [docs/guidance-reference.md#ask_uncertain](guidance-reference.md#ask_uncertain).
-- Issue: #350, #536
+- Fix: Use --class implement for a packaged total of 3600 seconds, or --class vote, review or plan for 1800 seconds. Lookup, other and unclassified asks default to 600 seconds, with at least 1800 seconds for a writable effort profile. Override the total with --timeout-seconds. The packaged silence limit is off. Use --dry-run to see the resolved policy and its sources. After losing the caller, check diag running in the same store before repeating the identical command and request ID. Inspect the workspace after an uncertain result. See [docs/commands.md#ask](commands.md#ask) and [docs/guidance-reference.md#ask_uncertain](guidance-reference.md#ask_uncertain).
+- Issue: #350, #536, #573
 
 ## Shell batching on Windows (CRLF, last line) (`batch-shell-crlf`)
 

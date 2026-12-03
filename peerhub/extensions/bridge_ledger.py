@@ -487,7 +487,7 @@ class BridgeLedger(BridgeControl):
         for row in rows:
             source = cls._activity_source(row)
             if ((source == "invocation" and DeadlineLaunch.read(row["launch_detail"]) is None
-                 and ask_process_state(row["caller_detail"], row["provider_detail"]) == PROCESSES_DEAD)
+                 and ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD)
                     or (source == "claim" and claim_wrapper_alive(row["claim_detail"]) is False)):
                 inactive.add(tuple(row))
         return inactive
@@ -505,8 +505,8 @@ class BridgeLedger(BridgeControl):
         dead: list[sqlite3.Row] = []
         for row in rows:
             if cls._current_invocation(row):
-                if DeadlineLaunch.read(row["launch_detail"]) is None and cls._can_reap_invocation(row, now) and ask_process_state(
-                        row["caller_detail"], row["provider_detail"]) == PROCESSES_DEAD:
+                if (DeadlineLaunch.read(row["launch_detail"]) is None and cls._can_reap_invocation(row, now)
+                        and ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD):
                     dead.append(row)
             elif row["expires_at"] > now and claim_wrapper_alive(row["claim_detail"]) is False:
                 dead.append(row)
