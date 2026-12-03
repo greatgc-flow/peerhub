@@ -25,7 +25,7 @@ from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
-                                                 SpawnFailure, WorkerStartFailure, check_argv)
+                                                 LaunchDeadlineExpired, SpawnFailure, WorkerStartFailure, check_argv)
 from peerhub.extensions.adapters.profiles import enabled_launch_options
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
@@ -320,8 +320,6 @@ class CliRuntimeTarget:
 
     def deliver_supervised(self, external_session_id: str, record: Any, catch_up: list[Any],
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
-        if sys.platform == "win32":
-            return self.deliver(external_session_id, record, catch_up)
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any], *,
@@ -434,9 +432,16 @@ class CliRuntimeTarget:
             if publish_launch is not None:
                 if process["provider_identity"] is None and (sys.platform.startswith("linux") or created is None):
                     raise RuntimeTargetError("could not verify the supervised launch process")
-                publish_launch(process)
                 try:
+                    publish_launch({**process, "provider_job": proc.job_name, "deadline_monotonic": proc.deadline,
+                                    "limit_seconds": self._timeout_s})
                     proc.release_launch()
+                except LaunchDeadlineExpired:
+                    proc.abort()
+                    finished = True
+                    yield ("timeout", self._timeout_s, proc.termination_confirmed,
+                           {"kind": "total", "error": f"{self.runtime_kind} timed out after {self._timeout_s} seconds"})
+                    return
                 except SpawnFailure as e:
                     self._note("prespawn_failure")
                     raise PrespawnError(san.clean(f"cannot spawn {self._spec.binary}: {e}", common.EXCERPT_CHARS)) from e

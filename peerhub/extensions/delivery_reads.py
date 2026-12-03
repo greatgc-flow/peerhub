@@ -31,7 +31,9 @@ def invocation_process_fields(delivery: str) -> str:
         "json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no') IS NULL OR "
         "json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no')="
         "json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.invocation_no')) "
-        "ORDER BY e.seq DESC LIMIT 1) AS provider_detail "
+        "ORDER BY (json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.deadline_monotonic') IN ('integer','real')) DESC,"
+        "(json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.provider_pid')='integer') DESC,"
+        "e.seq DESC LIMIT 1) AS provider_detail "
     )
 
 

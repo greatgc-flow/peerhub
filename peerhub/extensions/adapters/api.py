@@ -37,8 +37,8 @@ from typing import Any, Callable, ClassVar, Iterable, Mapping, Sequence, cast
 from peerhub._model_config import BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import ReadOnlyIsolation, SilenceMode, WorkspaceAccess
 from peerhub.extensions.adapters.common import EXCERPT_CHARS, MAX_PROMPT_BYTES, SETUP_HINT, executable_not_found, render_prompt
-from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, SpawnFailure,
-                                                 decode_stderr)
+from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
+                                                 LaunchDeadlineExpired, SpawnFailure, decode_stderr)
 from peerhub.extensions.adapters.profiles import qualified_profile, resolve_profile
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError
@@ -336,7 +336,11 @@ class CaRuntimeTarget(ApiRuntimeTarget):
         self._command = list(command) if command is not None else None
         self._env_extra = dict(env_extra or {})
 
-    def _call(self, prompt: str) -> Outcome:
+    def deliver_supervised(self, external_session_id: str, record: Any, catch_up: list[Any],
+                           publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
+        return self._deliver(record, catch_up, lambda prompt: self._call(prompt, publish_launch=publish_launch))
+
+    def _call(self, prompt: str, *, publish_launch: Callable[[dict[str, Any]], None] | None = None) -> Outcome:
         merged = {**os.environ, **self._env_extra}
         reply_san = Sanitizer(env_secrets(merged))
         san = reply_san.with_prompt(prompt)
@@ -355,14 +359,35 @@ class CaRuntimeTarget(ApiRuntimeTarget):
         proc = BoundedProcess([*base, "messages", "create", "--format", "json"], stdin=body, cwd=self._workspace, env=env,
                               timeout_s=self._timeout_s, max_bytes=self._max_bytes, silence_timeout_s=self._silence_timeout_s)
         try:
-            proc.start()
+            proc.start(suspended=publish_launch is not None)
         except SpawnFailure as e:
             raise PrespawnError(san.clean(f"cannot spawn ant: {e}", EXCERPT_CHARS)) from None
         finished = False
         try:
+            if publish_launch is not None:
+                from peerhub.extensions.process_tree import capture_process_identity, process_created
+
+                try:
+                    created = process_created(proc.pid)
+                    identity = capture_process_identity(proc.pid)
+                    if identity is None and created is None:
+                        raise OSError("could not verify the supervised launch process")
+                    publish_launch(dict(provider_pid=proc.pid, provider_created=created, provider_identity=identity,
+                                        provider_job=proc.job_name, deadline_monotonic=proc.deadline,
+                                        limit_seconds=self._timeout_s))
+                    proc.release_launch()
+                except LaunchDeadlineExpired:
+                    proc.abort()
+                    finished = True
+                    return Outcome("timeout", termination_confirmed=proc.termination_confirmed)
+                except SpawnFailure as e:
+                    raise PrespawnError(san.clean(f"cannot spawn ant: {e}", EXCERPT_CHARS)) from None
+                except OSError as e:
+                    raise RuntimeTargetError(san.clean(str(e), EXCERPT_CHARS)) from e
             res = proc.wait()
             finished = True
         finally:
+            proc.cancel_launch()
             if not finished:  # interrupted while waiting: never leave an orphan process
                 proc.abort()
         if res.timed_out:

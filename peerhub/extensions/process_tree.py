@@ -172,3 +172,65 @@ def creation_ticks(pid: int) -> int:
             k32.CloseHandle(handle)
 
     return -1
+
+
+class DeadlineSession:
+    """A private POSIX session verified against its recorded leader identity."""
+
+    def __init__(self, pid: int, created: float | None, identity: str | None) -> None:
+        self.pid = pid
+        self.created = created
+        self.identity = identity
+
+    def _leader_matches(self) -> bool:
+        if self.identity is not None:
+            return process_identity(self.pid, include_zombie=True) == self.identity
+        return self.created is not None and process_created(self.pid) == self.created
+
+    def _members(self) -> list[Process]:
+        import psutil
+
+        if self.identity is not None and self.identity.split(":")[1] != boot_id():
+            return []
+        verified = self._leader_matches()
+        members: list[Process] = []
+        for process in psutil.process_iter(attrs=["pid"]):
+            try:
+                if getattr(os, "getsid")(process.pid) == self.pid and process.status() != psutil.STATUS_ZOMBIE:
+                    members.append(psutil.Process(process.pid))
+            except (ProcessLookupError, psutil.NoSuchProcess):
+                continue
+            except psutil.AccessDenied as exc:
+                raise PermissionError("unable to verify process session membership") from exc
+        if members and (not verified or not self._leader_matches()):
+            raise OSError("the recorded process session cannot be verified")
+        return members
+
+    def active(self) -> bool:
+        return bool(self._members())
+
+    def terminate(self) -> bool:
+        import psutil
+
+        signalled = False
+        # Keep the leader until last so that we can validate the session for each signal.
+        for process in sorted(self._members(), key=lambda member: member.pid == self.pid):
+            try:
+                if not self._leader_matches() or getattr(os, "getsid")(process.pid) != self.pid:
+                    continue
+                if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+                    fd: int = getattr(os, "pidfd_open")(process.pid)
+                    try:
+                        if process.is_running() and self._leader_matches() and getattr(os, "getsid")(process.pid) == self.pid:
+                            getattr(signal, "pidfd_send_signal")(fd, getattr(signal, "SIGKILL"))
+                            signalled = True
+                    finally:
+                        os.close(fd)
+                else:
+                    process.kill()  # psutil checks PID plus creation time before signalling
+                    signalled = True
+            except (ProcessLookupError, psutil.NoSuchProcess):
+                continue
+            except psutil.AccessDenied as exc:
+                raise PermissionError("unable to signal verified process") from exc
+        return signalled

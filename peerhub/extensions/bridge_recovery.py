@@ -12,7 +12,7 @@ from uuid import uuid4
 from peerhub.core.models import json_digest
 from peerhub.extensions import bridge_registry, session_receipts, workspace_changes
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
-from peerhub.extensions.bridge_ledger import BridgeLedger, PersistedRecord
+from peerhub.extensions.bridge_ledger import BridgeLedger, DeadlineLaunch, PersistedRecord
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive
 
@@ -62,6 +62,14 @@ def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
         return True
     if evidence["in_process_transport"]:
         return claim_wrapper_alive(evidence["caller_detail"]) is False
+    if (launch := DeadlineLaunch.read(evidence["provider_detail"])) is not None:
+        if claim_wrapper_alive(evidence["caller_detail"], reused_is_gone=True) is not False:
+            return False
+        try:
+            with launch.tree() as tree:
+                return tree is None or not tree.active()
+        except (OSError, ValueError):
+            return False
     return ask_process_state(evidence["caller_detail"], evidence["provider_detail"]) == PROCESSES_DEAD
 
 

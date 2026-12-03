@@ -111,6 +111,7 @@ def test_broken_launch_gate_does_not_prove_exec_was_rejected(monkeypatch):
     close = Mock()
     monkeypatch.setattr(process, "os", SimpleNamespace(write=Mock(side_effect=BrokenPipeError), close=close))
     runner = BoundedProcess(["fake-cc"], stdin=None, cwd=".", env={})
+    runner._t0 = time.monotonic()
     runner._launch_gate, runner._launch_status = 101, 102
     with pytest.raises(BrokenPipeError):
         runner.release_launch()

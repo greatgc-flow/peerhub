@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import sys
 import time
 from typing import Any, Callable, Iterable, cast
 
@@ -14,7 +15,7 @@ from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL, is_control_kind
 from peerhub.extensions.bridge_errors import InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError
-from peerhub.extensions.bridge_ledger import CycleResult
+from peerhub.extensions.bridge_ledger import CycleResult, arm_ask_reaper
 from peerhub.extensions.bridge_sessions import BridgeSessions
 from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
 from peerhub.extensions.usage_normalization import validate_provider_usage
@@ -283,7 +284,12 @@ class BridgeDelivery(BridgeSessions):
             self._on_stream_budget()
 
         def publish_launch(process: dict[str, Any]) -> None:
-            self._note(token, did, "launch_reserved", NOT_STARTED, invocation_no=invocation, **process)
+            if self.caller is not None and "deadline_monotonic" in process:
+                self._note(token, did, "launch_reserved", NOT_STARTED, invocation_no=invocation, **process)
+                arm_ask_reaper(self.claims.db_path, token, did, invocation, process, self.caller)
+            else:
+                self._note(token, did, "launch_reserved", NOT_STARTED, invocation_no=invocation,
+                           **{key: value for key, value in process.items() if key not in ("deadline_monotonic", "limit_seconds")})
             self._fire("bridge.after_launch_reserved")
 
         try:
@@ -292,8 +298,11 @@ class BridgeDelivery(BridgeSessions):
             self._late(token, did, "fenced_before_invoke", error=str(e))
             return CycleResult("fenced", rec.record_id, did, NOT_STARTED, session_generation=gen)
         try:
-            supervised = getattr(runtime, "deliver_supervised", None)
-            events = prepared_events
+            # A direct Windows Bridge without an ask caller has no detached deadline to arm.
+            supervised = (getattr(runtime, "deliver_supervised", None)
+                          if self.caller is not None or sys.platform != "win32" else None)
+            # Unsigned CLI billing needs only the binding above. The actual call uses the supervised path.
+            events = None if callable(supervised) and not getattr(runtime, "billing_signed", True) else prepared_events
             if events is None:
                 events = (cast("Iterable[RuntimeEvent]", supervised(ext, rec, catch_up, publish_launch)) if callable(supervised)
                           else runtime.deliver(ext, rec, catch_up))

@@ -13,14 +13,14 @@ ALLOWED: dict[str, set[str]] = {
     "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
             "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
-    "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
+    "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
     "bridge": {"bridge_claims", "bridge_delivery", "bridge_schema", "bridge_sessions", "catchup"},
     "bridge_delivery": {"ask_budgets", "billing_port", "bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger",
                         "bridge_sessions", "runtime_contract", "session_receipts", "usage_normalization"},
     "bridge_ledger": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_errors", "bridge_registry",
-                      "delivery_projections", "delivery_reads", "liveness", "schema_guard", "session_receipts"},
+                      "delivery_projections", "delivery_reads", "liveness", "process_tree", "schema_guard", "session_receipts", "win_job"},
     "bridge_schema": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_registry", "schema_guard"},
     "bridge_sessions": {"bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger", "bridge_registry",
                         "catchup", "runtime_contract", "session_receipts"},
@@ -45,7 +45,7 @@ ALLOWED: dict[str, set[str]] = {
     "monitor_sessions": {"adapters", "monitor_queries", "monitor_values", "session_receipts", "usage_normalization"},
     "monitor_values": {"adapters"},
     "caller": {"process_tree"},
-    "liveness": {"caller", "process_tree"},
+    "liveness": {"caller", "process_tree", "win_job"},
     "lead_sessions": {"monitor_queries", "monitor_values",  # the activity window and display cleaners (#376)
                       "process_tree"},  # the creation FILETIME reader (neutral)
     # Read-only current-profile inspection, canonical observation evaluation,

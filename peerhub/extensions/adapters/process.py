@@ -9,11 +9,13 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence, cast
 
 from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_POLL_SECONDS,
                                    NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
+from peerhub.extensions import win_job
 from peerhub.extensions.process_tree import kill_process_tree
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
@@ -36,6 +38,35 @@ _WAIT_FOR_LAUNCH = (
     "    sys.exit(126)\n"
 )
 
+# Keep the Linux session identity while any provider descendant remains in it.
+_LINUX_WAIT_FOR_LAUNCH = (
+    "import os, subprocess, sys, time\n"
+    "gate, status = map(int, sys.argv[1:3])\n"
+    "allowed = os.read(gate, 1) == b'1'\n"
+    "os.close(gate)\n"
+    "if not allowed: sys.exit(125)\n"
+    "try:\n"
+    "    child = subprocess.Popen(sys.argv[3:])\n"
+    "except OSError as exc:\n"
+    "    os.write(status, str(exc.strerror or exc).encode('utf-8', 'replace')[:1024])\n"
+    "    sys.exit(126)\n"
+    "os.close(status)\n"
+    "code = child.wait()\n"
+    "leader = os.getpid()\n"
+    "def has_members():\n"
+    "    for pid in os.listdir('/proc'):\n"
+    "        if not pid.isdecimal() or int(pid) == leader: continue\n"
+    "        try:\n"
+    "            with open('/proc/' + pid + '/stat', 'rb') as stat:\n"
+    "                fields = stat.read().rsplit(b')', 1)[1].split()\n"
+    "            if int(fields[3]) == leader and fields[0] not in (b'Z', b'X'): return True\n"
+    "        except (FileNotFoundError, ProcessLookupError, PermissionError):\n"
+    "            continue\n"
+    "    return False\n"
+    "while has_members(): time.sleep(0.05)\n"
+    "sys.exit(code)\n"
+)
+
 
 class SpawnFailure(OSError):
     """The OS rejected the launch, directly or through the supervised exec status pipe."""
@@ -43,6 +74,10 @@ class SpawnFailure(OSError):
 
 class WorkerStartFailure(RuntimeError):
     """A process was spawned but its I/O workers could not start."""
+
+
+class LaunchDeadlineExpired(TimeoutError):
+    """The total deadline expired before the launch handshake completed."""
 
 
 @dataclass(frozen=True)
@@ -177,6 +212,9 @@ class BoundedProcess:
         self._proc: subprocess.Popen[bytes] | None = None
         self._launch_gate: int | None = None
         self._launch_status: int | None = None
+        self._job: win_job.Job | None = None
+        self._gate_job_handle: int | None = None
+        self.job_name: str | None = None
         self._t0 = 0.0
         self._bufs: dict[str, _HeadTailBuffer] = {"out": _HeadTailBuffer(max_bytes), "err": _HeadTailBuffer(max_bytes)}
         self._aborted = threading.Event()
@@ -214,6 +252,36 @@ class BoundedProcess:
     def parser_failed(self) -> bool:
         return self._parser_failed
 
+    @property
+    def deadline(self) -> float:
+        return self._t0 + self._timeout_s
+
+    def _start_gated(self, gate: int, status: int) -> subprocess.Popen[bytes]:
+        if sys.platform == "win32":
+            import msvcrt
+
+            # Use the actual interpreter so the Job handle belongs to the gate,
+            # even when the caller's python.exe is a virtualenv redirector.
+            interpreter = getattr(sys, "_base_executable", sys.executable) or sys.executable
+            handles = [msvcrt.get_osfhandle(fd) for fd in (gate, status)]
+            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
+            try:
+                for handle in handles:
+                    os.set_handle_inheritable(handle, True)
+                return subprocess.Popen([interpreter, "-I", "-S", str(win_job.__file__),
+                                         *map(str, handles), *self._argv],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        cwd=self._cwd, env=self._env, startupinfo=startup, close_fds=True,
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
+            finally:
+                for handle in handles:
+                    os.set_handle_inheritable(handle, False)
+        gate_program = _LINUX_WAIT_FOR_LAUNCH if sys.platform.startswith("linux") else _WAIT_FOR_LAUNCH
+        return subprocess.Popen([sys.executable, "-I", "-S", "-c", gate_program,
+                                 str(gate), str(status), *self._argv],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=self._cwd, env=self._env, start_new_session=True, pass_fds=(gate, status))
+
     def start(self, *, suspended: bool = False) -> "BoundedProcess":
         check_argv(self._argv)
         self._t0 = time.monotonic()
@@ -224,11 +292,7 @@ class BoundedProcess:
                 try:
                     self._launch_status, write_status = os.pipe()
                     try:
-                        argv = [sys.executable, "-I", "-S", "-c", _WAIT_FOR_LAUNCH,
-                                str(read_gate), str(write_status), *self._argv]
-                        self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                                      cwd=self._cwd, env=self._env, start_new_session=True,
-                                                      pass_fds=(read_gate, write_status))
+                        self._proc = self._start_gated(read_gate, write_status)
                     finally:
                         os.close(write_status)
                 finally:
@@ -243,6 +307,11 @@ class BoundedProcess:
         p = self._proc
         workers: list[threading.Thread] = []
         try:
+            if suspended and sys.platform == "win32":
+                self.job_name = f"Local\\PeerHubAsk-{uuid.uuid4().hex}"
+                handle = int(getattr(p, "_handle"))
+                self._job = win_job.Job(handle, name=self.job_name)
+                self._gate_job_handle = self._job.duplicate_into(handle)
             # default bufsize=-1 => the pipes are io.BufferedReader (read1 available)
             out, err = cast(io.BufferedReader, p.stdout), cast(io.BufferedReader, p.stderr)
             out_thread = threading.Thread(target=self._pump, args=(out, "out"), daemon=True)
@@ -256,8 +325,9 @@ class BoundedProcess:
             for worker in workers:
                 worker.start()
         except Exception as e:
+            self.cancel_launch()
             self._termination_confirmed = False
-            killed = p.poll() is None and kill_process_tree(p)
+            killed = p.poll() is None and self._kill(p)
             if not killed and p.poll() is None:
                 try:
                     p.kill()
@@ -270,6 +340,7 @@ class BoundedProcess:
                 pass
             self._on_display = None
             self._display_queue.put_nowait(None)
+            self._close_job()
             for index, pipe in enumerate((p.stdout, p.stderr, p.stdin)):
                 if pipe is not None and (index >= len(workers) or not workers[index].is_alive()):
                     try:
@@ -283,12 +354,46 @@ class BoundedProcess:
         gate, status = self._launch_gate, self._launch_status
         assert gate is not None and status is not None
         try:
-            os.write(gate, b"1")
-            remaining = max(0.0, self._t0 + self._timeout_s - time.monotonic())
-            ready, _, _ = select.select([status], [], [], min(5.0, remaining))
-            if not ready:
-                raise TimeoutError("supervised launch did not confirm exec")
-            error = os.read(status, 1024)
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise LaunchDeadlineExpired("total deadline expired before launch approval")
+            approval = b"1" if self._gate_job_handle is None else str(self._gate_job_handle).encode("ascii")
+            os.write(gate, approval)
+            seconds = min(5.0, remaining)
+            if sys.platform == "win32":
+                # Windows select only accepts sockets. The reader owns its duplicated pipe.
+                result: queue.Queue[bytes | OSError] = queue.Queue()
+                reader = os.dup(status)
+
+                def read_status() -> None:
+                    try:
+                        result.put(os.read(reader, 1024))
+                    except OSError as exc:
+                        result.put(exc)
+                    finally:
+                        os.close(reader)
+
+                thread = threading.Thread(target=read_status, daemon=True)
+                try:
+                    thread.start()
+                except BaseException:
+                    os.close(reader)
+                    raise
+                try:
+                    error = result.get(timeout=seconds)
+                except queue.Empty as exc:
+                    if time.monotonic() >= self.deadline:
+                        raise LaunchDeadlineExpired("total deadline expired during launch approval") from exc
+                    raise TimeoutError("supervised launch did not confirm exec") from exc
+                if isinstance(error, OSError):
+                    raise error
+            else:
+                ready, _, _ = select.select([status], [], [], seconds)
+                if not ready:
+                    if time.monotonic() >= self.deadline:
+                        raise LaunchDeadlineExpired("total deadline expired during launch approval")
+                    raise TimeoutError("supervised launch did not confirm exec")
+                error = os.read(status, 1024)
             if error:
                 raise SpawnFailure(error.decode("utf-8", "replace"))
         finally:
@@ -301,6 +406,14 @@ class BoundedProcess:
             os.close(gate)
         if status is not None:
             os.close(status)
+
+    def _close_job(self) -> None:
+        if self._job is not None:
+            self._job.close()
+            self._job = None
+
+    def _kill(self, process: subprocess.Popen[bytes]) -> bool:
+        return self._job.terminate() if self._job is not None else kill_process_tree(process)
 
     def _drain_display(self) -> None:
         while True:
@@ -395,7 +508,7 @@ class BoundedProcess:
                 raise OSError("nothing running")
             # Even a racing zero exit must not become a successful delivery after cancellation.
             self._aborted.set()
-            killed = kill_process_tree(p)
+            killed = self._kill(p)
             try:
                 p.wait(timeout=10)
             except subprocess.TimeoutExpired as e:
@@ -419,7 +532,7 @@ class BoundedProcess:
                     # A parent that exited while a child survived cannot be confirmed.
                     self._termination_confirmed = False
                 else:
-                    killed = kill_process_tree(p)
+                    killed = self._kill(p)
                     try:
                         p.wait(timeout=10)
                         self._termination_confirmed = killed
@@ -453,7 +566,7 @@ class BoundedProcess:
                     # A parent that exited while a child survived cannot be confirmed.
                     self._termination_confirmed = False
                 else:
-                    killed = kill_process_tree(p)
+                    killed = self._kill(p)
                     wait_timeout = NATIVE_REAP_SECONDS if killed else 0.2
                     try:
                         p.wait(timeout=wait_timeout)
@@ -493,6 +606,7 @@ class BoundedProcess:
         stdout_truncated = self._bufs["out"].truncated
         stderr_truncated = self._bufs["err"].truncated
         truncated = stdout_truncated or stderr_truncated
+        self._close_job()
         return ProcessResult(pid=p.pid, returncode=p.returncode, stdout=out_bytes, stderr=err_bytes,
                              timed_out=timed_out, output_exceeded=truncated, output_truncated=truncated,
                              stdout_truncated=stdout_truncated,

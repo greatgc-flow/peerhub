@@ -1,8 +1,14 @@
-"""Win32 Job Objects for suspended quota probes."""
+"""Win32 Job Objects for quota probes and supervised asks."""
 
 from __future__ import annotations
 
 import ctypes
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
 from contextlib import suppress
 from ctypes import wintypes
 from typing import Callable
@@ -10,6 +16,7 @@ from typing import Callable
 CREATE_SUSPENDED = 0x00000004
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _JOB_TERMINATION_EXIT_CODE = 1
 
 
@@ -50,6 +57,19 @@ class _ExtendedLimitInformation(ctypes.Structure):
     ]
 
 
+class _AccountingInformation(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+
 class ProbeResumeError(OSError):
     """The probe could not be started safely."""
 
@@ -75,13 +95,24 @@ def resolve_resume_process() -> Callable[[int], None]:
 
 def _last_error(api: str) -> OSError:
     code: int = getattr(ctypes, "get_last_error")()
-    return OSError(f"{api} failed (WinError {code})")
+    return OSError(0, f"{api} failed (WinError {code})", None, code)
+
+
+def open_ask_job(name: str) -> Job | None:
+    if not re.fullmatch(r"Local\\PeerHubAsk-[0-9a-f]{32}", name):
+        raise ValueError("invalid ask Job Object name")
+    try:
+        return Job(name=name)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 2:  # ERROR_FILE_NOT_FOUND
+            raise
+        return None
 
 
 class Job:
-    """An unnamed, non-inheritable job assigned to an existing process handle."""
+    """A non-inheritable job assigned to an existing process handle."""
 
-    def __init__(self, process_handle: int) -> None:
+    def __init__(self, process_handle: int | None = None, *, name: str | None = None) -> None:
         kernel: ctypes.CDLL = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         create = kernel.CreateJobObjectW
         create.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
@@ -92,6 +123,7 @@ class Job:
         assign = kernel.AssignProcessToJobObject
         assign.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         assign.restype = wintypes.BOOL
+        self._kernel = kernel
         self._terminate = kernel.TerminateJobObject
         self._terminate.argtypes = [wintypes.HANDLE, wintypes.UINT]
         self._terminate.restype = wintypes.BOOL
@@ -99,21 +131,66 @@ class Job:
         self._close.argtypes = [wintypes.HANDLE]
         self._close.restype = wintypes.BOOL
 
-        handle: int | None = create(None, None)
+        if process_handle is None:
+            open_job = kernel.OpenJobObjectW
+            open_job.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+            open_job.restype = wintypes.HANDLE
+            handle: int | None = open_job(0x000C, False, name)  # JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE
+            if not handle:
+                raise _last_error("OpenJobObjectW")
+            self._handle = handle
+            return
+        handle = create(None, name)
         if not handle:
             raise _last_error("CreateJobObjectW")
         self._handle = handle
         try:
-            limits = _ExtendedLimitInformation()
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if not set_info(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)):
-                raise _last_error("SetInformationJobObject")
+            if name is not None:
+                if getattr(ctypes, "get_last_error")() == 183:  # ERROR_ALREADY_EXISTS
+                    raise _last_error("CreateJobObjectW")
+            else:
+                limits = _ExtendedLimitInformation()
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if not set_info(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)):
+                    raise _last_error("SetInformationJobObject")
             if not assign(handle, process_handle):
                 raise _last_error("AssignProcessToJobObject")
         except BaseException:
             with suppress(Exception):
                 self._close(handle)
             raise
+
+    def active(self) -> bool:
+        info = _AccountingInformation()
+        query = self._kernel.QueryInformationJobObject
+        query.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID]
+        query.restype = wintypes.BOOL
+        if not query(self._handle, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+            raise _last_error("QueryInformationJobObject")
+        return bool(info.ActiveProcesses)
+
+    def duplicate_into(self, process_handle: int) -> int:
+        """Give the launch gate a handle for as long as its provider tree remains."""
+        current = self._kernel.GetCurrentProcess
+        current.argtypes = []
+        current.restype = wintypes.HANDLE
+        duplicate = self._kernel.DuplicateHandle
+        duplicate.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE,
+                              ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        duplicate.restype = wintypes.BOOL
+        target = wintypes.HANDLE()
+        if not duplicate(current(), self._handle, process_handle, ctypes.byref(target), 0, False, 2):
+            raise _last_error("DuplicateHandle")
+        handle = target.value
+        if handle is None:
+            raise OSError("DuplicateHandle returned an empty job handle")
+        return handle
+
+    def terminate(self) -> bool:
+        return bool(self._terminate(self._handle, _JOB_TERMINATION_EXIT_CODE))
+
+    def close(self) -> None:
+        self._close(self._handle)
 
     def terminate_and_close(self) -> None:
         try:
@@ -122,3 +199,75 @@ class Job:
         finally:
             with suppress(Exception):
                 self._close(self._handle)
+
+
+def _job_has_provider_members(handle: int) -> bool:
+    """The gate can exit once only it and Windows' console host remain."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    query = kernel.QueryInformationJobObject
+    query.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID]
+    query.restype = wintypes.BOOL
+    open_process = kernel.OpenProcess
+    open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    open_process.restype = wintypes.HANDLE
+    image = kernel.QueryFullProcessImageNameW
+    image.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    image.restype = wintypes.BOOL
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    system_dir = ctypes.create_unicode_buffer(32768)
+    kernel.GetSystemDirectoryW(system_dir, len(system_dir))
+    console_host = os.path.normcase(os.path.join(system_dir.value, "conhost.exe"))
+    accounting = _AccountingInformation()
+    if not query(handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+        raise _last_error("QueryInformationJobObject")
+    if accounting.ActiveProcesses <= 1:
+        return False
+    members = ctypes.create_string_buffer(8 + ctypes.sizeof(ctypes.c_size_t) * accounting.ActiveProcesses)
+    if not query(handle, 3, members, len(members), None):  # JobObjectBasicProcessIdList
+        if ctypes.get_last_error() == 234:  # Job membership grew between the two reads.
+            return True
+        raise _last_error("QueryInformationJobObject")
+    _, count = struct.unpack_from("=II", members.raw)
+    for pid in struct.unpack_from(f"@{count}P", members.raw, 8):
+        if pid == os.getpid():
+            continue
+        process = open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            return True
+        try:
+            path = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(path))
+            if not image(process, 0, path, ctypes.byref(size)) or os.path.normcase(path.value) != console_host:
+                return True
+        finally:
+            close(process)
+    return False
+
+
+def _run_launch_gate() -> None:
+    import msvcrt
+
+    gate, status = (msvcrt.open_osfhandle(int(handle), os.O_BINARY) for handle in sys.argv[1:3])
+    for fd in (gate, status):
+        os.set_inheritable(fd, False)
+    with os.fdopen(gate, "rb", buffering=0) as pipe:
+        approval = pipe.read(32)
+    if not approval:
+        raise SystemExit(125)
+    try:
+        child = subprocess.Popen(sys.argv[3:], stdin=0, stdout=1, stderr=2, creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError as exc:
+        os.write(status, str(exc.strerror or exc).encode("utf-8", "replace")[:1024])
+        raise SystemExit(126) from None
+    finally:
+        os.close(status)
+    code = child.wait()
+    while _job_has_provider_members(int(approval)):
+        time.sleep(0.05)
+    raise SystemExit(code)
+
+
+if __name__ == "__main__":
+    _run_launch_gate()
