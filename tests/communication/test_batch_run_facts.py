@@ -74,6 +74,74 @@ def test_dry_run_reports_large_batches_and_active_counts_without_warnings(dry_ru
     assert lines[2 + count:] == [load_limits.format_load(sample)]
 
 
+def test_dry_run_reports_equal_configured_models_across_kinds(dry_run, monkeypatch, capsys):
+    model = "claude-sonnet-5-5"
+    bindings = {
+        "ca.effort": (model, None),
+        "cc.effort": (model, "medium"),
+        "cc.alias": (model, "high"),
+        "oa.standard": ("gpt-6-luna", None),
+        "cx.effort": ("gpt-6.2-sol", "medium"),
+    }
+
+    def target(kind, workspace, *, profile, writable):
+        configured_model, effort = bindings[profile]
+        resolved = "cc.effort" if profile == "cc.alias" else profile
+        return SimpleNamespace(session_binding=lambda: dict(profile=resolved, model=configured_model, effort=effort))
+
+    monkeypatch.setattr(ask, "build_ask_target", target)
+    monkeypatch.setattr(ask, "read_replay_counts", lambda *_: dict(settled=0, uncertain=0, pending=0, new=5))
+    argv = dry_run([
+        _task("r3", "ca", profile="ca.effort"),
+        _task("r1", "cc", profile="cc.effort"),
+        _task("api", "oa", profile="oa.standard"),
+        _task("r2", "cc", profile="cc.alias"),
+        _task("cli", "cx", profile="cx.effort"),
+    ])
+    assert main([*argv, "--dry-run", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["shared_configured_models"] == [{"model": model, "task_ids": ["r3", "r1", "r2"]}]
+    assert report["warnings"] == []
+    assert main([*argv, "--dry-run"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("shared configured model: ")] == [
+        "shared configured model: claude-sonnet-5-5 (r3, r1, r2)",
+    ]
+    assert lines[-4].startswith("    Timeout policy: ")
+    assert lines[-2:] == [batch.REPLAY_LINE.format(**report["replay"]), load_limits.format_load(report["load"])]
+
+
+@pytest.mark.parametrize(("second_kind", "models", "workspace_override"), [
+    ("ca", (None, ""), False),
+    ("ca", ("sonnet", "sonnet"), False),
+    ("ca", ("default", "default"), False),
+    ("ca", ("claude-sonnet-99-99", "claude-sonnet-99-99"), False),
+    ("ag", ("claude-sonnet-5-5", "claude-sonnet-5-5-medium"), False),
+    ("cc", ("claude-sonnet-5-5", "claude-sonnet-5-5"), False),
+    ("ca", ("claude-sonnet-5-5", "claude-opus-5-5"), True),
+], ids=["missing", "unversioned", "default-selector", "unknown", "suffix", "one-kind", "workspace-override"])
+def test_dry_run_skips_unknown_and_alias_only_model_matches(
+    dry_run, monkeypatch, capsys, second_kind, models, workspace_override,
+):
+    root = Path.cwd()
+    first_profile, second_profile = ("effort", "effort") if workspace_override else ("cc.alias1", f"{second_kind}.alias2")
+    first_workspace, second_workspace = (root / "tests", root / "peerhub") if workspace_override else (root, root)
+    bindings = {(str(first_workspace), first_profile): models[0], (str(second_workspace), second_profile): models[1]}
+
+    def target(kind, workspace, *, profile, writable):
+        return SimpleNamespace(session_binding=lambda: dict(profile=f"{kind}.effort", model=bindings[(workspace, profile)]))
+
+    monkeypatch.setattr(ask, "build_ask_target", target)
+    argv = dry_run([
+        _task("r1", "cc", profile=first_profile, workspace=str(first_workspace)),
+        _task("r2", second_kind, profile=second_profile, workspace=str(second_workspace)),
+    ])
+    assert main([*argv, "--dry-run", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["shared_configured_models"] == []
+    assert main([*argv, "--dry-run"]) == 0
+    assert "shared configured model:" not in capsys.readouterr().out
+
+
 def test_dry_run_displays_the_same_ownership_split_as_plan(dry_run, monkeypatch, capsys):
     argv = dry_run([_task("a", "cx")])
     counts = dict.fromkeys(load_limits.CALLER_RELATIONS, 1)
@@ -556,7 +624,7 @@ def test_batch_help_shows_a_valid_manifest_and_prompt_alternative(capsys, monkey
     tasks = batch.load_manifest("example.json", batch_id="help")
     from peerhub.extensions.ask import provider_traits
     batch.validate_tasks(tasks, kind_of=lambda peer: "cx", traits_of=provider_traits)  # the example's peer is a placeholder
-    assert set(row) == set(batch._KEYS) - {"prompt_file"}
+    assert set(row) == set(batch._KEYS) - {"prompt_file", "role_file"}
     assert "or prompt_file instead of prompt" in help_text.splitlines()
 
 

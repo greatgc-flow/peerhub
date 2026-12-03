@@ -735,6 +735,33 @@ def test_17g_unproven_quota_refusals_stay_uncertain(kit, bridge_h, case):
     assert _cycle(bridge_h, kit.replay(stdout, exit_code=3)).status == "uncertain"
 
 
+@pytest.mark.parametrize("fields", [
+    {"error": "unrelated failure", QUOTA_LINE: True},
+    {"error": "unrelated failure", "detail": {"message": QUOTA_LINE}},
+    {"error": "unrelated failure", "response": QUOTA_LINE},
+    {"error": {"message": QUOTA_LINE}},
+], ids=["metadata-key", "nested-detail", "response", "non-string-error"])
+def test_quota_metadata_cannot_ack_delivery(kit, bridge_h, fields):
+    stdout = _nd([_events()[0], _quota_step(1, "user_input"), _terminal("ERROR", **fields)])
+    result = _cycle(bridge_h, kit.replay(stdout, exit_code=3))
+    assert result.status == "uncertain"
+    assert result.detail.get("reason") != "quota_exhausted"
+    assert _provider_limit(_error(result)) is None
+    assert sql(bridge_h, "SELECT acked FROM bridge_deliveries WHERE delivery_id=?", (result.delivery_id,)) == [(0,)]
+
+
+def test_error_message_step_requires_no_work_proof(kit, bridge_h):
+    # Synthetic step shape. The recorded event's fields have yet to be verified.
+    terminal = _terminal("ERROR", error="Third-party quota reached. Resets in 1h4m55s.")
+    terminal["result"]["usage"] = {key: 0 for key in _events()[-1]["result"]["usage"]}
+    stdout = _nd([_events()[0], _quota_step(1, "user_input"), _quota_step(2, "error_message"), terminal])
+    assert terminal_result(stdout.encode())["validation"]["reason"] == "unknown_step_type"
+    result = _cycle(bridge_h, kit.replay(stdout, exit_code=3))
+    assert result.status == "uncertain"
+    assert _error(result).splitlines()[0] == "Individual quota reached (Resets in 1h4m55s)"
+    assert sql(bridge_h, "SELECT acked FROM bridge_deliveries WHERE delivery_id=?", (result.delivery_id,)) == [(0,)]
+
+
 @pytest.mark.parametrize(("phrase", "recorded"), [
     ("2026-11-15T00:00Z/PRIVATE_SENTINEL", None), ("2026-11-15T00:00Z/" + "PRIVATE-SENTINEL" * 3, None),
     ("2026-11-15T00:00Z", "2026-11-15T00:00Z"),
@@ -754,9 +781,10 @@ def test_17i_far_apart_step_indices_are_a_gap_without_a_large_allocation():
     assert quota_refusal_before_work(SimpleNamespace(stdout=stdout, stdout_truncated=False), Sanitizer()) is None
 
 
-def test_17c_success_with_nonzero_exit_never_claims_quota(kit, bridge_h):
-    result = _cycle(bridge_h, kit.replay(RECORDED, exit_code=1, stderr=Q_STDERR))
-    assert (result.status, _error(result)) == ("uncertain", f"ag stream SUCCESS but exited 1; stderr: {_flat_q()}")
+@pytest.mark.parametrize("exit_code", [1, 3])
+def test_17c_success_with_nonzero_exit_never_claims_quota(kit, bridge_h, exit_code):
+    result = _cycle(bridge_h, kit.replay(RECORDED, exit_code=exit_code, stderr=Q_STDERR))
+    assert (result.status, _error(result)) == ("uncertain", f"ag stream SUCCESS but exited {exit_code}; stderr: {_flat_q()}")
     assert _provider_limit(_error(result)) is None
 
 
@@ -946,11 +974,11 @@ def test_22_empty_string_response_is_passed_on(kit):
 
 # ---- 23: classifier boundaries
 
-def _result_line(detail) -> str:
-    return json.dumps({"event": "result", "result": {"conversation_id": CID, "status": "ERROR", "detail": detail}})
+def _result_line(error: str) -> str:
+    return json.dumps(_terminal("ERROR", error=error))
 
 
-def _nested(depth: int):
+def _nested(depth: int) -> object:
     node: object = QUOTA_LINE
     for _ in range(depth):
         node = {"inner": node}
@@ -964,8 +992,21 @@ def _nested(depth: int):
     "first line of the failure\n" + QUOTA_LINE,
     ["context", [QUOTA_LINE]],
 ], ids=["200th-string", "depth-40", "after-10k", "second-line", "in-list"])
-def test_23a_e_quota_anywhere_in_the_terminal_is_found(detail):
-    match = terminal_quota(_result_line(detail))
+def test_23a_e_quota_in_terminal_detail_is_ignored(detail):
+    assert terminal_quota(json.dumps(_terminal("ERROR", detail=detail))) is None
+
+
+def test_terminal_quota_requires_direct_error_string():
+    for fields in ({}, {"error": None}, {"error": False}, {"error": ""}, {"error": [QUOTA_LINE]},
+                   {"detail": {"pad": "x" * 10_000, "message": QUOTA_LINE}}):
+        terminal = _terminal("ERROR", **fields)
+        stdout = _nd([_events()[0], _quota_step(1, "user_input"), terminal])
+        assert ag.quota_refusal_before_work(_probe_result(stdout.encode(), returncode=3), Sanitizer()) is None
+        assert terminal_quota(json.dumps(terminal)) is None
+    assert terminal_quota(json.dumps(_terminal("SUCCESS", error=QUOTA_LINE))) is None
+
+    match = terminal_quota(_result_line("unrelated context, Resets in 2h\n" + QUOTA_LINE + "\n" +
+                                       "Third-party quota reached. Resets in 3h."))
     assert match is not None
     assert (match.reason, match.reset_time, match.reset_phrase, match.line) == (
         "quota_exhausted", "20h9m47s", "Resets in 20h9m47s", QUOTA_LINE)

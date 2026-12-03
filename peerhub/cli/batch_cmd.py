@@ -15,7 +15,7 @@ from peerhub.core.load_limits import load_warnings
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import parse_silence_seconds, parse_timeout_seconds, resolve_dispatch_kind
 from peerhub.cli.support import error_line, print_warnings
-from peerhub.core.peer_kinds import TASK_CLASSES
+from peerhub.core.peer_kinds import CLI_PEER_ALIASES, TASK_CLASSES
 from peerhub.core.store import classify_storage_error
 
 if TYPE_CHECKING:
@@ -93,7 +93,7 @@ def run_batch(args: argparse.Namespace) -> int:
 
     from peerhub.extensions import batch
     from peerhub.extensions.adapters.common import assemble_brief
-    from peerhub.extensions.adapters.profiles import DispatchConfigError
+    from peerhub.extensions.adapters.profiles import DispatchConfigError, packaged_profile_layer
     from peerhub.extensions.adapters.registry import SPECS
     from peerhub.extensions.ask import build_ask_target, open_ask_snapshot, provider_traits, read_batch_terminal, read_replay_counts
     from peerhub.extensions.dispatch_policy import DispatchExcluded, stale_pool_warning
@@ -148,6 +148,15 @@ def run_batch(args: argparse.Namespace) -> int:
         profiles: dict[str, str | None] = {}
         identities: dict[str, tuple[str, str]] = {}
         selected_profiles: set[tuple[str, str, str, Path]] = set()
+        eligible_models: set[str] = set()
+        model_seats: dict[str, dict[str, str]] = {}
+        if args.dry_run:
+            # The packaged CLI matrix supplies the concrete IDs recognized across adapters.
+            for name, entry in packaged_profile_layer()["profiles"].items():
+                model = entry.get("model")
+                if (name.partition(".")[0] in CLI_PEER_ALIASES and entry.get("selection_mode") == "pinned"
+                        and isinstance(model, str) and model):
+                    eligible_models.add(model)
         for index, task in enumerate(tasks):
             kind = cast(str, kinds[task.peer])
             workspace = task.workspace or Path.cwd()
@@ -158,8 +167,13 @@ def run_batch(args: argparse.Namespace) -> int:
                 tasks[index] = replace(task, timeout_policy=batch.task_timeouts(task, kind),
                                        silence_mode=getattr(provider_traits(kind), "silence_mode", None))
                 target = resolved_runtime(kind, str(workspace), task.profile, task.writable)
-                profile = target.session_binding()["profile"]
-                if not args.dry_run:
+                binding = target.session_binding()
+                profile = binding["profile"]
+                if args.dry_run:
+                    model = binding.get("model")
+                    if isinstance(model, str) and model in eligible_models:
+                        model_seats.setdefault(model, {})[task.task_id] = kind
+                else:
                     identities[task.task_id] = (target.binding(), target.fingerprint())
                 profiles[task.task_id] = profile
                 if profile:
@@ -191,9 +205,14 @@ def run_batch(args: argparse.Namespace) -> int:
                 if task.task_class is not None:
                     rows[-1]["class"] = task.task_class
             replay = read_replay_counts(Path(db), ((row["stream"], row["peer"], row["request_id"]) for row in rows))
+            shared_configured_models = [
+                {"model": model, "task_ids": list(seats)}
+                for model, seats in sorted(model_seats.items())
+                if len(set(seats.values())) > 1
+            ]
             if args.json:
                 dry_report: dict[str, Any] = dict(dry_run=True, batch_id=args.batch_id, max_parallel=max_parallel,
-                                                  tasks=rows, load=load)
+                                                  tasks=rows, load=load, shared_configured_models=shared_configured_models)
                 if replay is not None:
                     dry_report["replay"] = replay
                 dry_report["warnings"] = warnings
@@ -205,6 +224,8 @@ def run_batch(args: argparse.Namespace) -> int:
                     print(f"{row['task_id']} {row['peer']} {row['stream']} {row['request_id']} {row['writable']} "
                           f"{row['profile_display']} {row['workspace']}")
                     print(f"    {format_timeout_policy(row['timeout_policy'])}")
+                for match in shared_configured_models:
+                    print(f"shared configured model: {match['model']} ({', '.join(match['task_ids'])})")
                 if replay is not None:
                     print(batch.REPLAY_LINE.format(**replay))
                 print(format_load(load))

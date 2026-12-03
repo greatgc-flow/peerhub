@@ -516,25 +516,19 @@ class QuotaMatch(NamedTuple):
 
 
 def terminal_quota(terminal_line: str) -> QuotaMatch | None:
-    """First quota or usage-limit line among every string (keys and values) of one validated terminal event.
+    """First quota or usage-limit line in the direct error string of a validated terminal event.
 
     Full lines are classified before anything is shortened; the reset and its phrase come from the same match.
     """
-    stack: list[object] = [json.loads(terminal_line)]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, str):
-            for line in node.splitlines():
-                refusal = common.classify_refusal_text(line)
-                if refusal is not None and refusal["reason"] in ("quota_exhausted", "usage_limit"):
-                    m = common.reset_match(line)
-                    return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, line)
-        elif isinstance(node, dict):
-            for key, value in reversed(list(cast(dict[str, Any], node).items())):
-                stack.append(value)
-                stack.append(key)
-        elif isinstance(node, list):
-            stack.extend(reversed(cast(list[Any], node)))
+    result = json.loads(terminal_line)["result"]
+    error = result.get("error")
+    if result["status"] == "SUCCESS" or not isinstance(error, str):
+        return None
+    for line in error.splitlines():
+        refusal = common.classify_refusal_text(line)
+        if refusal is not None and refusal["reason"] in ("quota_exhausted", "usage_limit"):
+            m = common.reset_match(line)
+            return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, line)
     return None
 
 
@@ -579,8 +573,8 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     The stream transport reports tool steps, so a validated stream (framing, every step known and finished) whose
     streamed steps are contiguous and include no `tool` proves that no tool ran: the delivery settles as
     NOT_EXECUTED like a cx or cc refusal. Steps before the first streamed one are not streamed by agy (the turn's
-    input, earlier turns); a gap between streamed steps could hide a tool, so it stays uncertain. The limit must
-    come from the terminal's error fields, never from `response`. Anything else stays uncertain.
+    input, earlier turns); a gap between streamed steps could hide a tool, so it stays uncertain. Quota evidence
+    comes from the terminal's direct error string or the first nonblank stderr line.
     """
     if res.stdout_truncated:
         return None
@@ -596,9 +590,7 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     indices = [step["step_index"] for step in steps]
     if any(step["step_type"] == "tool" for step in steps) or any(b != a + 1 for a, b in zip(indices, indices[1:])):
         return None
-    terminal = json.loads(term["terminal_line"])
-    errors = {key: value for key, value in cast(dict[str, Any], terminal["result"]).items() if key != "response"}
-    match = terminal_quota(json.dumps({**terminal, "result": errors})) or stderr_quota(res.stderr)
+    match = terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
     return None if match is None else _quota_refusal(match, san)
 
 
@@ -662,9 +654,9 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
     """Decide an exited ag stream delivery (design v4 §3.5 rows 4-12, decision D of #369).
 
     Returns the flat stdout of a delivered SUCCESS and the validator's telemetry verdict (None when complete).
-    Only a terminal event with no terminal observed (`absent`) and a non-zero exit reaches stderr classification.
-    Every other failure line starts with `ag stream` or `ag stdin` and carries stderr flattened to one line,
-    so no anchored limit pattern can match it. A non-string SUCCESS response is `invalid` (row 5).
+    A non-success terminal uses the direct error string or first nonblank stderr line for quota diagnostics.
+    With no terminal and a nonzero exit, the failure includes the stderr excerpt. Other stream and stdin
+    failures carry stderr flattened to one line. A non-string SUCCESS response is `invalid` (row 5).
     """
     rc = res.returncode
     flat = " ".join(common.provider_excerpt(res.stderr, san).split())

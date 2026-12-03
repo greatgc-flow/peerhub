@@ -38,6 +38,8 @@ they do not claim new validation or publication evidence.
 - Document the supervised handoff for additions to a busy writable lane (#552).
 - Add `diag health --stream ID --touches PATHS` to show dirty-file overlap in the active ask workspace (#552).
 - Show one refresh instruction in expanded monitor frames, with all affected peers and their quota reasons retained (#557).
+- Use only the direct Antigravity stream `result.error` string as terminal quota evidence (#504).
+- Show exact packaged configured-model matches across adapter kinds in batch dry-run text and JSON (#551).
 - Hosted publish dry runs read draft release metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.
 - Release path (#562): a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`).
 - Candidate CI runs eight deterministic Windows shards per cell from committed JUnit weights (`tools.ci_platform shard-weights`), a Python 3.14 inventory job and a union check against independent collection; release PRs with a current freeze take a light exact-head route, and a main push reuses verified candidate evidence instead of rerunning the matrix.
