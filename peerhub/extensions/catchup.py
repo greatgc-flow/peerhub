@@ -16,7 +16,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator
 
-from peerhub.extensions.runtime_contract import reply_record_omission
+from peerhub._reply_completeness import projected_reply_omission
 
 _Entry = tuple[Any, int, int]  # (record, bytes, tokens)
 
@@ -49,7 +49,7 @@ class CatchUpBudget:
 
 
 def item_json(record: Any) -> str:
-    body = reply_record_omission(record.kind, getattr(record, "metadata", {})).get("body", record.body)
+    body = projected_reply_omission(record).get("body", record.body)
     return json.dumps({"position": record.position, "record_id": record.record_id, "author_peer_id": record.author_peer_id,
                        "kind": record.kind, "body": body}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -118,7 +118,7 @@ def project_catch_up(records: Iterable[Any], budget: CatchUpBudget, *, after_pos
         if r.position <= after_position and not is_pin:
             continue
         candidates += 1
-        if omission := reply_record_omission(r.kind, getattr(r, "metadata", {})):
+        if omission := projected_reply_omission(r):
             r = r.model_copy(update={"body": omission["body"]})
         item = item_json(r)
         b, t = len(item.encode("utf-8")), (est(item) if est is not None else 0)
@@ -177,7 +177,7 @@ def build_catch_up(store: Any, stream_id: str, budget: CatchUpBudget, *, after_p
     def pages() -> Iterator[Any]:
         cursor = 0 if pin is not None else after_position  # pinned Records may sit at/below the cursor
         while True:
-            batch = store.read_records(stream_id, cursor, page)
+            batch = store.read_records(stream_id, cursor, page, project_replies=True)
             if not batch:
                 return
             for r in batch:

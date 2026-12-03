@@ -1,8 +1,10 @@
 """Regressions for ambiguous capture and independently settled worker lifecycle."""
 import io
 import json
+import sqlite3
 import subprocess
 import threading
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -83,7 +85,7 @@ def test_worker_reply_is_bound_to_scheduled_task(tmp_path, monkeypatch, bad):
     assert "response" not in row and receipt["response_record_id"] is None
 
 
-@pytest.mark.parametrize("kind", ["read_error", "overflow"])
+@pytest.mark.parametrize("kind", ["stdout_read_error", "stderr_read_error", "overflow"])
 @pytest.mark.parametrize("recover", [False, True])
 def test_bad_worker_pipe_discards_entire_envelope(tmp_path, monkeypatch, kind, recover):
     stream, request = batch.derive_ids("audit", "task")
@@ -98,8 +100,10 @@ def test_bad_worker_pipe_discards_entire_envelope(tmp_path, monkeypatch, kind, r
             return data
 
     cap = len(prefix) + 10
-    stdout = BrokenPipe(prefix) if kind == "read_error" else io.BytesIO(prefix + b" " * 10 + b"contradiction")
-    worker = SimpleNamespace(poll=lambda: 0, returncode=0, stdout=stdout, stderr=io.BytesIO())
+    stdout = (BrokenPipe(prefix) if kind == "stdout_read_error" else
+              io.BytesIO(prefix + (b" " * 10 + b"contradiction" if kind == "overflow" else b"")))
+    stderr = BrokenPipe() if kind == "stderr_read_error" else io.BytesIO()
+    worker = SimpleNamespace(poll=lambda: 0, returncode=0, stdout=stdout, stderr=stderr)
     monkeypatch.setattr(batch.subprocess, "Popen", lambda *a, **kw: worker)
     monkeypatch.setattr(batch, "STDOUT_CAP", cap)
     task = batch.Task("task", "cx", "brief", None, None, False, 30)
@@ -107,8 +111,9 @@ def test_bad_worker_pipe_discards_entire_envelope(tmp_path, monkeypatch, kind, r
                              argv_builder=lambda *a, **kw: ["fake"], responses=True,
                              read_terminal=lambda *_: durable if recover else None, resource_reader=ResourceSample)
     row, = report["tasks"]
-    assert row.get("response") == (ANSWER if recover else None)
-    assert batch.exit_code(report) == int(not recover)
+    settled = recover and kind == "overflow"
+    assert row.get("response") == (ANSWER if settled else None)
+    assert batch.exit_code(report) == int(not settled)
 
 
 @pytest.mark.parametrize("line,inspect", [("### [SAFETY](#safety)\nMissing tests.", True),
@@ -154,7 +159,7 @@ def test_cx_retains_item_phase_and_completion_identity(cap, case):
 
 @pytest.mark.parametrize("later", ["assistant", "error", "session", "stop", "telemetry", "none"])
 def test_cc_result_proof_requires_current_success(later):
-    result = dict(type="result", is_error=False, result="answer", session_id="s")
+    result = dict(type="result", is_error=False, result="answer", session_id="s", usage={"output_tokens": 2})
     events = [{"type": "assistant", "message": {"content": [{"type": "tool_use"}]}, "session_id": "s"}, result]
     if later == "stop":
         result["stop_reason"] = "max_tokens"
@@ -167,6 +172,7 @@ def test_cc_result_proof_requires_current_success(later):
     parser.close()
     assert parser.parse() == "answer"
     assert parser.answer_loss is (later not in ("none", "telemetry"))
+    assert parser.parse_usage() == ({"output_tokens": 2} if later in ("none", "telemetry", "stop") else None)
 
 
 @pytest.mark.parametrize("failed", ["out", "err"])
@@ -308,15 +314,19 @@ def test_provider_exit_observed_in_last_wait_is_not_timeout(monkeypatch):
     assert not runner.wait().timed_out
 
 
-def test_ask_receipt_keeps_provider_timeout_confirmation(monkeypatch, capsys):
+@pytest.mark.parametrize("attribution", ["confirmed", "unknown"])
+def test_ask_receipt_keeps_provider_timeout_confirmation(monkeypatch, capsys, attribution):
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_module
 
-    event = dict(kind="silence", limit_seconds=12, termination_confirmed=False)
+    event = dict(kind="silence", limit_seconds=12, termination_confirmed=False, signal_attribution=attribution)
     monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: dict(status="uncertain", timeout_event=event))
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--json"]) == 1
+    diagnostic = json.loads(capsys.readouterr().out)
     assert main(["--db", "unused.db", "ask", "cx", "brief", "--receipt-only"]) == 1
     row, = json.loads(capsys.readouterr().out)["rows"]
-    assert row["reason"] == "timeout_silence" and row["timeout_event"] == event and row["inspect"]
+    assert row["reason"] == "timeout_silence" and row["timeout_event"] == diagnostic["timeout_event"] == event
+    assert row["inspect"]
 
 
 def test_batch_recovers_account_bound_reply_only_in_original_generation(tmp_path, monkeypatch, capsys):
@@ -358,7 +368,9 @@ def test_batch_recovers_account_bound_reply_only_in_original_generation(tmp_path
     assert ask_module.read_batch_terminal(db, "seat", stream, request, "brief", None, f"scope:{binding.slot_id}", "F1") is None
 
 
-def test_worker_open_stdout_does_not_recover_active_tree(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pipe", ["stdout", "stderr"])
+@pytest.mark.parametrize("live", [False, True])
+def test_worker_open_pipe_does_not_recover_active_tree(tmp_path, monkeypatch, pipe, live):
     stream, request = batch.derive_ids("audit", "task")
     result = envelope("cx", stream, request)
     release = threading.Event()
@@ -370,17 +382,248 @@ def test_worker_open_stdout_does_not_recover_active_tree(tmp_path, monkeypatch):
                 release.wait(15)
             return data
 
-    worker = SimpleNamespace(poll=lambda: 0, returncode=0, stdout=OpenPipe(json.dumps(result).encode()), stderr=io.BytesIO())
+    capture = json.dumps(result).encode() if live else b""
+    worker = SimpleNamespace(poll=lambda: 0, returncode=0,
+                             stdout=(OpenPipe if pipe == "stdout" else io.BytesIO)(capture),
+                             stderr=(OpenPipe if pipe == "stderr" else io.BytesIO)())
     monkeypatch.setattr(batch.subprocess, "Popen", lambda *a, **kw: worker)
     task = batch.Task("task", "cx", "brief", None, None, False, 30)
     try:
         report = batch.run_batch([task], batch_id="audit", max_parallel=1, db=str(tmp_path / "core.db"),
                                  argv_builder=lambda *a, **kw: ["fake"], responses=True,
-                                 read_terminal=lambda *_: pytest.fail("inherited stdout is still open"), resource_reader=ResourceSample)
+                                 read_terminal=lambda *_: pytest.fail("inherited worker pipe is still open"), resource_reader=ResourceSample)
     finally:
         release.set()
     row, = report["tasks"]
-    assert row["reason"] == "stdout_open" and "response" not in row
+    assert row["status"] == "UNCERTAIN" and row["reason"] == f"{pipe}_open" and "response" not in row
+    assert batch.exit_code(report) == 1
+    receipt, = json.loads(batch.format_receipt([row], batch_id="audit"))["rows"]
+    assert receipt["inspect"] and receipt["verdict"] is None and receipt["reason"] == f"{pipe}_open"
+
+
+@pytest.mark.parametrize("with_parent", [False, True])
+def test_cc_child_result_cannot_supply_parent_evidence(with_parent):
+    from peerhub.extensions.adapters.cc import CcSpec
+    from peerhub.extensions.adapters.live_output import LiveOutput
+    from peerhub.extensions.adapters.telemetry import parse_provider_usage
+
+    parent = dict(type="result", is_error=False, result="parent", session_id="main", usage={"output_tokens": 2})
+    child = dict(parent, result="child", session_id="child", usage={"output_tokens": 999}, parent_tool_use_id="tool")
+    events = [dict(type="system", subtype="init", session_id="main"), *([parent] if with_parent else []), child]
+    raw = "\n".join(map(json.dumps, events))
+    spec = CcSpec()
+    parser = IncrementalEventParser("cc", max_bytes=96, spec=spec)
+    parser.feed(raw.encode())
+    parser.close()
+    shown = []
+
+    def show(message):
+        shown.append(message)
+        return True
+
+    LiveOutput("cc", False, 1024, show, lambda: None).feed((raw + "\n").encode())
+    usage = parse_provider_usage("cc", raw)
+    if with_parent:
+        assert parser.parse() == spec.parse(raw) == "parent"
+        assert parser.parse_session_id() == spec.parse_session_id(raw) == "main"
+        assert parser.parse_usage() == spec.parse_usage(raw) == {"output_tokens": 2}
+        assert shown == ["parent"] and usage["reported"] == {"output_tokens": 2}
+    else:
+        with pytest.raises(ValueError):
+            parser.parse()
+        with pytest.raises(ValueError):
+            spec.parse(raw)
+        assert not parser.has_success
+        assert parser.parse_session_id() is spec.parse_session_id(raw) is None
+        assert parser.parse_usage() is spec.parse_usage(raw) is None
+        assert shown == [] and usage["coverage"]["reason"] == "missing_terminal"
+
+
+@pytest.mark.parametrize("foreign", ["item", "terminal"])
+def test_cx_foreign_turn_cannot_supply_reply_or_usage(foreign):
+    from peerhub.extensions.adapters.cx import CxSpec
+    from peerhub.extensions.adapters.telemetry import parse_provider_usage
+
+    item = dict(type="agent_message", id="item-1", phase="final_answer", text="answer",
+                turn_id="foreign" if foreign == "item" else "main")
+    raw = "\n".join(map(json.dumps, [
+        dict(type="thread.started", thread_id="s"),
+        dict(type="turn.started", turn_id="main"),
+        dict(type="item.completed", item=item),
+        dict(type="turn.completed", turn_id="foreign" if foreign == "terminal" else "main", usage={"output_tokens": 999}),
+    ]))
+    spec = CxSpec()
+    parser = IncrementalEventParser("cx", max_bytes=96, spec=spec)
+    parser.feed(raw.encode())
+    parser.close()
+    with pytest.raises(ValueError, match="conflicting"):
+        parser.parse()
+    with pytest.raises(ValueError, match="conflicting"):
+        spec.parse(raw)
+    assert not parser.has_success and parser.answer_loss
+    assert parser.parse_session_id() is spec.parse_session_id(raw) is None
+    assert parser.parse_usage() is spec.parse_usage(raw) is None
+    assert parse_provider_usage("cx", raw)["coverage"]["reason"] == "session_mismatch"
+
+
+def test_ag_conflicting_conversation_cannot_supply_terminal_evidence():
+    from peerhub.extensions.adapters.ag import AgSpec, parse_ag_stream_json, terminal_result
+
+    result = {"status": "SUCCESS", "conversation_id": "main", "response": "answer", "usage": {"output_tokens": 999}}
+    raw = "\n".join(map(json.dumps, [
+        dict(event="init", conversation_id="main"), dict(event="result", conversation_id="foreign", result=result),
+    ]))
+    assert terminal_result(raw.encode())["reason"] == "session_mismatch"
+    assert parse_ag_stream_json(raw)["reason"] == "session_mismatch"
+    ambiguous = '{"conversation_id":"main","conversation_id":"foreign","response":"answer","usage":{"output_tokens":999}}'
+    spec = AgSpec()
+    parser = IncrementalEventParser("ag", max_bytes=24, spec=spec)
+    parser.feed(ambiguous.encode())
+    parser.close()
+    with pytest.raises(ValueError):
+        spec.parse(ambiguous)
+    with pytest.raises(ValueError):
+        parser.parse()
+    assert spec.parse_session_id(ambiguous) is parser.parse_session_id() is None
+    assert spec.parse_usage(ambiguous) is parser.parse_usage() is None
+
+
+@pytest.mark.parametrize("termination", [False, None, "unknown"])
+def test_unresolved_timeout_blocks_ask_batch_and_receipt(monkeypatch, capsys, tmp_path, termination):
+    from peerhub.cli.app import main
+    from peerhub.extensions import ask as ask_module
+
+    result = {**envelope("cx", "s", "r"), "class": "review",
+              "timeout_event": dict(kind="total", limit_seconds=12, termination_confirmed=termination)}
+    assert batch.classify_worker(0, json.dumps(result)) == ("UNCERTAIN", "timeout_total")
+    receipt, = json.loads(batch.format_receipt([result]))["rows"]
+    assert receipt["inspect"] and receipt["verdict"] is None and receipt["status"] == "uncertain"
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: result.copy())
+    path = tmp_path / "answer.txt"
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--json", "--response-out", str(path)]) == 1
+    diagnostic = json.loads(capsys.readouterr().out)
+    assert diagnostic["status"] == "uncertain" and diagnostic["response"] is None and not path.exists()
+
+
+def test_unresolved_terminal_callback_cannot_materialize_reply(bridge_h):
+    from peerhub.extensions.bridge_errors import InvalidTerminalResultError
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    bseed(bridge_h)
+    result = {**envelope("cx", "s", "r"), "reason": "stderr_open"}
+    runtime = FakeRuntimeTarget().script_deliver(("started", "one"), ("terminal", result))
+    assert bridge_h.delivery_cycle("b", "s", runtime).status == "uncertain"
+    token = bridge_h.acquire_claim("b", "s", bridge_h.bridge.owner_id)
+    with pytest.raises(InvalidTerminalResultError, match="stderr_open"):
+        bridge_h.finalize_terminal(token, result)
+    with pytest.raises(InvalidTerminalResultError, match="unresolved runtime evidence"):
+        bridge_h.finalize_terminal(token, envelope("cx", "s", "r"))
+    assert all(record.kind != "response" for record in bridge_h.store.read_records("s"))
+
+
+def test_late_legacy_callback_is_audit_evidence_only(bridge_h):
+    from peerhub.extensions.ask import _read_delivery_result
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    bseed(bridge_h)
+    runtime = FakeRuntimeTarget().script_deliver(("started", "e1"), ("disconnect",))
+    result = bridge_h.delivery_cycle("b", "s", runtime)
+    assert result.status == "uncertain"
+    token = bridge_h.acquire_claim("b", "s", bridge_h.bridge.owner_id)
+    assert bridge_h.finalize_terminal(token, {"response": "late historical bytes"}).outcome == "first"
+    assert bridge_h.store.read_records("s")[-1].body == "late historical bytes"
+    with bridge_h.cs.snapshot() as conn:
+        row = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result.delivery_id,)).fetchone()
+        projected = _read_delivery_result(conn, row)
+    assert projected["response"] is None and projected["status"] == "uncertain"
+    receipt, = json.loads(batch.format_receipt([projected]))["rows"]
+    assert receipt["inspect"] and receipt["reason"] == "uncertain"
+
+
+@pytest.mark.parametrize("reader", ["record", "mcp-tool", "mcp-resource", "catch-up", "fresh", "chain", "allocated", "search"])
+def test_unlinked_record_is_omitted_by_reply_readers(bridge_h, tmp_path, capsys, reader):
+    from peerhub.cli.app import main
+    from peerhub.extensions.catchup import CatchUpBudget, build_catch_up
+    from peerhub.extensions.mcp import MCPServer
+    from peerhub.extensions.search import SearchIndex
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    bseed(bridge_h)
+    private = "materializationcanary"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "e1"), ("terminal", {"response": private}))
+    result = bridge_h.delivery_cycle("b", "s", runtime)
+    rid = result.response_record_id
+    assert rid
+    if reader == "allocated":
+        token = bridge_h.acquire_claim("a", "s", bridge_h.bridge.owner_id)
+        reply = next(r for r in bridge_h.store.read_records("s") if r.record_id == rid)
+        bridge_h.bridge.begin_attempt(token, reply)
+    if reader == "search":
+        search = SearchIndex(tmp_path / "search.db")
+        search.rebuild_from_sources(bridge_h.store)
+        assert [hit.doc_id for hit in search.search(private)] == [rid]
+    with closing(sqlite3.connect(bridge_h.db_path)) as conn, conn:
+        conn.execute("UPDATE bridge_deliveries SET response_record_id=NULL WHERE delivery_id=?", (result.delivery_id,))
+    if reader in ("chain", "allocated"):
+        chained = FakeRuntimeTarget()
+        bridge_h.delivery_cycle("a", "s", chained)
+        assert not chained.count("deliver")
+        return
+    if reader == "search":
+        assert not SearchIndex(tmp_path / "search.db").search(private)
+        search.rebuild_from_sources(bridge_h.store)
+        assert not search.search(private)
+        return
+    if reader in ("catch-up", "fresh"):
+        projected = (build_catch_up(bridge_h.store, "s", CatchUpBudget()) if reader == "catch-up"
+                     else bridge_h.bridge._fresh_history("b", "s", 100))
+        assert private not in projected.payload()
+        assert next(r for r in projected.records if r.record_id == rid).body == "[Incomplete reply omitted]"
+        return
+    if reader == "record":
+        assert main(["--db", str(bridge_h.db_path), "record", "read", "--stream", "s", "--json"]) == 0
+        records = json.loads(capsys.readouterr().out)
+    elif reader == "mcp-tool":
+        records = MCPServer(bridge_h.store)._call_tool({
+            "name": "peerhub_get_stream_slice", "arguments": {"stream_id": "s"},
+        })["records"]
+    else:
+        records = json.loads(MCPServer(bridge_h.store)._read_resource({"uri": "peerhub://stream/s"})["contents"][0]["text"])
+    reply = next(r for r in records if r["record_id"] == rid)
+    assert reply["body"] == "[Incomplete reply omitted]" and reply["reply_verification"] == "incomplete"
+
+
+def test_exact_replay_with_previous_proof_stays_unverified(tmp_path):
+    from peerhub.extensions.ask import ask
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    db = tmp_path / "core.db"
+    previous = {"response": "historical text", "reply_complete": True, "reply_completeness_version": 3}
+    runtime = FakeRuntimeTarget().script_deliver(("started", "e1"), ("terminal", previous))
+    ask(db, "cx", "brief", request_id="history", runtime=runtime)
+    replay_runtime = FakeRuntimeTarget()
+    replay = ask(db, "cx", "brief", request_id="history", runtime=replay_runtime)
+    assert replay["response"] == "historical text" and replay["reply_verification"] == "unverified"
+    assert not replay_runtime.count("deliver")
+
+
+def test_detached_record_cannot_supply_prompt_text(bridge_h):
+    from peerhub.extensions.adapters.common import render_prompt
+    from peerhub.extensions.catchup import CatchUpBudget, project_catch_up
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    bseed(bridge_h)
+    bridge_h.delivery_cycle("b", "s", FakeRuntimeTarget())
+    raw = bridge_h.store.read_records("s")[-1]
+    projected = bridge_h.store.read_records("s", project_replies=True)[-1]
+    assert raw.body == projected.body == "ok"
+    assert render_prompt(raw, []) == "[Incomplete reply omitted]"
+    assert render_prompt(projected, []) == "ok"
+    assert project_catch_up([raw], CatchUpBudget()).records[0].body == "[Incomplete reply omitted]"
 
 
 def test_descendant_permission_denial_is_not_process_absence(monkeypatch):

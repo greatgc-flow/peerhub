@@ -49,6 +49,9 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Require both batch worker pipes to close before accepting a reply. Carry unresolved lifecycle reasons and timeout signal attribution into receipts.
+- Scope terminal replies, sessions and usage to the requested provider turn. Earlier reply proofs remain available as unverified historical replies.
+- Verify the exact materialized reply before showing it in monitor, record and catch-up views, counting it in profile statistics, using it in a chain, or matching its text in search.
 - Preserve batch termination uncertainty and bounded timeout receipts. Recover only attributed worker outcomes, keep committed failures, and preserve query-file bytes and account lineage during recovery.
 - Resolve CX phase and completion by item ID, reject stale or cut provider results, and require intact provider output pipes and validated answer blocks.
 - Bind replay proof to the exact response record and preserve historical reply access after interrupted materialization.

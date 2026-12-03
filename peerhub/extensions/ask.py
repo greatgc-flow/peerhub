@@ -26,6 +26,9 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX as _ASK_KEY_PREFIX
 from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, reap_dead_asks
 from peerhub.extensions.bridge_sessions import normalize_session_selector
+from peerhub._reply_completeness import (
+    linked_reply_proof_sql, reply_link_sql, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
+)
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, REPLY_OMISSION, PrespawnError, RuntimeTarget, reply_verification
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
@@ -135,6 +138,10 @@ def read_replay_counts(db: Path, requests: Iterable[tuple[str, str, str]]) -> di
 
 
 def _mark_reply_verification(result: dict[str, Any]) -> None:
+    if reason := unresolved_reply_lifecycle(result):
+        if result.get("certainty") == "TERMINAL":
+            result.update(status="uncertain", reason=reason, response=None, response_record_id=None, reply_complete=False)
+            result.pop("response_position", None)
     if result.get("certainty") != "TERMINAL":
         return
     state = reply_verification(result)
@@ -168,19 +175,15 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                     "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options"):
             if key in data:
                 result[key] = data[key]
-    row = (conn.execute("SELECT body_json,metadata_json,position,kind,author_peer_id,reply_to FROM records "
-                        "WHERE record_id=? AND stream_id=?", (delivery["response_record_id"], delivery["stream_id"])).fetchone()
+    row = (conn.execute(f"SELECT r.metadata_json,r.position,{linked_reply_proof_sql('d', 'r')} FROM records r "
+                        f"JOIN bridge_deliveries d ON {reply_link_sql('d', 'r')} WHERE d.delivery_id=? AND r.record_id=?",
+                        (delivery["delivery_id"], delivery["response_record_id"])).fetchone()
            if delivery["response_record_id"] is not None else None)
-    metadata = _evidence_detail(row[1]) if row is not None else {}
-    linked = (row is not None and tuple(row)[3:] == ("response", delivery["peer_id"], delivery["record_id"])
-              and metadata.get("delivery_id") == delivery["delivery_id"] and metadata.get("execution_id") == delivery["execution_id"]
-              and json.loads(row[0]) == stored.get("response"))
-    if linked and row is not None:
-        record_state = reply_verification(metadata)
-        state = reply_verification(stored)
-        if record_state == "incomplete" or (state == "complete" and record_state != "complete"):
+    if row is not None:
+        metadata = _evidence_detail(row[0])
+        if row[2] == "incomplete":
             result["reply_complete"] = False
-        result["response_position"] = row[2]
+        result["response_position"] = row[1]
         # Provider usage stays distinct from session context occupancy; metadata carries its scope.
         result.pop("usage", None)
         for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions"):
@@ -192,8 +195,11 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
         result["empty_response"] = True
         result["task_effects"] = "unverified"
     _mark_denied_empty(result, peer_id, kind)
-    _mark_reply_verification(result)
     result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
+    if (delivery["certainty"] == "TERMINAL" and not unresolved_reply_lifecycle(result)
+            and conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (delivery["delivery_id"],)).fetchone()[0]):
+        result["reason"] = "uncertain"
+    _mark_reply_verification(result)
     return result
 
 
@@ -1005,7 +1011,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 delivered = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result["delivery_id"],)).fetchone()
                 if delivered is not None and delivered["acked"] and delivered["result_json"] and delivered["certainty"] in ("NOT_STARTED", "STARTED", "TERMINAL"):
                     result.update(_read_delivery_result(conn, delivered, peer_id, kind))
-                    if cycle_status == "delivered" and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
+                    if cycle_status == "delivered" and result.get("status") == "recovered_terminal" and delivered["certainty"] == "TERMINAL":
                         result["status"] = "delivered"
                 elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))

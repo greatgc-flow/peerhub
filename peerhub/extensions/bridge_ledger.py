@@ -26,6 +26,9 @@ from peerhub.core.models import Record, iso_timestamp, json_digest
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.core.store import CasMismatchError
 from peerhub.extensions import ask_budgets, bridge_registry, delivery_projections, session_receipts
+from peerhub._reply_completeness import (
+    BRIDGE_RESPONSE_KEY_PREFIX, has_complete_reply, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
+)
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
 from peerhub.extensions.bridge_claims import ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError, read_snapshot
@@ -778,6 +781,8 @@ class BridgeLedger(BridgeControl):
         if not isinstance(result, dict) or "response" not in result:
             raise InvalidTerminalResultError("terminal result must be a dict with a 'response' key")
         payload = cast(dict[str, Any], result)
+        if reason := unresolved_reply_lifecycle(payload):
+            raise InvalidTerminalResultError(f"terminal result has unresolved lifecycle evidence: {reason}")
         if payload.get("reply_complete") is True and payload.get("error") is not None:
             raise InvalidTerminalResultError("a failed terminal result cannot prove a complete reply")
         try:
@@ -822,6 +827,11 @@ class BridgeLedger(BridgeControl):
                         self._evidence(conn, row["stream_id"], row["peer_id"], "conflicting_terminal", did, TERMINAL,
                                        digest=dig, committed_digest=row["result_digest"], result=supplied_result)
                 else:
+                    # Legacy callbacks can add late evidence. Record readers still
+                    # withhold reply acceptance whenever lifecycle remains uncertain.
+                    if (has_complete_reply(result)
+                            and conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (did,)).fetchone()[0]):
+                        raise InvalidTerminalResultError("terminal result follows unresolved runtime evidence")
                     stopped = self.claims.now()
                     conn.execute("UPDATE bridge_deliveries SET result_json=?, result_digest=?, terminal_at=? WHERE delivery_id=?",
                                  (json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False), dig,
@@ -960,7 +970,7 @@ class BridgeLedger(BridgeControl):
             resp_metadata["output_truncated"] = True
         if result.get("display_truncated") or terminal_detail.get("display_truncated"):
             resp_metadata["display_truncated"] = True
-        key = f"bridge-response:{did}"
+        key = f"{BRIDGE_RESPONSE_KEY_PREFIX}{did}"
         proof = {field: result[field] for field in REPLY_EVIDENCE_KEYS if field in result}
         if proof:
             existing = self.store.find_record_by_idempotency(d["stream_id"], d["peer_id"], key)

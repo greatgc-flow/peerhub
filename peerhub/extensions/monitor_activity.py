@@ -184,7 +184,9 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
     elif r["result_ok"] == 1:
         if r["error_type"] not in (None, "null"):
             state, note = "error", display_text(r["error_code"], 40, secrets) or "error"
-        elif r["reply_verification"] == "incomplete" or (r["reply_verification"] == "unverified" and r["reply_nonblank"]):
+        elif r["reply_verification"] == "incomplete" or (
+                r["reply_verification"] == "unverified"
+                and (r["reply_nonblank"] or r["response_type"] not in (None, "null", "text"))):
             state, note = "error", f"{r['reply_verification']} reply"
         elif (r["empty_type"] == "true" or r["response_type"] in (None, "null")
               or (r["response_type"] == "text" and not r["reply_nonblank"])):

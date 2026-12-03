@@ -32,6 +32,7 @@ from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks, descendants_stopped, kill_process_tree, snapshot_descendants
 from peerhub.extensions.runtime_contract import reply_verification, unique_json_object
+from peerhub._reply_completeness import unresolved_reply_lifecycle
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 _creation_time = creation_ticks  # Compatibility for callers of the former local helper.
@@ -348,6 +349,8 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
         return "UNCERTAIN", "no_result"
     guidance = result.get("guidance")
     status = result.get("status")
+    if reason := unresolved_reply_lifecycle(result):
+        return "UNCERTAIN", reason
     if (isinstance(guidance, dict) and cast(dict[str, Any], guidance).get("code") == "ask_claim_held") or status == "pending_earlier_record":
         return "BLOCKED", "ask_claim_held" if status != "pending_earlier_record" else "pending_earlier_record"
     if status in ("delivered", "recovered_terminal"):
@@ -371,10 +374,6 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
     if status == _NOT_EXECUTED or result.get("task_outcome") == "NOT_EXECUTED":
         reason = result.get("reason")
         return "FAILED", f"{_NOT_EXECUTED}:{reason}" if isinstance(reason, str) and reason else _NOT_EXECUTED
-    if status == "uncertain":
-        event = result.get("timeout_event")
-        kind = cast(dict[str, Any], event).get("kind") if isinstance(event, dict) else None
-        return "UNCERTAIN", f"timeout_{kind}" if kind in ("total", "silence") else "uncertain"
     error = result.get("error")
     code = cast(dict[str, Any], error).get("code") if isinstance(error, dict) else None
     if status in ("truncated", "incomplete"):  # API peers (#378): the reply ended and is not usable
@@ -527,7 +526,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         except OSError as exc:
             return {**row, "status": "FAILED", "reason": f"query_write_failed:{type(exc).__name__}", "elapsed_s": 0.0}
         out, err = bytearray(), bytearray()
-        overflow, stdout_eof = threading.Event(), threading.Event()
+        overflow, stdout_eof, stderr_eof = threading.Event(), threading.Event(), threading.Event()
         argv = list(argv_builder(t, stream=stream, request_id=request, db=db, query_file=query))
         try:
             # #374: the child ask records which batch task started it (caller evidence); raw ids as the user gave them.
@@ -540,7 +539,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             return {**row, "status": "FAILED", "reason": f"spawn_failed:{type(exc).__name__}", "elapsed_s": 0.0}
         launched.append(proc)
         readers = [threading.Thread(target=_drain, args=(proc.stdout, STDOUT_CAP, out, overflow, stdout_eof), daemon=True),
-                   threading.Thread(target=_drain, args=(proc.stderr, STDERR_CAP, err, None), daemon=True)]
+                   threading.Thread(target=_drain, args=(proc.stderr, STDERR_CAP, err, None, stderr_eof), daemon=True)]
         for r in readers:
             r.start()
         worker_limit = batch_worker_seconds(t.timeout_policy.total_seconds, grace_s)
@@ -553,21 +552,23 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
                 unconfirmed = not kill_tree_confirmed(proc)
                 break
             time.sleep(0.05)
+        drain_deadline = time.monotonic() + 5
         for r in readers:
-            r.join(5)
-        # A valid prefix is not a complete envelope while the stdout pipe is still open.
-        stdout_open = readers[0].is_alive()
-        worker_stdout = bytes(out) if stdout_eof.is_set() and not overflow.is_set() else b""
+            r.join(max(0, drain_deadline - time.monotonic()))
+        # A descended process may retain either inherited pipe after its parent exits.
+        open_pipe = next((name for name, reader in zip(("stdout", "stderr"), readers) if reader.is_alive()), None)
+        read_failed = next((name for name, eof in (("stdout", stdout_eof), ("stderr", stderr_eof)) if not eof.is_set()), None)
+        worker_stdout = bytes(out) if not (open_pipe or read_failed or overflow.is_set()) else b""
         status, reason = classify_worker(proc.returncode, worker_stdout, overflow=overflow.is_set(),
                                          killed=killed, timed_out=timed_out)
         if unconfirmed:
             status, reason = "UNCERTAIN", "kill_unconfirmed"
         elif killed:
             reason = "cancelled"
-        elif stdout_open and not timed_out:
-            reason = "stdout_open"
-        elif not stdout_eof.is_set() and not timed_out and not overflow.is_set():
-            reason = "stdout_read_failed"
+        elif open_pipe:
+            status, reason = "UNCERTAIN", f"{open_pipe}_open"
+        elif read_failed:
+            status, reason = "UNCERTAIN", f"{read_failed}_read_failed"
         result = _parse_result(worker_stdout)
         identity_failed = False
         if result is not None and result.get("status") in ("delivered", "recovered_terminal"):
@@ -576,7 +577,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
                 result = None
                 if not (killed or unconfirmed or timed_out or overflow.is_set()):
                     status, reason = "UNVERIFIED", "reply_identity_mismatch"
-        if not (unconfirmed or killed or stdout_open or identity_failed) and (timed_out or result is None) and read_terminal is not None:
+        if not (unconfirmed or killed or open_pipe or read_failed or identity_failed) and (timed_out or result is None) and read_terminal is not None:
             try:
                 settled = read_terminal(t, stream, request)
             except Exception:  # unavailable durable proof leaves the watchdog outcome uncertain
@@ -757,8 +758,10 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
     for result in results:
         record_id = result.get("record_id")
         attributed = isinstance(record_id, str) and bool(record_id) and record_id == result.get("requested_record_id")
-        lifecycle_failure = result.get("reason") in ("cancelled", "kill_unconfirmed", "stdout_open")
+        lifecycle_failure = unresolved_reply_lifecycle(result)
         status = result.get("status") if lifecycle_failure else result.get("ask_status", result.get("status"))
+        if lifecycle_failure and status in ("delivered", "recovered_terminal", "COMPLETED"):
+            status = "uncertain"
         if status not in ("delivered", "recovered_terminal", "not_executed", "failed_not_started",
                           "uncertain", "blocked_uncertain", "pending_earlier_record", "denied_empty",
                           "incomplete", "truncated", "COMPLETED", "FAILED", "BLOCKED", "UNCERTAIN", "UNVERIFIED", "error"):
@@ -796,14 +799,16 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
             if kind and isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 <= limit < 1e9:
                 rows[-1]["timeout_event"] = dict(kind=kind, limit_seconds=limit,
                                                   termination_confirmed=confirmed if type(confirmed) is bool else None)
+                if event.get("signal_attribution") in ("confirmed", "unknown"):
+                    rows[-1]["timeout_event"]["signal_attribution"] = event["signal_attribution"]
         if batch_id is None:
-            reason = _bounded_receipt_field(result.get("reason"), limit=160)
+            reason = _bounded_receipt_field(lifecycle_failure or result.get("reason"), limit=160)
             if reason:
                 rows[-1]["reason"] = reason
             elif "timeout_event" in rows[-1]:
                 rows[-1]["reason"] = f"timeout_{rows[-1]['timeout_event']['kind']}"
         if batch_id is not None and (not complete or not locator):
-            reason = result.get("reason")
+            reason = lifecycle_failure or result.get("reason")
             recovery = {
                 "task_stream": _bounded_receipt_field(result.get("stream", stream)),
                 "request_id": _bounded_receipt_field(result.get("request_id")),

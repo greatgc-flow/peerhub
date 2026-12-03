@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from typing import Any, Callable, NamedTuple, cast
 
 from peerhub.extensions.usage_normalization import (
     PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, normalize_provider_usage, unknown_usage,
@@ -13,6 +13,16 @@ _TELEMETRY_MAX_EVENT_BYTES = 262_144
 # The cc stream-json event types both cc parsers accept; any other type fails closed (#366 A3/F1).
 # rate_limit_event: Claude Code 2.x emits it in every -p run; only its type is read.
 CC_EVENT_TYPES = ("system", "assistant", "user", "result", "error", "stream_event", "rate_limit_event")
+
+
+def cc_main_event(event: dict[str, Any]) -> bool:
+    return event.get("parent_tool_use_id") is None
+
+
+def cx_event_ids(event: dict[str, Any], field: str) -> list[object]:
+    item = event.get("item")
+    holders = [event, cast("dict[str, Any]", item)] if isinstance(item, dict) else [event]
+    return [holder[field] for holder in holders if field in holder]
 
 
 class _DuplicateJsonKey(ValueError):
@@ -34,7 +44,7 @@ def _cc_context(events: list[dict[str, Any]], result: dict[str, Any]) -> dict[st
     tokens = its input + cache read + cache creation tokens (a missing kind counts as zero); window = the result event's
     `modelUsage[<the model of that message>].contextWindow`, by exact key only. A sub-agent message (`parent_tool_use_id`)
     is skipped; no earlier message and no other model's window is ever used instead."""
-    last = next((e for e in reversed(events) if e.get("type") == "assistant" and not e.get("parent_tool_use_id")), None)
+    last = next((e for e in reversed(events) if e.get("type") == "assistant"), None)
     message: object = last.get("message") if last else None
     listed: object = result.get("modelUsage")
     if not isinstance(message, dict) or not isinstance(listed, dict):
@@ -53,17 +63,36 @@ def _cc_context(events: list[dict[str, Any]], result: dict[str, Any]) -> dict[st
     return {"tokens": sum(parts), "window": window} if sum(parts) and window else None
 
 
-def _ag_context(envelope: dict[str, Any]) -> dict[str, int] | None:
+def _ag_context(_events: list[dict[str, Any]], envelope: dict[str, Any]) -> dict[str, int] | None:
     """{tokens} of the last model call of an ag turn (#524), from the adapter's flattened result; agy reports no window."""
     tokens: object = envelope.get("last_call_input_tokens")
     return {"tokens": tokens} if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0 else None
+
+
+class _UsageEvents(NamedTuple):
+    terminal: str | None
+    allowed: tuple[str, ...] = ()
+    identity: tuple[str, ...] = ()
+    later_activity: tuple[str, ...] = ()
+    main_event: Callable[[dict[str, Any]], bool] | None = None
+    context: Callable[[list[dict[str, Any]], dict[str, Any]], dict[str, int] | None] | None = None
 
 
 def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
     """Project only provider-native token counters; never retain event text or opaque IDs.
 
     A cc stream with a measured usage and an exact context reading adds the key `context` (see `_cc_context`)."""
-    if kind not in ("cc", "cx", "ag"):
+    schema = {
+        "cc": _UsageEvents("result", CC_EVENT_TYPES, ("session_id",), ("assistant", "user", "error", "stream_event"),
+                           cc_main_event, _cc_context),
+        "cx": _UsageEvents("turn.completed",
+                           ("thread.started", "turn.started", "turn.completed", "turn.failed", "error",
+                            "item.started", "item.updated", "item.completed"),
+                           ("thread_id", "turn_id"),
+                           ("thread.started", "turn.started", "turn.failed", "item.started", "item.updated", "item.completed")),
+        "ag": _UsageEvents(None, context=_ag_context),
+    }.get(kind)
+    if schema is None:
         return unknown_usage("unsupported_provider")
     try:
         if len(stdout.encode("utf-8")) > _TELEMETRY_MAX_BYTES:
@@ -71,8 +100,7 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
     except UnicodeEncodeError:
         return unknown_usage("invalid_encoding")
 
-    target = {"cc": "result", "cx": "turn.completed", "ag": "result"}[kind]
-    if kind == "ag":
+    if schema.terminal is None:
         try:
             raw: object = json.loads(stdout.strip(), object_pairs_hook=_unique_json_object)
         except _DuplicateJsonKey:
@@ -99,27 +127,29 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
                 return unknown_usage("invalid_event")
             events.append(cast("dict[str, Any]", raw))
 
-    allowed_events: tuple[str, ...] | set[str]
-    if kind == "cc":
-        allowed_events = CC_EVENT_TYPES
-    elif kind == "cx":
-        allowed_events = {"thread.started", "turn.started", "turn.completed", "turn.failed", "error",
-                          "item.started", "item.updated", "item.completed"}
-    else:
-        allowed_events = set()
-    if kind != "ag" and any(not isinstance(event.get("type"), str) or event.get("type") not in allowed_events
-                             for event in events):
+    if main_event := schema.main_event:
+        events = [event for event in events if main_event(event)]
+    for field in schema.identity:
+        ids = [value for event in events for value in cx_event_ids(event, field)]
+        if any(not isinstance(value, str) or not value.strip() or value != ids[0] for value in ids):
+            return unknown_usage("session_mismatch")
+
+    if schema.allowed and any(event.get("type") not in schema.allowed for event in events):
         return unknown_usage("unknown_event")
 
-    matches = ([e for e in events if e.get("type") == target] if kind != "ag" else
+    matches = ([e for e in events if e.get("type") == schema.terminal] if schema.terminal is not None else
                [e for e in events if isinstance(e.get("response"), str)])
     if len(matches) != 1:
         return unknown_usage("missing_terminal" if not matches else "duplicate_terminal")
     envelope = matches[0]
+    if schema.later_activity:
+        later = events[events.index(envelope) + 1:]
+        if any(e.get("type") in schema.later_activity or (e.get("type") == "system" and e.get("subtype") == "init") for e in later):
+            return unknown_usage("event_after_terminal")
     usage = envelope.get("usage")
     scope, source = PROVIDER_USAGE_CONTRACT[kind]
-    ag_context = _ag_context(envelope) if kind == "ag" else None  # independent of the turn totals (#524)
-    extra = {"context": ag_context} if ag_context else {}
+    context = schema.context(events, envelope) if schema.context else None
+    extra = {"context": context} if schema.terminal is None and context else {}
     if usage is None or usage == {}:
         return {"schema_version": 1, "scope": scope, "source": source, "reported": {}, "normalized": {},
                 "coverage": {"state": "ABSENT", "reason": "usage_absent"}, **extra}
@@ -139,6 +169,5 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
         return {"schema_version": 1, "scope": scope, "source": source, "reported": {}, "normalized": {},
                 "coverage": {"state": "UNSUPPORTED", "reason": "no_allowlisted_counters"}, **extra}
     normalized = normalize_provider_usage(kind, reported)
-    context = _cc_context(events, envelope) if kind == "cc" else ag_context
     return {"schema_version": 1, "scope": scope, "source": source, "reported": reported, "normalized": normalized,
             "coverage": {"state": "MEASURED", "reason": None}, **({"context": context} if context else {})}

@@ -31,7 +31,10 @@ def _error(text: str) -> str:
 
 
 CASES = [  # (evidence, expected state and cause): one per class of the 2026-11-30 MECE count
-    (_row(terminal_at=DONE, result=json.dumps({"response": "ok", **reply_evidence(terminal=True, answer_loss=False)})), ("usable", None)),
+    (_row(terminal_at=DONE, certainty="TERMINAL", materialized_reply="complete",
+          result=json.dumps({"response": "ok", **reply_evidence(terminal=True, answer_loss=False)})), ("usable", None)),
+    (_row(terminal_at=DONE, certainty="TERMINAL", materialized_reply="incomplete",
+          result=json.dumps({"response": "ok", **reply_evidence(terminal=True, answer_loss=False)})), ("failed", "incomplete")),
     (_row(terminal_at=DONE, result=json.dumps({"response": "ok"})), ("failed", "unverified")),
     (_row(terminal_at=DONE, result=json.dumps({"response": "cut", **reply_evidence(terminal=True, answer_loss=True)})),
      ("failed", "incomplete")),

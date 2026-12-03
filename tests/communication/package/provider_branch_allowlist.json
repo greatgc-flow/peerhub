@@ -24,7 +24,6 @@
     "peerhub/extensions/adapters/event_parser.py::IncrementalEventParser.parse_session_id::compare": 3,
     "peerhub/extensions/adapters/event_parser.py::IncrementalEventParser.parse_usage::compare": 3,
     "peerhub/extensions/adapters/live_output.py::LiveOutput._text::compare": 4,
-    "peerhub/extensions/adapters/telemetry.py::parse_provider_usage::compare": 8,
     "peerhub/extensions/adapters/telemetry.py::parse_provider_usage::dict-key": 1,
     "peerhub/extensions/ask.py::ask::compare": 1,
     "peerhub/extensions/ask_budgets.py::_ask_counts::compare": 1,

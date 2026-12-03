@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from peerhub._reply_completeness import REPLY_COMPLETENESS_VERSION
+from peerhub._reply_completeness import BRIDGE_RESPONSE_KEY_PREFIX, linked_reply_proof_sql, record_reply_proof_sql, reply_proof_sql
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_PROJECTION_SAMPLE_COUNT_SQL
@@ -136,19 +136,15 @@ def _sql_list(values: tuple[str, ...]) -> str:
 _R = "tx.result_json"
 
 
-def _reply_gate(column: str) -> str:
-    return (f"CASE WHEN json_valid({column}) THEN CASE "
-            f"WHEN json_type({column},'$.reply_complete')='false' THEN 'incomplete' "
-            f"WHEN json_type({column},'$.reply_complete')='true' AND "
-            f"json_type({column},'$.reply_completeness_version')='integer' AND "
-            f"json_extract({column},'$.reply_completeness_version')={REPLY_COMPLETENESS_VERSION} THEN 'complete' "
-            "ELSE 'unverified' END ELSE 'unverified' END")
-
-
-_RESULT_PROOF = _reply_gate(_R)
+_RESULT_PROOF = (f"CASE WHEN ({reply_proof_sql(_R)})='complete' THEN "
+                 f"{linked_reply_proof_sql('tx', 'rr')} ELSE {reply_proof_sql(_R)} END")
+_RECORD_PROOF = reply_proof_sql("r.metadata_json")
 _INPUT_PROOF = ("CASE WHEN r.kind='response' AND (" + _guarded("r.metadata_json", "$.delivery_id", "json_type({c},'{p}')")
                 + " IS NOT NULL OR " + _guarded("r.metadata_json", "$.reply_complete", "json_type({c},'{p}')")
-                + " IS NOT NULL) THEN " + _reply_gate("r.metadata_json") + " ELSE 'complete' END")
+                + " IS NOT NULL OR " + _guarded("r.metadata_json", "$.reply_completeness_version", "json_type({c},'{p}')")
+                + f" IS NOT NULL OR r.idempotency_key GLOB '{BRIDGE_RESPONSE_KEY_PREFIX}*') "
+                  f"THEN CASE WHEN ({_RECORD_PROOF})='complete' THEN {record_reply_proof_sql('r')} "
+                  f"ELSE {_RECORD_PROOF} END ELSE 'complete' END")
 _LATEST_INDEX = "idx_bd_scope_seq"
 _SUPERSEDED_INDEX = "idx_bd_scope_unresolved"
 _ACTIVITY_SQL = (
@@ -169,7 +165,7 @@ _ACTIVITY_SQL = (
     "ranked AS (SELECT pick.*,ROW_NUMBER() OVER (PARTITION BY pick.sup ORDER BY pick.seq DESC) AS sup_rank,"
     "SUM(pick.sup) OVER () AS sup_total FROM pick), "
     # Keep the ranked rows on the outside so SQLite seeks each kept delivery by ID.
-    "kept AS (SELECT k.*,d.claim_generation,d.record_id,d.result_json,d.terminal_at FROM ranked k "
+    "kept AS (SELECT k.*,d.claim_generation,d.record_id,d.result_json,d.terminal_at,d.response_record_id,d.execution_id FROM ranked k "
     "CROSS JOIN bridge_deliveries d ON d.delivery_id=k.delivery_id WHERE k.sup=0 OR k.sup_rank<=:sup_cap), "
     "ev AS (SELECT kept.*,"
     "COALESCE(json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.claim_generation'),"
@@ -240,6 +236,7 @@ _ACTIVITY_SQL = (
     # Carry scope coverage even when no sampled claim has a delivery.
     "FROM (SELECT scope_total FROM s LIMIT 1) scope LEFT JOIN tx ON 1 "
     "LEFT JOIN records r ON tx.is_detail AND r.record_id=tx.record_id "
+    "LEFT JOIN records rr ON tx.is_detail AND rr.record_id=tx.response_record_id "
     "LEFT JOIN se ON tx.want_join=1 AND se.stream_id=tx.stream_id AND se.peer_id=tx.peer_id AND se.srn=1 "
     "LEFT JOIN bridge_session_monitor_stats ms ON ms.session_handle=se.session_handle "
     "LEFT JOIN bridge_evidence te ON te.seq=ms.latest_telemetry_seq AND te.kind='session_telemetry' "

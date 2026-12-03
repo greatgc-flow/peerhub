@@ -352,13 +352,13 @@ class CliRuntimeTarget:
         if base is None:
             raise PrespawnError(common.executable_not_found(self._spec.binary))
         with self._active_lock:
-            vendor_session_id = self._resume_sessions.get(external_session_id)
+            requested_vendor_session = self._resume_sessions.get(external_session_id)
         if stream:
-            argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, vendor_session_id,
+            argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, requested_vendor_session,
                                                  options=self._launch_options, add_dirs=self.add_dirs)]
             stdin_payload: bytes | None = ag.encode_user_line(prompt)
         else:
-            argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, vendor_session_id,
+            argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
                                             options=self._launch_options, add_dirs=self.add_dirs)]
             stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
         try:
@@ -494,6 +494,9 @@ class CliRuntimeTarget:
         if res.drain_timed_out or not res.stdout_eof or not res.stderr_eof:
             raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
+        if res.termination_confirmed is False:
+            raise RuntimeTargetError(f"{self.runtime_kind} process termination is unconfirmed{background}",
+                                     termination_confirmed=False)
         if res.parser_failed or parser.parser_failed:
             raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
@@ -540,11 +543,13 @@ class CliRuntimeTarget:
             raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}{f' ({cause})' if cause else ''}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed)
         use_incremental_reply = res.stdout_truncated or parser.truncated or parser.oversized_count > 0
+        answer_parser = parser
+        if not stream and not use_incremental_reply:
+            answer_parser = IncrementalEventParser(self.runtime_kind, max_bytes=len(res.stdout), spec=self._spec)
+            answer_parser.feed(res.stdout)
+            answer_parser.close()
         try:
-            if use_incremental_reply:
-                text = parser.parse()
-            else:
-                text = self._spec.parse(stdout_text)
+            text = self._spec.parse(stdout_text) if stream else answer_parser.parse()
         except ValueError as e:
             err_msg = str(e)
             if parser.terminal_error_summary:
@@ -565,7 +570,7 @@ class CliRuntimeTarget:
         # does not feed the argv/JSONL parser.
         payload: dict[str, Any] = {
             "response": cleaned_response,
-            **reply_evidence(terminal=True, answer_loss=not stream and parser.answer_loss),
+            **reply_evidence(terminal=True, answer_loss=not stream and answer_parser.answer_loss),
         }
         if self._account is not None:
             payload["env_scrubbed"] = list(self.env_scrubbed)
@@ -585,15 +590,15 @@ class CliRuntimeTarget:
                 payload["denied_actions"] = cc_denied
         if res.output_truncated or parser.truncated:
             payload["output_truncated"] = True
-            if res.stdout_truncated or parser.truncated:
-                usage = parser.parse_usage()
-                vendor_session_id = parser.parse_session_id()
-            else:
-                usage = self._spec.parse_usage(stdout_text)
-                vendor_session_id = self._spec.parse_session_id(stdout_text)
-        else:
+        if stream:
             usage = self._spec.parse_usage(stdout_text)
             vendor_session_id = self._spec.parse_session_id(stdout_text)
+        else:
+            usage = answer_parser.parse_usage()
+            vendor_session_id = None if answer_parser.turn_attribution_lost else answer_parser.parse_session_id()
+        if requested_vendor_session is not None and vendor_session_id not in (None, requested_vendor_session):
+            raise RuntimeTargetError(f"{self.runtime_kind} returned a different session from the requested resume",
+                                     termination_confirmed=res.termination_confirmed)
         if parser.oversized_count:
             payload["oversized_event_count"] = parser.oversized_count
         if display_truncated:
@@ -603,7 +608,7 @@ class CliRuntimeTarget:
         from peerhub.extensions.adapters.telemetry import parse_provider_usage
         from peerhub.extensions.usage_normalization import unknown_usage
         payload["provider_telemetry"] = (
-            unknown_usage("output_incomplete") if res.stdout_truncated or parser.truncated
+            unknown_usage("output_incomplete") if res.stdout_truncated or parser.truncated or answer_parser.turn_attribution_lost
             else parse_provider_usage(self.runtime_kind, stdout_text))
         if stream_validation is not None:  # decision D3 (#369): delivered, but usage is not derived from such a stream
             payload.pop("usage", None)

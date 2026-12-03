@@ -166,13 +166,13 @@ def test_02_unicode_round_trips_and_lone_surrogate_is_refused_before_launch(kit)
 
 
 def test_03_stream_argv_is_exact_with_prompt_never_in_argv(kit):
-    target = kit.target(model="gemini-4-neon", effort="high")
-    assert target.resume_session("ext-1", vendor_session_id="conv-1") == "ok"
+    target = kit.replay(RECORDED, model="gemini-4-neon", effort="high")
+    assert target.resume_session("ext-1", vendor_session_id=CID) == "ok"
     _drain(target, "-looks like a flag")
     (launch,) = _lines(kit.launch_log)
     assert launch["argv"] == ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
                               "--model", "gemini-4-neon", "--effort", "high", "--mode", "accept-edits", "--conversation",
-                              "conv-1", "-p="]
+                              CID, "-p="]
     assert all("looks like" not in arg for arg in launch["argv"])
     assert AgSpec().argv("m", "high", "-x", True, "c1") == ["-p", "\n-x", "--output-format", "json", "--disable-slash-commands",
                                                            "--model", "m", "--effort", "high", "--mode", "accept-edits",

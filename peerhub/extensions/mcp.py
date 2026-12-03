@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from peerhub.extensions.runtime_contract import reply_record_omission
+from peerhub._reply_completeness import projected_reply_omission
 
 
 class MCPError(Exception):
@@ -367,7 +367,7 @@ class MCPServer:
             if type(after_position) is not int or after_position < 0:
                 raise MCPInvalidParamsError("after_position must be an integer >= 0")
 
-            records = self.core_store.read_records(stream_id, after_position=after_position, limit=limit)
+            records = self.core_store.read_records(stream_id, after_position=after_position, limit=limit, project_replies=True)
             masked_records = [
                 {
                     "record_id": r.record_id,
@@ -376,7 +376,7 @@ class MCPServer:
                     "author_peer_id": r.author_peer_id,
                     "kind": r.kind,
                     "body": mask_secrets(r.body),
-                    **reply_record_omission(r.kind, r.metadata),
+                    **projected_reply_omission(r),
                 }
                 for r in records
             ]
@@ -450,14 +450,14 @@ class MCPServer:
             return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data)}]}
         if uri.startswith("peerhub://stream/"):
             stream_id = uri[len("peerhub://stream/"):]
-            records = self.core_store.read_records(stream_id, after_position=0, limit=100)
+            records = self.core_store.read_records(stream_id, after_position=0, limit=100, project_replies=True)
             content_data = [
                 {
                     "record_id": r.record_id,
                     "position": r.position,
                     "kind": r.kind,
                     "body": mask_secrets(r.body),
-                    **reply_record_omission(r.kind, r.metadata),
+                    **projected_reply_omission(r),
                 }
                 for r in records
             ]

@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from peerhub.extensions.adapters.common import ProviderSpec, consistent_session_id, json_lines, usage_fields
-from peerhub.extensions.adapters.event_parser import parse_event_reply
+from peerhub.extensions.adapters.common import ProviderSpec, json_lines
+from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.adapters.telemetry import cc_main_event
 
 
 # #545: CLAUDE_CODE_DISABLE_BACKGROUND_TASKS removes run_in_background from Bash (Claude Code 2.1.334).
@@ -99,23 +100,10 @@ class CcSpec(ProviderSpec):
         return parse_event_reply(self, stdout)
 
     def parse_session_id(self, stdout: str) -> str | None:
-        events = json_lines(stdout)
-        results = [e for e in events if e.get("type") == "result"]
-        successful = [e for e in results if e.get("is_error") is False and e.get("subtype", "success") == "success"]
-        return consistent_session_id(events, "session_id", successful[-1].get("session_id") if successful else None)
+        return parse_provider_events(self, stdout).parse_session_id()
 
     def parse_usage(self, stdout: str) -> dict[str, int] | None:
-        results = [e for e in json_lines(stdout) if e.get("type") == "result"]
-        usage = results[-1].get("usage") if results else None
-        counters = usage_fields(usage, {"input_tokens": "input_tokens", "cached_input_tokens": "cache_read_input_tokens",
-                                         "cache_write_tokens": "cache_creation_input_tokens", "output_tokens": "output_tokens"})
-        if counters is not None:
-            # Claude reports uncached input separately; all three counters are needed for total input.
-            if all(key in counters for key in ("input_tokens", "cached_input_tokens", "cache_write_tokens")):
-                counters["input_tokens"] += counters["cached_input_tokens"] + counters["cache_write_tokens"]
-            else:
-                counters.pop("input_tokens", None)
-        return counters or None
+        return parse_provider_events(self, stdout).parse_usage()
 
 
 _CC_DENIAL_DETAIL_KEYS = ("command", "file_path", "path", "pattern", "url")
@@ -125,7 +113,7 @@ CC_DENIAL_CHARS = 120
 
 def cc_permission_denials(stdout: str) -> list[str]:
     """`cc_result_denials` of the final result event in `stdout`."""
-    results = [e for e in json_lines(stdout) if e.get("type") == "result"]
+    results = [e for e in json_lines(stdout) if e.get("type") == "result" and cc_main_event(e)]
     return cc_result_denials(results[-1] if results else None)
 
 

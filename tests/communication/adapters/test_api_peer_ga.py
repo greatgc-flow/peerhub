@@ -308,6 +308,10 @@ def test_ga_malformed_thought_flag_cannot_certify_text(ga, malformed):
     assert (result["status"], result["response"]) == ("uncertain", None)
 
 
+def test_ga_user_message_cannot_supply_reply(ga):
+    uncertain_without_a_reply(ga, answer(candidates=[candidate(content={"role": "user", "parts": [{"text": "user input"}]})]))
+
+
 def test_4e_thought_parts_and_parts_without_text_are_not_reply_text(ga):
     parts = [{"text": "plan: say OK", "thought": True}, {"text": "O"}, {"inlineData": {"mimeType": "image/png", "data": "AA=="}},
              {"thoughtSignature": "c2ln"}, {"text": "K", "thought": False}, {"text": "!"}]

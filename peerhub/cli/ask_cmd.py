@@ -598,8 +598,12 @@ def run_ask(args: argparse.Namespace) -> int:
                 print(f"Warning: {warning}", file=sys.stderr)
         return 0
     from peerhub.cli.recovery_render import get_guidance, make_guidance_payload, render_guidance_hint
+    from peerhub._reply_completeness import unresolved_reply_lifecycle
     from peerhub.extensions.recovery_classification import select_guidance_code
     from peerhub.extensions.runtime_contract import REPLY_OMISSION, reply_verification
+    if result.get("status") in ("delivered", "recovered_terminal") and (reason := unresolved_reply_lifecycle(result)):
+        result.update(status="uncertain", reason=reason, response=None, response_record_id=None, reply_complete=False)
+        result.pop("response_position", None)
     is_success = result.get("status") in ("delivered", "recovered_terminal") and result.get("error") is None
     denied = result.get("denied_actions")
     ag_denied = cast(list[str], denied) if (

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -75,6 +77,55 @@ def test_profile_stats_reports_usable_and_failed_replies_end_to_end(tmp_path: Pa
     header = text.splitlines()[0].split()
     assert "OK%" in header and "33%" in next(line for line in text.splitlines() if line.startswith("cx.standard")).split()
     assert "OK% = finished asks with a usable reply" in text
+
+
+@pytest.mark.parametrize("changed", ["missing", "body"])
+def test_profile_counts_only_the_exact_materialized_reply(tmp_path: Path, changed: str) -> None:
+    from peerhub.extensions.profile_stats import ask_measurements
+
+    db = tmp_path / "core.db"
+    result = ask(db, "cx", "first", runtime=ScriptedCodex())
+    did, rid = result["delivery_id"], result["response_record_id"]
+    assert next(iter(ask_measurements(str(db))))["reply"] == "usable"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        if changed == "missing":
+            conn.execute("UPDATE bridge_deliveries SET response_record_id=NULL WHERE delivery_id=?", (did,))
+        else:
+            # Simulate a damaged copy of an otherwise immutable response.
+            conn.execute("DROP TRIGGER records_immutable_update")
+            conn.execute("UPDATE records SET body_json=? WHERE record_id=?", (json.dumps("other reply"), rid))
+        conn.commit()
+        measured = next(iter(ask_measurements(str(db))))
+        assert (measured["reply"], measured["cause"]) == ("failed", "incomplete")
+        if changed == "missing":
+            conn.execute("UPDATE bridge_deliveries SET response_record_id=? WHERE delivery_id=?", (rid, did))
+        else:
+            conn.execute("UPDATE records SET body_json=? WHERE record_id=?", (json.dumps(result["response"]), rid))
+    assert next(iter(ask_measurements(str(db))))["reply"] == "usable"
+
+
+def test_interrupted_materialization_delays_usable_count(tmp_path: Path, monkeypatch) -> None:
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.profile_stats import ask_measurements
+
+    class Interrupted(BaseException):
+        pass
+
+    def crash(self, point):
+        if point == "bridge.after_terminal_evidence_before_response_append":
+            raise Interrupted
+
+    db = tmp_path / "core.db"
+    with monkeypatch.context() as interruption:
+        interruption.setattr(Bridge, "_fire", crash)
+        with pytest.raises(Interrupted):
+            ask(db, "cx", "first", request_id="interrupted", runtime=ScriptedCodex())
+    measurement = next(iter(ask_measurements(str(db))))
+    assert (measurement["reply"], measurement["cause"]) == ("failed", "incomplete")
+    runtime = ScriptedCodex()
+    replay = ask(db, "cx", "first", request_id="interrupted", runtime=runtime)
+    assert replay["response"] == "ok" and not runtime.count("deliver")
+    assert next(iter(ask_measurements(str(db))))["reply"] == "usable"
 
 
 def test_mark_hint_asks_only_for_rejections_and_retries(capsys) -> None:

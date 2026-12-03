@@ -120,7 +120,7 @@ class AgSpec(common.ProviderSpec):
 
     def parse(self, stdout: str) -> str:
         try:
-            v: object = json.loads(stdout.strip())  # strict: the WHOLE stdout is exactly one flat JSON object (no scanning for fragments)
+            v: object = json.loads(stdout.strip(), object_pairs_hook=unique_json_object)
         except ValueError:
             raise ValueError("ag output is not a single JSON object") from None
         if not isinstance(v, dict):
@@ -134,16 +134,16 @@ class AgSpec(common.ProviderSpec):
 
     def parse_session_id(self, stdout: str) -> str | None:
         try:
-            result: object = json.loads(stdout.strip())
+            result: object = json.loads(stdout.strip(), object_pairs_hook=unique_json_object)
         except ValueError:
             return None
-        if not isinstance(result, dict):
+        if not isinstance(result, dict) or not isinstance(cast("dict[str, Any]", result).get("response"), str):
             return None
         return common.session_id(cast("dict[str, Any]", result).get("conversation_id"))
 
     def parse_usage(self, stdout: str) -> dict[str, int] | None:
         try:
-            result: object = json.loads(stdout.strip())
+            result: object = json.loads(stdout.strip(), object_pairs_hook=unique_json_object)
         except ValueError:
             return None
         if not isinstance(result, dict):
@@ -233,7 +233,8 @@ def _conversation_id(event: dict[str, Any]) -> str | None:
         value = result.get("conversation_id") if result is not None else None
     else:
         value = None
-    if not isinstance(value, str) or not value or len(value) > 512 or any(ord(ch) < 32 for ch in value):
+    if ("conversation_id" in event and event["conversation_id"] != value
+            or not isinstance(value, str) or not value or len(value) > 512 or any(ord(ch) < 32 for ch in value)):
         return None
     return value
 
@@ -434,8 +435,9 @@ def _framing(events: list[dict[str, Any]]) -> str | None:
         return "invalid_session_identity"
     for event in events[1:]:
         kind = event.get("event")
-        holder = event if kind == "init" else _mapping(event.get("step_update")) if kind == "step_update" else None
-        if holder is not None and "conversation_id" in holder and holder["conversation_id"] != conversation_id:
+        holder = _mapping(event.get("step_update")) if kind == "step_update" else None
+        if any("conversation_id" in item and item["conversation_id"] != conversation_id
+               for item in (event, holder) if item is not None):
             return "session_mismatch"
     results = [index for index, event in enumerate(events) if event.get("event") == "result"]
     if not results:

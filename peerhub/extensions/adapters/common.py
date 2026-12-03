@@ -17,7 +17,7 @@ from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
-from peerhub.extensions.runtime_contract import reply_record_omission
+from peerhub._reply_completeness import projected_reply_omission
 
 MAX_PROMPT_BYTES = 1_000_000
 EXCERPT_CHARS = 300
@@ -52,7 +52,7 @@ def join_reply_fragments(final: list[str], fallback: list[str]) -> str:
 
 def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None) -> str:
     def txt(r: Any) -> str:
-        b = reply_record_omission(getattr(r, "kind", None), getattr(r, "metadata", {})).get("body", getattr(r, "body", None))
+        b = projected_reply_omission(r).get("body", getattr(r, "body", None))
         return b if isinstance(b, str) else json.dumps(b, ensure_ascii=False, sort_keys=True)
     parts: list[str] = []
     boundary: object = getattr(catch_up, "boundary", None)

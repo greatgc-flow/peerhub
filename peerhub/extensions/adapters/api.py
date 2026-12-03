@@ -162,7 +162,12 @@ def _ga_text(candidate: dict[str, Any]) -> str | None:
     `parts` is no text. None for a wrong shape: a content that is present and not an object, parts that are present and
     not a list, a part that is not an object, a `text` that is present and not a string (in a thought part too)."""
     content: object = candidate.get("content", {})
-    parts: object = cast("dict[str, Any]", content).get("parts", []) if isinstance(content, dict) else None
+    if not isinstance(content, dict):
+        return None
+    message = cast("dict[str, Any]", content)
+    if message.get("role", "model") != "model":
+        return None
+    parts: object = message.get("parts", [])
     if not isinstance(parts, list):
         return None
     texts: list[str] = []
@@ -427,7 +432,11 @@ class CaRuntimeTarget(ApiRuntimeTarget):
         out = res.stdout.decode("utf-8", "replace")
         if not res.stdout_eof or not res.stderr_eof:
             return Outcome("uncertain", detail="ca output read did not reach EOF", termination_confirmed=res.termination_confirmed)
+        if res.termination_confirmed is False:
+            return Outcome("uncertain", detail="ca process termination is unconfirmed", termination_confirmed=False)
         message = _json_object(res.stdout)
+        if message is not None and message.get("type") == "message" and message.get("role", "assistant") != "assistant":
+            return Outcome("uncertain", detail="ca returned a message without assistant provenance")
         if res.returncode == 0 and message is not None and message.get("type") == "message":
             stop: object = message.get("stop_reason")
             reply = _joined_text(message.get("content"), "text")

@@ -61,7 +61,8 @@ def test_src_001_initialization(env):
 
 
 def test_search_upgrade_removes_old_reply_terms_before_ranking(env):
-    from peerhub._reply_completeness import reply_evidence
+    from peerhub.extensions.ask import ask
+    from tests.communication.fakes import FakeRuntimeTarget
 
     store, index = env["store"], env["search_index"]
 
@@ -71,7 +72,8 @@ def test_search_upgrade_removes_old_reply_terms_before_ranking(env):
 
     legacy = append("old", "uniquelegacy sharedterm sharedterm sharedterm", delivery_id="d-old")
     authored = append("authored", "authoredword")
-    verified = append("verified", "sharedterm", delivery_id="d-new", **reply_evidence(terminal=True, answer_loss=False))
+    runtime = FakeRuntimeTarget().script_deliver(("started", "e1"), ("terminal", {"response": "sharedterm"}))
+    verified = ask(Path(store.db_path), "cx", "query for the current reply", stream_id="verified", runtime=runtime)
     for record in (legacy, authored):
         index.index_record(record)
     with sqlite3.connect(env["search_db"]) as conn:
@@ -82,7 +84,7 @@ def test_search_upgrade_removes_old_reply_terms_before_ranking(env):
     assert not index.search("uniquelegacy")
     assert not index.search("uniquelegacy", metadata={"kind": "response"})
     index.rebuild_from_sources(store)
-    assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified.record_id]
+    assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified["response_record_id"]]
     assert [hit.doc_id for hit in SearchIndex(env["search_db"]).search("authoredword")] == [authored.record_id]
 
 

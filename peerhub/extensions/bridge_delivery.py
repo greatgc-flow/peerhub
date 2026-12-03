@@ -17,7 +17,8 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from peerhub.extensions.bridge_errors import InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError
 from peerhub.extensions.bridge_ledger import CycleResult, arm_ask_reaper
 from peerhub.extensions.bridge_sessions import BridgeSessions
-from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError, reply_record_omission
+from peerhub._reply_completeness import managed_reply, projected_reply_omission, unresolved_reply_lifecycle
+from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
 from peerhub.extensions.usage_normalization import validate_provider_usage
 
 
@@ -166,8 +167,10 @@ class BridgeDelivery(BridgeSessions):
                 return CycleResult("idle", detail={"consumed_controls": consumed} if consumed else {})
         did = self.begin_attempt(token, rec, reconcile_of=reconcile_of)
         # A response allocated before this policy may still be queued for execution.
-        if omission := reply_record_omission(rec.kind, rec.metadata):
-            return self._reject_selector(token, rec, did, {"code": "delivery_failed", "message": omission["body"]})
+        if managed_reply(rec.kind, rec.metadata, rec.idempotency_key):
+            rec = self.store.project_current_reply(rec)
+            if omission := projected_reply_omission(rec):
+                return self._reject_selector(token, rec, did, {"code": "delivery_failed", "message": omission["body"]})
         execution_metadata = getattr(runtime, "execution_metadata", None)
         if callable(execution_metadata):
             metadata = cast("dict[str, Any]", execution_metadata(renew=lambda: self.claims.heartbeat(token)))
@@ -231,12 +234,12 @@ class BridgeDelivery(BridgeSessions):
             closed = self.operator_closed_records(conn, stream, peer)
         while True:
             off = self.store.get_offset(peer, stream)
-            recs = self.store.read_records(stream, off.read_through_position, 50)
+            recs = self.store.read_records(stream, off.read_through_position, 50, project_replies=True)
             if not recs:
                 return None
             for r in recs:
                 if (r.record_id in closed or r.author_peer_id == peer or r.kind == "control.reconcile"
-                        or reply_record_omission(r.kind, r.metadata)):
+                        or projected_reply_omission(r)):
                     self._advance_to(token, r.position)
                 elif is_control_kind(r.kind):  # control intent is never a prompt: apply (idempotent), then consume
                     if not r.targets or peer in r.targets:
@@ -334,6 +337,10 @@ class BridgeDelivery(BridgeSessions):
                     self._fire("bridge.after_partial_output")
                 elif kind == "terminal":
                     if started:
+                        payload: Any = ev[1]
+                        lifecycle = unresolved_reply_lifecycle(cast(dict[str, Any], payload)) if isinstance(payload, dict) else None
+                        if lifecycle:
+                            raise RuntimeTargetError(lifecycle)
                         have_terminal, terminal = True, ev[1]
                     break
                 elif kind == "refusal":

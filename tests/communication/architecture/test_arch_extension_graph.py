@@ -30,7 +30,6 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
     "profile_stats": {"adapters", "ask_budgets", "quota_probes", "runtime_contract", "schema_guard", "session_receipts"},  # adapters: limit_reason
-    "catchup": {"runtime_contract"},
     "quota_refusal": {"adapters", "diag_quota", "diag_read_model", "observation", "observation_model", "pool_health", "quota_windows"},
     "delivery_projection_rebuild": {"delivery_projections", "session_receipts"},
     "delivery_projections": {"session_receipts", "usage_normalization"},
@@ -71,7 +70,6 @@ ALLOWED: dict[str, set[str]] = {
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
     "batch": {"process_tree", "runtime_contract"},
-    "mcp": {"runtime_contract"},
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
     "skills": {"authoritative", "skill_models", "skill_projection", "skill_source", "sqlite_tx"},
@@ -148,7 +146,7 @@ def test_cli_adapter_layers_import_only_their_dependencies():
         "cli_runtime": {"ag", "ag_transport", "cc", "common", "event_parser", "live_output", "process",
                         "profiles", "registry", "sanitize", "telemetry"},
         "event_parser": {"common", "process", "telemetry"},  # the provider decoder hook is a ProviderSpec method (R-adapter-boundary)
-        "live_output": {"common"},
+        "live_output": {"common", "telemetry"},
         "registry": {"ag", "cc", "common", "cx"},
     }
     assert {name: actual.get(name, set()) for name in allowed} == allowed

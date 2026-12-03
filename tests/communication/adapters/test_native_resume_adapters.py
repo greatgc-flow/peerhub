@@ -208,8 +208,25 @@ def test_conflicting_ids_omit_terminal_candidate(kind, sample, monkeypatch):
     monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
         pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
     adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"])
+    if kind == "cx":
+        with pytest.raises(RuntimeTargetError, match="conflicting thread or turn"):
+            list(adapter.deliver("session", SimpleNamespace(body="question"), []))
+        return
     events = list(adapter.deliver("session", SimpleNamespace(body="question"), []))
-    assert "vendor_session" not in events[-1][1]
+    assert events[-1][1]["reply_complete"] is False
+    assert "vendor_session" not in events[-1][1] and "usage" not in events[-1][1]
+
+
+@pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX)])
+def test_resume_rejects_reply_for_different_vendor_session(kind, sample, monkeypatch):
+    result = ProcessResult(123, 0, sample.encode(), b"", False, False, 0.1,
+                           stdin_state="complete", stdin_bytes_written=8)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
+        pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"])
+    assert adapter.resume_session("session", vendor_session_id="expected") == "ok"
+    with pytest.raises(RuntimeTargetError, match="different session"):
+        list(adapter.deliver("session", SimpleNamespace(body="question"), []))
 
 
 @pytest.mark.parametrize("kind", ["cc", "cx", "ag"])

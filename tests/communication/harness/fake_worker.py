@@ -26,7 +26,7 @@ def delivered(response: str = "pong") -> dict:
     return {"status": "delivered", "certainty": "TERMINAL", "response": response, "error": None,
             "stream_id": stream, "request_id": request, "peer_id": peer,
             "record_id": "fake-record", "requested_record_id": "fake-record",
-            "reply_complete": True, "reply_completeness_version": 3,  # standalone worker uses the wire format
+            "reply_complete": True, "reply_completeness_version": 4,  # standalone worker uses the wire format
             "session": {"handle": "sess_x", "mode": "fresh", "generation": 1}}
 
 

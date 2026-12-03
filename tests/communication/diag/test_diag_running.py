@@ -90,7 +90,8 @@ def lease_store(monkeypatch):
 
     with closing(sqlite3.connect(":memory:")) as store:
         store.row_factory = sqlite3.Row
-        store.execute("CREATE TABLE records (record_id TEXT PRIMARY KEY, idempotency_key TEXT, metadata_json TEXT, body_json TEXT, kind TEXT DEFAULT 'prompt')")
+        store.execute("CREATE TABLE records (record_id TEXT PRIMARY KEY, idempotency_key TEXT, metadata_json TEXT, "
+                      "body_json TEXT, kind TEXT DEFAULT 'prompt', stream_id TEXT, author_peer_id TEXT, reply_to TEXT)")
         for statement in bridge_schema._DDL:  # pyright: ignore[reportPrivateUsage]
             store.execute(statement)
         store.execute(bridge_claims._DDL)  # pyright: ignore[reportPrivateUsage]
