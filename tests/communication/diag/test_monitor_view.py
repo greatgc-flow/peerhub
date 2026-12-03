@@ -57,7 +57,9 @@ def test_quota_visual_snapshot_at_120_columns(quota_visual_frame, color, monkeyp
     assert rendered == snapshot.read_text(encoding="utf-8")
     assert all(cell_width(line) <= 119 for line in rendered.splitlines())
     assert rendered.count("cc PROBE:") == 1
-    assert len(re.findall(r"(?m)^ag .*STALE:window; next: peerhub observation refresh --peers ag", rendered)) == 1
+    assert len(re.findall(r"(?m)^ag .*STALE:window$", rendered)) == 1
+    assert rendered.count("next: peerhub observation refresh") == 1
+    assert "next: peerhub observation refresh --peers ag cc" in rendered
     assert "soonest exhaust: ag P-4H 0% exhausted" in rendered  # C1: a fresh zero is already out.
     assert "duplicate" not in rendered
     assert POOL_LEGEND in " ".join(rendered.split())
@@ -964,7 +966,9 @@ def test_capacity_short_codes_profiles_and_staleness(quota_visual_frame):
     # C1/G: one state vocabulary and shared columns; evidence and drift still have detail notes.
     for code in ("STALE:window", "PROBE:8d", "DRIFT:ag,cc,cx", "FAMILY"):
         assert code in rich and code in render_grouped_frame(quota_visual_frame, view="plain", width=180)
-    assert "ag P-5H evidence ERROR; next: peerhub observation refresh --peers ag" in rich
+    assert "ag P-5H evidence ERROR" in rich
+    assert rich.count("next: peerhub observation refresh") == 1
+    assert "next: peerhub observation refresh --peers ag cc" in rich
     assert lookup_lessons("STALE:window")
 
 
@@ -1037,7 +1041,9 @@ def test_all_pools_not_reported_is_question_mark_never_full():
 def test_aged_not_reported_pool_is_question_mark_with_refresh_hint():
     from peerhub.cli.monitor_view import render_grouped_frame
     rendered = render_grouped_frame(_cx_plan_frame(absent_state="STALE"), view="plain", unicode=False, width=120, expand=True)
-    assert "cx X-5H ? not reported (plan prolite), aged; next: peerhub observation refresh --peers cx" in rendered
+    assert "cx X-5H ? not reported (plan prolite), aged" in rendered
+    assert rendered.count("next: peerhub observation refresh") == 1
+    assert "next: peerhub observation refresh --peers cx" in rendered
     assert "STALE:window" not in rendered
 
 

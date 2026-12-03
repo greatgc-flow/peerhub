@@ -26,7 +26,7 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, MONITOR_LEGEND
 from peerhub.cli.monitor_links import link_profiles
-from peerhub.cli.monitor_quota_view import display_peer_quotas, frame_consumers, frame_pools
+from peerhub.cli.monitor_quota_view import display_peer_quotas, frame_consumers, frame_pools, quota_refresh_facts
 from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import group_label, group_lines
 
@@ -69,9 +69,14 @@ def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color:
     footer = "Coverage: " + (scope_note or ("partial" if coverage_partial else "complete"))
     cap = as_dict(groups.get("capacity"))
     data = as_dict(cap.get("data"))
+    read_at = finite_number(payload.get("read_at"))
+    elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0.0
     observations, _, rows = frame_pools(payload, frame_consumers(payload))
     pool_rows = {(str(row["peer"]), str(row["pool_ref"])): row for row in rows}
-    display_groups = {**groups, "capacity": {**cap, "data": {**data, "_pool_rows": pool_rows}}}
+    quota_facts = quota_refresh_facts(dict_items(data.get("observations")) if "capacity" in selected else [],
+                                      pool_rows, elapsed_seconds=elapsed, read_at=read_at)
+    display_groups = {**groups, "capacity": {**cap, "data": {**data, "_pool_rows": pool_rows,
+                                                           "_quota_refresh_facts": quota_facts}}}
     activity = as_dict(groups.get("activity"))
     execution = as_dict(groups.get("execution"))
     if isinstance(activity.get("data"), Mapping) and isinstance(execution.get("data"), Mapping):
@@ -91,7 +96,7 @@ def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color:
     if drift_peers:
         footer += "; DRIFT:" + ",".join(drift_peers)
     return _expanded_frame(payload, display, footer, view=view, color=color, unicode=unicode, width=width,
-                           height=height, expand=expand, keep=keep)
+                           height=height, expand=expand, keep=keep, quota_refresh_peers=quota_facts.peers)
 
 
 _PROFILE_DETAIL_GROUPS = {"peers", "execution", "sessions", "usage", "runtime"}
@@ -99,7 +104,7 @@ _PROFILE_DETAIL_GROUPS = {"peers", "execution", "sessions", "usage", "runtime"}
 
 def _expanded_frame(payload: dict[str, Any], display: dict[str, Any], footer: str, *,
                     view: str, color: bool, unicode: bool, width: int, height: int | None, expand: bool,
-                    keep: str | None) -> str:
+                    keep: str | None, quota_refresh_peers: list[str]) -> str:
     """Build the header and priority sections first, then fit the expanded details."""
     rich = view == "rich"
     target = max(0, width - 1)
@@ -108,7 +113,7 @@ def _expanded_frame(payload: dict[str, Any], display: dict[str, Any], footer: st
     paint = color and rich and "NO_COLOR" not in os.environ
     sep = f" {RICH_GLYPHS[unicode]['sep']} " if rich else " | "
     frame = build_compact_frame(payload, view=view, color=color, unicode=unicode, width=target, height=height, keep=keep,
-                           expand=True)
+                               expand=True, quota_refresh_peers=quota_refresh_peers)
 
     lines: list[str] = []
     groups = as_dict(display.get("groups"))
