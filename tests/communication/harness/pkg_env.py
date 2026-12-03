@@ -9,11 +9,21 @@ import subprocess
 import sys
 import tarfile
 import tomllib
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 _DROP_ENV = {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONSTARTUP", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE"}
+
+
+def add_required_release_cases(suite: ET.Element, *, omit_param: str | None = None) -> None:
+    manifest = REPO / "ci/release-required-cases.txt"
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#") or (omit_param is not None and line.endswith(f"[{omit_param}]")):
+            continue
+        module, case = line.split("::")
+        ET.SubElement(suite, "testcase", classname=module.removesuffix(".py").replace("/", "."), name=case)
 
 
 def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:

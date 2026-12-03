@@ -26,7 +26,7 @@ from xml.etree.ElementTree import ParseError, parse
 import psutil
 from filelock import FileLock
 
-from tools.ci_platform import version_changed
+from tools.ci_platform import verify_required_cases, version_changed
 from tools.live_gate import EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest
 from tools import release_ci, release_classify, release_cli_capture, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
@@ -986,7 +986,8 @@ class ReleaseFlow:
             cell = path.stem.removeprefix("g2-rc-matrix-")
             os_name, _, version = cell.rpartition("-py")
             attempt = attempts.get(f"candidate-merge ({os_name}, {version})")
-            suites = list(parse(path).getroot().iter("testsuite"))
+            root = parse(path).getroot()
+            suites = list(root.iter("testsuite"))
             expected = {"shard.commit": self.head, "shard.run_id": str(run_id),
                         "shard.attempt": str(attempt), "shard.cell": cell}
             if attempt is None or not suites:
@@ -995,6 +996,10 @@ class ReleaseFlow:
                 props = {prop.get("name"): prop.get("value") for prop in suite.findall("properties/property")}
                 if any(props.get(key) != value for key, value in expected.items()):
                     raise FlowError(f"{path.name} report differs from its effective run, attempt or cell")
+            try:
+                verify_required_cases(root)
+            except ValueError as exc:
+                raise FlowError(f"{path.name}: {exc}") from exc
 
     def digest(self, name: str) -> str:
         path = self.evidence_dir / name
@@ -1171,11 +1176,12 @@ class ReleaseFlow:
                 raise FlowError(f"live validation interrupted ({type(exc).__name__})") from exc
             raise
 
-    def asset_mismatch(self, asset: dict[str, Any], digest: str) -> str | None:
+    def asset_mismatch(self, asset: dict[str, Any], digest: str, *, size: int | None = None) -> str | None:
         name = asset["name"]
         if asset.get("state") != "uploaded":
             return f"{name} has upload state {asset.get('state')!r}"
-        size = (self.evidence_dir / name).stat().st_size
+        if size is None:
+            size = (self.evidence_dir / name).stat().st_size
         remote_size = asset.get("size")
         if type(remote_size) is not int:
             raise FlowError(f"draft verification failed: {name} has invalid size {remote_size!r}")
@@ -1458,7 +1464,24 @@ class ReleaseFlow:
             raise FlowError("staged receipt bytes differ from verified evidence")
         return asset_id
 
-    def verify_dry_run(self, run_id: int, state: State) -> None:
+    def read_verified_draft(self, run_id: int, attempt: int, release_id: int) -> release_ci.DraftReleaseSnapshot:
+        directory = self.state_path.parent / f"verified-draft-{uuid4().hex}"
+        directory.mkdir()
+        try:
+            self.checked(self.gh("run", "download", str(run_id), "--name", f"verified-draft-{attempt}",
+                                 "--dir", str(directory)))
+            raw = (directory / "draft-release.tar").read_bytes()
+            digest = (directory / "sha256").read_text(encoding="ascii").strip()
+            updated_at = (directory / "updated-at").read_text(encoding="ascii").strip()
+            return release_ci.decode_draft_snapshot(raw, expected_sha256=digest, release_id=release_id,
+                                                    expected_tag=self.tag, run_id=str(run_id),
+                                                    run_attempt=str(attempt), updated_at=updated_at)
+        except (OSError, ValueError) as exc:
+            raise FlowError(f"cannot read verified draft for run {run_id} attempt {attempt}: {exc}") from exc
+        finally:
+            rmtree(directory)
+
+    def verify_dry_run(self, run_id: int, state: State) -> release_ci.DraftReleaseSnapshot:
         if run_id != state.dry_run_id:
             raise FlowError("dry run must be dispatched for this staged release by release_flow")
         run = self.api(f"actions/runs/{run_id}")
@@ -1468,13 +1491,33 @@ class ReleaseFlow:
                 or any((run.get(key) or {}).get("full_name", "").casefold() != self.repo.casefold()
                        for key in ("repository", "head_repository"))):
             raise FlowError("hosted dry run is not green for the staged release head")
-        pages = self.api(f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs", "--paginate", "--slurp")
+        attempt = positive_id(run.get("run_attempt"), "hosted dry run attempt")
+        pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
         jobs = [job for page in pages for job in page["jobs"]]
-        for name in ("verify", "candidate-ci", "live-validation", "build", "release-evidence"):
+        current = {"draft-release", "candidate-ci", "live-validation", "release-evidence"}
+        for name in ("verify", "draft-release", "candidate-ci", "live-validation", "build", "release-evidence"):
             matching = [job for job in jobs if job["name"] == name and job["head_sha"] == self.head
                         and job["run_id"] == run_id and job["status"] == "completed"]
             if len(matching) != 1 or matching[0]["conclusion"] != "success":
                 raise FlowError(f"hosted dry run is missing green {name}")
+            if name in current and matching[0].get("run_attempt") != attempt:
+                raise FlowError(f"hosted dry run is missing current attempt evidence from {name}")
+        snapshot = self.read_verified_draft(run_id, attempt, positive_id(state.release_id, "recorded release"))
+        self.check_draft(snapshot.release)
+        return snapshot
+
+    def check_verified_draft(self, draft: dict[str, Any], snapshot: release_ci.DraftReleaseSnapshot) -> None:
+        fields = ("id", "tag_name", "draft", "target_commitish", "updated_at", "name", "body", "prerelease")
+        if any(draft.get(key) != snapshot.release.get(key) for key in fields):
+            raise FlowError("verified draft metadata changed before publication")
+        actual = sorted((asset["name"], asset["id"]) for asset in draft["assets"])
+        expected = sorted((asset["name"], asset["id"]) for asset in snapshot.release["assets"])
+        if actual != expected or snapshot.assets.keys() != set(release_ci.REQUIRED_RELEASE_ASSETS):
+            raise FlowError("verified draft assets changed before publication")
+        for asset in draft["assets"]:
+            if (raw := snapshot.assets.get(asset["name"])) is not None:
+                if self.asset_mismatch(asset, hashlib.sha256(raw).hexdigest(), size=len(raw)):
+                    raise FlowError(f"verified draft asset {asset['name']} changed before publication")
 
     def check_main_health_for_publish(self) -> None:
         pushes = self.main_pushes()
@@ -1522,7 +1565,7 @@ class ReleaseFlow:
             print(f"Hosted dry run {state.dry_run_id} dispatched for {self.tag}.")
             return
         self.check_main_health_for_publish()
-        self.verify_dry_run(positive_id(dry_run_id or state.dry_run_id, "hosted dry run"), state)
+        snapshot = self.verify_dry_run(positive_id(dry_run_id or state.dry_run_id, "hosted dry run"), state)
         self.check_publish_ancestry()
         self.check_main_health_for_publish()
         self.check_remote_tag()
@@ -1530,6 +1573,7 @@ class ReleaseFlow:
         self.check_draft(latest)
         if self.receipt_asset(latest, raw) != asset_id:
             raise FlowError("staged receipt changed before publication")
+        self.check_verified_draft(latest, snapshot)
         endpoint = f"releases/{release_id}"
         state.flip_sent = True
         self.save_state(state)

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.communication.harness.pkg_env import add_required_release_cases
 from tools import ci_platform, live_gate, release_evidence, release_flow
 from tools.release_ci import REPORT_PATTERN, REQUIRED_JOBS, candidate_runs_endpoint, matrix_junit_paths
 from tools.release_evidence import RELEASE_POLICY_REL, stamp_junit
@@ -2086,6 +2088,7 @@ def test_publish_stage_only_then_flip_once(monkeypatch, delayed):
     monkeypatch.setattr(flow, "check_publish_ancestry", lambda: None)
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
     monkeypatch.setattr(flow, "verify_dry_run", lambda run, state: events.append("dry-run"))
+    monkeypatch.setattr(flow, "check_verified_draft", lambda latest, snapshot: None)
     monkeypatch.setattr(flow, "main_pushes", lambda: [{"status": "in_progress", "conclusion": None}])
     flow.publish(state, stage_only=True)
     assert events == ["persist", "upload"]
@@ -2112,6 +2115,61 @@ def test_publish_stage_only_then_flip_once(monkeypatch, delayed):
         flow.publish(state, dry_run_id=51)
     flow.publish(state, dry_run_id=51)
     assert events.count("upload") == events.count("flip") == 1
+
+
+@pytest.mark.parametrize("change", ["g3", "g3-digest", "metadata", "carried-over", "none"])
+def test_publish_rejects_changed_verified_draft(monkeypatch, change):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    state = release_flow.State(SHA, RUN_ID, release_id=RELEASE_ID, staged_asset_id=99, dry_run_id=51)
+    release = draft()
+    release.update(updated_at="2026-12-03T00:00:00Z", name="Release")
+    for index, asset in enumerate(release["assets"], start=1):
+        asset["id"] = index
+    release["assets"].append({"name": "release-receipt.json", "id": 99})
+    for asset in release["assets"]:
+        asset.update(state="uploaded", size=5, digest=f"sha256:{hashlib.sha256(b'bytes').hexdigest()}")
+    verified = dict(release, assets=[dict(asset) for asset in release["assets"]])
+    run = dict(id=51, head_sha=SHA, event="workflow_dispatch", path=".github/workflows/publish.yml",
+               status="completed", conclusion="success", run_attempt=2, repository={"full_name": REPO},
+               head_repository={"full_name": REPO})
+
+    def api(endpoint, *flags):
+        if endpoint == "actions/runs/51":
+            return run
+        if change == "g3":
+            next(a for a in release["assets"] if a["name"] == "g3.xml")["id"] = 100
+        elif change == "g3-digest":
+            next(a for a in release["assets"] if a["name"] == "g3.xml")["digest"] = "sha256:" + "a" * 64
+        elif change == "metadata":
+            release["name"] = "Changed draft"
+        return [{"jobs": [dict(name=name, head_sha=SHA, run_id=51, status="completed", conclusion="success",
+                               run_attempt=1 if change == "carried-over" and name == "live-validation" else 2)
+                          for name in ("verify", "draft-release", "candidate-ci", "live-validation",
+                                       "build", "release-evidence")]}]
+
+    monkeypatch.setattr(flow, "api", api)
+    monkeypatch.setattr(flow, "read_verified_draft", lambda *a: release_flow.release_ci.DraftReleaseSnapshot(
+        verified, dict.fromkeys(release_flow.release_ci.REQUIRED_RELEASE_ASSETS, b"bytes")))
+    monkeypatch.setattr(flow, "release_by_id", lambda rid: release)
+    monkeypatch.setattr(flow, "receipt_asset", lambda *a: 99)
+    monkeypatch.setattr(flow, "publication_receipt", lambda s: b"receipt")
+    for method in ("check_publish_ancestry", "check_main_health_for_publish", "check_remote_tag",
+                   "persist_receipt", "save_state"):
+        monkeypatch.setattr(flow, method, lambda *a: None)
+    def patch(*args):
+        assert change == "none", "changed draft reached PATCH"
+        assert args[0] == f"repos/{REPO}/releases/{RELEASE_ID}"
+        release["draft"] = False
+        return subprocess.CompletedProcess(args, 0, b"")
+
+    monkeypatch.setattr(flow, "api_request", patch)
+    if change == "none":
+        flow.publish(state)
+        assert release["draft"] is False
+    else:
+        with pytest.raises(release_flow.FlowError, match="verified draft|current.*live-validation"):
+            flow.publish(state)
 
 
 def test_publish_dispatch_binds_draft_id_and_tag(monkeypatch):
@@ -2142,12 +2200,14 @@ def test_candidate_report_binds_effective_merge_attempt(tmp_path):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head = SHA
     report = tmp_path / "g2-rc-matrix-windows-latest-py3.14.xml"
-    report.write_text(f"""<testsuites><testsuite><properties>
+    suite = ET.fromstring(f"""<testsuite><properties>
         <property name="shard.commit" value="{SHA}" />
         <property name="shard.run_id" value="{RUN_ID}" />
         <property name="shard.attempt" value="1" />
         <property name="shard.cell" value="windows-latest-py3.14" />
-        </properties></testsuite></testsuites>""", encoding="utf-8")
+        </properties></testsuite>""")
+    add_required_release_cases(suite)
+    ET.ElementTree(suite).write(report, encoding="utf-8")
     lane = "candidate-merge (windows-latest, 3.14)"
     flow.check_report_provenance([report], RUN_ID, {lane: 1})
     with pytest.raises(release_flow.FlowError, match="effective run, attempt or cell"):

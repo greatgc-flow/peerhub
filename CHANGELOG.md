@@ -8,9 +8,6 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-- Align cross-suite assertions with timeout-only ag fallback, classified ask JSON, batch model-match facts, promoted profile evidence and the isolated publish upload job.
-- Exercise CA prompt and billing behavior with the supervised process interface, and keep quota-blocking exceptions in the recovery inventory when constructed by a factory.
-
 ## [0.30.5] - 2026-12-03
 
 ### Release path
@@ -52,6 +49,15 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Require a fresh attempt-scoped upload plan for PyPI publication, including when PyPI already has all files.
+- Bind the final release flip to the metadata and assets verified by the current hosted dry run.
+- Recheck required G5 report hashes, freshness and candidate bindings before upload planning, and match G2 and G3 reports to the verified receipt.
+- Recheck every required REL-005 case in each candidate report during hosted verification, main reuse and local release preparation.
+- Emit or save compact replies only for the settled requested record, and flag Markdown safety findings for review inspection.
+- Keep bounded recovery fields in failed batch receipts and emit receipt JSON for missing stores and invalid batch manifests.
+- Remove and ignore local review scratch files.
+- Align cross-suite assertions with timeout-only ag fallback, classified ask JSON, batch model-match facts, promoted profile evidence and the isolated publish upload job.
+- Exercise CA prompt and billing behavior with the supervised process interface, and keep quota-blocking exceptions in the recovery inventory when constructed by a factory.
 - Enforce the stored total deadline on orphaned CLI asks, including `ca`, with a detached reaper and a recovery sweep. Record verified local cleanup before releasing the matching claim (#563).
 - Report unreadable Claude settings while preserving known permission findings from readable layers (#574).
 - Limit ag argv fallback to timeouts and fence recovery for dead ask wrappers (#572).

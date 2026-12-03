@@ -46,7 +46,7 @@ jobs:
             exit 1
           }
           snapshot_dir="$(mktemp -d)"
-          projection='{id, tag_name, draft, target_commitish, updated_at, assets: [.assets[] | {id, name}] | sort_by(.id)}'
+          projection='{id, tag_name, draft, target_commitish, updated_at, name, body, prerelease, assets: [.assets[] | {id, name}] | sort_by(.id)}'
           snapshot="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq "$projection")"
           jq -e --arg id "$RELEASE_ID" --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" '
             (.id | tostring) == $id and .tag_name == $tag and .draft == true and .target_commitish == $sha
@@ -181,6 +181,7 @@ jobs:
           name: candidate-ci-junit
           path: ci-junit/
           if-no-files-found: error
+          overwrite: true
 
   # Provider CLIs are logged in only on the maintainer's machine, so the live gate never runs on a remote runner.
   # `python -m tools.live_gate --yes` (clean checkout of the release commit) writes g3.xml / g3-slow.xml / g3-e2e.xml bound to that
@@ -251,10 +252,21 @@ jobs:
           for f in g3.xml g3-slow.xml g3-e2e.xml; do
             test -s "$GITHUB_WORKSPACE/junit/$f" || { echo "::error::Missing or empty $f"; exit 1; }
           done
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            printf '%s\n' "$DRAFT_SNAPSHOT_SHA256" > "$RUNNER_TEMP/draft-release/sha256"
+            printf '%s\n' "$DRAFT_SNAPSHOT_UPDATED_AT" > "$RUNNER_TEMP/draft-release/updated-at"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: verified-draft-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/draft-release/
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: junit-g3
           path: junit/g3*.xml
+          overwrite: true
 
   build:
     # G4 package (wheel/sdist/runtime-data/clean-install/support-matrix/restart)
@@ -426,7 +438,7 @@ jobs:
             echo "::error::Missing receipt-sha256 from candidate-ci"
             exit 1
           }
-          python -m tools.release_ci --verify-receipt-digest "$EXPECTED_RECEIPT_SHA256" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY"
+          python -m tools.release_ci --verify-receipt-digest "$EXPECTED_RECEIPT_SHA256" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --receipt-out "$RUNNER_TEMP/verified-receipt.json"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.release-evidence.outputs.artifact-id }}
@@ -434,15 +446,22 @@ jobs:
       - name: Verify evidence packages and plan deduplicated PyPI upload
         id: pypi-plan
         run: |
-          python -m tools.release_evidence --verify-publish-bundle evidence --commit "$GITHUB_SHA"
+          python -m tools.release_evidence --verify-publish-bundle evidence --commit "$GITHUB_SHA" --verified-receipt "$RUNNER_TEMP/verified-receipt.json"
           PACKAGE_VERSION="$(python -c 'from tools.release_evidence import source_version; print(source_version())')"
-          python -m tools.release_ci --plan-pypi-upload evidence/packages --upload-dir upload-dist --version "$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
+          python -m tools.release_ci --plan-pypi-upload evidence/packages --upload-dir upload-dist --version "$PACKAGE_VERSION" > "$RUNNER_TEMP/pypi-plan"
+          cat "$RUNNER_TEMP/pypi-plan" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: upload
         if: steps.pypi-plan.outputs.has-files == 'true'
         with:
           name: pypi-upload-${{ github.run_attempt }}
           path: upload-dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload-plan
+        with:
+          name: pypi-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pypi-plan
           if-no-files-found: error
 
   publish:
@@ -454,6 +473,10 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: pypi-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified-pypi-plan
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.prepare-upload.outputs.has-files == 'true'
         with:

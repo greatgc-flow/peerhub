@@ -178,7 +178,7 @@ def report_ask_error(
         _print_ask_result(args, result, facts, rc, hint)
         return
     if args.receipt_only:
-        _print_bounded_receipt(args, result)
+        print_bounded_receipt(args, result)
     elif args.final_only:
         _print_final_result({"status": "error", "session": session})
     elif args.json:
@@ -299,7 +299,7 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
 
 
 def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: dict[str, Any],
-                      rc: int, hint: str | None = None) -> None:
+                      rc: int, hint: str | None = None, *, reply_chars: int = 0) -> None:
     from peerhub.core.text import clean_text
 
     changes: dict[str, Any] = result.get("workspace_changes") or {}
@@ -313,7 +313,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "profile": getattr(args, "receipt_profile", args.profile), "stream": result.get("stream_id"),
               "request": result.get("request_id") or args.request_id,
               "ms": round((time.monotonic() - timing) * 1000) if timing is not None else 0,
-              "chars": len(result.get("response") or ""), "out": result.get("response_out"),
+              "chars": reply_chars, "out": result.get("response_out"),
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None,
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None, "next": hint}
@@ -358,7 +358,7 @@ def _print_final_result(result: dict[str, Any]) -> None:
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
 
-def _print_bounded_receipt(args: argparse.Namespace, result: dict[str, Any]) -> None:
+def print_bounded_receipt(args: argparse.Namespace, result: dict[str, Any]) -> None:
     from peerhub.extensions.batch import format_receipt, receipt_scope
 
     print(format_receipt([{**result, "class": args.task_class,
@@ -431,7 +431,7 @@ def read_ask_prompt(args: argparse.Namespace) -> str | None:
                     _print_ask_result(args, {}, {"class": "invalid_arguments"}, INVALID_ARGUMENTS_EXIT, hint)
                     return None
                 if args.receipt_only:
-                    _print_bounded_receipt(args, {"status": "error"})
+                    print_bounded_receipt(args, {"status": "error"})
                 elif args.final_only:
                     _print_final_result({"status": "error", "session": None})
                 elif args.json:
@@ -560,7 +560,7 @@ def run_ask(args: argparse.Namespace) -> int:
             _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")
             return exc.exit_code
         if args.receipt_only:
-            _print_bounded_receipt(args, {"status": "error"})
+            print_bounded_receipt(args, {"status": "error"})
         elif args.final_only:
             _print_final_result({"status": "error", "session": None})
         elif args.json:
@@ -636,9 +636,18 @@ def run_ask(args: argparse.Namespace) -> int:
     if error is not None and error.get("code") != "session_lost" and (error.get("code") == "legacy_selector_unsupported" or str(error.get("code", "")).startswith("session_")):
         rc = 2
     facts = _outcome_facts(result, detail_error)
-    if output is not None and isinstance(response := result.get("response"), str):
+    response = result.get("response")
+    record_id = result.get("record_id")
+    settled_response = (
+        response if is_success and result.get("certainty") == "TERMINAL"
+        and isinstance(record_id, str) and record_id and record_id == result.get("requested_record_id")
+        and isinstance(response, str)
+        and not (result.get("partial_response") or result.get("output_truncated"))
+        else None
+    )
+    if output is not None and settled_response is not None:
         try:
-            _write_response(output, response.encode("utf-8"))
+            _write_response(output, settled_response.encode("utf-8"))
             result["response_out"] = str(output)
         except (OSError, UnicodeError) as exc:
             rc = 1
@@ -649,15 +658,15 @@ def run_ask(args: argparse.Namespace) -> int:
     if compact:
         hint = ("retry with the same request ID and a writable --response-out path" if facts["class"] == "response_output_failed"
                 else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
-        _print_ask_result(args, result, facts, rc, hint)
-        if output is None and isinstance(response := result.get("response"), str) and response:
-            print(response, end="" if response.endswith("\n") else "\n")
+        _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0)
+        if output is None and settled_response:
+            print(settled_response, end="" if settled_response.endswith("\n") else "\n")
         sys.stdout.flush()
         return rc
     if args.receipt_only:
-        _print_bounded_receipt(args, result)
+        print_bounded_receipt(args, result)
     elif args.final_only:
-        _print_final_result(result)
+        _print_final_result({**result, "response": settled_response})
     elif args.json:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))

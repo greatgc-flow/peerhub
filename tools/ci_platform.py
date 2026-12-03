@@ -411,6 +411,7 @@ def verify_reuse(
         for case in cases:
             if case.find("failure") is not None or case.find("error") is not None:
                 raise ValueError(f"{xml_path}: testcase {_testcase_node_id(case)} failed or errored")
+        verify_required_cases(xml_root)
     policy_path = root / release_evidence.RELEASE_POLICY_REL
     errors = release_evidence.candidate_ci_errors(junit_dir, commit, policy_path, repo_root=root)
     if errors:
@@ -666,7 +667,7 @@ def _effective_shard_attempts(
     return attempts
 
 
-def verify_required_cases(report: ET.Element, manifest: Path) -> None:
+def verify_required_cases(report: ET.Element, manifest: Path = REQUIRED_RELEASE_CASES) -> None:
     required = {line.strip() for line in manifest.read_text(encoding="utf-8").splitlines()
                 if line.strip() and not line.lstrip().startswith("#")}
     if not required:

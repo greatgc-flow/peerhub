@@ -772,6 +772,8 @@ def verify_ci_reports(
     plan: dict[str, Any] | Path | None = None,
 ) -> None:
     """Verify downloaded candidate CI JUnit reports match receipt digests and effective merge attempts."""
+    from tools.ci_platform import verify_required_cases
+
     reports = matrix_junit_paths(ci_dir)
     actual_digests: dict[str, str] = {}
     for path in reports:
@@ -781,6 +783,9 @@ def verify_ci_reports(
     expected_reports = receipt["candidate"]["reports"]
     if actual_digests != expected_reports:
         raise ValueError("Candidate CI report digests differ from staged receipt")
+    report_roots = {path: ET.parse(path).getroot() for path in reports}
+    for root in report_roots.values():
+        verify_required_cases(root)
     if plan is None:
         return
     plan_data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
@@ -793,7 +798,7 @@ def verify_ci_reports(
         if merge_job is None:
             continue
         attempt = job_attempts.get(merge_job)
-        suites = list(ET.parse(path).getroot().iter("testsuite"))
+        suites = list(report_roots[path].iter("testsuite"))
         if attempt is None or not suites:
             raise ValueError(f"{path.name} is missing an effective candidate merge")
         expected_props = {
@@ -813,6 +818,7 @@ def verify_receipt_digest(
     repo: str,
     release_id: int,
     expected_receipt_sha256: str,
+    receipt_out: Path | None = None,
 ) -> str:
     """Verify the release's staged receipt asset matches expected_receipt_sha256."""
     if not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha256):
@@ -825,6 +831,8 @@ def verify_receipt_digest(
     actual = hashlib.sha256(receipt_raw).hexdigest()
     if actual != expected_receipt_sha256:
         raise ValueError(f"Staged receipt SHA-256 {actual} != expected {expected_receipt_sha256}")
+    if receipt_out is not None:
+        receipt_out.write_bytes(receipt_raw)
     return actual
 
 
@@ -919,6 +927,7 @@ def main() -> None:
     parser.add_argument("--candidate-state", type=Path, default=None)
     parser.add_argument("--expected-receipt-sha256", default=None)
     parser.add_argument("--verify-receipt-digest", default=None)
+    parser.add_argument("--receipt-out", type=Path, help="write the verified receipt bytes after checking their digest")
     parser.add_argument("--verify-classification", action="store_true")
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--tier", type=int, default=None)
@@ -952,6 +961,7 @@ def main() -> None:
                 repo=args.repo,
                 release_id=args.release_id,
                 expected_receipt_sha256=args.verify_receipt_digest,
+                receipt_out=args.receipt_out,
             )
             return
         draft_snapshot = None

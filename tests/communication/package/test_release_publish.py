@@ -8,13 +8,14 @@ import re
 import subprocess
 import tarfile
 import xml.etree.ElementTree as ET
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 import yaml
 
-from tests.communication.harness.pkg_env import REPO
-from tools import release_ci, release_classify, release_evidence as ev, release_receipt
+from tests.communication.harness.pkg_env import REPO, add_required_release_cases
+from tools import ci_platform, release_ci, release_classify, release_evidence as ev, release_flow, release_receipt
 
 pytestmark = [pytest.mark.package, pytest.mark.release, pytest.mark.ci]
 
@@ -96,6 +97,11 @@ def test_publish_isolates_draft_release_reads():
         assert '--draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256"' in verify["run"]
         assert '"${draft_args[@]}"' in next(line for line in verify["run"].splitlines() if option in line)
     assert jobs["publish"]["if"] == "github.event_name == 'release'"
+    live_steps = jobs["live-validation"]["steps"]
+    verified = next(step for step in live_steps if step.get("with", {}).get("name") == "verified-draft-${{ github.run_attempt }}")
+    live_check = next(step for step in live_steps if "--verify-draft-id" in step.get("run", ""))
+    assert live_steps.index(live_check) < live_steps.index(verified)
+    assert verified["if"] == dispatch_only and verified["with"]["if-no-files-found"] == "error"
 
 
 def _draft_tar(release: dict, assets: dict[str, bytes]) -> bytes:
@@ -234,6 +240,27 @@ def _make_receipt(root: Path, *, base: str, head: str, integration_base: str, ti
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+@pytest.mark.parametrize(("prepared_attempt", "has_files", "publishes"), [
+    (1, "true", False),  # previous upload may have partially succeeded
+    (1, "false", False),  # previous no-op cannot authorize success either
+    (2, "true", True),
+    (2, "false", False),
+])
+def test_publish_requires_current_upload_plan(prepared_attempt, has_files, publishes):
+    jobs = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]
+    prepare, publish = jobs["prepare-upload"], jobs["publish"]
+    marker = next(step for step in prepare["steps"] if step.get("id") == "upload-plan")
+    download = publish["steps"][0]
+    plan_name = marker["with"]["name"].replace("${{ github.run_attempt }}", str(prepared_attempt))
+    required = download["with"]["name"].replace("${{ github.run_attempt }}", "2")
+    assert "if" not in marker and "if" not in download
+    assert marker["with"]["if-no-files-found"] == "error"
+    assert (plan_name == required) is (prepared_attempt == 2)
+    condition = publish["steps"][-1]["if"]
+    assert condition == "needs.prepare-upload.outputs.has-files == 'true'"
+    assert (plan_name == required and has_files == "true") is publishes
+
+
 def test_publish_preserves_gates_and_deduplicates_upload():
     wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
     publish_job = wf["jobs"]["publish"]
@@ -247,7 +274,8 @@ def test_publish_preserves_gates_and_deduplicates_upload():
         if job.get("permissions", wf["permissions"]).get("id-token") == "write"
     } == {"publish"}
     assert all("run" not in step for step in publish_job["steps"])
-    download, publish = publish_job["steps"]
+    plan_download, download, publish = publish_job["steps"]
+    assert re.fullmatch(r"actions/download-artifact@[0-9a-f]{40}", plan_download["uses"])
     assert re.fullmatch(r"actions/download-artifact@[0-9a-f]{40}", download["uses"])
     assert re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", publish["uses"])
     assert "prepare-upload" in publish_job["needs"]
@@ -257,7 +285,7 @@ def test_publish_preserves_gates_and_deduplicates_upload():
     assert download["if"] == publish["if"] == "needs.prepare-upload.outputs.has-files == 'true'"
     assert download["with"] == {"artifact-ids": "${{ needs.prepare-upload.outputs.artifact-id }}",
                                 "path": publish["with"]["packages-dir"]}
-    upload = prepare["steps"][-1]
+    upload = next(step for step in prepare["steps"] if step.get("id") == "upload")
     assert re.fullmatch(r"actions/upload-artifact@[0-9a-f]{40}", upload["uses"])
     assert prepare["outputs"]["artifact-id"] == f"${{{{ steps.{upload['id']}.outputs.artifact-id }}}}"
     assert upload["with"]["if-no-files-found"] == "error"
@@ -274,29 +302,73 @@ def test_publish_preserves_gates_and_deduplicates_upload():
     ("wrong-version", "version"),
     ("extra-package", "package inventory"),
     ("missing-package", "package inventory"),
+    ("missing-reports", "missing report"),
+    ("unstamped-report", "unbound"),
+    ("expired-report", "stale"),
+    ("manifest-hash", "differs from evidence.json"),
+    ("different-g2", "differ from the verified receipt"),
+    ("different-g3", "differ from the verified receipt"),
     ("none", None),
 ])
-def test_publish_verifies_g5_packages(monkeypatch, change, message):
+def test_publish_verifies_g5_packages(tmp_path, monkeypatch, change, message):
+    commit = "a" * 40
     wheel = "peerhub-0.30.5-py3-none-any.whl"
-    bundle = Path("evidence")
-    manifest = {"commit": "a" * 40, "version": "0.30.5", "release_ready": True, "packages": [{"file": wheel}]}
-    files = [bundle / "packages" / wheel]
+    bundle, dist = tmp_path / "evidence", tmp_path / "dist"
+    dist.mkdir()
+    (dist / wheel).write_bytes(b"approved package")
+    package_hash = hashlib.sha256(b"approved package").hexdigest()
+    manifest = {"commit": commit, "version": "0.30.5", "release_ready": True,
+                "packages": [{"file": wheel, "sha256": package_hash}]}
+    g2 = {f"{name}.xml" for name in release_ci.REPORT_NAMES}
+    g3 = set(release_ci.G3_ASSET_NAMES)
+    g4 = {"g4.xml", *(f"g4-matrix-{os}-py{version}.xml" for os, version in release_ci.CELLS)}
+    reports = [tmp_path / name for name in sorted(g2 | g3 | g4)]
+    for path in reports:
+        gate = "G2" if path.name in g2 else "G3" if path.name in g3 else "G4"
+        path.write_bytes(b'<testsuite><testcase name="test_ok"/></testsuite>')
+        if change == "unstamped-report" and path.name == "g4.xml":
+            continue
+        now = ev._now()
+        if change == "expired-report" and path.name == "g4.xml":
+            now -= timedelta(days=365)
+        ev.stamp_junit(path, commit=commit, gate=gate, dist_dir=dist if gate == "G4" else None, at=now)
+    hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in reports}
+    monkeypatch.setattr(release_ci, "compute_diff_digest", lambda *a: "d" * 64)
+    receipt = json.loads(_make_receipt(tmp_path, base="b" * 40, head=commit, integration_base="b" * 40,
+                                       g3_shas={name: hashes[name] for name in g3}))
+    receipt["candidate"]["reports"] = {name: hashes[name] for name in g2}
+    receipt_path = tmp_path / "verified-receipt.json"
+    receipt_path.write_bytes(release_receipt.canonical_json(receipt))
+    if change in ("different-g2", "different-g3", "manifest-hash"):
+        name = sorted(g2)[0] if change == "different-g2" else "g3.xml"
+        path = tmp_path / name
+        path.write_bytes(path.read_bytes().replace(b"test_ok", b"test_different"))
+        if change != "manifest-hash":
+            hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest["deterministic_suite"] = {"junit_sha256": hashes}
     if change == "wrong-commit":
         manifest["commit"] = "b" * 40
     elif change == "wrong-version":
         manifest["version"] = "0.30.4"
-    elif change == "extra-package":
-        files.append(bundle / "packages" / "extra.whl")
-    elif change == "missing-package":
-        files.clear()
-    monkeypatch.setattr(ev, "verify_bundle", lambda path: ["checksum mismatch"] if change == "tampered" else [])
+    ev.write_bundle(bundle, manifest, [] if change == "missing-reports" else reports, dist)
+    if change in ("extra-package", "missing-package"):
+        # Keep the checksum inventory consistent with the incorrect package directory.
+        sums = bundle / "SHA256SUMS"
+        if change == "extra-package":
+            (bundle / "packages" / "extra.whl").write_bytes(b"approved package")
+            sums.write_bytes(sums.read_bytes() + f"{package_hash}  packages/extra.whl\n".encode())
+        else:
+            (bundle / "packages" / wheel).unlink()
+            sums.write_bytes(b"".join(line for line in sums.read_bytes().splitlines(keepends=True)
+                                      if b"packages/" not in line))
+    if change == "tampered":
+        (bundle / "packages" / wheel).write_bytes(b"tampered")
     monkeypatch.setattr(ev, "source_version", lambda: "0.30.5")
-    monkeypatch.setattr(Path, "read_text", lambda path, *, encoding: json.dumps(manifest))
-    monkeypatch.setattr(Path, "iterdir", lambda path: iter(files))
+    errors = ev.verify_publish_bundle(bundle, commit=commit, verified_receipt=receipt_path)
     if message is None:
-        assert ev.verify_publish_bundle(bundle, commit="a" * 40) == []
+        assert errors == []
     else:
-        assert any(message in error for error in ev.verify_publish_bundle(bundle, commit="a" * 40))
+        assert any(message in error for error in errors)
 
 
 def test_publish_receipt_verification_and_upload_deduplication(tmp_path: Path):
@@ -701,7 +773,8 @@ def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
     return repo, base, head
 
 
-def _write_matrix_reports(ci_dir: Path, *, head: str, run_id: int, attempts: dict[str, int]) -> dict[str, str]:
+def _write_matrix_reports(ci_dir: Path, *, head: str, run_id: int, attempts: dict[str, int],
+                          omit_case: str | None = None) -> dict[str, str]:
     digests: dict[str, str] = {}
     for os_name, py in release_ci.CELLS:
         cell = f"{os_name}-py{py}"
@@ -717,9 +790,50 @@ def _write_matrix_reports(ci_dir: Path, *, head: str, run_id: int, attempts: dic
             f'<property name="shard.cell" value="{cell}"/>'
             f'</properties><testcase name="test_ok"/></testsuite>'
         ).encode("utf-8")
-        report.write_bytes(xml_bytes)
-        digests[name] = hashlib.sha256(xml_bytes).hexdigest()
+        suite = ET.fromstring(xml_bytes)
+        add_required_release_cases(suite, omit_param=omit_case if py == "3.15" else None)
+        ET.ElementTree(suite).write(report, encoding="utf-8")
+        ev.stamp_junit(report, commit=head, gate="G2")
+        digests[name] = hashlib.sha256(report.read_bytes()).hexdigest()
     return digests
+
+
+@pytest.mark.parametrize("route", ["hosted", "reuse", "local"])
+def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, route):
+    head, base, run_id = "a" * 40, "b" * 40, 42
+    plan_path = REPO / "ci/release-shard-plan.json"
+    attempts = {f"candidate-merge ({os_name}, {py})": 1 for os_name, py in release_ci.CELLS}
+    ci_dir = tmp_path / "ci-junit"
+    reports = _write_matrix_reports(ci_dir, head=head, run_id=run_id, attempts=attempts, omit_case="xfail")
+    monkeypatch.setattr(ev, "catalogs", lambda path: ([], [], set(), {}))
+    with pytest.raises(ValueError if route != "local" else release_flow.FlowError,
+                       match=r"missing passing required release cases: .*\[xfail\]"):
+        if route == "hosted":
+            release_ci.verify_ci_reports(ci_dir, head=head, receipt={"candidate": {"reports": reports, "run_id": run_id}},
+                                         job_attempts=attempts, plan=plan_path)
+        elif route == "reuse":
+            monkeypatch.setattr(ci_platform, "_protected_equal", lambda *a: True)
+            monkeypatch.setattr(ci_platform, "_find_reusable_candidate",
+                                lambda *a, **kw: dict(head=head, run_id=run_id, attempt=1))
+            monkeypatch.setattr(ci_platform, "_verify_frozen_candidate", lambda *a, **kw: None)
+            monkeypatch.setattr(ci_platform, "_effective_merge_attempts", lambda *a, **kw: {
+                f"{os_name}-py{py}": "1" for os_name, py in release_ci.CELLS})
+            ci_platform.verify_reuse(repo="owner/repo", commit=head, base=base, run_id=run_id, attempt=1,
+                                     junit_dir=ci_dir, root=REPO)
+        else:
+            flow = release_flow.ReleaseFlow("0.30.5", REPO, release_flow.run, lambda _: None)
+            flow.head = head
+            flow.state_path = tmp_path / "state.json"
+
+            def download(*args):
+                for src, dest in zip(release_ci.matrix_junit_paths(ci_dir),
+                                     release_ci.matrix_junit_paths(Path(args[-1])), strict=True):
+                    dest.parent.mkdir()
+                    dest.write_bytes(src.read_bytes())
+                return subprocess.CompletedProcess(args, 0, b"")
+
+            monkeypatch.setattr(flow, "gh", download)
+            flow.verify_ci_reports(run_id, attempts=attempts)
 
 
 def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypatch):
@@ -1127,12 +1241,19 @@ def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
         repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
         out_dir=tmp_path / "out", base_sha=base, prepared_raw=prep_raw, expected_receipt_sha256=good_digest,
     )
-    assert release_ci.verify_receipt_digest(repo="greatgc-flow/peerhub", release_id=777, expected_receipt_sha256=good_digest) == good_digest
+    verified_path = tmp_path / "verified-receipt.json"
+    assert release_ci.verify_receipt_digest(repo="greatgc-flow/peerhub", release_id=777,
+                                            expected_receipt_sha256=good_digest, receipt_out=verified_path) == good_digest
+    assert verified_path.read_bytes() == receipt_bytes
     with pytest.raises(ValueError, match="SHA-256|digest"):
         release_ci.verify_staged_draft(
             repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
             out_dir=tmp_path / "out2", base_sha=base, prepared_raw=prep_raw, expected_receipt_sha256="0" * 64,
         )
+    verified_path.unlink()
+    asset_data[4] = b"changed after candidate verification"
     with pytest.raises(ValueError, match="SHA-256|digest"):
-        release_ci.verify_receipt_digest(repo="greatgc-flow/peerhub", release_id=777, expected_receipt_sha256="0" * 64)
+        release_ci.verify_receipt_digest(repo="greatgc-flow/peerhub", release_id=777,
+                                          expected_receipt_sha256=good_digest, receipt_out=verified_path)
+    assert not verified_path.exists()
 

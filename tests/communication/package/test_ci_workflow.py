@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from tests.communication.diag import test_diag_monitor_read_model, test_monitor_activity
+from tests.communication.harness.pkg_env import add_required_release_cases
 from tests.conftest import pytest_collection_modifyitems
 from tools import ci_platform, release_ci
 
@@ -903,6 +904,7 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
         tc = ET.SubElement(suite, "testcase", {"classname": "tests.mod", "name": "test_ok"})
         if failed:
             ET.SubElement(tc, "failure", {"message": "boom"})
+        add_required_release_cases(suite)
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
     # Partial (only 3.14, missing 3.15).
@@ -1042,6 +1044,7 @@ def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, mon
         ):
             ET.SubElement(props, "property", {"name": k, "value": v})
         ET.SubElement(suite, "testcase", {"classname": "tests.mod", "name": "test_ok"})
+        add_required_release_cases(suite)
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
     ci_platform.verify_reuse(repo=repo_slug, commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)

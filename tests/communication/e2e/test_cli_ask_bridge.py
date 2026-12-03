@@ -163,28 +163,30 @@ def test_cli_usage_is_json_only(tmp_path, monkeypatch, capsys, json_output):
         assert output.out.endswith(" fresh gen1 reason=no_prior\n")
 
 
-@pytest.mark.parametrize("status", ["delivered", "recovered_terminal", "uncertain"])
+@pytest.mark.parametrize("status", ["delivered", "recovered_terminal", "uncertain", "pending_earlier_record"])
 @pytest.mark.parametrize("json_output", [False, True])
 def test_final_only_disables_live_output_and_prints_one_result(monkeypatch, capsys, status, json_output):
     from peerhub import cli
     from peerhub.extensions import ask as module
 
+    settled = status in ("delivered", "recovered_terminal")
     response = None if status == "uncertain" else "final\nreply"
 
     def fake_ask(*args, on_output, notice_alias, **kwargs):
         assert on_output is None and not notice_alias
         return {"status": status, "response": response, "display_truncated": True,
+                "record_id": "ask-1" if settled else "earlier", "certainty": "TERMINAL",
                 "requested_record_id": "ask-1", "session": {"handle": "sess_1"}, "usage": {"input_tokens": 120}}
 
     monkeypatch.setattr(module, "ask", fake_ask)
     argv = ["--db", "unused.db", "ask", "cx", "hello", "--final-only"]
-    assert cli.main(argv + (["--json"] if json_output else [])) == (1 if status == "uncertain" else 0)
+    assert cli.main(argv + (["--json"] if json_output else [])) == (0 if settled else 1)
     output = capsys.readouterr()
     assert len(output.out.splitlines()) == 1
     assert json.loads(output.out) == {
-        "status": status, "response": response, "requested_record_id": "ask-1", "session": "sess_1",
+        "status": status, "response": response if settled else None, "requested_record_id": "ask-1", "session": "sess_1",
     }
-    assert ("peerhub explain" in output.err) is (status == "uncertain")
+    assert ("peerhub explain" in output.err) is (not settled)
 
 
 def test_final_only_reports_ask_exception_and_preserves_exit_code(monkeypatch, capsys):

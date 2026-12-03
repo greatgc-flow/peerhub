@@ -446,7 +446,7 @@ def _mutate(kind):
         st = next(st for st in live if "--verify-draft-id" in st.get("run", ""))
         st["run"] = st["run"].replace("--draft-out", "--out")
     elif kind == "g3-upload-before-fetch":
-        i = next(i for i, st in enumerate(live) if "upload-artifact" in st.get("uses", ""))
+        i = next(i for i, st in enumerate(live) if st.get("with", {}).get("name") == "junit-g3")
         live.insert(0, live.pop(i))
     elif kind == "g3-continue-on-error":
         wf["jobs"]["live-validation"]["continue-on-error"] = True

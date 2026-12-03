@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,7 +23,8 @@ def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch
     def deliver(*_: object, **options: Any) -> dict[str, Any]:
         if options["on_output"]:
             options["on_output"]("progress narrative\n")
-        return {"status": "delivered", "requested_record_id": "ask-id", "response": r"C:\work\reply",
+        return {"status": "delivered", "certainty": "TERMINAL", "record_id": "ask-id",
+                "requested_record_id": "ask-id", "response": r"C:\work\reply",
                 "workspace_changes": {"status": "observed", "count": 2, "summary": "changed: 2 files"}}
 
     monkeypatch.setattr(ask_module, "ask", deliver)
@@ -59,7 +62,8 @@ def test_output_file_and_json_keep_the_exact_reply(monkeypatch: pytest.MonkeyPat
     def deliver(*_: object, **options: Any) -> dict[str, Any]:
         monkeypatch.setattr("peerhub.core.load_limits.load_warnings", lambda _: ["CPU busy"])
         options["launch_gate"](lambda _: object())
-        return {"status": "delivered", "response": reply}
+        return {"status": "delivered", "certainty": "TERMINAL", "record_id": "ask-id",
+                "requested_record_id": "ask-id", "response": reply}
 
     monkeypatch.setattr(ask_module, "ask", deliver)
     args = ["--db", "unused.db", "ask", "ag", "brief", "--response-out", "reply.txt"]
@@ -72,6 +76,86 @@ def test_output_file_and_json_keep_the_exact_reply(monkeypatch: pytest.MonkeyPat
     payload = json.loads(captured.out)
     assert payload["response"] == reply and "CPU busy" in payload["stderr"]
     assert calls == [(Path("reply.txt"), reply.encode())] * 2
+
+
+@pytest.mark.parametrize("status", ["pending_earlier_record", "denied_empty", "truncated"])
+def test_compact_output_rejects_unsettled_reply(status, monkeypatch, capsys):
+    response = "" if status == "denied_empty" else "previous reply"
+    stored = dict(status=status, certainty="TERMINAL", record_id="earlier",
+                  requested_record_id="later", response=response)
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: stored.copy())
+    writes = []
+    monkeypatch.setattr(ask_cmd, "_write_response", lambda *args: writes.append(args))
+    argv = ["--db", "unused.db", "ask", "cx", "brief"]
+    for mode in (["--quiet"], ["--response-out", "existing.txt"]):
+        assert main([*argv, *mode]) == 1
+        out = capsys.readouterr().out
+        assert len(out.splitlines()) == 1 and "chars=0" in out and "out=" not in out
+    assert main([*argv, "--response-out", "existing.txt", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["response"] == response and payload["record_id"] == "earlier"
+    assert "response_out" not in payload and writes == []
+    if status == "pending_earlier_record":
+        stored.update(status="recovered_terminal", requested_record_id="earlier")
+        assert main([*argv, "--quiet", "--request-id", "earlier"]) == 0
+        assert capsys.readouterr().out.splitlines()[1] == response
+
+
+@pytest.mark.parametrize("flags", [["--quiet"], ["--response-out"], ["--response-out", "--json"]])
+def test_compact_ask_preserves_queued_reply_ownership(tmp_path, monkeypatch, capsys, flags):
+    from peerhub.core.models import Peer, Stream
+    from peerhub.core.store import CoreStore, utc_now_iso
+    from peerhub.core.workspace import Workspace
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    db, reply_file = tmp_path / "core.db", tmp_path / "reply.txt"
+    reply_file.write_bytes(b"keep this file")
+    store = CoreStore(db)
+    for peer in ("cx", "user"):
+        store.register_peer(Peer(peer_id=peer))
+    store.create_stream(Stream(stream_id="queued", members=["user", "cx"]))
+    runtime = FakeRuntimeTarget()
+    store.append_record(stream_id="queued", author_peer_id="user", kind="prompt", body="earlier prompt",
+                        targets=["cx"], idempotency_key="ask:earlier", created_at=utc_now_iso(),
+                        metadata={"runtime_kind": runtime.runtime_kind, "binding": runtime.binding(),
+                                  "session_selector": "latest", "adapter_fingerprint": runtime.fingerprint(),
+                                  "workspace_generation": Workspace(tmp_path).generation()})
+    runtime.script_deliver(("started", "exec-earlier"), ("terminal", {"response": "earlier answer"}))
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *args, **kwargs: runtime)
+    argv = ["--db", str(db), "ask", "cx"]
+    output_flags = [*flags[:1], str(reply_file), *flags[1:]] if flags[0] == "--response-out" else flags
+    assert main([*argv, "later prompt", "--stream", "queued", "--request-id", "later", *output_flags]) == 1
+    out = capsys.readouterr().out
+    assert reply_file.read_bytes() == b"keep this file"
+    if "--json" in flags:
+        payload = json.loads(out)
+        assert payload["response"] == "earlier answer" and "response_out" not in payload
+        assert payload["record_id"] != payload["requested_record_id"]
+    else:
+        assert "earlier answer" not in out and "out=" not in out and "chars=0" in out
+    assert main([*argv, "earlier prompt", "--stream", "queued", "--request-id", "earlier", "--quiet"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "earlier answer"
+
+
+@pytest.mark.parametrize(("heading", "inspect"), [
+    ("**SAFETY:** missing evidence", True),
+    ("> - ### **SAFETY**: missing evidence", True),
+    ("- __BLOCKER:__ missing evidence", True),
+    ("**SAFETY:** none", False),
+])
+def test_receipts_check_markdown_safety_findings(heading, inspect, monkeypatch, capsys):
+    from peerhub.extensions.batch import format_receipt
+
+    stored = dict(status="delivered", certainty="TERMINAL", stream_id="s", record_id="ask",
+                  requested_record_id="ask", response_record_id="reply", response_position=2,
+                  response=f"VERDICT: AGREE\nSCORE: 90/100\nREPORT\n{heading}\nEND REPORT")
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: stored.copy())
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--class", "review", "--receipt-only"]) == 0
+    for output in (capsys.readouterr().out, format_receipt([{**stored, "class": "review"}], batch_id="batch")):
+        row, = json.loads(output)["rows"]
+        assert row["inspect"] is inspect
+        assert (row["verdict"], row["score"], row["report"]) == (
+            (None, None, None) if inspect else ("AGREE", 90, heading))
 
 
 def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatch,
@@ -156,6 +240,75 @@ def test_batch_receipt_uses_the_exact_recovered_record(monkeypatch: pytest.Monke
     eight = [{**results[0], "task_id": f"{i}" * 64, "stream_id": "s" * 250, "response_record_id": "r" * 250,
               "response": response.replace("All checked.", "a" * 766)} for i in range(8)]
     assert len(format_receipt(eight, batch_id="b" * 64).encode("ascii")) + 1 <= 16_512
+
+
+@pytest.mark.parametrize("state", ["spawn", "pending", "worker-error"])
+def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, state):
+    from peerhub.core.load_limits import ResourceSample
+    from peerhub.extensions import batch
+
+    stream, request = batch.derive_ids("batch", "task")
+    worker = dict(status="delivered", certainty="TERMINAL", record_id="later",
+                  requested_record_id="later", response_record_id="reply", response_position=3,
+                  response="VERDICT: AGREE\nSCORE: 100/100\nREPORT\nOK\nEND REPORT")
+    if state == "pending":
+        worker.update(status="pending_earlier_record", record_id="earlier")
+    if state == "worker-error":
+        worker["error"] = {"code": "error"}
+
+    def popen(*args, **kwargs):
+        if state == "spawn":
+            raise FileNotFoundError
+        return SimpleNamespace(stdout=BytesIO(json.dumps(worker).encode()), stderr=BytesIO(),
+                               poll=lambda: 0, returncode=0)
+
+    monkeypatch.setattr(batch.subprocess, "Popen", popen)
+    monkeypatch.setattr(batch.load_limits, "read_resources", ResourceSample)
+    manifest = tmp_path / "tasks.json"
+    manifest.write_text(json.dumps({"tasks": [{"task_id": "task", "peer": "cx", "prompt": "review", "class": "review"}]}),
+                        encoding="utf-8")
+    original = batch.format_receipt
+
+    def render(rows, **kwargs):
+        if state == "worker-error":
+            assert rows[0].get("error") == worker["error"]
+        return original(rows, **kwargs)
+
+    monkeypatch.setattr(batch, "format_receipt", render)
+    assert main(["--db", str(tmp_path / "store.db"), "batch", "run", str(manifest), "--batch-id", "batch",
+                 "--max-parallel", "1", "--receipt-only"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out, captured.err
+    row, = json.loads(captured.out)["rows"]
+    assert row["inspect"] and row["verdict"] is None
+    assert (row["task_stream"], row["request_id"]) == (stream, request)
+    if state == "spawn":
+        assert row["reason"] == "spawn_failed:FileNotFoundError"
+        assert row["response_record_id"] is None
+    elif state == "pending":
+        assert row["reason"] == "pending_earlier_record" and row["blocking_record_id"] == "earlier"
+        assert row["response_record_id"] is None
+
+
+@pytest.mark.parametrize("mode", ["ask-missing", "batch-missing", "batch-invalid"])
+def test_receipt_output_on_preflight_error(tmp_path, monkeypatch, capsys, mode):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PEERHUB_DB", raising=False)
+    if mode == "ask-missing":
+        args = ["ask", "cx", "review"]
+    else:
+        manifest = tmp_path / "tasks.json"
+        manifest.write_text('{"tasks":[{"task_id":"task","peer":"cx","prompt":"review"}]}'
+                            if mode == "batch-missing" else "{", encoding="utf-8")
+        args = ["batch", "run", str(manifest), "--batch-id", "batch", "--max-parallel", "1"]
+    assert main([*args, "--receipt-only"]) == (1 if mode == "batch-invalid" else 5)
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert captured.err and captured.out.isascii() and len(captured.out) <= 1024
+    if mode.startswith("batch"):
+        assert payload == {"batch_id": "batch", "rows": []}
+    else:
+        assert payload["rows"][0]["inspect"]
 
 
 def test_repeatable_brief_and_scope_options(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

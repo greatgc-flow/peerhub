@@ -24,6 +24,12 @@ PROHIBITED_PARTS = {"tests", "docs", ".github", "__pycache__", ".pytest_cache", 
 PROHIBITED_SUFFIXES = (".pyc", ".pyo", ".db", ".db-wal", ".db-shm", ".log", ".orig", ".rej", ".swp")
 
 
+def test_release_tree_excludes_review_scratch():
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "_review/"], cwd=REPO)
+    paths = [name.decode("utf-8") for name in tracked.split(b"\0") if name]
+    assert not [name for name in paths if (REPO / name).exists()]
+
+
 def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 

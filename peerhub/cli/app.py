@@ -166,6 +166,8 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
                 return 5
             if report_missing_store(args.db, json_output=bool(getattr(args, "json", False) or getattr(args, "format", None) == "json"),
                                     selected=False, source=args.db_source):
+                if args.subcommand == "ask" and args.receipt_only:
+                    ask_cmd.print_bounded_receipt(args, {"status": "error"})
                 return 5
         if args.subcommand == "monitor":
             args._provided_options = {item.split("=", 1)[0] for item in actual if item.startswith("--")}

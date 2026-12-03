@@ -236,6 +236,8 @@ def run_batch(args: argparse.Namespace) -> int:
             from peerhub.cli.store_select import report_missing_store
             if report_missing_store(db, json_output=bool(getattr(args, "json", False)),
                                     selected=False, source=getattr(args, "db_source", "default")):
+                if args.receipt_only:
+                    print(batch.format_receipt([], batch_id=args.batch_id))
                 return 5
         # Workers race to create workspace.generation on first use of a new workspace (WinError 32): create it once here.
         from peerhub.core.workspace import Workspace
@@ -268,7 +270,9 @@ def run_batch(args: argparse.Namespace) -> int:
             print(json.dumps(report, indent=2, ensure_ascii=True) if args.json else batch.render_text(report))
         return batch.exit_code(report)
     except batch.ManifestError as exc:
-        if args.json:
+        if args.receipt_only:
+            print(batch.format_receipt([], batch_id=args.batch_id))
+        elif args.json:
             error: dict[str, Any] = dict(status="error", error=dict(code="invalid_manifest", message=str(exc)))
             if warnings is not None:
                 error["warnings"] = warnings

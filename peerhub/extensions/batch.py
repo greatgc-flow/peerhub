@@ -641,7 +641,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         if receipt_only and result is not None:
             out_row.update({key: result[key] for key in (
                 "record_id", "requested_record_id", "response_record_id", "response_position",
-                "certainty", "response", "output_truncated", "partial_response", "empty_response", "scope_breach"
+                "certainty", "response", "error", "output_truncated", "partial_response", "empty_response", "scope_breach"
             ) if key in result})
             out_row.update(stream_id=stream)
             out_row["class"] = t.task_class
@@ -724,7 +724,14 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
 RECEIPT_MAX_TASKS = 8
 _REVIEW_FRAME = re.compile(r"VERDICT: (AGREE|OBJECT)\nSCORE: (0|[1-9][0-9]?|100)/100\nREPORT\n(.+?)\nEND REPORT\n?", re.DOTALL)
 _REVIEW_MARKER = re.compile(r"\s*(?:VERDICT:|SCORE:|(?:END )?REPORT\s*$)", re.IGNORECASE)
-_REVIEW_BLOCKER = re.compile(r"\s*(?:(?:[-*+>]|[0-9]+[.)])\s+)*(?:SAFETY|BLOCKERS?)\b", re.IGNORECASE)
+_REVIEW_PREFIX = re.compile(r"^\s*(?:(?:[-*+]|[0-9]+[.)]|#{1,6})\s+|>\s*)*")
+_REVIEW_BLOCKER = re.compile(r"(?:SAFETY|BLOCKERS?)\b", re.IGNORECASE)
+_REVIEW_CLEAR = re.compile(r"(?:SAFETY|BLOCKERS?)\s*:\s*none\.?\s*", re.IGNORECASE)
+
+
+def _review_blocker(line: str) -> bool:
+    heading = _REVIEW_PREFIX.sub("", line).translate(str.maketrans("", "", "*_`")).strip().rstrip("#").strip()
+    return _REVIEW_BLOCKER.match(heading) is not None and _REVIEW_CLEAR.fullmatch(heading) is None
 
 
 def parse_review_receipt(response: str) -> tuple[str, int, str, bool] | None:
@@ -734,7 +741,7 @@ def parse_review_receipt(response: str) -> tuple[str, int, str, bool] | None:
     verdict, score, report = match.groups()
     if not report.strip() or any(_REVIEW_MARKER.match(line) for line in report.splitlines()):
         return None
-    return verdict, int(score), report, any(_REVIEW_BLOCKER.match(line) for line in report.splitlines())
+    return verdict, int(score), report, any(_review_blocker(line) for line in report.splitlines())
 
 
 def receipt_scope(result: Mapping[str, Any], *, expected: bool = False) -> str:
@@ -753,6 +760,10 @@ def _compact_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
 
 
+def _bounded_receipt_field(value: object, limit: int = 256) -> str | None:
+    return value if isinstance(value, str) and value and len(_compact_json(value)) <= limit else None
+
+
 def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None = None) -> str:
     """Expose bounded evidence attributed to this request, plus the exact stored record locator."""
     rows: list[dict[str, Any]] = []
@@ -765,8 +776,7 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
                           "incomplete", "truncated", "COMPLETED", "FAILED", "BLOCKED", "UNCERTAIN", "UNVERIFIED", "error"):
             status = "error"
         stream, response_id, position = (result.get(key) for key in ("stream_id", "response_record_id", "response_position"))
-        locator = (attributed and all(isinstance(item, str) and item and len(_compact_json(item)) <= 256
-                                     for item in (stream, response_id))
+        locator = (attributed and all(_bounded_receipt_field(item) for item in (stream, response_id))
                    and type(position) is int and 0 < position <= 2**63 - 1)
         scope = result.get("scope") or receipt_scope(result)
         if scope not in ("not_requested", "observed_clean", "breach", "unknown"):
@@ -787,7 +797,17 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
                          score=None if inspect else score, report=None if inspect else report, inspect=inspect,
                          stream=stream if locator else None, response_record_id=response_id if locator else None,
                          response_position=position if locator else None))
-    return _compact_json(dict(batch_id=batch_id, rows=rows))
+        if batch_id is not None and (not complete or not locator):
+            reason = result.get("reason")
+            recovery = {
+                "task_stream": _bounded_receipt_field(result.get("stream", stream)),
+                "request_id": _bounded_receipt_field(result.get("request_id")),
+                "reason": (_bounded_receipt_field(reason, limit=160) or "worker_failure")
+                if isinstance(reason, str) and reason else None,
+                "blocking_record_id": _bounded_receipt_field(record_id) if status == "pending_earlier_record" else None,
+            }
+            rows[-1].update({key: value for key, value in recovery.items() if value is not None})
+    return _compact_json(dict(batch_id=_bounded_receipt_field(batch_id), rows=rows))
 
 
 def render_text(report: Mapping[str, Any]) -> str:

@@ -21,7 +21,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tools.release_ci import CELLS, matrix_junit_paths
+from tools.release_ci import CELLS, REPORT_NAMES, REQUIRED_RELEASE_ASSETS, matrix_junit_paths
+from tools.release_receipt import RECEIPT_NAME, decode_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_SET = ROOT / "docs/m1_spec/06_GUIDES/TEST_SET"
@@ -436,8 +437,8 @@ def verify_bundle(out: Path) -> list[str]:
     return errs
 
 
-def verify_publish_bundle(bundle: Path, *, commit: str) -> list[str]:
-    """Check that upload planning uses the exact packages approved by G5."""
+def verify_publish_bundle(bundle: Path, *, commit: str, verified_receipt: Path) -> list[str]:
+    """Check the reports and packages supporting the G5 decision before upload planning."""
     if errors := verify_bundle(bundle):
         return errors
     manifest = json.loads((bundle / "evidence.json").read_text(encoding="utf-8"))
@@ -446,10 +447,31 @@ def verify_publish_bundle(bundle: Path, *, commit: str) -> list[str]:
     if manifest.get("version") != source_version():
         return ["G5 evidence version differs from the source version"]
     expected = {package["file"] for package in manifest["packages"]}
-    actual = {path.name for path in (bundle / "packages").iterdir()}
+    packages = bundle / "packages"
+    actual = {path.name for path in packages.iterdir()} if packages.is_dir() else set()
     if not expected or actual != expected:
         return ["G5 evidence package inventory differs from the package directory"]
-    return []
+    g2 = {f"{name}.xml" for name in REPORT_NAMES}
+    g3 = set(REQUIRED_RELEASE_ASSETS) - {RECEIPT_NAME}
+    g4 = {"g4.xml", *(f"{G4_MATRIX_PREFIX}{os_name}-py{version}.xml" for os_name, version in CELLS)}
+    paths = [bundle / "junit" / name for name in sorted(g2 | g3 | g4)]
+    hashes = manifest["deterministic_suite"]["junit_sha256"]
+    if errors := [f"G5 evidence missing report: {path.name}" for path in paths if not path.is_file()]:
+        return errors
+    if errors := [f"G5 report hash differs from evidence.json: {path.name}"
+                  for path in paths if _sha(path) != hashes.get(path.name)]:
+        return errors
+    receipt = decode_receipt(verified_receipt.read_bytes())
+    if receipt["head"] != commit or receipt["version"] != manifest["version"]:
+        return ["Verified receipt does not match the G5 candidate"]
+    for names, recorded in ((g2, receipt["candidate"]["reports"]), (g3, receipt["g3"])):
+        if {name: hashes[name] for name in names} != recorded:
+            return ["G5 report hashes differ from the verified receipt"]
+    fields = candidate_fields(commit=commit, package_sha256=_package_shas(packages))
+    bindings = assess_evidence(paths, fields, *load_release_policy(ROOT / RELEASE_POLICY_REL), _now())
+    return [f"G5 report {entry['file']}: {entry['status']} ({entry['scope']}): {entry['reason']}"
+            for entry in bindings if entry["status"] != "accepted"
+            or entry["scope"] != ("package" if entry["file"] in g4 else "source")]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -469,15 +491,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--verify-source-catalog", action="store_true", help="also require passing source catalog coverage in --verify-ci-junit")
     ap.add_argument("--source-catalog-root", type=Path, help="candidate checkout for --verify-source-catalog (default: verifier checkout)")
     ap.add_argument("--verify-publish-bundle", type=Path, help="verify the G5 evidence and packages for --commit and exit")
+    ap.add_argument("--verified-receipt", type=Path, help="receipt verified against the release for --verify-publish-bundle")
     ap.add_argument("--stamp-junit", type=Path, action="append", default=None,
                     help="bind this JUnit file to the candidate inputs (needs --commit; repeatable) and exit; a missing file is skipped with a warning")
     a = ap.parse_args(argv)
     if a.source_catalog_root is not None and not a.verify_source_catalog:
         ap.error("--source-catalog-root requires --verify-source-catalog")
     if a.verify_publish_bundle is not None:
-        if not a.commit or not re.fullmatch(r"[0-9a-f]{40}", a.commit):
-            ap.error("--verify-publish-bundle requires a full --commit SHA")
-        errors = verify_publish_bundle(a.verify_publish_bundle, commit=a.commit)
+        if not a.commit or not re.fullmatch(r"[0-9a-f]{40}", a.commit) or a.verified_receipt is None:
+            ap.error("--verify-publish-bundle requires a full --commit SHA and --verified-receipt")
+        try:
+            errors = verify_publish_bundle(a.verify_publish_bundle, commit=a.commit, verified_receipt=a.verified_receipt)
+        except (ValueError, OSError, ET.ParseError, KeyError, TypeError) as e:
+            ap.error(str(e))
         for error in errors:
             print(error, file=sys.stderr)
         return 1 if errors else 0
