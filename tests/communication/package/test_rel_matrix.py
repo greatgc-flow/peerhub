@@ -236,3 +236,16 @@ def test_rel_011_os_matrix_cell_path_and_newline_smoke(py, os_, installed, tmp_p
     assert read.returncode == 0, read.stderr
     assert [r["body"] for r in json.loads(read.stdout)] == BODIES  # byte-exact: CR/LF/CRLF, tabs, non-BMP, LS/PS
     assert db.exists() and not (work / "core.db").exists()
+
+
+def test_sharded_candidate_cells_match_declared_matrix():
+    plan = json.loads((REPO / "ci/release-shard-plan.json").read_text(encoding="utf-8"))
+    plan_cells = {(str(c["python"]), c["os"]) for c in plan["cells"]}
+    classified, _, _ = _declared_pythons()
+    declared_cells = {(py, os_) for py in classified for os_ in _declared_oses()}
+    assert plan_cells == declared_cells
+    wf = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    shard_matrix = wf["jobs"]["candidate-shard"]["strategy"]["matrix"]
+    wf_cells = {(str(py), os_) for py in shard_matrix["python-version"] for os_ in shard_matrix["os"]}
+    assert wf_cells == declared_cells
+
