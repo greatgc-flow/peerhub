@@ -357,16 +357,16 @@ def workflow_problems(wf):
     if live.get("continue-on-error"):
         bad.append("live-validation must fail closed")
     lsteps = live["steps"]
-    fetch = [i for i, st in enumerate(lsteps) if "gh release download" in st.get("run", "")]
+    fetch = [i for i, st in enumerate(lsteps) if "--verify-draft-id" in st.get("run", "")]
     if len(fetch) != 1:
-        bad.append("live-validation: needs exactly one Release-asset fetch step")
+        bad.append("live-validation: needs exactly one pinned Release-asset verify/fetch step")
     else:
         run = lsteps[fetch[0]]["run"]
-        for n in G3_FILES:
-            if f"--pattern {n}.xml" not in run:
-                bad.append(f"live-validation: {n}.xml is not fetched by exact name")
-        if "test -s" not in run or "exit 1" not in run:
-            bad.append("live-validation: a missing or empty evidence file must fail the job")
+        for need in ("git worktree add --detach", "PYTHONPATH=", "--verify-classification", "--draft-out"):
+            if need not in run:
+                bad.append(f"live-validation: missing {need}")
+        if "evidence_tag" in run or "gh release download" in run:
+            bad.append("live-validation: must not use evidence_tag or gh release download fallback")
         up = [i for i, x in enumerate(lsteps) if "upload-artifact" in x.get("uses", "") and str(x.get("with", {}).get("name")) == "junit-g3"]
         if not up or min(up) < fetch[0]:
             bad.append("live-validation: junit-g3 must be uploaded after the fetch")
@@ -440,11 +440,11 @@ def _mutate(kind):
     elif kind == "g3-self-hosted":
         wf["jobs"]["live-validation"]["runs-on"] = ["self-hosted", "Windows", "X64", "peerhub-live"]
     elif kind == "g3-no-presence-check":
-        st = next(st for st in live if "gh release download" in st.get("run", ""))
-        st["run"] = st["run"].replace("test -s", "true")
+        st = next(st for st in live if "--verify-draft-id" in st.get("run", ""))
+        st["run"] = st["run"].replace("--verify-classification", "")
     elif kind == "g3-fetch-missing-file":
-        st = next(st for st in live if "gh release download" in st.get("run", ""))
-        st["run"] = st["run"].replace("--pattern g3-e2e.xml", "")
+        st = next(st for st in live if "--verify-draft-id" in st.get("run", ""))
+        st["run"] = st["run"].replace("--draft-out", "--out")
     elif kind == "g3-upload-before-fetch":
         i = next(i for i, st in enumerate(live) if "upload-artifact" in st.get("uses", ""))
         live.insert(0, live.pop(i))

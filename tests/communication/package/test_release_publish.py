@@ -85,14 +85,19 @@ def test_publish_preserves_gates_and_deduplicates_upload(tmp_path: Path):
     head = _git(repo, "rev-parse", "HEAD")
 
     g3 = {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64}
+    prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": []}}
+    prep_raw = json.dumps({head: prep_entry})
     good_raw = _make_receipt(repo, base=base, head=head, integration_base=base, g3_shas=g3)
+    good_obj = json.loads(good_raw)
+    good_obj["preparation"] = {"name": "PEERHUB_RELEASE_PREPARED", "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()}
+    good_raw = release_receipt.canonical_json(good_obj)
     verified = release_ci.verify_release_receipt(
-        good_raw, root=repo, head=head, base_sha=base, expected_g3_shas=g3, expected_integration_base=base,
+        good_raw, root=repo, head=head, base_sha=base, expected_labels=[], expected_g3_shas=g3,
+        expected_integration_base=base, expected_candidate=good_obj["candidate"], prepared_raw=prep_raw,
     )
     assert verified["head"] == head
 
     # Altered head, base, labels, diff_digest, classification_digest, g3 are all rejected.
-    good_obj = json.loads(good_raw)
     for field, bad_val in [
         ("head", "f" * 40),
         ("integration_base", "e" * 40),
@@ -103,13 +108,16 @@ def test_publish_preserves_gates_and_deduplicates_upload(tmp_path: Path):
         with pytest.raises(ValueError):
             release_ci.verify_release_receipt(
                 json.dumps(bad_obj).encode("utf-8"),
-                root=repo, head=head, base_sha=base, expected_g3_shas=g3, expected_integration_base=base,
+                root=repo, head=head, base_sha=base, expected_labels=[], expected_g3_shas=g3,
+                expected_integration_base=base, expected_candidate=good_obj["candidate"], prepared_raw=prep_raw,
             )
 
     bad_labels = {**good_obj, "classification": {**good_obj["classification"], "labels": ["extra"]}}
     with pytest.raises(ValueError):
         release_ci.verify_release_receipt(
-            json.dumps(bad_labels).encode("utf-8"), root=repo, head=head, base_sha=base, expected_g3_shas=g3,
+            json.dumps(bad_labels).encode("utf-8"), root=repo, head=head, base_sha=base, expected_labels=[],
+            expected_g3_shas=g3, expected_integration_base=base, expected_candidate=good_obj["candidate"],
+            prepared_raw=prep_raw,
         )
 
     # 3. PyPI deduplication: matching, partial, conflicting
@@ -165,7 +173,11 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
         "g3-e2e.xml": b"<testsuite><testcase name='t3'/></testsuite>",
     }
     g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
-    receipt_bytes = _make_receipt(repo, base=base, head=head, integration_base=base, g3_shas=g3_shas)
+    prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": []}}
+    prep_raw = json.dumps({head: prep_entry})
+    receipt_obj = json.loads(_make_receipt(repo, base=base, head=head, integration_base=base, g3_shas=g3_shas))
+    receipt_obj["preparation"] = {"name": "PEERHUB_RELEASE_PREPARED", "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()}
+    receipt_bytes = release_receipt.canonical_json(receipt_obj)
 
     release_obj = {
         "id": 777,
@@ -192,6 +204,7 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
         root=repo,
         out_dir=out_dir,
         base_sha=base,
+        prepared_raw=prep_raw,
     )
     assert verified["head"] == head
     assert (out_dir / "g3.xml").read_bytes() == g3_bytes["g3.xml"]
@@ -202,6 +215,7 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
     with pytest.raises(ValueError, match="target_commitish|SHA"):
         release_ci.verify_staged_draft(
             repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo, out_dir=out_dir, base_sha=base,
+            prepared_raw=prep_raw,
         )
 
 
@@ -240,7 +254,16 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
     assert hosted_diff_digest == local_diff_digest
     assert hosted_class_digest == local_class_digest
 
+    prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": unsorted_labels}}
+    prep_raw = json.dumps({head: prep_entry})
     g3 = {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64}
+    cand_ref: release_receipt.CandidateRef = {
+        "head": head,
+        "run_id": 42,
+        "attempt": 1,
+        "path": "post_merge",
+        "reports": {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64},
+    }
     receipt_obj: release_receipt.ReleaseReceipt = {
         "schema_version": 1,
         "version": "0.30.5",
@@ -249,14 +272,9 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
         "tier": 3,
         "classification": local_inputs,
         "classification_digest": local_class_digest,
-        "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": "1" * 64},
-        "candidate": {
-            "head": head,
-            "run_id": 42,
-            "attempt": 1,
-            "path": "post_merge",
-            "reports": {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64},
-        },
+        "preparation": {"name": release_receipt.PREPARED_NAME,
+                        "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
+        "candidate": cand_ref,
         "g3": g3,
     }
     raw = release_receipt.encode_receipt(receipt_obj)
@@ -268,6 +286,8 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
         expected_labels=unsorted_labels,
         expected_g3_shas=g3,
         expected_integration_base=base,
+        expected_candidate=cand_ref,
+        prepared_raw=prep_raw,
     )
     assert verified["classification_digest"] == local_class_digest
 
@@ -282,6 +302,8 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
             expected_labels=unsorted_labels,
             expected_g3_shas=g3,
             expected_integration_base=base,
+            expected_candidate=cand_ref,
+            prepared_raw=prep_raw,
         )
 
 
@@ -315,11 +337,10 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
         "g3-e2e.xml": b"<testsuite><testcase name='t3'/></testsuite>",
     }
     g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
-    prepared_entry = {"head": head, "version": "0.30.5", "tier": 3, "base": base}
-    prep_sha = hashlib.sha256(release_receipt.canonical_json(prepared_entry)).hexdigest()
-
     diff_digest = release_ci.compute_diff_digest(repo, base, head)
     classification = {"base": base, "head": head, "diff_digest": diff_digest, "labels": []}
+    prepared_entry = {"head": head, "version": "0.30.5", "tier": 3, "base": base, "classification": classification}
+    prep_sha = hashlib.sha256(release_receipt.canonical_json(prepared_entry)).hexdigest()
     receipt_obj: release_receipt.ReleaseReceipt = {
         "schema_version": 1,
         "version": "0.30.5",
@@ -356,6 +377,7 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
     monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
+    monkeypatch.setattr(release_ci, "classification_base_for_tag", lambda root, repo_slug, **kw: ("v0.30.4", base))
     monkeypatch.chdir(repo)
 
     out_dir = tmp_path / "draft-assets"
@@ -397,4 +419,397 @@ def test_publish_selects_candidate_with_candidate_plan_and_version():
     assert 'shard_plan="$GITHUB_WORKSPACE/ci/release-shard-plan.json"' in step
     assert "peerhub/_version.py" in step and step.index("peerhub/_version.py") < step.index('cd "$RUNNER_TEMP/verifier"')
     assert '--shard-plan "$shard_plan" --version "$candidate_version"' in step
+
+
+def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    (repo / "ci").mkdir()
+    manifest = {
+        "schema_version": 1,
+        "protected": ["ci/**", "tools/release_*", "peerhub/_version.py" if False else "ci/release-protected-paths.json"],
+        "payload": ["peerhub/**", "tests/**"],
+    }
+    (repo / "ci/release-protected-paths.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (repo / "ci/release-shard-plan.json").write_text(
+        json.dumps({
+            "cells": [
+                {"os": "windows-latest", "python": "3.14", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.14)"},
+                {"os": "windows-latest", "python": "3.15", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.15)"},
+            ],
+            "inventory": "candidate-inventory",
+            "aggregate": "ci-pass",
+        }),
+        encoding="utf-8",
+    )
+    (repo / "peerhub").mkdir()
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.4"\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "v0.30.4")
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "tag", "v0.30.4")
+
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.5"\n', encoding="utf-8")
+    _git(repo, "add", "peerhub/_version.py")
+    _git(repo, "commit", "-m", "v0.30.5")
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", head)
+    return repo, base, head
+
+
+def _write_matrix_reports(ci_dir: Path, *, head: str, run_id: int, attempts: dict[str, int]) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    for os_name, py in release_ci.CELLS:
+        cell = f"{os_name}-py{py}"
+        name = f"g2-rc-matrix-{cell}.xml"
+        report = ci_dir / f"junit-g2-rc-matrix-{cell}" / name
+        report.parent.mkdir(parents=True, exist_ok=True)
+        attempt = attempts[f"candidate-merge ({os_name}, {py})"]
+        xml_bytes = (
+            f'<testsuite name="pytest"><properties>'
+            f'<property name="shard.commit" value="{head}"/>'
+            f'<property name="shard.run_id" value="{run_id}"/>'
+            f'<property name="shard.attempt" value="{attempt}"/>'
+            f'<property name="shard.cell" value="{cell}"/>'
+            f'</properties><testcase name="test_ok"/></testsuite>'
+        ).encode("utf-8")
+        report.write_bytes(xml_bytes)
+        digests[name] = hashlib.sha256(xml_bytes).hexdigest()
+    return digests
+
+
+def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypatch):
+    repo, base, head = _seed_release_repo(tmp_path)
+    plan_path = repo / "ci/release-shard-plan.json"
+    attempts = {
+        "candidate-merge (windows-latest, 3.14)": 1,
+        "candidate-merge (windows-latest, 3.15)": 1,
+    }
+    ci_dir = tmp_path / "ci-junit"
+    reports = _write_matrix_reports(ci_dir, head=head, run_id=42, attempts=attempts)
+
+    prep_entry = {
+        "head": head,
+        "version": "0.30.5",
+        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+    }
+    prep_raw = json.dumps({head: prep_entry})
+    receipt_obj: release_receipt.ReleaseReceipt = {
+        "schema_version": 1,
+        "version": "0.30.5",
+        "head": head,
+        "integration_base": base,
+        "tier": 3,
+        "classification": prep_entry["classification"],
+        "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+        "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
+        "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": reports},
+        "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
+    }
+    receipt_bytes = release_receipt.encode_receipt(receipt_obj)
+    release_obj = {
+        "id": 777,
+        "draft": True,
+        "tag_name": "v0.30.5",
+        "target_commitish": head,
+        "assets": [{"id": 4, "name": "release-receipt.json"}],
+    }
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
+    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: receipt_bytes)
+    monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
+
+    req = release_ci.required_jobs(plan_path, version="0.30.5")
+    run_obj = {
+        "id": 42, "run_attempt": 1, "status": "completed", "conclusion": "success",
+        "head_sha": head, "event": "push", "head_branch": "main",
+        "path": ".github/workflows/ci.yml",
+        "head_repository": {"full_name": "greatgc-flow/peerhub"},
+        "repository": {"full_name": "greatgc-flow/peerhub"},
+    }
+    jobs_by_attempt = {
+        1: [{"name": name, "run_id": 42, "head_sha": head, "status": "completed", "conclusion": "success"} for name in sorted(req)],
+    }
+    monkeypatch.setattr(release_ci, "fetch_workflow_run", lambda r, rid: run_obj)
+    monkeypatch.setattr(release_ci, "github_rows", lambda ep, key: jobs_by_attempt[int(ep.split("/attempts/")[1].split("/")[0])])
+
+    # Attempt 1 is current -> accepted and reports verify.
+    selected = release_ci.select_receipt_candidate(
+        repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+        plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+    )
+    assert selected["run_id"] == 42
+    release_ci.verify_ci_reports(ci_dir, head=head, receipt=selected["receipt"], job_attempts=selected["job_attempts"], plan=plan_path)
+
+    # Attempt 1 superseded by run_attempt == 2 -> rejected!
+    run_obj["run_attempt"] = 2
+    jobs_by_attempt[2] = [{"name": "ci-pass", "run_id": 42, "head_sha": head, "status": "completed", "conclusion": "success"}]
+    with pytest.raises(ValueError, match="attempt|superseded"):
+        release_ci.select_receipt_candidate(
+            repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+            plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+        )
+
+
+def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Path, monkeypatch):
+    repo, base, head = _seed_release_repo(tmp_path)
+    (repo / "peerhub/extra.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "peerhub/extra.py")
+    _git(repo, "commit", "-m", "second commit")
+    real_head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", real_head)
+    real_parent = head
+
+    plan_path = repo / "ci/release-shard-plan.json"
+    attempts = {
+        "candidate-merge (windows-latest, 3.14)": 1,
+        "candidate-merge (windows-latest, 3.15)": 1,
+    }
+    ci_dir = tmp_path / "ci-junit"
+    reports = _write_matrix_reports(ci_dir, head=real_head, run_id=42, attempts=attempts)
+    prep_entry = {
+        "head": real_head,
+        "version": "0.30.5",
+        "classification": {"base": base, "head": real_head, "diff_digest": release_ci.compute_diff_digest(repo, base, real_head), "labels": ["risk:full"]},
+    }
+    prep_raw = json.dumps({real_head: prep_entry})
+
+    def make_receipt_bytes(*, rec_base: str = base, rec_parent: str = real_parent, rec_labels: list[str] | None = None,
+                           rec_reports: dict[str, str] | None = None) -> bytes:
+        labels = ["risk:full"] if rec_labels is None else rec_labels
+        cls = {"base": rec_base, "head": real_head, "diff_digest": release_ci.compute_diff_digest(repo, rec_base, real_head), "labels": sorted(labels)}
+        obj: release_receipt.ReleaseReceipt = {
+            "schema_version": 1,
+            "version": "0.30.5",
+            "head": real_head,
+            "integration_base": rec_parent,
+            "tier": 3,
+            "classification": cls,
+            "classification_digest": release_ci.compute_classification_digest(cls),
+            "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
+            "candidate": {"head": real_head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": rec_reports or reports},
+            "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
+        }
+        return release_receipt.encode_receipt(obj)
+
+    current_receipt = make_receipt_bytes()
+    release_obj = {
+        "id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": real_head,
+        "assets": [{"id": 4, "name": "release-receipt.json"}],
+    }
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
+    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: current_receipt)
+    monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
+    req = release_ci.required_jobs(plan_path, version="0.30.5")
+    run_obj = {
+        "id": 42, "run_attempt": 1, "status": "completed", "conclusion": "success",
+        "head_sha": real_head, "event": "push", "head_branch": "main",
+        "path": ".github/workflows/ci.yml",
+        "head_repository": {"full_name": "greatgc-flow/peerhub"},
+        "repository": {"full_name": "greatgc-flow/peerhub"},
+    }
+    monkeypatch.setattr(release_ci, "fetch_workflow_run", lambda r, rid: run_obj)
+    monkeypatch.setattr(release_ci, "github_rows", lambda ep, key: [{"name": n, "run_id": 42, "head_sha": real_head, "status": "completed", "conclusion": "success"} for n in sorted(req)])
+
+    # Forged base (uses real_parent instead of v0.30.4) -> rejected!
+    current_receipt = make_receipt_bytes(rec_base=real_parent)
+    with pytest.raises(ValueError, match="classification|receipt"):
+        release_ci.select_receipt_candidate(
+            repo="greatgc-flow/peerhub", release_id=777, head=real_head, root=repo,
+            plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+        )
+
+    # Forged labels (dropped risk:full) -> rejected!
+    current_receipt = make_receipt_bytes(rec_labels=[])
+    with pytest.raises(ValueError, match="classification|receipt"):
+        release_ci.select_receipt_candidate(
+            repo="greatgc-flow/peerhub", release_id=777, head=real_head, root=repo,
+            plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+        )
+
+    # Forged integration_base -> rejected!
+    current_receipt = make_receipt_bytes(rec_parent=base)
+    with pytest.raises(ValueError, match="integration base|receipt"):
+        release_ci.select_receipt_candidate(
+            repo="greatgc-flow/peerhub", release_id=777, head=real_head, root=repo,
+            plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+        )
+
+    # Forged report digest -> rejected by verify_ci_reports!
+    current_receipt = make_receipt_bytes(rec_reports={**reports, "g2-rc-matrix-windows-latest-py3.14.xml": "0" * 64})
+    selected = release_ci.select_receipt_candidate(
+        repo="greatgc-flow/peerhub", release_id=777, head=real_head, root=repo,
+        plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+    )
+    with pytest.raises(ValueError, match="digest|receipt"):
+        release_ci.verify_ci_reports(ci_dir, head=real_head, receipt=selected["receipt"], job_attempts=selected["job_attempts"], plan=plan_path)
+
+
+def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch):
+    repo, base, head = _seed_release_repo(tmp_path)
+    plan_path = repo / "ci/release-shard-plan.json"
+    req = release_ci.required_jobs(plan_path, version="0.30.5")
+    prep_entry = {
+        "head": head,
+        "version": "0.30.5",
+        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+    }
+    prep_raw = json.dumps({head: prep_entry})
+    reports = {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64}
+
+    def receipt_for(cand_path: str) -> bytes:
+        obj: release_receipt.ReleaseReceipt = {
+            "schema_version": 1, "version": "0.30.5", "head": head, "integration_base": base, "tier": 3,
+            "classification": prep_entry["classification"],
+            "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+            "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
+            "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": cand_path, "reports": reports},
+            "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
+        }
+        return release_receipt.encode_receipt(obj)
+
+    release_obj = {"id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": head, "assets": [{"id": 4, "name": "release-receipt.json"}]}
+    current_receipt = receipt_for("post_merge")
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
+    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: current_receipt)
+    monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
+
+    # 1. Main dispatch without matching push record -> rejected!
+    dispatch_main = {
+        "id": 42, "run_attempt": 1, "status": "completed", "conclusion": "success",
+        "head_sha": head, "event": "workflow_dispatch", "head_branch": "main",
+        "path": ".github/workflows/ci.yml",
+        "head_repository": {"full_name": "greatgc-flow/peerhub"},
+        "repository": {"full_name": "greatgc-flow/peerhub"},
+    }
+    push_run = {**dispatch_main, "id": 51, "event": "push"}
+    monkeypatch.setattr(release_ci, "fetch_workflow_run", lambda r, rid: dispatch_main)
+    monkeypatch.setattr(
+        release_ci, "github_rows",
+        lambda ep, key: [dispatch_main, push_run] if key == "workflow_runs" else [{"name": n, "run_id": 42, "head_sha": head, "status": "completed", "conclusion": "success"} for n in sorted(req)],
+    )
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda *a, **kw: None)
+    with pytest.raises(ValueError, match="push record"):
+        release_ci.select_receipt_candidate(
+            repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+            plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+        )
+
+    # Matching push record -> accepted!
+    monkeypatch.setattr(
+        release_ci, "fetch_push_record",
+        lambda *a, **kw: {"repository": "greatgc-flow/peerhub", "ref": "refs/heads/main", "before": base, "after": head, "run_id": 51, "attempt": 1},
+    )
+    assert release_ci.select_receipt_candidate(
+        repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+        plan=plan_path, version="0.30.5", prepared_raw=prep_raw,
+    )["run_id"] == 42
+
+    # 2. Frozen-branch dispatch with protected-control change -> rejected by verify_frozen_candidate!
+    (repo / "ci/extra.json").write_text("{}\n", encoding="utf-8")
+    _git(repo, "add", "ci/extra.json")
+    _git(repo, "commit", "--amend", "-m", "v0.30.5 with protected edit")
+    bad_frozen_head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    prep_entry_bad = {
+        "head": bad_frozen_head, "version": "0.30.5",
+        "classification": {"base": base, "head": bad_frozen_head, "diff_digest": release_ci.compute_diff_digest(repo, base, bad_frozen_head), "labels": []},
+    }
+    prep_raw_bad = json.dumps({bad_frozen_head: prep_entry_bad})
+    current_receipt = release_receipt.encode_receipt({
+        "schema_version": 1, "version": "0.30.5", "head": bad_frozen_head, "integration_base": base, "tier": 3,
+        "classification": prep_entry_bad["classification"],
+        "classification_digest": release_ci.compute_classification_digest(prep_entry_bad["classification"]),
+        "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry_bad)).hexdigest()},
+        "candidate": {"head": bad_frozen_head, "run_id": 42, "attempt": 1, "path": "pre_merge", "reports": reports},
+        "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
+    })
+    release_obj["target_commitish"] = bad_frozen_head
+    frozen_dispatch = {**dispatch_main, "head_sha": bad_frozen_head, "head_branch": "rel/0.30.5-ff1"}
+    monkeypatch.setattr(release_ci, "fetch_workflow_run", lambda r, rid: frozen_dispatch)
+    monkeypatch.setattr(
+        release_ci, "github_rows",
+        lambda ep, key: [{"name": n, "run_id": 42, "head_sha": bad_frozen_head, "status": "completed", "conclusion": "success"} for n in sorted(req)],
+    )
+    with pytest.raises(ValueError, match="Protected"):
+        release_ci.select_receipt_candidate(
+            repo="greatgc-flow/peerhub", release_id=777, head=bad_frozen_head, root=repo,
+            plan=plan_path, version="0.30.5", prepared_raw=prep_raw_bad,
+        )
+
+
+def test_live_validation_runs_pinned_verifier_with_floor(tmp_path: Path, monkeypatch):
+    wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    live = wf["jobs"]["live-validation"]
+    checkout = next(st for st in live["steps"] if st.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["fetch-depth"] == 0
+    verify_step = next(st for st in live["steps"] if "--verify-draft-id" in st.get("run", ""))
+    run_text = verify_step["run"]
+    assert "git fetch --no-tags origin main" in run_text
+    assert "git fetch --tags --force origin" in run_text
+    assert "git worktree add --detach" in run_text
+    assert "PYTHONPATH=" in run_text
+    assert "--verify-classification" in run_text
+
+    # 0.30.5 bootstrap: receipt tier 1 is rejected against Tier 3 floor.
+    repo, base, head = _seed_release_repo(tmp_path)
+    g3_bytes = {"g3.xml": b"<testsuite/>", "g3-slow.xml": b"<testsuite/>", "g3-e2e.xml": b"<testsuite/>"}
+    g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
+    prep_entry = {
+        "head": head, "version": "0.30.5",
+        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+    }
+    prep_raw = json.dumps({head: prep_entry})
+    receipt_bytes = release_receipt.encode_receipt({
+        "schema_version": 1, "version": "0.30.5", "head": head, "integration_base": base, "tier": 1,
+        "classification": prep_entry["classification"],
+        "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+        "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
+        "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": {"g2.xml": "d" * 64}},
+        "g3": g3_shas,
+    })
+    release_obj = {
+        "id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": head,
+        "assets": [{"id": 1, "name": "g3.xml"}, {"id": 2, "name": "g3-slow.xml"}, {"id": 3, "name": "g3-e2e.xml"}, {"id": 4, "name": "release-receipt.json"}],
+    }
+    asset_data = {1: g3_bytes["g3.xml"], 2: g3_bytes["g3-slow.xml"], 3: g3_bytes["g3-e2e.xml"], 4: receipt_bytes}
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
+    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
+    monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
+    with pytest.raises(ValueError, match="Tier 3|tier"):
+        release_ci.verify_staged_draft(
+            repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+            out_dir=tmp_path / "out", expected_tag="v0.30.5", prepared_raw=prep_raw, verify_floor=True,
+        )
+
+
+def test_manual_dispatch_requires_release_id_and_cuts_evidence_tag_route():
+    wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    triggers = wf.get("on", wf.get(True))
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert "evidence_tag" not in inputs
+    assert inputs["release_id"]["required"] is True
+    wf_text = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    assert "evidence_tag" not in wf_text
+    assert "gh release download" not in wf_text
+
+
+def test_verify_staged_draft_rejects_duplicate_asset_names(tmp_path: Path, monkeypatch):
+    repo, base, head = _seed_release_repo(tmp_path)
+    release_obj = {
+        "id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": head,
+        "assets": [
+            {"id": 1, "name": "g3.xml"},
+            {"id": 99, "name": "g3.xml"},
+            {"id": 2, "name": "g3-slow.xml"},
+            {"id": 3, "name": "g3-e2e.xml"},
+            {"id": 4, "name": "release-receipt.json"},
+        ],
+    }
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
+    with pytest.raises(ValueError, match="duplicate"):
+        release_ci.verify_staged_draft(
+            repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+            out_dir=tmp_path / "out", base_sha=base, prepared_raw="{}",
+        )
 
