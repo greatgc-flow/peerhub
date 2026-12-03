@@ -1,9 +1,11 @@
 # Release workflow
 
 **Current procedure.** Follow [Releasing in CONTRIBUTING](../CONTRIBUTING.md#releasing)
-for release commands and gates. The release PR needs the full local suite and
-pyright. Candidate CI runs on the merged SHA, the lead walks through the CLI by
-eye, and draft publication is manual. Follow the [profile checklist and refresh
+for release commands and gates. Run pyright and the local tests required by the
+release tier. Candidate CI runs on the exact release SHA, either on a trusted
+frozen branch before integration or on `main` after a squash merge. The lead
+walks through the CLI by eye and publishes the staged draft with `release_flow
+publish`. Follow the [profile checklist and refresh
 recipe](model-profiles/README.md#refresh-from-installed-clis) for profile changes.
 
 **Procedure since 0.30.5** (cut line, lanes and corrections: [the 0.30.5 plan](design/release-path-0.30.5.md)). Release tiers and
