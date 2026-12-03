@@ -813,3 +813,76 @@ def test_verify_staged_draft_rejects_duplicate_asset_names(tmp_path: Path, monke
             out_dir=tmp_path / "out", base_sha=base, prepared_raw="{}",
         )
 
+
+def test_hosted_verification_runs_inside_the_verifier_worktree():
+    wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    for job_name in ("candidate-ci", "live-validation"):
+        steps = wf["jobs"][job_name]["steps"]
+        for step in steps:
+            run_text = step.get("run", "")
+            lines = [line.strip() for line in run_text.splitlines() if line.strip()]
+            tool_indices = [i for i, line in enumerate(lines) if "python -m tools." in line]
+            if not tool_indices:
+                continue
+            assert 'cd "$RUNNER_TEMP/verifier"' in lines, f"{job_name} step missing cd into verifier worktree"
+            cd_idx = lines.index('cd "$RUNNER_TEMP/verifier"')
+            assert all(idx > cd_idx for idx in tool_indices), f"{job_name} runs tools before cd into verifier"
+            for idx in tool_indices:
+                line = lines[idx]
+                for rel in (" ci-junit", " ci/", " docs/", " junit"):
+                    assert rel not in line, f"{job_name} passes relative candidate path {rel.strip()!r} in: {line}"
+
+
+def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
+    wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    cand_outputs = wf["jobs"]["candidate-ci"]["outputs"]
+    assert cand_outputs["receipt-sha256"] == "${{ steps.candidate-ci.outputs.receipt-sha256 }}"
+    live_step = next(st for st in wf["jobs"]["live-validation"]["steps"] if "--verify-draft-id" in st.get("run", ""))
+    assert live_step["env"]["EXPECTED_RECEIPT_SHA256"] == "${{ needs.candidate-ci.outputs.receipt-sha256 }}"
+    assert '--expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256"' in live_step["run"]
+
+    pub_steps = wf["jobs"]["publish"]["steps"]
+    verify_idx = next(i for i, st in enumerate(pub_steps) if "--verify-receipt-digest" in st.get("run", ""))
+    dist_idx = next(i for i, st in enumerate(pub_steps) if st.get("with", {}).get("name") == "dist")
+    assert verify_idx < dist_idx
+    assert pub_steps[verify_idx]["env"]["EXPECTED_RECEIPT_SHA256"] == "${{ needs.candidate-ci.outputs.receipt-sha256 }}"
+
+    # Mismatched receipt digest in verify_staged_draft or verify_receipt_digest -> rejected.
+    repo, base, head = _seed_release_repo(tmp_path)
+    g3_bytes = {"g3.xml": b"<testsuite/>", "g3-slow.xml": b"<testsuite/>", "g3-e2e.xml": b"<testsuite/>"}
+    g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
+    prep_entry = {
+        "head": head, "version": "0.30.5",
+        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+    }
+    prep_raw = json.dumps({head: prep_entry})
+    receipt_bytes = release_receipt.encode_receipt({
+        "schema_version": 1, "version": "0.30.5", "head": head, "integration_base": base, "tier": 3,
+        "classification": prep_entry["classification"],
+        "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+        "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
+        "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": {"g2.xml": "d" * 64}},
+        "g3": g3_shas,
+    })
+    good_digest = hashlib.sha256(receipt_bytes).hexdigest()
+    release_obj = {
+        "id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": head,
+        "assets": [{"id": 1, "name": "g3.xml"}, {"id": 2, "name": "g3-slow.xml"}, {"id": 3, "name": "g3-e2e.xml"}, {"id": 4, "name": "release-receipt.json"}],
+    }
+    asset_data = {1: g3_bytes["g3.xml"], 2: g3_bytes["g3-slow.xml"], 3: g3_bytes["g3-e2e.xml"], 4: receipt_bytes}
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
+    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
+
+    release_ci.verify_staged_draft(
+        repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+        out_dir=tmp_path / "out", base_sha=base, prepared_raw=prep_raw, expected_receipt_sha256=good_digest,
+    )
+    assert release_ci.verify_receipt_digest(repo="greatgc-flow/peerhub", release_id=777, expected_receipt_sha256=good_digest) == good_digest
+    with pytest.raises(ValueError, match="SHA-256|digest"):
+        release_ci.verify_staged_draft(
+            repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo,
+            out_dir=tmp_path / "out2", base_sha=base, prepared_raw=prep_raw, expected_receipt_sha256="0" * 64,
+        )
+    with pytest.raises(ValueError, match="SHA-256|digest"):
+        release_ci.verify_receipt_digest(repo="greatgc-flow/peerhub", release_id=777, expected_receipt_sha256="0" * 64)
+
