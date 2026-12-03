@@ -340,3 +340,132 @@ def test_caller_loss_recovery(tmp_path, monkeypatch, capsys):
     lost = ask(db, "cx", "Lost", stream_id="lost", request_id="lost", runtime=runtime)
     assert lost["status"] == "uncertain" and lost["response"] is None
     assert lost["downstream"]["suggested_stream"] == "lost~2"
+
+
+def test_timeout_note_waits_after_many_heartbeats(tmp_path, monkeypatch):
+    import sqlite3
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Event
+    from types import SimpleNamespace
+
+    from peerhub.core import connection
+    from peerhub.extensions.bridge import Bridge
+
+    db = tmp_path / "core.db"
+    heartbeat_time = 0
+    active = False
+    output_notes = 0
+
+    def begin_work():
+        nonlocal active
+        active = True
+
+    def monotonic():
+        nonlocal heartbeat_time
+        heartbeat_time += int(active)
+        return heartbeat_time
+
+    monkeypatch.setattr(connection, "time", SimpleNamespace(monotonic=monotonic))
+    note = Bridge._note
+    locked = Event()
+
+    def writer():
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            locked.set()
+            time.sleep(0.2)
+
+    def contend(self, token, delivery_id, kind, certainty=None, **detail):
+        nonlocal output_notes
+        if kind == "output":
+            output_notes += 1
+        if kind != "runtime_timeout":
+            return note(self, token, delivery_id, kind, certainty, **detail)
+        assert output_notes == 70
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(writer)
+            assert locked.wait(5)
+            started = time.monotonic()
+            note(self, token, delivery_id, kind, certainty, **detail)
+            assert time.monotonic() - started >= 0.12
+            pending.result()
+
+    monkeypatch.setattr(Bridge, "_note", contend)
+    runtime = FakeRuntimeTarget().script_deliver(
+        ("started", "exec"), ("call", begin_work), *[("output", "chunk")] * 70, ("timeout", 1800, True))
+    result = ask(db, "worker", "Review", stream_id="lane", task_class="review", runtime=runtime)
+    assert result["status"] == "uncertain"
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM bridge_evidence WHERE kind='runtime_timeout'").fetchone() == (1,)
+
+
+def test_timeout_event_text_and_blocked_cause(tmp_path, monkeypatch, capsys):
+    import sqlite3
+    from contextlib import closing
+
+    from peerhub.extensions.adapters.api import Outcome
+    from peerhub.extensions.batch import render_text
+
+    db = tmp_path / "core.db"
+    runtime = OaRuntimeTarget(tmp_path, model="gpt-test", timeout_s=19)
+    monkeypatch.setattr(runtime, "_call_with_key", lambda *_: Outcome("timeout"))
+    monkeypatch.setattr("peerhub.extensions.ask.build_ask_target", lambda *args, **kwargs: runtime)
+    argv = ["--db", str(db), "ask", "oa", "Question", "--stream", "lane", "--request-id", "one"]
+    assert main(argv) == 1
+    line = "Timeout event: total, limit 19s, termination confirmed unknown"
+    assert line in capsys.readouterr().err
+    with closing(sqlite3.connect(db)) as conn:
+        detail = json.loads(conn.execute("SELECT detail FROM bridge_evidence WHERE kind='runtime_timeout'").fetchone()[0])
+    assert detail["limit_seconds"] == 19 and "timed out" in detail["error"]
+    blocked = ask(db, "oa", "Question", stream_id="lane", request_id="one", runtime=runtime, dry_run=True)
+    assert blocked["blocked_by"]["cause"] == detail["error"]
+    row = dict(task_id="one", peer="oa", status="BLOCKED", blocked_by=blocked["blocked_by"])
+    assert line in render_text(dict(batch_id="batch", max_parallel=1, tasks=[row]))
+
+
+def test_legacy_timeout_and_missing_policy_are_unknown(tmp_path, monkeypatch):
+    from peerhub.extensions.bridge import Bridge
+
+    db = tmp_path / "core.db"
+    mark, note = Bridge._mark_invocation, Bridge._note
+
+    def older_mark(self, token, delivery_id, **detail):
+        detail.pop("timeout_policy", None)
+        return mark(self, token, delivery_id, **detail)
+
+    def older_note(self, token, delivery_id, kind, certainty=None, **detail):
+        if kind == "runtime_timeout":
+            detail = {"payload": [17, False]}
+        elif kind == "no_terminal":
+            detail.pop("error", None)
+        return note(self, token, delivery_id, kind, certainty, **detail)
+
+    monkeypatch.setattr(Bridge, "_mark_invocation", older_mark)
+    monkeypatch.setattr(Bridge, "_note", older_note)
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("timeout", 17, False))
+    scope = dict(stream_id="lane", request_id="one", runtime=runtime)
+    first = ask(db, "worker", "Question", **scope)
+    replay = ask(db, "worker", "Question", **scope)
+    for result in (first, replay):
+        assert result["timeout_policy"] == policy.read_timeout_policy(None)
+    assert first["timeout_event"] == {"kind": None, "limit_seconds": None, "termination_confirmed": False}
+    assert replay["blocked_by"]["timeout_event"] == first["timeout_event"]
+    assert replay["blocked_by"]["cause"] == "runtime_timeout"
+
+
+def test_batch_terminal_recovery_normalizes_registered_adapter_denials(tmp_path):
+    from peerhub.core.models import Peer
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.ask import read_batch_terminal
+
+    db = tmp_path / "core.db"
+    CoreStore(db).register_peer(Peer(peer_id="worker", adapter_ref="ag"))
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("terminal", {
+        "response": "reply", "denied_actions": ["run_command", "run_command", "command with arguments"],
+    }))
+    first = ask(db, "worker", "Question", stream_id="lane", request_id="one", runtime=runtime)
+    assert first["denied_actions"] == ["run_command", "<other>"]
+    receipt = read_batch_terminal(db, "worker", "lane", "one", "Question", None, runtime.binding(), runtime.fingerprint())
+    assert receipt is not None and receipt["denied_actions"] == first["denied_actions"]

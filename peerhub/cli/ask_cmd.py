@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._model_config import (ASK_ADMISSION_SECONDS, UNSET, batch_timeout_scope, decode_batch_timeouts,
-                                   format_timeout_policy, packaged_total_seconds, positive_seconds)
+                                   format_timeout_event, format_timeout_policy, packaged_total_seconds, positive_seconds)
 from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
 from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
@@ -477,8 +477,11 @@ def run_ask(args: argparse.Namespace) -> int:
                 print()
             print(result["response"])
     changes: object = result.get("workspace_changes")
-    if text_output and os.environ.get("PEERHUB_NO_RECEIPT") != "1" and "timeout_policy" in result:
-        print(format_timeout_policy(result["timeout_policy"]), file=sys.stderr)
+    if text_output and os.environ.get("PEERHUB_NO_RECEIPT") != "1":
+        if "timeout_policy" in result:
+            print(format_timeout_policy(result["timeout_policy"]), file=sys.stderr)
+        if event_line := format_timeout_event(result):
+            print(event_line, file=sys.stderr)
     if text_output and (old := result.get("from_stream")) is not None:
         print(f"from_stream: {old}", file=sys.stderr)
     downstream: object = result.get("downstream")

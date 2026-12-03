@@ -132,7 +132,9 @@ def select_store(configured_path: str, *, use_env: bool = True, discover: bool =
         if candidate.is_file():
             return StoreSelection(str(candidate), "discovered")
     find_main = _main_worktree if allow_process else main_worktree_from_files
-    main_root = find_main(workspace_root.resolve() if workspace_root is not None else base)
+    search_root = roots[0]
+    # Config discovery can inherit through a future workspace. A store still requires an existing search root.
+    main_root = find_main(search_root) if allow_process or search_root.is_dir() else None
     if main_root is not None and main_root not in roots:
         fallback_roots = [main_root] if workspace_root is not None else [main_root, *main_root.parents]
         for root in fallback_roots:

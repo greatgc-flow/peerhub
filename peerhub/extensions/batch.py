@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, cast
 
 from peerhub._model_config import (BATCH_TIMEOUT_ENV, UNSET, AskTimeouts, SilenceInput, TotalInput,
-                                   batch_timeout_scope, batch_worker_seconds, encode_batch_timeouts, format_timeout_policy,
+                                   batch_timeout_scope, batch_worker_seconds, encode_batch_timeouts, format_timeout_event, format_timeout_policy,
                                    packaged_total_seconds, positive_seconds, resolve_ask_timeouts, silence_seconds,
                                    timeout_policy_payload, without_batch_timeout)
 from peerhub.core import load_limits
@@ -717,6 +717,8 @@ def render_text(report: Mapping[str, Any]) -> str:
             lines.append(f"    next: {', '.join(r['next'])} (request_id={r['request_id']})")
         if "timeout_policy" in r:
             lines.append(f"    {format_timeout_policy(r['timeout_policy'])}")
+        if event_line := format_timeout_event(r):
+            lines.append(f"    {event_line}")
     outcomes = report.get("outcomes")
     if outcomes is None:
         outcomes = _outcome_counts(report["tasks"])

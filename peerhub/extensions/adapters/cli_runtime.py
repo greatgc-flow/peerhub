@@ -476,9 +476,7 @@ class CliRuntimeTarget:
             limit = self._timeout_s if res.timed_out else self._silence_timeout_s
             cause = (f"{self.runtime_kind} timed out after {limit} seconds{background}" if res.timed_out else
                      f"{self.runtime_kind} produced no stdout/stderr for {limit} seconds{background}")
-            detail = {"kind": trigger}
-            if background or res.silence_timed_out:
-                detail["error"] = cause
+            detail = {"kind": trigger, "error": cause}
             if background and self._spec.background_cause is not None:
                 detail["background_cause"] = self._spec.background_cause
             yield ("timeout", limit, res.termination_confirmed, detail)

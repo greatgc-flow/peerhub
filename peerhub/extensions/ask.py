@@ -30,7 +30,7 @@ from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTarget
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError
 from peerhub.core.models import Peer, Stream, json_digest, utc_now_iso
-from peerhub.core.connection import storage_timeout, storage_wait, storage_wait_budget
+from peerhub.core.connection import finish_storage_admission, storage_timeout, storage_wait, storage_wait_budget
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import one_line_cause
@@ -190,7 +190,8 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         settled = _settled_delivery(conn, stream, peer, row["record_id"])
         if settled is None or settled["certainty"] != "TERMINAL":
             return None
-        return _read_delivery_result(conn, settled, peer)
+        registered = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone()
+        return _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
 
 
 def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
@@ -352,11 +353,11 @@ def _runtime_timeout(detail: str | None) -> dict[str, object]:
     row = _evidence_detail(detail)
     payload: list[object] = row["payload"] if isinstance(row.get("payload"), list) else []
     try:
-        limit = positive_seconds(payload[0] if payload else row.get("limit_seconds"), "limit_seconds")
+        limit = positive_seconds(row.get("limit_seconds"), "limit_seconds")
     except ValueError:
         limit = None
     confirmation = row.get("termination_confirmed", payload[1] if len(payload) > 1 else None)
-    kind = row.get("timeout_kind", "total" if row else None)
+    kind = row.get("timeout_kind")
     return {"kind": kind if kind in ("total", "silence") else None, "limit_seconds": limit,
             "termination_confirmed": confirmation if isinstance(confirmation, bool) else None}
 
@@ -403,13 +404,14 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult) -> dict[str, Any]
             candidate = downstream_candidate(conn, db, sid)
     except sqlite3.Error:
         rows = []
-    # The newest row that stored a cause names it; else the newest evidence kind; else nothing was recorded.
+    timeout_detail = next((row[1] for row in rows if row[0] == "runtime_timeout"), None)
+    fallback = "runtime_timeout" if _evidence_detail(timeout_detail) else str(rows[0][0]) if rows else "no cause recorded"
+    # Prefer the recorded cause and use the timeout kind of evidence when an older writer omitted its message.
     cause = ("processes_dead" if rows and rows[0][0] == "processes_dead" else
              next((one_line_cause(text) for text in (_stored_cause_text(row[1]) for row in rows) if text.strip()),
-                  "") or (str(rows[0][0]) if rows else "no cause recorded"))
+                  "") or fallback)
     selector = stream_option("--stream", sid)
     health = format_shell_command(["peerhub", "--db", os.path.abspath(db), "diag", "health", *selector])
-    timeout_detail = next((row[1] for row in rows if row[0] == "runtime_timeout"), None)
     event = _runtime_timeout(timeout_detail) if timeout_detail is not None else None
     blocker = dict(record_id=blocked.record_id, delivery_id=blocked.delivery_id, certainty=blocked.certainty,
                    cause=cause if rows else None, timeout_event=event)
@@ -773,6 +775,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             else:
                                 _set_ask_error(failure)
                             failure.update(timeout_policy=applied_policy, timeout_event=None)
+                            if previous is not None and blocked.record_id == previous["record_id"] and blocked.delivery_id is not None:
+                                failure.update(_read_delivery_timeouts(conn, blocked.delivery_id))
                             for name, value in lineage_receipt.items():
                                 failure.setdefault(name, value)
                             return failure
@@ -905,6 +909,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             failure.update({name: value for name, value in lineage_receipt.items() if name not in failure})
             recovery_result = failure
             return failure
+        finish_storage_admission()
         ev = bridge.execution_evidence(rec.record_id, peer_id)
         # A closure may have committed between the read-only idempotency check and acquiring this claim.
         if any(BridgeLedger.operator_closed(d) for d in ev["deliveries"]):
@@ -960,7 +965,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     result.update(_read_delivery_result(conn, delivered, peer_id, kind))
                     if not terminal and not refused and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
                         result["status"] = "delivered"
-                elif result["status"] != "blocked_uncertain":
+                elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
         result.setdefault("timeout_policy", applied_policy)
         result.setdefault("timeout_event", None)
@@ -1018,6 +1023,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             result.setdefault("env_scrubbed", list(cast(CliRuntimeTarget, target).env_scrubbed))
         return result
     finally:
+        finish_storage_admission()
         try:
             claims.release(token)
         except StaleClaimError:

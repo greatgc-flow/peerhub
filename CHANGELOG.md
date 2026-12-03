@@ -8,6 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [0.30.4] - 2026-12-03
 
+- Preserve timeout settlement under SQLite contention, show the timeout cause and event in receipts, and inherit main-worktree configuration for new batch workspaces (#536).
 - Resolve ask and batch total and silence limits by task class, preserve their provenance across batch workers, and apply the policy to provider clocks and watchdogs (#536).
 - Include timeout policy and trigger evidence in ask and batch receipts, preserving the recorded policy across replay (#536).
 - Suggest and reserve downstream stream IDs after a blocked or tainted invocation has stopped, and record the predecessor in stream health and ask receipts (#536).

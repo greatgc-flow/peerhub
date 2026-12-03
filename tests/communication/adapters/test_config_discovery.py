@@ -66,3 +66,30 @@ def test_missing_workspace_file_keeps_local_candidate(tmp_path, monkeypatch):
         ("workspace", workspace / ".peerhub" / "config" / "models.toml"),
     ]
     assert dispatch_exclusions(workspace) == {}
+
+
+def test_batch_new_workspace_inherits_main_worktree_timeout(tmp_path, monkeypatch, capsys):
+    root, checkout = tmp_path / "main", tmp_path / "linked"
+    checkout.mkdir()
+    metadata = root / ".git" / "worktrees" / "linked"
+    metadata.mkdir(parents=True)
+    (checkout / ".git").write_text(f"gitdir: {metadata}\n", encoding="utf-8")
+    (metadata / "commondir").write_text("../..\n", encoding="utf-8")
+    config = root / ".peerhub/config/models.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[ask_timeouts.review]\ntotal_seconds = 900\n", encoding="utf-8")
+    prompt = checkout / "prompt.txt"
+    prompt.write_text("Review", encoding="utf-8")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "global"))
+    monkeypatch.chdir(checkout)
+    db = checkout / ".peerhub/core.db"
+    assert not (db.parent / "work").exists()
+    assert main(["--db", str(db), "batch", "run", "--to", "cx", "--prompt-file", str(prompt),
+                 "--batch-id", "review", "--max-parallel", "1", "--dry-run", "--json"]) == 0
+    policy = json.loads(capsys.readouterr().out)["tasks"][0]["timeout_policy"]
+    assert policy["total_seconds"] == 900
+    assert policy["sources"]["total_seconds"]["file"] == str(config)
+    (root / DEFAULT_DB_PATH).touch()
+    missing = checkout / "missing"
+    selection = select_store(DEFAULT_DB_PATH, use_env=False, workspace_root=missing, allow_process=False)
+    assert selection.source == "default" and selection.path == str(missing / DEFAULT_DB_PATH)

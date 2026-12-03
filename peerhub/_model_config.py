@@ -322,3 +322,21 @@ def format_timeout_policy(value: object) -> str:
                     else "off" if mode == "off" else "unknown")
     return (f"Timeout policy: {row['class']}, total {total_text} ({sources['total_seconds']['layer']}), "
             f"silence {silence_text} ({mode}, {sources['silence_seconds']['layer']})")
+
+
+def format_timeout_event(receipt: Mapping[str, object]) -> str | None:
+    value = receipt.get("timeout_event")
+    blocker = receipt.get("blocked_by")
+    if value is None and isinstance(blocker, Mapping):
+        value = cast(Mapping[str, object], blocker).get("timeout_event")
+    if not isinstance(value, Mapping):
+        return None
+    event = cast(Mapping[str, object], value)
+    kind = event.get("kind")
+    try:
+        limit = f"{positive_seconds(event.get('limit_seconds'), 'limit_seconds'):g}s"
+    except ValueError:
+        limit = "unknown"
+    confirmed = event.get("termination_confirmed")
+    confirmation = "yes" if confirmed is True else "no" if confirmed is False else "unknown"
+    return f"Timeout event: {kind or 'unknown'}, limit {limit}, termination confirmed {confirmation}"

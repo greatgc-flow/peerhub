@@ -349,6 +349,11 @@ class BridgeDelivery(BridgeSessions):
                                             if key in fields}
                             cause_fields["timeout_kind"] = fields.get("kind")
                             runtime_cause = fields.get("error")
+                    if timeout_seen:
+                        limit = ev[1] if len(ev) > 1 and type(ev[1]) in (int, float) else None
+                        if not runtime_cause:
+                            runtime_cause = f"Runtime timed out after {limit} seconds" if limit is not None else "Runtime timed out"
+                        cause_fields.update(limit_seconds=limit, error=runtime_cause)
                     if term_conf is not None:
                         last_termination_confirmed = term_conf
                         self._note(token, did, f"runtime_{kind}", STARTED if started else None, payload=list(ev[1:]),

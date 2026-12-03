@@ -266,8 +266,10 @@ class ApiRuntimeTarget:
         yield ("started", f"{kind}:{uuid.uuid4().hex[:8]}")
         if outcome.kind == "timeout":
             limit = self._silence_timeout_s if outcome.timeout_kind == "silence" else self._timeout_s
+            cause = (f"{kind} reached its silence timeout after {limit} seconds" if outcome.timeout_kind == "silence"
+                     else f"{kind} timed out after {limit} seconds")
             yield ("timeout", limit, outcome.termination_confirmed, {"kind": outcome.timeout_kind,
-                   "local_invocation_finished": outcome.local_invocation_finished})
+                   "error": cause, "local_invocation_finished": outcome.local_invocation_finished})
             return
         if outcome.kind == "provider_limit":
             yield ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted", "message": outcome.detail,

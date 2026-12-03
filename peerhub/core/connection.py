@@ -25,7 +25,7 @@ _storage_started: ContextVar[float | None] = ContextVar("storage_started", defau
 
 @contextmanager
 def storage_wait_budget(seconds: float) -> Generator[None]:
-    """Share one cumulative lock-wait budget across the storage phases of an operation."""
+    """Share a storage wait budget until admission is complete or the operation exits."""
     budget = _storage_seconds.set(seconds)
     started = _storage_started.set(None)
     try:
@@ -33,6 +33,11 @@ def storage_wait_budget(seconds: float) -> Generator[None]:
     finally:
         _storage_started.reset(started)
         _storage_seconds.reset(budget)
+
+
+def finish_storage_admission() -> None:
+    """Restore normal timeouts before delivery, settlement or release of an admitted claim."""
+    _storage_seconds.set(None)
 
 
 @contextmanager
