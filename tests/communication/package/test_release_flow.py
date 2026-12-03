@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1724,6 +1725,99 @@ def test_pr_gate_binds_to_the_pull_request_run(monkeypatch, outcome):
     else:
         with pytest.raises(release_flow.FlowError, match="PR .*CI|PR .*ci-pass"):
             flow.check_pr(pr, merged=False)
+
+
+@pytest.mark.parametrize("case", [
+    "squash", "same-head-merge", "newer-unrelated", "explicit-association", "other-pr-run",
+    "other-pr-binding", "explicit-other-pr", "no-record", "wrong-head", "wrong-bound-head",
+    "fork", "wrong-attempt", "open-without-pulls",
+])
+def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, case):
+    from tools import release_cli_capture, release_receipt
+
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    pr = {"number": 23, "state": "open", "merged": False, "labels": [],
+          "head": {"sha": SHA, "ref": "rel/0.30.5"}}
+    repository = {"full_name": REPO}
+    pr_run = {"id": RUN_ID, "run_attempt": 1, "event": "pull_request", "head_sha": SHA,
+              "head_branch": pr["head"]["ref"],
+              "path": ".github/workflows/ci.yml", "pull_requests": [{"number": 23}],
+              "repository": repository, "head_repository": repository,
+              "status": "completed", "conclusion": "success"}
+    runs = [pr_run]
+    rows = {}
+
+    def api(endpoint, *flags):
+        if endpoint == candidate_runs_endpoint(SHA) + "&event=pull_request":
+            return [{"workflow_runs": runs}]
+        if endpoint == f"actions/runs/{RUN_ID}/attempts/1/jobs":
+            return [{"jobs": [job("ci-pass", "success")]}]
+        assert endpoint == f"actions/runs/{RUN_ID}"
+        return pr_run
+
+    monkeypatch.setattr(flow, "checkout", lambda: None)
+    monkeypatch.setattr(flow, "pr", lambda number: pr)
+    monkeypatch.setattr(flow, "api", api)
+    monkeypatch.setattr(flow, "freeze_path", SimpleNamespace(is_file=lambda: False))
+    monkeypatch.setattr(flow, "prepared_lock", nullcontext)
+    monkeypatch.setattr(flow, "read_variable", lambda name: dict(rows))
+    monkeypatch.setattr(flow, "write_variable", lambda name, value: rows.update(value))
+    monkeypatch.setattr(flow, "first_parent", lambda: OTHER_SHA)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda root, head: None)
+    monkeypatch.setattr(release_flow.release_classify, "read_diff", lambda *args: [])
+    monkeypatch.setattr(flow, "classify_head", lambda *args: {
+        "base": OTHER_SHA, "tier": 3, "classification": release_receipt.classification_inputs(
+            OTHER_SHA, flow.head, release_receipt.diff_digest([]), [],
+        ),
+    })
+
+    def prepare_current_head():
+        proof = prepared_proof(flow.head)
+        outputs = {name: "candidate output" for name in (*release_cli_capture.VARIANTS, "help")}
+        digest = release_cli_capture.capture_digest(outputs)
+        approval = dict(proof["cli_approval"], fixture=release_cli_capture.FIXTURE_DIGEST,
+                        capture=digest, baseline_capture=digest)
+        proof["cli_approval"] = approval
+        return flow.prepare(proof, dict(approval, before=outputs, after=outputs), pr["number"])
+
+    assert prepare_current_head()["path"] == "pre_merge"
+    binding = {"pr": 23, "head": SHA, "run_id": RUN_ID, "attempt": 1}
+    assert rows[SHA]["pr_ci"] == binding
+    if case != "open-without-pulls":
+        flow.head = SHA if case == "same-head-merge" else "c" * 40
+        pr.update(state="closed", merged=True, merge_commit_sha=flow.head)
+    if case != "explicit-association":
+        pr_run["pull_requests"] = []
+
+    if case == "other-pr-run":
+        # PR #24 reused the same branch, SHA and repository, but ran against a different base.
+        runs[:] = [dict(pr_run, id=RUN_ID + 1)]
+    elif case == "other-pr-binding":
+        rows[SHA] = dict(rows[SHA], pr=24, pr_ci=dict(binding, pr=24))
+    elif case == "explicit-other-pr":
+        pr_run["pull_requests"] = [{"number": 24}]
+    elif case == "newer-unrelated":
+        runs.insert(0, dict(pr_run, id=RUN_ID + 1, conclusion="failure"))
+    elif case in {"no-record", "explicit-association"}:
+        rows.clear()
+    elif case == "wrong-head":
+        pr_run["head_sha"] = OTHER_SHA
+    elif case == "wrong-bound-head":
+        rows[SHA]["pr_ci"] = dict(binding, head=OTHER_SHA)
+    elif case == "fork":
+        pr_run["head_repository"] = {"full_name": "fork/peerhub"}
+    elif case == "wrong-attempt":
+        pr_run["run_attempt"] = 2
+
+    if case in {"squash", "same-head-merge", "newer-unrelated", "explicit-association"}:
+        record = prepare_current_head()
+        assert record["path"] == "post_merge"
+        assert flow.prepared() == record
+    else:
+        message = "missing a green CI attempt" if case == "open-without-pulls" else "run prepare while the PR is open"
+        with pytest.raises(release_flow.FlowError, match=message):
+            prepare_current_head()
 
 
 def reuse_push_record():
