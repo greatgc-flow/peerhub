@@ -145,7 +145,11 @@ def ask_role_file_effect(e):
     role, task = e.tmp / "role.md", e.tmp / "task.md"
     role.write_text("Reviewer", encoding="utf-8")
     task.write_text("Review the change", encoding="utf-8")
-    with patch("peerhub.extensions.ask.ask", return_value={"status": "delivered", "response": "OK"}) as ask:
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    result = {"status": "delivered", "response": "OK", "certainty": "TERMINAL",
+              "record_id": "ask", "requested_record_id": "ask", **reply_evidence(terminal=True, answer_loss=False)}
+    with patch("peerhub.extensions.ask.ask", return_value=result) as ask:
         code, _, _ = e.run(db, "ask", "codex", "--role-file", str(role), "--query-file", str(task))
     assert code == 0
     assert ask.call_args.args[2] == "Reviewer\n\nTOOLS: Use granted shell reads and named tests only.\n\nReview the change"

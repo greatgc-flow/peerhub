@@ -642,12 +642,16 @@ def test_reply_output_distinguishes_stderr_overflow_from_incomplete_reply(
 
 
 @pytest.mark.parametrize("phase", ["fallback", "final", "commentary"])
-def test_cx_output_proves_completeness_of_selected_reply(tmp_path, monkeypatch, capsys, phase):
+@pytest.mark.parametrize("loss", [
+    "eviction", "oversized", "malformed", "partial", "multiple-turns", "invalid-utf8", "duplicate-key", "stdout-cap",
+    "unfinished-item", "unknown-item", "unknown-phase",
+])
+def test_cx_output_proves_completeness_of_selected_reply(tmp_path, monkeypatch, capsys, phase, loss):
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_module, batch
 
     first = "VERDICT: AGREE\nSCORE: 90/100\nREPORT\nTests passed."
-    middle = "SAFETY: missing evidence " + "x" * 60
+    middle = "SAFETY: missing evidence " + "x" * (MAX_EVENT_BYTES if loss == "oversized" else 60)
     last = "END REPORT"
     items = []
     for index, text in enumerate((first, middle, last)):
@@ -655,20 +659,47 @@ def test_cx_output_proves_completeness_of_selected_reply(tmp_path, monkeypatch, 
         if phase != "fallback":
             item["phase"] = "commentary" if phase == "commentary" and index == 1 else "final"
         items.append(dict(type="item.completed", item=item))
-    events = "\n".join(json.dumps(event) for event in [*items, {"type": "turn.completed"}]) + "\n"
-    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", drain_stdin(f"print({events!r}, end='')")],
-                               timeout_s=15.0, max_bytes=120, writable=True)
+    lines = [json.dumps(event).encode() for event in [*items, {"type": "turn.completed"}]]
+    if loss == "malformed":
+        lines[1] += b"!"
+    elif loss == "unknown-item":
+        lines[1] = lines[1].replace(b'"agent_message"', b'"new_reply_fragment"')
+    elif loss == "unknown-phase":
+        items[1]["item"]["phase"] = "new_reply_phase"
+        lines[1] = json.dumps(items[1]).encode()
+    elif loss == "partial":
+        lines[1] = lines[1][:-3]
+    elif loss == "invalid-utf8":
+        lines[1] = lines[1].replace(b"missing", b"miss\xffing")
+    elif loss == "duplicate-key":
+        lines[1] = lines[1].replace(b'"text":', b'"text":"overwritten", "text":')
+    elif loss == "unfinished-item":
+        lines[1] = lines[1].replace(b'"item.completed"', b'"item.updated"')
+    elif loss == "multiple-turns":
+        lines[1:2] = [b'{"type":"turn.completed"}', b'{"type":"turn.started"}']
+    elif loss == "stdout-cap":
+        line = b'{"type":"item.completed","item":{"type":"reasoning","text":"' + b"x" * 100 + b'"}}'
+        lines[1:2] = [line] * 6000
+    events = b"\n".join(lines) + b"\n"
+    source = tmp_path / "events.jsonl"
+    source.write_bytes(events)
+    script = "import sys; from pathlib import Path; sys.stdout.buffer.write(Path('events.jsonl').read_bytes())"
+    runtime = CliRuntimeTarget("cx", tmp_path, command=[PY, "-c", drain_stdin(script)],
+                               timeout_s=15.0, max_bytes=120 if loss == "eviction" else 2 * MAX_EVENT_BYTES,
+                               writable=True)
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
     db, out = tmp_path / "core.db", tmp_path / "reply.txt"
     argv = ["--db", str(db), "ask", "cx", "review", "--class", "review", "--stream", "s", "--request-id", "r"]
-    usable = phase == "commentary"
+    usable = loss == "stdout-cap" or (phase == "commentary" and loss == "eviction")
     expected = f"{first}\n{last}"
     for status in ("delivered", "recovered_terminal"):
         out.write_text("old reply", encoding="utf-8")
         assert main([*argv, "--response-out", str(out), "--json"]) == (0 if usable else 1)
         payload = json.loads(capsys.readouterr().out)
-        assert payload["status"] == status and payload["response"] == expected
-        assert payload["output_truncated"] is True and payload["reply_complete"] is usable
+        assert payload["status"] == status and payload["response"].startswith(first)
+        if loss == "stdout-cap":
+            assert payload["output_truncated"] is True
+        assert payload["reply_complete"] is usable
         assert out.read_text(encoding="utf-8") == (expected if usable else "old reply")
         assert ("response_out" in payload) is usable
         if not usable:
@@ -682,13 +713,14 @@ def test_cx_output_proves_completeness_of_selected_reply(tmp_path, monkeypatch, 
         assert batch_row["inspect"] is not usable and batch_row["verdict"] == row["verdict"]
 
 
+@pytest.mark.parametrize("capped", [False, True])
 @pytest.mark.parametrize("legacy_flag", [None, True])
-def test_capped_legacy_reply_without_buffer_proof_is_unverified(legacy_flag, monkeypatch, capsys):
+def test_capped_legacy_reply_without_buffer_proof_is_unverified(legacy_flag, capped, monkeypatch, capsys):
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_module, batch
 
     result = dict(status="recovered_terminal", record_id="ask", requested_record_id="ask", certainty="TERMINAL",
-                  stream_id="s", response_record_id="reply", response_position=2, output_truncated=True,
+                  stream_id="s", response_record_id="reply", response_position=2, output_truncated=capped,
                   response="VERDICT: AGREE\nSCORE: 90/100\nREPORT\nTests passed.\nEND REPORT")
     if legacy_flag is not None:
         result["reply_complete"] = legacy_flag
@@ -699,6 +731,16 @@ def test_capped_legacy_reply_without_buffer_proof_is_unverified(legacy_flag, mon
     assert batch.classify_worker(0, json.dumps(result)) == ("UNVERIFIED", "reply_incomplete")
     row, = json.loads(batch.format_receipt([{**result, "class": "review"}]))["rows"]
     assert row["inspect"] is True and row["verdict"] is None
+
+
+def test_parser_reset_cannot_certify_a_reply():
+    parser = IncrementalEventParser("cx")
+    parser.feed(b'{"type":"item.completed","item":{"type":"agent_message","text":"first"}}')
+    parser.close()
+    parser.feed(b'{"type":"turn.completed"}\n')
+    parser.close()
+    assert parser.parse() == "first"
+    assert parser.answer_loss is True
 
 
 def test_conflicting_session_ids_enforces_consistency_no_binding():
@@ -1252,6 +1294,7 @@ def test_cx_oversized_gap_requires_later_answer_and_completion(chunk_size, suffi
             parser.parse()
     else:
         assert parser.parse() == expected
+        assert parser.answer_loss is True
 
 
 _CC_INIT = '{"type":"system","subtype":"init","session_id":"s1"}'

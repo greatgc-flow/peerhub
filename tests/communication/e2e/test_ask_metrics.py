@@ -505,7 +505,11 @@ def test_receipt_and_query_file_warning(monkeypatch, capsys):
 
     def fake_ask(db, peer, prompt, **options):
         assert prompt == query.decode()
-        return {"status": "delivered", "response": "ok", "requested_record_id": "ask-id"}
+        from peerhub.extensions.runtime_contract import reply_evidence
+
+        return {"status": "delivered", "response": "ok", "certainty": "TERMINAL",
+                "record_id": "ask-id", "requested_record_id": "ask-id",
+                **reply_evidence(terminal=True, answer_loss=False)}
 
     monkeypatch.setattr(ask_module, "ask", fake_ask)
     monkeypatch.setattr(profile_stats, "ask_measurements", lambda db, ask_id: iter([{

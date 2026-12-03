@@ -53,7 +53,7 @@ def test_truncated_output_marks_provider_telemetry_unknown(monkeypatch):
 
     class TruncatedParser:
         truncated = True
-        reply_complete = True
+        answer_loss = False
         parser_failed = False
         has_tool_calls = False
         background_task = False

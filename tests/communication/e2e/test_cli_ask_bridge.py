@@ -168,6 +168,7 @@ def test_cli_usage_is_json_only(tmp_path, monkeypatch, capsys, json_output):
 def test_final_only_disables_live_output_and_prints_one_result(monkeypatch, capsys, status, json_output):
     from peerhub import cli
     from peerhub.extensions import ask as module
+    from peerhub.extensions.runtime_contract import reply_evidence
 
     settled = status in ("delivered", "recovered_terminal")
     response = None if status == "uncertain" else "final\nreply"
@@ -175,6 +176,7 @@ def test_final_only_disables_live_output_and_prints_one_result(monkeypatch, caps
     def fake_ask(*args, on_output, notice_alias, **kwargs):
         assert on_output is None and not notice_alias
         return {"status": status, "response": response, "display_truncated": True,
+                **reply_evidence(terminal=settled, answer_loss=False),
                 "record_id": "ask-1" if settled else "earlier", "certainty": "TERMINAL",
                 "requested_record_id": "ask-1", "session": {"handle": "sess_1"}, "usage": {"input_tokens": 120}}
 
@@ -187,6 +189,41 @@ def test_final_only_disables_live_output_and_prints_one_result(monkeypatch, caps
         "status": status, "response": response if settled else None, "requested_record_id": "ask-1", "session": "sess_1",
     }
     assert ("peerhub explain" in output.err) is (not settled)
+
+
+@pytest.mark.parametrize("chunks", [("opening", "closing"), ("opening\nclosing",)])
+def test_plain_reply_delivers_settled_text_when_preview_differs(monkeypatch, capsys, chunks):
+    from peerhub import cli
+    from peerhub.extensions import ask as module
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    def fake_ask(*args, on_output, **kwargs):
+        for chunk in chunks:
+            on_output(chunk)
+        return dict(status="delivered", response="opening\nclosing", certainty="TERMINAL",
+                    record_id="ask", requested_record_id="ask",
+                    **reply_evidence(terminal=True, answer_loss=False))
+
+    monkeypatch.setattr(module, "ask", fake_ask)
+    assert cli.main(["--db", "unused.db", "ask", "cx", "hello"]) == 0
+    assert capsys.readouterr().out == ("openingclosing\n" if len(chunks) > 1 else "") + "opening\nclosing\n"
+
+
+def test_suppressed_plain_reply_ends_line_before_session_trailer(monkeypatch, capsys):
+    from peerhub import cli
+    from peerhub.extensions import ask as module
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    def fake_ask(*args, on_output, **kwargs):
+        on_output("partial text")
+        return dict(status="delivered", response="partial text", certainty="TERMINAL",
+                    record_id="ask", requested_record_id="ask",
+                    session={"handle": "sess_1", "mode": "fresh", "generation": 1, "reason": "no_prior"},
+                    **reply_evidence(terminal=True, answer_loss=True))
+
+    monkeypatch.setattr(module, "ask", fake_ask)
+    assert cli.main(["--db", "unused.db", "ask", "cx", "hello"]) == 1
+    assert capsys.readouterr().out.splitlines() == ["partial text", "session: sess_1 fresh gen1 reason=no_prior"]
 
 
 def test_final_only_reports_ask_exception_and_preserves_exit_code(monkeypatch, capsys):

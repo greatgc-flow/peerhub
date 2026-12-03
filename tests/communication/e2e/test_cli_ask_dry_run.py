@@ -123,9 +123,12 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
 
 
 def test_retained_session_and_settled_replay(monkeypatch, capsys, tmp_path):
+    from peerhub.extensions.runtime_contract import reply_evidence
+
     def deliver(self, external_session_id, record, catch_up, *, publish_launch=None):
         yield ("started", "offline")
-        yield ("terminal", {"response": "ok", "vendor_session": {"id": "offline-native"}})
+        yield ("terminal", {"response": "ok", "vendor_session": {"id": "offline-native"},
+                            **reply_evidence(terminal=True, answer_loss=False)})
 
     db = tmp_path / "core.db"
     def argv(prompt, *extra):  # the prompt stays right after the peer (an option before a positional parses differently on 3.11)

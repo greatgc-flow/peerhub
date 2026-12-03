@@ -11,7 +11,7 @@ from typing import Any, NamedTuple, cast
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
-from peerhub.extensions.runtime_contract import RuntimeTargetError
+from peerhub.extensions.runtime_contract import RuntimeTargetError, unique_json_object
 
 # #512: agy has no OS read-only sandbox. A read-only ask runs in agy's plan mode, which asks for approval before
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
@@ -209,19 +209,6 @@ MAX_UNKNOWN_NAME_CHARS = 40
 _UNSAFE_NAME_CHAR = re.compile(r"[^a-z0-9_]")
 
 
-class _DuplicateJsonKey(ValueError):
-    pass
-
-
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateJsonKey(key)
-        result[key] = value
-    return result
-
-
 def _unknown(reason: str) -> dict[str, Any]:
     return {"complete": False, "reason": reason, "result": None, "steps": []}
 
@@ -288,9 +275,9 @@ def _split_events(text: str) -> tuple[str | None, list[dict[str, Any]]]:
         if len(line.encode("utf-8")) > MAX_EVENT_BYTES:
             return "event_too_large", []
         try:
-            value: object = json.loads(line, object_pairs_hook=_unique_object)
-        except _DuplicateJsonKey:
-            return "duplicate_json_key", []
+            value: object = json.loads(line, object_pairs_hook=unique_json_object)
+        except json.JSONDecodeError as exc:
+            return "duplicate_json_key" if exc.msg == "duplicate_json_key" else "malformed_json", []
         except (ValueError, RecursionError):
             return "malformed_json", []
         if not isinstance(value, dict):

@@ -29,7 +29,7 @@ from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIME
 from peerhub.extensions.adapters.profiles import enabled_launch_options
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
-from peerhub.extensions.runtime_contract import REPLY_COMPLETENESS_VERSION, PrespawnError, RuntimeEvent, RuntimeTargetError
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence
 
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountRef, AccountSnapshot
@@ -561,7 +561,16 @@ class CliRuntimeTarget:
                     err_msg = f"{err_msg} ({term_err})"
             raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}{background}", common.EXCERPT_CHARS)) from e
         cleaned_response = self._san.clean(text)
-        payload: dict[str, Any] = {"response": cleaned_response}  # secrets redacted; the prompt may legitimately be quoted
+        try:
+            cleaned_response.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RuntimeTargetError("reply contains invalid Unicode") from exc
+        # Stream mode validates its authoritative result in stream_stdout and
+        # does not feed the argv/JSONL parser.
+        payload: dict[str, Any] = {
+            "response": cleaned_response,
+            **reply_evidence(terminal=True, answer_loss=not stream and parser.answer_loss),
+        }
         if self._account is not None:
             payload["env_scrubbed"] = list(self.env_scrubbed)
         if not cleaned_response.strip():
@@ -578,8 +587,6 @@ class CliRuntimeTarget:
                 payload["denied_actions"] = cc_denied
         if res.output_truncated or parser.truncated:
             payload["output_truncated"] = True
-            payload["reply_complete"] = not use_incremental_reply or parser.reply_complete
-            payload["reply_completeness_version"] = REPLY_COMPLETENESS_VERSION
             if res.stdout_truncated or parser.truncated:
                 usage = parser.parse_usage()
                 vendor_session_id = parser.parse_session_id()

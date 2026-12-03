@@ -31,7 +31,7 @@ from peerhub.core.shell import format_shell_command
 from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
-from peerhub.extensions.runtime_contract import has_complete_reply
+from peerhub.extensions.runtime_contract import has_complete_reply, unique_json_object
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 RESOURCE_POLL_SECONDS = 3.0
@@ -316,10 +316,13 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
     return workspaces
 
 
-def _parse_result(stdout: str) -> dict[str, Any] | None:
-    text = stdout.strip()
+def _parse_result(stdout: str | bytes) -> dict[str, Any] | None:
+    try:
+        text = (stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout).strip()
+    except UnicodeDecodeError:
+        return None
     starts = [0] + [m.end() for m in re.finditer(r"\n(?=\{)", text)]
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=unique_json_object)
     for start in starts:
         try:
             obj, end = decoder.raw_decode(text[start:])
@@ -330,7 +333,7 @@ def _parse_result(stdout: str) -> dict[str, Any] | None:
     return None
 
 
-def classify_worker(returncode: int | None, stdout: str, *, overflow: bool = False, killed: bool = False,
+def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bool = False, killed: bool = False,
                     timed_out: bool = False) -> tuple[str, str | None]:
     """Default UNCERTAIN: only explicit positive fields in the ask JSON prove another outcome (spec B5)."""
     if overflow:
@@ -599,13 +602,15 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             time.sleep(0.05)
         for r in readers:
             r.join(5)
-        status, reason = classify_worker(proc.returncode, out.decode("utf-8", "replace"), overflow=overflow.is_set(),
+        # A valid prefix is not a complete envelope while the stdout pipe is still open.
+        worker_stdout = b"" if readers[0].is_alive() else bytes(out)
+        status, reason = classify_worker(proc.returncode, worker_stdout, overflow=overflow.is_set(),
                                          killed=killed, timed_out=timed_out)
         if unconfirmed:
             status, reason = "UNCERTAIN", "kill_unconfirmed"
         elif killed:
             reason = "cancelled"
-        result = _parse_result(out.decode("utf-8", "replace"))
+        result = _parse_result(worker_stdout)
         if (timed_out or result is None) and read_terminal is not None:
             try:
                 settled = read_terminal(t, stream, request)

@@ -13,6 +13,7 @@ from peerhub.extensions.bridge_claims import StaleClaimError
 from peerhub.extensions.bridge_ledger import PersistedRecord
 from peerhub.extensions.bridge_schema import _DDL
 from peerhub.extensions.catchup import CatchUpBudget
+from peerhub.extensions.runtime_contract import reply_evidence
 from tests.communication.bridge_helpers import bseed, sql, downgrade_registry
 from tests.communication.control_helpers import ctl
 from tests.communication.fakes import CrashInjected, CrashInjector, FakeRuntimeTarget
@@ -54,7 +55,8 @@ def test_restart_persists_mapping_and_watermark(tmp_path):
     result = h.delivery_cycle("b", "s", rt)
     assert result.session_generation == 1 and rt.vendor_ids == ["native-ext-1"]
     assert rt.count("create") == 0 and rt.catch_ups == [[]]
-    assert details(h, result) == {"effective_mode": "resumed", "fallback_reason": None, "injected_record_ids": []}
+    assert details(h, result) == {"effective_mode": "resumed", "fallback_reason": None, "injected_record_ids": [],
+                                  **reply_evidence(terminal=True, answer_loss=False)}
     evidence = sql(h, "SELECT detail FROM bridge_evidence WHERE kind='terminal'")
     assert evidence and all("native-ext-1" not in row[0] for row in evidence)
 
@@ -371,7 +373,7 @@ def test_generic_contract_keeps_local_resume_and_exact_evidence(tmp_path):
     bseed(h)
     rt = FakeRuntimeTarget()
     first = h.delivery_cycle("b", "s", rt)
-    assert details(h, first) == {}
+    assert details(h, first) == reply_evidence(terminal=True, answer_loss=False)
     assert sql(h, "SELECT kind FROM bridge_evidence WHERE delivery_id=? ORDER BY seq", (first.delivery_id,)) == [
         (kind,) for kind in ("attempt_created", "about_to_invoke", "started", "session_call", "terminal", "session_telemetry", "response_appended", "offset_acked")]
     m = h.current_mapping("b", "s")

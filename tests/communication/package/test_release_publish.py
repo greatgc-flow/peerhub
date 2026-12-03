@@ -297,8 +297,8 @@ def test_publish_preserves_gates_and_deduplicates_upload():
     assert prepare["outputs"]["has-files"] == f"${{{{ steps.{plan['id']}.outputs.has-files }}}}"
     assert upload["if"] == f"steps.{plan['id']}.outputs.has-files == 'true'"
     assert upload["with"]["path"] == download["with"]["path"]
-    assert (plan["run"].index("--verify-publish-bundle") < plan["run"].index("--verify-release-binding")
-            < plan["run"].index("--plan-pypi-upload evidence/packages") < plan["run"].index('>> "$GITHUB_OUTPUT"'))
+    assert (plan["run"].index("--verify-publish-bundle") < plan["run"].index("--plan-pypi-upload evidence/packages")
+            < plan["run"].index("--verify-release-binding") < plan["run"].index('>> "$GITHUB_OUTPUT"'))
     assert plan["env"]["RELEASE_ID"] == "${{ github.event.release.id }}"
 
 
@@ -1247,6 +1247,17 @@ def test_hosted_verification_runs_inside_the_verifier_worktree():
     ("replace-g3-mid-read", "changed during verification"),
     ("update-mid-read", "changed during verification"),
     ("replace-g3-after-g5", ""),
+    ("id-after-g5", ""),
+    ("tag-after-g5", ""),
+    ("sha-after-g5", ""),
+    ("draft-after-g5", ""),
+    ("updated-after-g5", ""),
+    ("digest-after-g5", ""),
+    ("receipt-after-g5", ""),
+    ("local-receipt-after-g5", ""),
+    ("run-after-g5", ""),
+    ("attempt-after-g5", ""),
+    ("remote-tag-after-g5", ""),
     ("supersede-ci", "superseded"),
 ])
 def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, capsys, change, message):
@@ -1305,13 +1316,43 @@ def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, caps
         release_ci.main()
         assert verified.read_bytes() == raw
         monkeypatch.setattr("sys.argv", ["release_ci", "--verify-release-binding", str(binding),
-                                        "--repo", repo, "--release-id", "777"])
-        if change == "replace-g3-after-g5":
-            release["assets"][0]["id"] = 20
-            with pytest.raises(SystemExit):
+                                        "--repo", repo, "--release-id", "777", "--commit", head, "--version", "0.30.5",
+                                        "--verified-receipt", str(verified),
+                                        "--expected-receipt-sha256", hashlib.sha256(raw).hexdigest()])
+        remote_head = base if change == "remote-tag-after-g5" else head
+
+        def remote_ref(root, *args):
+            assert args == ("ls-remote", "--exit-code", "origin", "refs/tags/v0.30.5", "refs/tags/v0.30.5^{}")
+            return f"{'c' * 40}\trefs/tags/v0.30.5\n{remote_head}\trefs/tags/v0.30.5^{{}}\n"
+
+        monkeypatch.setattr(release_ci, "_git", remote_ref)
+        if change.endswith("-after-g5"):
+            if change == "replace-g3-after-g5":
+                release["assets"][0]["id"] = 20
+            elif change == "id-after-g5":
+                release["id"] = 778
+            elif change == "tag-after-g5":
+                release["tag_name"] = "v0.30.4"
+            elif change == "sha-after-g5":
+                release["target_commitish"] = base
+            elif change == "draft-after-g5":
+                release["draft"] = True
+            elif change == "updated-after-g5":
+                release["updated_at"] = "2026-12-03T12:02:00Z"
+            elif change == "digest-after-g5":
+                data[ids["g3.xml"]] += b"\n"
+            elif change == "receipt-after-g5":
+                data[ids[release_ci.RECEIPT_ASSET_NAME]] += b"\n"
+            elif change == "local-receipt-after-g5":
+                verified.write_bytes(raw + b"\n")
+            elif change == "run-after-g5":
+                run["id"] = 43
+            elif change == "attempt-after-g5":
+                run["run_attempt"] = 2
+            with pytest.raises(SystemExit, match="^1$"):
                 release_ci.main()
             err = capsys.readouterr()
-            assert "changed during verification" in err.err and err.out == ""
+            assert err.err and err.out == ""
         else:
             release_ci.main()
 

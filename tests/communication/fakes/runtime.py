@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Any, Iterable
 
-from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeTargetError
+from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeTargetError, reply_evidence
 from peerhub.extensions.bridge_errors import SessionError
 
 
@@ -134,7 +134,10 @@ class FakeRuntimeTarget:
             if ev[0] == "call":  # test hook executed in the middle of a delivery (e.g. let the lease expire)
                 ev[1]()
                 continue
-            yield ev
+            if ev[0] == "terminal" and isinstance(ev[1], dict) and "response" in ev[1]:
+                yield ("terminal", {**reply_evidence(terminal=True, answer_loss=False), **ev[1]})
+            else:
+                yield ev
 
 
 class NativeRuntimeTarget(FakeRuntimeTarget):

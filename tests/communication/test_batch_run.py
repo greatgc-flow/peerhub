@@ -258,6 +258,10 @@ def test_overlap_default_workspace_is_cwd(tmp_path, monkeypatch):
 
 # ---- classification (default UNCERTAIN) ------------------------------------------------------------------------------
 def j(**kw):
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    if kw.get("status") in ("delivered", "recovered_terminal") and kw.get("certainty") == "TERMINAL":
+        kw = {**reply_evidence(terminal=True, answer_loss=False), **kw}
     return json.dumps(kw)
 
 
@@ -294,6 +298,15 @@ def test_classify_table(rc, out, kw, expect):
 
 def test_classify_uses_last_json_document_and_ignores_leading_noise():
     assert batch.classify_worker(0, "warn: x\n" + OK + "\n") == ("COMPLETED", None)
+
+
+@pytest.mark.parametrize("output", [
+    OK.replace('"pong"', '"SAFETY: missing", "response": "pong"'),
+    OK.encode().replace(b"pong", b"p\xffng"),
+    OK + '\n{"response": "SAFETY:',
+])
+def test_classify_rejects_damaged_reply_envelope(output):
+    assert batch.classify_worker(0, output) == ("UNCERTAIN", "no_result")
 
 
 # ---- scheduler -------------------------------------------------------------------------------------------------------
@@ -333,6 +346,7 @@ def test_prompt_files_preserve_each_task_on_windows(tmp_path, task_ids):
     paths = []
     echo = ("import json,sys; from pathlib import Path; "
             "print(json.dumps(dict(status='delivered',certainty='TERMINAL',error=None,"
+            "reply_complete=True,reply_completeness_version=2,"
             "response=Path(sys.argv[1]).read_text(encoding='utf-8'))))")
 
     def build(t, *, query_file, **kwargs):

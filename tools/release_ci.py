@@ -835,6 +835,14 @@ def verify_release_binding(repo: str, release_id: int, expected: dict[str, Any])
         raise ValueError(f"Published release {release_id} metadata or required assets changed during verification")
 
 
+def verify_remote_tag(root: Path, tag: str, head: str) -> None:
+    ref = f"refs/tags/{tag}"
+    rows = _git(root, "ls-remote", "--exit-code", "origin", ref, f"{ref}^{{}}").splitlines()
+    refs = dict((name, sha) for sha, name in (row.split("\t", 1) for row in rows))
+    if ref not in refs or refs.get(f"{ref}^{{}}", refs[ref]) != head:
+        raise ValueError(f"Remote tag {tag} no longer points at {head}")
+
+
 def verify_receipt_digest(
     *,
     repo: str,
@@ -844,6 +852,7 @@ def verify_receipt_digest(
     expected_receipt_sha256: str,
     receipt_out: Path | None = None,
     release_binding_out: Path | None = None,
+    expected_binding: dict[str, Any] | None = None,
 ) -> str:
     """Revalidate the published release and its candidate before handing off the verified receipt."""
     if not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha256):
@@ -864,6 +873,15 @@ def verify_receipt_digest(
     if missing := sorted(set(REQUIRED_RELEASE_ASSETS) - assets.keys()):
         raise ValueError(f"Release {release_id} is missing required assets: {missing}")
     binding = _release_binding(release, assets)
+    # Binding             Final authorization check
+    # Release identity    Event ID, tag, SHA, published state and original updated_at.
+    # Required assets     Original IDs and downloaded G3 digests from the verified receipt.
+    # Receipt bytes       Downloaded bytes match the candidate-ci digest and the G5 input.
+    # Candidate CI        Receipt run ID, green status and current attempt.
+    # Remote tag          Current peeled tag points at the head.
+    # Snapshot boundary   Reread release metadata and IDs after checking byte and remote facts.
+    if expected_binding is not None and binding != expected_binding:
+        raise ValueError(f"Published release {release_id} metadata or required assets changed during verification")
     receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
     actual = hashlib.sha256(receipt_raw).hexdigest()
     if actual != expected_receipt_sha256:
@@ -876,6 +894,8 @@ def verify_receipt_digest(
         if receipt["g3"].get(name) != digest:
             raise ValueError(f"Release {release_id} asset {name} digest differs from the receipt")
     _verify_receipt_run(repo, receipt)
+    if expected_binding is not None:
+        verify_remote_tag(Path.cwd(), f"v{version}", head)
     verify_release_binding(repo, release_id, binding)
     if receipt_out is not None:
         receipt_out.write_bytes(receipt_raw)
@@ -978,7 +998,8 @@ def main() -> None:
     parser.add_argument("--verify-receipt-digest", default=None)
     parser.add_argument("--receipt-out", type=Path, help="write the verified receipt bytes after checking their digest")
     parser.add_argument("--release-binding-out", type=Path, help="write the verified published release binding")
-    parser.add_argument("--verify-release-binding", type=Path, help="recheck a verified release binding before planning the upload")
+    parser.add_argument("--verify-release-binding", type=Path, help="recheck all bindings before exporting the upload decision")
+    parser.add_argument("--verified-receipt", type=Path, help="receipt bytes used by G5, required for the final recheck")
     parser.add_argument("--verify-classification", action="store_true")
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--tier", type=int, default=None)
@@ -1020,10 +1041,14 @@ def main() -> None:
             )
             return
         if args.verify_release_binding is not None:
-            if not args.repo or args.release_id is None:
-                raise ValueError("--verify-release-binding requires --repo and --release-id")
+            if (not args.repo or args.release_id is None or not args.commit or not args.version
+                    or args.verified_receipt is None or not args.expected_receipt_sha256):
+                raise ValueError("--verify-release-binding requires repo, release ID, commit, version and the verified receipt")
             binding = json.loads(args.verify_release_binding.read_bytes())
-            verify_release_binding(args.repo, args.release_id, binding)
+            if hashlib.sha256(args.verified_receipt.read_bytes()).hexdigest() != args.expected_receipt_sha256:
+                raise ValueError("G5 receipt bytes differ from the verified receipt digest")
+            verify_receipt_digest(repo=args.repo, release_id=args.release_id, head=args.commit, version=args.version,
+                                  expected_receipt_sha256=args.expected_receipt_sha256, expected_binding=binding)
             return
         draft_snapshot = None
         release_id = args.verify_draft_id if args.verify_draft_id is not None else args.release_id

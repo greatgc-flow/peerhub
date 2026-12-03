@@ -212,6 +212,8 @@ MESSAGE = {"type": "message", "role": "assistant", "content": [{"type": "output_
     [{"type": "message", "role": "assistant"}],  # a message without content
     [{"type": "message", "content": "OK"}],
     [{"type": "message", "content": ["OK"]}],  # a block that is not an object
+    [MESSAGE, {"type": "message", "content": [{"text": "SAFETY: lost fragment"}]}],
+    [MESSAGE, {"type": "message", "content": [{"type": "new_text_type", "text": "SAFETY: lost fragment"}]}],
     [MESSAGE, {"type": "message", "content": [{"type": "output_text", "text": 7}]}],  # a text that is not a string
     [{"type": "message", "content": [{"type": "output_text"}]}],
 ])

@@ -15,8 +15,10 @@ from peerhub.cli import ask_cmd
 from peerhub.cli.app import build_parser, main
 from peerhub.extensions import ask as ask_module
 from peerhub.extensions.adapters import ag_transport, common
+from peerhub.extensions.runtime_contract import reply_evidence
 
 REAL_DETECT = ag_transport._detect_ag_transport  # captured before the communication conftest forces argv
+COMPLETE = reply_evidence(terminal=True, answer_loss=False)
 
 
 def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -25,6 +27,7 @@ def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch
             options["on_output"]("progress narrative\n")
         return {"status": "delivered", "certainty": "TERMINAL", "record_id": "ask-id",
                 "requested_record_id": "ask-id", "response": r"C:\work\reply",
+                **COMPLETE,
                 "workspace_changes": {"status": "observed", "count": 2, "summary": "changed: 2 files"}}
 
     monkeypatch.setattr(ask_module, "ask", deliver)
@@ -42,7 +45,7 @@ def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch
     ("denied_empty", {"denied_actions": ["read_file"]}, "class=tool_denied"),
     ("uncertain", {"timeout_event": {"cause": "total"}}, "class=timeout"),
     ("failed_not_started", {"detail": {"error": "cannot determine agy stdin support"}}, "class=transport"),
-    ("delivered", {"response": "", "certainty": "TERMINAL", "record_id": "ask",
+    ("delivered", {"response": "", "certainty": "TERMINAL", "record_id": "ask", **COMPLETE,
                    "requested_record_id": "ask"}, "class=empty_response"),
 ])
 def test_compact_ask_classifies_outcomes(status: str, facts: dict[str, Any], expected: str,
@@ -64,7 +67,7 @@ def test_output_file_and_json_keep_the_exact_reply(monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr("peerhub.core.load_limits.load_warnings", lambda _: ["CPU busy"])
         options["launch_gate"](lambda _: object())
         return {"status": "delivered", "certainty": "TERMINAL", "record_id": "ask-id",
-                "requested_record_id": "ask-id", "response": reply}
+                "requested_record_id": "ask-id", "response": reply, **COMPLETE}
 
     monkeypatch.setattr(ask_module, "ask", deliver)
     args = ["--db", "unused.db", "ask", "ag", "brief", "--response-out", "reply.txt"]
@@ -97,7 +100,7 @@ def test_compact_output_rejects_unsettled_reply(status, monkeypatch, capsys):
     assert payload["response"] == response and payload["record_id"] == "earlier"
     assert "response_out" not in payload and writes == []
     if status == "pending_earlier_record":
-        stored.update(status="recovered_terminal", requested_record_id="earlier")
+        stored.update(status="recovered_terminal", requested_record_id="earlier", **COMPLETE)
         assert main([*argv, "--quiet", "--request-id", "earlier"]) == 0
         assert capsys.readouterr().out.splitlines()[1] == response
 
@@ -151,6 +154,7 @@ def test_receipts_check_markdown_safety_findings(heading, inspect, monkeypatch, 
     from peerhub.extensions.batch import format_receipt
 
     stored = dict(status="delivered", certainty="TERMINAL", stream_id="s", record_id="ask",
+                  **COMPLETE,
                   requested_record_id="ask", response_record_id="reply", response_position=2,
                   response=f"VERDICT: AGREE\nSCORE: 90/100\nREPORT\n{heading}\nEND REPORT")
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: stored.copy())
@@ -182,6 +186,23 @@ def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, c
         assert "class=response_output_failed" in out and "unattributed body" not in out and "out=" not in out
 
 
+def test_reply_file_replace_failure_preserves_previous_file(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "reply.txt"
+    out.write_bytes(b"previous reply")
+    result = dict(status="delivered", certainty="TERMINAL", response="verified reply",
+                  record_id="ask", requested_record_id="ask", **COMPLETE)
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: result.copy())
+
+    def refused_replace(*args):
+        raise PermissionError("destination is locked")
+
+    monkeypatch.setattr(Path, "replace", refused_replace)
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--json", "--response-out", str(out)]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["class"] == "response_output_failed" and "response_out" not in payload
+    assert out.read_bytes() == b"previous reply" and list(tmp_path.iterdir()) == [out]
+
+
 def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatch,
                                              capsys: pytest.CaptureFixture[str]) -> None:
     from peerhub.extensions.batch import format_receipt
@@ -189,6 +210,7 @@ def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatc
 
     reply = "VERDICT: AGREE\r\nSCORE: 90/100\r\nREPORT\r\nRésumé.\r\nEND REPORT\r\n"
     stored = dict(status="delivered", certainty="TERMINAL", stream_id="s", record_id="ask",
+                  **COMPLETE,
                   requested_record_id="ask", response_record_id="exact", response_position=51, response=reply)
 
     def deliver(*_: object, **options: Any) -> dict[str, Any]:
@@ -243,11 +265,12 @@ def test_batch_receipt_uses_the_exact_recovered_record(monkeypatch: pytest.Monke
                                             session_generation INTEGER);
             CREATE TABLE bridge_evidence (delivery_id TEXT, seq INTEGER, kind TEXT, detail TEXT);
             CREATE TABLE peers (peer_id TEXT, adapter_ref TEXT);
-            INSERT INTO bridge_deliveries VALUES ('d', 's', 'cx', 'prompt-id', 1, 1, '{}', 'TERMINAL', 'reply-id', 1);
             INSERT INTO peers VALUES ('cx', 'cx');
             INSERT INTO records VALUES ('later-id', 's', 52, 'user', 'later', 'message', '[]', '"later"', '{}');
             INSERT INTO records VALUES ('other-id', 'other', 51, 'cx', 'reply', 'response', '[]', '"other"', '{}');
         """)
+        conn.execute("INSERT INTO bridge_deliveries VALUES ('d', 's', 'cx', 'prompt-id', 1, 1, ?, 'TERMINAL', 'reply-id', 1)",
+                     (json.dumps(COMPLETE),))
         conn.execute("INSERT INTO records VALUES ('prompt-id', 's', 50, 'user', 'ask:req', 'prompt', '[\"cx\"]', ?, ?)",
                      (json.dumps("review"), json.dumps(dict(task_class="review", binding="profile", adapter_fingerprint="v2"))))
         conn.execute("INSERT INTO records VALUES ('reply-id', 's', 51, 'cx', 'reply', 'response', '[]', ?, '{}')",
@@ -374,7 +397,8 @@ def test_role_brief_matches_resolved_seat(monkeypatch: pytest.MonkeyPatch, capsy
 
     def deliver(db: str, peer: str, prompt: str, **options: Any) -> dict[str, Any]:
         calls.append(prompt)
-        return {"status": "delivered", "response": "OK"}
+        return {"status": "delivered", "response": "OK", "certainty": "TERMINAL",
+                "record_id": "ask", "requested_record_id": "ask", **COMPLETE}
 
     monkeypatch.setattr(ask_module, "ask", deliver)
     argv = ["--db", "unused.db", "ask", "codex", "--role-file", "role file.md",

@@ -12,6 +12,7 @@ from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_schema import _DDL, upgrade_session_context
 from peerhub.extensions import bridge_registry, delivery_projection_rebuild, delivery_projections, session_receipts
 from peerhub.extensions.bridge_claims import ClaimStore, StaleClaimError
+from peerhub.extensions.runtime_contract import reply_evidence
 from tests.communication.bridge_helpers import bseed, sql
 from tests.communication.control_helpers import ctl
 from tests.communication.fakes import CrashInjected, CrashInjector, FakeRuntimeTarget
@@ -191,7 +192,8 @@ def test_terminal_recovery_and_duplicate_callback_never_duplicate_receipts(tmp_p
     stored = json.loads(sql(h, "SELECT result_json FROM bridge_deliveries")[0][0])
     assert stored["session"] == result.session
     token = h.acquire_claim("b", "s", h.bridge.owner_id)
-    h.finalize_terminal(token, {"response": "ok", "vendor_session": {"id": "native-ext-1"}}, result.delivery_id)
+    h.finalize_terminal(token, {"response": "ok", "vendor_session": {"id": "native-ext-1"},
+                                **reply_evidence(terminal=True, answer_loss=False)}, result.delivery_id)
     assert sql(h, "SELECT COUNT(*) FROM bridge_evidence WHERE kind IN ('session_call','session_telemetry')") == [(2,)]
 
 

@@ -77,8 +77,11 @@ def test_exit_codes_topic_distinguishes_missing_alternate_observation_store(monk
 
 
 def test_exit_codes_topic_distinguishes_empty_terminal_reply(monkeypatch, capsys):
+    from peerhub.extensions.runtime_contract import reply_evidence
+
     monkeypatch.setattr(ask, "ask", lambda *a, **kw: {
         "status": "delivered", "certainty": "TERMINAL", "response": "",
+        **reply_evidence(terminal=True, answer_loss=False),
     })
     ask_code = main(["--db", __file__, "ask", "cx", "hello", "--json"])
     status, reason = batch.classify_worker(ask_code, capsys.readouterr().out)

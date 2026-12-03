@@ -49,6 +49,10 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Persist one reply-completeness decision across ask, replay, batches and review receipts, and reject unknown proof or gaps in the selected answer.
+- Recheck release metadata, asset bytes, the G5 receipt, candidate CI attempt and remote tag immediately before exporting the upload decision.
+- End the streamed line before printing the session trailer when plain ask suppresses an incomplete reply.
+- Print the settled reply when plain ask's live preview differs from it.
 - Require proof that the selected reply buffer retained every fragment before accepting capped CLI replies in ask, batch or review receipts.
 - Recheck the published release snapshot after downloading its assets and again after G5 validation before authorizing a PyPI upload or no-op.
 - Document that every Publish retry needs a fresh upload plan, including after a failure before any files reached PyPI.

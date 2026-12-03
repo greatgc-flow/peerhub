@@ -564,4 +564,14 @@ def test_an_answer_that_echoes_the_key_is_redacted(ga):
     ga.reply(answer(candidates=[candidate(content={"parts": [{"text": f"your key is {KEY}"}]})]))
     delivered = ask(ga.db, "ga", "question", stream_id="s4", runtime=ga())
     assert delivered["response"] == "your key is [REDACTED]"
+    assert delivered["reply_complete"] is True
     assert KEY.encode() not in store_bytes(ga.db)
+
+
+@pytest.mark.parametrize("bad", [b'miss\xffng evidence', b'missing evidence", "text": "OK'])
+def test_invalid_api_reply_bytes_do_not_prove_completeness(ga, bad):
+    raw = json.dumps(answer(candidates=[candidate(content={"parts": [{"text": "placeholder"}]})])).encode()
+    ga.reply(raw.replace(b"placeholder", bad))
+    result = ask(ga.db, "ga", "question", runtime=ga())
+    assert result["status"] == "uncertain" and result["response"] is None
+    assert result.get("reply_complete") is not True

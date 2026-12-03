@@ -19,7 +19,12 @@ from peerhub.cli.app import main
 from peerhub.core import load_limits, migrations
 from peerhub.extensions import ask, batch, bridge_schema, diag_running
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL
+from peerhub.extensions.runtime_contract import reply_evidence
 from tests.communication.test_batch_run import builder, write
+
+
+COMPLETE = reply_evidence(terminal=True, answer_loss=False)
+COMPLETE_REPLY = json.dumps(dict(status="delivered", certainty="TERMINAL", response="reply", **COMPLETE)).encode()
 
 
 def _task(task_id, peer="cc", *, excuse=None, **fields):
@@ -356,7 +361,7 @@ def test_runner_waits_on_both_resources_before_launch_and_leaves_running_work_al
     sample = load_limits.ResourceSample
     min_ram = load_limits.MIN_FREE_RAM_GB * load_limits._GB
     warn = load_limits.CPU_BUSY_WARN_PCT
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
+    reply = COMPLETE_REPLY
 
     def spawn(argv, **kwargs):
         task_id, = argv
@@ -407,7 +412,7 @@ def test_runner_cancel_interrupts_resource_wait_without_launch(no_scratch, monke
     cancel = threading.Event()
     started = threading.Event()
     launches = []
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
+    reply = COMPLETE_REPLY
 
     def spawn(argv, **kwargs):
         launches.append(argv[0])
@@ -436,7 +441,7 @@ def test_runner_cancel_interrupts_resource_wait_without_launch(no_scratch, monke
 
 
 def test_runner_reuses_a_recent_sample_for_available_slots(no_scratch, monkeypatch):
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
+    reply = COMPLETE_REPLY
     monkeypatch.setattr(batch.subprocess, "Popen", lambda argv, **_: SimpleNamespace(
         poll=lambda: 0, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO()))
     monkeypatch.setattr(batch, "time", SimpleNamespace(monotonic=lambda: 0))
@@ -451,7 +456,7 @@ def test_runner_reuses_a_recent_sample_for_available_slots(no_scratch, monkeypat
 
 def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, capsys):
     first_finish = threading.Event()
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
+    reply = COMPLETE_REPLY
     real_wait = batch.wait
     waits = []
 
@@ -484,7 +489,7 @@ def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, ca
 
 
 def test_runner_starts_with_a_warning_when_no_ask_is_running(no_scratch, monkeypatch, capsys):
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
+    reply = COMPLETE_REPLY
     monkeypatch.setattr(batch.subprocess, "Popen", lambda argv, **_: SimpleNamespace(
         poll=lambda: 0, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO()))
     task = batch.Task("only", "cx", "prompt", None, None, False, batch.DEFAULT_TIMEOUT_S)
@@ -542,7 +547,7 @@ def test_final_cli_counts_each_outcome(tmp_path, monkeypatch, capsys):
 def test_final_report_exposes_task_diagnostics_and_child_explain(no_scratch):
     explain = "peerhub explain ask_blocked_uncertain"
     results = {
-        "ok": {"status": "delivered", "certainty": "TERMINAL", "response": "reply"},
+        "ok": {"status": "delivered", "certainty": "TERMINAL", "response": "reply", **COMPLETE},
         "failed": {"certainty": "NOT_STARTED"},
         "uncertain": {"status": "uncertain", "guidance": {"explain_cmd": explain}},
         "blocked": {"status": "pending_earlier_record"},
@@ -584,7 +589,7 @@ def test_responses_include_all_completed_replies_in_manifest_order(no_scratch, m
 
     def spawn(argv, **kwargs):
         task_id = argv[0]
-        result = {"status": "delivered", "certainty": "TERMINAL", "response": f"reply for {task_id}"}
+        result = {"status": "delivered", "certainty": "TERMINAL", "response": f"reply for {task_id}", **COMPLETE}
         if task_id == "failed":
             result["status"] = "uncertain"
         return SimpleNamespace(poll=lambda: 0, returncode=0, stdout=io.BytesIO(json.dumps(result).encode()),

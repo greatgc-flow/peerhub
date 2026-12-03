@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
@@ -478,6 +479,7 @@ def run_ask(args: argparse.Namespace) -> int:
     terminal_notices = not args.dry_run and text_output and sys.stderr.isatty() and os.environ.get("PEERHUB_NO_RECEIPT") != "1"
     has_streamed = False
     output_has_newline = False
+    streamed_digest = hashlib.sha256()
     args.ask_started_at = time.monotonic()
 
     def notice(message: str, *, checkpoint: bool = False) -> None:
@@ -490,6 +492,7 @@ def run_ask(args: argparse.Namespace) -> int:
         has_streamed = True
         output_has_newline = text.endswith("\n")
         print(text, end="", flush=True)
+        streamed_digest.update(text.encode("utf-8", "surrogatepass"))
 
     def show_budget_warning(budget: dict[str, Any]) -> None:
         writable = " --writable" if args.writable else ""
@@ -647,7 +650,7 @@ def run_ask(args: argparse.Namespace) -> int:
         and reply_complete
         else None
     )
-    if is_success and settled_response is None and (not reply_complete or compact or output is not None or args.final_only):
+    if is_success and settled_response is None and (not reply_complete or text_output or compact or output is not None or args.final_only):
         rc = 1
         facts = {"class": "response_output_failed"}
         result["response_output_error"] = "No complete reply is available for the requested record."
@@ -682,16 +685,19 @@ def run_ask(args: argparse.Namespace) -> int:
     elif args.json:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))
-    elif reply_complete and result["status"] in ("delivered", "recovered_terminal") and result.get("response") is not None:
-        if result["response"] == "":
+    elif settled_response is not None:
+        if settled_response == "":
             print("note: empty response (see --json)", file=sys.stderr)
-        if has_streamed and not result.get("display_truncated"):
+        # Live provider text can be intermediate or omit separators in the settled reply.
+        same_as_streamed = (has_streamed and not result.get("display_truncated")
+                            and streamed_digest.digest() == hashlib.sha256(settled_response.encode("utf-8", "surrogatepass")).digest())
+        if same_as_streamed:
             if not output_has_newline:
                 print()
         else:
             if has_streamed:
                 print()
-            print(result["response"])
+            print(settled_response)
     changes: object = result.get("workspace_changes")
     if text_output and os.environ.get("PEERHUB_NO_RECEIPT") != "1":
         if "timeout_policy" in result:
@@ -751,7 +757,7 @@ def run_ask(args: argparse.Namespace) -> int:
     session = result.get("session")
     if text_output and isinstance(session, dict):
         session = cast("dict[str, Any]", session)
-        if has_streamed and not output_has_newline and result["status"] not in ("delivered", "recovered_terminal"):
+        if has_streamed and not output_has_newline and settled_response is None:
             print()
         from peerhub.extensions.ask import default_stream
         if args.stream_id is None and result.get("stream_id") not in (None, default_stream(args.peer, None, stateless=False)):

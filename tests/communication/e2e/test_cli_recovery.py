@@ -1485,10 +1485,13 @@ def test_guidance_reference_relative_links_validity():
 def test_empty_response_cli_note(tmp_path, monkeypatch, capsys, status, response, json_output):
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_mod
+    from peerhub.extensions.runtime_contract import reply_evidence
 
     session = {"handle": "sess_0000000000000001", "mode": "reuse", "generation": 1}
     monkeypatch.setattr(ask_mod, "ask", lambda *a, **kw: {
         "status": status, "response": response, "session": session,
+        "certainty": "TERMINAL", "record_id": "ask", "requested_record_id": "ask",
+        **reply_evidence(terminal=True, answer_loss=False),
         "empty_response": response == "", "task_effects": "unverified",
     })
     argv = ["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"]

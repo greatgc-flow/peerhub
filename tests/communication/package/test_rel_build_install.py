@@ -89,6 +89,7 @@ def test_rel_002_installed_ask_emits_final_session_contract(installed, outside):
         from contextlib import redirect_stdout
         from unittest.mock import patch
         from peerhub.cli.app import main
+        from peerhub.extensions.runtime_contract import reply_evidence
         import peerhub.extensions.ask_budgets, peerhub.extensions.bridge_registry, peerhub.extensions.delivery_projections
         import peerhub.extensions.session_receipts
         class Runtime:
@@ -100,7 +101,7 @@ def test_rel_002_installed_ask_emits_final_session_contract(installed, outside):
             def resume_session(self, external_session_id, *, vendor_session_id=None): return 'ok'
             def deliver(self, external_session_id, record, catch_up):
                 yield 'started', 'execution'
-                yield 'terminal', {'response': 'answer'}
+                yield 'terminal', {'response': 'answer', **reply_evidence(terminal=True, answer_loss=False)}
         output = io.StringIO()
         with patch('peerhub.extensions.ask.CliRuntimeTarget', lambda *a, **kw: Runtime()):
             with redirect_stdout(output):

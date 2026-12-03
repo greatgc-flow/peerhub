@@ -8,8 +8,12 @@ from typing import Any, cast
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
 from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES
+from peerhub.extensions.runtime_contract import unique_json_object
 
 MAX_EVENT_BYTES = 262_144  # 256 KB
+MAX_OPEN_REPLY_ITEMS = 64
+_CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
+                            "collab_tool_call", "dynamic_tool_call"})
 
 
 class IncrementalEventParser:
@@ -30,6 +34,8 @@ class IncrementalEventParser:
         self.oversized_count = 0
         self.truncated = False
         self.parser_failed = False
+        self._answer_gap = False
+        self._closed = False
 
         # cc state (bounded)
         self.cc_results: deque[dict[str, Any]] = deque(maxlen=10)
@@ -51,6 +57,8 @@ class IncrementalEventParser:
         self.cx_turn_completed: dict[str, Any] | None = None
         self._cx_has_completed_item = False
         self._cx_latest_activity_has_turn_completed = False
+        self._cx_turn_started = False
+        self._cx_open_reply_items: set[str] = set()
         self._cx_final_messages_head: list[str] = []
         self._cx_final_messages_tail: deque[str] = deque()
         self._cx_final_head_bytes: int = 0
@@ -94,11 +102,12 @@ class IncrementalEventParser:
         return self._ag_invalid_top_level
 
     @property
-    def reply_complete(self) -> bool:
-        """Whether the buffer selected by parse retained every reply fragment."""
-        # Only the multi-message buffers can evict part of a reply. The other
-        # parsers return a single intact result event.
-        return not (self._cx_final_evicted if self._cx_has_final_reply else self._cx_agent_evicted)
+    def answer_loss(self) -> bool:
+        """Whether the selected reply may have lost fragments during capture."""
+        evicted = self._cx_final_evicted if self._cx_has_final_reply else self._cx_agent_evicted
+        return bool(not self._closed or self.parser_failed or self._answer_gap or self._ag_invalid_top_level
+                    or self._cc_oversized_unresolved or evicted or self._cx_thread_conflict
+                    or self._cx_open_reply_items)
 
     @property
     def _cx_has_final_reply(self) -> bool:
@@ -163,8 +172,9 @@ class IncrementalEventParser:
     def _note_oversized(self) -> None:
         self.oversized_count += 1
         if self.kind == "cx":
-            # A discarded record could be an answer, failure, or newer activity.
-            # Only a subsequent intact answer AND turn completion can supersede it.
+            # An intact suffix can recover diagnostic text, but cannot repair a gap
+            # in the selected multi-fragment answer.
+            self._answer_gap = True
             self._cx_oversized_unresolved = True
             self._cx_latest_activity_has_turn_completed = False
             self.cx_turn_completed = None
@@ -187,8 +197,10 @@ class IncrementalEventParser:
             self._ag_invalid_top_level = True
             return
         try:
-            obj, end_idx = json.JSONDecoder().raw_decode(text, idx=start_idx)
-        except json.JSONDecodeError:
+            obj, end_idx = json.JSONDecoder(object_pairs_hook=unique_json_object).raw_decode(text, idx=start_idx)
+        except json.JSONDecodeError as exc:
+            if exc.msg == "duplicate_json_key":
+                self._ag_invalid_top_level = True
             return
         if not isinstance(obj, dict):
             self._ag_invalid_top_level = True
@@ -207,6 +219,9 @@ class IncrementalEventParser:
         self._handle_event(event)
 
     def feed(self, chunk: bytes) -> None:
+        if self._closed and chunk:
+            self._answer_gap = True
+            self._closed = False
         try:
             self._feed_chunk(chunk)
         except Exception:
@@ -273,6 +288,9 @@ class IncrementalEventParser:
                     self.pending.extend(part)
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self.parser_failed:
             return
         if self.kind == "ag":
@@ -290,19 +308,26 @@ class IncrementalEventParser:
             self._handle_line(line)
 
     def _handle_line(self, line_bytes: bytes) -> None:
-        line = line_bytes.decode("utf-8", "replace").strip()
+        try:
+            line = line_bytes.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            self._answer_gap = True
+            line = line_bytes.decode("utf-8", "replace").strip()
         if not line:
             return
         if not line.startswith("{"):
             self.refusal_evidence_incomplete = True
+            self._answer_gap = True
             return
         try:
-            v: object = json.loads(line)
+            v: object = json.loads(line, object_pairs_hook=unique_json_object)
         except ValueError:
             self.refusal_evidence_incomplete = True
+            self._answer_gap = True
             return
         if not isinstance(v, dict):
             self.refusal_evidence_incomplete = True
+            self._answer_gap = True
             return
         event = cast("dict[str, Any]", v)
         self._handle_event(event)
@@ -355,6 +380,8 @@ class IncrementalEventParser:
                     elif partial.get("type") not in ("message_start", "message_delta", "message_stop", "content_block_stop"):
                         self.refusal_evidence_incomplete = True
             if event.get("type") == "result":
+                if self.cc_results:
+                    self._answer_gap = True
                 self._cc_oversized_unresolved = False
                 self.cc_results.append(event)
                 if event.get("is_error") is False and event.get("subtype", "success") == "success":
@@ -388,18 +415,37 @@ class IncrementalEventParser:
         elif self.kind == "cx":
             ev_type = event.get("type")
             if ev_type in ("turn.started", "item.started", "item.updated", "item.completed"):
+                if self._cx_latest_activity_has_turn_completed or (ev_type == "turn.started" and self._cx_turn_started):
+                    self._answer_gap = True
+                self._cx_turn_started = True
                 self._cx_latest_activity_has_turn_completed = False
                 self.cx_turn_completed = None
             if ev_type not in ("thread.started", "turn.started", "turn.completed", "turn.failed", "error",
                                "item.started", "item.updated", "item.completed"):
                 self.refusal_evidence_incomplete = True
+                self._answer_gap = True
             if ev_type in ("item.started", "item.updated", "item.completed"):
                 item = event.get("item")
-                if not isinstance(item, dict):
+                item_type = cast("dict[str, Any]", item).get("type") if isinstance(item, dict) else None
+                if not isinstance(item_type, str):
                     self.refusal_evidence_incomplete = True
-                elif cast("dict[str, Any]", item).get("type") not in ("agent_message", "reasoning", "error"):
+                    self._answer_gap = True
+                elif item_type not in ("agent_message", "reasoning", "error"):
                     # Unknown future items cannot establish absence of execution.
                     self.has_tool_calls = True
+                    if item_type not in _CX_TOOL_ITEMS:
+                        self._answer_gap = True
+                elif item_type == "agent_message":
+                    assert isinstance(item, dict)
+                    item_id = common.session_id(cast("dict[str, Any]", item).get("id"))
+                    if ev_type == "item.completed":
+                        if item_id is not None:
+                            self._cx_open_reply_items.discard(item_id)
+                    elif item_id is None or (item_id not in self._cx_open_reply_items
+                                            and len(self._cx_open_reply_items) >= MAX_OPEN_REPLY_ITEMS):
+                        self._answer_gap = True
+                    else:
+                        self._cx_open_reply_items.add(item_id)
             if "thread_id" in event:
                 tid = common.session_id(event.get("thread_id"))
                 if tid is not None:
@@ -410,6 +456,8 @@ class IncrementalEventParser:
                 else:
                     self._cx_thread_conflict = True
             if ev_type == "thread.started":
+                if self._cx_turn_started or self.cx_candidate_thread_id is not None:
+                    self._answer_gap = True
                 self.cx_candidate_thread_id = common.session_id(event.get("thread_id"))
             elif ev_type in ("turn.failed", "error"):
                 msg = event.get("message")
@@ -433,12 +481,19 @@ class IncrementalEventParser:
                     item_dict = cast("dict[str, Any]", item)
                     if item_dict.get("type") == "agent_message" and isinstance(item_dict.get("text"), str):
                         text_val = cast(str, item_dict["text"])
-                        if item_dict.get("phase") != "commentary":
+                        phase = item_dict.get("phase")
+                        if phase not in (None, "commentary", "analysis", "final"):
+                            self._answer_gap = True
+                        if phase != "commentary":
                             self._cx_oversized_unresolved = False
                         self._add_cx_agent_message(text_val)
-                        if item_dict.get("phase") == "final":
+                        if phase == "final":
                             self._add_cx_final_message(text_val)
+                    elif item_dict.get("type") == "agent_message":
+                        self._answer_gap = True
             elif ev_type == "turn.completed":
+                if self._cx_latest_activity_has_turn_completed:
+                    self._answer_gap = True
                 self.has_success = True
                 self.cx_turn_completed = event
                 self._cx_latest_activity_has_turn_completed = True

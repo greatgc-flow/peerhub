@@ -6,21 +6,49 @@ The port describes capabilities; it never owns execution certainty or persistenc
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable, Mapping, Protocol
 
 
-REPLY_COMPLETENESS_VERSION = 1
+REPLY_COMPLETENESS_VERSION = 2
+
+
+def reply_evidence(*, terminal: bool, answer_loss: bool) -> dict[str, bool | int]:
+    """Derive the persisted reply decision from the selected answer and its terminal proof.
+
+    | Path | Evidence required |
+    | --- | --- |
+    | Final and fallback buffers | The selected buffer retained every fragment. |
+    | Oversized records | Discard in a multi-fragment answer leaves a gap. An intact authoritative single result can supersede an earlier event. |
+    | Stdout cap | An intact reply must be recovered by the incremental parser. |
+    | Stderr and live display | Caps and previews do not cut the authoritative reply. Plain output suppresses the settled text only if the display delivered the same text. |
+    | Malformed, partial or invalid UTF-8 records | An unclassified gap defeats proof. |
+    | Parser reset or feed after close | A discontinuous parse cannot prove completeness. |
+    | Multiple turns or missing completion | Require one unambiguous completed answer and no unfinished fragments. |
+    | API response | Require a successful complete outcome and unambiguous text blocks. |
+    | Output transformations | Masking replaces secrets explicitly. Display slicing never supplies the stored body. |
+    | Replay | Consume the persisted current-version decision. Missing or old evidence is unknown. |
+    | Response file, compact and final output | Use that decision with request attribution before emitting a reply. |
+    | Batch classification and review receipts | Require an intact worker envelope or a durable reply with proof. Incomplete and unknown replies cannot authorize a verdict. |
+    """
+    return {"reply_complete": terminal and not answer_loss, "reply_completeness_version": REPLY_COMPLETENESS_VERSION}
 
 
 def has_complete_reply(result: Mapping[str, object]) -> bool:
     """Apply completeness evidence to a reply whose delivery is already settled."""
-    if result.get("partial_response") is not None or result.get("reply_complete") is False:
-        return False
-    # The original flag on capped records did not track reply-buffer eviction.
     version = result.get("reply_completeness_version")
-    return (not result.get("output_truncated")
-            or (result.get("reply_complete") is True
-                and type(version) is int and version == REPLY_COMPLETENESS_VERSION))
+    return (result.get("reply_complete") is True and type(version) is int
+            and version == REPLY_COMPLETENESS_VERSION)
+
+
+def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject ambiguous JSON objects before their contents can supply reply evidence."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise json.JSONDecodeError("duplicate_json_key", "", 0)
+        out[key] = value
+    return out
 
 
 class RuntimeTargetError(RuntimeError):

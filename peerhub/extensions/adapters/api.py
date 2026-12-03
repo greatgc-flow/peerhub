@@ -41,7 +41,7 @@ from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIME
                                                  LaunchDeadlineExpired, SpawnFailure, decode_stderr)
 from peerhub.extensions.adapters.profiles import qualified_profile, resolve_profile
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence, unique_json_object
 from peerhub.extensions.usage_normalization import (
     PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, normalize_provider_usage, unknown_usage,
 )
@@ -86,10 +86,10 @@ class Outcome:
     local_invocation_finished: bool | None = None
 
 
-def _json_object(text: str) -> dict[str, Any] | None:
+def _json_object(text: bytes) -> dict[str, Any] | None:
     """`text` as exactly one JSON object, else None."""
     try:
-        value: object = json.loads(text)
+        value: object = json.loads(text.decode("utf-8"), object_pairs_hook=unique_json_object)
     except (ValueError, RecursionError):
         return None
     return cast("dict[str, Any]", value) if isinstance(value, dict) else None
@@ -105,7 +105,7 @@ def _http_error_detail(provider: str, status: int, code: object, message: object
 def _joined_text(blocks: object, block_type: str) -> str | None:
     """The joined `text` of the blocks of one type in a JSON list (other blocks, for example thinking, are not text).
 
-    None for a wrong shape: not a list, a block that is not an object, a block of that type whose text is not a string."""
+    Return None if a block cannot be classified or has invalid or unexpected text."""
     if not isinstance(blocks, list):
         return None
     parts: list[str] = []
@@ -113,10 +113,15 @@ def _joined_text(blocks: object, block_type: str) -> str | None:
         if not isinstance(block, dict):
             return None
         item = cast("dict[str, Any]", block)
-        if item.get("type") == block_type:
+        kind = item.get("type")
+        if not isinstance(kind, str):
+            return None
+        if kind == block_type:
             if not isinstance(item.get("text"), str):
                 return None
             parts.append(item["text"])
+        elif "text" in item:
+            return None
     return "".join(parts)
 
 
@@ -283,6 +288,10 @@ class ApiRuntimeTarget:
         if outcome.kind == "uncertain":
             raise RuntimeTargetError(outcome.detail, termination_confirmed=outcome.termination_confirmed,
                                      provider_telemetry=telemetry if reported else None)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RuntimeTargetError("reply contains invalid Unicode") from exc
         payload: dict[str, Any] = {"response": text, "provider_telemetry": telemetry}
         counters = {key: reported[key] for key in ("input_tokens", "output_tokens") if key in reported}
         if counters:
@@ -292,6 +301,7 @@ class ApiRuntimeTarget:
             return
         if not text.strip():
             payload["empty_response"] = True
+        payload.update(reply_evidence(terminal=outcome.kind == "complete", answer_loss=False))
         yield ("terminal", payload)
 
     # ---- for subclasses
@@ -399,7 +409,7 @@ class CaRuntimeTarget(ApiRuntimeTarget):
                 return Outcome("uncertain", detail=f"ca call ended without a reply ({flag})",
                                termination_confirmed=res.termination_confirmed)
         out = res.stdout.decode("utf-8", "replace")
-        message = _json_object(out)
+        message = _json_object(res.stdout)
         if res.returncode == 0 and message is not None and message.get("type") == "message":
             stop: object = message.get("stop_reason")
             reply = _joined_text(message.get("content"), "text")
@@ -561,7 +571,7 @@ class OaRuntimeTarget(HttpRuntimeTarget):
            provider limit at any such status), then the status (a listed one is not started, any other is uncertain).
         3. Everything else is uncertain.
         """
-        doc = _json_object(raw.decode("utf-8", "replace")) if len(raw) <= self._max_bytes else None
+        doc = _json_object(raw) if len(raw) <= self._max_bytes else None
         error: object = doc.get("error") if doc is not None else None
         if status != 200 and isinstance(error, dict):
             detail = cast("dict[str, Any]", error)
@@ -618,7 +628,7 @@ class GaRuntimeTarget(HttpRuntimeTarget):
            truncated, any other finish reason is incomplete; the text is kept in both cases.
         3. Everything else is uncertain.
         """
-        doc = _json_object(raw.decode("utf-8", "replace")) if len(raw) <= self._max_bytes else None
+        doc = _json_object(raw) if len(raw) <= self._max_bytes else None
         error: object = doc.get("error") if doc is not None else None
         if status != 200 and isinstance(error, dict):
             detail = cast("dict[str, Any]", error)
