@@ -330,6 +330,8 @@ def verify_reuse(
     junit_dir: Path,
     root: Path,
 ) -> None:
+    from tools import release_evidence
+
     if not _protected_equal(root, base, commit):
         raise ValueError("protected inputs changed or could not be verified")
     cand = _find_reusable_candidate(repo, commit, root=root)
@@ -338,13 +340,34 @@ def verify_reuse(
     if int(_ref_field(cand, "run_id")) != run_id or int(_ref_field(cand, "attempt")) != attempt:
         raise ValueError("candidate run_id or attempt mismatch")
     _verify_frozen_candidate(root, cand, integration_base=base)
-    xmls = sorted(junit_dir.rglob("*.xml"))
-    if not xmls:
-        raise ValueError(f"no candidate JUnit artifacts found under {junit_dir}")
-    for xml_path in xmls:
-        props = _suite_properties(ET.parse(xml_path).getroot())
-        if props.get("candidate.source_revision", commit) != commit:
+    expected_paths = list(zip(release_ci.CELLS, release_ci.matrix_junit_paths(junit_dir), strict=True))
+    for (os_name, version), xml_path in expected_paths:
+        if not xml_path.is_file():
+            raise ValueError(f"missing candidate JUnit artifact for {os_name}-py{version}: {xml_path}")
+        xml_root = ET.parse(xml_path).getroot()
+        props = _suite_properties(xml_root)
+        if props.get("candidate.source_revision") != commit:
             raise ValueError(f"{xml_path}: candidate source_revision mismatch")
+        expected_cell = f"{os_name}-py{version}"
+        expected_shard_props = {
+            "shard.commit": commit,
+            "shard.run_id": str(run_id),
+            "shard.attempt": str(attempt),
+            "shard.cell": expected_cell,
+        }
+        for key, val in expected_shard_props.items():
+            if props.get(key) != val:
+                raise ValueError(f"{xml_path}: provenance mismatch for {key}: {props.get(key)!r} != {val!r}")
+        cases = list(xml_root.iter("testcase"))
+        if not cases:
+            raise ValueError(f"{xml_path}: JUnit report contains no test cases")
+        for case in cases:
+            if case.find("failure") is not None or case.find("error") is not None:
+                raise ValueError(f"{xml_path}: testcase {_testcase_node_id(case)} failed or errored")
+    policy_path = root / release_evidence.RELEASE_POLICY_REL
+    errors = release_evidence.candidate_ci_errors(junit_dir, commit, policy_path, repo_root=root)
+    if errors:
+        raise ValueError("; ".join(errors))
 
 
 def load_shard_plan(path: Path) -> dict[str, Any]:
@@ -359,8 +382,12 @@ def load_shard_plan(path: Path) -> dict[str, Any]:
 def collect_node_ids(repo: Path, *, serial_timing: bool = False) -> list[str]:
     env = dict(os.environ)
     env["PEERHUB_CI_SERIAL_TIMING"] = "1" if serial_timing else "0"
+    if serial_timing:
+        env["PEERHUB_CI_EXCLUDE_SERIAL_TIMING"] = "1"
+    else:
+        env.pop("PEERHUB_CI_EXCLUDE_SERIAL_TIMING", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-o", "addopts="],
+        [sys.executable, "-m", "pytest", "--collect-only", "-q"],
         cwd=repo,
         env=env,
         check=False,
@@ -374,7 +401,8 @@ def collect_node_ids(repo: Path, *, serial_timing: bool = False) -> list[str]:
     for line in proc.stdout.splitlines():
         item = line.strip()
         if "::" in item:
-            nodes.append(item.replace("\\", "/"))
+            file_part, sep, rest = item.partition("::")
+            nodes.append(file_part.replace("\\", "/") + sep + rest)
     if not nodes:
         raise ValueError("pytest collection returned no test node IDs")
     return sorted(set(nodes))
@@ -530,6 +558,65 @@ def _testcase_node_id(case: ET.Element) -> str:
     return f"{mod}::{name}" if mod else name
 
 
+def _is_allowed_skip(case: ET.Element, allowed_skips: Mapping[str, str]) -> bool:
+    skip_el = case.find("skipped")
+    if skip_el is None:
+        return True
+    if skip_el.get("type") == "pytest.xfail":
+        return False
+    reason = (skip_el.get("message") or skip_el.text or "").strip()
+    return bool(reason) and allowed_skips.get(_testcase_node_id(case)) == reason
+
+
+def _set_suite_property(suite: ET.Element, key: str, value: str) -> None:
+    holder = suite.find("properties")
+    if holder is None:
+        holder = ET.Element("properties")
+        suite.insert(0, holder)
+    for old in [e for e in holder.findall("property") if e.get("name") == key]:
+        holder.remove(old)
+    ET.SubElement(holder, "property", {"name": key, "value": value})
+
+
+def _effective_shard_attempts(
+    repo: str,
+    *,
+    run_id: str,
+    max_attempt: int,
+    commit: str,
+    cell: str,
+    report_paths: Sequence[Path],
+) -> dict[str, str]:
+    os_name, _, py_ver = cell.rpartition("-py")
+    latest: dict[str, tuple[int, dict[str, Any]]] = {}
+    for att in range(max_attempt, 0, -1):
+        jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
+        for job in jobs:
+            name = str(job.get("name", ""))
+            latest.setdefault(name, (att, job))
+    attempts: dict[str, str] = {}
+    for path in report_paths:
+        if path.name == "monitor-timing.xml":
+            job_name = f"candidate-serial ({os_name}, {py_ver})"
+        elif m := re.fullmatch(r"shard-(\d+)\.xml", path.name):
+            job_name = f"candidate-shard ({os_name}, {py_ver}, {m.group(1)})"
+        else:
+            raise ValueError(f"unrecognized shard report filename {path.name}")
+        entry = latest.get(job_name)
+        if entry is None:
+            raise ValueError(f"missing effective job {job_name!r} in run {run_id}")
+        att, job = entry
+        if (
+            job.get("head_sha") != commit
+            or str(job.get("run_id")) != str(run_id)
+            or job.get("status") != "completed"
+            or job.get("conclusion") != "success"
+        ):
+            raise ValueError(f"job {job_name!r} in attempt {att} is not a successful completed job for {commit}")
+        attempts[path.name] = str(att)
+    return attempts
+
+
 def verify_and_merge_shards(
     report_paths: Sequence[Path],
     expected_ids: Sequence[str],
@@ -539,19 +626,25 @@ def verify_and_merge_shards(
     attempt: str,
     cell: str,
     out_path: Path | None = None,
+    effective_attempts: Mapping[str, str] | None = None,
 ) -> ET.ElementTree:
+    from tools.ci_shard_plugin import ALLOWED_SKIPS
+
     if not report_paths:
         raise ValueError("no shard or serial JUnit reports provided")
     merged = ET.Element("testsuites")
     seen_ids: set[str] = set()
     expected_set = set(expected_ids)
-    expected_props = {
-        "shard.commit": commit,
-        "shard.run_id": run_id,
-        "shard.attempt": attempt,
-        "shard.cell": cell,
-    }
     for path in report_paths:
+        if effective_attempts is not None and path.name not in effective_attempts:
+            raise ValueError(f"{path}: missing effective attempt for {path.name}")
+        expected_attempt = effective_attempts[path.name] if effective_attempts is not None else attempt
+        expected_props = {
+            "shard.commit": commit,
+            "shard.run_id": run_id,
+            "shard.attempt": expected_attempt,
+            "shard.cell": cell,
+        }
         root = ET.parse(path).getroot()
         props = _suite_properties(root)
         for key, val in expected_props.items():
@@ -562,12 +655,13 @@ def verify_and_merge_shards(
             for case in suite.findall("testcase"):
                 if case.find("failure") is not None or case.find("error") is not None:
                     raise ValueError(f"{path}: testcase {_testcase_node_id(case)} failed or errored")
-                if case.find("skipped") is not None:
+                if not _is_allowed_skip(case, ALLOWED_SKIPS):
                     raise ValueError(f"{path}: testcase {_testcase_node_id(case)} was skipped")
                 nid = _testcase_node_id(case)
                 if nid in seen_ids:
                     raise ValueError(f"{path}: duplicate testcase node ID {nid}")
                 seen_ids.add(nid)
+            _set_suite_property(suite, "shard.attempt", attempt)
             merged.append(suite)
     missing = sorted(expected_set - seen_ids)
     unexpected = sorted(seen_ids - expected_set)
@@ -645,11 +739,13 @@ def verify_ci_results(
 
 
 def verify_junit(path: Path, inventory: Path) -> None:
+    from tools.ci_shard_plugin import ALLOWED_SKIPS
+
     root = ET.parse(path).getroot()
     cases = list(root.iter("testcase"))
     if not cases:
         raise ValueError("platform-sensitive JUnit contains no test cases")
-    skipped = [case for case in cases if case.find("skipped") is not None]
+    skipped = [case for case in cases if not _is_allowed_skip(case, ALLOWED_SKIPS)]
     if skipped:
         raise ValueError(f"platform-sensitive JUnit contains {len(skipped)} skipped/xfail tests")
     expected = {line.strip() for line in inventory.read_text(encoding="utf-8").splitlines()
@@ -737,6 +833,7 @@ def main(argv: list[str] | None = None) -> int:
     merge_shards.add_argument("--run-id", required=True)
     merge_shards.add_argument("--attempt", required=True)
     merge_shards.add_argument("--cell", required=True)
+    merge_shards.add_argument("--repo", default="")
     merge_shards.add_argument("--serial-timing", choices=("true", "false"), default="false")
     merge_shards.add_argument("--out", type=Path, required=True)
 
@@ -808,9 +905,22 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "verify-and-merge-shards":
             expected = collect_node_ids(Path.cwd(), serial_timing=args.serial_timing == "true")
+            eff = (
+                _effective_shard_attempts(
+                    args.repo,
+                    run_id=args.run_id,
+                    max_attempt=int(args.attempt),
+                    commit=args.commit,
+                    cell=args.cell,
+                    report_paths=args.reports,
+                )
+                if args.repo
+                else None
+            )
             verify_and_merge_shards(
                 args.reports, expected, commit=args.commit, run_id=args.run_id,
                 attempt=args.attempt, cell=args.cell, out_path=args.out,
+                effective_attempts=eff,
             )
         elif args.command == "verify-junit":
             verify_junit(args.junit, args.inventory)

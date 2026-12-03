@@ -760,3 +760,99 @@ def test_reuse_selection_uses_shard_plan_jobs(monkeypatch):
     assert res_missing["reuse_run_id"] == ""
     assert res_missing["candidate"] == "true"
 
+
+def test_plan_runs_from_base_on_pull_request():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    route = next(s for s in wf["jobs"]["plan"]["steps"] if s.get("id") == "route")
+    run_script = route["run"]
+    assert "pull_request" in run_script
+    assert "git worktree add --detach" in run_script
+    assert "$BASE_SHA" in run_script
+    assert "PYTHONPATH=" in run_script
+
+
+def test_api_jobs_have_token():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    route = next(s for s in wf["jobs"]["plan"]["steps"] if s.get("id") == "route")
+    assert route["env"]["GH_TOKEN"] == "${{ github.token }}"
+    verify_reuse = next(s for s in wf["jobs"]["candidate-reuse"]["steps"] if "verify-reuse" in s.get("run", ""))
+    assert verify_reuse["env"]["GH_TOKEN"] == "${{ github.token }}"
+
+    publish_wf = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    dl_uses = {
+        step["uses"]
+        for workflow in (wf, publish_wf)
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    }
+    assert dl_uses == {"actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"}
+
+
+def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from tools import release_evidence
+
+    commit = "2" * 40
+    base = "1" * 40
+    monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: True)
+    monkeypatch.setattr(
+        ci_platform,
+        "_find_reusable_candidate",
+        lambda _repo, _h, root: {"head": commit, "run_id": 777, "attempt": 2, "path": "pre_merge", "reports": {}},
+    )
+    monkeypatch.setattr(ci_platform, "_verify_frozen_candidate", lambda _r, _c, integration_base: None)
+    monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
+
+    def write_report(cell: str, *, include_candidate_rev: bool = True, run_id: str = "777",
+                     attempt: str = "2", shard_cell: str | None = None, failed: bool = False) -> None:
+        name = f"g2-rc-matrix-{cell}"
+        path = tmp_path / f"junit-{name}" / f"{name}.xml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        root = ET.Element("testsuites")
+        suite = ET.SubElement(root, "testsuite", {"name": "pytest", "tests": "1", "failures": "1" if failed else "0"})
+        props = ET.SubElement(suite, "properties")
+        pairs = [
+            ("shard.commit", commit),
+            ("shard.run_id", run_id),
+            ("shard.attempt", attempt),
+            ("shard.cell", shard_cell or cell),
+        ]
+        if include_candidate_rev:
+            pairs.append(("candidate.source_revision", commit))
+        for k, v in pairs:
+            ET.SubElement(props, "property", {"name": k, "value": v})
+        tc = ET.SubElement(suite, "testcase", {"classname": "tests.mod", "name": "test_ok"})
+        if failed:
+            ET.SubElement(tc, "failure", {"message": "boom"})
+        ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+    # Partial (only 3.14, missing 3.15).
+    write_report("windows-latest-py3.14")
+    with pytest.raises(ValueError):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    # Unstamped candidate.source_revision.
+    write_report("windows-latest-py3.15", include_candidate_rev=False)
+    with pytest.raises(ValueError, match="source_revision"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    # Wrong attempt.
+    write_report("windows-latest-py3.15", attempt="1")
+    with pytest.raises(ValueError, match="attempt"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    # Failing test.
+    write_report("windows-latest-py3.15", failed=True)
+    with pytest.raises(ValueError, match="fail|error"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    # Valid both cells, but candidate_ci_errors reports an error.
+    write_report("windows-latest-py3.15")
+    monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: ["blocking source test X is missing"])
+    with pytest.raises(ValueError, match="blocking source test X"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    # Valid both cells and no candidate_ci_errors passes.
+    monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
+    ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
