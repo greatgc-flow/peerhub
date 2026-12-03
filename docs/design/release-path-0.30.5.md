@@ -204,7 +204,10 @@ reference in `docs/requirements.md`.
    Spike A = eight-shard timing and the union verifier. Spike B = seed main with the assembled 0.30.5 controls, then a
    one-commit version change through freeze, light PR, branch candidate, fast-forward, push reuse (zero extra
    matrices), staged receipt and hosted dry run; repeat with a protected change and require the ordinary route. Record
-   run IDs, attempts, refs and artifact hashes on #562.
+   run IDs, attempts, refs and artifact hashes on #562. Decision at the 0.30.5 cut: Spike A ran on the
+   candidate branch in this repository (run 47035251548: 16 shards, serial, inventory and both merges green; shard
+   jobs 5-10 min, plan to merge about 12 min). Spike B moves to just before the 0.30.6 cut, because 0.30.5 itself
+   takes the ordinary post-merge path and the fast path first runs in 0.30.6.
 2. 0.30.5: verify 0.30.4 on PyPI first (classification base). One PR; full local checks, CLI capture review, two
    cross-family reviews on the frozen head (mean >= 80, no functional defect, changed pinned tests listed). Squash
    merge; `prepare` again on the merged SHA; post-merge candidate with both sharded cells and legacy parity; G3 on the

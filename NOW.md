@@ -16,7 +16,7 @@ Updated: 2026-12-03
 
 ## Next (ordered)
 
-1. 0.30.5 and 0.30.6 per [`docs/design/release-path-0.30.5.md`](docs/design/release-path-0.30.5.md): lanes A-F (release path #562, #561, #564) in 0.30.5, profile data (lane G, #551) as 0.30.6 through the new fast path; #563 deferred to its own release. Owner ledger rows 41-43, 45 and 56.
+1. 0.30.6 per [`docs/design/release-path-0.30.5.md`](docs/design/release-path-0.30.5.md): Spike B rehearsal in the probe repository first, then profile data (lane G, #551) through the new fast path, measured against the targets; #563, #567 and #568 to their own releases. Owner ledger rows 41-43, 45 and 56.
 2. #551 stage 2 and the low/medium/high effort grid after 0.30.6, with quota (owner ledger rows 23 and 27).
 3. [#557](https://github.com/greatgc-flow/peerhub/issues/557) Monitor view restructure (0.31.0): `docs/design/monitor-view-structure-0.30.md` (draft; review first), the deferred view items and the monitor items of #553/#544. Then [#552](https://github.com/greatgc-flow/peerhub/issues/552) busy-lane follow-ups (0.31.x; changelog fragments first).
 4. [#524](https://github.com/greatgc-flow/peerhub/issues/524) cx per-call context: needs a codex event that reports per-call usage; ag ships in 0.29.0.
