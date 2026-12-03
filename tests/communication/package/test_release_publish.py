@@ -283,3 +283,118 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
             expected_g3_shas=g3,
             expected_integration_base=base,
         )
+
+
+def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
+    import sys
+
+    wf_text = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    assert "actions/variables/PEERHUB_RELEASE_PREPARED" not in wf_text
+    wf = yaml.safe_load(wf_text)
+    live_steps = wf["jobs"]["live-validation"]["steps"]
+    verify_step = next(s for s in live_steps if "--verify-draft-id" in s.get("run", ""))
+    assert verify_step["env"]["PEERHUB_RELEASE_PREPARED"] == "${{ vars.PEERHUB_RELEASE_PREPARED }}"
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    (repo / "peerhub").mkdir()
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.4"\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "v0.30.4")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.5"\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "v0.30.5")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    g3_bytes = {
+        "g3.xml": b"<testsuite><testcase name='t1'/></testsuite>",
+        "g3-slow.xml": b"<testsuite><testcase name='t2'/></testsuite>",
+        "g3-e2e.xml": b"<testsuite><testcase name='t3'/></testsuite>",
+    }
+    g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
+    prepared_entry = {"head": head, "version": "0.30.5", "tier": 3, "base": base}
+    prep_sha = hashlib.sha256(release_receipt.canonical_json(prepared_entry)).hexdigest()
+
+    diff_digest = release_ci.compute_diff_digest(repo, base, head)
+    classification = {"base": base, "head": head, "diff_digest": diff_digest, "labels": []}
+    receipt_obj: release_receipt.ReleaseReceipt = {
+        "schema_version": 1,
+        "version": "0.30.5",
+        "head": head,
+        "integration_base": base,
+        "tier": 3,
+        "classification": classification,
+        "classification_digest": release_ci.compute_classification_digest(classification),
+        "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": prep_sha},
+        "candidate": {
+            "head": head,
+            "run_id": 42,
+            "attempt": 1,
+            "path": "post_merge",
+            "reports": {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64},
+        },
+        "g3": g3_shas,
+    }
+    receipt_bytes = release_receipt.encode_receipt(receipt_obj)
+
+    release_obj = {
+        "id": 777,
+        "draft": True,
+        "tag_name": "v0.30.5",
+        "target_commitish": head,
+        "assets": [
+            {"id": 1, "name": "g3.xml"},
+            {"id": 2, "name": "g3-slow.xml"},
+            {"id": 3, "name": "g3-e2e.xml"},
+            {"id": 4, "name": "release-receipt.json"},
+        ],
+    }
+    asset_data = {1: g3_bytes["g3.xml"], 2: g3_bytes["g3-slow.xml"], 3: g3_bytes["g3-e2e.xml"], 4: receipt_bytes}
+
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
+    monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
+    monkeypatch.chdir(repo)
+
+    out_dir = tmp_path / "draft-assets"
+    monkeypatch.setattr(
+        sys, "argv",
+        ["release_ci", "--verify-draft-id", "777", "--repo", "greatgc-flow/peerhub",
+         "--commit", head, "--draft-out", str(out_dir)],
+    )
+
+    # Matching PEERHUB_RELEASE_PREPARED entry in env -> passes.
+    monkeypatch.setenv("PEERHUB_RELEASE_PREPARED", json.dumps({head: prepared_entry}))
+    release_ci.main()
+
+    # Missing env var -> holds.
+    monkeypatch.delenv("PEERHUB_RELEASE_PREPARED", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        release_ci.main()
+    assert exc.value.code == 1
+
+    # Missing head entry -> holds.
+    monkeypatch.setenv("PEERHUB_RELEASE_PREPARED", json.dumps({"f" * 40: prepared_entry}))
+    with pytest.raises(SystemExit) as exc:
+        release_ci.main()
+    assert exc.value.code == 1
+
+    # Mismatched entry -> holds.
+    monkeypatch.setenv("PEERHUB_RELEASE_PREPARED", json.dumps({head: {**prepared_entry, "tier": 1}}))
+    with pytest.raises(SystemExit) as exc:
+        release_ci.main()
+    assert exc.value.code == 1
+
+
+def test_publish_selects_candidate_with_candidate_plan_and_version():
+    """The hosted selector reads the shard plan and version from the verified candidate tree, so a frozen-branch
+    candidate with shard jobs is selectable and legacy-only job lists are never assumed."""
+    from pathlib import Path
+    workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    step = workflow[workflow.index("id: candidate-ci"):workflow.index("Download candidate CI reports")]
+    assert 'shard_plan="$GITHUB_WORKSPACE/ci/release-shard-plan.json"' in step
+    assert "peerhub/_version.py" in step and step.index("peerhub/_version.py") < step.index('cd "$RUNNER_TEMP/verifier"')
+    assert '--shard-plan "$shard_plan" --version "$candidate_version"' in step
+

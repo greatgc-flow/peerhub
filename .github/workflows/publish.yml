@@ -71,12 +71,14 @@ jobs:
             echo "::error::Candidate checkout differs from the event SHA"
             exit 1
           }
+          candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" peerhub/_version.py)"
+          shard_plan="$GITHUB_WORKSPACE/ci/release-shard-plan.json"
           main_sha="$(git rev-parse "refs/remotes/origin/main^{commit}")"
           git worktree add --detach "$RUNNER_TEMP/verifier" "$main_sha"
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main >> "$GITHUB_OUTPUT"
+          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" >> "$GITHUB_OUTPUT"
       - name: Download candidate CI reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -118,6 +120,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVIDENCE_TAG: ${{ github.event.release.tag_name || inputs.evidence_tag }}
           RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
+          PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
           mkdir -p g3-assets junit
           if [ -n "$RELEASE_ID" ]; then

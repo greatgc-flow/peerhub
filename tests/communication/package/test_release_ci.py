@@ -147,7 +147,7 @@ def test_publish_workflow_requires_first_parent_main():
     assert steps.index(checkout) < steps.index(select)
     assert not candidate.get("continue-on-error")
     assert not select.get("if") and not select.get("continue-on-error")
-    assert 'python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main >> "$GITHUB_OUTPUT"' in select["run"].splitlines()
+    assert 'python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" >> "$GITHUB_OUTPUT"' in select["run"].splitlines()
     assert "candidate-ci" in jobs["publish"]["needs"]
 
 
@@ -387,22 +387,85 @@ def test_r17_dispatch_needs_matching_push_record(actions_api, monkeypatch):
     }
 
     # Matching push record -> accepted.
-    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: push_record if run_id == 51 else None)
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt, **_kw: push_record if run_id == 51 else None)
     assert release_ci.find_candidate_run(REPO, SHA, expected_before=parent) == 50
 
     # Wrong `before` -> holds.
     bad_before = {**push_record, "before": "c" * 40}
-    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: bad_before)
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt, **_kw: bad_before)
     with pytest.raises(ValueError, match="push record|before|No successful"):
         release_ci.find_candidate_run(REPO, SHA, expected_before=parent)
 
     # Record from another run -> holds.
     wrong_run = {**push_record, "run_id": 999}
-    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: wrong_run)
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt, **_kw: wrong_run)
     with pytest.raises(ValueError, match="push record|run_id|No successful"):
         release_ci.find_candidate_run(REPO, SHA, expected_before=parent)
 
     # Missing push record -> holds.
-    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt: None)
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt, **_kw: None)
     with pytest.raises(ValueError, match="push record|No successful"):
         release_ci.find_candidate_run(REPO, SHA, expected_before=parent)
+
+
+def test_selection_accepts_frozen_branch_dispatch_only(actions_api):
+    # Frozen branch workflow_dispatch at exact head for the released version -> accepted as pre_merge.
+    actions_api[RUNS] = [run(event="workflow_dispatch", head_branch="rel/0.30.6-ff1")]
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, version="0.30.6")
+    assert selected is not None
+    assert selected["run_id"] == 42
+    assert selected["path"] == "pre_merge"
+
+    # Rejects another version's frozen branch, non-matching SHA, arbitrary branch, and push on frozen branch.
+    for bad_run in (
+        run(event="workflow_dispatch", head_branch="rel/0.30.5-ff1"),
+        run(event="workflow_dispatch", head_branch="rel/0.30.6-ff1", head_sha="b" * 40),
+        run(event="workflow_dispatch", head_branch="feature/other"),
+        run(event="workflow_dispatch", head_branch="rel/0.30.6-ff0"),
+        run(event="push", head_branch="rel/0.30.6-ff1"),
+    ):
+        actions_api[RUNS] = [bad_run]
+        assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, version="0.30.6") is None
+
+
+def test_skipped_reuse_job_does_not_disqualify_candidate(actions_api):
+    actions_api[RUNS] = [run(event="push", head_branch="main")]
+    actions_api[f"{JOBS}/1/jobs"] = [
+        job("plan"),
+        job("candidate-reuse", conclusion="skipped"),
+        job("ci-pass"),
+        *(job(f"full-matrix ({os_name}, {py})") for os_name, py in CELLS),
+    ]
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT)
+    assert selected is not None
+    assert selected["run_id"] == 42
+    assert selected["path"] == "post_merge"
+
+    # A non-skipped candidate-reuse job (reuse run) stays non-selectable as a candidate.
+    actions_api[f"{JOBS}/1/jobs"][1] = job("candidate-reuse", conclusion="success")
+    assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT) is None
+
+
+def test_push_record_artifact_name_matches_workflow(monkeypatch):
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    upload = next(
+        s for s in wf["jobs"]["plan"]["steps"]
+        if s.get("uses", "").startswith("actions/upload-artifact@") and "push-record" in s.get("with", {}).get("name", "")
+    )
+    assert upload["with"]["name"] == release_ci.push_record_artifact_name(
+        "${{ github.sha }}", "${{ github.run_id }}", "${{ github.run_attempt }}",
+    )
+
+    seen_names: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        if "--name" in cmd:
+            seen_names.append(cmd[cmd.index("--name") + 1])
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            (out_dir / release_ci.PUSH_RECORD_FILE).write_text('{"ok": true}', encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(release_ci.subprocess, "run", fake_run)
+    record = release_ci.fetch_push_record(REPO, 42, 1, commit=SHA)
+    assert record == {"ok": True}
+    assert seen_names == [release_ci.push_record_artifact_name(SHA, 42, 1)]

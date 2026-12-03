@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,6 +17,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, cast
 
 from tools.release_receipt import (
+    PREPARED_NAME,
+    PreparationRef,
+    canonical_json,
     classification_digest,
     classification_inputs,
     decode_receipt,
@@ -63,12 +67,23 @@ def candidate_runs_endpoint(commit: str) -> str:
     return f"actions/workflows/{WORKFLOW}/runs?head_sha={commit}"
 
 
-def is_candidate_run(run: dict[str, Any], repo: str, commit: str) -> bool:
-    return (run.get("head_sha") == commit
-            and run.get("event") in (DISPATCH, "push")
-            and run.get("head_branch") == BRANCH
-            and all((run.get(key) or {}).get("full_name", "").casefold() == repo.casefold()
-                    for key in ("repository", "head_repository")))
+def is_candidate_run(run: dict[str, Any], repo: str, commit: str, *, version: str | None = None) -> bool:
+    if run.get("head_sha") != commit:
+        return False
+    if not all((run.get(key) or {}).get("full_name", "").casefold() == repo.casefold()
+               for key in ("repository", "head_repository")):
+        return False
+    event = run.get("event")
+    branch = run.get("head_branch")
+    if event == "push":
+        return branch == BRANCH
+    if event == DISPATCH:
+        if branch == BRANCH:
+            return True
+        return (bool(version)
+                and isinstance(branch, str)
+                and re.fullmatch(rf"rel/{re.escape(str(version))}-ff[1-9][0-9]*", branch) is not None)
+    return False
 
 
 def _git(root: Path, *args: str, stdin_text: str | None = None) -> str:
@@ -200,12 +215,18 @@ def required_jobs(plan: dict[str, Any] | Path, *, version: str) -> set[str]:
     return jobs
 
 
-def fetch_push_record(repo: str, run_id: int, attempt: int) -> dict[str, Any] | None:
+def push_record_artifact_name(commit: str, run_id: int | str, attempt: int | str) -> str:
+    """Return the run-bound artifact name for a main push record."""
+    return f"{PUSH_RECORD_ARTIFACT}-{commit}-{run_id}-{attempt}"
+
+
+def fetch_push_record(repo: str, run_id: int, attempt: int, *, commit: str = "") -> dict[str, Any] | None:
     """Download the run-bound main push record artifact for a push workflow run."""
+    artifact_name = push_record_artifact_name(commit, run_id, attempt) if commit else PUSH_RECORD_ARTIFACT
     with tempfile.TemporaryDirectory() as tmp:
         out_dir = Path(tmp)
         proc = subprocess.run(
-            ["gh", "run", "download", str(run_id), "--repo", repo, "--name", PUSH_RECORD_ARTIFACT, "--dir", str(out_dir)],
+            ["gh", "run", "download", str(run_id), "--repo", repo, "--name", artifact_name, "--dir", str(out_dir)],
             check=False, capture_output=True, encoding="utf-8", timeout=30,
         )
         if proc.returncode != 0:
@@ -248,7 +269,7 @@ def _effective_run_jobs(repo: str, run: dict[str, Any], commit: str, required: s
     for attempt in range(int(run["run_attempt"]), 0, -1):
         seen: set[str] = set()
         jobs = github_rows(f"{actions}/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
-        if any(job.get("name") == "candidate-reuse" for job in jobs):
+        if any(job.get("name") == "candidate-reuse" and job.get("conclusion") != "skipped" for job in jobs):
             return None
         for job in jobs:
             name = str(job["name"])
@@ -277,7 +298,7 @@ def _has_matching_push_record(repo: str, runs: list[dict[str, Any]], commit: str
                         for k in ("repository", "head_repository"))):
             run_id = int(run["id"])
             attempt = int(run.get("run_attempt", 1))
-            record = fetch_push_record(repo, run_id, attempt)
+            record = fetch_push_record(repo, run_id, attempt, commit=commit)
             try:
                 verify_push_record(record, repo=repo, commit=commit, expected_before=expected_before, run_id=run_id, attempt=attempt)
                 return True
@@ -300,7 +321,7 @@ def find_reusable_candidate(
     required = required_jobs(plan, version=version or "") if plan is not None else REQUIRED_JOBS
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
     for run in runs:
-        if not is_candidate_run(run, repo, head) or run["status"] != "completed" or run["conclusion"] != "success":
+        if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
             continue
         if _effective_run_jobs(repo, run, head, required) is None:
             continue
@@ -384,6 +405,29 @@ def verify_classification_floor(
     return floor
 
 
+def prepared_binding(prepared_raw: str, *, head: str, version: str | None = None) -> PreparationRef:
+    """Parse PEERHUB_RELEASE_PREPARED JSON and return the canonical preparation binding for head."""
+    if not prepared_raw or not prepared_raw.strip():
+        raise ValueError(f"Missing {PREPARED_NAME} environment variable")
+    try:
+        rows = json.loads(prepared_raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid {PREPARED_NAME} JSON") from exc
+    if not isinstance(rows, dict):
+        raise ValueError(f"{PREPARED_NAME} must be a JSON object")
+    entry = rows.get(head)
+    if not isinstance(entry, dict):
+        raise ValueError(f"{PREPARED_NAME} has no entry for head {head}")
+    if entry.get("head") != head:
+        raise ValueError(f"{PREPARED_NAME} entry head mismatch for {head}")
+    if version is not None and entry.get("version") != version:
+        raise ValueError(f"{PREPARED_NAME} entry version mismatch for {head}")
+    return {
+        "name": PREPARED_NAME,
+        "sha256": hashlib.sha256(canonical_json(entry)).hexdigest(),
+    }
+
+
 def verify_release_receipt(
     receipt_raw: bytes,
     *,
@@ -393,6 +437,7 @@ def verify_release_receipt(
     expected_labels: Sequence[str] | None = None,
     expected_g3_shas: dict[str, str] | None = None,
     expected_integration_base: str | None = None,
+    prepared_raw: str | None = None,
 ) -> dict[str, Any]:
     from tools.release_classify import read_diff
 
@@ -404,6 +449,11 @@ def verify_release_receipt(
         expected_integration_base if expected_integration_base is not None else receipt["integration_base"]
     )
     actual_g3 = expected_g3_shas if expected_g3_shas is not None else receipt["g3"]
+    actual_preparation = (
+        prepared_binding(prepared_raw, head=head, version=receipt["version"])
+        if prepared_raw is not None
+        else receipt["preparation"]
+    )
     verify_receipt(
         receipt,
         version=receipt["version"],
@@ -412,7 +462,7 @@ def verify_release_receipt(
         base=actual_base,
         diff_digest=actual_diff_digest,
         labels=actual_labels,
-        preparation=receipt["preparation"],
+        preparation=actual_preparation,
         candidate=receipt["candidate"],
         g3=actual_g3,
     )
@@ -479,6 +529,7 @@ def verify_staged_draft(
     out_dir: Path,
     base_sha: str | None = None,
     expected_tag: str | None = None,
+    prepared_raw: str | None = None,
 ) -> dict[str, Any]:
     release = fetch_release_by_id(repo, release_id)
     if release.get("target_commitish") != head:
@@ -497,7 +548,9 @@ def verify_staged_draft(
         g3_shas[name] = hashlib.sha256(raw).hexdigest()
     receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
     (out_dir / RECEIPT_ASSET_NAME).write_bytes(receipt_raw)
-    return verify_release_receipt(receipt_raw, root=root, head=head, base_sha=base_sha, expected_g3_shas=g3_shas)
+    return verify_release_receipt(
+        receipt_raw, root=root, head=head, base_sha=base_sha, expected_g3_shas=g3_shas, prepared_raw=prepared_raw,
+    )
 
 
 def main() -> None:
@@ -531,7 +584,9 @@ def main() -> None:
             if not args.repo or not args.commit or args.draft_out is None:
                 raise ValueError("--verify-draft-id requires --repo, --commit, and --draft-out")
             verify_staged_draft(repo=args.repo, release_id=args.verify_draft_id, head=args.commit,
-                                root=Path.cwd(), out_dir=args.draft_out, expected_tag=f"v{args.version}" if args.version else None)
+                                root=Path.cwd(), out_dir=args.draft_out,
+                                expected_tag=f"v{args.version}" if args.version else None,
+                                prepared_raw=os.environ.get(PREPARED_NAME, ""))
             return
         if args.verify_classification:
             if not args.base_tag or not args.commit or not args.version or args.tier is None:
