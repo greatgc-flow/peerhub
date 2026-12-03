@@ -13,6 +13,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from tools import release_ci
+
 MAIN_REF = "refs/heads/main"
 FAST_LANES = ("compatibility-smoke", "windows-platform")
 CHECK_LANES = (
@@ -37,32 +39,29 @@ def git_output(root: Path, *args: str) -> str:
 
 def _protected_equal(repo: Path, base: str, head: str) -> bool:
     try:
-        from tools import release_ci  # type: ignore[attr-defined]
-        fn = getattr(release_ci, "protected_equal", None)
-        if fn is None:
-            return False
-        return bool(fn(repo, base, head))
-    except (ImportError, OSError, subprocess.SubprocessError, ValueError):
+        return release_ci.protected_equal(repo, base, head)
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 
-def _find_reusable_candidate(repo_slug: str, head: str, root: Path) -> Any | None:
+def _find_reusable_candidate(
+    repo_slug: str,
+    head: str,
+    root: Path,
+    *,
+    plan_path: Path | None = None,
+    version: str | None = None,
+) -> Any | None:
     try:
-        from tools import release_ci  # type: ignore[attr-defined]
-        fn = getattr(release_ci, "find_reusable_candidate", None)
-        if fn is None:
-            return None
-        return fn(repo_slug, head, root=root)
-    except (ImportError, OSError, subprocess.SubprocessError, ValueError):
+        plan_file = plan_path or (root / DEFAULT_SHARD_PLAN)
+        ver = version if version is not None else _head_version(head, repo=root)
+        return release_ci.find_reusable_candidate(repo_slug, head, root=root, plan=plan_file, version=ver)
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
 
 def _verify_frozen_candidate(root: Path, ref: Any, *, integration_base: str) -> None:
-    from tools import release_ci  # type: ignore[attr-defined]
-    fn = getattr(release_ci, "verify_frozen_candidate", None)
-    if fn is None:
-        raise ValueError("verify_frozen_candidate is unavailable")
-    fn(root, ref, integration_base=integration_base)
+    release_ci.verify_frozen_candidate(root, ref, integration_base=integration_base)
 
 
 def _head_version(head: str, *, repo: Path) -> str:
@@ -255,7 +254,11 @@ def plan(
     reuse_run_id = ""
     reuse_run_attempt = ""
     if event == "push" and ref == MAIN_REF and SHA_RE.fullmatch(head):
-        cand = _find_reusable_candidate(repo_slug, head, root=repo)
+        cand = (
+            _find_reusable_candidate(repo_slug, head, root=repo, plan_path=shard_plan_path)
+            if shard_plan_path is not None
+            else _find_reusable_candidate(repo_slug, head, root=repo)
+        )
         if cand is not None and _ref_field(cand, "head") == head:
             run_id = _ref_field(cand, "run_id")
             attempt = _ref_field(cand, "attempt")

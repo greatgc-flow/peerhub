@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from tests.communication.harness.pkg_env import REPO
-from tools import release_ci, release_evidence as ev
+from tools import release_ci, release_classify, release_evidence as ev, release_receipt
 
 pytestmark = [pytest.mark.package, pytest.mark.release, pytest.mark.ci]
 
@@ -42,7 +42,13 @@ def _make_receipt(root: Path, *, base: str, head: str, integration_base: str, ti
         "classification": classification,
         "classification_digest": classification_digest,
         "preparation": {"name": "PEERHUB_RELEASE_PREPARED", "sha256": "1" * 64},
-        "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": {}},
+        "candidate": {
+            "head": head,
+            "run_id": 42,
+            "attempt": 1,
+            "path": "post_merge",
+            "reports": {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64},
+        },
         "g3": g3_shas or {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
     }
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -196,4 +202,84 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
     with pytest.raises(ValueError, match="target_commitish|SHA"):
         release_ci.verify_staged_draft(
             repo="greatgc-flow/peerhub", release_id=777, head=head, root=repo, out_dir=out_dir, base_sha=base,
+        )
+
+
+def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    (repo / "peerhub").mkdir()
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.4"\n', encoding="utf-8")
+    (repo / "peerhub/old_name.py").write_text("value = 1\n", encoding="utf-8")
+    (repo / "peerhub/script.py").write_text("print('hi')\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "v0.30.4")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "peerhub/_version.py").write_text('__version__ = "0.30.5"\n', encoding="utf-8")
+    _git(repo, "mv", "peerhub/old_name.py", "peerhub/new_name.py")
+    _git(repo, "update-index", "--chmod=+x", "peerhub/script.py")
+    _git(repo, "add", "peerhub/_version.py")
+    _git(repo, "commit", "-m", "v0.30.5 with rename and mode change")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    unsorted_labels = ["risk:full", "guide-impact", "risk:full", "alpha"]
+    local_diff = release_classify.read_diff(repo, base, head)
+    local_diff_digest = release_receipt.diff_digest(local_diff)
+    local_inputs = release_receipt.classification_inputs(base, head, local_diff_digest, unsorted_labels)
+    local_class_digest = release_receipt.classification_digest(local_inputs)
+
+    hosted_diff_digest = release_ci.compute_diff_digest(repo, base, head)
+    hosted_class_digest = release_ci.compute_classification_digest({
+        "base": base,
+        "head": head,
+        "diff_digest": hosted_diff_digest,
+        "labels": unsorted_labels,
+    })
+    assert hosted_diff_digest == local_diff_digest
+    assert hosted_class_digest == local_class_digest
+
+    g3 = {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64}
+    receipt_obj: release_receipt.ReleaseReceipt = {
+        "schema_version": 1,
+        "version": "0.30.5",
+        "head": head,
+        "integration_base": base,
+        "tier": 3,
+        "classification": local_inputs,
+        "classification_digest": local_class_digest,
+        "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": "1" * 64},
+        "candidate": {
+            "head": head,
+            "run_id": 42,
+            "attempt": 1,
+            "path": "post_merge",
+            "reports": {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64},
+        },
+        "g3": g3,
+    }
+    raw = release_receipt.encode_receipt(receipt_obj)
+    verified = release_ci.verify_release_receipt(
+        raw,
+        root=repo,
+        head=head,
+        base_sha=base,
+        expected_labels=unsorted_labels,
+        expected_g3_shas=g3,
+        expected_integration_base=base,
+    )
+    assert verified["classification_digest"] == local_class_digest
+
+    # Non-canonical JSON must be rejected by the hosted verifier just as decode_receipt rejects it.
+    non_canonical = json.dumps(receipt_obj, indent=2).encode("utf-8")
+    with pytest.raises(ValueError, match="canonical"):
+        release_ci.verify_release_receipt(
+            non_canonical,
+            root=repo,
+            head=head,
+            base_sha=base,
+            expected_labels=unsorted_labels,
+            expected_g3_shas=g3,
+            expected_integration_base=base,
         )

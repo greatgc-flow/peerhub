@@ -12,7 +12,7 @@ import yaml
 
 from tests.communication.diag import test_diag_monitor_read_model, test_monitor_activity
 from tests.conftest import pytest_collection_modifyitems
-from tools import ci_platform
+from tools import ci_platform, release_ci
 
 pytestmark = [pytest.mark.package, pytest.mark.ci]
 ROOT = Path(__file__).resolve().parents[3]
@@ -701,4 +701,62 @@ def test_docs_step_uses_pytest_args_file():
     assert "--out" in docs["run"]
     assert "@docTests" not in docs["run"]
     assert '"@' in docs["run"] or "'@" in docs["run"]
+
+
+def test_reuse_selection_uses_shard_plan_jobs(monkeypatch):
+    import json
+
+    base_sha = "1" * 40
+    head_sha = "2" * 40
+    repo_slug = "greatgc-flow/peerhub"
+    plan_data = json.loads((ROOT / "ci/release-shard-plan.json").read_text(encoding="utf-8"))
+    shard_jobs = [str(plan_data["inventory"]), str(plan_data["aggregate"])]
+    for cell in plan_data["cells"]:
+        shard_jobs.extend(str(j) for j in cell.get("shards", []))
+        shard_jobs.extend(str(j) for j in cell.get("serial", []))
+        if cell.get("merge"):
+            shard_jobs.append(str(cell["merge"]))
+
+    monkeypatch.setattr(
+        ci_platform,
+        "git_output",
+        lambda _r, *args: '__version__ = "0.30.6"\n' if args[-1].startswith(head_sha) else '__version__ = "0.30.5"\n',
+    )
+    monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: True)
+
+    runs_endpoint = f"repos/{repo_slug}/actions/workflows/ci.yml/runs?head_sha={head_sha}"
+    jobs_endpoint = f"repos/{repo_slug}/actions/runs/888/attempts/1/jobs"
+    api_rows = {
+        runs_endpoint: [{
+            "id": 888,
+            "run_attempt": 1,
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": head_sha,
+            "event": "workflow_dispatch",
+            "head_branch": "main",
+            "repository": {"full_name": repo_slug},
+            "head_repository": {"full_name": repo_slug},
+        }],
+        jobs_endpoint: [
+            {"name": name, "run_id": 888, "head_sha": head_sha, "status": "completed", "conclusion": "success"}
+            for name in shard_jobs
+        ],
+    }
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: api_rows[endpoint])
+
+    # A candidate run with all shard jobs (and no legacy full-matrix job) is selectable.
+    res = ci_platform.plan("push", "refs/heads/main", base_sha, head_sha, False, repo=ROOT, repo_slug=repo_slug)
+    assert res["reuse"] == "true"
+    assert res["reuse_run_id"] == "888"
+    assert res["reuse_run_attempt"] == "1"
+
+    # A run missing one shard is not selectable.
+    api_rows[jobs_endpoint] = [
+        job for job in api_rows[jobs_endpoint] if job["name"] != "candidate-shard (windows-latest, 3.15, 8)"
+    ]
+    res_missing = ci_platform.plan("push", "refs/heads/main", base_sha, head_sha, False, repo=ROOT, repo_slug=repo_slug)
+    assert res_missing["reuse"] == "false"
+    assert res_missing["reuse_run_id"] == ""
+    assert res_missing["candidate"] == "true"
 
