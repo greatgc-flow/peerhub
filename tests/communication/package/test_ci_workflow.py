@@ -44,6 +44,17 @@ def test_full_pr_requires_shard_union_and_retires_superseded_jobs():
     assert jobs["candidate-merge"]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
 
 
+def test_pr_tree_receipt_checkout_has_merge_parents():
+    """write-pr-tree-receipt reads HEAD^1 and HEAD^2, which a depth-1 checkout lacks."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    for job in jobs.values():
+        steps = job.get("steps", [])
+        if any("write-pr-tree-receipt" in str(step.get("run", "")) for step in steps):
+            checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+            depth = checkout.get("with", {}).get("fetch-depth", 1)
+            assert depth == 0 or depth >= 2
+
+
 @pytest.mark.parametrize(("nodes", "error"), [
     (["test_a"], "missing="),
     (["test_a", "test_a", "test_b"], "duplicate testcase node ID"),
