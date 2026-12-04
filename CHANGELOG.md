@@ -8,6 +8,8 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Keep releases bound to their verified main SHA as main advances, and archive stale state when no release exists (#610).
+- Treat G3 live provider checks as observational and remove them from publish dependencies and required evidence (#606).
 - Require green `ci-pass` on the preceding main push before running docs-only CI on main (#612).
 - Verify Publish's artifact-ID download and pattern fallback in the release DAG test (#612).
 - Use focused local tests and hosted full-suite and Pyright evidence for release preparation.

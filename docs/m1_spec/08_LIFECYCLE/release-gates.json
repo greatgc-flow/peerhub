@@ -38,11 +38,11 @@
     {
       "id": "G3",
       "phase": "live",
-      "blocking": true,
+      "blocking": false,
       "evidence": [
         "advertised provider discovery/canary"
       ],
-      "on_fail": "HOLD",
+      "on_fail": "OBSERVE",
       "depends_on": [
         "G2"
       ]
@@ -65,7 +65,6 @@
       "blocking": true,
       "evidence": [
         "G2",
-        "G3",
         "G4",
         "evidence-index",
         "hashes"
@@ -96,7 +95,6 @@
       ],
       "on_fail": "ROLLBACK_OR_HOLD",
       "depends_on": [
-        "G3",
         "G4"
       ]
     }

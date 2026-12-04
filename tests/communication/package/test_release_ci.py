@@ -203,7 +203,7 @@ def test_publish_workflow_requires_first_parent_main():
     steps = candidate["steps"]
     checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
     select = next(step for step in steps if step.get("id") == "candidate-ci")
-    assert checkout["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0}
+    assert checkout["with"] == {"ref": "${{ env.CANDIDATE_SHA }}", "fetch-depth": 0}
     assert steps.index(checkout) < steps.index(select)
     assert not candidate.get("continue-on-error")
     assert not select.get("if") and not select.get("continue-on-error")

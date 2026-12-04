@@ -14,6 +14,13 @@ on:
         description: "Expected tag of the draft GitHub Release"
         required: true
         type: string
+      release_sha:
+        description: "Exact main commit targeted by the draft GitHub Release"
+        required: true
+        type: string
+
+env:
+  CANDIDATE_SHA: ${{ inputs.release_sha || github.sha }}
 
 permissions:
   contents: read
@@ -41,15 +48,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ inputs.release_id }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
         run: |
-          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && -n "$RELEASE_TAG" ]] || {
-            echo "::error::Expected a numeric release_id and a release_tag"
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && -n "$RELEASE_TAG" && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::Expected a numeric release_id, a release_tag, and a full release_sha"
             exit 1
           }
           snapshot_dir="$(mktemp -d)"
           projection='{id, tag_name, draft, target_commitish, updated_at, name, body, prerelease, assets: [.assets[] | {id, name}] | sort_by(.id)}'
           snapshot="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq "$projection")"
-          jq -e --arg id "$RELEASE_ID" --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" '
+          jq -e --arg id "$RELEASE_ID" --arg tag "$RELEASE_TAG" --arg sha "$CANDIDATE_SHA" '
             (.id | tostring) == $id and .tag_name == $tag and .draft == true and .target_commitish == $sha
           ' <<< "$snapshot" > /dev/null || {
             echo "::error::Release ID, tag, draft state, or target commit differs from the dispatch"
@@ -93,7 +101,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
@@ -115,7 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -153,8 +161,8 @@ jobs:
               exit 1
             }
           fi
-          test "$candidate_sha" = "$GITHUB_SHA" || {
-            echo "::error::Candidate checkout differs from the event SHA"
+          test "$candidate_sha" = "$CANDIDATE_SHA" || {
+            echo "::error::Candidate checkout differs from the expected SHA"
             exit 1
           }
           candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" peerhub/_version.py)"
@@ -184,7 +192,7 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$GITHUB_SHA" --shard-plan "$GITHUB_WORKSPACE/ci/release-shard-plan.json" --required-cases "$GITHUB_WORKSPACE/ci/release-required-cases.txt" --candidate-state "$RUNNER_TEMP/candidate-state.json"
+          python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$CANDIDATE_SHA" --shard-plan "$GITHUB_WORKSPACE/ci/release-shard-plan.json" --required-cases "$GITHUB_WORKSPACE/ci/release-required-cases.txt" --candidate-state "$RUNNER_TEMP/candidate-state.json"
           python -m tools.release_evidence --verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$TESTED_SHA" --release-policy "$GITHUB_WORKSPACE/docs/m1_impl/release-policy.json" --source-catalog-root "$GITHUB_WORKSPACE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -204,7 +212,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -246,8 +254,8 @@ jobs:
               exit 1
             }
           fi
-          test "$candidate_sha" = "$GITHUB_SHA" || {
-            echo "::error::Candidate checkout differs from the event SHA"
+          test "$candidate_sha" = "$CANDIDATE_SHA" || {
+            echo "::error::Candidate checkout differs from the expected SHA"
             exit 1
           }
           candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" "$GITHUB_WORKSPACE/peerhub/_version.py")"
@@ -282,7 +290,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -350,7 +358,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -388,7 +396,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:

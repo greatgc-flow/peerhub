@@ -114,13 +114,15 @@ def test_rel_006_gate_dag_is_acyclic_complete_and_fail_closed():
     assert set(graph) == {"G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7"}
     assert find_cycle(graph) is None
     blocking = {k for k, v in g.items() if v["blocking"]}
-    assert blocking == {"G0", "G1", "G2", "G3", "G4", "G5", "G7"} and not g["G6"]["blocking"]
-    assert ancestors(graph, "G5") >= {"G0", "G1", "G2", "G3", "G4", "G7"} and "G6" not in ancestors(graph, "G5")
+    assert blocking == {"G0", "G1", "G2", "G4", "G5", "G7"}
+    assert ancestors(graph, "G5") == {"G0", "G1", "G2", "G4", "G7"}
+    assert "G3" not in g["G5"]["evidence"]
+    assert g["G3"]["on_fail"] == g["G6"]["on_fail"] == "OBSERVE"
     for k in blocking:
         assert g[k]["on_fail"] in VALID_ON_FAIL - {"OBSERVE"}, k  # a blocking gate never merely observes
     assert g["G5"]["on_fail"] in {"HOLD", "ROLLBACK_OR_HOLD"} and g["G7"]["on_fail"] == "ROLLBACK_OR_HOLD"
-    # every P0 test is on a blocking gate; the non-blocking soak gate holds no P0 test
-    assert all(e["primary_gate"] in blocking for e in gate_entries() if e["priority"] == "P0")
+    assert all(e["primary_gate"] in blocking or e["tier"] == "live"
+               for e in gate_entries() if e["priority"] == "P0")
     # fail-closed simulation over the real DAG
     allpass = {k: "pass" for k in graph}
     assert publishable(graph, blocking, allpass) is True  # positive control
@@ -128,7 +130,7 @@ def test_rel_006_gate_dag_is_acyclic_complete_and_fail_closed():
         assert publishable(graph, blocking, {**allpass, failing: "fail"}) is False, failing
         missing = {k: v for k, v in allpass.items() if k != failing}  # absent evidence is not a pass
         assert publishable(graph, blocking, missing) is False, failing
-    assert publishable(graph, blocking, {**allpass, "G6": "fail"}) is True  # soak failure is observed, not blocking
+    assert publishable(graph, blocking, {**allpass, "G3": "fail", "G6": "fail"}) is True
 
 
 def test_rel_006_cycle_and_wiring_defects_are_detected_by_the_checkers():
@@ -138,7 +140,7 @@ def test_rel_006_cycle_and_wiring_defects_are_detected_by_the_checkers():
         find_cycle({"A": ["Z"]})
     graph = {k: list(v["depends_on"]) for k, v in gates().items()}
     broken = {**graph, "G5": [d for d in graph["G5"] if d != "G7"]}  # publish no longer behind the invariant gate
-    blocking = {"G0", "G1", "G2", "G3", "G4", "G5", "G7"}
+    blocking = {"G0", "G1", "G2", "G4", "G5", "G7"}
     allpass = {k: "pass" for k in graph}
     assert publishable(broken, blocking, {**allpass, "G7": "fail"}) is True  # the broken wiring would publish: the checks above catch it
     assert publishable(graph, blocking, {**allpass, "G7": "fail"}) is False

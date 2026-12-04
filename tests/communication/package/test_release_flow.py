@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -651,7 +652,7 @@ def test_prepared_map_survives_interruption_and_later_cuts(monkeypatch):
         flow.update_prepared("e" * 40, {"version": VERSION})
 
 
-@pytest.mark.parametrize("change", ["asset-id", "asset-digest", "metadata", "carried-over", "none"])
+@pytest.mark.parametrize("change", ["asset-id", "asset-digest", "metadata", "target", "carried-over", "none"])
 def test_publish_rejects_changed_verified_draft(monkeypatch, change):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
@@ -664,7 +665,9 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, change):
     for asset in release["assets"]:
         asset.update(state="uploaded", size=5, digest=f"sha256:{hashlib.sha256(b'bytes').hexdigest()}")
     verified = dict(release, assets=[dict(asset) for asset in release["assets"]])
-    run = dict(id=51, head_sha=SHA, event="workflow_dispatch", path=".github/workflows/publish.yml",
+    if change == "target":
+        verified["target_commitish"] = OTHER_SHA
+    run = dict(id=51, head_sha=OTHER_SHA, head_branch="main", event="workflow_dispatch", path=".github/workflows/publish.yml",
                status="completed", conclusion="success", run_attempt=2, repository={"full_name": REPO},
                head_repository={"full_name": REPO})
 
@@ -677,7 +680,7 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, change):
             next(a for a in release["assets"] if a["name"] == "release-receipt.json")["digest"] = "sha256:" + "a" * 64
         elif change == "metadata":
             release["name"] = "Changed draft"
-        return [{"jobs": [dict(name=name, head_sha=SHA, run_id=51, status="completed", conclusion="success",
+        return [{"jobs": [dict(name=name, head_sha=OTHER_SHA, run_id=51, status="completed", conclusion="success",
                                run_attempt=1 if change == "carried-over" and name == "staged-verification" else 2)
                           for name in ("verify", "draft-release", "candidate-ci", "staged-verification",
                                        "build", "release-evidence")]}]
@@ -702,7 +705,7 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, change):
         flow.publish(state, authorized=True)
         assert release["draft"] is False
     else:
-        with pytest.raises(release_flow.FlowError, match="verified draft|current.*staged-verification"):
+        with pytest.raises(release_flow.FlowError, match="verified draft|current.*staged-verification|must be a draft targeting"):
             flow.publish(state, authorized=True)
 
 
@@ -900,7 +903,7 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
             is_file=lambda: bool(stored), read_bytes=lambda: json.dumps(stored).encode(),
         )
         monkeypatch.setattr(flow, "lock", nullcontext)
-        for method in ("checkout", "check_main", "check_publish_ancestry", "check_remote_tag",
+        for method in ("checkout", "check_publish_ancestry", "check_remote_tag",
                        "check_main_health_for_publish", "persist_receipt", "write_atomic"):
             monkeypatch.setattr(flow, method, lambda *a: None)
         monkeypatch.setattr(flow, "notes", NOTES.decode)
@@ -911,7 +914,7 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
             "status": "completed", "conclusion": "success", "run_attempt": 1,
         })
         monkeypatch.setattr(flow, "save_state", lambda state: stored.update(asdict(state)))
-        monkeypatch.setattr(flow, "release", lambda rid: remote or None)
+        monkeypatch.setattr(flow, "release", lambda rid=None: remote or None)
         monkeypatch.setattr(flow, "release_by_id", lambda rid: remote if rid == RELEASE_ID else pytest.fail(rid))
         monkeypatch.setattr(flow, "publication_receipt", lambda _: receipt)
         monkeypatch.setattr(flow, "api_bytes", asset_request)
@@ -962,7 +965,9 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
 
     def dispatch(workflow, ref, *inputs):
         nonlocal crashed
-        assert (workflow, ref, *inputs) == ("publish.yml", "main", f"release_id={RELEASE_ID}", f"release_tag={TAG}")
+        assert (workflow, ref, *inputs) == (
+            "publish.yml", "main", f"release_id={RELEASE_ID}", f"release_tag={TAG}", f"release_sha={SHA}",
+        )
         actions.append("dispatch")
         if interrupt == "dispatch" and not crashed:
             crashed = True
@@ -995,6 +1000,94 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
     assert not remote["draft"]
     assert all(actions.count(action) == 1 for action in ("create", "upload", "dispatch", "flip"))
     assert actions[-3:] == ["flip", "pypi", "pypi"]
+
+
+@pytest.mark.parametrize("history_rewritten", [False, True])
+def test_release_keeps_pinned_sha_when_main_advances(monkeypatch, history_rewritten):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    state = release_flow.State(SHA, RUN_ID)
+    main = SHA
+
+    def require_on_main(root, head):
+        assert head == SHA
+        if main == OTHER_SHA and history_rewritten:
+            raise ValueError(f"Candidate {head} is not on the first-parent history of origin/main")
+
+    def wait_for_ci(bound):
+        nonlocal main
+        assert bound is state
+        main = OTHER_SHA
+        return 1
+
+    for name in ("checkout", "fetch_main", "check_checkout", "check_remote_tag", "write_atomic", "prepared"):
+        monkeypatch.setattr(flow, name, Mock())
+    flow.state_path = SimpleNamespace(is_file=lambda: False)
+    monkeypatch.setattr(flow, "main_sha", lambda: main)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", require_on_main)
+    monkeypatch.setattr(flow, "release", lambda: None)
+    monkeypatch.setattr(flow, "select_ci", lambda _: state)
+    monkeypatch.setattr(flow, "save_state", Mock())
+    monkeypatch.setattr(flow, "wait_for_ci", wait_for_ci)
+    monkeypatch.setattr(flow, "state_ci_run", lambda _: dict(run_attempt=1, status="completed", conclusion="success"))
+    monkeypatch.setattr(flow, "notes", NOTES.decode)
+    monkeypatch.setattr(flow, "create_draft", Mock(return_value=RELEASE_ID))
+    monkeypatch.setattr(flow, "release_by_id", lambda _: dict(draft(), body=NOTES.decode()))
+    monkeypatch.setattr(flow, "publish", Mock())
+    if history_rewritten:
+        with pytest.raises(ValueError, match=f"{SHA}.*origin/main"):
+            flow.release_run(authorized=True)
+        flow.create_draft.assert_not_called()
+        flow.publish.assert_not_called()
+    else:
+        flow.release_run(authorized=True)
+        flow.create_draft.assert_called_once()
+        flow.publish.assert_called_once_with(state, authorized=True)
+    assert flow.save_state.call_args_list[0].args == (state,)
+    assert state.head == SHA and flow.head == SHA
+
+
+@pytest.mark.parametrize("existing", ["none", "deleted", "draft", "published", "uncertain", "rewritten"])
+def test_stale_release_state_archives_only_without_release(monkeypatch, existing):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    old = release_flow.State(OTHER_SHA, RUN_ID, create_sent=existing == "uncertain")
+    if existing == "deleted":
+        old.release_id = RELEASE_ID
+    archive = Mock()
+    archive.exists.return_value = False
+    flow.state_path = Mock()
+    flow.state_path.is_file.return_value = True
+    flow.state_path.read_bytes.return_value = json.dumps(asdict(old)).encode()
+    flow.state_path.with_suffix.return_value = archive
+    remote = draft(target=OTHER_SHA, is_draft=existing == "draft") if existing in {"draft", "published"} else None
+    selected = release_flow.State(SHA, RUN_ID + 1)
+    for name in ("checkout", "prepared", "save_state", "wait_for_ci", "prepare_draft", "publish"):
+        monkeypatch.setattr(flow, name, Mock())
+    def require_on_main(root, head):
+        if existing == "rewritten" and head == OTHER_SHA:
+            raise ValueError(f"Candidate {head} is not on the first-parent history of origin/main")
+
+    def find_release(release_id=None):
+        if existing == "deleted" and release_id == RELEASE_ID:
+            raise release_flow.ReleaseNotFound("recorded release is no longer readable")
+        return remote
+
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", require_on_main)
+    monkeypatch.setattr(flow, "release", find_release)
+    monkeypatch.setattr(flow, "select_ci", Mock(return_value=selected))
+    if existing in {"none", "deleted"}:
+        flow.release_run(authorized=False)
+        flow.state_path.with_suffix.assert_called_once_with(f".{OTHER_SHA}.old")
+        flow.state_path.rename.assert_called_once_with(archive)
+        flow.save_state.assert_called_once_with(selected)
+        flow.publish.assert_called_once_with(selected, authorized=False)
+    else:
+        error = (ValueError, "origin/main") if existing == "rewritten" else (release_flow.StaleRelease, "binds")
+        with pytest.raises(error[0], match=error[1]):
+            flow.release_run(authorized=False)
+        flow.state_path.rename.assert_not_called()
+        flow.select_ci.assert_not_called()
 
 
 @pytest.mark.parametrize("alive", [False, True])

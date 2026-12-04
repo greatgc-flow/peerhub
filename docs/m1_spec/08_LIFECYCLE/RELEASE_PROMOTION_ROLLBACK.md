@@ -6,7 +6,7 @@
 Developer GREEN
 → Release Candidate
 → Clean-install Smoke
-→ Real-provider Canary
+→ Real-provider Canary (optional)
 → Preview / Limited Cohort (optional)
 → Stable
 → Stabilization Watch
@@ -19,8 +19,8 @@ Record the reason and approval evidence when skipping a stage.
 `release-gates.json` is the SSOT for machine-readable gate dependencies; `06_GUIDES/TEST_SET/TEST_RELEASE_GATE_MAP.json` is the SSOT for the primary gate mapping of 210 tests.
 
 ```text
-G0 → G1 → G2 → G3 ┐
-              └→ G4 ├→ G7 Invariant → G5 Publish
+G0 → G1 → G2 → G4 → G7 Invariant → G5 Publish
+G2 → G3 Live (on demand)
 G2 → G6 Soak (non-blocking by default)
 ```
 
@@ -31,7 +31,6 @@ The lifecycle also requires the following.
 - Release notes include known risks/deferred triggers
 - Previous artifact/hash available for rollback
 - Dry-run + backup/restore proof if migration is involved
-- Successful actual canary if a live-provider is advertised
 - Create a release evidence index
 
 ## Rollback / Hold trigger
