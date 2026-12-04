@@ -134,9 +134,12 @@ ship, split or defer decision for each.
      Candidate CI and the remaining verification can continue during G3. Bind
      source and live evidence to the tested SHA.
      `release_flow run` reads stored quota before G3 and deselects only the
-     provider canary of a peer whose active mapped pools are all freshly
-     exhausted. At least one provider canary and every other live test must
-     pass. The head-bound `g3.xml` records the quota snapshot and its SHA-256.
+     provider canary of a peer whose mapped pools are all exhausted or
+     explicitly disabled by the provider, with at least one exhausted pool.
+     Observations must remain fresh at the G3 report stamp, before any
+     exhausted pool resets. At least one provider canary and every other
+     live test must pass. The head-bound `g3.xml` records every mapped pool.
+     SHA-256 checks snapshot integrity and does not authenticate its origin.
      Rerun each named deferred canary after the reset printed by the flow.
      Record the trusted CI workflow, run and attempt and the source and live
      report digests. Require all mandatory source and live checks. Retry

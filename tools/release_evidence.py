@@ -226,21 +226,36 @@ def live_quota_waivers(path: Path, commit: str) -> set[str]:
     if not isinstance(peers, dict) or not peers or not peers.keys() < PROVIDER_CANARIES.keys():
         raise ValueError("live quota snapshot must leave at least one provider canary")
     read_at = quota_number(doc.get("read_at"))
-    stamped_at = datetime.fromisoformat(props.get("stamped_at", "")).timestamp()
+    stamp = datetime.fromisoformat(props.get("stamped_at", ""))
+    if stamp.tzinfo is None:
+        raise ValueError("live quota snapshot needs a timezone-aware report stamp")
+    stamped_at = stamp.timestamp()
     if read_at > stamped_at:
         raise ValueError("live quota snapshot was read after the report was stamped")
-    for pools in peers.values():
+    mapped = doc.get("mapped_pools")
+    if not isinstance(mapped, dict) or mapped.keys() != peers.keys():
+        raise ValueError("live quota snapshot needs mapped pools for every deferred peer")
+    for peer, pools in peers.items():
         if not isinstance(pools, list) or not pools:
             raise ValueError("live quota snapshot needs a nonempty mapped pool list")
         names: set[str] = set()
+        exhausted = False
         for pool in pools:
             if not isinstance(pool, dict) or not isinstance(name := pool.get("pool"), str) or not name or name in names:
                 raise ValueError("live quota snapshot has invalid or duplicate pools")
             names.add(name)
-            if (quota_number(pool.get("effective_left_pct")) != 0
-                    or not quota_number(pool.get("observed_at")) <= read_at < quota_number(pool.get("expires_at"))
-                    or read_at >= quota_number(pool.get("resets_at"))):
-                raise ValueError("live quota snapshot needs fresh, exhausted pools before reset")
+            if not quota_number(pool.get("observed_at")) <= read_at <= stamped_at < quota_number(pool.get("expires_at")):
+                raise ValueError("live quota snapshot needs fresh observations at the report stamp")
+            if pool.get("state") == "disabled":
+                if pool.get("effective_left_pct") is not None or pool.get("resets_at") is not None:
+                    raise ValueError("live quota snapshot has quota or reset data for a disabled pool")
+                continue
+            if (pool.get("state") != "exhausted" or quota_number(pool.get("effective_left_pct")) != 0
+                    or stamped_at >= quota_number(pool.get("resets_at"))):
+                raise ValueError("live quota snapshot needs exhausted pools before reset at the report stamp")
+            exhausted = True
+        if mapped[peer] != sorted(names) or not exhausted:
+            raise ValueError("live quota snapshot needs all mapped pools and at least one exhausted pool per deferred peer")
     waived = {PROVIDER_CANARIES[peer][0] for peer in peers}
     canaries = [catalog_id for catalog_id, _ in PROVIDER_CANARIES.values()]
     outcomes = junit_outcomes([path], canaries)

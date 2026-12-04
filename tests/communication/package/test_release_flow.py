@@ -9,7 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,7 +45,7 @@ def quota_pool(peer, pool, **overrides):
             "health": {"state": "out", "effective_reset_in_seconds": 900}, **overrides}
 
 
-@pytest.mark.parametrize("change", ["fresh", "disabled", "stale", "partial", "unknown", "failed_probe",
+@pytest.mark.parametrize("change", ["fresh", "disabled", "omitted", "stale", "partial", "unknown", "failed_probe",
                                      "reset", "normal", "all"])
 def test_release_live_quota_fallback(change, capsys):
     """R-release-live-quota-fallback."""
@@ -61,9 +61,10 @@ def test_release_live_quota_fallback(change, capsys):
         rows[1]["resets_in_seconds"] = 0
     elif change == "normal":
         rows[1]["effective_left_pct"] = 2
-    elif change == "disabled":
+    elif change in ("disabled", "omitted"):
         mapped["ag"].add("G-5H")
-        rows.append(quota_pool("ag", "G-5H", action="n/a", health={"state": "n/a"}))
+        rows.append(quota_pool("ag", "G-5H", action="n/a", health={"state": "n/a"},
+                               effective_left_pct=None, provider_disabled=change == "disabled"))
     elif change == "all":
         rows.extend([quota_pool("cc", "C-7D"), quota_pool("cx", "X-7D")])
         with pytest.raises(ValueError, match="at least one provider canary"):
@@ -79,11 +80,15 @@ def test_release_live_quota_fallback(change, capsys):
     assert live_gate.canary_deselections(snapshot) == [
         "--deselect", "tests/communication/live/test_live_canary.py::test_live_ag_001_agy_discovery_and_minimal_canary"]
     assert snapshot["head"] == SHA
-    assert snapshot["peers"] == {"ag": [
-        {"pool": pool, "effective_left_pct": 0, "observed_at": NOW.timestamp() - 60,
-         "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": NOW.timestamp() + 900}
-        for pool in ("3P-7D", "G-7D")
-    ]}
+    assert snapshot["mapped_pools"] == {"ag": sorted(mapped["ag"])}
+    pools = {row["pool"]: row for row in snapshot["peers"]["ag"]}
+    assert pools["G-7D"] == {
+        "pool": "G-7D", "state": "exhausted", "effective_left_pct": 0, "observed_at": NOW.timestamp() - 60,
+        "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": NOW.timestamp() + 900}
+    if change == "disabled":
+        assert pools["G-5H"] == {
+            "pool": "G-5H", "state": "disabled", "effective_left_pct": None, "observed_at": NOW.timestamp() - 60,
+            "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": None}
     live_gate.quota_notice(snapshot)
     output = capsys.readouterr().out
     assert "G3 skipped test_live_ag_001_agy_discovery_and_minimal_canary" in output
@@ -121,6 +126,242 @@ def test_release_live_quota_snapshot_verification(monkeypatch):
         release_evidence.live_quota_waivers(report, SHA)
     errors = release_evidence.source_binding_errors([report], SHA, policy)
     assert len(errors) == 1 and "quota snapshot SHA-256 mismatch" in errors[0]
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("stale", "fresh"), ("expired", "before reset"), ("all", "at least one provider"),
+    ("g4.xml", "belongs in g3.xml"), ("g3-slow.xml", "belongs in g3.xml"),
+    ("missing_pool", "mapped pools"), ("invalid_disabled", "disabled"),
+])
+def test_release_live_quota_rejects_invalid_snapshot(monkeypatch, change, message):
+    pool = quota_pool("ag", "G-7D", ttl_seconds=120)
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": {"G-7D"}}, [pool])
+    stamped = NOW
+    if change == "stale":
+        stamped += timedelta(seconds=60)
+    elif change == "expired":
+        stamped += timedelta(seconds=10)
+        snapshot["peers"]["ag"][0]["resets_at"] = stamped.timestamp()
+    elif change == "all":
+        snapshot["peers"].update(cc=snapshot["peers"]["ag"], cx=snapshot["peers"]["ag"])
+    elif change == "missing_pool":
+        snapshot["mapped_pools"] = {"ag": ["G-5H", "G-7D"]}
+    elif change == "invalid_disabled":
+        snapshot["peers"]["ag"] += [{
+            "pool": "G-5H", "state": "disabled", "observed_at": NOW.timestamp() - 60,
+            "expires_at": NOW.timestamp() + 60, "effective_left_pct": 7, "resets_at": None,
+        }]
+        snapshot["mapped_pools"] = {"ag": ["G-5H", "G-7D"]}
+    raw = json.dumps(snapshot)
+    props = {"live_quota_snapshot": raw, "live_quota_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+             "source_revision": SHA, "stamped_at": stamped.isoformat()}
+    monkeypatch.setattr(release_evidence, "_bound_props", lambda _: props)
+    monkeypatch.setattr(release_evidence, "junit_outcomes",
+                        lambda *_: {"LIVE-AG-001": "missing", "LIVE-CC-001": "passed", "LIVE-CX-001": "passed"})
+    with pytest.raises(ValueError, match=message):
+        release_evidence.live_quota_waivers(Path(change if change.endswith(".xml") else "g3.xml"), SHA)
+
+
+@pytest.mark.parametrize("sample", ["current", "prior", "alias", "alias_failure", "registered", "registered_failure",
+                                   "alias_of_canonical_failure", "disabled", "omitted"])
+def test_release_live_quota_reads_current_subject(monkeypatch, sample):
+    from peerhub.cli import store_select
+    from peerhub.extensions import diag_quota
+    from peerhub.extensions.adapters import profiles
+    from peerhub.extensions.diag import DiagnosticReport, Section
+    from peerhub.extensions.diag_read_model import plan_pools
+    from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON
+
+    subject = {"alias": "agy", "registered": "custom-ag"}.get(sample.removesuffix("_failure"), "ag")
+    observed_at = (NOW - timedelta(seconds=60)).isoformat()
+    measured = {"kind": "quota", "subject_ref": subject, "resource_pool_ref": "quota:ag:G-7D",
+                "state": "MEASURED", "observed_at": observed_at, "age_seconds": 60, "ttl_seconds": 300,
+                "payload": {"remaining_fraction": 0, "resets_at": NOW.timestamp() + 900}}
+    priors = [measured] if sample == "prior" else []
+    items = [dict(measured, state="UNKNOWN", payload={})] if priors else [measured]
+    if sample.endswith("_failure"):
+        failed_subject = "agy" if sample == "alias_of_canonical_failure" else subject
+        items += [{"kind": "quota", "subject_ref": failed_subject, "state": "ERROR", "age_seconds": 30}]
+    mapped = ["quota:ag:G-7D"]
+    if sample in ("disabled", "omitted"):
+        mapped.append("quota:ag:G-5H")
+        reason = DISABLED_REASON if sample == "disabled" else NOT_REPORTED_REASON
+        items.append(dict(measured, state="ABSENT", stored_state="ABSENT", resource_pool_ref=mapped[-1],
+                          payload={"reason": reason}))
+    report = DiagnosticReport("OK", NOW.timestamp(), {}, {
+        "observations": Section("observations", "OK", {"items": items, "conclusive_priors": priors})})
+    workspace = live_gate.ROOT
+    selected = str(workspace / "selected-quota.db")
+
+    def select(path, *, cwd):
+        assert path == store_select.DEFAULT_DB_PATH and cwd == workspace
+        return SimpleNamespace(path=selected)
+
+    def read(path):
+        assert path == selected
+        return report
+
+    monkeypatch.setattr(store_select, "select_store", select)
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", read)
+    monkeypatch.setattr(profiles, "known_model_pools", lambda _: {})
+    monkeypatch.setattr(profiles, "list_profiles", lambda *_, **__: [{"profile": "ag.standard", "fields": {}}])
+    monkeypatch.setattr(profiles, "profile_pool_mapping", lambda *_: (mapped, True))
+    snapshot = live_gate.read_live_quota(workspace, SHA)
+    if sample in ("current", "alias", "registered", "disabled"):
+        assert set(snapshot["peers"]) == {"ag"}
+    else:
+        assert snapshot is None
+    if priors:
+        assert plan_pools(report)[0][1]["effective_left_pct"] == 0
+        assert plan_pools(report, current_only=True)[0][1]["effective_left_pct"] is None
+
+
+def test_release_live_quota_snapshot_documents_integrity():
+    workflow = (release_flow.ROOT / "docs/release-workflow.md").read_text(encoding="utf-8")
+    assert "SHA-256 checks snapshot integrity" in workflow
+    assert "does not authenticate its origin" in workflow
+
+
+@pytest.fixture
+def quota_artifacts(monkeypatch):
+    """Exercise release artifacts in memory while keeping real JUnit and manifest processing."""
+    root = Path("quota-test-artifacts")
+    files = {}
+    exists, is_file = Path.exists, Path.is_file
+    read_bytes, read_text, glob, stat = Path.read_bytes, Path.read_text, Path.glob, Path.stat
+    parse, write = ET.parse, ET.ElementTree.write
+
+    def in_test(path):
+        return path.is_relative_to(root)
+
+    monkeypatch.setattr(Path, "mkdir", lambda path, **_: None if in_test(path) else pytest.fail(f"unexpected mkdir: {path}"))
+    monkeypatch.setattr(Path, "exists", lambda path: path in files if in_test(path) else exists(path))
+    monkeypatch.setattr(Path, "is_file", lambda path: path in files if in_test(path) else is_file(path))
+    monkeypatch.setattr(Path, "read_bytes", lambda path: files[path] if in_test(path) else read_bytes(path))
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: files[path].decode() if in_test(path) else read_text(path, **kw))
+    monkeypatch.setattr(Path, "glob", lambda path, pattern: (p for p in files if p.parent == path and p.match(pattern))
+                        if in_test(path) else glob(path, pattern))
+    monkeypatch.setattr(Path, "stat", lambda path, **kw: SimpleNamespace(st_size=len(files[path]))
+                        if in_test(path) else stat(path, **kw))
+    monkeypatch.setattr(Path, "unlink", lambda path, **_: files.pop(path, None) if in_test(path)
+                        else pytest.fail(f"unexpected unlink: {path}"))
+    monkeypatch.setattr(ET, "parse", lambda source: parse(BytesIO(files[source])) if in_test(source) else parse(source))
+
+    def write_xml(tree, target, **options):
+        stream = BytesIO()
+        write(tree, stream, **options)
+        files[target] = stream.getvalue()
+
+    def junit(path, names):
+        suite = ET.Element("testsuite")
+        for name in names:
+            ET.SubElement(suite, "testcase", name=name)
+        write_xml(ET.ElementTree(suite), path, encoding="utf-8")
+
+    monkeypatch.setattr(ET.ElementTree, "write", write_xml)
+    monkeypatch.setattr(live_gate, "write_json", lambda path, data: files.__setitem__(path, json.dumps(data).encode()))
+    monkeypatch.setattr(release_evidence, "_now", lambda: NOW)
+    return root, files, junit
+
+
+@pytest.mark.parametrize("raw", ["{}", '{"head":"test"}'])
+def test_release_live_quota_cli_requires_checkpoint(monkeypatch, capsys, raw):
+    monkeypatch.setattr(live_gate, "run_stages", lambda *_: pytest.fail("launched without a checkpoint"))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(live_gate.shutil, "which", lambda _: "fake-cli")
+    monkeypatch.setattr(live_gate.subprocess, "check_output",
+                        lambda cmd, **_: SHA if "rev-parse" in cmd else "")
+    with pytest.raises(SystemExit) as exc:
+        live_gate.main(["--yes", "--quota-snapshot", raw])
+    assert exc.value.code == 2
+    assert "--quota-snapshot requires --checkpoint" in capsys.readouterr().err
+
+
+def test_release_live_quota_stage_wiring_and_resume(monkeypatch, quota_artifacts):
+    out, files, junit = quota_artifacts
+    monkeypatch.setattr(live_gate, "EVIDENCE_DIR", out)
+    monkeypatch.setattr(live_gate, "source_version", lambda _: VERSION)
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": {"G-7D", "G-5H"}}, [
+        quota_pool("ag", "G-7D"),
+        quota_pool("ag", "G-5H", provider_disabled=True, effective_left_pct=None, health={"state": "n/a"}),
+    ])
+    evidence = out / JSON_NAME
+    checkpoint = out / "checkpoint.json"
+    calls = []
+    failed_slow = True
+
+    def fake_pytest(cmd, **kwargs):
+        path = Path(next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--junitxml=")))
+        calls.append((path.name, cmd))
+        assert kwargs["env"]["PEERHUB_LIVE"] == "1"
+        if path.name == "g3.xml":
+            junit(path, ("test_live_cc_001_passed", "test_live_cx_001_passed", "test_live_004_passed"))
+            providers = {"ag": {"canary": {"old": True}, "discovery": {}}, "cx": {"canary": {"current": True}}}
+            files[evidence] = json.dumps({"providers": providers}).encode()
+        else:
+            junit(path, ("test_stage",))
+        return int(path.name == "g3-slow.xml" and failed_slow)
+
+    monkeypatch.setattr(live_gate.subprocess, "call", fake_pytest)
+    args = SimpleNamespace(out=out, checkpoint=checkpoint, resume=False, only=None, peer=None, quota_snapshot=snapshot)
+    assert live_gate.run_stages(args, SHA) == 1
+    assert [name for name, _ in calls] == ["g3.xml", "g3-slow.xml"]
+    pos = calls[0][1].index("--deselect")
+    assert calls[0][1][pos + 1].endswith("::test_live_ag_001_agy_discovery_and_minimal_canary")
+    assert "--deselect" not in calls[1][1]
+    assert json.loads(files[evidence])["providers"] == {"ag": {"discovery": {}}, "cx": {"canary": {"current": True}}}
+    report = files[out / "g3.xml"]
+    assert release_evidence.live_quota_waivers(out / "g3.xml", SHA) == {"LIVE-AG-001"}
+    args.resume = True
+    args.quota_snapshot = None
+    failed_slow = False
+    calls.clear()
+    assert live_gate.run_stages(args, SHA) == 0
+    assert [name for name, _ in calls] == ["g3-slow.xml", "g3-e2e.xml"]
+    assert all("--deselect" not in cmd for _, cmd in calls)
+    assert files[out / "g3.xml"] == report
+
+    flow = release_flow.ReleaseFlow(VERSION, out, lambda cmd, **_: calls.append(("flow", cmd))
+                                    or SimpleNamespace(pid=1), lambda _: None)
+    flow.head = SHA
+    flow.live_checkpoint = checkpoint
+    monkeypatch.setattr(flow, "check_checkout", lambda: None)
+    monkeypatch.setattr(flow, "_record_gate_owner", lambda _: None)
+    monkeypatch.setattr(release_flow, "read_live_quota", lambda *_: pytest.fail("reread quota for checkpointed G3"))
+    flow.start_live(resume=True)
+    assert calls[-1][1][-1] == "--resume"
+    assert "--quota-snapshot" not in calls[-1][1]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_release_live_quota_manifest_keeps_other_tests_required(monkeypatch, quota_artifacts, missing):
+    root, files, junit = quota_artifacts
+    repo = release_flow.ROOT
+    ids = ["LIVE-AG-001", "LIVE-CC-001", "LIVE-CX-001", "LIVE-004", "LIVE-007", "REL-005"]
+    live_ids = ids[:-1]
+    gates = dict.fromkeys(live_ids, "G3") | {"REL-005": "G4"}
+    monkeypatch.setattr(release_evidence, "catalogs", lambda _: (ids, live_ids, set(), gates))
+    requirements = repo / "docs/m1_spec/06_GUIDES/TEST_SET/requirements.json"
+    read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda path, **kw: '{"requirements":[]}'
+                        if path == requirements else read_text(path, **kw))
+    version = release_evidence.source_version(repo)
+    files[root / f"peerhub-{version}-py3-none-any.whl"] = b"fake wheel"
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": {"G-7D"}}, [quota_pool("ag", "G-7D")])
+    runtime, slow, package = [root / name for name in ("g3.xml", "g3-slow.xml", "g4.xml")]
+    junit(runtime, ("test_live_cc_001_passed", "test_live_cx_001_passed", "test_live_004_passed"))
+    junit(slow, ("test_other_passed",) if missing else ("test_live_007_passed",))
+    junit(package, ("test_rel_005_passed",))
+    stamp_junit(runtime, commit=SHA, gate="G3", quota_snapshot=snapshot)
+    stamp_junit(slow, commit=SHA, gate="G3")
+    stamp_junit(package, commit=SHA, gate="G4", dist_dir=root)
+    manifest = release_evidence.build_manifest(
+        repo_root=repo, junit_paths=[runtime, slow, package], dist_dir=root, commit=SHA, candidate=True,
+        release_policy=repo / RELEASE_POLICY_REL, workflow_ci_junit=[])
+    assert manifest["live_canaries"]["LIVE-AG-001"] == "quota_deferred"
+    assert manifest["release_ready"] is (not missing)
+    if missing:
+        assert "live canary LIVE-007 is missing" in manifest["blockers"]
 
 
 def job(name, conclusion="success"):
