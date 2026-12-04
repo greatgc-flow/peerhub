@@ -59,7 +59,7 @@ CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota w
 
 ## Diagnostics and observation
 
-`peerhub diag` reads the store and committed evidence once. AI agents read `peerhub diag --plan` each turn and before launch. When asks finished in the last 24 hours, the plan's text ends with `usable 24h (failed/asks, in/ok): ...`. It shows usable rate, failed over finished asks and input tokens per usable reply by profile in at most 200 bytes, cut at a profile boundary with `+N`. For a read-only human view, use `peerhub monitor --snapshot`. For a live TTY watch with probes, use [monitor](monitor.md).
+`peerhub diag` reads the store and committed evidence once. See [session setup](collaboration.md#before-the-first-ask) for when to read the plan. When asks finished in the last 24 hours, the plan's text ends with `usable 24h (failed/asks, in/ok): ...`. It shows usable rate, failed over finished asks and input tokens per usable reply by profile in at most 200 bytes, cut at a profile boundary with `+N`. For a read-only human view, use `peerhub monitor --snapshot`. For a live TTY watch with probes, use [monitor](monitor.md).
 
 | Command | Reads |
 |---|---|

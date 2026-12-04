@@ -161,9 +161,9 @@ can be read half-written or after the part it affects.
 
 ## Peer output
 
-Peers end with a verdict block of at most 1.5 KB in a separate file. Include the
-result, changed files if any, checks and open risks. The lead reads only that
-verdict. For a peer without write access, the caller saves its verdict to the file.
+Each verdict is at most 1.5 KB. Writable peers put it in a separate
+`VERDICT.md` file. A read-only peer's reply is its verdict. Include the result,
+changed files if any, checks and open risks. The lead reads only the verdict.
 
 ## Reviews and votes
 

@@ -151,16 +151,17 @@ def test_explain_json_envelope_is_the_same_for_index_and_keyword_lookup(capsys):
 def test_review_recipe_links_to_the_release_bar():
     """The review lesson links to the release checklist."""
     (lesson,) = lesson_by_id("review-recipe")
-    path, anchor = "CONTRIBUTING.md#release-lessons".split("#")
-    assert f"{path}#{anchor}" in lesson["fix"]
-    release = Path(path).read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
-    assert f'id="{anchor}"' in release
-    assert "one independent review, no open SAFETY finding" in " ".join(release.split())
+    fix = lesson["fix"]
+    assert "CONTRIBUTING.md#releasing" in fix
+    release = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
+    for phrase in ("one independent review with no open SAFETY finding",
+                   "a passing `python -m tools.cli_snapshot --check`", "shipped-artifact checks"):
+        assert phrase in fix and phrase in " ".join(release.split())
 
 
 def test_instruction_diet_points_agents_to_the_planning_view(capsys):
     assert main(["explain", "instruction-diet"]) == 0
-    assert "peerhub diag --plan each turn" in capsys.readouterr().out
+    assert "peerhub diag --plan once per session" in capsys.readouterr().out
 
 
 def test_explain_covers_emitted_monitor_alert_codes(capsys):
@@ -211,7 +212,7 @@ def test_new_and_moved_lesson_content():
         assert needle in monitor, needle
     votes = by_id["independent-peer-votes"]["fix"]
     for needle in ("--max-parallel n --responses", "not writable", "private empty directory", "inline",
-                   "routine check = ONE reviewer, FRESH", "two seats of different families", "VERDICT / BLOCKERS / NITS"):
+                   "one independent review in a fresh session", "different model family when available", "VERDICT / BLOCKERS / NITS"):
         assert needle in votes, needle
     timeouts = by_id["ask-timeouts"]["fix"]
     assert "600 seconds" in timeouts and "docs/guidance-reference.md#ask_uncertain" in timeouts
@@ -430,7 +431,7 @@ def test_orchestrator_check_lesson_and_upgrade_discovery(capsys):
 def test_parallel_quota_lesson_names_the_decision_order():
     (lesson,) = [lesson for lesson in load_lessons() if lesson["id"] == "parallel-quota"]
     assert lesson["title"] == "Size parallel work: policy, freshness, task fit, then PACE"
-    assert lesson["updated"] == "0.30.2"
+    assert lesson["updated"] == "0.30.5"
 
 
 def test_monitor_view_explains_guide_trailer_and_matches_reference(capsys):

@@ -20,6 +20,8 @@ Start with [README.md](README.md) for commands and the doc map, and
 
 ## Lane rules (every AI lane reads these; prompts carry only the task)
 
+Keep secrets, credentials and personal data out of files, commits, issues and replies.
+
 Your role file (the brief names it; read only that one):
 
 - implementer (writable worktree): [docs/roles/implementer.md](docs/roles/implementer.md)

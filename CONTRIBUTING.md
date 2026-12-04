@@ -188,7 +188,8 @@ a fix needs a hotfix release.
 <a id="release-lessons"></a>
 
 1. **Classify the cumulative diff since the last published release.**
-   - **Docs-only:** run the affected documentation checks.
+   - **Docs-only:** run the affected documentation checks and stop at merge.
+     Skip the version bump, release and PyPI upload.
    - **Code:** require CI and one [independent review](docs/collaboration.md#reviews-and-votes).
      Require a second review only for release tooling, safety or data-loss paths.
 2. **Prepare the cut.** Update `peerhub/_version.py`, `docs/STATUS.md`, the
@@ -196,10 +197,10 @@ a fix needs a hotfix release.
    release section of `CHANGELOG.md`. Extract the notes with
    `python -m tools.release_notes --version X.Y.Z`. Verify the draft target
    against the full commit ID from `git rev-parse HEAD`.
-3. **Review the candidate.** Follow [local checks](#development-setup). Review
-   the golden CLI snapshot diff (`python -m tools.cli_snapshot --check`) and
-   read only changed outputs. The release bar is one independent review, no
-   open SAFETY finding.
+3. **Review the candidate.** Follow [local checks](#development-setup).
+   Require a passing `python -m tools.cli_snapshot --check` for CLI evidence.
+   Review the golden snapshot diff and read only changed outputs. The review
+   gate is one independent review with no open SAFETY finding.
 4. **Prepare the draft.** From a clean checkout of the candidate, run
    `python -m tools.release_flow run --version X.Y.Z` with explicit quota
    opt-in for the [live gate](#local-live-gate). The flow binds the sharded

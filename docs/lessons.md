@@ -85,15 +85,15 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - Size memory-heavy lanes from the load line in peerhub diag --plan. Run long jobs under a background supervisor and check in short polls. If the supervisor is reaped, check peerhub diag running and inspect receipts and partial effects before starting new work.
 - Issue: #285, #286, #288, #303, #352, #391, #547; downstream lessons 2026-11-30
 
-## Collaboration playbook: route by task class, sync before work, role files, cross-family review (`collaboration`)
+## Collaboration playbook: task classes, briefs and independent review (`collaboration`)
 
 - Aliases: `playbook`, `multi-ai`, `review-protocol`
-- Updated: 0.30.2
+- Updated: 0.30.5
 - Keywords: consult, consultation, health, heavy, collaboration, playbook, readiness, gate, role, roles, brief, briefs, review, vote, votes, safety, edge, family, packet, patch, integrator, done, recount, experience, feedback, class, route, routing, sync, tier, expect-paths, outcome
 - Symptom: Several AIs work on one project and briefs, reviews or handoffs cost more tokens or rounds than the work.
-- Fix: Record the task class with --class and use the tier floors in [docs/collaboration.md#route-by-task-class](collaboration.md#route-by-task-class). Send votes and short reviews as fresh inline packets. Use a pack for lookups and plans, a separate worktree with a brief card, a sync turn and --expect-paths for implementation. For releases, review the change with two stage seats from different model families. Use one opt-in top-tier seat only when the usual stage tier falls short on hard analysis, design or review. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's mark if unusable: command. Usable% (OK% in profile stats) is an upper bound on usefulness and cannot establish correctness.
+- Fix: Record the task class with --class and use the tier floors in [docs/collaboration.md#route-by-task-class](collaboration.md#route-by-task-class). Send votes and short reviews as fresh inline packets. Use a pack for lookups and plans, a separate worktree with a brief card and --expect-paths for implementation. Sync only if the brief lacks acceptance tests. For releases, see [CONTRIBUTING.md#releasing](../CONTRIBUTING.md#releasing). Use one opt-in top-tier seat only when the usual stage tier falls short on hard analysis, design or review. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's mark if unusable: command. Usable% (OK% in profile stats) is an upper bound on usefulness and cannot establish correctness.
   - Consult in one command with `peerhub batch run --prompt-file F --to <peer>:<profile>` (repeat `--to`). Before resuming a lane, read diag health --stream ID. A HEAVY resume is refused unless --allow-heavy.
-  - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a brief names the role file and the task. Reviews: another model family, one frozen item, AGREE or OBJECT with one negative test, SAFETY versus EDGE, one round. See [docs/collaboration.md](collaboration.md).
+  - Keep common rules in one entry file and role rules per role file (implementer, reviewer); a brief names the role file and the task. Keep verdicts within 1.5 KB. Writable peers use VERDICT.md. For read-only peers the reply is the verdict. See [docs/collaboration.md](collaboration.md).
 - Issue: #518; peer efficiency 2026-11-29; owner decision 2026-12-02
 
 ## Discovery and inspection commands (`discovery-commands`)
@@ -113,12 +113,13 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Independent review votes (`independent-peer-votes`)
 
 - Aliases: `review-recipe`, `batch-review-and-verify`, `review-loop`, `review-scores-to-100`
-- Updated: 0.30.2
+- Updated: 0.30.5
 - Keywords: peer, vote, votes, author, independent, unanimity, review, self-vote, batch, responses, verdict, fresh, consequential, review-loop, review-scores-to-100, loop, score, round, brief, materiality, contract, narrow, defects, deduction, unverified, suite, targeted, ports, WinError, worktree, cross-family, final, tag, gitlink, findings, mechanical, sweep, draft, verify, script
-- Symptom: You need independent votes on a fixed diff, a complete sweep of findings, or a release review with deductions tied to defects.
-- Fix: Vote policy: routine check = ONE reviewer, FRESH. For consequential work (release, schema, deletion, public API), use two seats of different families in one command: `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to <peer2>:<profile2> --batch-id ID --max-parallel n --responses` (fresh, read-only, own empty folder). Use a new stream per voter because --fresh on a used stream can still include up to 100 earlier records (24 KB), even when a stream name is given. A named stream is for review rounds on one diff only. Choose eligible reviewers who did not author the document. There is no `vote` command. Use a manifest (peerhub batch run votes.json ...) for different prompts or repository access. In a manifest, cc/cx can use the repository workspace, not writable. An inline ag ask can use a private empty directory as workspace in plan mode. Keep prompts inline. Reply VERDICT / BLOCKERS / NITS (<= 300 tokens). See [docs/commands.md#ask](commands.md#ask).
-  - Ask for the complete mechanical sweep in one list and compare identifiers with a small script before voting. Check drafts against files and command output, then have a second reviewer triage objections. Give editing lanes disjoint files, keep reviewers read-only, and give Git writes to one lead. See [CONTRIBUTING.md#working-with-ai-peers](../CONTRIBUTING.md#working-with-ai-peers).
-  - For a release, use two stage reviews of the change from different model families to meet the release bar in [CONTRIBUTING.md#release-lessons](../CONTRIBUTING.md#release-lessons). Paste this reviewer brief: "Score each item 0-100. Deduct only for a defect that violates a documented contract or is reachable from supported inputs. Label other findings as recommendations. For each deduction give the exact fix (file:line + change). Report unrun checks as NOT RUN." Choose a reviewer from another model family than the writer. Re-review the exact shipped tag. The coordinator runs the full suite once and shares the result. Reviewers run only targeted tests. Give them allow rules and run checks they could not. Record the commit and time for each live measurement. After two rounds finding new defects in one new component, narrow its contract (fail closed). Re-review rounds on one reused stream grew to 4.79M cumulative input over 7 rounds (ag 177k by round 6), while a fresh stream with a self-contained delta (the diff plus the previous findings) cost 16k for the same ag round: re-vote fresh, cap the rounds, and send rechecks to an effort-level seat with a short handoff (deep-effort seats re-read the whole packet each round). Avoid `git add -A` in a checkout with agent worktrees because it stages them as gitlinks.
+- Symptom: You need an independent review on a fixed diff.
+- Fix: Use one independent review in a fresh session. Choose a different model family when available. Assign a reviewer who did not author the change, with repository access or an inline packet and read-only permissions. Use a new stream: --fresh on a used stream can still include up to 100 earlier records (24 KB).
+  - Report VERDICT / BLOCKERS / NITS within 1.5 KB. Classify findings as SAFETY or EDGE and report unrun checks as NOT RUN. See [docs/collaboration.md#reviews-and-votes](collaboration.md#reviews-and-votes).
+  - For a release, the review gate is one independent review with no open SAFETY finding. Require a passing `python -m tools.cli_snapshot --check` and review only changed golden CLI outputs. Automated shipped-artifact checks run in publish.yml. See [CONTRIBUTING.md#releasing](../CONTRIBUTING.md#releasing) for the checklist and when a second code review is required.
+  - Batch multiple votes with `peerhub batch run --prompt-file F --to <peer1>:<profile1> --to <peer2>:<profile2> --batch-id ID --max-parallel n --responses`. There is no `vote` command. Use a manifest for different prompts or repository access. In a manifest, cc/cx can use the repository workspace, not writable. An inline ag ask can use a private empty directory as workspace in plan mode.
 - Issue: #297, #298, #345, #366, 0.25.0 plan D6; downstream lessons 2026-11-30; owner decision 2026-12-02
 
 ## Installed vs checkout mismatch (`installed-vs-checkout`)
@@ -130,10 +131,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Keep peer instructions, memory and quota spend small (`instruction-diet`)
 
-- Updated: 0.30.0
+- Updated: 0.30.5
 - Keywords: instruction, diet, memory, quota, observation, refresh, snapshot, profile, ladder, pytest, launcher, allow, headless, cc, tokens, global, workspace, votes, deepthink
 - Symptom: Every peer ask re-reads a large memory index or instruction file, a per-turn observation refresh burns quota, headless cc cannot run pytest, or 60-word votes run on the heaviest profile.
-- Fix: For headless cc, allow a single repo-local pytest launcher that sets the environment and forwards arguments. Prefix rules miss environment-prefixed commands. Read peerhub diag --plan each turn. Refresh only the stale pool that would change the decision. Keep peer memory and instructions small and workspace-scoped. Keep global rules generic. See [docs/collaboration.md#route-by-task-class](collaboration.md#route-by-task-class) for tier floors.
+- Fix: For headless cc, allow a single repo-local pytest launcher that sets the environment and forwards arguments. Prefix rules miss environment-prefixed commands. Read peerhub diag --plan once per session. Refresh only the stale pool that would change the decision, and reread the plan if a launch depends on it. Keep peer memory and instructions small and workspace-scoped. Keep global rules generic. See [docs/collaboration.md#route-by-task-class](collaboration.md#route-by-task-class) for tier floors.
 - Issue: #337
 
 ## invalid_arguments CLI input (`invalid-arguments`)
@@ -176,17 +177,17 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - Handoff: carry forward the task, grants, relevant commit and receipt IDs, and unresolved effects.
   - Permissions: peerhub diag permissions checks peers.
   - Briefs: name role, grant, legal tools, symbols and ranges, tests and reply format. For writable asks use one --expect-paths per glob. Choose a class from peerhub ask --help. Keep stdout and stderr apart.
-  - Sessions and quota: read peerhub diag --plan before launch. Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
+  - Sessions and quota: Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
 - Issue: owner request 2026-12-03; #574
 
 ## Size parallel work: policy, freshness, task fit, then PACE (`parallel-quota`)
 
 - Aliases: `quota-aware-peer-runs`, `multi-peer-quota-shaping`, `batch-and-load`, `stream-reuse-cost`, `lane-briefs`, `handoff`, `lane-rules`
-- Updated: 0.30.2
+- Updated: 0.30.5
 - Keywords: parallel, lane, lanes, brief, handoff, quota, pace, pools, batch, loop, distribute, minimal, ram, free, memory, slots, load, diag, plan, resource, resources, 429, reset, stream, pool, flash, workers, capacity, cx, ag, cc, consolidated, draft, timer, sleep, concurrency, balance, cancel, manifest, cost, side-effects, reuse, resume, session, context, tokens, vote
 - Symptom: You need to size a parallel wave, a shared pool is close to exhaustion, or a peer returns HTTP 429.
-- Fix: Read peerhub diag --plan. Apply workspace policy, check freshness and choose profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first. Negative PACE means behind even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from the load line, which includes active asks from other sessions. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
-  - Refresh only the stale pool that would change the decision, using the command in the plan, and read the plan after each wave. Defer exhausted pools and reconcile uncertain work before retrying. Use spare quota near reset on needed review or preparation. See [docs/batch.md#parallel-work-over-the-least-quota](batch.md#parallel-work-over-the-least-quota) for load thresholds and wave sizing.
+- Fix: Read peerhub diag --plan once per session. Apply workspace policy, check freshness and choose profiles that fit the task. Among comparable eligible pools, use lowest 7D PACE first. Negative PACE means behind even burn. Spread work across eligible pools, including distinct pools of one peer. Size the wave from the load line, which includes active asks from other sessions. Validate with peerhub batch run tasks.json --batch-id ID --max-parallel n --dry-run. Validation makes no provider calls. Execution spends quota.
+  - Refresh only the stale pool that would change the decision, using the command in the plan. Reread the plan only if a launch depends on a stale pool. Defer exhausted pools and reconcile uncertain work before retrying. Use spare quota near reset on needed review or preparation. See [docs/batch.md#parallel-work-over-the-least-quota](batch.md#parallel-work-over-the-least-quota) for load thresholds and wave sizing.
   - Brief lanes from the repository, not the prompt: keep current state and next steps in a short root file and shared lane rules in the repository AGENTS.md (cx/cc read it themselves; ag reads files under a trusted -w). A lane prompt then carries only the task; give lanes disjoint files and new IDs as topic slugs, not the next number.
   - Run delayed jobs in a supervised process so they can outlive the caller session. See peerhub explain ask-basics for stream reuse.
 - Issue: #288, #297, #298, #299, #340, 0.25.0 plan D5, owner decisions 2026-11-22 and 2026-11-25
@@ -213,7 +214,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 - Updated: 0.30.5
 - Keywords: onboarding, first, start, setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link, permissions, permission, allow, deny, sandbox, network, trustedWorkspaces, settings, since, upgrade
 - Symptom: An AI starts with PeerHub in a workspace, or an ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), 'set OPENAI_API_KEY' or 'set GEMINI_API_KEY'.
-- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (see [docs/permissions.md](permissions.md) for tool rules and per-ask switches); peerhub diag --plan before each launch; peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
+- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (see [docs/permissions.md](permissions.md) for tool rules and per-ask switches); peerhub diag --plan once per session; peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
   - Missing tool or key: install the CLI from its official page and sign in, or set OPENAI_API_KEY or GEMINI_API_KEY in PeerHub's environment, then retry. Keep keys off the command line and out of files. See [README.md#what-each-peer-needs](../README.md#what-each-peer-needs).
 - Issue: #385, #518
 

@@ -11,6 +11,7 @@ REPO = Path(__file__).resolve().parents[3]
 def test_role_index_paths_exist_and_reviewer_sections_are_present() -> None:
     agents = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     lane = agents[agents.index("## Lane rules"):]
+    assert "Keep secrets, credentials and personal data out of files, commits, issues and replies." in lane
     roles = re.findall(r"\]\((docs/roles/[a-z-]+\.md)\)", lane)
     assert roles == ["docs/roles/implementer.md", "docs/roles/reviewer.md"]
     for role in roles:
@@ -43,6 +44,9 @@ def test_collaboration_doc_has_routing_brief_sync_handoff_and_tiers() -> None:
     for needle in ("## Route by task class", "**Brief card**", "## Sync before work", "SCOPE: NONE | WRITE:",
                    "**Handoff**", "| T0 |", "| T1 |", "| T2 |", "| T3 |", "--expect-paths", "mark if unusable:"):
         assert needle in doc, needle
+    assert "Each verdict is at most 1.5 KB" in doc
+    assert "Writable peers put it in a separate\n`VERDICT.md` file." in doc
+    assert "A read-only peer's reply is its verdict." in doc
 
 
 def test_collaboration_lesson_routes_every_task_class() -> None:
