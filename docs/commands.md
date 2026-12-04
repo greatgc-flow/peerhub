@@ -94,6 +94,7 @@ Refresh only the stale pool that would change your decision. Use the refresh com
 |---|---|
 | `monitor` | Watch the dashboard or read one frame with `--snapshot`. See the [monitor guide](monitor.md). |
 | `monitor open` | Read a stored prompt with the short ID from RUNNING, e.g. `peerhub monitor open ID`. |
+| `monitor inspect-efficiency` | Read context evidence for a lead or retained peer session. Pass the actor ref from `monitor --expand`. Add `--json` for structured detail. |
 | `monitor repair` | Release dead leases and rebuild monitor projections from durable evidence. |
 | `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. The store needs a readable generation marker and confirmed process cleanup. Claim expiry alone does not prove cleanup. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. |
 

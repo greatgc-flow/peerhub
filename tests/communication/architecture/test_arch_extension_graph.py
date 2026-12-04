@@ -35,7 +35,7 @@ ALLOWED: dict[str, set[str]] = {
     "delivery_projections": {"session_receipts", "usage_normalization"},
     "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},
     "session_receipts": {"usage_normalization"},
-    "monitor_read_model": {"adapters", "billing_port", "monitor_activity", "monitor_alerts", "monitor_queries", "monitor_quota",
+    "monitor_read_model": {"adapters", "ask_budgets", "billing_port", "monitor_activity", "monitor_alerts", "monitor_queries", "monitor_quota",
                            "monitor_sessions", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
     "monitor_activity": {"adapters", "caller", "diag_running", "liveness", "monitor_queries", "monitor_sessions",
                          "monitor_values"},

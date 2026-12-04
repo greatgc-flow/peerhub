@@ -317,12 +317,16 @@ def session_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
         "h.last_seen,h.created_at,h.tombstoned_at,COALESCE(s.binding_json, h.binding) AS binding_json,"
-        "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,"
+        "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,e.delivery_id,"
         "(SELECT COUNT(*) FROM bridge_session_history) AS total_sessions "
         "FROM (SELECT rowid,session_handle,stream_id,peer_id,session_generation,runtime_kind,binding,state,resumable,last_seen,created_at,tombstoned_at "
         "FROM bridge_session_history ORDER BY rowid DESC LIMIT 101) h "
         "LEFT JOIN bridge_session_monitor_stats s ON s.session_handle=h.session_handle "
         "LEFT JOIN bridge_evidence e ON e.seq=s.latest_telemetry_seq AND e.kind='session_telemetry' "
+        "AND e.stream_id=h.stream_id AND e.peer_id=h.peer_id "
+        "AND EXISTS (SELECT 1 FROM bridge_deliveries d WHERE d.delivery_id=e.delivery_id "
+        "AND d.session_handle=h.session_handle AND d.session_generation=h.session_generation "
+        "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty) "
         "ORDER BY h.rowid DESC"
     ).fetchall()
 

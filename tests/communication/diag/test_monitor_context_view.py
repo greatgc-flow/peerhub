@@ -82,25 +82,25 @@ def test_the_compact_frame_is_unchanged_by_an_estimate(frame, view):
 
 
 # ---- the sessions, context and peers sections of --expand ------------------------------------------------------------
-def test_the_sessions_section_shows_the_estimate_as_its_last_field(frame):
+def test_the_sessions_section_shows_the_estimate_with_its_meter(frame):
     with_sessions(frame, session(DONE, estimated(), generation=2), session("peer:ag:x", UNKNOWN, peer="ag"))
     block = part(expanded(frame, width=160), "-- SESSIONS [", ("-- ",))
     cc_row, ag_row = (next(line for line in block if line.lstrip().startswith(peer + " ")) for peer in ("cc", "ag"))
-    assert cc_row.endswith("| resumable | ctx 2% est, 3m ago") and "gen 2" in cc_row
-    assert ag_row.endswith("| resumable") and "ctx" not in ag_row
+    assert "ctx ..... 2% est, 3m ago | gen 2 | turns 1" in cc_row and cc_row.endswith("| resumable")
+    assert "ctx ?" in ag_row and ag_row.endswith("| resumable")
 
 
-def test_a_narrow_sessions_section_drops_the_estimate_whole_and_says_so(frame):
+def test_a_narrow_sessions_section_prioritizes_the_whole_estimate(frame):
     with_sessions(frame, session(DONE, estimated()))
     block = part(expanded(frame, width=60), "-- SESSIONS [", ("-- ",))
-    assert not any("% est," in line for line in block)
-    assert "ctx" in " ".join(line for line in block if "omitted" in line.lower())
+    assert any("ctx ..... 2% est, 3m ago" in line for line in block)
+    assert "profile" in " ".join(line for line in block if "omitted" in line.lower())
 
 
 @pytest.mark.parametrize("at", [None, "yesterday", True, float("nan")])
 def test_an_estimate_without_a_time_says_so_in_the_sessions_section(frame, at):
     with_sessions(frame, session(DONE, estimated(at=at)))
-    assert any(line.endswith("| ctx 2% est, age ?") for line in part(expanded(frame, width=160), "-- SESSIONS [", ("-- ",)))
+    assert any("ctx ..... 2% est, age ?" in line for line in part(expanded(frame, width=160), "-- SESSIONS [", ("-- ",)))
 
 
 @pytest.mark.parametrize("context", [
@@ -117,7 +117,7 @@ def test_the_context_section_appears_for_an_estimate_and_never_calls_it_measured
     lines = expanded(frame)
     block = part(lines, "-- CONTEXT [", ("-- ",))
     row = next(line for line in block if line.lstrip().startswith("cc "))
-    assert row.strip().startswith("cc 2% est, 3m ago ") and row.endswith("| 20,113 of 1,000,000 tokens")
+    assert row.strip().startswith("cc ctx ..... 2% est, 3m ago ") and row.endswith("| 20,113 of 1,000,000 tokens")
     assert "MEASURED" not in " ".join(block) and "ESTIMATED" not in " ".join(block)
     assert any(line.strip() == "ag UNKNOWN | no_context_measurement" for line in block)
 
@@ -128,10 +128,10 @@ def test_the_context_section_stays_hidden_without_a_measured_or_estimated_sessio
     assert not any("CONTEXT [" in line for line in lines) and "no_context_measurement" not in " ".join(lines)
 
 
-def test_a_measured_context_row_is_unchanged(frame):
+def test_a_measured_context_row_has_a_meter(frame):
     with_sessions(frame, session(DONE, {"percent": 25.0, "state": "MEASURED", "reason": None}))
     block = part(expanded(frame), "-- CONTEXT [", ("-- ",))
-    assert any(line.strip().startswith("cc 25% ") and line.endswith("| MEASURED") for line in block)
+    assert any(line.strip().startswith("cc ctx #.... 25% ") and line.endswith("| MEASURED") for line in block)
     assert not any("% est," in line for line in block)
 
 
@@ -196,8 +196,8 @@ def test_a_real_cc_ask_shows_its_estimate_in_expand_from_the_store_to_the_frame(
     lines = expanded(payload, width=160)
     ended = part(lines, "RECENT ", ("LEADS ",))
     assert ended[0] == "RECENT 1 (0 running)" and "ctx 26k/1M 2% now" in ended[1]
-    assert any(line.endswith("| ctx 2% est, 3m ago") for line in part(lines, "-- SESSIONS [", ("-- ",)))
-    assert any(line.startswith("b 2% est, 3m ago ") and line.endswith("| 25,848 of 1,000,000 tokens")
+    assert any("ctx ..... 2% est, 3m ago" in line for line in part(lines, "-- SESSIONS [", ("-- ",)))
+    assert any(line.startswith("b ctx ..... 2% est, 3m ago ") and line.endswith("| 25,848 of 1,000,000 tokens")
                for line in part(lines, "-- CONTEXT [", ("-- ",)))
     assert any(line.endswith("-> context: 2% est, 3m ago") for line in part(lines, "-- PEERS [", ("-- ",)))
     compact = render_grouped_frame(deepcopy(payload), view="plain", unicode=False, width=100)

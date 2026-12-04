@@ -23,7 +23,8 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_legend import CONTEXT_ESTIMATE_LABEL, FRAME_DETAIL_ORDER, FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import quota_label, quota_rows
-from peerhub.cli.quota_format import format_left_percent, fraction_bar
+from peerhub.cli.monitor_leads_view import context_cell
+from peerhub.cli.quota_format import format_left_percent
 from peerhub.core.monitor_groups import GROUP_IDS
 from peerhub.extensions.monitor_sessions import context_estimate_age
 
@@ -115,6 +116,17 @@ def _estimate(context: dict[str, Any], now: float | None) -> str | None:
     age = context_estimate_age(finite_number(context.get("observed_at")), now)
     return f"{int(percent)}% {CONTEXT_ESTIMATE_LABEL}, " + (
         "age ?" if age is None else f"{compact_age(age)} ago")
+
+
+def _session_context(context: dict[str, Any], now: float | None, unicode: bool) -> str:
+    percent = finite_number(context.get("percent"))
+    estimate = _estimate(context, now)
+    if estimate and percent is not None:
+        age_label = estimate.split(" ", 1)[1]
+        return f"{context_cell(percent, None, unicode, meter=True)} {age_label}"
+    if context.get("state") == "MEASURED":
+        return context_cell(percent, context.get("last_input_tokens"), unicode, meter=True)
+    return "ctx ?"
 
 
 def billing_summary(peer: dict[str, Any]) -> str | None:
@@ -407,11 +419,12 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 effort = clean_text(binding.get("effort") or "effort unknown")
                 resume = "resumable" if session.get("resumable") else "not resumable"
                 handle = clean_text(session.get("handle") or "") if expand else ""
-                uses = f"uses {format_count(session.get('uses'))}" if expand else ""
-                estimate = _estimate(as_dict(as_dict(session.get("telemetry")).get("context")), now) if expand else None
+                uses = f"turns {format_count(session.get('uses'))}" if expand else ""
+                context = as_dict(as_dict(session.get("telemetry")).get("context"))
+                context_text = _session_context(context, now, unicode) if expand else ""
                 fields = [f"{peer_label(session)} {clean_text(session.get('state') or 'UNKNOWN')}", handle,
-                          f"gen {format_count(session.get('generation'))}", uses, f"{profile} / {model} ({effort})", resume,
-                          f"ctx {estimate}" if estimate else ""]
+                          context_text, f"gen {format_count(session.get('generation'))}",
+                          uses, f"{profile} / {model} ({effort})", resume]
                 if bounded and expand:
                     tokens, inputs, cached = _usage_values(as_dict(as_dict(session.get("telemetry")).get("usage")),
                                                            _input_excludes_cache(session))
@@ -423,7 +436,7 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
             # One field set for the whole table: drop trailing fields whole (peer+state and handle always stay).
             shown = visible_fields(field_rows, sep, width - 2, keep=2)
             rows.extend(sep.join(field for field in fields[:shown] if field) for fields in field_rows)
-            names = ["peer", "handle", "gen", "uses", "profile", "resumable", "ctx"]
+            names = ["peer", "handle", "ctx", "gen", "turns", "profile", "resumable"]
             if bounded and expand:
                 names.insert(2, "usage")
             if shown < len(names):
@@ -498,14 +511,25 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 percent = finite_number(context.get("percent"))
                 state = clean_text(context.get("state") or "UNKNOWN").upper()
                 estimate = _estimate(context, now)
-                cells = max(3, min(12, width // 12))
                 if estimate and percent is not None:  # #376 P2: an estimate with its age and its numbers, never MEASURED
-                    rows.append(f"{peer_label(session)} {estimate} {fraction_bar(percent / 100, cells, unicode)}{sep}"
+                    rows.append(f"{peer_label(session)} {_session_context(context, now, unicode)}{sep}"
                                 f"{format_count(context.get('occupancy_tokens'))} of {format_count(context.get('window_tokens'))} tokens")
+                elif state == "MEASURED" and context.get("last_input_tokens") is not None:
+                    age = context_estimate_age(finite_number(context.get("observed_at")), now)
+                    sample = f", {compact_age(age)} ago" if age is not None else ""
+                    rows.append(f"{peer_label(session)} {format_count(context.get('last_input_tokens'))} last-call input tokens"
+                                f"{sample}{sep}window unknown")
                 elif percent is not None and 0 <= percent <= 100 and state != "ESTIMATED":
-                    rows.append(f"{peer_label(session)} {percent:.0f}% {fraction_bar(percent / 100, cells, unicode)}{sep}{state}")
+                    rows.append(f"{peer_label(session)} {context_cell(percent, None, unicode, meter=True)}{sep}{state}")
                 else:
                     rows.append(f"{peer_label(session)} UNKNOWN{sep}{clean_text(context.get('reason') or 'context occupancy unreported')}")
+                ref = session.get("_efficiency_ref")
+                if expand and isinstance(ref, str) and len(ref) + len("inspect ") <= width:
+                    selector = f"inspect {ref}"
+                    if len(rows[-1]) + len(sep) + len(selector) <= width:
+                        rows[-1] += f"{sep}{selector}"
+                    else:
+                        rows.append(selector)
             if not expand and len(sessions) > 2:
                 rows.append(f"+{len(sessions) - 2} sessions not shown")
         else:

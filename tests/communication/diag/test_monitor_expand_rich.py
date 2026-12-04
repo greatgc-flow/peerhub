@@ -513,8 +513,8 @@ def test_leads_entries_list_every_lead_with_a_context_meter():
     rows = entries(block(screen, "leads"))
     assert [row.split()[0] for row in rows] == ["docs-site", "shop-4f", "notes", "ci-box"]  # the compact frame caps at 3
     assert rows[0].startswith(" docs-site · cc 1a2b3c4d · busy since 2026-11-14 23:16:29Z · active 12s ago · alive · pid 4242")
-    assert "model claude-fable-5-2 · ctx ■□□□□ 106,137 of 1,000,000 model max (10%) at 2026-11-14 23:45:08Z" in flat(rows[0])
-    assert "ctx ■■■■□ 106,137 of 1,000,000 model max (83%!) at 2026-11-14 23:45:08Z" in flat(rows[1])
+    assert "model claude-fable-5-2 · ctx ■□□□□ 10% (106,137 / 1,000,000 tokens) at 2026-11-14 23:45:08Z" in flat(rows[0])
+    assert "ctx ■■■■□ 83%! (106,137 / 1,000,000 tokens) at 2026-11-14 23:45:08Z" in flat(rows[1])
     assert "ctx ───── 106,137 (window unknown) at 2026-11-14 23:45:08Z" in flat(rows[2])
     assert rows[3] == " ci-box · ? 51c2a9f0 · no session (not a Claude Code lead) · running 1 · asks 24h 0 · last ask ?"
     for text in ("entry cli · claude 2.1.323 · started 2026-11-14 09:30Z", "running 1 · asks 24h 0 · last ask ?",
@@ -523,9 +523,9 @@ def test_leads_entries_list_every_lead_with_a_context_meter():
                  "said: The importer section is drafted; running the link check now."):
         assert text.replace(" · ", " ") in flat(rows[0]).replace(" · ", " "), text  # a line may end between two fields
     assert all(line.startswith("   ") for row in rows for line in row.splitlines()[1:])
-    assert f"ctx \x1b[{monitor_layout.RICH_SGR['bad']}m■■■■□\x1b[0m 106,137" in screen  # 80% or more
+    assert f"ctx \x1b[{monitor_layout.RICH_SGR['bad']}m■■■■□\x1b[0m 83%!" in screen  # 80% or more
     assert f"ctx \x1b[{monitor_layout.RICH_SGR['dim']}m─────\x1b[0m 106,137 (window unknown)" in screen  # no value: structure
-    assert "ctx ■□□□□ 106,137" in screen  # below the mark: not painted
+    assert "ctx ■□□□□ 10%" in screen  # below the mark: not painted
     session = payload["groups"]["activity"]["data"]["leads"][0]["session"]
     session["context_tokens"] = None  # a stored percent without a token count: shown like the compact cell
     assert "ctx ■□□□□ 10% at" in strip(expand(payload, width=120))
@@ -584,7 +584,7 @@ def test_the_ascii_fallback_keeps_the_layout_with_ascii_decoration(width):
     assert [row.split()[0] for row in entries(block(screen, "running"))] == [A["run"], A["gone"], "?", "!"]
     assert all(re.match(rf" {re.escape(A['dot'])} (ok|empty|unsure|error) ", row) for row in entries(block(screen, "recent")))
     if width == 100:
-        assert "ctx #.... 106,137 of 1,000,000 model max (10%)" in screen and "ctx ----- 106,137 (window unknown)" in screen
+        assert "ctx #.... 10% (106,137 / 1,000,000 tokens)" in screen and "ctx ----- 106,137 (window unknown)" in screen
         assert " gone: cc.fable activity-view | age 5m | high | a2" in lines
     assert f"{A['fast']} fast" in " ".join(block(screen, "capacity"))
     quota_head = next(line for line in block(screen, "capacity") if "PEER POOL" in line).split()

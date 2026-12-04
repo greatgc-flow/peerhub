@@ -168,17 +168,17 @@ def unknown_telemetry() -> dict[str, Any]:
 
 
 CONTEXT_SOURCE = "cc.stream.context"  # the receipt `source` of the one validated context reading (#376 P2)
-AG_CONTEXT_SOURCE = "ag.stream.last_call"  # ag: the last model call's input, no window (#524); not shown on the monitor
+AG_CONTEXT_SOURCE = "ag.stream.last_call"  # ag: the last model call's input, no window (#524)
 CONTEXT_TOKENS_MAX = 100_000_000
 
 
 def context_estimate(tokens: object, window: object) -> tuple[int, int, int] | None:
     """(tokens, window, percent) of a context reading, shared by the receipt writer and the monitor reader, else None.
 
-    Both are ints (not bool) with 0 < tokens <= window <= CONTEXT_TOKENS_MAX; percent = tokens * 100 // window. More
+    Both are ints (not bool), with a nonnegative count and positive window; percent = tokens * 100 // window. More
     tokens than the window means the window is not the one the ask ran with, so the reading is unknown."""
     if (isinstance(tokens, bool) or not isinstance(tokens, int) or isinstance(window, bool) or not isinstance(window, int)
-            or not 0 < tokens <= window <= CONTEXT_TOKENS_MAX):
+            or not (0 <= tokens <= window <= CONTEXT_TOKENS_MAX and window > 0)):
         return None
     return tokens, window, tokens * 100 // window
 
@@ -191,7 +191,7 @@ def _context_fields(context: object, provider_kind: str, now: float) -> dict[str
     raw = cast("dict[str, Any]", context) if isinstance(context, dict) else {}
     tokens: object = raw.get("tokens")
     if (provider_kind == "ag" and set(raw) == {"tokens"} and isinstance(tokens, int) and not isinstance(tokens, bool)
-            and 0 < tokens <= CONTEXT_TOKENS_MAX):
+            and 0 <= tokens <= CONTEXT_TOKENS_MAX):
         return dict(last_input_tokens=tokens, context_window=None, context_pct=None, source=AG_CONTEXT_SOURCE,
                     window_reported_at=None)
     estimate = (context_estimate(raw["tokens"], raw["window"])

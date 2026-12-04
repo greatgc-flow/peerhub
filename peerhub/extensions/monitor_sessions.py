@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Mapping, cast
 
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.monitor_queries import no_bridge_monitor_tables, session_rows
@@ -48,11 +48,13 @@ def context_estimate_age(observed_at: float | None, now: float | None) -> float 
     return None if observed_at is None or now is None else max(0.0, now - observed_at)
 
 
-def public_telemetry(raw: object, *, handle: str, generation: int, provider: str) -> dict[str, Any]:
+def public_telemetry(raw: object, *, handle: str, generation: int, provider: str,
+                     binding: Mapping[str, object] | None = None) -> dict[str, Any]:
     """Validate and redact one session receipt for monitor and session inspection."""
     detail = _safe_object(raw)
-    if (detail.get("schema_version") != 3 or detail.get("handle") != handle or
-            detail.get("generation") != generation or detail.get("provider_kind") != provider):
+    if (type(detail.get("schema_version")) is not int or detail["schema_version"] != 3
+            or detail.get("handle") != handle or type(detail.get("generation")) is not int
+            or detail["generation"] != generation or detail.get("provider_kind") != provider):
         return {"configured_model": None, "resolved_model": None, "observed_at": None,
                 "adapter_version": None, "provider_cli_version": None, "usage": None,
                 "context": {"occupancy_tokens": None, "window_tokens": None, "percent": None,
@@ -60,11 +62,15 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
                             "state": "UNKNOWN", "reason": "invalid_or_missing_receipt"}}
     def model(value: object) -> str | None:
         return value if isinstance(value, str) and SAFE_MODEL.fullmatch(value) else None
-    from peerhub.extensions.session_receipts import CONTEXT_SOURCE, context_estimate
+    from peerhub.extensions.session_receipts import AG_CONTEXT_SOURCE, CONTEXT_SOURCE, CONTEXT_TOKENS_MAX, context_estimate
     from peerhub.extensions.usage_normalization import validate_provider_usage
+    stored_binding = detail.get("configured_binding")
+    binding_matches = binding is None or (
+        isinstance(stored_binding, dict) and all(cast(dict[str, Any], stored_binding).get(key) == binding.get(key)
+                                                for key in ("profile", "model", "effort")))
     usage_raw: object = detail.get("usage")
     public_usage: dict[str, Any] | None = None
-    if isinstance(usage_raw, dict):
+    if binding_matches and isinstance(usage_raw, dict):
         usage = cast(dict[str, Any], usage_raw)
         candidate = {key: usage.get(key) for key in ("schema_version", "scope", "source", "reported", "normalized", "coverage")}
         checked = validate_provider_usage(candidate, provider)
@@ -72,22 +78,29 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
             public_usage = {key: usage.get(key) for key in ("schema_version", "scope", "attribution", "reported", "normalized", "coverage")}
     occupancy, window, pct = detail.get("last_input_tokens"), detail.get("context_window"), detail.get("context_pct")
     sample_at, window_at = detail.get("observed_at"), detail.get("window_reported_at")
-    # One validated source (#376 P2): the cc adapter's reading of the ask's own stream, an ESTIMATE of the occupancy at the
-    # end of that ask (`observed_at`). Every other source, provider or value that fails a check stays unknown.
     estimate = context_estimate(occupancy, window) if provider == "cc" and detail.get("source") == CONTEXT_SOURCE else None
-    valid_context = (estimate is not None and finite_number(pct, overflow_is_missing=True) == estimate[2]
-                     and finite_number(sample_at, overflow_is_missing=True) is not None and finite_number(window_at, overflow_is_missing=True) is not None)
+    sample_time = finite_number(sample_at, overflow_is_missing=True)
+    window_time = finite_number(window_at, overflow_is_missing=True)
+    eligible = binding_matches and sample_time is not None and sample_time >= 0
+    estimated = (eligible and estimate is not None and finite_number(pct, overflow_is_missing=True) == estimate[2]
+                 and window_time is not None and window_time >= 0)
+    last_call = (eligible and binding is not None and provider == "ag" and detail.get("source") == AG_CONTEXT_SOURCE
+                 and type(occupancy) is int and 0 <= occupancy <= CONTEXT_TOKENS_MAX
+                 and window is None and pct is None and window_at is None)
+    valid_context = estimated or last_call
     has_context = any(detail.get(key) is not None for key in
                       ("last_input_tokens", "context_window", "context_pct", "context_sample"))
-    tokens, size, _ = estimate if estimate is not None and valid_context else (None, None, None)
+    tokens, size, _ = estimate if estimate is not None and estimated else (None, None, None)
     # Validate the stored v3 receipt against its legacy integer percentage, but expose the full ratio.
     percent = tokens * 100 / size if tokens is not None and size is not None else None
     context = {"occupancy_tokens": tokens, "window_tokens": size, "percent": percent,
                "source": model(detail.get("source")),
                "observed_at": sample_at if valid_context else None,
                "window_reported_at": window_at if valid_context else None,
-               "state": "ESTIMATED" if valid_context else "UNKNOWN",
+               "state": "ESTIMATED" if estimated else "MEASURED" if last_call else "UNKNOWN",
                "reason": None if valid_context else "unvalidated_context_source" if has_context else "no_context_measurement"}
+    if last_call:
+        context["last_input_tokens"] = occupancy
     return {"configured_model": model(detail.get("configured_model")), "resolved_model": model(detail.get("resolved_model")),
             "adapter_version": public_binding_value(detail.get("adapter_version")),
             "provider_cli_version": public_binding_value(detail.get("provider_cli_version")),
@@ -96,7 +109,8 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
 
 
 def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dict[str, Any],
-                        errors: dict[str, str], db_path: str, workspace: str | Path | None
+                        errors: dict[str, str], db_path: str, workspace: str | Path | None,
+                        *, receipt_deliveries: dict[str, str] | None = None,
                         ) -> tuple[list[dict[str, Any]], bool]:
     """Read one bounded sample for the session, usage, context and runtime groups."""
     sessions: list[dict[str, Any]] = []
@@ -110,8 +124,11 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
             sessions_total = int(rows[0]["total_sessions"])
         for row in rows[:100]:
             binding = _safe_object(row["binding_json"])
+            if receipt_deliveries is not None and isinstance(row["delivery_id"], str):
+                receipt_deliveries[str(row["session_handle"])] = row["delivery_id"]
             telemetry = public_telemetry(row["detail"], handle=str(row["session_handle"]),
-                                         generation=int(row["session_generation"]), provider=str(row["runtime_kind"]))
+                                         generation=int(row["session_generation"]), provider=str(row["runtime_kind"]),
+                                         binding=binding)
             rc, fc = row["reuse_count"], row["fresh_count"]
             exec_mode = ("reused" if rc and rc > 0 else "fresh" if fc and fc > 0 else None)
             sessions.append({"handle": str(row["session_handle"]), "stream_id": str(row["stream_id"]),

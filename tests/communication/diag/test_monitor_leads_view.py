@@ -67,11 +67,11 @@ def test_leads_come_after_recent_and_running_with_the_column_order(frame):
     assert heads == ["RUNNING", "RECENT", "LEADS"]
     block = leads_block(lines)
     assert block[0] == "LEADS 1 entry | 1 session found"
-    assert block[1].split() == ["docs-site", "busy", "12s", "ctx", "10%", "0", "run", "fable-5-2", *TITLE.split()]
+    assert block[1].split() == ["docs-site", "busy", "12s", "ctx", "#....", "10%", "0", "run", "fable-5-2", *TITLE.split()]
 
 
 @pytest.mark.parametrize(("over", "cell"), [
-    ({"context_pct": 11}, "ctx 11%"), ({"context_pct": 83}, "ctx 83%!"), ({"context_pct": 80}, "ctx 80%!"),
+    ({"context_pct": 11}, "ctx #.... 11%"), ({"context_pct": 83}, "ctx ####. 83%!"), ({"context_pct": 80}, "ctx ####. 80%!"),
     ({"context_pct": None, "context_window": None}, "ctx 106k"),
     ({"context_pct": None, "context_window": None, "context_tokens": None}, "ctx ?"),
 ])
@@ -152,7 +152,7 @@ def test_a_long_label_is_cut_to_sixteen_characters(frame):
 
 def test_a_long_model_is_cut_and_loses_its_claude_prefix(frame):
     with_leads(frame, [lead("x", session=sess(model="claude-" + "m" * 30))])
-    assert leads_block(screen(frame))[1].split()[7] == "m" * 15 + "~"
+    assert leads_block(screen(frame))[1].split()[8] == "m" * 15 + "~"
 
 
 def test_at_40_columns_ctx_survives_and_run_model_and_title_drop(frame):
@@ -172,7 +172,7 @@ def test_widths_100_and_60(frame, width):
 
 def test_the_title_column_is_absent_with_text_off(frame):
     with_leads(frame, [lead("docs-site", session=sess(title=None, name=None))])
-    assert leads_block(screen(frame))[1].split() == ["docs-site", "busy", "12s", "ctx", "10%", "0", "run", "fable-5-2"]
+    assert leads_block(screen(frame))[1].split() == ["docs-site", "busy", "12s", "ctx", "#....", "10%", "0", "run", "fable-5-2"]
 
 
 def test_the_ascii_view(frame):
@@ -334,7 +334,7 @@ def test_expand_prints_every_field_of_a_lead_session(frame):
     i = lines.index("LEADS 1 entry | 1 session found")
     assert lines[i + 1] == ("docs-site | cc 1a2b3c4d | busy since 2026-11-14 23:16:29Z | active 12s ago | alive | pid 4242"
                             " | entry cli | claude 2.1.323 | started 2026-11-14 09:30Z")
-    assert lines[i + 2] == ("model claude-fable-5-2 | ctx 106,137 of 1,000,000 model max (11%) at 2026-11-14 23:45:08Z"
+    assert lines[i + 2] == ("model claude-fable-5-2 | ctx #.... 11% (106,137 / 1,000,000 tokens) at 2026-11-14 23:45:08Z"
                             " | running 0 | asks 24h 3 | last ask 2026-11-14 19:16:02Z")
     assert lines[i + 3] == "name docs-site-5a | cwd D:/work/docs-site"
     assert lines[i + 4:i + 7] == [f"title: {TITLE}", "prompt: Add the section about the importer",
@@ -351,13 +351,13 @@ def test_expand_since_and_at_carry_the_date(frame):
     # A-4: a state that began the day before must not read like a time of today
     with_leads(frame, [lead("docs-site", session=sess(state_since=NOW - 13 * 3600 - 86_400, context_at=NOW - 86_400))])
     flat = " ".join(expanded(frame))
-    assert "busy since 2026-11-13 10:46:40Z" in flat and "model max (10%) at 2026-11-13 23:46:40Z" in flat
+    assert "busy since 2026-11-13 10:46:40Z" in flat and "ctx #.... 10% (106,137 / 1,000,000 tokens) at 2026-11-13 23:46:40Z" in flat
 
 
 def test_expand_unknown_since_and_at_stay_a_question_mark(frame):
     with_leads(frame, [lead("docs-site", session=sess(state_since=None, context_at=None))])
     flat = " ".join(expanded(frame))
-    assert "busy since ? |" in flat and "model max (10%) at ? |" in flat
+    assert "busy since ? |" in flat and "ctx #.... 10% (106,137 / 1,000,000 tokens) at ? |" in flat
 
 
 def test_expand_with_text_off_has_no_name_title_prompt_or_said(frame):
@@ -449,8 +449,8 @@ def test_the_view_marks_leads_at_the_read_model_threshold(frame):
     with_leads(frame, [lead("below", session=sess(context_pct=threshold - 1)),
                        lead("at", session=sess(context_pct=threshold))])
     _, below, at = leads_block(screen(frame))
-    assert f"ctx {threshold - 1}% " in below
-    assert f"ctx {threshold}%!" in at
+    assert f"ctx ####. {threshold - 1}% " in below
+    assert f"ctx ####. {threshold}%!" in at
 
 
 def test_the_legend_names_the_leads_columns():

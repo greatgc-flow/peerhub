@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from functools import lru_cache
+from functools import lru_cache, partial
 from importlib import resources
 import json
 import math
@@ -82,6 +82,9 @@ def register_monitor_parser(subparsers: Any) -> None:
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
     inspect.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    efficiency = actions.add_parser("inspect-efficiency", help="Read context evidence for an actor shown in --expand")
+    efficiency.add_argument("actor_ref", help="Opaque actor reference shown after inspect in --expand")
+    efficiency.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     repair = actions.add_parser("repair", help="Release dead asks and rebuild monitor projections from durable evidence")
     repair.add_argument("--chunk-size", type=int, default=500, help="Bounded delivery read chunk (1-5000)")
     repair.add_argument("--json", action="store_true")
@@ -276,7 +279,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         try:
             with storage_errors():
                 return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
-                                            lead_reader=_lead_reader)
+                                            lead_reader=partial(_lead_reader, context_evidence=not args.json),
+                                            efficiency=expand and not args.json)
         except SchemaVersionError:
             return {"schema_version": "2.0", "status": "FAILED", "groups": {},
                     "errors": {"schema": "SchemaVersionError"}}
@@ -493,7 +497,8 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     try:
         with storage_errors():
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
-                                           lead_reader=_lead_reader)
+                                           lead_reader=partial(_lead_reader, context_evidence=not args.json),
+                                           efficiency=expand and not args.json)
     except SchemaVersionError:
         payload = {"schema_version": "2.0", "status": "FAILED", "selected_groups": selected,
                    "errors": {"schema": "SchemaVersionError"}}
@@ -568,7 +573,71 @@ def run_monitor_repair(args: argparse.Namespace) -> int:
     return 0
 
 
+def _inspect_efficiency(args: argparse.Namespace) -> int:
+    from peerhub.cli.monitor_layout import as_dict, timestamp_text
+    from peerhub.cli.store_select import report_missing_store
+    from peerhub.core.schema_version import SchemaVersionError
+    from peerhub.core.store import storage_errors
+    from peerhub.extensions.monitor_read_model import EFFICIENCY_REF, render_monitor_frame, resolve_efficiency_ref
+
+    if report_missing_store(args.db, json_output=args.json, selected=args.db_source in ("explicit", "env"), source=args.db_source):
+        return 5
+    match = EFFICIENCY_REF.fullmatch(args.actor_ref)
+    result: dict[str, Any] = {"version": 1, "status": "UNAVAILABLE", "reason": "invalid_ref"}
+    code = 1
+    if match is not None:
+        kind = match[1].lower()
+        group = "activity" if kind == "lead" else "context"
+        try:
+            with storage_errors():
+                frame = render_monitor_frame(args.db, [group], lead_reader=_lead_reader, efficiency=True,
+                                             inspect_ref=args.actor_ref)
+        except SchemaVersionError:
+            frame = {"_efficiency": {"reason": "unsupported_schema"}}
+            code = 6
+        evidence: dict[str, Any] = frame["_efficiency"]
+        if kind in evidence:
+            result = resolve_efficiency_ref(args.actor_ref, evidence[kind])
+            code = 0 if result["status"] == "OK" else 1
+        else:
+            result["reason"] = evidence.get("reason", f"{group}_unavailable")
+    if result["status"] != "OK":
+        result["outcome"] = "schema_version_error" if code == 6 else "monitor_efficiency_unavailable"
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
+    elif result["status"] == "OK":
+        actor = result["actor"]
+        context = actor["context"]
+        tokens, window, percent = (context.get(key) for key in ("tokens", "window", "percent"))
+        token_text = f"{tokens:,}" if type(tokens) is int else "?"
+        window_text = f" of {window:,}" if type(window) is int else ""
+        print(f"{actor['ref']}  as of {timestamp_text(actor['as_of'])}")
+        print(f"CONTEXT  {token_text}{window_text} input tokens")
+        if percent is not None and type(tokens) is int and type(window) is int:
+            print(f"{int(percent)}% used  {max(window - tokens, 0):,} input headroom")
+        basis = str(context.get("basis", "unknown")).replace("_", " ")
+        print(f"{basis}  {context.get('source') or 'unknown'}  at {timestamp_text(context.get('at'))}")
+        if context.get("reason"):
+            print(str(context["reason"]).replace("_", " "))
+        if binding := as_dict(actor.get("binding")):
+            print(f"MODEL  configured {binding.get('model') or '?'}  resolved {actor.get('resolved_model') or '?'}")
+            print(f"SESSION  generation {actor['generation']}  last seen {timestamp_text(actor['last_seen'])}")
+        if actor.get("turns") is not None:
+            print(f"TURNS  {actor['turns']:,} retained uses")
+        if last_ask := as_dict(actor.get("last_ask")):
+            inputs, outputs = last_ask.get("input_tokens"), last_ask.get("output_tokens")
+            counts = [f"{value:,}" if type(value) is int else "?" for value in (inputs, outputs)]
+            print(f"LAST ASK  {counts[0]} input tokens  {counts[1]} output tokens")
+        if actor.get("growth_per_call") is not None:
+            print(f"GROWTH  {actor['growth_per_call']:+,g} tokens/call over {actor['growth_intervals']} intervals")
+    else:
+        error_line(result["outcome"], f"Efficiency inspection unavailable ({result['reason']}).")
+    return code
+
+
 def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if args.monitor_action == "inspect-efficiency":
+        return _inspect_efficiency(args)
     if args.monitor_action == "abandon":
         from peerhub.cli.store_select import report_missing_store
         from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
