@@ -321,9 +321,10 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         position = result.get("response_position")
         failure = facts["class"]
         if failure == "failed":
-            error = result.get("error")
-            code = error.get("code") if isinstance(error, dict) else None
-            failure = result.get("reason") or code or failure
+            error: object = result.get("error")
+            code: object = cast("dict[str, object]", error).get("code") if isinstance(error, dict) else None
+            reason: object = result.get("reason")
+            failure = str(reason or code or failure)
         detail = f"class={value(failure)}"
         if rc == 0 and stream:
             detail = f"reply={value(stream)}@{position}" if type(position) is int and position > 0 else f"stream={value(stream)}"
