@@ -8,9 +8,6 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-- Keep quotas at the top of monitor and show lead and session context meters, observed growth, retained turns, and read-only actor detail with `monitor inspect-efficiency` (#557).
-- Preserve the monitor session sample on older stores and use the same lead reader for snapshots and watch (#608).
-
 ## [0.30.5] - 2026-12-03
 
 ### Release path
@@ -39,6 +36,8 @@ they do not claim new validation or publication evidence.
 
 ### Token and context efficiency
 
+- Keep quotas at the top of monitor and show lead and session context meters, observed growth, retained turns, and read-only actor detail with `monitor inspect-efficiency` (#557).
+- Preserve the monitor session sample on older stores and use the same lead reader for snapshots and watch (#608).
 - Add `diag --plan --brief` for usable pool rows and a blocked-pool line.
 - Default ask and batch execution to one line per job with a stored reply locator or failure class. The ask summary includes observed `--expect-paths` breach counts. Use `--verbose` for the detailed text output.
 - Add the orchestrator self-check to the offline guide and setup, with packaged settings facts and version-aware lesson discovery (#574).
