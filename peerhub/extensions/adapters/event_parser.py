@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from collections import deque
 from typing import Any, cast
 
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
-from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES
+from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES, cc_main_event, cx_event_ids
+from peerhub.extensions.runtime_contract import unique_json_object
 
 MAX_EVENT_BYTES = 262_144  # 256 KB
+MAX_OPEN_REPLY_ITEMS = 64
+_CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
+                            "collab_tool_call", "dynamic_tool_call"})
 
 
 class IncrementalEventParser:
@@ -30,6 +35,8 @@ class IncrementalEventParser:
         self.oversized_count = 0
         self.truncated = False
         self.parser_failed = False
+        self._answer_gap = False
+        self._closed = False
 
         # cc state (bounded)
         self.cc_results: deque[dict[str, Any]] = deque(maxlen=10)
@@ -40,21 +47,28 @@ class IncrementalEventParser:
 
         # cx state (bounded)
         self.cx_candidate_thread_id: str | None = None
-        self._cx_observed_thread_id: str | None = None
+        self._cx_scope: dict[str, str] = {}
         self._cx_thread_conflict = False
         self._cx_oversized_unresolved = False
         self._cx_agent_messages_head: list[str] = []
         self._cx_agent_messages_tail: deque[str] = deque()
         self._cx_head_bytes: int = 0
         self._cx_tail_bytes: int = 0
+        self._cx_agent_evicted = False
         self.cx_turn_completed: dict[str, Any] | None = None
         self._cx_has_completed_item = False
+        self._cx_saw_progress = False
         self._cx_latest_activity_has_turn_completed = False
+        self._cx_turn_started = False
+        self._cx_open_reply_items: set[str] = set()
+        self._cx_phases: dict[str, str] = {}
+        self._cx_completions: dict[str, tuple[str, bytes]] = {}
         self._cx_final_messages_head: list[str] = []
         self._cx_final_messages_tail: deque[str] = deque()
         self._cx_final_head_bytes: int = 0
         self._cx_final_tail_bytes: int = 0
         self._cx_final_tail_started = False
+        self._cx_final_evicted = False
         self.cx_errors: deque[str] = deque(maxlen=10)
         self._cx_tail_started = False
 
@@ -73,6 +87,7 @@ class IncrementalEventParser:
         self.refusal_evidence_incomplete = False
         self.terminal_error_summary: str | None = None
         self.has_success = False
+        self.turn_attribution_lost = False
         self.saw_stdout = False
 
     @property
@@ -90,6 +105,19 @@ class IncrementalEventParser:
     @property
     def ag_invalid_top_level(self) -> bool:
         return self._ag_invalid_top_level
+
+    @property
+    def answer_loss(self) -> bool:
+        """Whether the selected reply may have lost fragments during capture."""
+        evicted = self._cx_final_evicted if self._cx_has_final_reply else self._cx_agent_evicted
+        progress_only = self._cx_saw_progress and not (self._cx_has_final_reply or self.cx_agent_messages)
+        return bool(not self._closed or self.parser_failed or self._answer_gap or self._ag_invalid_top_level
+                    or self._cc_oversized_unresolved or self._cc_session_id_conflict or evicted or progress_only or self._cx_thread_conflict
+                    or self._cx_open_reply_items or self._ag_conv_conflict or self.turn_attribution_lost)
+
+    @property
+    def _cx_has_final_reply(self) -> bool:
+        return bool(self._cx_final_messages_head or self._cx_final_tail_started)
 
     def _add_cx_agent_message(self, text: str) -> None:
         text_bytes = max(1, len(text.encode("utf-8", "replace")))
@@ -113,6 +141,9 @@ class IncrementalEventParser:
                 while self._cx_tail_bytes > tail_limit and len(self._cx_agent_messages_tail) > 1:
                     popped = self._cx_agent_messages_tail.popleft()
                     self._cx_tail_bytes -= max(1, len(popped.encode("utf-8", "replace")))
+                    self._cx_agent_evicted = True
+            else:
+                self._cx_agent_evicted = True
 
     @property
     def cx_final_messages(self) -> list[str]:
@@ -140,12 +171,16 @@ class IncrementalEventParser:
                 while self._cx_final_tail_bytes > tail_limit and len(self._cx_final_messages_tail) > 1:
                     popped = self._cx_final_messages_tail.popleft()
                     self._cx_final_tail_bytes -= max(1, len(popped.encode("utf-8", "replace")))
+                    self._cx_final_evicted = True
+            else:
+                self._cx_final_evicted = True
 
     def _note_oversized(self) -> None:
         self.oversized_count += 1
         if self.kind == "cx":
-            # A discarded record could be an answer, failure, or newer activity.
-            # Only a subsequent intact answer AND turn completion can supersede it.
+            # An intact suffix can recover diagnostic text, but cannot repair a gap
+            # in the selected multi-fragment answer.
+            self._answer_gap = True
             self._cx_oversized_unresolved = True
             self._cx_latest_activity_has_turn_completed = False
             self.cx_turn_completed = None
@@ -168,8 +203,10 @@ class IncrementalEventParser:
             self._ag_invalid_top_level = True
             return
         try:
-            obj, end_idx = json.JSONDecoder().raw_decode(text, idx=start_idx)
-        except json.JSONDecodeError:
+            obj, end_idx = json.JSONDecoder(object_pairs_hook=unique_json_object).raw_decode(text, idx=start_idx)
+        except json.JSONDecodeError as exc:
+            if exc.msg == "duplicate_json_key":
+                self._ag_invalid_top_level = True
             return
         if not isinstance(obj, dict):
             self._ag_invalid_top_level = True
@@ -188,6 +225,9 @@ class IncrementalEventParser:
         self._handle_event(event)
 
     def feed(self, chunk: bytes) -> None:
+        if self._closed and chunk:
+            self._answer_gap = True
+            self._closed = False
         try:
             self._feed_chunk(chunk)
         except Exception:
@@ -254,6 +294,9 @@ class IncrementalEventParser:
                     self.pending.extend(part)
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self.parser_failed:
             return
         if self.kind == "ag":
@@ -271,19 +314,26 @@ class IncrementalEventParser:
             self._handle_line(line)
 
     def _handle_line(self, line_bytes: bytes) -> None:
-        line = line_bytes.decode("utf-8", "replace").strip()
+        try:
+            line = line_bytes.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            self._answer_gap = True
+            line = line_bytes.decode("utf-8", "replace").strip()
         if not line:
             return
         if not line.startswith("{"):
             self.refusal_evidence_incomplete = True
+            self._answer_gap = True
             return
         try:
-            v: object = json.loads(line)
+            v: object = json.loads(line, object_pairs_hook=unique_json_object)
         except ValueError:
             self.refusal_evidence_incomplete = True
+            self._answer_gap = True
             return
         if not isinstance(v, dict):
             self.refusal_evidence_incomplete = True
+            self._answer_gap = True
             return
         event = cast("dict[str, Any]", v)
         self._handle_event(event)
@@ -292,11 +342,18 @@ class IncrementalEventParser:
         if self._spec is not None and self._spec.requests_background_task(event):
             self.background_task = True
         if self.kind == "cc":
+            event_type = event.get("type")
+            if not cc_main_event(event):
+                self.has_tool_calls = True
+                return
+            if self.cc_results and (event_type in ("assistant", "user", "error", "stream_event")
+                                    or (event_type == "system" and event.get("subtype") == "init")):
+                self.turn_attribution_lost = True
             if event.get("type") not in CC_EVENT_TYPES:
                 self.refusal_evidence_incomplete = True
             if event.get("type") in ("tool_use", "tool_result"):
                 self.has_tool_calls = True
-            if event.get("parent_tool_use_id") or event.get("tool_use_result"):
+            if event.get("tool_use_result"):
                 self.has_tool_calls = True
             message = event.get("message")
             if event.get("type") in ("assistant", "user") and not isinstance(message, dict):
@@ -336,10 +393,14 @@ class IncrementalEventParser:
                     elif partial.get("type") not in ("message_start", "message_delta", "message_stop", "content_block_stop"):
                         self.refusal_evidence_incomplete = True
             if event.get("type") == "result":
+                if self.cc_results:
+                    self.turn_attribution_lost = True
                 self._cc_oversized_unresolved = False
                 self.cc_results.append(event)
-                if event.get("is_error") is False and event.get("subtype", "success") == "success":
-                    self.has_success = True
+                if event.get("stop_reason") in ("max_tokens", "max_output_tokens", "model_context_window_exceeded", "refusal"):
+                    self._answer_gap = True
+                self.has_success = event.get("is_error") is False and event.get("subtype", "success") == "success"
+                if self.has_success:
                     self.cc_candidate_session_id = common.session_id(event.get("session_id"))
             if event.get("type") in ("error", "result") and (event.get("is_error") is True or event.get("type") == "error"):
                 err_obj = cast("dict[str, Any]", event.get("error")) if isinstance(event.get("error"), dict) else {}
@@ -368,29 +429,38 @@ class IncrementalEventParser:
                     self._cc_session_id_conflict = True
         elif self.kind == "cx":
             ev_type = event.get("type")
+            for field in ("thread_id", "turn_id"):
+                for value in cx_event_ids(event, field):
+                    identity = common.session_id(value)
+                    if identity is None or self._cx_scope.setdefault(field, identity) != identity:
+                        self._cx_thread_conflict = True
+                        self.turn_attribution_lost = True
             if ev_type in ("turn.started", "item.started", "item.updated", "item.completed"):
+                if self._cx_latest_activity_has_turn_completed or (ev_type == "turn.started" and self._cx_turn_started):
+                    self.turn_attribution_lost = True
+                self._cx_turn_started = True
                 self._cx_latest_activity_has_turn_completed = False
                 self.cx_turn_completed = None
             if ev_type not in ("thread.started", "turn.started", "turn.completed", "turn.failed", "error",
                                "item.started", "item.updated", "item.completed"):
                 self.refusal_evidence_incomplete = True
+                self._answer_gap = True
             if ev_type in ("item.started", "item.updated", "item.completed"):
                 item = event.get("item")
-                if not isinstance(item, dict):
+                item_type = cast("dict[str, Any]", item).get("type") if isinstance(item, dict) else None
+                if not isinstance(item_type, str):
                     self.refusal_evidence_incomplete = True
-                elif cast("dict[str, Any]", item).get("type") not in ("agent_message", "reasoning", "error"):
+                    self._answer_gap = True
+                elif item_type not in ("agent_message", "reasoning", "error"):
                     # Unknown future items cannot establish absence of execution.
                     self.has_tool_calls = True
-            if "thread_id" in event:
-                tid = common.session_id(event.get("thread_id"))
-                if tid is not None:
-                    if self._cx_observed_thread_id is None:
-                        self._cx_observed_thread_id = tid
-                    elif self._cx_observed_thread_id != tid:
-                        self._cx_thread_conflict = True
-                else:
-                    self._cx_thread_conflict = True
+                    if item_type not in _CX_TOOL_ITEMS:
+                        self._answer_gap = True
+                elif item_type == "agent_message":
+                    self._cx_reply_item(cast(dict[str, Any], item), ev_type == "item.completed")
             if ev_type == "thread.started":
+                if self._cx_turn_started or self.cx_candidate_thread_id is not None:
+                    self.turn_attribution_lost = True
                 self.cx_candidate_thread_id = common.session_id(event.get("thread_id"))
             elif ev_type in ("turn.failed", "error"):
                 msg = event.get("message")
@@ -408,19 +478,11 @@ class IncrementalEventParser:
                     if r is not None and not self.has_tool_calls and not self.refusal_event:
                         self.refusal_event = r
             elif ev_type == "item.completed":
-                item = event.get("item")
-                if isinstance(item, dict):
-                    self._cx_has_completed_item = True
-                    item_dict = cast("dict[str, Any]", item)
-                    if item_dict.get("type") == "agent_message" and isinstance(item_dict.get("text"), str):
-                        text_val = cast(str, item_dict["text"])
-                        if item_dict.get("phase") != "commentary":
-                            self._cx_oversized_unresolved = False
-                        self._add_cx_agent_message(text_val)
-                        if item_dict.get("phase") == "final":
-                            self._add_cx_final_message(text_val)
+                self._cx_has_completed_item |= isinstance(event.get("item"), dict)
             elif ev_type == "turn.completed":
-                self.has_success = True
+                if self._cx_latest_activity_has_turn_completed:
+                    self.turn_attribution_lost = True
+                self.has_success = not self._cx_thread_conflict
                 self.cx_turn_completed = event
                 self._cx_latest_activity_has_turn_completed = True
         elif self.kind == "ag":
@@ -450,6 +512,54 @@ class IncrementalEventParser:
                 if isinstance(err_val, str) and err_val.strip():
                     self.terminal_error_summary = err_val.strip()
 
+    def _cx_reply_item(self, item: dict[str, Any], completed: bool) -> None:
+        phase = common.reply_phase(item.get("phase"))
+        item_id = common.session_id(item.get("id"))
+        if phase == "unknown" or (item_id is None and item.get("id") is not None):
+            self._answer_gap = True
+            return
+        if item_id is not None:
+            prior = self._cx_phases.get(item_id)
+            if prior is None and len(self._cx_phases) >= MAX_OPEN_REPLY_ITEMS:
+                self._answer_gap = True
+                return
+            explicit = item.get("phase")
+            if prior not in (None, "") and explicit is not None and explicit != prior:
+                self._answer_gap = True
+                return
+            if explicit is None and prior:
+                phase = common.reply_phase(prior)
+            self._cx_phases[item_id] = str(explicit) if explicit is not None else (prior or "")
+            if completed or phase == "progress":
+                self._cx_open_reply_items.discard(item_id)
+            else:
+                if item_id in self._cx_completions:
+                    self._answer_gap = True
+                self._cx_open_reply_items.add(item_id)
+        elif not completed and phase != "progress":
+            self._answer_gap = True
+        if phase == "progress":
+            self._cx_saw_progress = True
+        if not completed:
+            return
+        text = item.get("text")
+        if not isinstance(text, str):
+            self._answer_gap = True
+            return
+        if item_id is not None:
+            value = (phase, sha256(text.encode("utf-8", "surrogatepass")).digest())
+            previous = self._cx_completions.setdefault(item_id, value)
+            if previous is not value:
+                if previous != value:
+                    self._answer_gap = True
+                return
+        if phase != "progress":
+            self._cx_oversized_unresolved = False
+            if phase == "final":
+                self._add_cx_final_message(text)
+            else:
+                self._add_cx_agent_message(text)
+
     def parse(self) -> str:
         if self.parser_failed:
             raise ValueError("parser failure encountered; outcome indeterminate")
@@ -471,17 +581,15 @@ class IncrementalEventParser:
                 raise ValueError("cc result is not text")
             return cast(str, r["result"])
         elif self.kind == "cx":
+            if self._cx_thread_conflict:
+                raise ValueError("cx output has conflicting thread or turn identity")
             if self.cx_errors:
                 raise ValueError(f"cx reported {self.cx_errors[-1]}")
             if not self._cx_latest_activity_has_turn_completed:
                 raise ValueError("cx output has no turn.completed after the latest activity (incomplete)")
-            if not self.cx_agent_messages:
-                if self._cx_has_completed_item:
-                    return ""
+            if not self._cx_has_completed_item:
                 raise ValueError("no agent_message in cx output")
-            if self.cx_final_messages:
-                return "\n".join(self.cx_final_messages)
-            return "\n".join(self.cx_agent_messages)
+            return common.join_reply_fragments(self.cx_final_messages, self.cx_agent_messages)
         elif self.kind == "ag":
             if self._ag_invalid_top_level:
                 raise ValueError("ag output is not a well-formed top-level object")
@@ -501,9 +609,11 @@ class IncrementalEventParser:
         return self.oversized_count > 0
 
     def parse_usage(self) -> dict[str, int] | None:
-        if self.parser_failed or self._oversized_blocks_metadata():
+        if self.parser_failed or self._oversized_blocks_metadata() or self.turn_attribution_lost:
             return None
         if self.kind == "cc":
+            if self._cc_session_id_conflict:
+                return None
             usage = self.cc_results[-1].get("usage") if self.cc_results else None
             counters = common.usage_fields(
                 usage, {"input_tokens": "input_tokens", "cached_input_tokens": "cache_read_input_tokens",
@@ -515,17 +625,20 @@ class IncrementalEventParser:
                     counters.pop("input_tokens", None)
             return counters or None
         elif self.kind == "cx":
+            if self._cx_thread_conflict:
+                return None
             usage = self.cx_turn_completed.get("usage") if self.cx_turn_completed else None
             return common.usage_fields(usage,
                                        {"input_tokens": "input_tokens", "cached_input_tokens": "cached_input_tokens",
                                         "cache_write_tokens": "cache_write_input_tokens", "output_tokens": "output_tokens"})
         elif self.kind == "ag":
-            if self._ag_invalid_top_level or not self.ag_results or len(self.ag_results) != 1:
+            if self._ag_invalid_top_level or self._ag_conv_conflict or not self.ag_results or len(self.ag_results) != 1:
                 return None
             return common.usage_fields(self.ag_results[0].get("usage"),
                                        {"input_tokens": "input_tokens", "cached_input_tokens": "cache_read_tokens",
                                         "output_tokens": "output_tokens"})
         return None
+
 
     def parse_session_id(self) -> str | None:
         if self.parser_failed or self._oversized_blocks_metadata():
@@ -539,8 +652,6 @@ class IncrementalEventParser:
         elif self.kind == "cx":
             if self._cx_thread_conflict or not self.cx_candidate_thread_id:
                 return None
-            if self._cx_observed_thread_id is not None and self.cx_candidate_thread_id != self._cx_observed_thread_id:
-                return None
             return self.cx_candidate_thread_id
         elif self.kind == "ag":
             if self._ag_invalid_top_level or self._ag_conv_conflict or not self.ag_results or len(self.ag_results) != 1:
@@ -550,3 +661,15 @@ class IncrementalEventParser:
                 return None
             return cand
         return None
+
+
+def parse_provider_events(spec: common.ProviderSpec, stdout: str) -> IncrementalEventParser:
+    raw = stdout.encode("utf-8", "surrogatepass")
+    parser = IncrementalEventParser(spec.kind, max_bytes=len(raw), spec=spec)
+    parser.feed(raw)
+    parser.close()
+    return parser
+
+
+def parse_event_reply(spec: common.ProviderSpec, stdout: str) -> str:
+    return parse_provider_events(spec, stdout).parse()

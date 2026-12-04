@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -15,7 +16,7 @@ from peerhub.core.load_limits import load_warnings
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import parse_silence_seconds, parse_timeout_seconds, resolve_dispatch_kind
 from peerhub.cli.support import error_line, print_warnings
-from peerhub.core.peer_kinds import TASK_CLASSES
+from peerhub.core.peer_kinds import CLI_PEER_ALIASES, TASK_CLASSES
 from peerhub.core.store import classify_storage_error
 
 if TYPE_CHECKING:
@@ -55,6 +56,8 @@ def register_batch_parser(subparsers: Subparsers) -> None:
     batch_run.add_argument("--dry-run", action="store_true", help="Validate the manifest and list the tasks without running them")
     batch_run.add_argument("--json", action="store_true")
     batch_run.add_argument("--responses", action="store_true", help="Include each completed task's reply text in the report")
+    batch_run.add_argument("--receipt-only", action="store_true",
+                           help="Print bounded receipts for at most eight tasks as compact JSON")
 
 
 def _batch_load_sample(db: str) -> dict[str, Any]:
@@ -90,7 +93,10 @@ def run_batch(args: argparse.Namespace) -> int:
     from functools import cache
 
     from peerhub.extensions import batch
-    from peerhub.extensions.adapters.profiles import DispatchConfigError
+    from peerhub.extensions.adapters.common import assemble_brief
+    from peerhub.extensions.adapters.profiles import DispatchConfigError, packaged_profile_layer
+    from peerhub.extensions.adapters.registry import SPECS
+    from peerhub.extensions.accounts import AccountRef, get_binding
     from peerhub.extensions.ask import build_ask_target, open_ask_snapshot, provider_traits, read_batch_terminal, read_replay_counts
     from peerhub.extensions.dispatch_policy import DispatchExcluded, stale_pool_warning
     from peerhub.extensions.runtime_contract import PrespawnError
@@ -102,14 +108,31 @@ def run_batch(args: argparse.Namespace) -> int:
     def dispatch_kind(peer: str, workspace: Path) -> str | None:
         return resolve_dispatch_kind(db, peer, workspace)
 
+    def account_slot(peer: str) -> str | None:
+        path = Path(db)
+        if not path.is_file():
+            return None
+        with closing(open_ask_snapshot(path)) as conn:
+            account = get_binding(db, peer, conn=conn)
+        return account.slot_id if account is not None else None
+
     @cache
-    def resolved_runtime(kind: str, workspace: str, profile: str | None, writable: bool):
+    def resolved_runtime(slot: str | None, kind: str, workspace: str, profile: str | None, writable: bool):
         # Target construction resolves local settings without contacting providers.
-        return build_ask_target(kind, workspace, profile=profile, writable=writable)
+        if slot is None:
+            return build_ask_target(kind, workspace, profile=profile, writable=writable)
+        return build_ask_target(kind, workspace, profile=profile, writable=writable, account=AccountRef(slot))
 
     try:
+        if args.receipt_only and (args.dry_run or args.json or args.responses):
+            error_line("invalid_arguments", "--receipt-only requires execution and cannot be combined with other output options",
+                       "peerhub batch run --help")
+            return 2
         max_parallel = batch.check_max_parallel(args.max_parallel)
         tasks = _load_tasks(args, batch, db)
+        if args.receipt_only and len(tasks) > batch.RECEIPT_MAX_TASKS:
+            error_line("invalid_arguments", "--receipt-only supports at most eight tasks", "peerhub batch run --help")
+            return 2
         kinds: dict[str, str | None] = {}
         for task in tasks:
             try:
@@ -136,17 +159,37 @@ def run_batch(args: argparse.Namespace) -> int:
                                           create_workspaces=consultation)
         profiles: dict[str, str | None] = {}
         identities: dict[str, tuple[str, str]] = {}
+        account_slots: dict[str, str | None] = {}
         selected_profiles: set[tuple[str, str, str, Path]] = set()
+        eligible_models: set[str] = set()
+        model_seats: dict[str, dict[str, str]] = {}
+        if args.dry_run:
+            # The packaged CLI matrix supplies the concrete IDs recognized across adapters.
+            for name, entry in packaged_profile_layer()["profiles"].items():
+                model = entry.get("model")
+                if (name.partition(".")[0] in CLI_PEER_ALIASES and entry.get("selection_mode") == "pinned"
+                        and isinstance(model, str) and model):
+                    eligible_models.add(model)
         for index, task in enumerate(tasks):
             kind = cast(str, kinds[task.peer])
             workspace = task.workspace or Path.cwd()
             try:
+                spec = SPECS.get(kind)
+                if task.role is not None:
+                    task = replace(task, prompt=assemble_brief(task.role, task.prompt, spec.brief_tools if spec else None))
                 tasks[index] = replace(task, timeout_policy=batch.task_timeouts(task, kind),
                                        silence_mode=getattr(provider_traits(kind), "silence_mode", None))
-                target = resolved_runtime(kind, str(workspace), task.profile, task.writable)
-                profile = target.session_binding()["profile"]
-                if not args.dry_run:
+                slot = account_slot(task.peer)
+                target = resolved_runtime(slot, kind, str(workspace), task.profile, task.writable)
+                binding = target.session_binding()
+                profile = binding["profile"]
+                if args.dry_run:
+                    model = binding.get("model")
+                    if isinstance(model, str) and model in eligible_models:
+                        model_seats.setdefault(model, {})[task.task_id] = kind
+                else:
                     identities[task.task_id] = (target.binding(), target.fingerprint())
+                    account_slots[task.task_id] = slot
                 profiles[task.task_id] = profile
                 if profile:
                     selected_profiles.add((task.peer, kind, profile, workspace))
@@ -177,9 +220,14 @@ def run_batch(args: argparse.Namespace) -> int:
                 if task.task_class is not None:
                     rows[-1]["class"] = task.task_class
             replay = read_replay_counts(Path(db), ((row["stream"], row["peer"], row["request_id"]) for row in rows))
+            shared_configured_models = [
+                {"model": model, "task_ids": list(seats)}
+                for model, seats in sorted(model_seats.items())
+                if len(set(seats.values())) > 1
+            ]
             if args.json:
                 dry_report: dict[str, Any] = dict(dry_run=True, batch_id=args.batch_id, max_parallel=max_parallel,
-                                                  tasks=rows, load=load)
+                                                  tasks=rows, load=load, shared_configured_models=shared_configured_models)
                 if replay is not None:
                     dry_report["replay"] = replay
                 dry_report["warnings"] = warnings
@@ -191,6 +239,8 @@ def run_batch(args: argparse.Namespace) -> int:
                     print(f"{row['task_id']} {row['peer']} {row['stream']} {row['request_id']} {row['writable']} "
                           f"{row['profile_display']} {row['workspace']}")
                     print(f"    {format_timeout_policy(row['timeout_policy'])}")
+                for match in shared_configured_models:
+                    print(f"shared configured model: {match['model']} ({', '.join(match['task_ids'])})")
                 if replay is not None:
                     print(batch.REPLAY_LINE.format(**replay))
                 print(format_load(load))
@@ -201,6 +251,8 @@ def run_batch(args: argparse.Namespace) -> int:
             from peerhub.cli.store_select import report_missing_store
             if report_missing_store(db, json_output=bool(getattr(args, "json", False)),
                                     selected=False, source=getattr(args, "db_source", "default")):
+                if args.receipt_only:
+                    print(batch.format_receipt([], batch_id=args.batch_id))
                 return 5
         # Workers race to create workspace.generation on first use of a new workspace (WinError 32): create it once here.
         from peerhub.core.workspace import Workspace
@@ -212,6 +264,12 @@ def run_batch(args: argparse.Namespace) -> int:
         def request_cancel(signum: int, frame: object) -> None:
             cancel.set()
 
+        def recover(task: Any, stream: str, request: str) -> dict[str, Any] | None:
+            if account_slot(task.peer) != account_slots[task.task_id]:
+                return None
+            return read_batch_terminal(Path(db), task.peer, stream, request, task.prompt, task.task_class,
+                                       *identities[task.task_id], writable=task.writable)
+
         signals = [signal.SIGINT, signal.SIGTERM]
         if sys.platform == "win32":
             signals.append(signal.SIGBREAK)
@@ -221,15 +279,20 @@ def run_batch(args: argparse.Namespace) -> int:
                 previous[signum] = signal.signal(signum, request_cancel)
             report = batch.run_batch(tasks, batch_id=args.batch_id, max_parallel=max_parallel,
                                      db=db, cancel=cancel, argv_builder=batch.default_argv_builder,
-                                     responses=args.responses, read_terminal=lambda task, stream, request: read_batch_terminal(
-                                         Path(db), task.peer, stream, request, task.prompt, task.task_class, *identities[task.task_id]))
+                                     responses=args.responses, receipt_only=args.receipt_only,
+                                     read_terminal=recover)
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
-        print(json.dumps(report, indent=2, ensure_ascii=True) if args.json else batch.render_text(report))
+        if args.receipt_only:
+            print(batch.format_receipt(report["tasks"], batch_id=args.batch_id))
+        else:
+            print(json.dumps(report, indent=2, ensure_ascii=True) if args.json else batch.render_text(report))
         return batch.exit_code(report)
     except batch.ManifestError as exc:
-        if args.json:
+        if args.receipt_only:
+            print(batch.format_receipt([], batch_id=args.batch_id))
+        elif args.json:
             error: dict[str, Any] = dict(status="error", error=dict(code="invalid_manifest", message=str(exc)))
             if warnings is not None:
                 error["warnings"] = warnings

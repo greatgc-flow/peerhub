@@ -26,7 +26,7 @@ from xml.etree.ElementTree import ParseError, parse
 import psutil
 from filelock import FileLock
 
-from tools.ci_platform import version_changed
+from tools.ci_platform import verify_required_cases, version_changed
 from tools.live_gate import EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest
 from tools import release_ci, release_classify, release_cli_capture, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
@@ -36,6 +36,10 @@ from tools.release_notes import release_notes
 JUNIT_NAMES = tuple(name for _, _, name in STAGES)
 POLL_SECONDS = 10
 PUSH_DISCOVERY_POLLS = 3
+PUSH_ROUTE_POLL_SECONDS = 60
+PUSH_ROUTE_PROGRESS_SECONDS = 5 * 60
+PUSH_ROUTE_WAIT_SECONDS = 30 * 60
+ACTIVE_CI_STATUSES = {"queued", "in_progress", "requested", "waiting", "pending"}
 LIVE_WAIT_SECONDS = 1
 LIVE_STOP_SECONDS = 30
 RETRY_POLLS = 18
@@ -58,7 +62,7 @@ query($owner: String!, $name: String!, $endCursor: String) {
 def retry_is_safe(jobs: dict[str, str], *, required: set[str] = REQUIRED_JOBS) -> bool:
     """Recognize the matrix cancellation eligible for a failed-only rerun."""
     cells = {jobs.get(name) for name in required - {"ci-pass"}}
-    rerunnable = any(jobs.get(name) == "cancelled" and name.startswith(("candidate-shard (", "full-matrix ("))
+    rerunnable = any(jobs.get(name) == "cancelled" and name.startswith("candidate-shard (")
                      for name in required)
     return (rerunnable and cells <= {"success", "cancelled", "skipped"}
             and jobs.get("ci-pass") in {"failure", "success", "skipped"}
@@ -74,12 +78,60 @@ def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _fallback_families(proof: dict[str, Any]) -> set[str]:
+    """Families recorded unavailable (quota out, no credential) with a reason and hashed evidence, or empty."""
+    record = proof.get("family_fallback")
+    if record is None:
+        return set()
+    names = record.get("unavailable") if isinstance(record, dict) else None
+    evidence = record.get("evidence_sha256") if isinstance(record, dict) else None
+    reason = record.get("reason") if isinstance(record, dict) else None
+    if (not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names)
+            or not isinstance(evidence, str) or not re.fullmatch(r"[0-9a-f]{64}", evidence)
+            or not isinstance(reason, str) or not reason.strip()):
+        raise FlowError("family_fallback needs unavailable families, a reason and evidence_sha256")
+    return {n.strip().casefold() for n in names}
+
+
+RELEASE_REVIEW_FAMILIES = frozenset({"claude", "gemini", "openai"})
+
+
+def _check_fallback(proof: dict[str, Any], writer: str, families: set[str], fallback: dict[str, Any] | None,
+                    unavailable: set[str]) -> None:
+    """R-release-review-fallback: a fresh writer-family session stands in for the second review only.
+
+    It needs a cross-family first review, every other eligible family recorded unavailable (and only eligible
+    families), and a session ID that is not one of the writer's sessions.
+    """
+    if fallback is None:
+        if unavailable:
+            raise FlowError("family_fallback is recorded without a fallback review")
+        return
+    if writer not in RELEASE_REVIEW_FAMILIES or not families <= RELEASE_REVIEW_FAMILIES:
+        raise FlowError("a fallback proof may name only release review families")
+    cross = families - {writer}
+    missing = RELEASE_REVIEW_FAMILIES - {writer} - cross
+    if not cross:
+        raise FlowError("a fallback review needs a cross-family review first")
+    if not missing or missing != unavailable:
+        raise FlowError("family_fallback must name exactly the eligible families without a review")
+    canonical = lambda value: value.strip().casefold() if isinstance(value, str) else ""  # noqa: E731
+    session = canonical(fallback.get("session"))
+    writers = proof.get("writer_sessions")
+    known = [canonical(item) for item in writers] if isinstance(writers, list) else []
+    if (not canonical(fallback.get("seat")) or not session or not known or not all(known)
+            or session in known):
+        raise FlowError("a fallback review needs a seat and a fresh session distinct from writer_sessions")
+
+
 def verify_preparation(
     proof: dict[str, Any], head: str, baseline: str, approval: dict[str, Any], *, tier: int, g3: bool = False,
 ) -> None:
     if proof.get("head") != head:
         raise FlowError("preparation head differs from the checked-out head")
-    names = {"full-local-suite", "full-review"} if tier == 3 else {"focused-tests"}
+    names = {"full-local-suite"} if tier == 3 else {"focused-tests"}
+    if tier == 3 and not g3:
+        names.add("full-review")
     checks = proof.get("checks", {})
     for name in names | {"pyright"}:
         result = checks.get(name, {})
@@ -94,16 +146,25 @@ def verify_preparation(
     reviews = proof.get("reviews", [])
     if not writer or not 1 <= len(reviews) <= 2:
         raise FlowError("preparation requires independent reviews")
+    unavailable = _fallback_families(proof)
     families: set[str] = set()
     scores: list[int] = []
+    fallback: dict[str, Any] | None = None
     for review in reviews:
         family = review.get("family", "").strip().casefold()
         score = review.get("score")
-        if (review.get("head") != head or not family or family == writer or family in families
+        if review.get("fallback") is True:
+            if fallback is not None or family != writer:
+                raise FlowError("invalid writer-family fallback review")
+            fallback = review
+        elif family == writer:
+            raise FlowError("invalid head-bound independent review or unresolved functional defect")
+        if (review.get("head") != head or not family or family in families
                 or type(score) is not int or not 0 <= score <= 100 or review.get("functional_defects") != []):
             raise FlowError("invalid head-bound independent review or unresolved functional defect")
         families.add(family)
         scores.append(score)
+    _check_fallback(proof, writer, families, fallback, unavailable)
     if g3 and proof.get("g3_opt_in") is not True:
         raise FlowError("G3 requires explicit quota opt-in")
     if not g3 and (len(scores) != 2 or sum(scores) < 160):
@@ -529,6 +590,13 @@ class ReleaseFlow:
     def prepare(self, proof: dict[str, Any], capture: dict[str, Any], number: int,
                 *, g3_only: bool = False) -> dict[str, Any]:
         self.checkout()
+        changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        try:
+            unreleased = release_notes(changelog, "Unreleased")
+        except ValueError:
+            unreleased = ""
+        if re.search(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\S", unreleased, re.MULTILINE):
+            raise FlowError(f"move Unreleased changelog entries into the {self.version} section before preparation")
         pr = self.pr(number)
         merged = pr.get("merged") is True and pr.get("merge_commit_sha") == self.head
         if merged:
@@ -731,7 +799,7 @@ class ReleaseFlow:
     def required_jobs(self) -> set[str]:
         if not self.sharded():
             return REQUIRED_JOBS
-        return release_ci.required_jobs(self.root / release_ci.SHARD_PLAN_REL, version=self.version)
+        return release_ci.required_jobs(self.root / release_ci.SHARD_PLAN_REL)
 
     def ci_run(self, run_id: int, *, event: str | None = None, branch: str | None = BRANCH) -> dict[str, Any]:
         row = self.api(f"actions/runs/{run_id}")
@@ -804,6 +872,28 @@ class ReleaseFlow:
         return State(self.head, source_id, initial_ci_attempt=source_attempt,
                      candidate_branch=row["head_branch"], candidate_path="pre_merge")
 
+    def wait_for_push_route(self, run_id: int, run: dict[str, Any]) -> dict[str, Any]:
+        attempt = positive_id(run.get("run_attempt"), "main push attempt")
+        next_progress = self.clock()
+        deadline = next_progress + PUSH_ROUTE_WAIT_SECONDS
+        while run["status"] in ACTIVE_CI_STATUSES:
+            now = self.clock()
+            if now >= deadline:
+                raise FlowError(f"timed out after {PUSH_ROUTE_WAIT_SECONDS // 60} minutes waiting for "
+                                f"main push CI run {run_id} attempt {attempt} ({run['status']})")
+            if now >= next_progress:
+                print(f"Waiting for main push CI run {run_id} attempt {attempt} ({run['status']}).", flush=True)
+                next_progress = now + PUSH_ROUTE_PROGRESS_SECONDS
+            self.sleep(min(PUSH_ROUTE_POLL_SECONDS, deadline - now))
+            run = self.ci_run(run_id, event="push")
+            if run.get("run_attempt") != attempt:
+                raise FlowError(f"main push CI run {run_id} changed attempt while waiting for CI selection")
+        if run["status"] != "completed":
+            raise FlowError(f"main push CI run {run_id} has unknown status {run['status']!r}")
+        if run["conclusion"] != "success":
+            raise FlowError(f"main push CI run {run_id} attempt {attempt} concluded {run['conclusion']}")
+        return run
+
     def select_ci(self, explicit_run: int | None) -> State:
         if explicit_run is not None:
             return State(self.head, explicit_run, initial_ci_attempt=self.ci_run(explicit_run)["run_attempt"])
@@ -815,18 +905,20 @@ class ReleaseFlow:
             for row in pushes:
                 run_id = row["id"]
                 run = self.ci_run(run_id, event="push")
+                if not changed and self.sharded():
+                    # An unchanged-version push can still be running the reuse verifier.
+                    run = self.wait_for_push_route(run_id, run)
                 attempt = run["run_attempt"]
                 if run["status"] == "completed":
                     job_attempts: dict[str, int] = {}
                     jobs = self.jobs(run_id, attempt, attempts=job_attempts)
                     if jobs.get("candidate-reuse") not in (None, "skipped"):
                         return self.adopt_reuse(run, jobs, job_attempts)
-                    if not any(jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}):
-                        # Ordinary push CI (including runs from before push routing).
+                    if not changed or not any(
+                        jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}
+                    ):
+                        # Only version-changing pushes run the candidate route.
                         continue
-                elif not changed and self.sharded():
-                    # An unchanged-version push can still be running the reuse verifier.
-                    raise FlowError("main push is active; retry CI selection when its route is known")
                 return State(self.head, run_id, initial_ci_attempt=attempt)
             if pushes:
                 break
@@ -917,7 +1009,7 @@ class ReleaseFlow:
                 self.checked(self.gh("run", "rerun", str(run_id), "--failed"))
                 state.retry_requested = True
                 self.save_state(state)
-            elif row["status"] not in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            elif row["status"] not in ACTIVE_CI_STATUSES:
                 raise FlowError(f"CI run {run_id} has unknown status {row['status']!r}")
             self.sleep(POLL_SECONDS)
 
@@ -956,7 +1048,8 @@ class ReleaseFlow:
             cell = path.stem.removeprefix("g2-rc-matrix-")
             os_name, _, version = cell.rpartition("-py")
             attempt = attempts.get(f"candidate-merge ({os_name}, {version})")
-            suites = list(parse(path).getroot().iter("testsuite"))
+            root = parse(path).getroot()
+            suites = list(root.iter("testsuite"))
             expected = {"shard.commit": self.head, "shard.run_id": str(run_id),
                         "shard.attempt": str(attempt), "shard.cell": cell}
             if attempt is None or not suites:
@@ -965,6 +1058,10 @@ class ReleaseFlow:
                 props = {prop.get("name"): prop.get("value") for prop in suite.findall("properties/property")}
                 if any(props.get(key) != value for key, value in expected.items()):
                     raise FlowError(f"{path.name} report differs from its effective run, attempt or cell")
+            try:
+                verify_required_cases(root, self.root / release_ci.REQUIRED_CASES_REL)
+            except ValueError as exc:
+                raise FlowError(f"{path.name}: {exc}") from exc
 
     def digest(self, name: str) -> str:
         path = self.evidence_dir / name
@@ -1141,11 +1238,12 @@ class ReleaseFlow:
                 raise FlowError(f"live validation interrupted ({type(exc).__name__})") from exc
             raise
 
-    def asset_mismatch(self, asset: dict[str, Any], digest: str) -> str | None:
+    def asset_mismatch(self, asset: dict[str, Any], digest: str, *, size: int | None = None) -> str | None:
         name = asset["name"]
         if asset.get("state") != "uploaded":
             return f"{name} has upload state {asset.get('state')!r}"
-        size = (self.evidence_dir / name).stat().st_size
+        if size is None:
+            size = (self.evidence_dir / name).stat().st_size
         remote_size = asset.get("size")
         if type(remote_size) is not int:
             raise FlowError(f"draft verification failed: {name} has invalid size {remote_size!r}")
@@ -1428,7 +1526,24 @@ class ReleaseFlow:
             raise FlowError("staged receipt bytes differ from verified evidence")
         return asset_id
 
-    def verify_dry_run(self, run_id: int, state: State) -> None:
+    def read_verified_draft(self, run_id: int, attempt: int, release_id: int) -> release_ci.DraftReleaseSnapshot:
+        directory = self.state_path.parent / f"verified-draft-{uuid4().hex}"
+        directory.mkdir()
+        try:
+            self.checked(self.gh("run", "download", str(run_id), "--name", f"verified-draft-{attempt}",
+                                 "--dir", str(directory)))
+            raw = (directory / "draft-release.tar").read_bytes()
+            digest = (directory / "sha256").read_text(encoding="ascii").strip()
+            updated_at = (directory / "updated-at").read_text(encoding="ascii").strip()
+            return release_ci.decode_draft_snapshot(raw, expected_sha256=digest, release_id=release_id,
+                                                    expected_tag=self.tag, run_id=str(run_id),
+                                                    run_attempt=str(attempt), updated_at=updated_at)
+        except (OSError, ValueError) as exc:
+            raise FlowError(f"cannot read verified draft for run {run_id} attempt {attempt}: {exc}") from exc
+        finally:
+            rmtree(directory)
+
+    def verify_dry_run(self, run_id: int, state: State) -> release_ci.DraftReleaseSnapshot:
         if run_id != state.dry_run_id:
             raise FlowError("dry run must be dispatched for this staged release by release_flow")
         run = self.api(f"actions/runs/{run_id}")
@@ -1438,13 +1553,33 @@ class ReleaseFlow:
                 or any((run.get(key) or {}).get("full_name", "").casefold() != self.repo.casefold()
                        for key in ("repository", "head_repository"))):
             raise FlowError("hosted dry run is not green for the staged release head")
-        pages = self.api(f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs", "--paginate", "--slurp")
+        attempt = positive_id(run.get("run_attempt"), "hosted dry run attempt")
+        pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
         jobs = [job for page in pages for job in page["jobs"]]
-        for name in ("verify", "candidate-ci", "live-validation", "build", "release-evidence"):
+        current = {"draft-release", "candidate-ci", "live-validation", "release-evidence"}
+        for name in ("verify", "draft-release", "candidate-ci", "live-validation", "build", "release-evidence"):
             matching = [job for job in jobs if job["name"] == name and job["head_sha"] == self.head
                         and job["run_id"] == run_id and job["status"] == "completed"]
             if len(matching) != 1 or matching[0]["conclusion"] != "success":
                 raise FlowError(f"hosted dry run is missing green {name}")
+            if name in current and matching[0].get("run_attempt") != attempt:
+                raise FlowError(f"hosted dry run is missing current attempt evidence from {name}")
+        snapshot = self.read_verified_draft(run_id, attempt, positive_id(state.release_id, "recorded release"))
+        self.check_draft(snapshot.release)
+        return snapshot
+
+    def check_verified_draft(self, draft: dict[str, Any], snapshot: release_ci.DraftReleaseSnapshot) -> None:
+        fields = ("id", "tag_name", "draft", "target_commitish", "updated_at", "name", "body", "prerelease")
+        if any(draft.get(key) != snapshot.release.get(key) for key in fields):
+            raise FlowError("verified draft metadata changed before publication")
+        actual = sorted((asset["name"], asset["id"]) for asset in draft["assets"])
+        expected = sorted((asset["name"], asset["id"]) for asset in snapshot.release["assets"])
+        if actual != expected or snapshot.assets.keys() != set(release_ci.REQUIRED_RELEASE_ASSETS):
+            raise FlowError("verified draft assets changed before publication")
+        for asset in draft["assets"]:
+            if (raw := snapshot.assets.get(asset["name"])) is not None:
+                if self.asset_mismatch(asset, hashlib.sha256(raw).hexdigest(), size=len(raw)):
+                    raise FlowError(f"verified draft asset {asset['name']} changed before publication")
 
     def check_main_health_for_publish(self) -> None:
         pushes = self.main_pushes()
@@ -1485,12 +1620,14 @@ class ReleaseFlow:
             if self.main_sha() != self.head:
                 ref = f"rel/{self.version}-dry-run"
                 self.git("push", "origin", f"{self.head}:refs/heads/{ref}")
-            state.dry_run_id = self.dispatch_workflow(PUBLISH_WORKFLOW, ref, f"release_id={release_id}")
+            state.dry_run_id = self.dispatch_workflow(
+                PUBLISH_WORKFLOW, ref, f"release_id={release_id}", f"release_tag={self.tag}",
+            )
             self.save_state(state)
             print(f"Hosted dry run {state.dry_run_id} dispatched for {self.tag}.")
             return
         self.check_main_health_for_publish()
-        self.verify_dry_run(positive_id(dry_run_id or state.dry_run_id, "hosted dry run"), state)
+        snapshot = self.verify_dry_run(positive_id(dry_run_id or state.dry_run_id, "hosted dry run"), state)
         self.check_publish_ancestry()
         self.check_main_health_for_publish()
         self.check_remote_tag()
@@ -1498,6 +1635,7 @@ class ReleaseFlow:
         self.check_draft(latest)
         if self.receipt_asset(latest, raw) != asset_id:
             raise FlowError("staged receipt changed before publication")
+        self.check_verified_draft(latest, snapshot)
         endpoint = f"releases/{release_id}"
         state.flip_sent = True
         self.save_state(state)
@@ -1532,7 +1670,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     command.add_argument("--ci-run-id", type=int, help="use an exact-HEAD main CI run, such as a recovery dispatch")
     mode = command.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse recorded CI and evidence and repair partial draft uploads")
-    mode.add_argument("--ci-first", action="store_true", help="wait for green matrix CI before spending provider quota")
+    mode.add_argument("--ci-first", action="store_true", help=argparse.SUPPRESS)
     prepare = commands.add_parser("prepare", parents=[common])
     prepare.add_argument("--pr", required=True, type=int)
     prepare.add_argument("--evidence", required=True, type=Path)
@@ -1549,6 +1687,9 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
         parser.error("--version must be X.Y.Z")
+    if (args.command == "run" and args.ci_first
+            and tuple(map(int, args.version.split("."))) >= tuple(map(int, release_ci.BOOTSTRAP_VERSION.split(".")))):
+        command.error("unrecognized arguments: --ci-first")
     if args.command == "run" and args.ci_run_id is not None and (args.ci_run_id < 1 or args.resume):
         command.error("--ci-run-id must be positive and cannot be combined with --resume")
     if args.command == "run" and args.dry_run:

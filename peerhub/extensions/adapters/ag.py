@@ -11,7 +11,7 @@ from typing import Any, NamedTuple, cast
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 from peerhub.extensions.adapters.sanitize import Sanitizer
-from peerhub.extensions.runtime_contract import RuntimeTargetError
+from peerhub.extensions.runtime_contract import RuntimeTargetError, unique_json_object
 
 # #512: agy has no OS read-only sandbox. A read-only ask runs in agy's plan mode, which asks for approval before
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
@@ -40,6 +40,7 @@ def _cause_part(text: str) -> str:
 
 
 class AgSpec(common.ProviderSpec):
+    brief_tools = "Use granted file tools and explicitly granted tests only."
     can_resume = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
     win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"
@@ -119,7 +120,7 @@ class AgSpec(common.ProviderSpec):
 
     def parse(self, stdout: str) -> str:
         try:
-            v: object = json.loads(stdout.strip())  # strict: the WHOLE stdout is exactly one flat JSON object (no scanning for fragments)
+            v: object = json.loads(stdout.strip(), object_pairs_hook=unique_json_object)
         except ValueError:
             raise ValueError("ag output is not a single JSON object") from None
         if not isinstance(v, dict):
@@ -133,16 +134,16 @@ class AgSpec(common.ProviderSpec):
 
     def parse_session_id(self, stdout: str) -> str | None:
         try:
-            result: object = json.loads(stdout.strip())
+            result: object = json.loads(stdout.strip(), object_pairs_hook=unique_json_object)
         except ValueError:
             return None
-        if not isinstance(result, dict):
+        if not isinstance(result, dict) or not isinstance(cast("dict[str, Any]", result).get("response"), str):
             return None
         return common.session_id(cast("dict[str, Any]", result).get("conversation_id"))
 
     def parse_usage(self, stdout: str) -> dict[str, int] | None:
         try:
-            result: object = json.loads(stdout.strip())
+            result: object = json.loads(stdout.strip(), object_pairs_hook=unique_json_object)
         except ValueError:
             return None
         if not isinstance(result, dict):
@@ -164,6 +165,10 @@ def denied_action_names(stdout: str) -> list[str]:
         obj = _mapping(json.loads(stdout))
     except ValueError:
         return []
+    return denied_actions_from_result(obj)
+
+
+def denied_actions_from_result(obj: dict[str, Any] | None) -> list[str]:
     denied = obj.get("denied_actions") if obj is not None and "event" not in obj else None
     names: list[object] = []
     if isinstance(denied, list):
@@ -208,19 +213,6 @@ MAX_UNKNOWN_NAME_CHARS = 40
 _UNSAFE_NAME_CHAR = re.compile(r"[^a-z0-9_]")
 
 
-class _DuplicateJsonKey(ValueError):
-    pass
-
-
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateJsonKey(key)
-        result[key] = value
-    return result
-
-
 def _unknown(reason: str) -> dict[str, Any]:
     return {"complete": False, "reason": reason, "result": None, "steps": []}
 
@@ -241,7 +233,8 @@ def _conversation_id(event: dict[str, Any]) -> str | None:
         value = result.get("conversation_id") if result is not None else None
     else:
         value = None
-    if not isinstance(value, str) or not value or len(value) > 512 or any(ord(ch) < 32 for ch in value):
+    if ("conversation_id" in event and event["conversation_id"] != value
+            or not isinstance(value, str) or not value or len(value) > 512 or any(ord(ch) < 32 for ch in value)):
         return None
     return value
 
@@ -287,9 +280,9 @@ def _split_events(text: str) -> tuple[str | None, list[dict[str, Any]]]:
         if len(line.encode("utf-8")) > MAX_EVENT_BYTES:
             return "event_too_large", []
         try:
-            value: object = json.loads(line, object_pairs_hook=_unique_object)
-        except _DuplicateJsonKey:
-            return "duplicate_json_key", []
+            value: object = json.loads(line, object_pairs_hook=unique_json_object)
+        except json.JSONDecodeError as exc:
+            return "duplicate_json_key" if exc.msg == "duplicate_json_key" else "malformed_json", []
         except (ValueError, RecursionError):
             return "malformed_json", []
         if not isinstance(value, dict):
@@ -442,8 +435,9 @@ def _framing(events: list[dict[str, Any]]) -> str | None:
         return "invalid_session_identity"
     for event in events[1:]:
         kind = event.get("event")
-        holder = event if kind == "init" else _mapping(event.get("step_update")) if kind == "step_update" else None
-        if holder is not None and "conversation_id" in holder and holder["conversation_id"] != conversation_id:
+        holder = _mapping(event.get("step_update")) if kind == "step_update" else None
+        if any("conversation_id" in item and item["conversation_id"] != conversation_id
+               for item in (event, holder) if item is not None):
             return "session_mismatch"
     results = [index for index, event in enumerate(events) if event.get("event") == "result"]
     if not results:
@@ -515,25 +509,19 @@ class QuotaMatch(NamedTuple):
 
 
 def terminal_quota(terminal_line: str) -> QuotaMatch | None:
-    """First quota or usage-limit line among every string (keys and values) of one validated terminal event.
+    """First quota or usage-limit line in the direct error string of a validated terminal event.
 
     Full lines are classified before anything is shortened; the reset and its phrase come from the same match.
     """
-    stack: list[object] = [json.loads(terminal_line)]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, str):
-            for line in node.splitlines():
-                refusal = common.classify_refusal_text(line)
-                if refusal is not None and refusal["reason"] in ("quota_exhausted", "usage_limit"):
-                    m = common.reset_match(line)
-                    return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, line)
-        elif isinstance(node, dict):
-            for key, value in reversed(list(cast(dict[str, Any], node).items())):
-                stack.append(value)
-                stack.append(key)
-        elif isinstance(node, list):
-            stack.extend(reversed(cast(list[Any], node)))
+    result = json.loads(terminal_line)["result"]
+    error = result.get("error")
+    if result["status"] == "SUCCESS" or not isinstance(error, str):
+        return None
+    for line in error.splitlines():
+        refusal = common.classify_refusal_text(line)
+        if refusal is not None and refusal["reason"] in ("quota_exhausted", "usage_limit"):
+            m = common.reset_match(line)
+            return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, line)
     return None
 
 
@@ -578,8 +566,8 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     The stream transport reports tool steps, so a validated stream (framing, every step known and finished) whose
     streamed steps are contiguous and include no `tool` proves that no tool ran: the delivery settles as
     NOT_EXECUTED like a cx or cc refusal. Steps before the first streamed one are not streamed by agy (the turn's
-    input, earlier turns); a gap between streamed steps could hide a tool, so it stays uncertain. The limit must
-    come from the terminal's error fields, never from `response`. Anything else stays uncertain.
+    input, earlier turns); a gap between streamed steps could hide a tool, so it stays uncertain. Quota evidence
+    comes from the terminal's direct error string or the first nonblank stderr line.
     """
     if res.stdout_truncated:
         return None
@@ -595,9 +583,7 @@ def quota_refusal_before_work(res: ProcessResult, san: Sanitizer) -> dict[str, A
     indices = [step["step_index"] for step in steps]
     if any(step["step_type"] == "tool" for step in steps) or any(b != a + 1 for a, b in zip(indices, indices[1:])):
         return None
-    terminal = json.loads(term["terminal_line"])
-    errors = {key: value for key, value in cast(dict[str, Any], terminal["result"]).items() if key != "response"}
-    match = terminal_quota(json.dumps({**terminal, "result": errors})) or stderr_quota(res.stderr)
+    match = terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
     return None if match is None else _quota_refusal(match, san)
 
 
@@ -661,9 +647,9 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
     """Decide an exited ag stream delivery (design v4 §3.5 rows 4-12, decision D of #369).
 
     Returns the flat stdout of a delivered SUCCESS and the validator's telemetry verdict (None when complete).
-    Only a terminal event with no terminal observed (`absent`) and a non-zero exit reaches stderr classification.
-    Every other failure line starts with `ag stream` or `ag stdin` and carries stderr flattened to one line,
-    so no anchored limit pattern can match it. A non-string SUCCESS response is `invalid` (row 5).
+    A non-success terminal uses the direct error string or first nonblank stderr line for quota diagnostics.
+    With no terminal and a nonzero exit, the failure includes the stderr excerpt. Other stream and stdin
+    failures carry stderr flattened to one line. A non-string SUCCESS response is `invalid` (row 5).
     """
     rc = res.returncode
     flat = " ".join(common.provider_excerpt(res.stderr, san).split())

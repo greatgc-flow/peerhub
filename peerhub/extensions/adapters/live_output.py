@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, cast
 
 from peerhub.extensions.adapters import common
+from peerhub.extensions.adapters.telemetry import cc_main_event
 
 
 class LiveOutput:
@@ -35,6 +36,8 @@ class LiveOutput:
             if isinstance(item, dict) and cast("dict[str, Any]", item).get("type") == "agent_message":
                 return cast("dict[str, Any]", item).get("text")
         elif self._kind == "cc":
+            if not cc_main_event(event):
+                return None
             if event.get("type") == "assistant":
                 message = event.get("message", {})
                 content: Any = cast("dict[str, Any]", message).get("content", []) if isinstance(message, dict) else []

@@ -192,7 +192,8 @@
           "default": "[]",
           "dest": "expect_paths",
           "flags": [
-            "--expect-paths"
+            "--expect-paths",
+            "--expect-glob"
           ],
           "positional": false,
           "required": false,
@@ -249,11 +250,53 @@
           "takes_value": true
         },
         {
+          "default": false,
+          "dest": "probe_quota",
+          "flags": [
+            "--probe-quota"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": null,
           "dest": "query_file",
           "flags": [
             "--query-file",
-            "--prompt-file"
+            "--prompt-file",
+            "--brief-file",
+            "--delta-file"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": false,
+          "dest": "quiet",
+          "flags": [
+            "--quiet"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": false,
+          "dest": "receipt_only",
+          "flags": [
+            "--receipt-only"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "request_id",
+          "flags": [
+            "--request-id"
           ],
           "positional": false,
           "required": false,
@@ -261,9 +304,19 @@
         },
         {
           "default": null,
-          "dest": "request_id",
+          "dest": "response_out",
           "flags": [
-            "--request-id"
+            "--response-out"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "role_file",
+          "flags": [
+            "--role-file"
           ],
           "positional": false,
           "required": false,
@@ -428,6 +481,16 @@
         },
         {
           "default": false,
+          "dest": "receipt_only",
+          "flags": [
+            "--receipt-only"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": false,
           "dest": "responses",
           "flags": [
             "--responses"
@@ -516,6 +579,16 @@
           "dest": "stream_id",
           "flags": [
             "--stream"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "touches",
+          "flags": [
+            "--touches"
           ],
           "positional": false,
           "required": false,
@@ -1604,6 +1677,7 @@
     "instruction-diet",
     "invalid-arguments",
     "monitor-states",
+    "orchestrator-check",
     "parallel-quota",
     "peer-subagents",
     "report-issues",
@@ -1719,6 +1793,16 @@
           "positional": false,
           "required": false,
           "takes_value": true
+        },
+        {
+          "default": false,
+          "dest": "pick",
+          "flags": [
+            "--pick"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
         },
         {
           "default": false,

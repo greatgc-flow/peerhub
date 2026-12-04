@@ -85,9 +85,12 @@ def test_receipt_and_json_carry_the_outcome_command(monkeypatch, capsys) -> None
     from peerhub.extensions import profile_stats
 
     assert render_ask_receipt("ask-id", None, {}).endswith("| mark if unusable: peerhub outcome ask-id <rejected|retried>")
+    from peerhub.extensions.runtime_contract import reply_evidence
+
     assert "mark:" not in render_ask_receipt(None, None, {})
     monkeypatch.setattr(ask_module, "ask", lambda db, peer, prompt, **options: {
-        "status": "delivered", "response": "ok", "requested_record_id": "ask-id"})
+        "status": "delivered", "response": "ok", "requested_record_id": "ask-id",
+        **reply_evidence(terminal=True, answer_loss=False)})
     monkeypatch.setattr(profile_stats, "ask_measurements", lambda db, ask_id: iter([]))
     assert main(["--db", "unused.db", "ask", "cx", "x", "--json"]) == 0
     hint = json.loads(capsys.readouterr().out)["outcome_command"]

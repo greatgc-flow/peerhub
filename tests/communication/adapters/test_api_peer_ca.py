@@ -136,6 +136,27 @@ def test_stop_sequence_is_complete_and_empty_text_is_empty_as_for_other_peers(ca
     assert empty["status"] == "delivered" and empty["empty_response"] is True
 
 
+def test_ca_user_message_cannot_supply_reply_or_usage(ca):
+    result = ask(ca.db, "ca", "question", runtime=ca(stdout=message(role="user")))
+    assert (result["status"], result["response"], result.get("usage")) == ("uncertain", None, None)
+    assert response_records(ca.db) == 0
+
+
+def test_ca_reply_cannot_override_unconfirmed_termination(ca, monkeypatch):
+    from dataclasses import replace
+
+    wait = api.BoundedProcess.wait
+
+    def unconfirmed(self, *args, **kwargs):
+        return replace(wait(self, *args, **kwargs), termination_confirmed=False)
+
+    monkeypatch.setattr(api.BoundedProcess, "wait", unconfirmed)
+    result = ask(ca.db, "ca", "question", runtime=ca())
+    assert (result["status"], result["response"]) == ("uncertain", None)
+    assert "termination is unconfirmed" in result["error"]["message"]
+    assert response_records(ca.db) == 0
+
+
 def test_max_tokens_is_truncated_and_keeps_the_partial_text_out_of_the_stream(ca):
     result = ask(ca.db, "ca", "question", request_id="r1", runtime=ca(stdout=message(stop_reason="max_tokens")))
     assert (result["status"], result["certainty"], result["response"]) == ("truncated", "STARTED", None)

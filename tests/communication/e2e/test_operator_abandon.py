@@ -120,9 +120,10 @@ def test_expired_or_superseded_claim_checks_original_processes(monkeypatch, proc
                 (3,'d','started','{"provider_pid":456,"invocation_no":2}');
         """)
 
-        def process(caller, provider):
+        def process(caller, provider, *, require_parent_exit):
             assert json.loads(caller) == {"ask_pid": 123}
             assert json.loads(provider) == {"provider_pid": 456, "invocation_no": 2}
+            assert require_parent_exit is False
             return process_state
 
         monkeypatch.setattr(bridge_recovery, "ask_process_state", process)

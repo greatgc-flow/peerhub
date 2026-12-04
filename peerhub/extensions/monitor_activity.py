@@ -184,6 +184,10 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
     elif r["result_ok"] == 1:
         if r["error_type"] not in (None, "null"):
             state, note = "error", display_text(r["error_code"], 40, secrets) or "error"
+        elif r["reply_verification"] == "incomplete" or (
+                r["reply_verification"] == "unverified"
+                and (r["reply_nonblank"] or r["response_type"] not in (None, "null", "text"))):
+            state, note = "error", f"{r['reply_verification']} reply"
         elif (r["empty_type"] == "true" or r["response_type"] in (None, "null")
               or (r["response_type"] == "text" and not r["reply_nonblank"])):
             state = "empty"
@@ -277,7 +281,9 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
             and isinstance(task, str) and task else stream)
     lines: dict[str, str | None] = {"ask_line": None, "ask_line_long": None, "reply_line": None, "reply_line_long": None}
     if text_on and r["want_text"]:
-        if r["ask_len"] is None:
+        if r["ask_verification"] != "complete":
+            lines["ask_line"] = lines["ask_line_long"] = f"[{r['ask_verification'].capitalize()} reply omitted]"
+        elif r["ask_len"] is None:
             reasons.append("request text unreadable" if r["has_record"] else "no request record")
         elif int(r["ask_len"]) > TEXT_MAX_CHARS:
             lines["ask_line"] = lines["ask_line_long"] = LONG_TEXT
@@ -285,7 +291,9 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
             lines["ask_line"] = lines["ask_line_long"] = LONG_TEXT
         elif isinstance(r["ask_text"], str):
             lines["ask_line"], lines["ask_line_long"] = activity_lines(r["ask_text"], last=False, secrets=secrets)
-        if (r["reply_len"] is not None and int(r["reply_len"]) > TEXT_MAX_CHARS) or (
+        if r["result_ok"] == 1 and r["reply_verification"] != "complete" and r["reply_nonblank"]:
+            lines["reply_line"] = lines["reply_line_long"] = f"[{r['reply_verification'].capitalize()} reply omitted]"
+        elif (r["reply_len"] is not None and int(r["reply_len"]) > TEXT_MAX_CHARS) or (
                 isinstance(r["reply_text"], str) and len(r["reply_text"]) > TEXT_MAX_CHARS):
             lines["reply_line"] = lines["reply_line_long"] = LONG_TEXT
         elif isinstance(r["reply_text"], str):

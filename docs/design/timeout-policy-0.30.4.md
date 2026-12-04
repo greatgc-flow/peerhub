@@ -70,7 +70,7 @@ There is no `caller_wait_expired` outcome. Use `diag running` in the same store 
 
 - **C1. Reply committed.** Identical request replays it. A closed caller pipe after settlement yields a nonzero CLI exit for printing alone. The stored delivery stays valid and replayable.
 - **C2. Peer finished, reply lost before commit.** The reply is unrecoverable. Preserve uncertainty and hold the offset. Use `diag health --stream OLD` to inspect the block and workspace effects, and offer a downstream name once the old invocation is stopped. The caller prepares the new prompt.
-- **Killed caller.** Existing reaping leaves a surviving provider's claim alone (`extensions/bridge_ledger.py:345–348`). Diagnostics report orphan running, `UNCERTAIN` and `termination_confirmed=null`. Once the tree is verified gone, later receipts show `processes_dead`, `UNCERTAIN` and `termination_confirmed=null`. `monitor repair` can reap stale claims, then health offers `monitor abandon` preview for eligible stranded `STARTED` turns. HTTPS wrapper death ends the local worker. Remote completion stays unknown.
+- **Killed caller in 0.30.4.** Reaping leaves a surviving provider's claim alone. Diagnostics report orphan running, `UNCERTAIN` and `termination_confirmed=null`. Once the tree is verified gone, later receipts show `processes_dead`, `UNCERTAIN` and `termination_confirmed=null`. `monitor repair` can reap stale claims, then health offers `monitor abandon` preview for eligible stranded `STARTED` turns. HTTPS wrapper death ends the local worker. Remote completion stays unknown.
 
 ## Downstream stream names and reservation
 
@@ -91,9 +91,22 @@ Use fake clocks, fake processes and an offline store. Keep existing owner pins.
 | `R-ask-timeout-receipt` | `test_timeout_receipt_survives_overlay_change` pins replay, older writer tolerated with `unknown` in the new reader, legacy blockers, missing child receipt and unconfirmed kill. `test_caller_loss_recovery` pins nonzero pipe exit and C1 replay, C2 downstream recovery and live-provider reaper refusal. |
 | `R-stream-downstream-name` | `test_downstream_collision_and_replay` covers live-claim suppression, taint/blocked parity, closed/nested IDs, PowerShell and Git Bash argv round trips, concurrent predecessor/child launch, plain-ask theft before first append and identical replay. |
 
-## Deferred (0.30.5)
+## Orphan deadlines (0.30.5, #563)
 
-Detach the reaper from the ask session (Windows job breakaway where needed). Bind pidfd/OS-handle identity to the invocation. Gate Windows and ca launches before effects to arm the deadline. Sweep after reaper death and verify identity before acting. Record `runtime_timeout` kind `total` for deadline-triggered kills and `processes_dead` for observed death alone. Release the matching claim after verified cleanup and preserve uncertainty.
+The native launch gate also covers Windows and `ca`. Windows assigns the gate
+process to a private named Job Object before approval. The reaper starts
+detached and requests breakaway from an enclosing job. If that job forbids
+breakaway, the reaper and launch remain subject to the enclosing job's
+lifetime. On POSIX the reaper and provider use separate sessions. The reaper
+checks the provider session against its recorded leader identity and uses
+pidfds for signals when available. An unverifiable session keeps its claim.
+
+The launch reservation records the process tree and monotonic total deadline.
+The reaper and `reap_dead_asks` both verify the workspace generation, claim and
+invocation before affecting the tree. They persist the deadline decision before
+signalling, record a total `runtime_timeout` after a recorded deadline signal and
+verified cleanup, and record `processes_dead` when exit is the only evidence.
+The claim expires after verified cleanup. The offset and uncertainty survive.
 
 ## Rejected alternatives
 

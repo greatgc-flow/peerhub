@@ -10,6 +10,7 @@ import pytest
 
 from peerhub.extensions.ask import ask
 from peerhub.extensions.profile_stats import FAILED_CAUSES, REFUSED_CAUSES, aggregate_profile, reply_cause
+from peerhub.extensions.runtime_contract import reply_evidence
 from peerhub.extensions.quota_refusal import (QuotaBlockedError, REFUSAL_SOURCE, covering_pool, record_refusal,
                                               refuse_blocked_pool, reset_in_seconds)
 from tests.communication.fakes import FakeRuntimeTarget
@@ -30,7 +31,20 @@ def _error(text: str) -> str:
 
 
 CASES = [  # (evidence, expected state and cause): one per class of the 2026-11-30 MECE count
-    (_row(terminal_at=DONE, result=json.dumps({"response": "ok", "error": None})), ("usable", None)),
+    (_row(terminal_at=DONE, certainty="TERMINAL", materialized_reply="complete",
+          result=json.dumps({"response": "ok", **reply_evidence(terminal=True, answer_loss=False)})), ("usable", None)),
+    (_row(terminal_at=DONE, certainty="TERMINAL", materialized_reply="incomplete",
+          result=json.dumps({"response": "ok", **reply_evidence(terminal=True, answer_loss=False)})), ("failed", "incomplete")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "ok"})), ("failed", "unverified")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "cut", **reply_evidence(terminal=True, answer_loss=True)})),
+     ("failed", "incomplete")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "", **reply_evidence(terminal=True, answer_loss=True)})),
+     ("failed", "incomplete")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "", **reply_evidence(terminal=True, answer_loss=False)})),
+     ("failed", "empty")),
+    (_row(terminal_at=DONE, result=json.dumps({"response": "", "error": {"code": "e"}})), ("failed", "error")),
+    *[(_row(live=live, result=json.dumps({"reason": reason, "error": {"code": reason}})), ("failed", "incomplete"))
+      for reason in ("truncated", "incomplete") for live in (0, 1)],
     (_row(live=1), ("open", None)),
     (_row(delivery_id=None, stream_live=1), ("open", None)),  # appended, its claim still about to create the delivery
     (_row(delivery_id=None), ("refused", "no_delivery")),  # C: queued behind an uncertain turn, never claimed

@@ -16,19 +16,17 @@ from typing import Any
 from tools import release_ci
 
 MAIN_REF = "refs/heads/main"
-FAST_LANES = ("compatibility-smoke", "windows-platform")
+SHARD_LANES = ("candidate-shard", "candidate-serial", "candidate-merge", "candidate-inventory")
 CHECK_LANES = (
-    *FAST_LANES,
-    "full-matrix",
+    "compatibility-smoke",
+    "windows-docs",
     "pytest-oracle-compat",
     "candidate-reuse",
-    "candidate-shard",
-    "candidate-serial",
-    "candidate-merge",
-    "candidate-inventory",
+    *SHARD_LANES,
 )
 DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
 DEFAULT_SHARD_PLAN = Path("ci/release-shard-plan.json")
+REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / release_ci.REQUIRED_CASES_REL
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ALLOWED_SKIPS: dict[str, str] = {
     "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
@@ -105,15 +103,7 @@ def version_changed(base: str, head: str, *, repo: Path) -> bool:
     return previous != current
 
 
-def windows_suite(event: str, base: str, head: str, force_full: bool = False, *, ref: str = "", repo: Path | None = None) -> str:
-    if force_full or event != "pull_request" or not base or set(base) == {"0"}:
-        return "full"
-    root = repo or Path.cwd()
-    try:
-        paths = set(git_output(root, "diff", "--no-renames", "--name-only", "-z", base, head).split("\0")) - {""}
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return "full"
-
+def prose_suite(paths: set[str]) -> str:
     def prose_doc(path: str) -> bool:
         lowered = path.lower()
         if lowered in {"docs/requirements.md", "docs/lessons.md"} or lowered.startswith("docs/model-profiles/"):
@@ -125,6 +115,18 @@ def windows_suite(event: str, base: str, head: str, force_full: bool = False, *,
             for part in lowered.split("/")
         )
     return "docs" if paths and all(prose_doc(path) for path in paths) else "full"
+
+
+def windows_suite(event: str, base: str, head: str, force_full: bool = False, *, ref: str = "", repo: Path | None = None) -> str:
+    if force_full or event != "pull_request" or not base or set(base) == {"0"}:
+        return "full"
+    root = repo or Path.cwd()
+    try:
+        paths = set(git_output(root, "diff", "--no-renames", "--name-only", "-z", base, head).split("\0")) - {""}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "full"
+
+    return prose_suite(paths)
 
 
 def _module_name_for(path: Path, repo: Path) -> str:
@@ -246,15 +248,6 @@ def _ref_field(ref: Any, name: str) -> Any:
     return ref.get(name) if isinstance(ref, Mapping) else getattr(ref, name, None)
 
 
-def _legacy_version(repo: Path, shard_plan_path: Path | None = None) -> str:
-    plan_file = shard_plan_path or (repo / DEFAULT_SHARD_PLAN)
-    if not plan_file.exists():
-        return ""
-    data = json.loads(plan_file.read_text(encoding="utf-8"))
-    legacy = data.get("legacy") or {}
-    return str(legacy.get("version", ""))
-
-
 def plan(
     event: str,
     ref: str,
@@ -301,13 +294,6 @@ def plan(
         full_matrix = event == "schedule" or candidate
         suite = "skip" if full_matrix else windows_suite(event, base, head, ref=ref, repo=repo)
 
-    legacy_matrix = False
-    if candidate:
-        try:
-            legacy_matrix = _head_version(head, repo=repo) == _legacy_version(repo, shard_plan_path)
-        except (ValueError, subprocess.SubprocessError):
-            legacy_matrix = False
-
     return {
         "candidate": str(candidate).lower(),
         "full_matrix": str(full_matrix).lower(),
@@ -316,7 +302,6 @@ def plan(
         "reuse": str(reuse).lower(),
         "reuse_run_id": reuse_run_id,
         "reuse_run_attempt": reuse_run_attempt,
-        "legacy_matrix": str(legacy_matrix).lower(),
     }
 
 
@@ -361,8 +346,7 @@ def _effective_merge_attempts(
 ) -> dict[str, str]:
     plan_file = root / DEFAULT_SHARD_PLAN
     plan_data = load_shard_plan(plan_file)
-    version = _head_version(commit, repo=root) if (root / ".git").exists() else ""
-    required = release_ci.required_jobs(plan_data, version=version)
+    required = release_ci.required_jobs(plan_data)
     resolved = release_ci._effective_run_job_attempts(repo, {"id": run_id, "run_attempt": attempt}, commit, required)
     if resolved is None:
         raise ValueError(f"candidate run {run_id} is missing effective green required jobs")
@@ -427,6 +411,7 @@ def verify_reuse(
         for case in cases:
             if case.find("failure") is not None or case.find("error") is not None:
                 raise ValueError(f"{xml_path}: testcase {_testcase_node_id(case)} failed or errored")
+        verify_required_cases(xml_root, root / release_ci.REQUIRED_CASES_REL)
     policy_path = root / release_evidence.RELEASE_POLICY_REL
     errors = release_evidence.candidate_ci_errors(junit_dir, commit, policy_path, repo_root=root)
     if errors:
@@ -649,8 +634,10 @@ def _effective_shard_attempts(
     commit: str,
     cell: str,
     report_paths: Sequence[Path],
+    job_head: str = "",
 ) -> dict[str, str]:
     os_name, _, py_ver = cell.rpartition("-py")
+    job_shas = {commit, job_head} if job_head else {commit}
     latest: dict[str, tuple[int, dict[str, Any]]] = {}
     for att in range(max_attempt, 0, -1):
         jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
@@ -670,7 +657,7 @@ def _effective_shard_attempts(
             raise ValueError(f"missing effective job {job_name!r} in run {run_id}")
         att, job = entry
         if (
-            job.get("head_sha") != commit
+            job.get("head_sha") not in job_shas
             or str(job.get("run_id")) != str(run_id)
             or job.get("status") != "completed"
             or job.get("conclusion") != "success"
@@ -678,6 +665,19 @@ def _effective_shard_attempts(
             raise ValueError(f"job {job_name!r} in attempt {att} is not a successful completed job for {commit}")
         attempts[path.name] = str(att)
     return attempts
+
+
+def verify_required_cases(report: ET.Element, manifest: Path = REQUIRED_RELEASE_CASES) -> None:
+    required = {line.strip() for line in manifest.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")}
+    if not required:
+        raise ValueError(f"{manifest}: no required release cases")
+    passed = {
+        _testcase_node_id(case) for case in report.iter("testcase")
+        if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+    }
+    if missing := sorted(required - passed):
+        raise ValueError(f"missing passing required release cases: {missing}")
 
 
 def verify_and_merge_shards(
@@ -690,6 +690,7 @@ def verify_and_merge_shards(
     cell: str,
     out_path: Path | None = None,
     effective_attempts: Mapping[str, str] | None = None,
+    required_cases: Path | None = None,
 ) -> ET.ElementTree:
     if not report_paths:
         raise ValueError("no shard or serial JUnit reports provided")
@@ -728,6 +729,8 @@ def verify_and_merge_shards(
     unexpected = sorted(seen_ids - expected_set)
     if missing or unexpected:
         raise ValueError(f"shard union mismatch: missing={missing}, unexpected={unexpected}")
+    if required_cases is not None:
+        verify_required_cases(merged, required_cases)
     tree = ET.ElementTree(merged)
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -765,36 +768,30 @@ def verify_ci_results(
     *,
     release_pr_light: bool = False,
     reuse: bool = False,
-    sharded: bool = False,
-    legacy_matrix: bool = False,
 ) -> None:
     if reuse:
         expected = {"candidate-reuse"}
-        if event != "push" or windows_suite != "skip":
+        if event != "push" or full_matrix or windows_suite != "skip":
             raise ValueError("reuse is only valid on a main push with skipped Windows suite")
     elif release_pr_light:
         expected = {"compatibility-smoke", "pytest-oracle-compat"}
         if event != "pull_request" or full_matrix or windows_suite != "skip":
             raise ValueError("release_pr_light is only valid on a non-matrix pull request")
-    elif event == "schedule" or full_matrix:
-        if sharded:
-            expected = {"candidate-shard", "candidate-serial", "candidate-merge", "candidate-inventory", "pytest-oracle-compat"}
-            if legacy_matrix:
-                expected.add("full-matrix")
-        else:
-            expected = {"pytest-oracle-compat", "full-matrix"}
+    elif full_matrix:
+        if windows_suite != "skip":
+            raise ValueError("matrix route requires the separate Windows suite to be skipped")
+        expected = {"pytest-oracle-compat", *SHARD_LANES}
     else:
-        expected = {"pytest-oracle-compat", *FAST_LANES}
+        if windows_suite == "docs" and event == "pull_request":
+            suite_lanes = ("windows-docs",)
+        elif windows_suite == "full" and event != "schedule":
+            suite_lanes = SHARD_LANES
+        else:
+            raise ValueError(f"unexpected Windows {windows_suite} selection on {event}")
+        expected = {"compatibility-smoke", "pytest-oracle-compat", *suite_lanes}
 
     missing = sorted(expected - results.keys())
     bad = {name: results.get(name, "missing") for name in expected if results.get(name) != "success"}
-    if not reuse and not release_pr_light:
-        if windows_suite == "skip" and not (event == "schedule" or full_matrix):
-            bad["windows-platform-selection"] = "unexpected Windows skip without a full matrix"
-        if windows_suite == "docs" and (event != "pull_request" or full_matrix):
-            bad["windows-platform-selection"] = "unexpected Windows docs mode outside a non-matrix pull request"
-        if windows_suite not in {"full", "docs", "skip"}:
-            bad["windows-platform-selection"] = f"invalid selection: {windows_suite}"
     if missing or bad:
         raise ValueError(f"CI results incomplete or unsuccessful: missing={missing}, results={bad}")
 
@@ -813,19 +810,6 @@ def verify_junit(path: Path, inventory: Path) -> None:
     missing = sorted(module for module in expected if not any(name.endswith(module) for name in observed))
     if missing:
         raise ValueError(f"platform-sensitive test inventory was not collected: {missing}")
-
-
-def merge_junit(parallel: ET.Element, serial: ET.Element) -> None:
-    """Append pytest's serial suites, preserving their outcomes and counts."""
-    suites = serial.findall("testsuite")
-    if parallel.tag != "testsuites" or serial.tag != "testsuites" or not parallel.findall("testsuite"):
-        raise ValueError("expected pytest JUnit <testsuites> reports")
-    if not serial.findall("testsuite/testcase"):
-        raise ValueError("serial JUnit contains no test cases")
-    parallel_cases = {(case.get("classname"), case.get("name")) for case in parallel.iter("testcase")}
-    if any((case.get("classname"), case.get("name")) in parallel_cases for case in serial.iter("testcase")):
-        raise ValueError("serial JUnit contains test cases already reported by the parallel suite")
-    parallel.extend(suites)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -895,25 +879,23 @@ def main(argv: list[str] | None = None) -> int:
     merge_shards.add_argument("--attempt", required=True)
     merge_shards.add_argument("--cell", required=True)
     merge_shards.add_argument("--repo", default="")
+    merge_shards.add_argument("--job-head", default="", help="PR head SHA that Actions may report for merge-ref jobs")
     merge_shards.add_argument("--serial-timing", choices=("true", "false"), default="false")
     merge_shards.add_argument("--out", type=Path, required=True)
 
+    required = sub.add_parser("verify-required-cases")
+    required.add_argument("junit", type=Path)
     verify = sub.add_parser("verify-junit")
     verify.add_argument("junit", type=Path)
     verify.add_argument("--inventory", type=Path, default=Path("ci/platform_sensitive_tests.txt"))
-    merge = sub.add_parser("merge-junit")
-    merge.add_argument("parallel", type=Path)
-    merge.add_argument("serial", type=Path)
     marker = sub.add_parser("verify-marker-inventory")
     marker.add_argument("--inventory", type=Path, default=Path("ci/platform_sensitive_tests.txt"))
     aggregate = sub.add_parser("verify-ci-results")
     aggregate.add_argument("--event", required=True)
-    aggregate.add_argument("--run-full-matrix", choices=("true", "false"), default="false")
+    aggregate.add_argument("--matrix", choices=("true", "false"), default="false")
     aggregate.add_argument("--windows-suite", required=True)
     aggregate.add_argument("--release-pr-light", choices=("true", "false"), default="false")
     aggregate.add_argument("--reuse", choices=("true", "false"), default="false")
-    aggregate.add_argument("--sharded", choices=("true", "false"), default="false")
-    aggregate.add_argument("--legacy-matrix", choices=("true", "false"), default="false")
     for lane in CHECK_LANES:
         aggregate.add_argument(f"--{lane}-result", default="")
 
@@ -975,6 +957,7 @@ def main(argv: list[str] | None = None) -> int:
                     commit=args.commit,
                     cell=args.cell,
                     report_paths=args.reports,
+                    job_head=args.job_head,
                 )
                 if args.repo
                 else None
@@ -982,27 +965,21 @@ def main(argv: list[str] | None = None) -> int:
             verify_and_merge_shards(
                 args.reports, expected, commit=args.commit, run_id=args.run_id,
                 attempt=args.attempt, cell=args.cell, out_path=args.out,
-                effective_attempts=eff,
+                effective_attempts=eff, required_cases=REQUIRED_RELEASE_CASES,
             )
+        elif args.command == "verify-required-cases":
+            verify_required_cases(ET.parse(args.junit).getroot(), REQUIRED_RELEASE_CASES)
         elif args.command == "verify-junit":
             verify_junit(args.junit, args.inventory)
-        elif args.command == "merge-junit":
-            tree = ET.parse(args.parallel)
-            merge_junit(tree.getroot(), ET.parse(args.serial).getroot())
-            pending = args.parallel.with_suffix(".xml.tmp")
-            tree.write(pending, encoding="utf-8", xml_declaration=True)
-            pending.replace(args.parallel)
         elif args.command == "verify-marker-inventory":
             verify_marker_inventory(args.inventory)
         else:
             results = {lane: getattr(args, lane.replace("-", "_") + "_result") for lane in CHECK_LANES}
             verify_ci_results(
-                args.event, args.run_full_matrix == "true", args.windows_suite,
+                args.event, args.matrix == "true", args.windows_suite,
                 {name: value for name, value in results.items() if value},
                 release_pr_light=args.release_pr_light == "true",
                 reuse=args.reuse == "true",
-                sharded=args.sharded == "true",
-                legacy_matrix=args.legacy_matrix == "true",
             )
     except (OSError, subprocess.SubprocessError, ET.ParseError, ValueError) as exc:
         print(f"{args.command} failed: {exc}", file=sys.stderr)

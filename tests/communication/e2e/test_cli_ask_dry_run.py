@@ -60,13 +60,14 @@ def test_missing_selected_store_prints_resolved_ask(monkeypatch, capsys):
         "replay": False,
         "load": load_limits.load_snapshot({}, sample),
         "resource_warnings": load_limits.load_warnings(sample.facts()),
+        "stderr": "",
     }
     assert not db.parent.exists()
 
     assert main([*options, "--dry-run"]) == 0
     output = capsys.readouterr()
     lines = [line.split(": ", 1) for line in output.out.splitlines()]
-    assert {key for key, value in lines} == facts.keys() - {"resource_warnings", "timeout_policy"} | {"Timeout policy"}
+    assert {key for key, value in lines} == facts.keys() - {"resource_warnings", "timeout_policy", "stderr"} | {"Timeout policy"}
     assert dict(lines)["store_exists"] == "false"
     assert "at or above warning level" in output.err
     assert not db.parent.exists()
@@ -122,9 +123,12 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
 
 
 def test_retained_session_and_settled_replay(monkeypatch, capsys, tmp_path):
+    from peerhub.extensions.runtime_contract import reply_evidence
+
     def deliver(self, external_session_id, record, catch_up, *, publish_launch=None):
         yield ("started", "offline")
-        yield ("terminal", {"response": "ok", "vendor_session": {"id": "offline-native"}})
+        yield ("terminal", {"response": "ok", "vendor_session": {"id": "offline-native"},
+                            **reply_evidence(terminal=True, answer_loss=False)})
 
     db = tmp_path / "core.db"
     def argv(prompt, *extra):  # the prompt stays right after the peer (an option before a positional parses differently on 3.11)

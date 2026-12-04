@@ -218,11 +218,14 @@ def test_stale_pool_warning_allows_launch(configs, monkeypatch, capsys, command)
         monkeypatch.setattr(batch, "run_batch", launch)
         args = ["batch", "run", "tasks.json", "--max-parallel", "2", "--batch-id", "stale"]
     else:
-        launch = Mock(return_value={"status": "delivered", "response": "ok"})
+        from peerhub.extensions.runtime_contract import reply_evidence
+
+        launch = Mock(return_value={"status": "delivered", "response": "ok", **reply_evidence(terminal=True, answer_loss=False)})
         monkeypatch.setattr(ask_module, "ask", launch)
         args = ["ask", "codex", "hello", "-p", "standard"]
     assert main(["--db", str(db), *args, "--json"]) == 0
     launch.assert_called_once()
-    warning = capsys.readouterr().err
+    output = capsys.readouterr()
+    warning = output.err if command == "batch" else json.loads(output.out)["stderr"]
     assert len(warning.splitlines()) == 1 and "stale pool reading: quota:cx:X-7D" in warning
     assert "peerhub observation refresh --peers cx" in warning and "X-5H" not in warning and "C-7D" not in warning

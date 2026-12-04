@@ -79,6 +79,12 @@ def _inside(root: str, path: Path) -> bool:
     return os.path.normcase(real).startswith(os.path.normcase(root.rstrip("\\/") + os.sep))
 
 
+def working_tree_paths(workspace: Path) -> set[str] | None:
+    """Root-relative dirty paths from bounded Git status, including both ends of renames."""
+    status = _git(workspace, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
+    return None if status is None else {path for _, path in _status_paths(status)}
+
+
 def inspect_paths(workspace: str | None, recorded_head: str | None) -> dict[str, Any]:
     """Recovery facts for a recorded workspace. A missing baseline leaves committed changes unknown."""
     facts: dict[str, Any] = {"current_head": None, "working_tree_files": None, "committed_files_since_recorded_head": None}
@@ -86,10 +92,10 @@ def inspect_paths(workspace: str | None, recorded_head: str | None) -> dict[str,
         return facts
     root = Path(workspace)
     head = _git(root, "rev-parse", "--verify", "HEAD")
-    status = _git(root, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
-    if status is not None:
+    dirty = working_tree_paths(root)
+    if dirty is not None:
         facts["working_tree_files"] = sorted({path.encode("utf-8", "backslashreplace").decode("utf-8")
-                                               for _, path in _status_paths(status)})
+                                               for path in dirty})
     if head:
         facts["current_head"] = head.decode("ascii").strip()
         if recorded_head and re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", recorded_head):
@@ -221,7 +227,7 @@ def summary(evidence: object) -> str | None:
 def scope_breach(evidence: object, expected: Sequence[str]) -> dict[str, Any]:
     """Changed files that match none of the expected shell-style globs (`*` also crosses `/`); `--expect-paths`.
 
-    Both ends of a rename are checked, and a glob written with backslashes matches the Git-style `/` paths.
+    A literal directory covers descendants. Both ends of a rename are checked, using Git-style `/` paths.
     """
     globs = list(expected)
     patterns = [glob.replace("\\", "/") for glob in globs]
@@ -234,7 +240,9 @@ def scope_breach(evidence: object, expected: Sequence[str]) -> dict[str, Any]:
         if isinstance(item, dict):
             entry = cast(dict[str, Any], item)
             listed += [str(entry[key]) for key in ("from", "path") if entry.get(key)]  # a rename moves both ends
-    outside = [path for path in dict.fromkeys(listed) if not any(fnmatch.fnmatchcase(path, glob) for glob in patterns)]
+    directories = tuple(pattern.rstrip("/") + "/" for pattern in patterns if not any(c in pattern for c in "*?["))
+    outside = [path for path in dict.fromkeys(listed)
+               if not path.startswith(directories) and not any(fnmatch.fnmatchcase(path, glob) for glob in patterns)]
     result: dict[str, Any] = {"status": "observed", "expected": globs, "count": len(outside), "files": outside}
     if evidence.get("partial"):
         result["partial"] = True  # more files changed than were listed; the list may miss some

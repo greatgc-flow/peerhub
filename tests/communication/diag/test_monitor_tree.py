@@ -239,7 +239,9 @@ def test_c1_explicit_stale_without_ttl_keeps_the_stale_reserve(expand: bool, mon
     assert f"\x1b[{monitor_layout.RICH_SGR['out']}m" not in screen
     assert screen.count(f"\x1b[{monitor_layout.RICH_SGR['dim']}m○ aged\x1b[0m") == (2 if expand else 1)
     if expand:
-        assert "cc last observed C-5H; STALE:window; next: peerhub observation refresh --peers cc" in screen
+        assert "cc last observed C-5H; STALE:window" in screen
+        assert screen.count("next: peerhub observation refresh") == 1
+        assert "next: peerhub observation refresh --peers cc" in screen
 
 
 @pytest.mark.parametrize("reset,elapsed", [(0, 0), (10, 10)])
@@ -368,7 +370,9 @@ def test_error_evidence_keeps_alarm_colour(expand: bool, monkeypatch: pytest.Mon
     cell = f"\x1b[{monitor_layout.RICH_SGR['bad']}m○ ?\x1b[0m"  # P21: the palette's bad, in POOLS and in the QUOTA details
     assert screen.count(cell) == (2 if expand else 1)
     if expand:  # the compact state word hides the evidence state: a note names it
-        assert "cc C-5H evidence ERROR; next: peerhub observation refresh --peers cc" in ANSI_ESCAPE.sub("", screen)
+        assert "cc C-5H evidence ERROR" in ANSI_ESCAPE.sub("", screen)
+        assert screen.count("next: peerhub observation refresh") == 1
+        assert "next: peerhub observation refresh --peers cc" in screen
         plain = mv.render_grouped_frame(frame, view="plain", color=True, unicode=False, width=180, expand=True)
         assert "\x1b" not in plain
         assert "cc C-5H evidence ERROR" in plain  # C1 keeps the evidence in the QUOTA notes.

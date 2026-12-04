@@ -6,7 +6,27 @@ The port describes capabilities; it never owns execution certainty or persistenc
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable, Protocol
+
+from peerhub._reply_completeness import (
+    REPLY_COMPLETENESS_VERSION as REPLY_COMPLETENESS_VERSION,
+    REPLY_EVIDENCE_KEYS as REPLY_EVIDENCE_KEYS,
+    REPLY_OMISSION as REPLY_OMISSION,
+    has_complete_reply as has_complete_reply,
+    reply_evidence as reply_evidence,
+    reply_record_omission as reply_record_omission,
+    reply_verification as reply_verification,
+)
+
+def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject ambiguous JSON objects before their contents can supply reply evidence."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise json.JSONDecodeError("duplicate_json_key", "", 0)
+        out[key] = value
+    return out
 
 
 class RuntimeTargetError(RuntimeError):

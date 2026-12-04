@@ -54,6 +54,43 @@ references or references to the repository docs directory. Changes under
 The [platform support decision](docs/design/windows-python-support.md)
 records the temporary scope and restoration criteria.
 
+### Local prose checks and close-out
+
+Run `python -m tools.ci_local prose --base origin/main` before local verification.
+It classifies the committed, staged, unstaged and untracked changes against the
+given local base. When it prints `docs`, it checks relative links. Check the
+changed claims against source or recorded evidence and ask one fresh reader
+to verify them. When it prints `full`, follow the normal gates for the changed
+paths. Requirements, specs, generated contracts and policy keep their gates.
+
+On a runner with working pytest temp directories, preflight the nested Windows
+REL-005 regression with the same launcher used by hosted CI:
+
+```powershell
+python -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q tests/communication/package/test_rel_ci_dag.py::test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command
+```
+
+Use the same prefix for the full or targeted suites. Each invocation creates a
+unique `ph-*` directory under `RUNNER_TEMP` or the system temp directory and uses
+it for pytest and its children. Pass `--temp-parent <short-existing-directory>`
+before `--` if the system path is long. Keep the parent outside the checkout.
+Run permission-denied fixtures on a capable runner and record their result there.
+
+Record the worktree paths and local branch names created for the delivery, the
+lane worker PIDs and the test roots printed by the launcher. After delivery,
+give the inventory those exact values. Repeat each flag for additional entries.
+
+```powershell
+python -m tools.ci_local inventory --worktree <absolute-lane-path> --branch <lane-branch> --worker-pid <pid> --temp <printed-test-root>
+```
+
+The inventory reports ancestry against local `origin/main`, dirty and locked
+worktrees, checked-out branches, worker liveness and completed test receipts.
+Refresh the target before close-out and check any held paths or refs manually.
+After checking worker and descendant liveness, the lead removes only confirmed
+paths and refs. Git squash merges require separate confirmation of delivery
+because the original lane commit is not an ancestor of main.
+
 ## Quota forecast backtesting
 
 Collect an opt-in trace with `peerhub monitor --json --cycles 0 >> quota-trace.ndjson`
@@ -183,7 +220,8 @@ Experience from AIs using PeerHub comes back into the shipped guidance (#518):
 
 ## Releasing
 
-The [release workflow](docs/release-workflow.md) defines the target state and tiers, and the current procedure stays here until the tooling lands.
+The [release workflow](docs/release-workflow.md) defines the release tiers,
+evidence and integration paths for pre-merge and post-merge candidate CI.
 
 Before wiring any library-only component (A2A, MCP, ExtensionHost, Work/Skills, Search, Approval, durable plans) into the CLI, review the closed `deferred` issues and docs/STATUS.md "Known deferred defects"; #225, #234 and #238 must be fixed first (#241).
 
@@ -192,29 +230,38 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
 1. Include the version bump in the last feature PR for the release. Update
    `peerhub/_version.py`, the `## Current source: v0.x.y` heading in `docs/STATUS.md`, and the matching
    `CHANGELOG.md` section. Set `Updated:` and `Released:` in [NOW.md](NOW.md)
-   to the new version and record the release date. Before merging the release PR, run the full
-   local suite (`python -m pytest -q -n 6`) and `python -m pyright` on the PR head. When both are green, merge
-   once the light PR CI reports `ci-pass` (the `main-ci-pass` ruleset requires it on every PR to `main`).
-   Candidate CI on the merged SHA (step 2) remains the hosted gate before anything is published, and a red
-   candidate CI blocks the release until a fix PR lands.
+   to the new version and record the release date. Before merging the release PR,
+   run `python -m pyright` and the local tests required by the release tier on
+   the PR head and complete the tier's independent reviews and CLI review.
+   The `main-ci-pass` ruleset requires `ci-pass` on every PR to `main`.
+   For an eligible release PR, freeze and prepare on the exact head. Require
+   light PR CI and trusted candidate CI on that head before fast-forwarding.
+   For the post-merge path, squash-merge the verified ordinary PR. Run `release_flow prepare` again
+   on the resulting `main` SHA and require candidate CI for that SHA.
    For a topic branch before opening its PR, ordinary hosted CI can be
    started directly with `gh workflow run ci.yml --ref <branch>`; ordinary
    branch pushes do not trigger `ci.yml`.
-   A job that reaches the 60 minute `full-matrix` limit is cancelled, which
-   fails `ci-pass`.
-   This is not a test failure: run `gh run rerun <RUN-ID> --failed`, which
-   repeats only the failed and cancelled jobs, and wait for `ci-pass` again.
-2. A push that changes the package version on `main` runs candidate CI on
-   the pushed commit. Wait for `ci-pass` and both Windows `full-matrix` cells to
-   pass on the merged release SHA before publishing the draft. For recovery,
-   dispatch `gh workflow run ci.yml --ref <candidate-ref> -f full_matrix=true`
-   on a ref pinned to that SHA (`--ref main` while it is still the head of
-   `main`). Both source reports must still be available and current when G5 runs.
-   To verify the reports before spending quota, download them with
+   A shard that reaches the 25-minute `candidate-shard` limit is cancelled and
+   fails `ci-pass`. Allow one retry with `gh run rerun <RUN-ID> --failed` when
+   only dependent jobs are blocked and all other jobs are healthy. Wait for
+   `ci-pass` again on the same run and SHA. Test or verification failures hold
+   the release.
+2. Require successful sharded candidate CI on the exact release SHA. Both
+   Windows cells (Python 3.14 and 3.15) need all eight shards and a verified
+   `candidate-merge` report, plus the Python 3.14 `candidate-serial` and
+   `candidate-inventory` jobs and `ci-pass`. A version-changing push to `main`
+   reuses verified candidate evidence for the exact SHA or runs post-merge
+   candidate CI. For an unchanged version with no reusable evidence, follow
+   R17 after any identified ordinary push CI succeeds. Dispatch with
+   `gh workflow run ci.yml --ref main -f full_matrix=true` while `main` still
+   points to that SHA, and verify the run's `head_sha`. A moved tip or a different
+   run SHA holds the release for a re-cut. See [push CI reuse](docs/release-workflow.md#push-ci-reuse).
+   Both merged source reports must still be available and current when G5 runs.
+   To verify the reports separately, download them with
    `gh run download <RUN-ID> --pattern "junit-g2-rc-matrix-*" --dir <REPORT-DIR>`
    and run `python -m tools.release_evidence --verify-ci-junit <REPORT-DIR> --verify-source-catalog --commit <HEAD-SHA> --release-policy docs/m1_impl/release-policy.json`.
-   From a **clean checkout of the same merged commit**, run
-   `python -m tools.live_gate --yes`. This spends provider quota, refuses CI,
+   The flow runs `python -m tools.live_gate --yes` from a **clean checkout of
+   the exact candidate commit**. This spends provider quota, refuses CI,
    and requires `agy`, `claude` and `codex` on PATH and logged in. It writes
    `g3.xml`, `g3-slow.xml` and `g3-e2e.xml` under `.peerhub/work/live-gate/`,
    stamped to HEAD, and the live-evidence JSON
@@ -232,19 +279,11 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
    `ca` needs `ant` on PATH and `ant auth login` (without `ant` it is skipped;
    not signed in, it fails). `oa` needs this opt-in and `OPENAI_API_KEY`, and
    `ga` needs it and `GEMINI_API_KEY`; without its key a canary is skipped.
-3. Extract the selected CHANGELOG section, then create a draft with four assets
-   (`g3.xml`, `g3-slow.xml`, `g3-e2e.xml` and the evidence JSON).
-   Run `python -m tools.release_notes --version X.Y.Z > <notes-file>` from
-   the merged checkout. The release body must match that section exactly;
-   the notes file has LF line endings in a shell that keeps the bytes of a redirect (cmd, bash, PowerShell 7.4 or later); the tool writes UTF-8 bytes itself.
-   Replace `<HEAD-SHA>` with the full output of `git rev-parse HEAD` (the
-   40-character commit id, not a short id) and
-   `<notes-file>` with the notes path; use the bumped version for `vX.Y.Z`:
-
-   ```bash
-   gh release create vX.Y.Z --draft --target <HEAD-SHA> --title vX.Y.Z --notes-file <notes-file> .peerhub/work/live-gate/g3.xml .peerhub/work/live-gate/g3-slow.xml .peerhub/work/live-gate/g3-e2e.xml .peerhub/work/live-gate/<date>-vX.Y.Z.json
-   gh release edit vX.Y.Z --draft=false
-   ```
+3. Use the automated flow below to create the draft with `g3.xml`,
+   `g3-slow.xml`, `g3-e2e.xml` and the evidence JSON. Verify that the release body
+   matches `python -m tools.release_notes --version X.Y.Z` and that the draft
+   targets the 40-character commit ID from `git rev-parse HEAD`. Stage one
+   receipt and complete the hosted dry run before publishing.
 
 4. After publishing, wait until the `publish.yml` run has succeeded, then
    verify PyPI (a clean virtualenv with
@@ -272,26 +311,33 @@ and the shipped-tag check (step 7) is done.
 
 **Automated flow**
 
-From the clean, merged checkout, run `python -m tools.release_flow run --version X.Y.Z`
-to adopt the exact-SHA candidate run from the main push, run the local live gate,
-and prepare a verified draft. If no candidate push run is visible, the flow
-dispatches the matrix on `main`. Use `--ci-run-id <RUN-ID>` to select an
-explicit recovery run on `main`.
-The live gate spends provider quota. Add `--ci-first` to validate CI reports before
-spending quota, or `--dry-run` to print the plan. Use `--resume` after an interruption
-or a live failure. It checks the recorded CI reports and the SHA, hashes and freshness
-of the completed live stages, then runs the remaining stages. If reports have expired,
+Follow the [preparation steps](docs/release-workflow.md#3-stages-and-timing) for
+the selected path. From the clean candidate checkout, run
+`python -m tools.release_flow run --version X.Y.Z`
+to bind exact-SHA sharded candidate evidence, run the local live gate, and
+prepare a verified draft. On the fast path the flow also integrates the
+verified frozen head. On the post-merge path the flow can adopt verified
+candidate evidence or dispatch under the unchanged-version rule in step 2.
+Use `--ci-run-id <RUN-ID>` to select an explicit recovery run on `main`.
+With explicit quota opt-in, G3 can start after head-bound local verification,
+CLI approval and the first defect-free independent review while candidate CI
+continues. Use `prepare --g3-only` to record those prerequisites. Tier 3 full
+review remains required for integration. Use `--dry-run` to print the plan.
+After an interruption or live failure, `--resume` checks the recorded CI reports
+and the SHA, hashes and freshness of completed live stages before running
+the remaining stages. If reports have expired,
 start a fresh flow with a current recovery run.
 If draft creation was sent and GitHub discovery cannot find the release, check
 the repository's GitHub releases page for the candidate tag. The flow records
 the create attempt before sending it. A later resume can adopt the draft once
 GitHub discovery returns it.
-Publishing the draft stays manual. After the publish workflow succeeds, verify
-PyPI as in step 4.
+Use `publish --stage-only` to stage the receipt and `publish --dispatch-dry-run`
+to start hosted verification. Once the dry run and exact-SHA main push are green,
+`python -m tools.release_flow publish --version X.Y.Z` flips the draft by release ID.
+After hosted publication succeeds, verify PyPI as in step 4.
 
 `publish.yml` consumes an already published GitHub Release and does not
-generate or edit its body. Supplying the extracted notes via `--notes-file`
-is the manual release step; do not substitute auto-generated PR notes.
+generate or edit its body. The flow supplies the extracted CHANGELOG notes.
 Before publishing, verify outside the repository that PyPI's Trusted Publisher
 matches `greatgc-flow/peerhub`, `.github/workflows/publish.yml`, and the `pypi`
 environment. The GitHub `pypi` environment is configured to accept only `v*`
@@ -300,7 +346,7 @@ The workflow YAML cannot prove PyPI's OIDC trust configuration; that remains a
 release preflight check.
 
 For every release, including a single-fix patch, complete the CLI walk-through
-on the merged candidate before starting the live gate or creating the draft.
+on the exact candidate before starting the live gate or creating the draft.
 Run and read by eye every public command and subcommand (use the `--help`
 tree as the checklist), `peerhub guide`, every
 `peerhub explain <topic>` and `peerhub explain lessons`, `profile list/show/stats/check`, `outcome`,
@@ -309,11 +355,11 @@ contradictions, stale text and layout glitches before publishing, and record wha
 Every monitor change must look and behave the same in compact and expand.
 
 Publishing the draft triggers `.github/workflows/publish.yml`. The `verify`
-job runs the traceability scan. The `candidate-ci` job selects a successful
-main-push or dispatched matrix for the candidate SHA and verifies both Windows
-reports, including G0/G1/G2 source catalog coverage. The candidate matrix
-also runs the G7 invariants and M2/M3 catalog tests. The serial monitor latency
-checks run on Python 3.14 and are included in that cell's JUnit.
+job runs the traceability scan. The `candidate-ci` job verifies the receipt's
+sharded candidate run for the exact SHA and both merged Windows reports,
+including G0/G1/G2 source catalog coverage. The shards cover the G7 invariants
+and M2/M3 catalog tests. The Python 3.14 cell's merged JUnit includes the
+serial monitor latency checks.
 After source verification, `live-validation` fetches the three G3 JUnit assets,
 and `build` produces and tests the wheel and sdist. The local evidence JSON is
 a fourth, informational asset. The G4 matrix tests the exact built distributions
@@ -322,16 +368,17 @@ validates G3 and the digest-bound G4 reports, includes the verified source
 reports, and records `ci_run_url` in the evidence bundle.
 `publish` uses PyPI OIDC and runs only for a published release.
 
-To exercise the workflow without publishing, first run full-matrix CI on the
-same pinned candidate ref:
+To exercise the workflow without publishing, use the staged draft and verified
+sharded candidate evidence for the same SHA. Run these commands from the
+candidate checkout:
 
 ```bash
-gh workflow run publish.yml --ref <candidate-ref> -f evidence_tag=<tag>
+python -m tools.release_flow publish --version X.Y.Z --stage-only
+python -m tools.release_flow publish --version X.Y.Z --dispatch-dry-run
 ```
 
-When the tag's live evidence is bound to a different commit from `<candidate-ref>`,
-expect `release-evidence` to HOLD on G3. A manual dispatch never publishes to
-PyPI; matching evidence still has to meet the freshness and PASS requirements.
+The hosted dry run verifies the staged receipt and requires fresh, passing live
+evidence for the candidate SHA. PyPI upload runs on a published release event.
 
 Pushing workflow-file changes through gh-backed authentication requires a token
 with the `workflow` scope. Refresh it with:

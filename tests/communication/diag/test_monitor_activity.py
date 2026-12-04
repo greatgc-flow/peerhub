@@ -70,7 +70,7 @@ def claim(db, stream, peer="cx", *, generation=1, expires=NOW + 60.0, lease=120.
 
 def delivery(db, stream, peer="cx", *, certainty="STARTED", claim_generation=1, result=None, result_json=None, terminal_at=None,
              prompt: str | None = "Review the plan", body_json=None, binding=BINDING, metadata_json=None, record=True,
-             kinds=None, started_at=NOW - 30.0, caller_detail=None, seq=None) -> str:
+             kinds=None, started_at=NOW - 30.0, caller_detail=None, seq=None, record_kind="prompt", materialize=True) -> str:
     """One delivery with its record and evidence. `kinds` are extra evidence kinds appended after the start kinds."""
     _SEQ[0] += 1
     n = _SEQ[0] if seq is None else seq
@@ -81,7 +81,7 @@ def delivery(db, stream, peer="cx", *, certainty="STARTED", claim_generation=1, 
         if record:
             c.execute("INSERT INTO records (record_id,stream_id,position,author_peer_id,kind,body_json,metadata_json,idempotency_key,"
                       "payload_digest,created_at,appended_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                      (rid, stream, n, "user", "prompt", body_json if body_json is not None else json.dumps(prompt),
+                      (rid, stream, n, "user", record_kind, body_json if body_json is not None else json.dumps(prompt),
                        metadata_json if metadata_json is not None else json.dumps({"binding": binding}),
                        f"ask:req-{n}", "digest", "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z"))
         c.execute("INSERT INTO bridge_deliveries (delivery_id,seq,stream_id,peer_id,record_id,record_position,attempt,certainty,"
@@ -92,6 +92,15 @@ def delivery(db, stream, peer="cx", *, certainty="STARTED", claim_generation=1, 
                  "TERMINAL": ["STARTED", "TERMINAL"]}[certainty]
         for step in steps:
             c.execute("UPDATE bridge_deliveries SET certainty=? WHERE delivery_id=?", (step, did))
+        if certainty == "TERMINAL" and materialize and result is not None and isinstance(result.get("response"), str):
+            response_id = f"{rid}:response"
+            proof = {key: result[key] for key in ("reply_complete", "reply_completeness_version") if key in result}
+            c.execute("INSERT INTO records (record_id,stream_id,position,author_peer_id,kind,body_json,metadata_json,idempotency_key,"
+                      "payload_digest,created_at,appended_at,reply_to) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (response_id, stream, n + 10_000_000, peer, "response", json.dumps(result["response"]),
+                       json.dumps({"delivery_id": did, "execution_id": None, **proof}), f"response:{n}", "digest",
+                       "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z", rid))
+            c.execute("UPDATE bridge_deliveries SET response_record_id=? WHERE delivery_id=?", (response_id, did))
         rows: list[tuple[str, str | None, str]] = [("attempt_created", "NOT_STARTED", "{}")]
         if caller_detail is not None:
             rows.append(("caller", "NOT_STARTED", caller_detail if isinstance(caller_detail, str) else json.dumps(caller_detail)))
@@ -126,7 +135,55 @@ def asks(db, **kw) -> dict[str, dict[str, Any]]:
 
 
 def ok_result(text="First line\nVERDICT: OK", **kw):
-    return {"response": text, "error": None, **kw}
+    from peerhub._reply_completeness import reply_evidence
+
+    return {"response": text, "error": None, **reply_evidence(terminal=True, answer_loss=False), **kw}
+
+
+@pytest.mark.parametrize("damage", ["missing", "wrong_record", "body"])
+def test_monitor_reply_requires_exact_materialization(db, monkeypatch, damage):
+    monkeypatch.setenv("PEERHUB_MONITOR_TEXT", "on")
+    claim(db, "linked")
+    did = delivery(db, "linked", certainty="TERMINAL", result=ok_result("exact linked reply"), terminal_at=iso(NOW - 10))
+    with closing(sqlite3.connect(db)) as conn:
+        record_id, response_id = conn.execute("SELECT record_id,response_record_id FROM bridge_deliveries WHERE delivery_id=?",
+                                              (did,)).fetchone()
+        if damage == "body":
+            conn.execute("DROP TRIGGER records_immutable_update")
+            conn.execute("UPDATE records SET body_json=? WHERE record_id=?", (json.dumps("other body"), response_id))
+        else:
+            wrong = None if damage == "missing" else record_id
+            conn.execute("UPDATE bridge_deliveries SET response_record_id=? WHERE delivery_id=?", (wrong, did))
+        conn.commit()
+        row = asks(db)["linked"]
+        assert row["state"] == "error" and "exact linked reply" not in json.dumps(row)
+        if damage == "body":
+            conn.execute("UPDATE records SET body_json=? WHERE record_id=?", (json.dumps("exact linked reply"), response_id))
+        else:
+            conn.execute("UPDATE bridge_deliveries SET response_record_id=? WHERE delivery_id=?", (response_id, did))
+        conn.commit()
+    row = asks(db)["linked"]
+    assert row["state"] == "ok" and row["reply_line"] == "exact linked reply"
+
+
+@pytest.mark.parametrize("text_on", [False, True])
+@pytest.mark.parametrize("human", [False, True])
+def test_monitor_activity_never_certifies_omitted_replies(db, monkeypatch, text_on, human):
+    claim(db, "known")
+    claim(db, "old")
+    claim(db, "good")
+    terminal = iso(NOW - 15)
+    delivery(db, "known", certainty="TERMINAL", result=ok_result("PRIVATE_KNOWN", reply_complete=False), terminal_at=terminal)
+    delivery(db, "old", certainty="TERMINAL", result={"response": "PRIVATE_OLD"}, terminal_at=terminal,
+             prompt="PRIVATE_CHAINED", record_kind="response", metadata_json='{"delivery_id":"prior"}')
+    delivery(db, "good", certainty="TERMINAL", result=ok_result("public"), terminal_at=terminal)
+    monkeypatch.setenv("PEERHUB_MONITOR_TEXT", "on" if text_on else "off")
+    rows = asks(db, human=human)
+    assert "PRIVATE_" not in json.dumps(rows)
+    assert [rows[name]["state"] for name in ("known", "old", "good")] == ["error", "error", "ok"]
+    if text_on:
+        assert rows["old"]["ask_line"] == "[Unverified reply omitted]"
+        assert rows["known"]["reply_line"] == "[Incomplete reply omitted]"
 
 
 # ---- states ---------------------------------------------------------------------------------------

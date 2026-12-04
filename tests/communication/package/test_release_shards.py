@@ -48,6 +48,46 @@ def _make_shard_xml(
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
+def test_required_release_cases_survive_candidate_addopts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+):
+    oracle = "tests/communication/package/test_rel005_oracle.py"
+    required = f"{oracle}::test_rel005_oracle_plugin_captures_supported_skip_lifecycle"
+    (tmp_path / oracle).parent.mkdir(parents=True)
+    (tmp_path / oracle).write_text(
+        "def test_selected(): pass\n"
+        "def test_rel005_oracle_plugin_captures_supported_skip_lifecycle(): pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        f'[tool.pytest.ini_options]\naddopts = "--deselect={required}"\n', encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "shard-1.xml"
+    out = tmp_path / "merged.xml"
+    _make_shard_xml(report, [("oracle", "test_selected", f"{oracle}::test_selected")])
+    args = ["verify-and-merge-shards", str(report), "--commit", "a" * 40, "--run-id", "1001",
+            "--attempt", "1", "--cell", "windows-latest-py3.14", "--out", str(out)]
+    assert ci_platform.collect_node_ids(tmp_path) == [f"{oracle}::test_selected"]
+    assert ci_platform.main(args) == 1
+    assert required in capsys.readouterr().err
+    assert not out.exists()
+    assert ci_platform.main(["verify-required-cases", str(report)]) == 1
+    assert required in capsys.readouterr().err
+
+    # The required coverage check runs after combining shard and serial results.
+    manifest = ci_platform.REQUIRED_RELEASE_CASES
+    ids = [line for line in manifest.read_text(encoding="utf-8").splitlines() if line.startswith("tests/")]
+    serial = tmp_path / "serial.xml"
+    for path, nodes in ((report, ids[:-1]), (serial, ids[-1:])):
+        _make_shard_xml(path, [("oracle", node.split("::", 1)[1], node) for node in nodes])
+    ci_platform.verify_and_merge_shards(
+        [report, serial], ids, commit="a" * 40, run_id="1001", attempt="1",
+        cell="windows-latest-py3.14", out_path=out, required_cases=manifest,
+    )
+    assert out.is_file()
+
+
 def test_shard_plan_is_deterministic():
     plan_path = ROOT / "ci/release-shard-plan.json"
     plan = ci_platform.load_shard_plan(plan_path)

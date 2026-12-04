@@ -12,7 +12,7 @@ from uuid import uuid4
 from peerhub.core.models import json_digest
 from peerhub.extensions import bridge_registry, session_receipts, workspace_changes
 from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
-from peerhub.extensions.bridge_ledger import BridgeLedger, PersistedRecord
+from peerhub.extensions.bridge_ledger import BridgeLedger, DeadlineLaunch, PersistedRecord
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive
 
@@ -62,7 +62,15 @@ def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
         return True
     if evidence["in_process_transport"]:
         return claim_wrapper_alive(evidence["caller_detail"]) is False
-    return ask_process_state(evidence["caller_detail"], evidence["provider_detail"]) == PROCESSES_DEAD
+    if (launch := DeadlineLaunch.read(evidence["provider_detail"])) is not None:
+        if claim_wrapper_alive(evidence["caller_detail"], reused_is_gone=True) is not False:
+            return False
+        try:
+            with launch.tree() as tree:
+                return tree is None or not tree.active()
+        except (OSError, ValueError):
+            return False
+    return ask_process_state(evidence["caller_detail"], evidence["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD
 
 
 def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:
@@ -122,8 +130,13 @@ def _settle(conn: sqlite3.Connection, token: ClaimToken, did: str, certainty: st
     row = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (did,)).fetchone()
     result = {"disposition": disposition, "reason": "operator_closed", "cause": cause, "response": None, "closure": closure,
               "session": session_receipts.snapshot(row), "error": {"code": disposition, "message": cause}}
-    conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=?,acked=1 WHERE delivery_id=?",
-                 (session_receipts.dumps(result), json_digest(result, strict=False), did))
+    updated = conn.execute("UPDATE bridge_deliveries SET result_json=?,result_digest=?,acked=1 WHERE delivery_id=? "
+                           "AND stream_id=? AND peer_id=? AND certainty=? AND acked=0 "
+                           "AND result_json IS NULL AND result_digest IS NULL",
+                           (session_receipts.dumps(result), json_digest(result, strict=False), did,
+                            token.stream_id, token.peer_id, certainty)).rowcount
+    if updated != 1:
+        raise ValueError("Delivery already has a settled disposition")
     conn.execute("INSERT INTO bridge_evidence(stream_id,peer_id,delivery_id,certainty,kind,detail) "
                  "VALUES (?,?,?,?,'operator_closed',?)", (token.stream_id, token.peer_id, did, certainty,
                                                           session_receipts.dumps({"disposition": disposition, **closure})))

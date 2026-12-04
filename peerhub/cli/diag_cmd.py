@@ -6,8 +6,9 @@ import json
 import sqlite3
 import sys
 from copy import copy
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
+from unicodedata import category
 
 from peerhub._exit_codes import DIAG_EXIT_BY_STATUS
 from peerhub.cli.output import emit
@@ -16,6 +17,7 @@ from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
+from peerhub.core.text import clean_text
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -35,6 +37,24 @@ class _DiagRunningHelpFormatter(argparse.HelpFormatter):
         super().add_argument(action)
 
 
+def _touch_paths(value: str) -> list[str]:
+    paths: list[str] = []
+    for component in value.split(","):
+        path = component.strip().replace("\\", "/")
+        if (path.startswith("/") or PureWindowsPath(path).drive
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or any(char in "*?[]" for char in path)
+                or any(category(char) == "Cc" for char in component)):
+            raise argparse.ArgumentTypeError("--touches requires literal relative file paths")
+        paths.append(path)
+    return paths
+
+
+def validate_health_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if args.action == "health" and args.touches is not None and not args.stream_id:
+        parser.error("--touches requires --stream")
+
+
 def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser = subparsers.add_parser("diag", help="Read-only, low-token diagnostics for AI agents (humans use `peerhub monitor`)")
     diag_parser.description = "Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel work. Humans use `peerhub monitor`."
@@ -42,6 +62,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--plan", action="store_true",
                              help="Decision facts from stored observations, in pool group, then profile id order. "
                                   "Target to reset (%%/h) is JSON target_pct_per_hour. PACE(pp) is JSON pace_pt.")
+    diag_parser.add_argument("--pick", action="store_true", help="With --plan, print one eligible profile, pool and reason")
     diag_parser.add_argument("--class", dest="plan_class", choices=TASK_CLASSES,
                              help=f"With --plan, show usable reply rates for this class at {PLAN_MIN_CLASS_SAMPLES} or more finished asks")
     diag_parser.add_argument("--peer", dest="plan_peers", action="append", metavar="PEER",
@@ -58,6 +79,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                           help="Optional stream ID to inspect (default: inspects the store and a bounded stream sample)")
     d_health.add_argument("--peer", dest="health_peer", default=None, metavar="PEER",
                           help="With --stream: the peer whose session health to judge; unset: the stream's latest peer")
+    d_health.add_argument("--touches", action="extend", type=_touch_paths, metavar="PATHS",
+                          help="Show which listed files are dirty in the active ask workspace (comma-separated, repeatable).")
     d_health.add_argument("--observation-db", dest="obs_db", default=None, metavar="PATH",
                           help="Read the observations summary from this OTHER PeerHub workspace database (opened read-only, never created); "
                                "default: the --db database. The stream part always comes from --db.")
@@ -137,7 +160,13 @@ def _format_health_text(result: dict[str, Any], *, db: str, db_source: str, obs_
             lines.append("offsets: " + (", ".join(f"{k}={v}" for k, v in offsets.items()) if offsets else "-"))
             if isinstance(result.get("health"), dict):
                 from peerhub.extensions.stream_health import health_line
-                lines.append(health_line(cast(dict[str, Any], result["health"])))
+                health = cast(dict[str, Any], result["health"])
+                lines.append(health_line(health))
+                if overlap := health.get("overlap"):
+                    dirty = overlap["dirty"]
+                    detail = (f"unknown ({overlap['reason']})" if dirty is None
+                              else ", ".join(clean_text(path) for path in dirty) or "none")
+                    lines.append(f"dirty overlap: {detail}")
             if ref := cast("dict[str, Any] | None", result.get("last_refusal")):
                 reset = f" reset={ref['reset_time']}" if ref.get("reset_time") else ""
                 lines.append(f"last_refusal: {ref.get('reason') or '-'} ({ref.get('task_outcome') or '-'}){reset}")
@@ -197,6 +226,33 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
     return pools_of_profile, profiles_by_pool
 
 
+def render_plan_pick(data: dict[str, object]) -> str:
+    from peerhub.core.quota_policy import format_left_percent
+    from peerhub.core.text import clean_text
+
+    profiles = cast(dict[str, dict[str, Any]], data["profiles"])
+    pools = cast(list[dict[str, Any]], data["pools"])
+    by_ref: dict[str, list[dict[str, Any]]] = {}
+    for pool in pools:
+        by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
+    candidates: list[tuple[float, float, str, str]] = []
+    for name, facts in profiles.items():
+        if facts.get("excluded") or facts.get("mapping") != "verified":
+            continue
+        refs = [pool if pool.startswith("quota:") else f"quota:{name.partition('.')[0]}:{pool}" for pool in facts["pools"]]
+        readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
+        if any(ref not in by_ref for ref in refs) or not readings or any(row["group"] != "eligible" for row in readings):
+            continue
+        limiting = min(readings, key=lambda row: (row.get("effective_left_pct", row["left_pct"]), row["resource_pool_ref"]))
+        left = limiting.get("effective_left_pct", limiting["left_pct"])
+        candidates.append((-facts.get("usable_pct", 0), -left, name, limiting["resource_pool_ref"]))
+    if not candidates:
+        return "PICK profile=- pool=- reason=no profile has eligible measured pools"
+    rate, left, name, ref = min(candidates)
+    evidence = f" usable={-rate:g}%" if rate else ""
+    return f"PICK profile={clean_text(name)} pool={clean_text(ref)} reason=eligible left={format_left_percent(-left / 100)}{evidence}"
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.plan and args.action is not None:
         parser.error("--plan applies to diag without a subcommand")
@@ -204,6 +260,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("diag --peer and --observation-db require --plan")
     if args.plan_class and not args.plan:
         parser.error("diag --class requires --plan")
+    if args.pick and (not args.plan or args.json):
+        parser.error("diag --pick requires --plan and text output")
     from peerhub.cli.store_select import env_override_note, report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -256,14 +314,17 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             except (OSError, ValueError, sqlite3.Error, SchemaVersionError):
                 pass
         profile_facts = plan_profile_facts(catalog, stats)
-        load = sample_load(args.db, pools_of_profile=pools_of_profile)
-        if args.json:
+        load = None if args.pick else sample_load(args.db, pools_of_profile=pools_of_profile)
+        if args.json or args.pick:
             data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_kinds=profile_kinds,
                              profile_facts=profile_facts,
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
                              task_class=args.plan_class)
-            data["config_files"] = config_files
-            plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
+            if args.pick:
+                plan_output = render_plan_pick(data)
+            else:
+                data["config_files"] = config_files
+                plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
                                       store_note=store_note, load=load, profiles_by_pool=profiles_by_pool,
@@ -365,7 +426,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             result = diag.inspect_stream_health(args.stream_id)
             if result.get("status") == "OK":  # #522: verdict, reasons, action and the facts of the stream's session
                 from peerhub.extensions.stream_health import stream_health
-                result["health"] = stream_health(args.db, args.stream_id, peer=getattr(args, "health_peer", None))
+                touches = list(dict.fromkeys(args.touches)) if args.touches is not None else None
+                result["health"] = stream_health(args.db, args.stream_id, peer=args.health_peer, touches=touches)
         else:
             rep = diag.render(["peers", "streams", "resource_pools", "observations"])
             if rep.status == "FAILED":

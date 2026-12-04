@@ -17,6 +17,7 @@ from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
+from peerhub._reply_completeness import projected_reply_omission
 
 MAX_PROMPT_BYTES = 1_000_000
 EXCERPT_CHARS = 300
@@ -35,9 +36,23 @@ _LAUNCHER_EXE = re.compile(r'^[ \t]*@?(?:call[ \t]+)?(?:"([^"\r\n]+\.exe)"|([^\s
 _LAUNCHER_ENV = re.compile(r"%([^%]+)%")
 
 
+def reply_phase(phase: object) -> Literal["final", "fallback", "progress", "unknown"]:
+    if phase is None:
+        return "fallback"
+    if phase == "final":
+        return "final"
+    if phase in ("commentary", "analysis"):
+        return "progress"
+    return "unknown"
+
+
+def join_reply_fragments(final: list[str], fallback: list[str]) -> str:
+    return "\n".join(final or fallback)
+
+
 def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None) -> str:
     def txt(r: Any) -> str:
-        b = getattr(r, "body", None)
+        b = projected_reply_omission(r).get("body", getattr(r, "body", None))
         return b if isinstance(b, str) else json.dumps(b, ensure_ascii=False, sort_keys=True)
     parts: list[str] = []
     boundary: object = getattr(catch_up, "boundary", None)
@@ -60,6 +75,23 @@ def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None)
     return prompt
 
 
+def assemble_brief(role: str, task: str, tools: str | None) -> str:
+    """Assemble the caller's grant and task with the resolved adapter's tools line."""
+    if tools is None:
+        raise ValueError("this adapter does not support role-file briefs")
+    role, task = (text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+                  for text in (role, task))
+    for text in (role, task):
+        if not text.strip():
+            raise ValueError("role and task files must contain nonempty text")
+        if re.search(r"^\s*TOOLS:", text, re.IGNORECASE | re.MULTILINE):
+            raise ValueError("role and task files must leave the TOOLS line to the adapter")
+    brief = f"{role}\n\nTOOLS: {tools}\n\n{task}"
+    if len(brief.encode("utf-8")) > MAX_PROMPT_BYTES:
+        raise ValueError(f"assembled brief exceeds {MAX_PROMPT_BYTES} bytes")
+    return brief
+
+
 def executable_not_found(binary: str) -> str:
     """The message for a tool that is not on PATH. It names the next step and keeps the text `executable not found`:
     `peerhub.extensions.recovery_classification` classifies a launch failure by it."""
@@ -73,6 +105,7 @@ class ProviderSpec:
     workspace_access: WorkspaceAccess
     read_only_isolation: ReadOnlyIsolation
     silence_mode: Literal["pipe_activity"] = "pipe_activity"
+    brief_tools: str | None = None
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
     session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`

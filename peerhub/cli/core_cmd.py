@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from peerhub._reply_completeness import projected_reply_omission
 from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
 from peerhub.core.models import AppendRequest, Peer, Stream, utc_now_iso
@@ -213,8 +214,9 @@ def _run_core_cli(args: argparse.Namespace, store: CoreStore) -> int:
                 stream_id=args.stream_id,
                 after_position=args.after,
                 limit=args.limit,
+                project_replies=True,
             )
-            out = [r.model_dump() for r in records]
+            out = [{**r.model_dump(), **projected_reply_omission(r)} for r in records]
             emit(out, args.json)
 
     elif args.subcommand == "offset":

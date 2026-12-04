@@ -24,6 +24,12 @@ PROHIBITED_PARTS = {"tests", "docs", ".github", "__pycache__", ".pytest_cache", 
 PROHIBITED_SUFFIXES = (".pyc", ".pyo", ".db", ".db-wal", ".db-shm", ".log", ".orig", ".rej", ".swp")
 
 
+def test_release_tree_excludes_review_scratch():
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "_review/"], cwd=REPO)
+    paths = [name.decode("utf-8") for name in tracked.split(b"\0") if name]
+    assert not [name for name in paths if (REPO / name).exists()]
+
+
 def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
@@ -83,6 +89,7 @@ def test_rel_002_installed_ask_emits_final_session_contract(installed, outside):
         from contextlib import redirect_stdout
         from unittest.mock import patch
         from peerhub.cli.app import main
+        from peerhub.extensions.runtime_contract import reply_evidence
         import peerhub.extensions.ask_budgets, peerhub.extensions.bridge_registry, peerhub.extensions.delivery_projections
         import peerhub.extensions.session_receipts
         class Runtime:
@@ -94,7 +101,7 @@ def test_rel_002_installed_ask_emits_final_session_contract(installed, outside):
             def resume_session(self, external_session_id, *, vendor_session_id=None): return 'ok'
             def deliver(self, external_session_id, record, catch_up):
                 yield 'started', 'execution'
-                yield 'terminal', {'response': 'answer'}
+                yield 'terminal', {'response': 'answer', **reply_evidence(terminal=True, answer_loss=False)}
         output = io.StringIO()
         with patch('peerhub.extensions.ask.CliRuntimeTarget', lambda *a, **kw: Runtime()):
             with redirect_stdout(output):
@@ -174,8 +181,9 @@ def test_rel_008_wheel_and_sdist_contain_all_runtime_data_and_every_module_and_n
     wheel, sdist = _artifact_names(dist)
     expected_data = ({f"peerhub/core/schemas/{n}.schema.json" for n in CORE_SCHEMAS}
                      | {f"peerhub/extensions/schemas/{n}.schema.json" for n in EXT_SCHEMAS}
-                     | {"peerhub/config_data/model-defaults.toml"})
-    assert len(expected_data) == 7
+                     | {f"peerhub/config_data/{name}.toml"
+                        for name in ("model-defaults", "lessons", "orchestrator-settings")})
+    assert len(expected_data) == 9
     retired = {"application", "dispatch", "governance", "persistence", "telemetry", "m1", "m2", "m3"}
     assert not any(len(p.split('/')) > 1 and p.split('/')[1] in retired for p in wheel if p.startswith('peerhub/'))
     for label, names in (("wheel", wheel), ("sdist", sdist)):
@@ -223,6 +231,13 @@ def test_rel_008_both_artifacts_install_and_the_shipped_data_is_loadable(dist, i
     w, s = json.loads(wheel_run.stdout), json.loads(sdist_run.stdout)
     assert str(target) in s.pop("file") and "site-packages" in w.pop("file")
     assert w == s and len(w) == len(CORE_SCHEMAS) + len(EXT_SCHEMAS)
+    lesson_args = ["-m", "peerhub", "explain", "orchestrator-check"]
+    for result in (installed.run(["-I", *lesson_args], cwd=outside),
+                   pkg_env.run([sys.executable, *lesson_args], cwd=outside,
+                               env=pkg_env.clean_env({"PYTHONPATH": str(target)}))):
+        assert result.returncode == 0, result.stderr
+        assert "Orchestrator self-check" in result.stdout
+        assert "default 30000 characters" in result.stdout
 
 
 # ---------------------------------------------------------------------- REL-009

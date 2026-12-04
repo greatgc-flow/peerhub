@@ -237,7 +237,7 @@ def render_compact_frame(payload: dict[str, Any], *, view: str, color: bool, uni
 
 def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bool, width: int,
                    height: int | None, keep: str | None = None, expand: bool = False,
-                   pool_width: int | None = None) -> CompactFrame:
+                   pool_width: int | None = None, quota_refresh_peers: list[str] | None = None) -> CompactFrame:
     """Build the sections shared by both layouts before height fitting."""
     rich = view == "rich"  # P21: the rich look; `unicode` picks its glyphs and `paint` adds the colour
     paint = color and rich and "NO_COLOR" not in os.environ
@@ -308,8 +308,10 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
         header.extend(wrap_text(str(payload["_store_note"]), width))
     if (selected_ids & {"capacity", "peers"} or "_quota_age_readings" in payload) and (notice := quota_stale_line(age, age_readings, elapsed=elapsed)):
         header.extend(wrap_text(notice, width))
-    header.extend(part for note in cast(list[str], payload.get("_quota_probe_notes", []))
-                  for part in wrap_text(note, width))
+    quota_selected = bool(selected_ids & {"capacity", "peers"})
+    if quota_selected or not expand:
+        header.extend(part for note in cast(list[str], payload.get("_quota_probe_notes", []))
+                      for part in wrap_text(note, width))
     if cut and not expand:
         header.append(f"Fields hidden{sep}--expand")
     errors = as_dict(payload.get("errors"))
@@ -323,7 +325,10 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
         header.extend(wrap_text(str(payload["_store_note"]), width))
     header.extend(fit_text(f"Warning: {warning}", width, unicode)
                   for warning in _safe_refresh_warning_labels(payload.get("refresh_warnings")))
-    if selected_ids & {"capacity", "peers"}:  # #328: a peer's newest quota probe failed before it named a pool
+    refresh_peers = set(quota_refresh_peers or [])
+    if quota_selected:  # #328: a peer's newest quota probe failed before it named a pool
+        if expand:
+            refresh_peers.update(cast(list[str], payload.get("_quota_probe_refresh_peers", [])))
         for peer in sorted({str(item.get("peer_id") or "?") for item in observations if item.get("kind", "quota") == "quota"}):
             probes = [item for item in observations if str(item.get("peer_id") or "?") == peer and item.get("kind", "quota") == "quota"]
             latest = max(probes, key=lambda item: finite_number(item.get("effective_at_us")) or
@@ -333,16 +338,18 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
                 age = finite_number(latest.get("age_seconds"))
                 failure = QUOTA_PROBE_LOAD_LABEL if latest.get("reason") == QUOTA_PROBE_LOAD_DELAY else "error"
                 header.append(f"{clean_text(peer)} probe {failure} ({compact_age(age + elapsed if age is not None else None)})")
+                if expand:
+                    refresh_peers.add(clean_text(peer))
     evidenced = {f"{row['peer']}:{row['pool']}" for row in rows}
-    missing_pool = any(key not in evidenced for key in consumers)
-    if (selected_ids & {"capacity", "peers"} and (missing_pool or any(row["needs_refresh"] for row in rows))
-            and (rows or "capacity" not in selected_ids)):
-        targets = sorted({f"{r['peer']}:{r['pool']}" for r in rows if r["needs_refresh"]}
-                         | (set(consumers) - evidenced))
-        peers_to_refresh = sorted({target.partition(":")[0] for target in targets})
+    if quota_selected and (expand or rows or "capacity" not in selected_ids):
+        refresh_peers.update(str(row["peer"]) for row in rows if row["needs_refresh"])
+        refresh_peers.update(target.partition(":")[0] for target in set(consumers) - evidenced)
+    if expand:
+        refresh_peers.difference_update({"", "?"})
+    if refresh_peers:
         affected = sorted({f"{r['peer']}:{r['pool']}" for r in rows
                            if r["aged"] and r["needs_refresh"] and r["remaining"] is not None})
-        header.extend(wrap_text("next: peerhub observation refresh --peers " + " ".join(peers_to_refresh)
+        header.extend(wrap_text("next: peerhub observation refresh --peers " + " ".join(sorted(refresh_peers))
                                 + (sep + "last observed: " + ", ".join(affected) if affected else ""), width))
     if rich:  # the pill's padding takes two cells; the time is that of line 2
         verdict = decorate_verdict(verdict_line(payload, max(1, width - 2), unicode, keep, sep,
@@ -409,8 +416,14 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
             if not notes:  # fixed text yields its place with the static columns (POOL_WIDTH_PRIORITY)
                 frame.pool_gap, frame.pool_legend = [], []
         else:
-            notes = [] if rows else (["no quota evidence", "next: peerhub observation refresh"] if height is not None
-                                     else wrap_text("no quota evidence; next: peerhub observation refresh", width))
+            notes = []
+            if not rows:
+                if refresh_peers:
+                    notes = ["no quota evidence"]
+                elif height is not None:
+                    notes = ["no quota evidence", "next: peerhub observation refresh"]
+                else:
+                    notes = wrap_text("no quota evidence; next: peerhub observation refresh", width)
             head = pool_heading(0)
             frame.pools = [heading_rule(head, width, unicode, paint) if rich else head, *notes]
     return frame

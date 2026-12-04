@@ -71,20 +71,23 @@ def test_changes_outside_expected_paths_are_reported_as_scope_breach(repo: Path,
 
 
 def test_cli_requires_writable_and_prints_one_breach_line(repo: Path, monkeypatch, capsys) -> None:
+    from peerhub.extensions.runtime_contract import reply_evidence
     from peerhub.cli.app import main
     from peerhub.extensions import ask as ask_module
 
     code = main(["--db", str(repo.parent / "core.db"), "ask", "cx", "x", "--expect-paths", "docs/*", "--json"])
     assert code != 0 and "--expect-paths needs --writable" in capsys.readouterr().err
     monkeypatch.setattr(ask_module, "ask", lambda db, peer, prompt, **options: {
-        "status": "delivered", "response": "ok", "requested_record_id": "a",
+        "status": "delivered", "response": "ok", "certainty": "TERMINAL", "record_id": "a", "requested_record_id": "a",
+        **reply_evidence(terminal=True, answer_loss=False),
         "scope_breach": {"status": "observed", "expected": options["expect_paths"], "count": 2, "files": ["x.py", "y.py"]}})
     assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*"]) == 0
     err = capsys.readouterr().err
     assert "scope breach: 2 files outside --expect-paths (x.py, y.py)" in err
     many = [f"f{i}.py" for i in range(7)]
     monkeypatch.setattr(ask_module, "ask", lambda db, peer, prompt, **options: {
-        "status": "delivered", "response": "ok", "requested_record_id": "a",
+        "status": "delivered", "response": "ok", "certainty": "TERMINAL", "record_id": "a", "requested_record_id": "a",
+        **reply_evidence(terminal=True, answer_loss=False),
         "scope_breach": {"status": "observed", "expected": options["expect_paths"], "count": 7, "files": many}})
     assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*"]) == 0
     assert "scope breach: 7 files outside --expect-paths (f0.py, f1.py, f2.py, f3.py, f4.py +2)" in capsys.readouterr().err

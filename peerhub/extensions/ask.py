@@ -26,7 +26,10 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX as _ASK_KEY_PREFIX
 from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, reap_dead_asks
 from peerhub.extensions.bridge_sessions import normalize_session_selector
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTarget
+from peerhub._reply_completeness import (
+    linked_reply_proof_sql, reply_link_sql, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
+)
+from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, REPLY_OMISSION, PrespawnError, RuntimeTarget, reply_verification
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
                                             read_snapshot)
@@ -37,7 +40,7 @@ from peerhub.core.shell import format_shell_command
 from peerhub.core.text import one_line_cause
 from peerhub.core.store import AlreadyExistsError, CoreStore, IdempotencyConflictError, StorageCorruptError, storage_errors
 from peerhub.core.workspace import Workspace
-from peerhub.extensions.stream_health import (downstream_candidate, downstream_lineage, next_downstream_name, stream_metadata,
+from peerhub.extensions.stream_health import (downstream_candidate, downstream_lineage, last_turn_cost, next_downstream_name, stream_metadata,
                                               stream_option, valid_downstream_name)
 
 
@@ -134,6 +137,21 @@ def read_replay_counts(db: Path, requests: Iterable[tuple[str, str, str]]) -> di
     return {"settled": settled, "uncertain": uncertain} if settled or uncertain else None
 
 
+def _mark_reply_verification(result: dict[str, Any]) -> None:
+    if reason := unresolved_reply_lifecycle(result):
+        if result.get("certainty") == "TERMINAL":
+            result.update(status="uncertain", reason=reason, response=None, response_record_id=None, reply_complete=False)
+            result.pop("response_position", None)
+    if result.get("certainty") != "TERMINAL":
+        return
+    state = reply_verification(result)
+    if state != "complete":
+        result["reply_verification"] = state
+    if state == "incomplete":
+        result["response"] = None
+        result["reply_omission"] = REPLY_OMISSION[state]
+
+
 def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_id: str | None = None,
                           kind: str | None = None) -> dict[str, Any]:
     stored = json.loads(delivery["result_json"])
@@ -149,7 +167,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     # The private terminal payload may contain vendor/runner identity. Only the
     # final public envelope and allowlisted delivery fields cross the API boundary.
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
-                  "reset_time", "resets_at", "message", "output_truncated", "display_truncated",
+                  "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "env_scrubbed", "partial_response", "usage") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
@@ -157,25 +175,36 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                     "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options"):
             if key in data:
                 result[key] = data[key]
-    row = conn.execute("SELECT body_json,metadata_json FROM records WHERE record_id=?", (delivery["response_record_id"],)).fetchone()
+    row = (conn.execute(f"SELECT r.metadata_json,r.position,{linked_reply_proof_sql('d', 'r')} FROM records r "
+                        f"JOIN bridge_deliveries d ON {reply_link_sql('d', 'r')} WHERE d.delivery_id=? AND r.record_id=?",
+                        (delivery["delivery_id"], delivery["response_record_id"])).fetchone()
+           if delivery["response_record_id"] is not None else None)
     if row is not None:
-        result["response"] = json.loads(row[0])
-        metadata = json.loads(row[1])
+        metadata = _evidence_detail(row[0])
+        if row[2] == "incomplete":
+            result["reply_complete"] = False
+        result["response_position"] = row[1]
         # Provider usage stays distinct from session context occupancy; metadata carries its scope.
         result.pop("usage", None)
         for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions"):
             if key in metadata:
                 result[key] = metadata[key]
+    elif delivery["certainty"] == "TERMINAL":
+        result.update(response=None, response_record_id=None, reply_complete=False)
     if delivery["certainty"] == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
         result["empty_response"] = True
         result["task_effects"] = "unverified"
     _mark_denied_empty(result, peer_id, kind)
     result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
+    if (delivery["certainty"] == "TERMINAL" and not unresolved_reply_lifecycle(result)
+            and conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (delivery["delivery_id"],)).fetchone()[0]):
+        result["reason"] = "uncertain"
+    _mark_reply_verification(result)
     return result
 
 
 def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: str,
-                        task_class: str | None, binding: str, fingerprint: str) -> dict[str, Any] | None:
+                        task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None) -> dict[str, Any] | None:
     """Recover a committed batch reply after the worker died before sending its receipt."""
     with closing(open_ask_snapshot(db)) as conn:
         conn.row_factory = sqlite3.Row
@@ -188,11 +217,20 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         metadata = json.loads(row["metadata_json"])
         if (metadata.get("task_class"), metadata.get("binding"), metadata.get("adapter_fingerprint")) != (task_class, binding, fingerprint):
             return None
+        generation = db.parent / "workspace.generation"
+        if not generation.is_file() or metadata.get("workspace_generation") != generation.read_text(encoding="utf-8"):
+            return None
+        if writable is not None and (metadata.get("session_selector") != "latest" or any(
+                metadata.get(key) for key in ("downstream_of", "add_dirs", "expect_paths", "allow_heavy"))):
+            return None
         settled = _settled_delivery(conn, stream, peer, row["record_id"])
-        if settled is None or settled["certainty"] != "TERMINAL":
+        if settled is None or settled["certainty"] not in ("TERMINAL", "STARTED", "NOT_STARTED"):
             return None
         registered = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone()
-        return _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
+        result = _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
+        if settled["certainty"] != "TERMINAL" and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started"):
+            return None
+        return {**result, "requested_record_id": row["record_id"], "stream_id": stream, "request_id": request, "peer_id": peer}
 
 
 def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
@@ -360,8 +398,11 @@ def _runtime_timeout(detail: str | None) -> dict[str, object]:
         limit = None
     confirmation = row["termination_confirmed"] if "termination_confirmed" in row else (payload[1] if len(payload) > 1 else None)
     kind = row.get("timeout_kind")
-    return {"kind": kind if kind in ("total", "silence") else None, "limit_seconds": limit,
-            "termination_confirmed": confirmation if isinstance(confirmation, bool) else None}
+    event: dict[str, object] = {"kind": kind if kind in ("total", "silence") else None, "limit_seconds": limit,
+                                "termination_confirmed": confirmation if isinstance(confirmation, bool) else None}
+    if row.get("signal_attribution") in ("confirmed", "unknown"):
+        event["signal_attribution"] = row["signal_attribution"]
+    return event
 
 
 def _read_delivery_timeouts(conn: sqlite3.Connection, delivery: str) -> dict[str, Any]:
@@ -465,6 +506,10 @@ def _add_stream_budget(result: dict[str, Any], db: Path, target: RuntimeTarget, 
         budget = DEFAULT_STREAM_BUDGET
     with read_snapshot(db) as conn:
         turns = reuse_count(conn, handle)
+        if result.get("certainty") == "TERMINAL" and result.get("record_id") == result.get("requested_record_id"):
+            cost = last_turn_cost(conn, result.get("delivery_id"))
+            if cost["review_resume_advised"]:
+                result["peer_resume_budget"] = cost
     if turns is not None and turns >= budget:
         result["stream_budget"] = {"resumed_turns": turns, "turn_budget": budget}
 
@@ -499,19 +544,6 @@ def _refuse_heavy_resume(read_store: Callable[[], Any], target: RuntimeTarget, p
             f"(--fresh --stream NEW --query-file HANDOFF.md) or pass --allow-heavy to resume anyway")
 
 
-def _profile_pools(binding: object, workspace: str | Path) -> list[str]:
-    """The quota pools of the ask's profile (`profile/model/effort#scope`), or [] when it has none or cannot be read."""
-    from peerhub.extensions.adapters.profiles import inspect_profile
-    parts = str(binding).partition("#")[0].split("/")
-    if len(parts) != 3:
-        return []
-    try:
-        pools: object = inspect_profile(parts[0], workspace)["fields"]["pools"]["value"]
-    except Exception:
-        return []
-    return [str(pool) for pool in cast(list[object], pools)] if isinstance(pools, list) else []
-
-
 def provider_traits(kind: str | None) -> ProviderTraits | None:
     """The workspace facts of a built-in peer kind (a CLI spec or an API target class), or None for an unknown kind.
     Shared code asks these instead of naming a provider (R-adapter-boundary)."""
@@ -520,13 +552,15 @@ def provider_traits(kind: str | None) -> ProviderTraits | None:
 
 def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | None = None,
                      task_class: str | None = None, file_only: bool = False,
+                     on_timeout_checkpoint: Callable[[float], None] | None = None,
                      **options: Any) -> CliRuntimeTarget | ApiRuntimeTarget:
     """Resolve the local runtime settings shared by asks and batch previews."""
     if kind in API_TARGETS:
         return API_TARGETS[kind](workspace, **options)
     if account is not None:
         options["account"] = account
-    return CliRuntimeTarget(kind, workspace, task_class=task_class, file_only=file_only, **options)
+    return CliRuntimeTarget(kind, workspace, task_class=task_class, file_only=file_only,
+                            on_timeout_checkpoint=on_timeout_checkpoint, **options)
 
 
 def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> None:
@@ -545,12 +579,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None, downstream_of: str | None = None,
         on_output: Callable[[str], None] | None = None,
+        on_timeout_checkpoint: Callable[[float], None] | None = None,
         on_stream_budget: Callable[[], None] | None = None,
         before_claim: Callable[[Path], None] | None = None,
         launch_gate: Callable[[Callable[[bool], ClaimToken | None]], ClaimToken] | None = None,
         before_dispatch: Callable[[Path, str], None] | None = None,
         query_file: str | Path | None = None, notice_alias: bool = False,
-        dry_run: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
+        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     if not prompt.strip():
@@ -614,7 +649,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         exclusions = dispatch_exclusions(workspace)
         check_dispatch(peer_id, kind, exclusions)
         policy = _batch_timeouts or resolve_ask_timeouts(task_class, kind, workspace or Path.cwd(),
-                                                        total=timeout_s, silence=silence_timeout_s)
+                                                        total=timeout_s, silence=silence_timeout_s,
+                                                        writable=writable, profile=profile)
         target: RuntimeTarget
         execution_workspace: str | Path | None = None
         account: AccountRef | None = None
@@ -637,6 +673,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = build_ask_target(kind, execution_workspace, account=account, model=model, effort=effort, profile=profile,
                                       silence_timeout_s=policy.silence_seconds, writable=writable, timeout_s=policy.total_seconds,
                                       task_class=task_class, file_only=file_only,
+                                      on_timeout_checkpoint=on_timeout_checkpoint if writable else None,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
         else:
@@ -738,14 +775,16 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 and not getattr(target, "stateless", False)):
             _refuse_heavy_resume(read_store, target, peer_id, sid, identity_metadata["workspace_generation"], selector,
                                  workspace or Path.cwd())
-        quota_pools = (_profile_pools(prompt_metadata["binding"], workspace or Path.cwd())
-                       if settled is None and runtime is None and kind in SPECS else [])  # a CLI peer has quota pools
-        if not dry_run:  # R-quota-refusal-gate: a pool the provider refused stays refused until its reset
+        quota_refs: Callable[[], list[str] | None] | None = getattr(target, "quota_pools", None)
+        quota_pools = [ref.rsplit(":", 1)[-1] for ref in (quota_refs() or [])] if (
+            settled is None and runtime is None and kind in SPECS and callable(quota_refs)) else []
+        if not dry_run and not probe_quota:
             from peerhub.extensions.quota_refusal import refuse_blocked_pool
             refuse_blocked_pool(db, kind or peer_id, quota_pools)
         if dry_run:
             session_handle = None
             stream_exists = False
+            resume_cost: dict[str, Any] = {}
             if has_store_data:
                 with storage_errors(), read_store() as conn:
                     stream = conn.execute("SELECT stream_id, state FROM streams WHERE stream_id=?", (sid,)).fetchone()
@@ -784,6 +823,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                             return failure
                         if not preflight_exact:
                             session_handle = Bridge.preview_session(conn, tables, target, peer_id, sid, generation, selector, previous)
+                        if session_handle is not None and {"bridge_deliveries", "bridge_evidence"} <= tables:
+                            last = conn.execute("SELECT delivery_id FROM bridge_deliveries WHERE session_handle=? "
+                                                "ORDER BY seq DESC LIMIT 1", (session_handle,)).fetchone()
+                            if last is not None:
+                                resume_cost["peer_resume_budget"] = last_turn_cost(conn, last[0])
             elif selector.startswith("sess:"):
                 Bridge.check_exact_session(None, target, peer_id, sid, None, time.time())
             session_binding: Callable[[], dict[str, Any]] | None = getattr(target, "session_binding", None)
@@ -797,7 +841,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         store_exists=db_exists, stream_id=sid, stream_exists=stream_exists,
                         session_mode=None if settled is not None else ("resumed" if session_handle is not None else "fresh"),
                         session_handle=session_handle,
-                        request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt)
+                        request_id=rid, replay=settled is not None, **timeout_receipt, **lineage_receipt, **resume_cost)
     if before_claim is not None:
         before_claim(db)
     limits = None
@@ -949,9 +993,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if quota_pools and result.get("record_id") == rec.record_id:  # not an earlier queued ask's turn
                 from peerhub.extensions.quota_refusal import record_refusal
                 try:
-                    record_refusal(db, kind or peer_id, quota_pools,
-                                   {**result, **bridge.delivery_details(result.get("delivery_id")),
-                                    "requested_record_id": rec.record_id})
+                    ref = record_refusal(db, kind or peer_id, quota_pools,
+                                         {**result, **bridge.delivery_details(result.get("delivery_id")),
+                                          "requested_record_id": rec.record_id})
+                    if ref is not None:
+                        result["quota_pool"] = ref
                 except Exception:
                     pass  # advisory: the committed turn stays authoritative
             if not getattr(target, "stateless", False):
@@ -959,12 +1005,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if observe:  # #515: which files differ in the workspace after a writable ask (observed, not attributed)
                 result["workspace_changes"] = workspace_changes.changes(
                     before, workspace_changes.snapshot(cast(str | Path, execution_workspace)))
+        cycle_status = result.get("status")
         if result.get("delivery_id") is not None:
             with read_snapshot(db) as conn:
                 delivered = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (result["delivery_id"],)).fetchone()
                 if delivered is not None and delivered["acked"] and delivered["result_json"] and delivered["certainty"] in ("NOT_STARTED", "STARTED", "TERMINAL"):
                     result.update(_read_delivery_result(conn, delivered, peer_id, kind))
-                    if not terminal and not refused and delivered["certainty"] == "TERMINAL" and result.get("status") != "denied_empty":
+                    if cycle_status == "delivered" and result.get("status") == "recovered_terminal" and delivered["certainty"] == "TERMINAL":
                         result["status"] = "delivered"
                 elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
@@ -978,25 +1025,19 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if result["status"] in ("blocked_uncertain", "uncertain"):
             recovery_result = result
         _add_scope_breach(result, expect_paths)
-        result.update(bridge.delivery_details(result.get("delivery_id")))
+        result.update({key: value for key, value in bridge.delivery_details(result.get("delivery_id")).items()
+                       if key not in REPLY_EVIDENCE_KEYS})
         if isinstance(result.get("detail"), dict):
             for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message"):
                 if k in result["detail"] and k not in result:
                     result[k] = result["detail"][k]
-        response_id = result.get("response_record_id")
-        with read_snapshot(db) as conn:
-            row = conn.execute("SELECT body_json, metadata_json FROM records WHERE record_id=?", (response_id,)).fetchone()
-        result.update(request_id=rid, stream_id=sid, peer_id=peer_id,
-                      requested_record_id=rec.record_id, response=json.loads(row[0]) if row else None)
-        if row:
-            metadata = json.loads(row[1])
-            for key in ("usage", "usage_scope", "usage_attribution", "display_truncated", "output_truncated", "empty_response", "task_effects", "denied_actions"):
-                if key in metadata:
-                    result[key] = metadata[key]
+        result.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=rec.record_id)
+        result.setdefault("response", None)
         if result.get("certainty") == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
             result["empty_response"] = True
             result["task_effects"] = "unverified"
         _mark_denied_empty(result, peer_id, kind)
+        _mark_reply_verification(result)
         _mark_progress(result, rec.record_id)
         _add_stream_budget(result, db, target, workspace or Path.cwd())
         if not terminal and not refused:

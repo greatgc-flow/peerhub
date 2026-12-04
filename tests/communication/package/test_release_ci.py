@@ -32,7 +32,8 @@ def job(name: str, **fields):
 
 @pytest.fixture
 def actions_api(monkeypatch):
-    results = {RUNS: [run()], f"{JOBS}/1/jobs": [job("ci-pass"), *[job(f"full-matrix ({os_name}, {py})") for os_name, py in CELLS]]}
+    required = ["ci-pass", *sorted(release_ci.REQUIRED_JOBS - {"ci-pass"})]
+    results = {RUNS: [run()], f"{JOBS}/1/jobs": [job(name) for name in required]}
 
     def rows(endpoint: str, key: str):
         assert key == ("workflow_runs" if endpoint == RUNS else "jobs")
@@ -45,7 +46,7 @@ def actions_api(monkeypatch):
 def test_successful_candidate_dispatch_and_exact_reports(actions_api):
     assert release_ci.find_candidate_run(REPO, SHA) == 42
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    matrix = ci["jobs"]["full-matrix"]["strategy"]["matrix"]
+    matrix = ci["jobs"]["candidate-shard"]["strategy"]["matrix"]
     cells = [(os_name, py) for os_name in matrix["os"] for py in matrix["python-version"]]
     assert cells == CELLS
     assert release_ci.matrix_junit_paths(Path("ci-junit")) == [
@@ -147,7 +148,7 @@ def test_publish_workflow_requires_first_parent_main():
     assert steps.index(checkout) < steps.index(select)
     assert not candidate.get("continue-on-error")
     assert not select.get("if") and not select.get("continue-on-error")
-    assert 'python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" >> "$GITHUB_OUTPUT"' in select["run"].splitlines()
+    assert 'python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" "${draft_args[@]}" >> "$GITHUB_OUTPUT"' in select["run"].splitlines()
     assert "candidate-ci" in jobs["publish"]["needs"]
 
 
@@ -170,8 +171,11 @@ def test_candidate_jobs_must_pass(actions_api, status, index):
         release_ci.find_candidate_run(REPO, SHA)
 
 
-def test_ordinary_dispatch_with_green_ci_pass_has_no_candidate_matrix(actions_api):
-    actions_api[f"{JOBS}/1/jobs"] = [job("ci-pass"), job("full-matrix", conclusion="skipped")]
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_ordinary_sharded_run_cannot_supply_candidate_reports(actions_api, event):
+    actions_api[RUNS] = [run(event=event)]
+    for row in actions_api[f"{JOBS}/1/jobs"]:
+        row["name"] = row["name"].replace("candidate-merge (", "windows-merge (")
     with pytest.raises(ValueError, match="No successful ci.yml candidate run"):
         release_ci.find_candidate_run(REPO, SHA)
 
@@ -331,14 +335,10 @@ def test_selection_requires_effective_jobs(actions_api):
         ],
         "inventory": "inventory-3.14",
         "aggregate": "ci-pass",
-        "legacy": {"version": "0.30.5", "jobs": ["full-matrix (windows-latest, 3.14)", "full-matrix (windows-latest, 3.15)"]},
     }
-    req_0305 = release_ci.required_jobs(plan, version="0.30.5")
-    assert "full-matrix (windows-latest, 3.14)" in req_0305
-    assert "inventory-3.14" in req_0305
-    assert "shard (windows-latest, 3.14, 1)" in req_0305
-    req_0306 = release_ci.required_jobs(plan, version="0.30.6")
-    assert "full-matrix (windows-latest, 3.14)" not in req_0306
+    required = release_ci.required_jobs(plan)
+    assert "inventory-3.14" in required
+    assert "shard (windows-latest, 3.14, 1)" in required
 
     # Candidate-reuse run must never be selected as a candidate, even if ci-pass succeeded.
     reuse_run = run(id=99, event="push", head_branch="main")
@@ -354,7 +354,7 @@ def test_selection_requires_effective_jobs(actions_api):
     cand_run = run(id=100, run_attempt=2, event="push", head_branch="main")
     actions_api[RUNS] = [reuse_run, cand_run]
     actions_api[f"repos/{REPO}/actions/runs/100/attempts/1/jobs"] = [
-        job(name, run_id=100) for name in sorted(req_0305)
+        job(name, run_id=100) for name in sorted(required)
     ]
     actions_api[f"repos/{REPO}/actions/runs/100/attempts/2/jobs"] = [
         job("shard (windows-latest, 3.14, 1)", run_id=100, conclusion="failure"),
@@ -380,8 +380,7 @@ def test_r17_dispatch_needs_matching_push_record(actions_api, monkeypatch):
     push_run = run(id=51, run_attempt=1, event="push", head_branch="main")
     actions_api[RUNS] = [dispatch_run, push_run]
     actions_api[f"repos/{REPO}/actions/runs/50/attempts/1/jobs"] = [
-        job("ci-pass", run_id=50),
-        *(job(f"full-matrix ({os_name}, {py})", run_id=50) for os_name, py in CELLS),
+        job(name, run_id=50) for name in sorted(release_ci.REQUIRED_JOBS)
     ]
     actions_api[f"repos/{REPO}/actions/runs/51/attempts/1/jobs"] = [
         job("plan", run_id=51),
@@ -445,8 +444,7 @@ def test_skipped_reuse_job_does_not_disqualify_candidate(actions_api):
     actions_api[f"{JOBS}/1/jobs"] = [
         job("plan"),
         job("candidate-reuse", conclusion="skipped"),
-        job("ci-pass"),
-        *(job(f"full-matrix ({os_name}, {py})") for os_name, py in CELLS),
+        *(job(name) for name in sorted(release_ci.REQUIRED_JOBS)),
     ]
     selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT)
     assert selected is not None

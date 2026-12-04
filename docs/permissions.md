@@ -29,6 +29,8 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
 
 ## cc (Claude Code)
 
+An unreadable settings layer yields UNKNOWN. A risky rule found in a readable layer still yields WARN and includes its fix.
+
 - **Where:** `settings.json` in the Claude configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), plus
   `.claude/settings.json` and `.claude/settings.local.json` in the `-w` folder and its parents. Keys:
   `permissions.allow`, `permissions.deny`.

@@ -14,6 +14,7 @@ import shlex
 from pathlib import Path
 
 import pytest
+import yaml
 
 from peerhub import __version__
 from peerhub.cli.app import build_parser, main
@@ -87,6 +88,13 @@ def test_guide_json_carries_the_same_text(capsys):
     text = capsys.readouterr().out
     assert main(["guide", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["guide"].strip() == text.strip()
+
+
+def test_guide_lists_orchestrator_check_within_budget(capsys):
+    out = _guide(capsys)
+    assert "More: `peerhub profile list`; peerhub explain <topic> for: setup, ask-basics, writes-and-uncertain, store-and-upgrade, parallel-quota, discovery-commands, report-issues, ag-recipe, api-peers, collaboration, orchestrator-check; `peerhub explain lessons`." in out.splitlines()
+    assert out.count("orchestrator-check") == 1
+    assert len(out.encode("ascii")) <= 1600 and len(out.splitlines()) <= 14 and "\r" not in out
 
 
 def test_readme_quota_peers_match_the_cli_defaults(capsys):
@@ -298,14 +306,18 @@ def test_readme_upgrade_guidance():
     assert "PyPI index lag" in text
 
 
-def test_contributing_release_steps_cover_the_matrix_time_limit_the_full_commit_id_and_the_exe_lock():
-    """#390: a full-matrix job cancelled at its time limit fails `ci-pass`; the step names the rerun command."""
+def test_contributing_release_steps_cover_sharded_candidate_ci_the_full_commit_id_and_the_exe_lock():
+    """#390 and #571: document the shard timeout, retry, and candidate gates."""
     steps = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n### Release lessons\n", 1)[0]
     steps = " ".join(steps.split())
-    workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
-    limit = re.search(r"\n  full-matrix:\n(?:    .*\n)*?    timeout-minutes: (\d+)\n", workflow)
-    assert limit is not None
-    assert f"{limit.group(1)} minute `full-matrix` limit" in steps and "is cancelled" in steps
-    assert "fails `ci-pass`" in steps and "`gh run rerun <RUN-ID> --failed`" in steps
-    assert "the 40-character commit id" in steps and "`git rev-parse HEAD`" in steps
+    workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    limit = jobs["candidate-shard"]["timeout-minutes"]
+    assert f"{limit}-minute `candidate-shard` limit is cancelled and fails `ci-pass`" in steps
+    assert "one retry with `gh run rerun <RUN-ID> --failed`" in steps
+    for job in ("candidate-shard", "candidate-serial", "candidate-inventory", "candidate-merge"):
+        assert job in jobs["ci-pass"]["needs"] and f"`{job}`" in steps
+    assert "`gh workflow run ci.yml --ref main -f full_matrix=true`" in steps
+    assert "run's `head_sha`" in steps and "junit-g2-rc-matrix-*" in steps
+    assert "the 40-character commit id" in steps.casefold() and "`git rev-parse HEAD`" in steps
     assert "locks `peerhub.exe` on Windows" in steps

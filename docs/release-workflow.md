@@ -1,9 +1,11 @@
 # Release workflow
 
 **Current procedure.** Follow [Releasing in CONTRIBUTING](../CONTRIBUTING.md#releasing)
-for release commands and gates. The release PR needs the full local suite and
-pyright. Candidate CI runs on the merged SHA, the lead walks through the CLI by
-eye, and draft publication is manual. Follow the [profile checklist and refresh
+for release commands and gates. Run pyright and the local tests required by the
+release tier. Candidate CI runs on the exact release SHA, either on a trusted
+frozen branch before integration or on `main` after a squash merge. The lead
+walks through the CLI by eye and publishes the staged draft with `release_flow
+publish`. Follow the [profile checklist and refresh
 recipe](model-profiles/README.md#refresh-from-installed-clis) for profile changes.
 
 **Procedure since 0.30.5** (cut line, lanes and corrections: [the 0.30.5 plan](design/release-path-0.30.5.md)). Release tiers and
@@ -12,10 +14,12 @@ recipe](model-profiles/README.md#refresh-from-installed-clis) for profile change
 0.30.3 (#542, restoration tracked in #541). The lead owns Git writes and the
 release. Peers implement in their worktrees or review a fixed diff.
 
-The 0.30.5 cut takes the post-merge path because it changes the release controls. Its
-candidate must pass the version-gated legacy full suite alongside sharding. A hold (failed test,
-corrupt artifact, invalid receipt, failed reuse verification, unresolved review defect) never
-switches paths; the ordinary path is used only when pre-merge eligibility cannot be established.
+The 0.30.5 cut uses the post-merge path because it changes the release controls.
+Main push run 47078210830 on 6bdf22f7 passed both the legacy full matrix and
+shards on the same SHA. Issue #571 retired the legacy jobs after that parity run.
+A hold (failed test, corrupt artifact, invalid receipt, failed reuse verification,
+unresolved review defect) never switches paths. The ordinary path is used only
+when pre-merge eligibility cannot be established.
 
 ## 1. Tracks
 
@@ -72,10 +76,11 @@ ship, split or defer decision for each.
    Step 0 measured six shards per cell at about 8.5 minutes balanced (#562), so
    candidates run eight shards per cell, balanced by committed JUnit weights
    (`python -m tools.ci_platform shard-weights`).
-   Measure the entire candidate run, including the two cells, shard JUnit
-   verification and the Python 3.14 checks. Adjust the split using measured
-   timings. If the spike cannot reach 6–8 minutes, re-baseline the target with
-   the owner before landing the implementation.
+   Measure dispatch-to-green across both cells, including the union verifier
+   and Python 3.14 inventory. The eight-shard spike took about 12 minutes from
+   plan to merge. Rehearse the recurring path without bootstrap parity and
+   meet the 6–8 minute target or obtain the owner's revised budget before its
+   first production use.
 1. **Classify.** Record the classification and acceptance checks. Recompute it
    on the final cumulative diff.
 2. **Analyze.** Gather facts, reproduce bounded or risky failures, and identify
@@ -94,7 +99,7 @@ ship, split or defer decision for each.
    1 and 2 and the full local suite for full review.
    - **PR routing.** Use the light route only for a version-changing PR
      with `github.base_ref == "main"` and an active freeze record from
-     `release_flow prepare`. Before pushing an eligible head, the flow writes
+     `release_flow freeze`. Before pushing an eligible head, the flow writes
      JSON `{head, integration_base, version, written_at}` to the lead-controlled
      Actions variable `PEERHUB_RELEASE_FREEZE`. The record is stale when
      `head` differs from `pull_request.head.sha` or `integration_base` differs
@@ -124,6 +129,8 @@ ship, split or defer decision for each.
    - **G3 and evidence.** Start G3 in a clean checkout of the candidate after
      local tests and preflight pass, the first independent review pass completes
      with no outstanding functional defect, and the lead opts in to quota spend.
+     Use `prepare --g3-only` for that preliminary approval. Tier 3 full review
+     and both reviews are required for integration.
      Candidate CI and the remaining verification can continue during G3. Bind
      source and live evidence to the tested SHA.
      Record the trusted CI workflow, run and attempt and the source and live
@@ -149,9 +156,9 @@ ship, split or defer decision for each.
    verify the binding. If a crash left the matching receipt on the draft,
    reuse it. Multiple receipt assets, different bytes or an uncertain asset
    read block the flip. Fetch `origin/main` and require the SHA on its
-   first-parent history. Refuse to flip if the latest exact-SHA `main` push
-   attempt has already failed. Proceed without waiting for a push run still
-   in progress. On a lost flip response, reread the release by ID.
+   first-parent history. Require a completed green latest exact-SHA `main` push
+   and a green hosted dry run for the staged receipt. On a lost flip response,
+   reread the release by ID.
    [Hosted publication](#hosted-publication) gates PyPI upload.
 8. **Close.** Check the clean exact-version PyPI install and version. Verify
    the shipped wheel against the tag, including license, long description and
@@ -195,10 +202,12 @@ artifacts `junit-g2-rc-matrix-windows-latest-py3.14` and
 verification. `tools/release_ci.py` expands `REQUIRED_JOBS` from the
 candidate's protected `ci/release-shard-plan.json`. Require all shards,
 serial jobs, the dedicated Python 3.14 inventory job, both cell verification
-and merge jobs, and `ci-pass`. Gate legacy jobs on candidate version 0.30.5; they upload distinct `junit-legacy-*` artifacts.
-In step 4 of the next cut, remove the gated `Run full deterministic suite`
-step and its jobs from `.github/workflows/ci.yml` and their entries from
-the plan. Hosted reruns of 0.30.5 still use that cut's plan.
+and merge jobs, and `ci-pass`. Full PR and ordinary main push CI run the
+same shards, serial timing checks, platform inventory and union verification.
+On those runs and on the weekly schedule, the verifier appears as `windows-merge`.
+Release selection requires the candidate merge job names, and only candidate
+runs upload release artifacts. Prose-only PRs keep the Windows documentation
+lane, and prepared release PRs keep the light checks.
 `retry_is_safe` uses that same plan. Allow one failed-only retry for a
 cancelled shard with only dependent jobs blocked and all other jobs healthy.
 Retain successful reports from earlier attempts only within the same run,
@@ -215,11 +224,18 @@ only for verified evidence on the exact SHA, sets `full_matrix=false` and
 `verify_ci_results` accepts that skip only when re-verification succeeds.
 A reuse push run never counts as a candidate run. When `select_ci` finds
 one, it adopts the original verified candidate or holds if that evidence
-cannot be recovered. It stops selection without dispatching another matrix.
+cannot be recovered. It stops selection without dispatching another candidate run.
+
+Before considering an unchanged-version dispatch, `release_flow run` waits up
+to 30 minutes for the identified exact-SHA main push and attempt to complete.
+It polls every 60 seconds and reports progress at most once every five minutes.
+A failed, cancelled, foreign or superseded run or a timeout blocks selection.
 
 With absent or wrong-SHA evidence, a version-changing push runs post-merge
-Candidate. Under R17, for an unchanged version, dispatch with `--ref main`
-only while its tip matches the intended SHA. Require the resulting run's
+candidate CI. For an unchanged version, wait for any identified ordinary
+push CI run to succeed. Under R17, dispatch sharded candidate CI with
+`gh workflow run ci.yml --ref main -f full_matrix=true` only while the main
+tip matches the intended SHA. Require the resulting run's
 `head_sha` to equal that SHA. If the tip has moved or the run has a different
 SHA, hold and have the lead re-cut. Failed re-verification makes `main` CI
 red. `publish.yml` verifies candidate evidence independently of push CI.
@@ -233,6 +249,19 @@ require an exact SHA match in `git rev-list --first-parent origin/main`.
 A later main tip is allowed. A side-branch ancestor, failed fetch or
 unverifiable history blocks publication.
 
+For a hosted dry run, `release_flow publish --dispatch-dry-run` supplies the
+staged release ID and expected tag. The `draft-release` job uses
+`contents: write` for GitHub's draft-read permission, with no checkout or
+repository code. It checks the draft's ID, tag, state and target SHA, then
+checks that the metadata and asset IDs remain stable while it downloads
+the staged receipt and three G3 reports. The archive manifest records the
+release ID, draft `updated_at`, workflow run ID and run attempt. The
+read-only candidate and live-validation jobs download by immutable artifact
+ID, verify the archive SHA-256 and compare the manifest with the current run,
+attempt and draft reader's timestamp before verifying the release, receipt
+and reports. If a partial rerun reuses an older snapshot, dispatch a fresh
+dry run to capture the current draft.
+
 Run the verifier code from the fetched `main` checkout. For pre-merge
 evidence, the receipt's `integration_base` must be the candidate's parent
 on that first-parent history. Prove byte equality of protected inputs
@@ -244,18 +273,26 @@ Its push `before` must match the receipt's `integration_base` and the
 candidate's first parent. Branch dispatches cannot supply post-merge evidence.
 
 Preserve G0/G1/G2 source coverage, G7 invariants, G3 live evidence and
-artifact-bound G4. G5 must pass before PyPI OIDC upload. Keep G4 in Publish
-for the baseline. If its build moves into Candidate, bind G4 to the digest
-of each tested wheel and sdist and upload those same files.
+artifact-bound G4. After G5 passes on a published event, the read-only
+`prepare-upload` job verifies the staged receipt and live release assets,
+checks the G5 bundle, then rechecks the release binding before planning an
+upload of the exact packages recorded in that bundle.
+The `publish` job has OIDC permission and runs only the pinned download and
+PyPI publish actions. It downloads the prepared files by immutable artifact
+ID. Keep G4 in Publish for the baseline. If its build moves into Candidate,
+bind G4 to the digest of each tested wheel and sdist and upload those same files.
 
 If the hosted workflow fails after the flip, correct the cause and rerun
 the original `published` event workflow in Actions with the same tag and
-SHA. `workflow_dispatch` stays a dry run. Retain the G4-bound files by tag
+SHA. Every retry of `publish` needs `prepare-upload` in the same attempt,
+including a retry after a plan download failure before any PyPI upload.
+The fresh plan accounts for files already on PyPI.
+`workflow_dispatch` stays a dry run. Retain the G4-bound files by tag
 and SHA before attempting upload and reuse them on subsequent runs. The
 `pypi-<tag>` group serializes runs. Inside that group, before upload,
 check the exact version on PyPI. A run that finds
-all expected files with matching digests exits successfully without
-uploading. With a matching partial upload, upload only the missing files.
+all expected files with matching digests still verifies the current attempt's
+plan and exits successfully. With a matching partial upload, upload only the missing files.
 A conflicting digest blocks upload.
 
 ### Classification receipt
@@ -357,6 +394,28 @@ was about 52 minutes. Decision 8 uses the measured 4.6 minutes to budget
 
 See [Profile refresh and release](model-profiles/README.md#profile-refresh-and-release) for local overlays, promotion and evidence.
 
+### Issue 562 verification
+
+| Finding | 0.30.5 verification |
+|---|---|
+| Publish ancestry | [Publish selects using `--require-on-main`](../.github/workflows/publish.yml#L152). [The verifier checks first-parent ancestry](../tools/release_ci.py#L126) and rejects shallow history. |
+| Trusted branch workflow | [Protected tree comparison and first-parent check](../tools/release_ci.py#L210) precede branch evidence acceptance. [The freeze path](../tools/release_flow.py#L1277) checks them before dispatch. The [manifest](../ci/release-protected-paths.json) covers the workflow and tools. |
+| Platform inventory | [Candidate inventory](../.github/workflows/ci.yml#L286) runs Python 3.14 pyright, marker inventory and platform pytest. [Strict JUnit verification](../tools/ci_platform.py#L806) rejects skip and xfail. |
+| Exact-SHA integration | [Freeze](../tools/release_flow.py#L594) and [integrate](../tools/release_flow.py#L1317) check the base and exact-head PR gate before the plain fast-forward. The Step 0 ruleset probe showed the push blocked before `ci-pass` and succeeded after. |
+| Candidate budget and coverage | [Eight weighted shards per Windows cell](../.github/workflows/ci.yml#L211) and [independent collection and union verification](../tools/ci_platform.py#L687) landed. Spike A's 12 minutes exceeded the recurring target. |
+| Light PR and push reuse | [CI plan](../tools/ci_platform.py#L262) selects the light exact-head route only for a current eligible freeze, or reuse for an exact-SHA candidate. [Candidate reuse](../.github/workflows/ci.yml#L178) verifies the original reports. [R17](requirements.md) governs only the unchanged-version recovery dispatch. |
+| Publish budget and receipt | Publish budgets 4–5 minutes. [Canonical JSON](../tools/release_receipt.py#L53) binds the SHA, tier, classification and evidence digests in one staged asset. |
+| Automated publication | [The publish command](../tools/release_flow.py#L1456) stages and flips by release ID after dry-run and main push checks. [Hosted upload](../.github/workflows/publish.yml#L418) deduplicates matching PyPI files. |
+| Simplifications | Verification and candidate are one stage before Integrate and Publish. Approved profile data is a Tier 1 criterion and its procedure lives in the [profile README](model-profiles/README.md#profile-refresh-and-release). [Classification](../tools/release_classify.py#L571) preserves tier-local checks and candidate coverage after red main. [G3 preparation](../tools/release_flow.py#L77) allows the first defect-free review to unblock opted-in live checks, and [the CLI retires CI-first](../tools/release_flow.py#L1556) for 0.30.5 onward. |
+
+Before using the fast path in production, run Spike B on a disposable protected
+repository seeded with the assembled 0.30.5 controls. Rehearse freeze, light PR,
+branch candidate, plain fast-forward, push reuse with zero new matrix jobs,
+and the staged-receipt hosted dry run. Repeat with a protected change and verify
+the post-merge path. Record run IDs, attempts, refs, report hashes and
+dispatch-to-green time. If the recurring path still exceeds eight minutes,
+measure an alternate shard split or obtain the owner's revised target.
+
 ## 6. Enforcement and tooling roadmap
 
 Shipped rows describe delivered behavior. Planned rows propose
@@ -378,8 +437,8 @@ Preserve frozen owner rows and the exact-SHA evidence policy.
 | Candidate CI and `release_flow run` | `R-release-candidate` — CI installs with uv and uses the frozen or squash-merged SHA. Disjoint shard and serial reports must cover independent per-cell collection, including parametrized IDs. Require the Python 3.14 inventory job with pyright, `verify-marker-inventory`, inventory execution and `verify-junit`. | Drop a parametrized case and reject the reports. Reject missing, duplicate or unexpected cases, missing jobs, stale attempts, either pyright or marker verification failing, and skip/xfail in the inventory. Pin job mapping, artifact merge, safe retry and G3 prerequisites. | 0.30.5 | `shipped` |
 | Pre-merge workflow trust | `R-release-trusted-workflow` — Verify protected bytes and the integration parent before accepting branch evidence. Hosted checks use the base-tag classifier, candidate plan and fetched-main verifier. Unproved equality requires post-merge evidence. | Fail on undeclared control inputs, shallow history, absent base, protected renames, unequal bytes or wrong ancestry. In a skew test, advance main to a different classifier and plan. Assert the base-tag classifier and candidate jobs still apply while the verifier runs from fetched main. | 0.30.5 | `shipped` |
 | Exact-SHA integration | `R-release-fast-forward` — Advance by plain fast-forward after exact-head PR and candidate checks. Close obsolete PRs, cancel both CI runs and log squash fallback after two base moves. | Step 0 proves the protected update. Simulate two moves and confirm new branches, cancellation and rejection of stale evidence. A UI merge abandons the draft and requires fresh preparation. | 0.30.5 | `shipped` |
-| Candidate reuse on main push | `R-ci-candidate-reuse` — `reuse=true` on verified exact-SHA evidence routes push CI to health verification. Reuse runs never qualify as candidate runs. `select_ci` stops at reuse and adopts the original candidate or holds. | Assert candidate selection excludes reuse runs and `select_ci` dispatches no second matrix. Wrong-SHA or absent evidence routes a version-changing push to post-merge CI. Failed reuse makes main CI red. | 0.30.5 | `shipped` |
-| Unchanged-version candidate dispatch | Replacement text for [R17](requirements.md) — On an unchanged-version main push without verified candidate evidence, dispatch the full matrix only for the exact SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Keep `test_dispatches_full_matrix_for_non_candidate_push`. Pin absent evidence, a moved tip and a dispatch race. | 0.30.5 | `shipped` |
+| Candidate reuse on main push | `R-ci-candidate-reuse` — `reuse=true` on verified exact-SHA evidence routes push CI to health verification. Reuse runs never qualify as candidate runs. `select_ci` stops at reuse and adopts the original candidate or holds. | Assert candidate selection excludes reuse runs and `select_ci` dispatches no second run. Wrong-SHA or absent evidence routes a version-changing push to post-merge CI. Failed reuse makes main CI red. | 0.30.5 | `shipped` |
+| Unchanged-version candidate dispatch | [R17 and R-release-push-route-wait](requirements.md) — Wait for the exact-SHA main push attempt. If ordinary push CI succeeds and verified reuse evidence is absent, dispatch sharded candidate CI for that SHA. If the tip moved or the dispatch lands on a different SHA, hold for a re-cut. | Pin active pushes, reuse, successful ordinary shards, a moved tip and a dispatch race. | 0.30.5 | `shipped` |
 | Publish ancestry check | `R-release-on-main` — Hosted Publish fetches full history and requires the exact candidate on the first-parent history of `origin/main` before selecting CI evidence. Evidence comes from `main`, or from a dispatch on the frozen branch at the exact head (0.30.5). | Accept a first-parent SHA after main advances. Reject off-main SHAs including merged side-branch commits, shallow history, a missing `origin/main`, and dispatch evidence from another branch. | 0.30.4 | `shipped (0.30.4)` |
 | `release_flow publish` and closeout | `R-release-close` — Verify one receipt before flipping. Require a completed green exact-SHA main push; an active or failed one holds. Hosted publication verifies receipt, Git diff, label-aware floor, candidate provenance and artifact evidence. Retry the original hosted event. | Simulate interrupted receipt upload or flip and duplicate assets. Reject diff, label or integration-base mismatches and a tier below the floor. An already failed push blocks the flip. Replay duplicate events and require no second upload for matching PyPI files. | 0.30.5 | `shipped` |
 | Release timing records | `R-release-timing` — The flow records stage and attempt timestamps, outcomes and retry provenance for timing reports. | Verify queue and execution intervals and ensure overlapping checks contribute only elapsed wall time to totals. | 0.30.5 | `shipped` |

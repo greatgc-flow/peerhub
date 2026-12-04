@@ -6,17 +6,100 @@ PeerHub remains on 0.x; breaking changes are called out explicitly.
 Historical entries are reconstructed from Git tags, commit subjects and PR titles;
 they do not claim new validation or publication evidence.
 
+## [Unreleased]
+
 ## [0.30.5] - 2026-12-03
 
-- Release path (#562): a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`).
-- Candidate CI runs eight deterministic Windows shards per cell from committed JUnit weights (`tools.ci_platform shard-weights`), a Python 3.14 inventory job and a union check against independent collection; release PRs with a current freeze take a light exact-head route, and a main push reuses verified candidate evidence instead of rerunning the matrix.
-- Hosted Publish verifies protected controls and the evidence path from pinned main, reads the prepared record through `env:`, verifies a staged receipt and deduplicates PyPI uploads; `release_flow` prepares, freezes, adopts, stages and flips once by release ID, and records timing.
-- 0.30.5 itself is the Tier 3 bootstrap: post-merge candidate with the legacy full matrix kept alongside the shards.
+### Release path
+
+- Add a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`, #562). The combined release takes the Tier 3 bootstrap path with post-merge candidate CI.
+- Hosted Publish verifies protected controls and the evidence path from pinned main, reads the prepared record through `env:`, verifies a staged receipt and deduplicates PyPI uploads. `release_flow` prepares, freezes, adopts, stages and flips once by release ID, and records timing.
+- Hosted Publish dry runs read draft metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.
+- Isolate PyPI OIDC to pinned download and publish actions. A read-only job verifies the receipt and G5 packages and hands off the deduplicated upload by artifact ID (#576).
+- Bind draft evidence archives to the workflow run and attempt, the release ID and the draft update timestamp. Reject older snapshots on partial reruns (#576).
+- Hosted Publish checks the verified candidate's source catalog using the verifier from pinned main (#567).
+- `release_flow prepare` records the open release PR's number, head SHA, green CI run ID and attempt, and requires that binding after merge when GitHub clears the run's pull request association. Cover merged preparation when the recorded CI attempt changes during `ci-pass` verification.
+- `release_flow run` waits for active exact-SHA main push CI before deciding whether to adopt candidate evidence or dispatch sharded candidate CI for an unchanged version.
+- Hosted verification runs inside the pinned verifier worktree and both publish jobs bind one staged receipt digest. The PyPI job reads contents explicitly. The bootstrap PR supports the 0.30.4 base planner, and the release CLI capture is host-independent.
+- `release_flow prepare` accepts one fresh writer-family session as the second review after a cross-family review when exactly the remaining eligible families are recorded unavailable (`family_fallback` with reason and evidence hash, `writer_sessions`).
+- Start opted-in Tier 3 G3 after local checks and the first independent review, and retire `--ci-first` for 0.30.5 and later (#562).
+- Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map. Gate reviewers name the violated invariant and pin each affected sibling with a negative test (#574).
+
+### CI speed
+
+- Run eight deterministic Windows shards per cell from committed JUnit weights (`tools.ci_platform shard-weights`), a Python 3.14 inventory job and a union check against independent collection. Release PRs with a current freeze take a light exact-head route, and a main push reuses verified candidate evidence.
+- Use verified Windows shards for full PR and main suites. Retire the legacy full matrix after same-SHA parity in run 47078210830 (#571).
+- Verify required REL-005 node IDs against every candidate cell's full shard union and both pytest compatibility reports, and pin the soak workflow's pytest configuration (#568).
+- Pin `-c pyproject.toml` in CI and Publish pytest runs and protect alternative pytest configuration at any depth and in any letter case, including `pytest.toml`. The platform inventory rejects every skip. Shard merge allows only the listed Windows platform skips, effective attempts come from each job's `run_attempt`, and reuse checks each report against its merge job's effective attempt.
+- Classify local prose changes with the CI rules and check relative links before a fresh review (#559).
+- Give lead and hosted pytest runs unique temp roots outside the checkout, confine the Windows REL-005 preflight's child collection to its fixture, give the child pytest its own temp folders, and select doc tests through their helpers using an argument file (#559, #561).
+- Report lead-session worktree, branch and test-temp cleanup candidates with merge, status and liveness evidence (#559).
+
+### Token and context efficiency
+
+- Add the orchestrator self-check to the offline guide and setup, with packaged settings facts and version-aware lesson discovery (#574).
+- Add bounded ask and batch receipts with framed review evidence and exact stored reply locators (#574).
+- Surface measured last-turn input in stream health and warn before the next resume at 5 million input tokens (#574).
+- Assemble role-file briefs with tools advice from the resolved CLI adapter before dispatch (#574).
+- Add compact, classified ask receipts, UTF-8 reply and brief files, and cached quota preflight with an explicit probe override (#572).
+- Give writable effort asks at least 1800 seconds under packaged policy, report a pre-timeout checkpoint, accept explicit test and doc scopes, and add a one-line `diag --plan --pick` (#573).
+- Document the supervised handoff for additions to a busy writable lane (#552).
+- Add `diag health --stream ID --touches PATHS` to show dirty-file overlap in the active ask workspace (#552).
+- Show one refresh instruction in expanded monitor frames, with all affected peers and their quota reasons retained (#557).
+- Show exact packaged configured-model matches across adapter kinds in batch dry-run text and JSON (#551).
+
+### Fixes
+
+- Commit cancellation acknowledgement and the stream offset together, and repair older cancellations left ahead of the offset.
+- Require the bound vendor session ID before accepting a native-resume reply as verified.
+- Preserve indexed replies when any required provenance table is missing from the source snapshot.
+- Preserve settled delivery dispositions through late callbacks, recovery, and reaping. Record conflicts without replacing the original outcome.
+- Advance native session history only when terminal provider evidence confirms the session. Invalidate older watermarks that relied on inherited identity.
+- Preserve verified search entries during temporary source outages and report that their provenance is unavailable.
+- Require both batch worker pipes to close before accepting a reply. Carry unresolved lifecycle reasons and timeout signal attribution into receipts.
+- Scope terminal replies, sessions and usage to the requested provider turn. Earlier reply proofs remain available as unverified historical replies.
+- Verify the exact materialized reply before showing it in monitor, record and catch-up views, counting it in profile statistics, using it in a chain, or matching its text in search.
+- Preserve batch termination uncertainty and bounded timeout receipts. Recover only attributed worker outcomes, keep committed failures, and preserve query-file bytes and account lineage during recovery.
+- Resolve CX phase and completion by item ID, reject stale or cut provider results, and require intact provider output pipes and validated answer blocks.
+- Bind replay proof to the exact response record and preserve historical reply access after interrupted materialization.
+- Keep omitted reply text out of monitor activity, search matching, and serialized or returned catch-up records. Preserve explicit metrics and orphan timeout causes.
+- Inspect formatted review blockers and reject terminal callbacks that assert complete proof alongside an error.
+- Keep reply proof on stored records and omit incomplete or unverified answers from catch-up, chained delivery, and inspection views.
+- Prefer CX final fragments, use unphased fragments as fallback, and exclude commentary and analysis from the answer.
+- Restore exact replay of 0.30.4 replies with an unverified indicator while requiring proof for automated acceptance and response files.
+- Persist one reply-completeness decision across ask, replay, batches and review receipts, and reject unknown proof or gaps in the selected answer.
+- Recheck release metadata, asset bytes, the G5 receipt, candidate CI attempt and remote tag immediately before exporting the upload decision.
+- End the streamed line before printing the session trailer when plain ask suppresses an incomplete reply.
+- Print the settled reply when plain ask's live preview differs from it.
+- Require proof that the selected reply buffer retained every fragment before accepting capped CLI replies in ask, batch or review receipts.
+- Recheck the published release snapshot after downloading its assets and again after G5 validation before authorizing a PyPI upload or no-op.
+- Document that every Publish retry needs a fresh upload plan, including after a failure before any files reached PyPI.
+- Revalidate the published release, its live G3 assets and the receipt-bound candidate CI attempt before planning a PyPI upload.
+- Preserve complete CLI replies across diagnostic truncation and replay, and fail explicitly when compact output cannot produce the requested reply.
+- Let Publish retries replace G4 JUnit reports and distributions from earlier attempts of the same run.
+- Require inspection for safety findings in Markdown task lists.
+- Verify REL-005 report coverage against the candidate checkout's required-case manifest.
+- Reject unassigned changelog bullets during release preparation and allow Unreleased fragments during ordinary development.
+- Require a fresh attempt-scoped upload plan for PyPI publication, including when PyPI already has all files.
+- Bind the final release flip to the metadata and assets verified by the current hosted dry run.
+- Recheck required G5 report hashes, freshness and candidate bindings before upload planning, and match G2 and G3 reports to the verified receipt.
+- Recheck every required REL-005 case in each candidate report during hosted verification, main reuse and local release preparation.
+- Emit or save compact replies only for the settled requested record, and flag Markdown safety findings for review inspection.
+- Keep bounded recovery fields in failed batch receipts and emit receipt JSON for missing stores and invalid batch manifests.
+- Remove and ignore local review scratch files.
+- Align cross-suite assertions with timeout-only ag fallback, classified ask JSON, batch model-match facts, promoted profile evidence and the isolated publish upload job.
+- Exercise CA prompt and billing behavior with the supervised process interface, and keep quota-blocking exceptions in the recovery inventory when constructed by a factory.
+- Enforce the stored total deadline on orphaned CLI asks, including `ca`, with a detached reaper and a recovery sweep. Record verified local cleanup before releasing the matching claim (#563).
+- Report unreadable Claude settings while preserving known permission findings from readable layers (#574).
+- Limit ag argv fallback to timeouts and fence recovery for dead ask wrappers (#572).
+- Use only the direct Antigravity stream `result.error` string as terminal quota evidence (#504).
 - Profile tools keep the quota cause when CLI identity is missing, name a shadowing workspace file and treat `verified: null` on rollback as a conflict; the retired-profile scan reads tracked files only (#561, #564).
 - Ask settlement reads use the bounded snapshot helper, legacy timeout payloads decode limit and confirmation independently, and the admission budget is named `STORAGE_ADMISSION_SECONDS` (#564).
-- Draft creation resumes after a definitive HTTP 403 or 422; doc-test selection follows test helpers and uses an argument file; the `rel_005` child pytest gets its own temp folders (#561).
-- Hosted verification runs inside the pinned verifier worktree and both publish jobs bind one staged receipt digest; every CI and Publish pytest run pins `-c pyproject.toml` and alternative pytest configuration at any depth and in any letter case (including `pytest.toml`) is protected; the platform inventory rejects every skip; effective attempts come from each job's own `run_attempt`; the PyPI job reads contents explicitly; the merge allows only the listed Windows platform skips; reuse compares each report with its merge job's effective attempt; the 0.30.4 base planner is supported for the bootstrap PR; the release CLI capture is host-independent.
-- `release_flow prepare` records the open release PR's number, head SHA, green CI run ID and attempt, and requires that binding after merge when GitHub clears the run's pull request association.
+- Resume draft creation after a definitive HTTP 403 or 422 (#561).
+
+### Data
+
+- Refresh packaged model-profile defaults to revision `2026-12-03.1` with eight live PONGs (#551). All four `cc` profiles passed on Claude Code 2.1.335, and `ag.hydrogen`, `ag.neon`, `ag.opus`, and `ag.sonnet` passed on agy 1.5.22. The Sonnet and Opus profiles passed after the 3P quota reset. See the [2026-12-03 probe evidence](docs/model-profiles/live-check-2026-12-03.md).
 
 ## [0.30.4] - 2026-12-03
 

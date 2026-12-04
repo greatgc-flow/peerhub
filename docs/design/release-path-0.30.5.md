@@ -65,8 +65,12 @@ Files: `.github/workflows/ci.yml`, `tools/ci_platform.py`, new `ci/release-shard
   verification may turn `ci-pass` green or authorize adoption; a failure turns it red.
 - `test_push_record_is_run_bound` (R17 handoff to C): every main push run uploads a record of repository, ref,
   `before`, `after`, run ID and attempt.
-- `test_shard_union_detects_dropped_and_duplicate_ids`: independent per-cell collection is the coverage authority;
-  shard and serial reports are compared with it, including parametrized IDs and misbound SHA, run, attempt or cell.
+- `test_shard_union_detects_dropped_and_duplicate_ids`: shard and serial reports must match independent per-cell
+  collection, including parametrized IDs and misbound SHA, run, attempt or cell.
+- The full per-cell union and each pytest compatibility oracle report must show a pass for each node ID in
+  `ci/release-required-cases.txt`. The manifest lists all REL-005 oracle and pytest hook contract cases and is covered
+  by the `ci/**` protected path. Update it when intentionally adding, renaming or retiring a required case.
+- The soak workflow also selects `pyproject.toml` explicitly and runs outside the release gate.
 - `test_shard_plan_is_deterministic`: committed weights from 0.30.4 candidate JUnit durations, LPT packing, ties
   broken by full node ID, a fixed default weight for a new case.
 - `test_candidate_keeps_inventory_and_legacy_cut`: uv install, the 3.14 inventory job (pyright, marker inventory,
@@ -79,6 +83,9 @@ Files: `.github/workflows/ci.yml`, `tools/ci_platform.py`, new `ci/release-shard
 Done when: `python -m pytest -q P -k "ci_workflow or rel_matrix or release_shards"`; pyright `tools/ci_platform.py`.
 
 ### C. Hosted trust and publication (L; ag.effort)
+
+Hosted Publish runs the verifier from pinned main and reads the source catalog from the verified candidate checkout.
+Replays therefore use the catalog from the release being verified.
 
 Files: `tools/release_ci.py`, `tools/release_evidence.py`, new `ci/release-protected-paths.json`,
 `.github/workflows/publish.yml`, `P/test_release_ci.py`, `P/test_cut_candidate_evidence.py`, `P/test_rel_ci_dag.py`,

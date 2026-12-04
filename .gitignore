@@ -62,6 +62,7 @@ tmp[a-z0-9]*/
 search_output.txt
 
 # Local test and read-only review artifacts
+/_review/
 junit/
 .peerhub-review-*.txt
 /docs/model-profiles/probe-evidence.json.lock

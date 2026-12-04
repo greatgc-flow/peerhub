@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -18,7 +18,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.models import Record
+from peerhub.core.connection import create_connection
 from peerhub.core.store import CoreStore
+from peerhub._reply_completeness import managed_reply, projected_reply_omission
+from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, reply_record_omission
 
 
 class SearchError(Exception):
@@ -108,6 +111,7 @@ class SearchIndex:
         try:
             with self._connection() as conn:
                 conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS doc_meta (
@@ -121,6 +125,7 @@ class SearchIndex:
                     );
                     """
                 )
+                conn.execute("CREATE TABLE IF NOT EXISTS reply_source (source_path TEXT NOT NULL)")
                 conn.execute(
                     """
                     CREATE VIRTUAL TABLE IF NOT EXISTS fts_documents USING fts5(
@@ -135,6 +140,20 @@ class SearchIndex:
                     );
                     """
                 )
+                if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+                    # Older indexes cannot distinguish authored responses from omitted replies.
+                    where = "doc_type='record' AND json_valid(metadata_json) AND json_extract(metadata_json,'$.kind')='response'"
+                    conn.execute(f"DELETE FROM fts_documents WHERE doc_id IN (SELECT doc_id FROM doc_meta WHERE {where})")
+                    conn.execute(f"DELETE FROM doc_meta WHERE {where}")
+                    conn.execute("PRAGMA user_version = 1")
+                if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+                    # These responses were indexed without verifying their source delivery.
+                    where = ("doc_type='record' AND json_valid(metadata_json) "
+                             "AND json_extract(metadata_json,'$.kind')='response' "
+                             "AND json_extract(metadata_json,'$.authored_record') IS NOT 1")
+                    conn.execute(f"DELETE FROM fts_documents WHERE doc_id IN (SELECT doc_id FROM doc_meta WHERE {where})")
+                    conn.execute(f"DELETE FROM doc_meta WHERE {where}")
+                    conn.execute("PRAGMA user_version = 2")
                 conn.commit()
         except sqlite3.DatabaseError as exc:
             raise SearchIndexCorruptedError(f"Corrupted search index database on init: {exc}") from exc
@@ -158,13 +177,20 @@ class SearchIndex:
         source_ref = f"{record.stream_id}:{record.position}"
         source_watermark = f"pos-{record.position}"
         title = f"Record {record.kind} on {record.stream_id}"
-        body_text = json.dumps(record.body, ensure_ascii=False) if record.body is not None else ""
+        omission = projected_reply_omission(record)
+        body = omission.get("body", record.body)
+        body_text = json.dumps(body, ensure_ascii=False) if body is not None else ""
         meta_dict: dict[str, Any] = {
             "kind": record.kind,
             "author_peer_id": record.author_peer_id,
             "stream_id": record.stream_id,
             "position": record.position,
         }
+        if record.kind == "response":
+            meta_dict.update({key: record.metadata[key] for key in REPLY_EVIDENCE_KEYS if key in record.metadata})
+            if omission.get("reply_verification") == "incomplete":
+                meta_dict["reply_complete"] = False
+            meta_dict["authored_record"] = not managed_reply(record.kind, record.metadata, record.idempotency_key)
         meta_json = json.dumps(meta_dict, ensure_ascii=False)
         indexed_at = datetime.now(timezone.utc).isoformat()
 
@@ -289,7 +315,10 @@ class SearchIndex:
             params.append(limit)
 
         try:
-            with self._connection() as conn:
+            with self._connection() as conn, conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                self._remove_unlinked_replies(conn)
                 rows = conn.execute(sql, params).fetchall()
         except sqlite3.DatabaseError as exc:
             raise SearchIndexCorruptedError(f"Search index query failed: {exc}") from exc
@@ -306,13 +335,18 @@ class SearchIndex:
             # Convert bm25 (lower is better, typically negative in SQLite FTS5) to positive relevance score
             raw_rank = float(r["rank_score"])
             norm_score = max(0.1, round(abs(raw_rank), 3))
+            # Old indexes have no proof or evidence that this was a manually authored record.
+            policy_metadata = {**meta, "delivery_id": None} if not meta.get("authored_record") else meta
+            omission = reply_record_omission(meta.get("kind"), policy_metadata) if r["doc_type"] == "record" else {}
+            if omission:
+                meta["reply_verification"] = omission["reply_verification"]
 
             results.append(
                 SearchResult(
                     doc_id=r["doc_id"],
                     doc_type=r["doc_type"],
                     source_ref=r["source_ref"],
-                    snippet=r["snip"] or r["title"],
+                    snippet=omission.get("body") or cast(str, r["snip"] or r["title"]),
                     score=norm_score,
                     retrieval_method="LEXICAL_FTS",
                     source_watermark=r["source_watermark"],
@@ -322,6 +356,34 @@ class SearchIndex:
             if len(results) >= limit:
                 break
         return results
+
+    @staticmethod
+    def _remove_unlinked_replies(conn: sqlite3.Connection) -> None:
+        # Check the indexed body before MATCH so withdrawn text cannot affect rank or limit.
+        candidates = conn.execute(
+            "SELECT doc_id,body FROM fts_documents WHERE doc_id IN (SELECT doc_id FROM doc_meta "
+            "WHERE doc_type='record' AND json_extract(metadata_json,'$.kind')='response' "
+            "AND json_extract(metadata_json,'$.authored_record') IS NOT 1 "
+            "AND json_type(metadata_json,'$.reply_complete')='true')"
+        ).fetchall()
+        if not candidates:
+            return
+        source = conn.execute("SELECT source_path FROM reply_source").fetchone()
+        if source is None or not Path(source[0]).is_file():
+            raise SearchProvenanceMissingError("Authoritative reply source is unavailable")
+        try:
+            with closing(create_connection(source[0], readonly=True)) as authority:
+                authority.execute("BEGIN")
+                if authority.execute("SELECT count(*) FROM sqlite_schema WHERE type='table' "
+                                     "AND name IN ('records','bridge_deliveries','bridge_evidence')").fetchone()[0] != 3:
+                    raise SearchProvenanceMissingError("Authoritative reply source is missing required tables")
+                stale = [doc_id for doc_id, indexed in candidates
+                         if (body := CoreStore.reply_body_from(authority, doc_id)) is None
+                         or json.dumps(body, ensure_ascii=False) != indexed]
+        except (OSError, sqlite3.Error) as exc:
+            raise SearchProvenanceMissingError("Authoritative reply source could not be read") from exc
+        conn.executemany("DELETE FROM fts_documents WHERE doc_id=?", ((doc_id,) for doc_id in stale))
+        conn.executemany("DELETE FROM doc_meta WHERE doc_id=?", ((doc_id,) for doc_id in stale))
 
     def rebuild_from_sources(
         self,
@@ -340,7 +402,9 @@ class SearchIndex:
             try:
                 conn.execute("DELETE FROM fts_documents")
                 conn.execute("DELETE FROM doc_meta")
-                for rec in core_store.iter_records_snapshot():
+                conn.execute("DELETE FROM reply_source")
+                conn.execute("INSERT INTO reply_source VALUES (?)", (str(Path(core_store.db_path).resolve()),))
+                for rec in core_store.iter_records_snapshot(project_replies=True):
                     self.index_record(rec)
                     indexed_count += 1
                 if artifact_store is not None:

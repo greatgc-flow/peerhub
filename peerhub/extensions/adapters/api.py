@@ -37,11 +37,11 @@ from typing import Any, Callable, ClassVar, Iterable, Mapping, Sequence, cast
 from peerhub._model_config import BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import ReadOnlyIsolation, SilenceMode, WorkspaceAccess
 from peerhub.extensions.adapters.common import EXCERPT_CHARS, MAX_PROMPT_BYTES, SETUP_HINT, executable_not_found, render_prompt
-from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess, SpawnFailure,
-                                                 decode_stderr)
+from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
+                                                 LaunchDeadlineExpired, SpawnFailure, decode_stderr)
 from peerhub.extensions.adapters.profiles import qualified_profile, resolve_profile
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence, unique_json_object
 from peerhub.extensions.usage_normalization import (
     PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, normalize_provider_usage, unknown_usage,
 )
@@ -86,10 +86,10 @@ class Outcome:
     local_invocation_finished: bool | None = None
 
 
-def _json_object(text: str) -> dict[str, Any] | None:
+def _json_object(text: bytes) -> dict[str, Any] | None:
     """`text` as exactly one JSON object, else None."""
     try:
-        value: object = json.loads(text)
+        value: object = json.loads(text.decode("utf-8"), object_pairs_hook=unique_json_object)
     except (ValueError, RecursionError):
         return None
     return cast("dict[str, Any]", value) if isinstance(value, dict) else None
@@ -105,7 +105,7 @@ def _http_error_detail(provider: str, status: int, code: object, message: object
 def _joined_text(blocks: object, block_type: str) -> str | None:
     """The joined `text` of the blocks of one type in a JSON list (other blocks, for example thinking, are not text).
 
-    None for a wrong shape: not a list, a block that is not an object, a block of that type whose text is not a string."""
+    Return None if a block cannot be classified or has invalid or unexpected text."""
     if not isinstance(blocks, list):
         return None
     parts: list[str] = []
@@ -113,29 +113,48 @@ def _joined_text(blocks: object, block_type: str) -> str | None:
         if not isinstance(block, dict):
             return None
         item = cast("dict[str, Any]", block)
-        if item.get("type") == block_type:
+        kind = item.get("type")
+        if not isinstance(kind, str):
+            return None
+        if kind == block_type:
             if not isinstance(item.get("text"), str):
                 return None
             parts.append(item["text"])
+        elif "text" in item:
+            return None
     return "".join(parts)
 
 
-def _oa_text(output: object) -> str | None:
+def _oa_text(output: object, *, allow_incomplete: bool = False) -> str | None:
     """The joined `output_text` of the message items of a Responses `output`; None for a wrong shape (not a list, an
     item that is not an object with a type, a message whose content is not a list of well-formed blocks)."""
     if not isinstance(output, list):
         return None
     parts: list[str] = []
+    final: list[str] = []
+    progress = False
     for entry in cast("list[Any]", output):
         if not isinstance(entry, dict) or not isinstance(cast("dict[str, Any]", entry).get("type"), str):
             return None
         item = cast("dict[str, Any]", entry)
         if item["type"] == "message":  # other items (for example reasoning) carry no reply text
+            status = item.get("status", "completed")
+            if (item.get("role", "assistant") != "assistant"
+                    or (status != "completed" and not (allow_incomplete and status == "incomplete"))):
+                return None
+            phase = item.get("phase")
+            if phase in ("commentary", "analysis"):
+                progress = True
+                continue
+            if phase not in (None, "final_answer"):
+                return None
             text = _joined_text(item.get("content"), "output_text")
             if text is None:
                 return None
-            parts.append(text)
-    return "".join(parts)
+            if text and any(block.get("type") == "refusal" for block in item["content"]):
+                return None
+            (final if phase == "final_answer" else parts).append(text)
+    return None if progress and not (final or parts) else "".join(final or parts)
 
 
 def _ga_text(candidate: dict[str, Any]) -> str | None:
@@ -143,7 +162,12 @@ def _ga_text(candidate: dict[str, Any]) -> str | None:
     `parts` is no text. None for a wrong shape: a content that is present and not an object, parts that are present and
     not a list, a part that is not an object, a `text` that is present and not a string (in a thought part too)."""
     content: object = candidate.get("content", {})
-    parts: object = cast("dict[str, Any]", content).get("parts", []) if isinstance(content, dict) else None
+    if not isinstance(content, dict):
+        return None
+    message = cast("dict[str, Any]", content)
+    if message.get("role", "model") != "model":
+        return None
+    parts: object = message.get("parts", [])
     if not isinstance(parts, list):
         return None
     texts: list[str] = []
@@ -151,6 +175,8 @@ def _ga_text(candidate: dict[str, Any]) -> str | None:
         if not isinstance(entry, dict):
             return None
         part = cast("dict[str, Any]", entry)
+        if "thought" in part and type(part["thought"]) is not bool:
+            return None
         if "text" in part:
             if not isinstance(part["text"], str):
                 return None
@@ -283,6 +309,10 @@ class ApiRuntimeTarget:
         if outcome.kind == "uncertain":
             raise RuntimeTargetError(outcome.detail, termination_confirmed=outcome.termination_confirmed,
                                      provider_telemetry=telemetry if reported else None)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RuntimeTargetError("reply contains invalid Unicode") from exc
         payload: dict[str, Any] = {"response": text, "provider_telemetry": telemetry}
         counters = {key: reported[key] for key in ("input_tokens", "output_tokens") if key in reported}
         if counters:
@@ -292,6 +322,7 @@ class ApiRuntimeTarget:
             return
         if not text.strip():
             payload["empty_response"] = True
+        payload.update(reply_evidence(terminal=outcome.kind == "complete", answer_loss=False))
         yield ("terminal", payload)
 
     # ---- for subclasses
@@ -336,7 +367,11 @@ class CaRuntimeTarget(ApiRuntimeTarget):
         self._command = list(command) if command is not None else None
         self._env_extra = dict(env_extra or {})
 
-    def _call(self, prompt: str) -> Outcome:
+    def deliver_supervised(self, external_session_id: str, record: Any, catch_up: list[Any],
+                           publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
+        return self._deliver(record, catch_up, lambda prompt: self._call(prompt, publish_launch=publish_launch))
+
+    def _call(self, prompt: str, *, publish_launch: Callable[[dict[str, Any]], None] | None = None) -> Outcome:
         merged = {**os.environ, **self._env_extra}
         reply_san = Sanitizer(env_secrets(merged))
         san = reply_san.with_prompt(prompt)
@@ -355,14 +390,35 @@ class CaRuntimeTarget(ApiRuntimeTarget):
         proc = BoundedProcess([*base, "messages", "create", "--format", "json"], stdin=body, cwd=self._workspace, env=env,
                               timeout_s=self._timeout_s, max_bytes=self._max_bytes, silence_timeout_s=self._silence_timeout_s)
         try:
-            proc.start()
+            proc.start(suspended=publish_launch is not None)
         except SpawnFailure as e:
             raise PrespawnError(san.clean(f"cannot spawn ant: {e}", EXCERPT_CHARS)) from None
         finished = False
         try:
+            if publish_launch is not None:
+                from peerhub.extensions.process_tree import capture_process_identity, process_created
+
+                try:
+                    created = process_created(proc.pid)
+                    identity = capture_process_identity(proc.pid)
+                    if identity is None and created is None:
+                        raise OSError("could not verify the supervised launch process")
+                    publish_launch(dict(provider_pid=proc.pid, provider_created=created, provider_identity=identity,
+                                        provider_job=proc.job_name, deadline_monotonic=proc.deadline,
+                                        limit_seconds=self._timeout_s))
+                    proc.release_launch()
+                except LaunchDeadlineExpired:
+                    proc.abort()
+                    finished = True
+                    return Outcome("timeout", termination_confirmed=proc.termination_confirmed)
+                except SpawnFailure as e:
+                    raise PrespawnError(san.clean(f"cannot spawn ant: {e}", EXCERPT_CHARS)) from None
+                except OSError as e:
+                    raise RuntimeTargetError(san.clean(str(e), EXCERPT_CHARS)) from e
             res = proc.wait()
             finished = True
         finally:
+            proc.cancel_launch()
             if not finished:  # interrupted while waiting: never leave an orphan process
                 proc.abort()
         if res.timed_out:
@@ -374,7 +430,13 @@ class CaRuntimeTarget(ApiRuntimeTarget):
                 return Outcome("uncertain", detail=f"ca call ended without a reply ({flag})",
                                termination_confirmed=res.termination_confirmed)
         out = res.stdout.decode("utf-8", "replace")
-        message = _json_object(out)
+        if not res.stdout_eof or not res.stderr_eof:
+            return Outcome("uncertain", detail="ca output read did not reach EOF", termination_confirmed=res.termination_confirmed)
+        if res.termination_confirmed is False:
+            return Outcome("uncertain", detail="ca process termination is unconfirmed", termination_confirmed=False)
+        message = _json_object(res.stdout)
+        if message is not None and message.get("type") == "message" and message.get("role", "assistant") != "assistant":
+            return Outcome("uncertain", detail="ca returned a message without assistant provenance")
         if res.returncode == 0 and message is not None and message.get("type") == "message":
             stop: object = message.get("stop_reason")
             reply = _joined_text(message.get("content"), "text")
@@ -536,14 +598,14 @@ class OaRuntimeTarget(HttpRuntimeTarget):
            provider limit at any such status), then the status (a listed one is not started, any other is uncertain).
         3. Everything else is uncertain.
         """
-        doc = _json_object(raw.decode("utf-8", "replace")) if len(raw) <= self._max_bytes else None
+        doc = _json_object(raw) if len(raw) <= self._max_bytes else None
         error: object = doc.get("error") if doc is not None else None
         if status != 200 and isinstance(error, dict):
             detail = cast("dict[str, Any]", error)
             return self._error(status, detail.get("code") in OA_LIMIT_CODES,
                                _http_error_detail("oa", status, detail.get("code"), detail.get("message"), san))
         state: object = doc.get("status") if doc is not None else None
-        reply = _oa_text(doc.get("output")) if doc is not None else None
+        reply = _oa_text(doc.get("output"), allow_incomplete=state == "incomplete") if doc is not None else None
         if status != 200 or doc is None or not isinstance(state, str) or reply is None or (state == "completed" and error is not None):
             usage = doc.get("usage") if status == 200 and doc is not None else None
             return Outcome("uncertain", detail=f"oa: HTTP {status}: unexpected answer", usage=self._usage_counters(usage))
@@ -593,7 +655,7 @@ class GaRuntimeTarget(HttpRuntimeTarget):
            truncated, any other finish reason is incomplete; the text is kept in both cases.
         3. Everything else is uncertain.
         """
-        doc = _json_object(raw.decode("utf-8", "replace")) if len(raw) <= self._max_bytes else None
+        doc = _json_object(raw) if len(raw) <= self._max_bytes else None
         error: object = doc.get("error") if doc is not None else None
         if status != 200 and isinstance(error, dict):
             detail = cast("dict[str, Any]", error)

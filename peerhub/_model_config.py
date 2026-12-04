@@ -38,6 +38,8 @@ STORAGE_ADMISSION_SECONDS = 60
 ASK_LEASE_MARGIN_SECONDS = (QUOTA_HEAD_START_SECONDS + COLD_PROVIDER_SETUP_SECONDS + 2 * WORKSPACE_SNAPSHOT_SECONDS
                             + NATIVE_TEARDOWN_SECONDS + STORAGE_ADMISSION_SECONDS)
 ASK_ADMISSION_SECONDS = 120
+WRITABLE_EFFORT_TOTAL_SECONDS = 1800
+ASK_CHECKPOINT_SECONDS = 60
 BATCH_STARTUP_SECONDS = 30
 BATCH_WORKER_MARGIN_SECONDS = ASK_LEASE_MARGIN_SECONDS + ASK_ADMISSION_SECONDS + BATCH_STARTUP_SECONDS
 
@@ -224,7 +226,7 @@ def _packaged_timeouts() -> dict[str, dict[str, float | None]]:
 
 def resolve_ask_timeouts(task_class: str | None, adapter_kind: str | None, workspace: str | Path | None, *,
                          total: TotalInput = UNSET, silence: SilenceInput = UNSET,
-                         packaged_only: bool = False) -> AskTimeouts:
+                         packaged_only: bool = False, writable: bool = False, profile: str | None = None) -> AskTimeouts:
     selected = "other" if task_class is None else task_class
     if selected not in TASK_CLASSES:
         raise ValueError(f"unknown task class {selected!r}; use one of {', '.join(TASK_CLASSES)}")
@@ -249,6 +251,10 @@ def resolve_ask_timeouts(task_class: str | None, adapter_kind: str | None, works
             if key in fields:
                 values[name] = fields[key]
                 sources[name] = TimeoutSource(layer, f"ask_timeouts.{selected}.{key}", file)
+    if (writable and profile in ("effort", f"{adapter_kind}.effort") and sources["total_seconds"].layer == "packaged"
+            and positive_seconds(values["total_seconds"], "total_seconds") < WRITABLE_EFFORT_TOTAL_SECONDS):
+        values["total_seconds"] = WRITABLE_EFFORT_TOTAL_SECONDS
+        sources["total_seconds"] = TimeoutSource("packaged", "WRITABLE_EFFORT_TOTAL_SECONDS", "_model_config.py")
     if total is not UNSET:
         values["total_seconds"] = positive_seconds(total, "timeout_s")
         sources["total_seconds"] = TimeoutSource("argument", "timeout_s")

@@ -333,7 +333,7 @@ def test_caller_loss_recovery(tmp_path, monkeypatch, capsys):
 
     def orphan_provider_is_running():
         with monkeypatch.context() as patch:
-            patch.setattr(bridge_ledger, "ask_process_state", lambda *_: "orphan running")
+            patch.setattr(bridge_ledger, "ask_process_state", lambda *_, **_options: "orphan running")
             assert bridge_ledger.reap_dead_asks(db) == 0
 
     runtime.script_deliver(("started", "lost"), ("call", orphan_provider_is_running), ("timeout", 20, True))

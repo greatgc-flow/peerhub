@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
+from itertools import islice
+from pathlib import Path
+from typing import Callable
 
 
 # These reads are correlated to the selected delivery. Each invocation commits
@@ -31,15 +35,27 @@ def invocation_process_fields(delivery: str) -> str:
         "json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no') IS NULL OR "
         "json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no')="
         "json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.invocation_no')) "
-        "ORDER BY e.seq DESC LIMIT 1) AS provider_detail "
+        "ORDER BY (json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.deadline_monotonic') IN ('integer','real')) DESC,"
+        "(json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.provider_pid')='integer') DESC,"
+        "e.seq DESC LIMIT 1) AS provider_detail "
     )
 
 
-def _running_deliveries_sql(*, invoked: bool, indexed: bool) -> str:
+def running_workspace_generation(db: str | Path) -> str | None:
+    """Claims from another generation are stale. Legacy stores have no generation file."""
+    generation_file = Path(db).parent / "workspace.generation"
+    try:
+        return generation_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def _running_deliveries_sql(*, invoked: bool, indexed: bool, started_only: bool) -> str:
     # Drive from live claims and skip settled history inside a live scope.
     # Older stores can read without the invocation table or partial index.
     generation = "COALESCE(i.claim_generation,d.claim_generation)" if invoked else "d.claim_generation"
     index_hint = " INDEXED BY idx_bd_running_scope" if indexed else ""
+    started = "AND d.certainty='STARTED' " if started_only else ""
     return (
         "SELECT d.delivery_id,d.peer_id,d.stream_id,d.certainty,c.expires_at,r.idempotency_key,r.metadata_json,"
         "(SELECT e.detail FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.kind='session_call' "
@@ -50,19 +66,27 @@ def _running_deliveries_sql(*, invoked: bool, indexed: bool) -> str:
         + invocation_marker_join("d.delivery_id")
         + "LEFT JOIN records r ON r.record_id=d.record_id "
         f"WHERE {generation}=c.generation AND c.expires_at>? AND (? IS NULL OR c.workspace_generation=?) AND d.acked=0 "
-        "AND (? IS NULL OR c.peer_id=?) AND d.certainty IN ('NOT_STARTED','STARTED') "
-        "ORDER BY d.seq,d.delivery_id LIMIT ?"
+        "AND (? IS NULL OR c.peer_id=?) AND (? IS NULL OR c.stream_id=?) AND d.certainty IN ('NOT_STARTED','STARTED') "
+        f"{started}ORDER BY d.seq,d.delivery_id LIMIT ?"
     )
 
 
 def running_delivery_rows(conn: sqlite3.Connection, *, read_at: float, limit: int | None,
-                          workspace_generation: str | None, peer: str | None) -> list[sqlite3.Row]:
-    """Read lease-active delivery rows in the caller's snapshot."""
+                          workspace_generation: str | None, peer: str | None, stream: str | None = None,
+                          started_only: bool = False,
+                          accept: Callable[[sqlite3.Row], bool] | None = None) -> list[sqlite3.Row]:
+    """Read lease-active rows in the caller's snapshot, with one extra match to detect truncation."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"bridge_claims", "bridge_deliveries", "bridge_evidence"} <= tables:
         return []
     indexed = conn.execute("SELECT 1 FROM sqlite_master WHERE name='idx_bd_running_scope' AND type='index'").fetchone() is not None
-    return conn.execute(
-        _running_deliveries_sql(invoked="bridge_invocations" in tables, indexed=indexed),
-        (read_at, workspace_generation, workspace_generation, peer, peer, -1 if limit is None else limit + 1),
-    ).fetchall()
+    cap = None if limit is None else limit + 1
+    rows = conn.execute(
+        _running_deliveries_sql(invoked="bridge_invocations" in tables, indexed=indexed, started_only=started_only),
+        (read_at, workspace_generation, workspace_generation, peer, peer, stream, stream,
+         -1 if accept is not None or cap is None else cap),
+    )
+    if accept is None:
+        return rows.fetchall()
+    with closing(rows):
+        return list(islice(filter(accept, rows), cap))

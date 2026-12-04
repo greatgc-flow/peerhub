@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, cast
 
 from peerhub.core.text import clean_text
@@ -312,6 +313,7 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
             by_peer.setdefault(str(item.get("peer_id") or "?"), []).append(item)
 
     notes: list[str] = []
+    refresh_peers: list[str] = []
     replacements: dict[int, dict[str, Any] | None] = {}
     for peer, items in sorted(by_peer.items()):
         latest = min(items, key=lambda item: (float(item["age_seconds"]), -float(item.get("_capture_seq", 0))))
@@ -350,6 +352,7 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
                        else "timeout" if quota_probe_timed_out(reason)
                        else "incomplete" if failing.get("state") == "UNKNOWN" else "error")
             notes.append(f"{clean_text(peer)} probe {failure} (last observed {int(min(ages) // 60)}m ago)")
+            refresh_peers.append(clean_text(peer))
 
     if not notes:
         return payload
@@ -359,7 +362,7 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
     details = ([item for original in dict_items(data.get("observations"))
                 if (item := by_id.get(original.get("observation_id"), original)) is not None]
                if "_human_observations" in payload else shown)
-    return {**payload, "_quota_probe_notes": notes,
+    return {**payload, "_quota_probe_notes": notes, "_quota_probe_refresh_peers": refresh_peers,
             **({"_human_observations": shown} if "_human_observations" in payload else {}),
             "groups": {**groups, "capacity": {**capacity, "data": {**data, "observations": details}}}}
 
@@ -384,6 +387,62 @@ def quota_label(status: str, group: dict[str, Any]) -> str:
     return f"{label} | soonest exhaust: {min(candidates)[1]}" if candidates else label
 
 
+@dataclass
+class QuotaRefreshFacts:
+    rows: list[dict[str, Any]]
+    notes: list[str]
+    peers: list[str]
+
+
+def quota_refresh_facts(observations: list[dict[str, Any]], pool_rows: dict[tuple[str, str], dict[str, Any]],
+                        *, elapsed_seconds: float, read_at: float | None) -> QuotaRefreshFacts:
+    """Collect the detailed QUOTA rows, refresh reasons and named targets before fitting either view."""
+    probe_notes: dict[str, set[str]] = {}
+    stale_pools: dict[str, set[str]] = {}
+    evidence_notes: list[str] = []
+    aged_absence_notes: list[str] = []
+    targets: set[str] = set()
+    available: list[dict[str, Any]] = []
+    for item in sorted(observations, key=lambda item: pool_order(
+            peer_label(item), str(item.get("pool_ref") or item.get("pool_kind") or "").rsplit(":", 1)[-1])):
+        peer = peer_label(item)
+        target = clean_text(item.get("peer_id") or "")
+        pool_ref = str(item.get("pool_ref") or "")
+        state = clean_text(item.get("state") or "UNKNOWN")
+        age = finite_number(item.get("age_seconds"))
+        if not pool_ref or pool_ref == "quota" and state != "MEASURED":
+            code = (f"probe {QUOTA_PROBE_LOAD_LABEL}" if item.get("reason") == QUOTA_PROBE_LOAD_DELAY
+                    else f"PROBE:{compact_age(age + elapsed_seconds) if age is not None else 'unknown'}")
+            probe_notes.setdefault(peer, set()).add(code)
+            targets.add(target)
+            continue
+        row = pool_rows.get((peer, clean_text(pool_ref)))
+        if row is None:
+            now = read_at or 0
+            source = _pool_source(item, now, elapsed_seconds, {})
+            row = _compact_pool(project_pool_rows([source], now + elapsed_seconds)[0])
+        if row["retired"] or row["state"] == QUOTA_NA:
+            continue
+        available.append(row)
+        pool, reason = row["pool"], row["reason"]
+        if reason.startswith(ABSENT_FACT_REASONS) and state in {"ABSENT", "STALE"}:
+            if not row["aged"]:
+                continue
+            aged_absence_notes.append(f"{peer} {pool} ? {na_reason(row, reason)}, aged")
+        elif row["aged"]:
+            stale_pools.setdefault(peer, set()).add(pool)
+        elif state != "MEASURED":
+            evidence_notes.append(f"{peer} {pool} evidence {state}")
+        else:
+            continue
+        targets.add(target)
+    for peer, pools in stale_pools.items():
+        probe_notes.setdefault(peer, set()).add(f"last observed {', '.join(sorted(pools))}; STALE:window")
+    notes = [*aged_absence_notes, *evidence_notes,
+             *(f"{peer} {' '.join(sorted(codes))}" for peer, codes in probe_notes.items())]
+    return QuotaRefreshFacts(available, notes, sorted(targets - {"", "?"}))
+
+
 def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_seconds: float, read_at: float | None,
                color: bool, keep: str | None, rich: bool, bar: str, guide_url: str | None,
                profile_urls: Mapping[str, Any] | None) -> tuple[list[str], int]:
@@ -392,40 +451,10 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
     observations = dict_items(data.get("observations"))
     if observations:
         pool_rows = cast(dict[tuple[str, str], dict[str, Any]], data.get("_pool_rows") or {})
-        probe_notes: dict[str, set[str]] = {}
-        stale_pools: dict[str, set[str]] = {}
-        evidence_notes: list[str] = []
-        aged_absence_notes: list[str] = []
-        available: list[dict[str, Any]] = []
-        for item in sorted(observations, key=lambda item: pool_order(
-                peer_label(item), str(item.get("pool_ref") or item.get("pool_kind") or "").rsplit(":", 1)[-1])):
-            peer = peer_label(item)
-            pool_ref = str(item.get("pool_ref") or "")
-            state = clean_text(item.get("state") or "UNKNOWN")
-            age = finite_number(item.get("age_seconds"))
-            if not pool_ref or pool_ref == "quota" and state != "MEASURED":
-                code = (f"probe {QUOTA_PROBE_LOAD_LABEL}" if item.get("reason") == QUOTA_PROBE_LOAD_DELAY
-                        else f"PROBE:{compact_age(age + elapsed_seconds) if age is not None else 'unknown'}")
-                probe_notes.setdefault(peer, set()).add(code)
-                continue
-            row = pool_rows.get((peer, clean_text(pool_ref)))
-            if row is None:
-                now = read_at or 0
-                source = _pool_source(item, now, elapsed_seconds, {})
-                row = _compact_pool(project_pool_rows([source], now + elapsed_seconds)[0])
-            if row["retired"] or row["state"] == QUOTA_NA:
-                continue
-            pool, reason = row["pool"], row["reason"]
-            if reason.startswith(ABSENT_FACT_REASONS) and state in {"ABSENT", "STALE"}:
-                if row["aged"]:
-                    why = f"{na_reason(row, reason)}, "
-                    aged_absence_notes.append(f"{peer} {pool} ? {why}aged; next: peerhub observation refresh --peers {peer}")
-            elif row["aged"]:
-                stale_pools.setdefault(peer, set()).add(pool)
-            elif state != "MEASURED":
-                evidence_notes.append(f"{peer} {pool} evidence {state}; "
-                                      f"next: peerhub observation refresh --peers {peer}")
-            available.append(row)
+        facts = data.get("_quota_refresh_facts")
+        if not isinstance(facts, QuotaRefreshFacts):
+            facts = quota_refresh_facts(observations, pool_rows, elapsed_seconds=elapsed_seconds, read_at=read_at)
+        available = facts.rows
         position = {(str(row["peer"]), str(row["pool_ref"])): index
                     for index, (row, _) in enumerate(ordered_pools(available))}
         layout = quota_layout(available, unicode, order=position)
@@ -449,13 +478,8 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
                 rows.extend(rendered_entry)
 
         table_size = len(rows)
-        for peer, pools in stale_pools.items():
-            probe_notes.setdefault(peer, set()).add(f"last observed {', '.join(sorted(pools))}; STALE:window")
-        notes = [*aged_absence_notes, *evidence_notes,
-                 *(f"{peer} {' '.join(sorted(codes))}; next: peerhub observation refresh --peers {peer}"
-                   for peer, codes in probe_notes.items())]
         dim = RICH_SGR["dim"] if color else None
-        rows.extend(paint_text(part, dim) for note in notes for part in wrap_text(note, max(1, width - 1)))
+        rows.extend(paint_text(part, dim) for note in facts.notes for part in wrap_text(note, max(1, width - 1)))
         rows.extend(omitted_rows(omitted, width - 1))
     else:
         rows.append("Quota capacity: no observations")

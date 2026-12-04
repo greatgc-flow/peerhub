@@ -176,7 +176,7 @@ class BridgeSessions(BridgeLedger):
         budget = CatchUpBudget(max_bytes=DEFAULT_CATCH_UP_BYTES)
 
         def read_records(stream_id: str, after: int, limit: int) -> list[Record]:
-            return CoreStore.read_records_from(conn, stream_id, after, limit)
+            return CoreStore.projected_records_from(conn, stream_id, after, limit)
 
         if BridgeSessions._delta_overflows(candidate, boundary, exact=exact,
                                    native_delta=lambda m, r: BridgeSessions._project_native_delta(conn, budget, m, r),
@@ -273,11 +273,16 @@ class BridgeSessions(BridgeLedger):
                     outcome = "rejected"
                 if outcome == "ok":
                     with self.claims.fenced(token) as conn:
-                        won = conn.execute("UPDATE bridge_session_history SET state='ACTIVE' WHERE session_handle=? AND state=? AND vendor_session_id IS ? AND context_watermark IS ?",
-                                           (m["session_handle"], m["state"], m["vendor_session_id"], m["context_watermark"])).rowcount
+                        same_mapping = "session_handle=? AND state=? AND vendor_session_id IS ? AND context_watermark IS ?"
+                        params = (m["session_handle"], m["state"], m["vendor_session_id"], m["context_watermark"])
+                        if native:
+                            won = conn.execute(f"SELECT 1 FROM bridge_session_history WHERE {same_mapping}", params).fetchone() is not None
+                        else:
+                            won = conn.execute(f"UPDATE bridge_session_history SET state='ACTIVE' WHERE {same_mapping}", params).rowcount == 1
                         if won:
-                            self._session_event(conn, token, "resume_ok", m["state"], "ACTIVE", m["session_generation"])
-                            bridge_registry.point(conn, m, now)
+                            self._session_event(conn, token, "resume_ok", m["state"], m["state"] if native else "ACTIVE", m["session_generation"])
+                            if not native:
+                                bridge_registry.point(conn, m, now)
                             self._bind_delivery(conn, did, m, "resumed", None, prior)
                     if won:
                         return m["external_session_id"], m["session_generation"]
@@ -355,7 +360,11 @@ class BridgeSessions(BridgeLedger):
     # ------------------------------------------------------------------ context catch-up
 
     def _iter_records(self, stream: str, after_position: int, before_position: int, *, page: int = 200) -> Iterator[Record]:
-        return self._read_record_range(self.store.read_records, stream, after_position, before_position, page)
+        with self.store.read_uow() as conn:
+            def read_records(stream_id: str, after: int, limit: int) -> list[Record]:
+                return CoreStore.projected_records_from(conn, stream_id, after, limit)
+
+            yield from self._read_record_range(read_records, stream, after_position, before_position, page)
 
     @staticmethod
     def _read_record_range(read_records: _RecordReader, stream: str, after_position: int,
@@ -403,7 +412,7 @@ class BridgeSessions(BridgeLedger):
         peer, stream = mapping["peer_id"], mapping["stream_id"]
 
         def read_records(stream_id: str, after: int, limit: int) -> list[Record]:
-            return CoreStore.read_records_from(conn, stream_id, after, limit)
+            return CoreStore.projected_records_from(conn, stream_id, after, limit)
 
         closed = BridgeLedger.operator_closed_records(conn, stream, peer)
         candidates = (r for r in BridgeSessions._read_record_range(read_records, stream, mapping["context_watermark"], rec.position, page)
@@ -415,9 +424,12 @@ class BridgeSessions(BridgeLedger):
                                 after_position=mapping["context_watermark"], before_position=rec.position)
 
     def _local_history_delta(self, mapping: Mapping[str, Any], rec: Record | PersistedRecord, *, page: int = 200) -> CatchUpProjection | None:
-        with self.claims.transaction() as conn:
+        with self.store.read_uow() as conn:
             evidence = self._local_delta_evidence(conn, mapping, rec.position)
-        return self._project_local_delta(self.store.read_records, self.catch_up_budget, mapping, rec, evidence, page=page)
+            def read_records(stream_id: str, after: int, limit: int) -> list[Record]:
+                return CoreStore.projected_records_from(conn, stream_id, after, limit)
+
+            return self._project_local_delta(read_records, self.catch_up_budget, mapping, rec, evidence, page=page)
 
     @staticmethod
     def _local_delta_evidence(conn: sqlite3.Connection, mapping: Mapping[str, Any], position: int) -> tuple[int, set[str]] | None:

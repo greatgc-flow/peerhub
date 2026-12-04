@@ -40,13 +40,6 @@
   ],
   "inventory": "candidate-inventory",
   "aggregate": "ci-pass",
-  "legacy": {
-    "version": "0.30.5",
-    "jobs": [
-      "full-matrix (windows-latest, 3.14)",
-      "full-matrix (windows-latest, 3.15)"
-    ]
-  },
   "weights": {
     "tests/collaboration/test_memory_search_recovery.py::test_memory_exact_replay_never_reactivates_revoked_superseded_or_candidates": 3.7,
     "tests/collaboration/test_memory_search_recovery.py::test_recovery_covers_records_after_ten_thousand": 3.1,

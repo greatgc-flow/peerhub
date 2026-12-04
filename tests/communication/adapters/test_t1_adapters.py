@@ -62,7 +62,9 @@ def test_t1_success_events_and_invocation_shape(mk, kind):
     a = mk(kind, model="m-test", effort="low" if kind != "ag" else None)
     ev = drain(a.deliver(a.create_session(), rec(), []))
     assert [e[0] for e in ev] == ["started", "terminal"] and ev[1][1]["response"] == "OK"
-    assert set(ev[1][1]) <= {"response", "usage", "vendor_session", "provider_telemetry"}
+    assert ev[1][1]["reply_complete"] is True
+    assert set(ev[1][1]) <= {"response", "usage", "vendor_session", "provider_telemetry",
+                             "reply_complete", "reply_completeness_version"}
     (c,) = calls(mk.log)
     assert os.path.samefile(c["cwd"], mk.ws)
     assert "Reply with OK" in c["prompt"]

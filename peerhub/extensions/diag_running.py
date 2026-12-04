@@ -15,6 +15,7 @@ from peerhub.core import load_limits
 from peerhub.core.load_limits import CALLER_RELATIONS, UNKNOWN, load_snapshot
 from peerhub.core.text import human_duration
 from peerhub.extensions.caller import OWNER_ENV, caller_facts, caller_relation, detect_caller
+from peerhub.extensions.delivery_reads import running_workspace_generation
 from peerhub.extensions.diag import ReadonlyDiag
 from peerhub.extensions.liveness import ORPHAN_RUNNING, PROCESSES_DEAD, ask_process_state
 
@@ -98,11 +99,9 @@ def running_report(db_path: str | Path, *, read_at: float | None = None, peer: s
     limit = None if all_rows else MAX_ROWS if limit is None or limit < 1 else limit
     reader = detect_caller()
     identified = bool(reader["owner"] or reader["session"])
-    # A claim stamped with another workspace generation (after a restore) is not live for the Bridge either (see bridge_claims).
-    generation_file = Path(db_path).parent / "workspace.generation"
     try:
-        generation = generation_file.read_text(encoding="utf-8") if generation_file.is_file() else None
-    except OSError as exc:  # unreadable, or replaced by a restore mid-read: report it, never a traceback
+        generation = running_workspace_generation(db_path)
+    except (OSError, UnicodeError) as exc:  # unreadable, or replaced by a restore mid-read
         return {"schema_version": "1.0", "status": "FAILED", "basis": "lease", "read_at": now, "rows": [], "truncated": False,
                 "error": f"{type(exc).__name__}: workspace.generation unreadable", "reader_identified": identified}
     snap = ReadonlyDiag(db_path, connection_factory=connection_factory).running(

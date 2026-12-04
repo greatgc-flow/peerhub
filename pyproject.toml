@@ -53,7 +53,7 @@ where = ["."]
 include = ["peerhub*"]
 
 [tool.setuptools.package-data]
-"peerhub.config_data" = ["model-defaults.toml", "lessons.toml"]
+"peerhub.config_data" = ["model-defaults.toml", "lessons.toml", "orchestrator-settings.toml"]
 "peerhub.core" = ["schemas/*.json"]
 "peerhub.extensions" = ["schemas/*.json"]
 

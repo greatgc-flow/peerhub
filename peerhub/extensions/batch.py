@@ -30,9 +30,12 @@ from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, Provider
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
-from peerhub.extensions.process_tree import creation_ticks as _creation_time, kill_process_tree
+from peerhub.extensions.process_tree import creation_ticks, descendants_stopped, kill_process_tree, snapshot_descendants
+from peerhub.extensions.runtime_contract import reply_verification, unique_json_object
+from peerhub._reply_completeness import unresolved_reply_lifecycle
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
+_creation_time = creation_ticks  # Compatibility for callers of the former local helper.
 RESOURCE_POLL_SECONDS = 3.0
 RESOURCE_SAMPLE_MAX_AGE_SECONDS = 1.0
 STDOUT_CAP = 4 * 1024 * 1024
@@ -41,6 +44,7 @@ PROMPT_FILE_CAP = 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _PROMPT_KEY = "prompt"
 _PROMPT_FILE_KEY = "prompt_file"
+_ROLE_FILE_KEY = "role_file"
 OVERLAP_READ = "read"
 _TASK_FIELDS = {
     "task_id": "review",
@@ -55,7 +59,7 @@ _TASK_FIELDS = {
     "class": "review",
     "overlap": OVERLAP_READ,
 }
-_KEYS = _TASK_FIELDS.keys()
+_KEYS = {*_TASK_FIELDS, _ROLE_FILE_KEY}
 _PROMPT_CHOICE = f"exactly one of {_PROMPT_KEY} or {_PROMPT_FILE_KEY}"
 _WARNING_MESSAGES = {
     **LOAD_WARNING_MESSAGES,
@@ -94,6 +98,7 @@ class Task:
     silence_timeout_s: SilenceInput = UNSET
     timeout_policy: AskTimeouts | None = None
     silence_mode: str | None = None
+    role: str | None = None
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -121,7 +126,7 @@ def check_max_parallel(value: object) -> int:
 
 
 def manifest_help() -> str:
-    example = {key: _TASK_FIELDS[key] for key in _KEYS if key != _PROMPT_FILE_KEY}
+    example = {key: value for key, value in _TASK_FIELDS.items() if key != _PROMPT_FILE_KEY}
     return "\n".join((
         "Manifest example (task_id and peer required):",
         json.dumps({"tasks": [example]}, indent=2),
@@ -185,6 +190,18 @@ def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
     return parse_manifest(doc, base=path.parent, batch_id=batch_id)
 
 
+def _read_brief_file(value: object, *, base: Path, task: str, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ManifestError(f"task {task}: {field} must be a non-empty path")
+    path = base / value
+    try:
+        if path.stat().st_size > PROMPT_FILE_CAP:
+            raise ManifestError(f"task {task}: {field} exceeds {PROMPT_FILE_CAP} bytes")
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise ManifestError(f"task {task}: cannot read {field}: {_os_reason(exc)}") from exc
+
+
 def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
     """Validate a manifest document; relative prompt files resolve against `base`."""
     if not isinstance(doc, dict) or set(cast(dict[str, Any], doc)) != {"tasks"} or not isinstance(doc["tasks"], list):
@@ -208,17 +225,13 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
             raise ManifestError(f"task {tid}: peer is required")
         if (_PROMPT_KEY in row) == (_PROMPT_FILE_KEY in row):
             raise ManifestError(f"task {tid}: give {_PROMPT_CHOICE}")
+        if _ROLE_FILE_KEY in row and _PROMPT_FILE_KEY not in row:
+            raise ManifestError(f"task {tid}: {_ROLE_FILE_KEY} requires {_PROMPT_FILE_KEY}")
+        role = _read_brief_file(row[_ROLE_FILE_KEY], base=base, task=tid, field=_ROLE_FILE_KEY) if _ROLE_FILE_KEY in row else None
         if _PROMPT_KEY in row:
             prompt = row[_PROMPT_KEY]
         else:
-            try:
-                file = Path(row[_PROMPT_FILE_KEY])
-                file = file if file.is_absolute() else base / file
-                if file.stat().st_size > PROMPT_FILE_CAP:
-                    raise ManifestError(f"task {tid}: {_PROMPT_FILE_KEY} exceeds {PROMPT_FILE_CAP} bytes")
-                prompt = file.read_text(encoding="utf-8-sig")
-            except (OSError, ValueError, TypeError) as exc:
-                raise ManifestError(f"task {tid}: cannot read {_PROMPT_FILE_KEY}: {_os_reason(exc)}") from exc
+            prompt = _read_brief_file(row[_PROMPT_FILE_KEY], base=base, task=tid, field=_PROMPT_FILE_KEY)
         if not isinstance(prompt, str) or not prompt.strip():
             raise ManifestError(f"task {tid}: {_PROMPT_KEY} must be non-empty text")
         try:
@@ -241,7 +254,7 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
         overlap = row.get("overlap")
         if "overlap" in row and (overlap != OVERLAP_READ or writable):
             raise ManifestError(f'task {tid}: overlap must be "{OVERLAP_READ}", and only for a task that is not writable')
-        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap, silence))
+        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap, silence, role=role))
     return tasks
 
 
@@ -251,7 +264,7 @@ def _real(path: Path | None) -> str:
 
 def task_timeouts(task: Task, adapter_kind: str | None) -> AskTimeouts:
     return resolve_ask_timeouts(task.task_class, adapter_kind, task.workspace or Path.cwd(),
-                                total=task.timeout_s, silence=task.silence_timeout_s)
+                                total=task.timeout_s, silence=task.silence_timeout_s, writable=task.writable, profile=task.profile)
 
 
 def _related(a: str, b: str) -> bool:
@@ -305,10 +318,13 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
     return workspaces
 
 
-def _parse_result(stdout: str) -> dict[str, Any] | None:
-    text = stdout.strip()
+def _parse_result(stdout: str | bytes) -> dict[str, Any] | None:
+    try:
+        text = (stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout).strip()
+    except UnicodeDecodeError:
+        return None
     starts = [0] + [m.end() for m in re.finditer(r"\n(?=\{)", text)]
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=unique_json_object)
     for start in starts:
         try:
             obj, end = decoder.raw_decode(text[start:])
@@ -319,7 +335,7 @@ def _parse_result(stdout: str) -> dict[str, Any] | None:
     return None
 
 
-def classify_worker(returncode: int | None, stdout: str, *, overflow: bool = False, killed: bool = False,
+def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bool = False, killed: bool = False,
                     timed_out: bool = False) -> tuple[str, str | None]:
     """Default UNCERTAIN: only explicit positive fields in the ask JSON prove another outcome (spec B5)."""
     if overflow:
@@ -333,9 +349,16 @@ def classify_worker(returncode: int | None, stdout: str, *, overflow: bool = Fal
         return "UNCERTAIN", "no_result"
     guidance = result.get("guidance")
     status = result.get("status")
+    if reason := unresolved_reply_lifecycle(result):
+        return "UNCERTAIN", reason
     if (isinstance(guidance, dict) and cast(dict[str, Any], guidance).get("code") == "ask_claim_held") or status == "pending_earlier_record":
         return "BLOCKED", "ask_claim_held" if status != "pending_earlier_record" else "pending_earlier_record"
     if status in ("delivered", "recovered_terminal"):
+        if result.get("partial_response") is not None or (result.get("empty_response") is True and bool(result.get("response"))):
+            return "UNVERIFIED", "reply_inconsistent"
+        verification = reply_verification(result)
+        if result.get("certainty") == "TERMINAL" and result.get("error") is None and verification != "complete":
+            return "UNVERIFIED", f"reply_{verification}"
         if returncode != 0:
             return "UNCERTAIN", f"exit_{returncode}"
         if result.get("error") is not None:
@@ -351,8 +374,6 @@ def classify_worker(returncode: int | None, stdout: str, *, overflow: bool = Fal
     if status == _NOT_EXECUTED or result.get("task_outcome") == "NOT_EXECUTED":
         reason = result.get("reason")
         return "FAILED", f"{_NOT_EXECUTED}:{reason}" if isinstance(reason, str) and reason else _NOT_EXECUTED
-    if status == "uncertain":
-        return "UNCERTAIN", "uncertain"
     error = result.get("error")
     code = cast(dict[str, Any], error).get("code") if isinstance(error, dict) else None
     if status in ("truncated", "incomplete"):  # API peers (#378): the reply ended and is not usable
@@ -360,6 +381,12 @@ def classify_worker(returncode: int | None, stdout: str, *, overflow: bool = Fal
     if code == "request_rejected":  # refused before anything was started
         return "FAILED", "request_rejected"
     return "UNCERTAIN", code if isinstance(code, str) and code else f"exit_{returncode}"
+
+
+def _matches_task_reply(result: Mapping[str, Any], peer: str, stream: str, request: str) -> bool:
+    record = result.get("record_id")
+    return (isinstance(record, str) and bool(record) and record == result.get("requested_record_id")
+            and (result.get("peer_id"), result.get("stream_id"), result.get("request_id")) == (peer, stream, request))
 
 
 def exit_code(report: Mapping[str, Any]) -> int:
@@ -427,83 +454,22 @@ def default_argv_builder(t: Task, *, stream: str, request_id: str, db: str, quer
 
 
 # ---- process-tree containment ----------------------------------------------------------------------------------------
-def _descendants(pid: int) -> list[tuple[int, int]]:
-    """(pid, creation-time) of every live descendant, so a kill can be verified without trusting reused PIDs."""
-    if sys.platform != "win32":
-        return []
-    import ctypes
-    from ctypes import wintypes
-
-    class ENTRY(ctypes.Structure):
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
-                    ("szExeFile", ctypes.c_wchar * 260)]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
-    if snap in (None, wintypes.HANDLE(-1).value):
-        return []
-    children: dict[int, list[int]] = {}
-    try:
-        entry = ENTRY()
-        entry.dwSize = ctypes.sizeof(ENTRY)
-        ok = k32.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(entry))
-        while ok:
-            children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
-            ok = k32.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(entry))
-    finally:
-        k32.CloseHandle(wintypes.HANDLE(snap))
-    found: list[int] = []
-    todo = [pid]
-    while todo:
-        for child in children.get(todo.pop(), []):
-            if child not in found and child != pid:
-                found.append(child)
-                todo.append(child)
-    return [(p, _creation_time(p)) for p in found]
-
-
-def _still_alive(pid: int, created: int) -> bool:
-    if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.OpenProcess.restype = wintypes.HANDLE
-        handle = k32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return False
-        try:
-            code = wintypes.DWORD()
-            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
-                return False
-        finally:
-            k32.CloseHandle(handle)
-        return _creation_time(pid) == created
-
-    return False
-
 def kill_tree_confirmed(proc: subprocess.Popen[Any], *, wait_s: float = 5.0) -> bool:
-    """Kill the worker and everything below it; True only when the worker and every recorded descendant are gone."""
-    victims = _descendants(proc.pid) if proc.poll() is None else []
-    kill_process_tree(proc)
+    victims = snapshot_descendants(proc.pid) if proc.poll() is None else None
+    signalled = kill_process_tree(proc)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        gone = proc.poll() is not None and not any(_still_alive(p, c) for p, c in victims)
-        if sys.platform != "win32":
-            try:
-                os.killpg(proc.pid, 0)
-                gone = False
-            except OSError:
-                gone = proc.poll() is not None
-        if gone:
-            return True
+        if proc.poll() is not None:
+            if not signalled or victims is None:
+                return False
+            if descendants_stopped(proc.pid, victims):
+                return True
         time.sleep(0.05)
     return False
 
 
-def _drain(stream: Any, cap: int, sink: bytearray, flag: threading.Event | None) -> None:
+def _drain(stream: Any, cap: int, sink: bytearray, flag: threading.Event | None,
+           eof: threading.Event | None = None) -> None:
     try:
         while chunk := stream.read(65536):
             room = cap - len(sink)
@@ -511,6 +477,8 @@ def _drain(stream: Any, cap: int, sink: bytearray, flag: threading.Event | None)
                 sink.extend(chunk[:room])
             if len(chunk) > room and flag is not None:
                 flag.set()
+        if eof is not None:
+            eof.set()
     except (OSError, ValueError):
         pass
 
@@ -523,6 +491,7 @@ def _launch_flags() -> dict[str, Any]:
 
 def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: str, argv_builder: ArgvBuilder = default_argv_builder,
               cancel: threading.Event | None = None, grace_s: float = 30.0, responses: bool = False,
+              receipt_only: bool = False,
               resource_reader: Callable[[], ResourceSample] | None = None,
               read_terminal: Callable[[Task, str, str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     check_max_parallel(max_parallel)
@@ -553,11 +522,11 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         # Task IDs are case-sensitive and can be Windows device names.
         query = tmp / f"{request}.txt"
         try:
-            query.write_text(t.prompt, encoding="utf-8")
+            query.write_bytes(t.prompt.encode("utf-8"))
         except OSError as exc:
             return {**row, "status": "FAILED", "reason": f"query_write_failed:{type(exc).__name__}", "elapsed_s": 0.0}
         out, err = bytearray(), bytearray()
-        overflow = threading.Event()
+        overflow, stdout_eof, stderr_eof = threading.Event(), threading.Event(), threading.Event()
         argv = list(argv_builder(t, stream=stream, request_id=request, db=db, query_file=query))
         try:
             # #374: the child ask records which batch task started it (caller evidence); raw ids as the user gave them.
@@ -569,8 +538,8 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         except OSError as exc:
             return {**row, "status": "FAILED", "reason": f"spawn_failed:{type(exc).__name__}", "elapsed_s": 0.0}
         launched.append(proc)
-        readers = [threading.Thread(target=_drain, args=(proc.stdout, STDOUT_CAP, out, overflow), daemon=True),
-                   threading.Thread(target=_drain, args=(proc.stderr, STDERR_CAP, err, None), daemon=True)]
+        readers = [threading.Thread(target=_drain, args=(proc.stdout, STDOUT_CAP, out, overflow, stdout_eof), daemon=True),
+                   threading.Thread(target=_drain, args=(proc.stderr, STDERR_CAP, err, None, stderr_eof), daemon=True)]
         for r in readers:
             r.start()
         worker_limit = batch_worker_seconds(t.timeout_policy.total_seconds, grace_s)
@@ -583,21 +552,38 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
                 unconfirmed = not kill_tree_confirmed(proc)
                 break
             time.sleep(0.05)
+        drain_deadline = time.monotonic() + 5
         for r in readers:
-            r.join(5)
-        status, reason = classify_worker(proc.returncode, out.decode("utf-8", "replace"), overflow=overflow.is_set(),
+            r.join(max(0, drain_deadline - time.monotonic()))
+        # A descended process may retain either inherited pipe after its parent exits.
+        open_pipe = next((name for name, reader in zip(("stdout", "stderr"), readers) if reader.is_alive()), None)
+        read_failed = next((name for name, eof in (("stdout", stdout_eof), ("stderr", stderr_eof)) if not eof.is_set()), None)
+        worker_stdout = bytes(out) if not (open_pipe or read_failed or overflow.is_set()) else b""
+        status, reason = classify_worker(proc.returncode, worker_stdout, overflow=overflow.is_set(),
                                          killed=killed, timed_out=timed_out)
         if unconfirmed:
             status, reason = "UNCERTAIN", "kill_unconfirmed"
         elif killed:
             reason = "cancelled"
-        result = _parse_result(out.decode("utf-8", "replace"))
-        if (timed_out or result is None) and read_terminal is not None:
+        elif open_pipe:
+            status, reason = "UNCERTAIN", f"{open_pipe}_open"
+        elif read_failed:
+            status, reason = "UNCERTAIN", f"{read_failed}_read_failed"
+        result = _parse_result(worker_stdout)
+        identity_failed = False
+        if result is not None and result.get("status") in ("delivered", "recovered_terminal"):
+            identity_failed = not _matches_task_reply(result, t.peer, stream, request)
+            if identity_failed:
+                result = None
+                if not (killed or unconfirmed or timed_out or overflow.is_set()):
+                    status, reason = "UNVERIFIED", "reply_identity_mismatch"
+        if not (unconfirmed or killed or open_pipe or read_failed or identity_failed) and (timed_out or result is None) and read_terminal is not None:
             try:
                 settled = read_terminal(t, stream, request)
             except Exception:  # unavailable durable proof leaves the watchdog outcome uncertain
                 settled = None
-            if settled is not None:
+            if settled is not None and (settled.get("status") not in ("delivered", "recovered_terminal")
+                                        or _matches_task_reply(settled, t.peer, stream, request)):
                 result = settled
                 status, reason = classify_worker(0, json.dumps(result))
         session = result.get("session") if isinstance(result, dict) else None
@@ -627,6 +613,22 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             out_row["next"] = [explain]
         if responses and status == "COMPLETED" and result is not None:
             out_row["response"] = result["response"]  # the stored reply, as printed by `ask --json`
+        if receipt_only and result is not None and not (killed or unconfirmed or timed_out and status == "UNCERTAIN"):
+            located = reason != "reply_inconsistent" and _matches_task_reply(result, t.peer, stream, request)
+            out_row.update({key: result[key] for key in (
+                "certainty", "error", "output_truncated", "reply_complete", "reply_completeness_version", "empty_response", "scope_breach"
+            ) if key in result})
+            if status == "COMPLETED":
+                out_row["response"] = result["response"]
+            if located:
+                out_row.update({key: result[key] for key in ("record_id", "requested_record_id", "response_record_id", "response_position", "stream_id")
+                                if key in result})
+            elif result.get("status") == "pending_earlier_record" and (
+                    result.get("peer_id"), result.get("stream_id"), result.get("request_id")) == (t.peer, stream, request):
+                out_row["record_id"] = result.get("record_id")
+            out_row["class"] = t.task_class
+            if status == "COMPLETED" or result.get("status") not in ("delivered", "recovered_terminal"):
+                out_row["ask_status"] = result.get("status") or status
         return out_row
 
     def supervise(t: Task, tmp: Path) -> None:
@@ -699,6 +701,123 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             ]
         results.append(row)
     return {"batch_id": batch_id, "max_parallel": max_parallel, "tasks": results, "outcomes": _outcome_counts(results)}
+
+
+RECEIPT_MAX_TASKS = 8
+_REVIEW_FRAME = re.compile(r"VERDICT: (AGREE|OBJECT)\nSCORE: (0|[1-9][0-9]?|100)/100\nREPORT\n(.+?)\nEND REPORT\n?", re.DOTALL)
+_REVIEW_MARKER = re.compile(r"\s*(?:VERDICT:|SCORE:|(?:END )?REPORT\s*$)", re.IGNORECASE)
+_REVIEW_PREFIX = re.compile(r"^\s*(?:(?:[-*+]|[0-9]+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s*)*")
+_REVIEW_BLOCKER = re.compile(r"(?:SAFETY|BLOCKERS?)\b", re.IGNORECASE)
+_REVIEW_CLEAR = re.compile(r"(?:SAFETY|BLOCKERS?)\s*:\s*none\.?\s*", re.IGNORECASE)
+_REVIEW_LINK = re.compile(r"\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])?")
+
+
+def _review_line(line: str) -> str:
+    text = _REVIEW_PREFIX.sub("", line).translate(str.maketrans("", "", "*_`"))
+    return _REVIEW_LINK.sub(r"\1", text).strip().rstrip("#").strip()
+
+
+def _review_blocker(heading: str) -> bool:
+    return _REVIEW_BLOCKER.match(heading) is not None and _REVIEW_CLEAR.fullmatch(heading) is None
+
+
+def parse_review_receipt(response: str) -> tuple[str, int, str, bool] | None:
+    match = _REVIEW_FRAME.fullmatch(response.replace("\r\n", "\n").replace("\r", "\n"))
+    if match is None:
+        return None
+    verdict, score, report = match.groups()
+    lines = [_review_line(line) for line in report.splitlines()]
+    if not report.strip() or any(_REVIEW_MARKER.match(line) for line in lines):
+        return None
+    return verdict, int(score), report, any(_review_blocker(line) for line in lines)
+
+
+def receipt_scope(result: Mapping[str, Any], *, expected: bool = False) -> str:
+    breach = result.get("scope_breach")
+    if isinstance(breach, dict):
+        facts = cast(dict[str, Any], breach)
+        if type(facts.get("count")) is int and facts["count"] > 0:
+            return "breach"
+        if facts.get("status") == "observed" and facts.get("count") == 0 and not facts.get("partial"):
+            return "observed_clean"
+        return "unknown"
+    return "unknown" if expected else "not_requested"
+
+
+def _compact_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def _bounded_receipt_field(value: object, limit: int = 256) -> str | None:
+    return value if isinstance(value, str) and value and len(_compact_json(value)) <= limit else None
+
+
+def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None = None) -> str:
+    """Expose bounded evidence attributed to this request, plus the exact stored record locator."""
+    rows: list[dict[str, Any]] = []
+    for result in results:
+        record_id = result.get("record_id")
+        attributed = isinstance(record_id, str) and bool(record_id) and record_id == result.get("requested_record_id")
+        lifecycle_failure = unresolved_reply_lifecycle(result)
+        status = result.get("status") if lifecycle_failure else result.get("ask_status", result.get("status"))
+        if lifecycle_failure and status in ("delivered", "recovered_terminal", "COMPLETED"):
+            status = "uncertain"
+        if status not in ("delivered", "recovered_terminal", "not_executed", "failed_not_started",
+                          "uncertain", "blocked_uncertain", "pending_earlier_record", "denied_empty",
+                          "incomplete", "truncated", "COMPLETED", "FAILED", "BLOCKED", "UNCERTAIN", "UNVERIFIED", "error"):
+            status = "error"
+        stream, response_id, position = (result.get(key) for key in ("stream_id", "response_record_id", "response_position"))
+        locator = (attributed and all(_bounded_receipt_field(item) for item in (stream, response_id))
+                   and type(position) is int and 0 < position <= 2**63 - 1)
+        scope = result.get("scope") or receipt_scope(result)
+        if scope not in ("not_requested", "observed_clean", "breach", "unknown"):
+            scope = "unknown"
+        response = result.get("response")
+        verification = reply_verification(result)
+        complete = (not lifecycle_failure and attributed and status in ("delivered", "recovered_terminal", "COMPLETED")
+                    and result.get("certainty") == "TERMINAL" and result.get("error") is None
+                    and isinstance(response, str) and bool(response.strip())
+                    and verification == "complete" and not result.get("empty_response"))
+        review = result.get("class") in ("review", "vote")
+        parsed = parse_review_receipt(response) if complete and review and isinstance(response, str) else None
+        verdict, score, report, blocker = parsed if parsed is not None else (None, None, None, False)
+        inspect = (not locator or not complete or bool(result.get("denied_actions"))
+                   or scope in ("breach", "unknown") or blocker or (review and parsed is None)
+                   or (report is not None and len(_compact_json(report)) > 768))
+        rows.append(dict(task_id=result.get("task_id"), status=status, scope=scope,
+                         verdict=verdict if not inspect or verdict == "OBJECT" else None,
+                         score=None if inspect else score, report=None if inspect else report, inspect=inspect,
+                         stream=stream if locator else None, response_record_id=response_id if locator else None,
+                         response_position=position if locator else None))
+        if attributed and result.get("certainty") == "TERMINAL" and verification != "complete":
+            rows[-1]["reply_verification"] = verification
+        if isinstance(timeout := result.get("timeout_event"), dict):
+            event = cast(dict[str, Any], timeout)
+            kind = _bounded_receipt_field(event.get("kind"), limit=80)
+            limit = event.get("limit_seconds")
+            confirmed = event.get("termination_confirmed")
+            if kind and isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 <= limit < 1e9:
+                rows[-1]["timeout_event"] = dict(kind=kind, limit_seconds=limit,
+                                                  termination_confirmed=confirmed if type(confirmed) is bool else None)
+                if event.get("signal_attribution") in ("confirmed", "unknown"):
+                    rows[-1]["timeout_event"]["signal_attribution"] = event["signal_attribution"]
+        if batch_id is None:
+            reason = _bounded_receipt_field(lifecycle_failure or result.get("reason"), limit=160)
+            if reason:
+                rows[-1]["reason"] = reason
+            elif "timeout_event" in rows[-1]:
+                rows[-1]["reason"] = f"timeout_{rows[-1]['timeout_event']['kind']}"
+        if batch_id is not None and (not complete or not locator):
+            reason = lifecycle_failure or result.get("reason")
+            recovery = {
+                "task_stream": _bounded_receipt_field(result.get("stream", stream)),
+                "request_id": _bounded_receipt_field(result.get("request_id")),
+                "reason": (_bounded_receipt_field(reason, limit=160) or "worker_failure")
+                if isinstance(reason, str) and reason else None,
+                "blocking_record_id": _bounded_receipt_field(record_id) if status == "pending_earlier_record" else None,
+            }
+            rows[-1].update({key: value for key, value in recovery.items() if value is not None})
+    return _compact_json(dict(batch_id=_bounded_receipt_field(batch_id), rows=rows))
 
 
 def render_text(report: Mapping[str, Any]) -> str:

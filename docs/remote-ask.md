@@ -116,6 +116,14 @@ overlay with `--silence-timeout-seconds off` to use the total alone
 (for example, `--timeout-seconds 7200`). `--max-output-bytes` defaults to 1,000,000.
 After a disconnect, use `diag running` on the selected store before replaying the
 identical request. Inspect the workspace after an uncertain result.
+
+If the ask process dies, a detached local reaper enforces the stored total
+deadline for native CLI peers, including `ca`. A later ask or `monitor repair`
+sweeps verified local invocations if the reaper has stopped. The receipt shows
+a total timeout for deadline cleanup or `processes_dead` for an independently
+observed exit. The matching claim expires once the process tree is confirmed
+gone. The delivery stays uncertain and holds its offset. HTTPS asks end their
+local exchange with the ask process. Remote completion may still be unknown.
 SSH's remote-exit propagation and transport-failure code 255 are **unverified**;
 capture `$?` in bash or `$LASTEXITCODE` in PowerShell and inspect both stderr and
 the JSON status before retrying.

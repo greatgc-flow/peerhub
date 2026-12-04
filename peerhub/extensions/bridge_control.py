@@ -58,9 +58,6 @@ class BridgeControl(ABC):
     @abstractmethod
     def _record_by_id(self, stream_id: str, position: int, record_id: str) -> Record: ...
 
-    @abstractmethod
-    def _advance_to(self, token: ClaimToken, position: int) -> None: ...
-
     @staticmethod
     def _latest_pause_control(conn: sqlite3.Connection, peer: str, stream: str) -> sqlite3.Row | None:
         return conn.execute("SELECT kind, record_id, position FROM bridge_controls WHERE stream_id=? AND peer_id=? "
@@ -259,14 +256,6 @@ class BridgeControl(ABC):
                     self._apply_control({"record_id": r.record_id, "stream_id": stream, "position": r.position, "kind": r.kind},
                                         peer, runtime, token)
 
-    def _note_once(self, token: ClaimToken, did: str | None, kind: str, record_id: str, **detail: Any) -> None:
-        with self.claims.fenced(token) as conn:
-            for r in conn.execute("SELECT detail FROM bridge_evidence WHERE stream_id=? AND peer_id=? AND kind=?",
-                                  (token.stream_id, token.peer_id, kind)):
-                if json.loads(r[0]).get("record_id") == record_id:
-                    return
-            self._evidence(conn, token.stream_id, token.peer_id, kind, did, None, record_id=record_id, **detail)
-
     def _cancel_applies(self, token: ClaimToken, rec: Record, did: str) -> str | None:
         """A cancel accepted AFTER this attempt was created (and, for a reconcile retry, positioned after the RETRY Record) cancels
         this attempt before it runs. Earlier unread Records are NOT affected (D-W4-7). Deterministic from persisted rows."""
@@ -292,9 +281,35 @@ class BridgeControl(ABC):
         return hit[0] if hit else None
 
     def _cancel_attempt(self, token: ClaimToken, rec: Record, did: str, cancel_id: str) -> None:
-        """Consume ONE cancelled in-flight attempt: evidence once, mark the attempt done, ack only this Record."""
-        self._note_once(token, did, "cancelled_before_invoke", rec.record_id, cancel_record_id=cancel_id)
+        """Record cancellation, then atomically acknowledge its attempt and advance its offset."""
+        with self.claims.fenced(token) as conn:
+            open_row = conn.execute(
+                "SELECT acked FROM bridge_deliveries WHERE delivery_id=? AND stream_id=? AND peer_id=? AND record_id=? "
+                "AND certainty=? AND result_json IS NULL AND result_digest IS NULL",
+                (did, token.stream_id, token.peer_id, rec.record_id, NOT_STARTED),
+            ).fetchone()
+            if open_row is None:
+                return
+            if not open_row["acked"] and conn.execute(
+                "SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke'", (did,),
+            ).fetchone() is None:
+                self._evidence(conn, token.stream_id, token.peer_id, "cancelled_before_invoke", did, None,
+                               record_id=rec.record_id, cancel_record_id=cancel_id)
         self._fire("bridge.cancel_skip_before_ack")
         with self.claims.fenced(token) as conn:
-            conn.execute("UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=? AND certainty=?", (did, NOT_STARTED))
-        self._advance_to(token, rec.position)
+            settled = conn.execute(
+                "UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=? AND stream_id=? AND peer_id=? AND record_id=? "
+                "AND certainty=? AND result_json IS NULL AND result_digest IS NULL AND EXISTS "
+                "(SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND kind='cancelled_before_invoke') "
+                "RETURNING record_position",
+                (did, token.stream_id, token.peer_id, rec.record_id, NOT_STARTED, did),
+            ).fetchone()
+            if settled is None:
+                return
+            self._fire("bridge.cancel_ack_before_offset")
+            conn.execute(
+                "INSERT INTO offsets(peer_id,stream_id,read_through_position,revision) VALUES (?,?,?,2) "
+                "ON CONFLICT(peer_id,stream_id) DO UPDATE SET read_through_position=excluded.read_through_position,"
+                "revision=offsets.revision+1 WHERE offsets.read_through_position<excluded.read_through_position",
+                (token.peer_id, token.stream_id, settled["record_position"]),
+            )

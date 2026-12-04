@@ -330,12 +330,9 @@ def test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text(tmp_path):
 def test_a_slow_agy_probe_names_the_timeout_and_the_way_out(monkeypatch):
     probes = Probes(fail=("--version", "timed_out"))
     monkeypatch.setattr(common, "probe_cli", probes)
-    undetermined = ag_transport._detect_ag_transport(["agy"], {}, str(Path.cwd()))
-    assert undetermined.transport == "undetermined"
+    decision = ag_transport._detect_ag_transport(["agy"], {}, str(Path.cwd()))
+    assert decision == ag_transport.AgTransport("argv", "timeout_fallback", None)
     assert probes.calls == ["--version"]
-    assert undetermined.error == (
-        "cannot determine agy stdin support: --version timed_out (no answer within 10 s); agy is slow or hung: retry when the "
-        "machine is less busy, or set PEERHUB_AG_TRANSPORT=argv to skip detection")
 
 
 def test_a_missing_workspace_is_reported_before_agy_is_probed(monkeypatch, tmp_path):

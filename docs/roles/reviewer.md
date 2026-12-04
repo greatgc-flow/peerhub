@@ -9,9 +9,13 @@ You are read-only: you review, vote, give a design opinion or establish facts. Y
   fails safely.
 - Tag every finding SAFETY (it can attach a wrong fact, hide a real defect, write outside scope or waste much quota) or
   EDGE (everything else). Only SAFETY blocks. One round; a confirmation round checks only the fixes.
-- Give a fix guide with every finding, so one fix round can close it: the change, the file and function, the regression
-  test to add, and a sweep of the whole defect class (every sibling path the same fix must cover, not only the instance
-  you hit). Add improvements the item still needs, even below the bar, as a short list with the same detail.
+- Give every finding and every further improvement, including edge cases, a fix guide detailed enough for one fix
+  round. Name the exact change, the file and function or section, and the regression test to add. Check the whole
+  defect class for sibling paths that need the same fix. Report the defect once. For each affected sibling, name
+  its fix location and the negative test that proves the fix.
+- For each blocking finding, name the violated invariant so the confirmation can check the frozen delta.
+- End the reply with a MECE improvement map. Group all findings and further improvements into mutually exclusive
+  categories that together cover every item, and list each item once.
 
 ## Scoring review
 

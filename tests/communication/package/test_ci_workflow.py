@@ -1,4 +1,4 @@
-"""CI fast-path/full-matrix contracts and Windows inventory guard."""
+"""CI routing and sharding contracts and Windows inventory guard."""
 from __future__ import annotations
 
 import subprocess
@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from tests.communication.diag import test_diag_monitor_read_model, test_monitor_activity
+from tests.communication.harness.pkg_env import add_required_release_cases
 from tests.conftest import pytest_collection_modifyitems
 from tools import ci_platform, release_ci
 
@@ -18,35 +19,72 @@ pytestmark = [pytest.mark.package, pytest.mark.ci]
 ROOT = Path(__file__).resolve().parents[3]
 SERIAL_TIMING_REPORT = "junit/monitor-timing.xml"
 SERIAL_TIMING_RUN = (
-    f"python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml={SERIAL_TIMING_REPORT} "
-    "-o junit_suite_name=monitor-timing "
-    "tests/communication/diag/test_diag_monitor_read_model.py tests/communication/diag/test_monitor_activity.py"
+    f"python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -m serial_timing --junitxml={SERIAL_TIMING_REPORT} "
+    "-o junit_suite_name=monitor-timing"
 )
+
+
+def test_full_pr_requires_shard_union_and_retires_superseded_jobs():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    assert {"full-matrix", "windows-platform"}.isdisjoint(jobs)
+    for job in ("candidate-shard", "candidate-serial", "candidate-inventory", "candidate-merge"):
+        assert "needs.plan.outputs.windows_suite == 'full'" in jobs[job]["if"]
+        assert job in jobs["ci-pass"]["needs"]
+    assert jobs["candidate-merge"]["name"] == (
+        "${{ needs.plan.outputs.candidate == 'true' && 'candidate-merge' || 'windows-merge' }} "
+        "(${{ matrix.os }}, ${{ matrix.python-version }})"
+    )
+    verify = next(step for step in jobs["candidate-merge"]["steps"] if step.get("name") == "Verify shard union and merge JUnit")
+    assert "if" not in verify
+    assert "verify-and-merge-shards" in verify["run"]
+    assert verify["env"]["EVENT_HEAD"] == "${{ github.event.pull_request.head.sha || github.sha }}"
+    assert '--job-head "$EVENT_HEAD"' in verify["run"]
+    assert jobs["candidate-shard"]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+    assert jobs["candidate-merge"]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+
+
+@pytest.mark.parametrize(("nodes", "error"), [
+    (["test_a"], "missing="),
+    (["test_a", "test_a", "test_b"], "duplicate testcase node ID"),
+])
+def test_pr_shard_union_rejects_missing_and_duplicate_nodes(monkeypatch, capsys, nodes, error):
+    merge_sha, pr_head = "a" * 40, "b" * 40
+    cell, run_id = "windows-latest-py3.14", "42"
+    suite = ET.Element("testsuite")
+    properties = ET.SubElement(suite, "properties")
+    for key, value in {"commit": merge_sha, "cell": cell, "run_id": run_id, "attempt": "1"}.items():
+        ET.SubElement(properties, "property", name=f"shard.{key}", value=value)
+    for name in nodes:
+        case = ET.SubElement(suite, "testcase", name=name)
+        ET.SubElement(ET.SubElement(case, "properties"), "property", name="node_id", value=f"tests/a.py::{name}")
+    monkeypatch.setattr(ci_platform.ET, "parse", lambda _path: ET.ElementTree(suite))
+    monkeypatch.setattr(ci_platform, "collect_node_ids", lambda *_a, **_kw: ["tests/a.py::test_a", "tests/a.py::test_b"])
+    monkeypatch.setattr(release_ci, "github_rows", lambda *_a: [{
+        "name": "candidate-shard (windows-latest, 3.14, 1)", "head_sha": pr_head,
+        "run_id": int(run_id), "run_attempt": 1, "status": "completed", "conclusion": "success",
+    }])
+    assert ci_platform.main([
+        "verify-and-merge-shards", "shard-1.xml", "--repo", "o/r", "--commit", merge_sha,
+        "--job-head", pr_head, "--run-id", run_id, "--attempt", "1", "--cell", cell, "--out", "unused.xml",
+    ]) == 1
+    assert error in capsys.readouterr().err
 
 
 def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = wf["jobs"]
     assert set(jobs) == {
-        "plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat",
+        "plan", "windows-docs", "compatibility-smoke", "pytest-oracle-compat",
         "candidate-reuse", "candidate-shard", "candidate-serial", "candidate-inventory",
-        "candidate-merge", "full-matrix", "ci-pass",
+        "candidate-merge", "ci-pass",
     }
     triggers = wf.get("on", wf.get(True, {}))
     assert "schedule" in triggers and "workflow_dispatch" in triggers
-    matrix = jobs["full-matrix"]["strategy"]["matrix"]
-    assert matrix == {"os": ["windows-latest"],
-                      "python-version": ["3.14", "3.15"]}
     plan = jobs["plan"]
     route = next(step for step in plan["steps"] if step.get("id") == "route")
     assert route["env"]["DISPATCH_MATRIX"] == "${{ inputs.full_matrix || false }}"
     assert plan["outputs"]["full_matrix"] == "${{ steps.route.outputs.full_matrix }}"
     assert plan["outputs"]["windows_suite"] == "${{ steps.route.outputs.windows_suite }}"
-    for job in ("windows-platform", "compatibility-smoke"):
-        assert jobs[job]["needs"] == "plan"
-        assert "needs.plan.outputs.full_matrix == 'false'" in jobs[job]["if"]
-    assert jobs["full-matrix"]["needs"] == "plan"
-    assert "needs.plan.outputs.legacy_matrix == 'true'" in jobs["full-matrix"]["if"]
     smoke = jobs["compatibility-smoke"]
     assert smoke["runs-on"] == "windows-latest"
     assert any(step.get("with", {}).get("python-version") == "3.15" for step in smoke["steps"])
@@ -58,26 +96,11 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert oracle_setup["with"]["python-version"] == "3.14"
     oracle_runs = "\n".join(step.get("run", "") for step in oracle["steps"])
     assert "pytest==" in oracle_runs and "test_rel005_oracle.py" in oracle_runs
-    windows_run = "\n".join(step.get("run", "") for step in jobs["windows-platform"]["steps"])
-    assert "-m platform_sensitive" in windows_run and "verify-junit" in windows_run
-    windows_steps = jobs["windows-platform"]["steps"]
-    targeted = next(step for step in windows_steps if "-m platform_sensitive" in step.get("run", ""))
-    assert "-n" not in targeted["run"].split()
-    assert targeted.get("env", {}).get("PEERHUB_CI_SERIAL_TIMING") is None
-    for step in windows_steps:
-        if step.get("uses", "").startswith("actions/setup-python@") or step.get("name") == "Install dependencies":
-            assert "if" not in step
-    reverse_check = next(i for i, step in enumerate(windows_steps)
-                         if "verify-marker-inventory" in step.get("run", ""))
-    full_suite = next(i for i, step in enumerate(windows_steps)
-                      if "pytest -c pyproject.toml -q" in step.get("run", ""))
-    assert reverse_check < full_suite
-    assert "refs/heads/main" in jobs["windows-platform"]["if"]
     assert "always()" in jobs["ci-pass"]["if"]
     assert set(jobs["ci-pass"]["needs"]) == {
-        "plan", "windows-platform", "compatibility-smoke", "pytest-oracle-compat",
+        "plan", "windows-docs", "compatibility-smoke", "pytest-oracle-compat",
         "candidate-reuse", "candidate-shard", "candidate-serial", "candidate-merge",
-        "candidate-inventory", "full-matrix",
+        "candidate-inventory",
     }
     aggregate_run = "\n".join(step.get("run", "") for step in jobs["ci-pass"]["steps"])
     aggregate_env = next(step["env"] for step in jobs["ci-pass"]["steps"] if step.get("name") == "Verify required CI lanes")
@@ -85,23 +108,6 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert 'test "$PLAN_RESULT" = success' in aggregate_run and aggregate_env["PLAN_RESULT"] == "${{ needs.plan.result }}"
     assert "github.run_id" in wf["concurrency"]["group"]
     assert wf["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
-    for job_name in ("windows-platform", "full-matrix"):
-        steps = jobs[job_name]["steps"]
-        checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
-        assert checkout["with"].get("fetch-depth") == 0
-        parallel = next(step for step in steps if "-q -n auto" in step.get("run", ""))
-        serial = next(step for step in steps if step.get("run") == SERIAL_TIMING_RUN)
-        assert parallel["env"]["PEERHUB_CI_SERIAL_TIMING"] == "1"
-        assert serial.get("if") == (f"matrix.python-version == '{matrix['python-version'][0]}'"
-                                     if job_name == "full-matrix" else parallel.get("if"))
-        assert "PEERHUB_CI_SERIAL_TIMING" not in serial.get("env", {})
-        assert not serial.get("continue-on-error")
-        assert steps.index(serial) == steps.index(parallel) + 1
-        uploads = [step for step in steps
-                   if step.get("uses", "").startswith("actions/upload-artifact@") and step.get("if") == "failure()"]
-        assert len(uploads) == 1
-        assert uploads[0]["with"]["retention-days"] == 7
-        assert uploads[0]["with"]["overwrite"] is True
     text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8").lower()
     assert "-m live" not in text and "tools.live_gate" not in text
 
@@ -142,9 +148,11 @@ def test_windows_suite_runs_full_suite_for_checked_docs(monkeypatch, paths):
 
 def test_docs_lane_runs_discovered_tests_after_installing_dependencies():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["windows-platform"]["steps"]
+    job = workflow["jobs"]["windows-docs"]
+    assert job["if"] == "needs.plan.outputs.windows_suite == 'docs'"
+    steps = job["steps"]
     docs = next(step for step in steps if "tools.ci_platform doc-tests" in step.get("run", ""))
-    assert docs["if"] == "needs.plan.outputs.windows_suite == 'docs'"
+    assert "if" not in docs
     assert "python -u -m pytest" in docs["run"] and '"@junit/doc-tests.args"' in docs["run"]
     install = next(step for step in steps if step.get("name") == "Install dependencies")
     assert steps.index(install) < steps.index(docs)
@@ -237,30 +245,28 @@ def test_platform_marker_inventory_is_exact_and_fails_closed(monkeypatch, tmp_pa
 
 
 def test_aggregate_ci_result_requires_expected_lanes_and_only_skips_for_full_matrix():
-    quick = {"windows-platform": "success",
-             "compatibility-smoke": "success", "pytest-oracle-compat": "success", "full-matrix": "skipped"}
-    ci_platform.verify_ci_results("pull_request", False, "full", quick)
-    ci_platform.verify_ci_results("pull_request", False, "docs", quick)
+    shards = dict.fromkeys(("candidate-shard", "candidate-serial", "candidate-merge", "candidate-inventory"), "success")
+    quick = {"compatibility-smoke": "success", "pytest-oracle-compat": "success"}
+    ci_platform.verify_ci_results("pull_request", False, "full", quick | shards)
+    ci_platform.verify_ci_results("push", False, "full", quick | shards)
+    ci_platform.verify_ci_results("pull_request", False, "docs", quick | {"windows-docs": "success"})
+    ci_platform.verify_ci_results("pull_request", False, "skip", quick, release_pr_light=True)
     for event in ("pull_request", "push"):
         with pytest.raises(ValueError, match="unexpected Windows skip"):
             ci_platform.verify_ci_results(event, False, "skip", quick)
     with pytest.raises(ValueError, match="unexpected Windows docs"):
         ci_platform.verify_ci_results("push", False, "docs", quick)
-    for status in ("failure", "cancelled", "skipped", None):
-        with pytest.raises(ValueError):
-            ci_platform.verify_ci_results("pull_request", False, "full",
-                                          {**quick, "windows-platform": status})
-        with pytest.raises(ValueError):
-            ci_platform.verify_ci_results("pull_request", False, "full",
-                                          {**quick, "pytest-oracle-compat": status})
-    ci_platform.verify_ci_results("schedule", False, "skip",
-                                  {**quick, "full-matrix": "success"})
-    with pytest.raises(ValueError, match="full-matrix"):
-        ci_platform.verify_ci_results("workflow_dispatch", True, "skip", quick)
+    for lane in quick | shards:
+        for status in ("failure", "cancelled", "skipped"):
+            with pytest.raises(ValueError, match=lane):
+                ci_platform.verify_ci_results("pull_request", False, "full", quick | shards | {lane: status})
+    with pytest.raises(ValueError, match="candidate-merge"):
+        ci_platform.verify_ci_results("pull_request", False, "full", quick)
+    matrix = shards | {"pytest-oracle-compat": "success"}
+    ci_platform.verify_ci_results("schedule", True, "skip", matrix)
+    ci_platform.verify_ci_results("workflow_dispatch", True, "skip", matrix)
     with pytest.raises(ValueError, match="pytest-oracle-compat"):
-        ci_platform.verify_ci_results("schedule", False, "skip",
-                                      {**quick, "full-matrix": "success", "pytest-oracle-compat": "failure"})
-
+        ci_platform.verify_ci_results("schedule", True, "skip", matrix | {"pytest-oracle-compat": "failure"})
 
 def test_windows_inventory_guard_rejects_skips_and_missing_modules(tmp_path):
     manifest = tmp_path / "inventory.txt"
@@ -297,6 +303,20 @@ def test_every_workflow_pytest_run_pins_pyproject_config():
                 for line in step.get("run", "").splitlines():
                     if "-m pytest" in line:
                         assert "-m pytest -c pyproject.toml" in line, (name, job_name, line)
+
+
+def test_oracle_compat_verifies_required_cases_from_its_report():
+    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    runs = [step["run"] for step in wf["jobs"]["pytest-oracle-compat"]["steps"] if "run" in step]
+    assert runs[-2].endswith("--junitxml=junit/rel005-oracle.xml")
+    assert runs[-1] == "python -m tools.ci_platform verify-required-cases junit/rel005-oracle.xml"
+
+
+def test_soak_pins_pyproject_config():
+    wf = yaml.safe_load((ROOT / ".github/workflows/soak.yml").read_text(encoding="utf-8"))
+    runs = [step.get("run", "") for job in wf["jobs"].values() for step in job["steps"]]
+    pytest_runs = [run for run in runs if "-m pytest" in run]
+    assert pytest_runs and all("-m pytest -c pyproject.toml" in run for run in pytest_runs)
 
 
 def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
@@ -374,11 +394,11 @@ def test_release_matrix_runs_the_whole_excluded_file_against_the_built_dist():
     jobs = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]
     matrix = jobs["matrix"]
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    assert matrix["strategy"]["matrix"] == ci["full-matrix"]["strategy"]["matrix"]
+    assert matrix["strategy"]["matrix"] == ci["candidate-merge"]["strategy"]["matrix"]
     test_file = "tests/communication/package/test_rel_matrix.py"
     run = next(step for step in matrix["steps"] if "-m pytest" in step.get("run", ""))
     report = '"junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"'
-    assert run["run"] == f"python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml={report} {test_file}"
+    assert run["run"] == f"python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml={report} {test_file}"
     assert run["env"]["PEERHUB_DIST_DIR"] == "${{ github.workspace }}/dist"
     assert not run.get("if") and not run.get("continue-on-error")
     stamp = next(step for step in matrix["steps"] if "--stamp-junit" in step.get("run", ""))
@@ -390,73 +410,129 @@ def test_release_matrix_runs_the_whole_excluded_file_against_the_built_dist():
 
 
 def test_ci_dispatch_stamps_and_uploads_source_reports_for_every_candidate_cell():
-    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    matrix = wf["jobs"]["full-matrix"]
-    assert matrix["name"] == "full-matrix (${{ matrix.os }}, ${{ matrix.python-version }})"
-    steps = matrix["steps"]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = jobs["candidate-merge"]["steps"]
     name = "g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}"
     report = f"junit/{name}.xml"
-    suite = next(step for step in steps if "pytest -c pyproject.toml -q" in step.get("run", ""))
-    assert "--durations=25" in suite["run"].split()
-    assert f'--junitxml="{report}"' in suite["run"]
+    verify = next(step for step in steps if "verify-and-merge-shards" in step.get("run", ""))
+    assert f'--out "{report}"' in verify["run"]
     stamp = next(step for step in steps if "--stamp-junit" in step.get("run", ""))
     candidate = "needs.plan.outputs.candidate == 'true'"
     assert stamp["if"] == candidate
     assert f'--stamp-junit "{report}" --gate G2 --commit "$(git rev-parse HEAD)"' in stamp["run"]
-    upload = next(step for step in steps if step.get("with", {}).get("name") == f"junit-legacy-{name}")
+    upload = next(step for step in steps if step.get("with", {}).get("name") == f"junit-{name}")
     assert upload["if"] == candidate
     assert upload["with"]["path"] == report
     assert upload["with"]["if-no-files-found"] == "error"
     assert upload["with"]["overwrite"] is True
-    timing = next(step for step in steps if step.get("run") == SERIAL_TIMING_RUN)
-    weekly = next(step for step in steps if step.get("with", {}).get("name", "").startswith("junit-monitor-timing-"))
-    assert weekly["if"] == "github.event_name == 'schedule' && steps.monitor-timing.outcome == 'success'"
-    assert weekly["with"]["path"] == report
-    assert steps.index(suite) < steps.index(timing) < steps.index(stamp) < steps.index(upload)
-
-
-@pytest.mark.parametrize("workflow, job, report", [
-    ("ci.yml", "windows-platform", "junit/windows-full.xml"),
-    ("ci.yml", "full-matrix", '"junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"'),
-])
-def test_monitor_timing_junit_is_merged_before_stamping_or_upload_on_failure(workflow, job, report):
-    wf = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
-    steps = wf["jobs"][job]["steps"]
-    parallel = next(i for i, step in enumerate(steps) if f"--junitxml={report}" in step.get("run", ""))
-    serial = steps[parallel + 1]
-    assert serial["id"] == "monitor-timing"
-    assert serial["run"] == SERIAL_TIMING_RUN
-    assert not serial.get("continue-on-error")
-    merge = steps[parallel + 2]
-    assert merge["run"] == f"python -m tools.ci_platform merge-junit {report} {SERIAL_TIMING_REPORT}"
-    assert merge["if"] == (
-        "${{ !cancelled() && (steps.monitor-timing.outcome == 'success' || steps.monitor-timing.outcome == 'failure') }}"
-    )
-    evidence_steps = [
-        i for i, step in enumerate(steps)
-        if f"--stamp-junit {report}" in step.get("run", "")
-        or step.get("with", {}).get("path") in (report.strip('"'), "junit/windows-*.xml")
+    assert steps.index(verify) < steps.index(stamp) < steps.index(upload)
+    uploads = [
+        step["with"]["name"]
+        for job in jobs.values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+        and step["with"]["name"].startswith("junit-g2-rc-matrix-")
     ]
-    assert evidence_steps and min(evidence_steps) > parallel + 2
+    assert uploads == [f"junit-{name}"]
+    artifact_names = [
+        step["with"]["name"]
+        for job in jobs.values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    assert len(artifact_names) == len(set(artifact_names))
 
 
-def test_merge_junit_preserves_serial_failure_and_suite_counts():
-    parallel = ET.fromstring(
-        '<testsuites><testsuite name="pytest" tests="1" failures="0">'
-        '<testcase classname="monitor" name="test_work_bound"/></testsuite></testsuites>'
-    )
-    serial = ET.fromstring(
-        '<testsuites><testsuite name="monitor-timing" tests="2" failures="1">'
-        '<testcase classname="monitor" name="test_p95"><failure>260 ms</failure></testcase>'
-        '<testcase classname="monitor" name="test_activity_wall_clock"/></testsuite></testsuites>'
-    )
-    ci_platform.merge_junit(parallel, serial)
-    structural, timing = parallel.findall("testsuite")
-    assert structural.get("tests") == "1" and structural.get("failures") == "0"
-    assert timing.get("tests") == "2" and timing.get("failures") == "1"
-    assert timing.findtext("testcase[@name='test_p95']/failure") == "260 ms"
-    with pytest.raises(ValueError, match="already reported"):
-        ci_platform.merge_junit(parallel, serial)
+def test_sharded_ci_keeps_platform_inventory():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = jobs["candidate-inventory"]["steps"]
+    runs = [step["run"] for step in steps if "run" in step]
+    assert any("uv pip install" in run for run in runs)
+    assert any("pyright" in run for run in runs)
+    collect = next(run for run in runs if "verify-marker-inventory" in run)
+    test = next(run for run in runs if "-m platform_sensitive" in run)
+    verify = next(run for run in runs if "verify-junit" in run)
+    assert "-n" not in test.split()
+    assert runs.index(collect) < runs.index(test) < runs.index(verify)
+
+
+def test_monitor_timing_junit_is_verified_with_shards():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    shard = next(step for step in jobs["candidate-shard"]["steps"] if step.get("name") == "Run shard tests")
+    assert shard["env"]["PEERHUB_CI_SERIAL_TIMING"] == "${{ matrix.python-version == '3.14' && '1' || '0' }}"
+    steps = jobs["candidate-serial"]["steps"]
+    run = next(step for step in steps if step.get("id") == "monitor-timing")
+    report = SERIAL_TIMING_REPORT
+    assert run["run"].strip() == SERIAL_TIMING_RUN
+    assert "PEERHUB_CI_SERIAL_TIMING" not in run.get("env", {})
+    assert not run.get("continue-on-error")
+    upload = next(step for step in steps if step.get("with", {}).get("path") == report)
+    merge = jobs["candidate-merge"]
+    assert "candidate-serial" in merge["needs"]
+    assert "needs.candidate-serial.result == 'success'" in merge["if"]
+    download = next(step for step in merge["steps"] if step.get("with", {}).get("name") == upload["with"]["name"])
+    assert download["if"] == "matrix.python-version == '3.14'"
+    assert download["with"]["path"] == "shard-junit/serial/"
+
+
+def test_monitor_timing_junit_is_verified_before_candidate_evidence():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    serial = jobs["candidate-serial"]["steps"]
+    run = next(i for i, step in enumerate(serial) if step.get("id") == "monitor-timing")
+    stamp = next(i for i, step in enumerate(serial) if "stamp-shard-junit" in step.get("run", ""))
+    upload = next(i for i, step in enumerate(serial) if step.get("with", {}).get("path") == SERIAL_TIMING_REPORT)
+    assert run < stamp < upload
+    assert SERIAL_TIMING_REPORT in serial[stamp]["run"]
+    assert all("if" not in serial[i] and not serial[i].get("continue-on-error") for i in (run, stamp, upload))
+
+    merge = jobs["candidate-merge"]["steps"]
+    verify = next(i for i, step in enumerate(merge) if "verify-and-merge-shards" in step.get("run", ""))
+    stamp = next(i for i, step in enumerate(merge) if "--stamp-junit" in step.get("run", ""))
+    upload = next(i for i, step in enumerate(merge) if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert verify < stamp < upload
+    assert "if" not in merge[verify] and not merge[verify].get("continue-on-error")
+
+
+def test_shard_merge_preserves_serial_suite_counts_and_rejects_failures(monkeypatch):
+    commit, run_id, attempt, cell = "a" * 40, "42", "1", "windows-latest-py3.14"
+    shard_path = Path("shard-1.xml")
+    serial_path = Path(SERIAL_TIMING_REPORT)
+    suites = {
+        shard_path: ET.fromstring(
+            '<testsuite name="pytest" tests="1" failures="0">'
+            '<testcase classname="monitor" name="test_work_bound"/></testsuite>'
+        ),
+        serial_path: ET.fromstring(
+            '<testsuite name="monitor-timing" tests="2" failures="0">'
+            '<testcase classname="monitor" name="test_p95"/>'
+            '<testcase classname="monitor" name="test_activity_wall_clock"/></testsuite>'
+        ),
+    }
+    ids = []
+    for suite in suites.values():
+        props = ET.SubElement(suite, "properties")
+        for key, value in (("commit", commit), ("run_id", run_id), ("attempt", attempt), ("cell", cell)):
+            ET.SubElement(props, "property", name=f"shard.{key}", value=value)
+        for case in suite.findall("testcase"):
+            node_id = f"tests/monitor.py::{case.get('name')}"
+            ids.append(node_id)
+            ET.SubElement(ET.SubElement(case, "properties"), "property", name="node_id", value=node_id)
+
+    monkeypatch.setattr(ci_platform.ET, "parse", lambda path: ET.ElementTree(suites[path]))
+    evidence = {"commit": commit, "run_id": run_id, "attempt": attempt, "cell": cell}
+    merged = ci_platform.verify_and_merge_shards(list(suites), ids, **evidence)
+    assert [(s.get("name"), s.get("tests"), s.get("failures")) for s in merged.findall("testsuite")] == [
+        ("pytest", "1", "0"), ("monitor-timing", "2", "0"),
+    ]
+    with pytest.raises(ValueError, match="duplicate testcase node ID"):
+        ci_platform.verify_and_merge_shards([shard_path, serial_path, serial_path], ids, **evidence)
+
+    timing = suites[serial_path]
+    timing.set("failures", "1")
+    case = next(case for case in timing.findall("testcase") if case.get("name") == "test_p95")
+    ET.SubElement(case, "failure").text = "260 ms"
+    with pytest.raises(ValueError, match="test_p95 failed"):
+        ci_platform.verify_and_merge_shards(list(suites), ids, **evidence)
 
 
 @pytest.mark.parametrize("worker, ci", [(True, True), (False, True), (True, False)])
@@ -678,63 +754,6 @@ def test_push_record_names_the_reused_source(tmp_path):
         ci_platform.write_push_record(out, **common, reuse_run_id="77", reuse_run_attempt="")
 
 
-def test_candidate_keeps_inventory_and_legacy_cut():
-    wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    jobs = wf["jobs"]
-    # uv install used in sharded candidate jobs and inventory job
-    inv = jobs["candidate-inventory"]
-    assert any("uv" in s.get("run", "") or "setup-uv" in s.get("uses", "") for s in inv["steps"])
-    inv_runs = "\n".join(s.get("run", "") for s in inv["steps"])
-    assert "pyright" in inv_runs
-    assert "verify-marker-inventory" in inv_runs
-    assert "-m platform_sensitive" in inv_runs
-    assert "verify-junit" in inv_runs
-
-    # Legacy full-matrix gated on 0.30.5 and uses distinct artifact name.
-    legacy = jobs["full-matrix"]
-    assert "legacy_matrix" in legacy["if"]
-    legacy_upload = next(
-        s for s in legacy["steps"]
-        if s.get("uses", "").startswith("actions/upload-artifact@") and "legacy" in s.get("with", {}).get("name", "")
-    )
-    assert legacy_upload["with"]["name"] == "junit-legacy-g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}"
-
-    # Only candidate-merge publishes junit-g2-rc-matrix-*.
-    merge = jobs["candidate-merge"]
-    merge_upload = next(
-        s for s in merge["steps"]
-        if s.get("uses", "").startswith("actions/upload-artifact@")
-    )
-    assert merge_upload["with"]["name"] == "junit-g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}"
-
-    # Verify artifact names across all jobs are unique.
-    artifact_names = [
-        s["with"]["name"]
-        for job in jobs.values()
-        for s in job.get("steps", [])
-        if s.get("uses", "").startswith("actions/upload-artifact@")
-    ]
-    assert len(artifact_names) == len(set(artifact_names))
-
-    # Missing legacy cell fails ci-pass verification when legacy_matrix is true.
-    with pytest.raises(ValueError, match="full-matrix"):
-        ci_platform.verify_ci_results(
-            "push",
-            True,
-            "skip",
-            {
-                "candidate-shard": "success",
-                "candidate-serial": "success",
-                "candidate-merge": "success",
-                "candidate-inventory": "success",
-                "pytest-oracle-compat": "success",
-                "full-matrix": "skipped",
-            },
-            sharded=True,
-            legacy_matrix=True,
-        )
-
-
 def test_doc_tests_includes_helper_reader(monkeypatch):
     sources = {
         ROOT / "tests/test_via_helper.py": "from tests.helper_pkg import doc_reader\n",
@@ -752,7 +771,7 @@ def test_doc_tests_includes_helper_reader(monkeypatch):
 
 def test_docs_step_uses_pytest_args_file():
     wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    steps = wf["jobs"]["windows-platform"]["steps"]
+    steps = wf["jobs"]["windows-docs"]["steps"]
     docs = next(s for s in steps if "tools.ci_platform doc-tests" in s.get("run", ""))
     assert "--out" in docs["run"]
     assert "@docTests" not in docs["run"]
@@ -801,7 +820,7 @@ def test_reuse_selection_uses_shard_plan_jobs(monkeypatch):
     }
     monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: api_rows[endpoint])
 
-    # A candidate run with all shard jobs (and no legacy full-matrix job) is selectable.
+    # A candidate run with all required shard jobs is selectable.
     res = ci_platform.plan("push", "refs/heads/main", base_sha, head_sha, False, repo=ROOT, repo_slug=repo_slug)
     assert res["reuse"] == "true"
     assert res["reuse_run_id"] == "888"
@@ -885,6 +904,7 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
         tc = ET.SubElement(suite, "testcase", {"classname": "tests.mod", "name": "test_ok"})
         if failed:
             ET.SubElement(tc, "failure", {"message": "boom"})
+        add_required_release_cases(suite)
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
     # Partial (only 3.14, missing 3.15).
@@ -1024,6 +1044,7 @@ def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, mon
         ):
             ET.SubElement(props, "property", {"name": k, "value": v})
         ET.SubElement(suite, "testcase", {"classname": "tests.mod", "name": "test_ok"})
+        add_required_release_cases(suite)
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
     ci_platform.verify_reuse(repo=repo_slug, commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)

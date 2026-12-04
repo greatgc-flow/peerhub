@@ -316,7 +316,7 @@ def test_stale_duplicate_pool_names_keep_each_human_observations_state(unicode):
     expected = [[glyphs["low"], "low"], [glyphs["aged"], "aged"], [glyphs["aged"], "aged"]]
     for section in ("pools", "capacity"):
         states = [cells[at + 1:at + 3] for line in block(screen, section)[1:]
-                  if "C-7D" in line and "next:" not in line  # two accounts of one peer read `one:C-7D` and `two:C-7D`
+                  if "C-7D" in line and "STALE:window" not in line  # two accounts of one peer read `one:C-7D` and `two:C-7D`
                   for cells in [line.split()]
                   for at in [next(i for i, cell in enumerate(cells) if cell.rpartition(":")[2] == "C-7D")]]
         assert states == expected, (section, states)
@@ -337,12 +337,83 @@ def test_g_one_even_burn_legend_follows_pools_and_gap():
         assert "FORECAST" not in screen
 
 
+@pytest.mark.parametrize("view", ["plain", "rich"])
+def test_expanded_refresh_instruction_covers_each_affected_peer_once(view, monkeypatch):
+    monkeypatch.delenv("PEERHUB_NO_LINKS", raising=False)
+    payload = detail_payload()
+    payload["configured_profiles"] = [{"profile": "cc.standard", "fields": {"pools": {"value": ["C-7D"]}}}]
+    observations = [
+        {**pool("ag", "A-7D", .4), "state": "STALE", "age_seconds": 1200},
+        {**pool("ag", "3P-7D", None), "state": "ERROR", "stored_state": "ERROR", "measurements": None},
+        {**pool("cx", "X-5H", None), "state": "STALE", "stored_state": "ABSENT", "age_seconds": 540,
+         "reason": "not reported by provider; plan=prolite", "measurements": None},
+    ]
+    payload["groups"]["capacity"]["data"]["observations"] = observations
+    command = "next: peerhub observation refresh"
+    reasons = ("ag last observed A-7D; STALE:window", "ag 3P-7D evidence ERROR",
+               "cx X-5H ? not reported (plan prolite), aged")
+
+    for width, height in ((140, None), (60, None), (118, 37)):
+        options = dict(view=view, width=width, height=height, expand=True)
+        bare = render_grouped_frame(payload, **options)
+        observations.reverse()
+        decorated = render_grouped_frame(payload, color=True, links=True, **options)
+        visible = re.sub(r"\x1b\]8;[^\x1b]*\x1b\\", "", strip(decorated))
+        if view == "rich":
+            assert "\x1b]8;" in decorated and SGR.search(decorated)
+        for screen in (bare, visible):
+            logical = flat(screen)
+            assert logical.count(command) == 1
+            separator = U["sep"] if view == "rich" else "|"
+            assert f"{command} --peers ag cc cx {separator} last observed: ag:A-7D" in logical
+            assert screen.index("next:") < screen.index("POOLS")
+            assert all(cell_width(line) <= width - 1 for line in screen.splitlines())
+            if height is None:
+                for reason in reasons:
+                    assert reason in logical, (width, reason, block(screen, "capacity"))
+            else:
+                assert len(screen.splitlines()) <= height - 1
+        assert heads(visible) == heads(bare)
+
+
+@pytest.mark.parametrize("view", ["plain", "rich"])
+def test_expanded_refresh_instruction_empty_and_probe_only(view):
+    command = "next: peerhub observation refresh"
+    payload = detail_payload()
+    payload["configured_profiles"] = []
+    data = payload["groups"]["capacity"]["data"]
+    payload["selected_groups"] = ["capacity"]
+    for observations, targets in (
+        ([pool("cc", "C-7D", .8)], ""),
+        ([], command),
+        ([{"peer_id": "ag", "state": "ERROR", "age_seconds": 30}], f"{command} --peers ag"),
+        ([{"state": "ERROR", "age_seconds": 30}], command),
+    ):
+        data["observations"] = observations
+        screen = render_grouped_frame(payload, view=view, expand=True, width=140)
+        assert screen.count(command) == bool(targets)
+        assert [line.strip().split("; ")[-1] for line in screen.splitlines() if command in line] == (
+            [targets] if targets else [])
+        if targets.endswith("--peers ag"):
+            assert "ag PROBE:30s" in screen
+
+    data["observations"] = [pool("cc", "C-7D", .8), {"peer_id": "cc", "state": "ERROR", "age_seconds": 5}]
+    screen = render_grouped_frame(payload, view=view, expand=True, width=140)
+    assert screen.count(command) == 1 and f"{command} --peers cc" in screen
+    assert "cc probe error (last observed 0m ago)" in screen
+
+    payload["selected_groups"] = ["activity"]
+    screen = render_grouped_frame(payload, view=view, expand=True, width=140)
+    assert command not in screen and "probe error" not in screen and "POOLS" not in heads(screen)
+
+
 def test_quota_details_keep_notes_credits_and_accounts_and_name_dropped_columns():
     screen = expand(detail_payload(), width=140)
     quota = block(screen, "capacity")
     assert not any("X-30D" in line for line in quota)
-    for row in (" ag last observed A-7D; STALE:window; next: peerhub observation refresh --peers ag",
-                " cc F-7D evidence UNKNOWN; next: peerhub observation refresh --peers cc",
+    assert screen.count("next: peerhub observation refresh") == 1
+    for row in (" ag last observed A-7D; STALE:window",
+                " cc F-7D evidence UNKNOWN",
                 " cx reset credits: 0 · soonest - [MEASURED]",
                 " ACCOUNTS (plan is display data; the expiry is the login token's, not billing)"):
         assert row in quota, row

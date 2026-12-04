@@ -3,23 +3,27 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, cast
 
 from tools.release_receipt import (
     PREPARED_NAME,
     PreparationRef,
+    ReleaseReceipt,
     canonical_json,
     classification_digest,
     classification_inputs,
@@ -29,7 +33,6 @@ from tools.release_receipt import (
 )
 
 CELLS = [("windows-latest", version) for version in ("3.14", "3.15")]
-REQUIRED_JOBS = {"ci-pass", *(f"full-matrix ({os_name}, {version})" for os_name, version in CELLS)}
 REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 REPORT_PATTERN = "junit-g2-rc-matrix-*"
 WORKFLOW = "ci.yml"
@@ -37,6 +40,7 @@ BRANCH = "main"
 DISPATCH = "workflow_dispatch"
 PROTECTED_MANIFEST_REL = "ci/release-protected-paths.json"
 SHARD_PLAN_REL = "ci/release-shard-plan.json"
+REQUIRED_CASES_REL = "ci/release-required-cases.txt"
 PUSH_RECORD_ARTIFACT = "push-record"
 PUSH_RECORD_FILE = "push-record.json"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -44,6 +48,7 @@ BOOTSTRAP_VERSION = "0.30.5"
 BOOTSTRAP_BASE_TAG = "v0.30.4"
 G3_ASSET_NAMES = ("g3.xml", "g3-slow.xml", "g3-e2e.xml")
 RECEIPT_ASSET_NAME = "release-receipt.json"
+REQUIRED_RELEASE_ASSETS = (*G3_ASSET_NAMES, RECEIPT_ASSET_NAME)
 
 
 class CandidateRef(TypedDict):
@@ -226,8 +231,8 @@ def verify_frozen_candidate(root: Path, ref: CandidateRef, *, integration_base: 
     verify_protected_paths(root, integration_base, ref["head"])
 
 
-def required_jobs(plan: dict[str, Any] | Path, *, version: str) -> set[str]:
-    """Expand required CI job names from a shard plan for the given candidate version."""
+def required_jobs(plan: dict[str, Any] | Path) -> set[str]:
+    """Expand the CI job names required for candidate evidence."""
     data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
     jobs: set[str] = {str(data["inventory"]), str(data["aggregate"])}
     for cell in data.get("cells", []):
@@ -237,10 +242,10 @@ def required_jobs(plan: dict[str, Any] | Path, *, version: str) -> set[str]:
             jobs.add(str(cell["merge"]))
         if cell.get("verify"):
             jobs.add(str(cell["verify"]))
-    legacy = data.get("legacy") or {}
-    if legacy.get("version") == version:
-        jobs.update(str(j) for j in legacy.get("jobs", []))
     return jobs
+
+
+REQUIRED_JOBS = required_jobs(Path(__file__).resolve().parents[1] / SHARD_PLAN_REL)
 
 
 def push_record_artifact_name(commit: str, run_id: int | str, attempt: int | str) -> str:
@@ -357,7 +362,7 @@ def find_reusable_candidate(
 ) -> CandidateRef | None:
     if not SHA_RE.fullmatch(head):
         raise ValueError("The candidate commit must be a full Git SHA")
-    required = required_jobs(plan, version=version or "") if plan is not None else REQUIRED_JOBS
+    required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
     for run in runs:
         if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
@@ -383,7 +388,7 @@ def find_candidate_run(
     ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, version=version, expected_before=expected_before)
     if ref is not None:
         return ref["run_id"]
-    raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all {len(CELLS)} full-matrix cells; "
+    raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all required shard jobs; "
                      "dispatch with full_matrix=true on the candidate ref")
 
 
@@ -607,6 +612,78 @@ def _release_assets(release: dict[str, Any], release_id: int) -> dict[str, int]:
     return assets
 
 
+@dataclass(frozen=True)
+class DraftReleaseSnapshot:
+    release: dict[str, Any]
+    assets: dict[str, bytes]
+
+
+def decode_draft_snapshot(
+    raw: bytes, *, expected_sha256: str, release_id: int, expected_tag: str,
+    run_id: str, run_attempt: str, updated_at: str,
+) -> DraftReleaseSnapshot:
+    """Verify the draft handoff before reading the release metadata or assets."""
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("Draft snapshot SHA-256 differs from the draft-release job output")
+
+    metadata_name = "release.json"
+    expected_names = {metadata_name, *REQUIRED_RELEASE_ASSETS}
+    files: dict[str, bytes] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+            for member in archive:
+                if not member.isfile() or member.name not in expected_names or member.name in files:
+                    raise ValueError(f"Unexpected draft snapshot member: {member.name!r}")
+                stream = archive.extractfile(member)
+                if stream is None or member.size == 0:
+                    raise ValueError(f"Empty draft snapshot member: {member.name!r}")
+                with stream:
+                    files[member.name] = stream.read()
+    except tarfile.TarError as exc:
+        raise ValueError(f"Invalid draft snapshot archive: {exc}") from exc
+    if missing := expected_names - files.keys():
+        raise ValueError(f"Draft snapshot is missing required files: {sorted(missing)}")
+
+    release = json.loads(files.pop(metadata_name))
+    if not isinstance(release, dict) or type(release.get("id")) is not int or release["id"] != release_id:
+        raise ValueError(f"Draft snapshot release ID does not match {release_id}")
+    if release.get("tag_name") != expected_tag:
+        raise ValueError(f"Draft snapshot tag_name {release.get('tag_name')!r} != {expected_tag!r}")
+    if release.get("draft") is not True:
+        raise ValueError(f"Release {release_id} in the snapshot is not a draft")
+    for field, expected in (("run_id", run_id), ("run_attempt", run_attempt), ("updated_at", updated_at)):
+        if not expected or release.get(field) != expected:
+            raise ValueError(f"Draft snapshot {field} does not match the current workflow binding")
+    if missing := set(REQUIRED_RELEASE_ASSETS) - _release_assets(release, release_id).keys():
+        raise ValueError(f"Draft release {release_id} is missing required assets: {sorted(missing)}")
+    return DraftReleaseSnapshot(release, files)
+
+
+def _read_release_asset(
+    repo: str, name: str, assets: dict[str, int], draft_snapshot: DraftReleaseSnapshot | None,
+) -> bytes:
+    if draft_snapshot is not None:
+        return draft_snapshot.assets[name]
+    return download_release_asset(repo, assets[name])
+
+
+def _verify_receipt_run(repo: str, receipt: ReleaseReceipt) -> dict[str, Any]:
+    candidate = receipt["candidate"]
+    run_id, attempt, head = candidate["run_id"], candidate["attempt"], receipt["head"]
+    run = fetch_workflow_run(repo, run_id)
+    if (
+        run.get("id") != run_id
+        or run.get("path", "").partition("@")[0] != f".github/workflows/{WORKFLOW}"
+        or not is_candidate_run(run, repo, head, version=receipt["version"])
+    ):
+        raise ValueError(f"Receipt candidate run {run_id} is not a green {WORKFLOW} run for {head}")
+    if run.get("run_attempt") != attempt:
+        raise ValueError(f"Receipt candidate attempt {attempt} superseded by run attempt {run.get('run_attempt')}")
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        raise ValueError(f"Receipt candidate run {run_id} is not a green {WORKFLOW} run for {head}")
+    return run
+
+
 def select_receipt_candidate(
     *,
     repo: str,
@@ -618,9 +695,10 @@ def select_receipt_candidate(
     prepared_raw: str | None = None,
     base_sha: str | None = None,
     base_tag: str | None = None,
+    draft_snapshot: DraftReleaseSnapshot | None = None,
 ) -> dict[str, Any]:
     """Select and verify the exact CI run named by the staged release receipt."""
-    release = fetch_release_by_id(repo, release_id)
+    release = draft_snapshot.release if draft_snapshot is not None else fetch_release_by_id(repo, release_id)
     if release.get("target_commitish") != head:
         raise ValueError(f"Release {release_id} target_commitish {release.get('target_commitish')!r} != {head!r}")
     if version and release.get("tag_name") != f"v{version}":
@@ -628,7 +706,7 @@ def select_receipt_candidate(
     assets = _release_assets(release, release_id)
     if RECEIPT_ASSET_NAME not in assets:
         raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
-    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    receipt_raw = _read_release_asset(repo, RECEIPT_ASSET_NAME, assets, draft_snapshot)
     receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
     receipt = decode_receipt(receipt_raw)
     if receipt["head"] != head:
@@ -659,19 +737,9 @@ def select_receipt_candidate(
     cand = cast(CandidateRef, receipt["candidate"])
     run_id = int(cand["run_id"])
     attempt = int(cand["attempt"])
-    run = fetch_workflow_run(repo, run_id)
-    if (
-        run.get("id") != run_id
-        or run.get("path", "").partition("@")[0] != f".github/workflows/{WORKFLOW}"
-        or not is_candidate_run(run, repo, head, version=receipt["version"])
-        or run.get("status") != "completed"
-        or run.get("conclusion") != "success"
-    ):
-        raise ValueError(f"Receipt candidate run {run_id} is not a green {WORKFLOW} run for {head}")
-    if run.get("run_attempt") != attempt:
-        raise ValueError(f"Receipt candidate attempt {attempt} superseded by run attempt {run.get('run_attempt')}")
+    run = _verify_receipt_run(repo, receipt)
 
-    required = required_jobs(plan, version=receipt["version"]) if plan is not None else REQUIRED_JOBS
+    required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
     effective = _effective_run_job_attempts(repo, run, head, required)
     if effective is None:
         raise ValueError(f"Receipt candidate run {run_id} is missing effective green required jobs")
@@ -710,9 +778,12 @@ def verify_ci_reports(
     head: str,
     receipt: dict[str, Any],
     job_attempts: dict[str, int],
+    required_cases: Path,
     plan: dict[str, Any] | Path | None = None,
 ) -> None:
     """Verify downloaded candidate CI JUnit reports match receipt digests and effective merge attempts."""
+    from tools.ci_platform import verify_required_cases
+
     reports = matrix_junit_paths(ci_dir)
     actual_digests: dict[str, str] = {}
     for path in reports:
@@ -722,6 +793,9 @@ def verify_ci_reports(
     expected_reports = receipt["candidate"]["reports"]
     if actual_digests != expected_reports:
         raise ValueError("Candidate CI report digests differ from staged receipt")
+    report_roots = {path: ET.parse(path).getroot() for path in reports}
+    for root in report_roots.values():
+        verify_required_cases(root, required_cases)
     if plan is None:
         return
     plan_data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
@@ -734,7 +808,7 @@ def verify_ci_reports(
         if merge_job is None:
             continue
         attempt = job_attempts.get(merge_job)
-        suites = list(ET.parse(path).getroot().iter("testsuite"))
+        suites = list(report_roots[path].iter("testsuite"))
         if attempt is None or not suites:
             raise ValueError(f"{path.name} is missing an effective candidate merge")
         expected_props = {
@@ -749,23 +823,84 @@ def verify_ci_reports(
                 raise ValueError(f"{path.name} provenance differs from receipt run {run_id} attempt {attempt}")
 
 
+def _release_binding(release: dict[str, Any], assets: dict[str, int]) -> dict[str, Any]:
+    binding = {key: release.get(key) for key in ("id", "tag_name", "target_commitish", "draft", "updated_at")}
+    binding["assets"] = {name: assets.get(name) for name in REQUIRED_RELEASE_ASSETS}
+    return binding
+
+
+def verify_release_binding(repo: str, release_id: int, expected: dict[str, Any]) -> None:
+    current = fetch_release_by_id(repo, release_id)
+    if _release_binding(current, _release_assets(current, release_id)) != expected:
+        raise ValueError(f"Published release {release_id} metadata or required assets changed during verification")
+
+
+def verify_remote_tag(root: Path, tag: str, head: str) -> None:
+    ref = f"refs/tags/{tag}"
+    rows = _git(root, "ls-remote", "--exit-code", "origin", ref, f"{ref}^{{}}").splitlines()
+    refs = dict((name, sha) for sha, name in (row.split("\t", 1) for row in rows))
+    if ref not in refs or refs.get(f"{ref}^{{}}", refs[ref]) != head:
+        raise ValueError(f"Remote tag {tag} no longer points at {head}")
+
+
 def verify_receipt_digest(
     *,
     repo: str,
     release_id: int,
+    head: str,
+    version: str,
     expected_receipt_sha256: str,
+    receipt_out: Path | None = None,
+    release_binding_out: Path | None = None,
+    expected_binding: dict[str, Any] | None = None,
 ) -> str:
-    """Verify the release's staged receipt asset matches expected_receipt_sha256."""
+    """Revalidate the published release and its candidate before handing off the verified receipt."""
     if not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha256):
         raise ValueError(f"Invalid expected receipt SHA-256: {expected_receipt_sha256!r}")
     release = fetch_release_by_id(repo, release_id)
+    if release.get("id") != release_id:
+        raise ValueError(f"Expected release ID {release_id}, got {release.get('id')!r}")
+    if release.get("draft") is not False:
+        raise ValueError(f"Release {release_id} must be published")
+    if release.get("tag_name") != f"v{version}":
+        raise ValueError(f"Release {release_id} tag does not match v{version}")
+    if release.get("target_commitish") != head:
+        raise ValueError(f"Release {release_id} target_commitish does not match {head}")
+    updated_at = release.get("updated_at")
+    if not isinstance(updated_at, str) or not updated_at:
+        raise ValueError(f"Release {release_id} is missing its update timestamp")
     assets = _release_assets(release, release_id)
-    if RECEIPT_ASSET_NAME not in assets:
-        raise ValueError(f"Release {release_id} is missing {RECEIPT_ASSET_NAME}")
+    if missing := sorted(set(REQUIRED_RELEASE_ASSETS) - assets.keys()):
+        raise ValueError(f"Release {release_id} is missing required assets: {missing}")
+    binding = _release_binding(release, assets)
+    # Binding             Final authorization check
+    # Release identity    Event ID, tag, SHA, published state and original updated_at.
+    # Required assets     Original IDs and downloaded G3 digests from the verified receipt.
+    # Receipt bytes       Downloaded bytes match the candidate-ci digest and the G5 input.
+    # Candidate CI        Receipt run ID, green status and current attempt.
+    # Remote tag          Current peeled tag points at the head.
+    # Snapshot boundary   Reread release metadata and IDs after checking byte and remote facts.
+    if expected_binding is not None and binding != expected_binding:
+        raise ValueError(f"Published release {release_id} metadata or required assets changed during verification")
     receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
     actual = hashlib.sha256(receipt_raw).hexdigest()
     if actual != expected_receipt_sha256:
         raise ValueError(f"Staged receipt SHA-256 {actual} != expected {expected_receipt_sha256}")
+    receipt = decode_receipt(receipt_raw)
+    if receipt["head"] != head or receipt["version"] != version:
+        raise ValueError(f"Receipt does not match release v{version} at {head}")
+    for name in G3_ASSET_NAMES:
+        digest = hashlib.sha256(download_release_asset(repo, assets[name])).hexdigest()
+        if receipt["g3"].get(name) != digest:
+            raise ValueError(f"Release {release_id} asset {name} digest differs from the receipt")
+    _verify_receipt_run(repo, receipt)
+    if expected_binding is not None:
+        verify_remote_tag(Path.cwd(), f"v{version}", head)
+    verify_release_binding(repo, release_id, binding)
+    if receipt_out is not None:
+        receipt_out.write_bytes(receipt_raw)
+    if release_binding_out is not None:
+        release_binding_out.write_bytes(canonical_json(binding))
     return actual
 
 
@@ -782,25 +917,26 @@ def verify_staged_draft(
     prepared_raw: str | None = None,
     verify_floor: bool = False,
     expected_receipt_sha256: str | None = None,
+    draft_snapshot: DraftReleaseSnapshot | None = None,
 ) -> dict[str, Any]:
-    release = fetch_release_by_id(repo, release_id)
+    release = draft_snapshot.release if draft_snapshot is not None else fetch_release_by_id(repo, release_id)
     if release.get("target_commitish") != head:
         raise ValueError(f"Draft target_commitish {release.get('target_commitish')!r} != dispatched SHA {head!r}")
     if expected_tag and release.get("tag_name") != expected_tag:
         raise ValueError(f"Draft tag_name {release.get('tag_name')!r} != {expected_tag!r}")
     assets = _release_assets(release, release_id)
-    missing = [name for name in (*G3_ASSET_NAMES, RECEIPT_ASSET_NAME) if name not in assets]
+    missing = [name for name in REQUIRED_RELEASE_ASSETS if name not in assets]
     if missing:
         raise ValueError(f"Draft release {release_id} is missing required assets: {missing}")
     out_dir.mkdir(parents=True, exist_ok=True)
     g3_shas: dict[str, str] = {}
     for name in G3_ASSET_NAMES:
-        raw = download_release_asset(repo, assets[name])
+        raw = _read_release_asset(repo, name, assets, draft_snapshot)
         if not raw:
             raise ValueError(f"Draft release {release_id} has empty asset {name!r}")
         (out_dir / name).write_bytes(raw)
         g3_shas[name] = hashlib.sha256(raw).hexdigest()
-    receipt_raw = download_release_asset(repo, assets[RECEIPT_ASSET_NAME])
+    receipt_raw = _read_release_asset(repo, RECEIPT_ASSET_NAME, assets, draft_snapshot)
     actual_receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
     if expected_receipt_sha256 is not None and actual_receipt_sha256 != expected_receipt_sha256:
         raise ValueError(
@@ -851,12 +987,19 @@ def main() -> None:
     parser.add_argument("--upload-dir", type=Path, default=None)
     parser.add_argument("--verify-draft-id", type=int, default=None)
     parser.add_argument("--draft-out", type=Path, default=None)
+    parser.add_argument("--draft-snapshot", type=Path, default=None)
+    parser.add_argument("--draft-snapshot-sha256", default=None)
     parser.add_argument("--release-id", type=int, default=None)
     parser.add_argument("--candidate-out", type=Path, default=None)
     parser.add_argument("--verify-ci-reports", type=Path, default=None)
+    parser.add_argument("--required-cases", type=Path, help="required release cases from the candidate checkout")
     parser.add_argument("--candidate-state", type=Path, default=None)
     parser.add_argument("--expected-receipt-sha256", default=None)
     parser.add_argument("--verify-receipt-digest", default=None)
+    parser.add_argument("--receipt-out", type=Path, help="write the verified receipt bytes after checking their digest")
+    parser.add_argument("--release-binding-out", type=Path, help="write the verified published release binding")
+    parser.add_argument("--verify-release-binding", type=Path, help="recheck all bindings before exporting the upload decision")
+    parser.add_argument("--verified-receipt", type=Path, help="receipt bytes used by G5, required for the final recheck")
     parser.add_argument("--verify-classification", action="store_true")
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--tier", type=int, default=None)
@@ -872,26 +1015,57 @@ def main() -> None:
             print(f"has-files={'true' if files else 'false'}")
             return
         if args.verify_ci_reports is not None:
-            if not args.commit or args.candidate_state is None:
-                raise ValueError("--verify-ci-reports requires --commit and --candidate-state")
+            if not args.commit or args.candidate_state is None or args.required_cases is None:
+                raise ValueError("--verify-ci-reports requires --commit, --candidate-state and --required-cases")
             state = json.loads(args.candidate_state.read_text(encoding="utf-8"))
             verify_ci_reports(
                 args.verify_ci_reports,
                 head=args.commit,
                 receipt=state["receipt"],
                 job_attempts=state["job_attempts"],
+                required_cases=args.required_cases,
                 plan=args.shard_plan,
             )
             return
         if args.verify_receipt_digest is not None:
-            if not args.repo or args.release_id is None:
-                raise ValueError("--verify-receipt-digest requires --repo and --release-id")
+            if not args.repo or args.release_id is None or not args.commit or not args.version:
+                raise ValueError("--verify-receipt-digest requires --repo, --release-id, --commit and --version")
             verify_receipt_digest(
                 repo=args.repo,
                 release_id=args.release_id,
+                head=args.commit,
+                version=args.version,
                 expected_receipt_sha256=args.verify_receipt_digest,
+                receipt_out=args.receipt_out,
+                release_binding_out=args.release_binding_out,
             )
             return
+        if args.verify_release_binding is not None:
+            if (not args.repo or args.release_id is None or not args.commit or not args.version
+                    or args.verified_receipt is None or not args.expected_receipt_sha256):
+                raise ValueError("--verify-release-binding requires repo, release ID, commit, version and the verified receipt")
+            binding = json.loads(args.verify_release_binding.read_bytes())
+            if hashlib.sha256(args.verified_receipt.read_bytes()).hexdigest() != args.expected_receipt_sha256:
+                raise ValueError("G5 receipt bytes differ from the verified receipt digest")
+            verify_receipt_digest(repo=args.repo, release_id=args.release_id, head=args.commit, version=args.version,
+                                  expected_receipt_sha256=args.expected_receipt_sha256, expected_binding=binding)
+            return
+        draft_snapshot = None
+        release_id = args.verify_draft_id if args.verify_draft_id is not None else args.release_id
+        if release_id is not None and (
+            os.environ.get("GITHUB_EVENT_NAME") == DISPATCH
+            or args.draft_snapshot is not None
+            or args.draft_snapshot_sha256 is not None
+        ):
+            if args.draft_snapshot is None or not args.draft_snapshot_sha256 or not args.version:
+                raise ValueError("Draft verification requires --draft-snapshot and --draft-snapshot-sha256 with --version")
+            draft_snapshot = decode_draft_snapshot(
+                args.draft_snapshot.read_bytes(), expected_sha256=args.draft_snapshot_sha256,
+                release_id=release_id, expected_tag=f"v{args.version}",
+                run_id=os.environ.get("GITHUB_RUN_ID", ""),
+                run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+                updated_at=os.environ.get("DRAFT_SNAPSHOT_UPDATED_AT", ""),
+            )
         if args.verify_draft_id is not None:
             if not args.repo or not args.commit or args.draft_out is None:
                 raise ValueError("--verify-draft-id requires --repo, --commit, and --draft-out")
@@ -900,7 +1074,8 @@ def main() -> None:
                                 expected_tag=f"v{args.version}" if args.version else None,
                                 prepared_raw=os.environ.get(PREPARED_NAME, ""),
                                 verify_floor=args.verify_classification,
-                                expected_receipt_sha256=args.expected_receipt_sha256)
+                                expected_receipt_sha256=args.expected_receipt_sha256,
+                                draft_snapshot=draft_snapshot)
             return
         if args.verify_classification:
             if not args.base_tag or not args.commit or not args.version or args.tier is None:
@@ -921,6 +1096,7 @@ def main() -> None:
                 plan=args.shard_plan,
                 version=args.version,
                 prepared_raw=os.environ.get(PREPARED_NAME, ""),
+                draft_snapshot=draft_snapshot,
             )
             if args.candidate_out is not None:
                 args.candidate_out.parent.mkdir(parents=True, exist_ok=True)
@@ -931,7 +1107,7 @@ def main() -> None:
             run_id = find_candidate_run(args.repo, args.commit, plan=args.shard_plan, version=args.version,
                                         expected_before=args.expected_before)
             receipt_sha256 = None
-    except (ValueError, subprocess.CalledProcessError, urllib.error.URLError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")
     print(f"run-id={run_id}")
     print(f"run-url=https://github.com/{args.repo}/actions/runs/{run_id}")

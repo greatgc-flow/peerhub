@@ -38,7 +38,7 @@ def render_guide() -> str:
         "Batch: --max-parallel n = up to n at once. See the parallel-quota lesson.",
         "Results: Mark a reply when you discard it as unusable. An unused but sound reply is not marked. "
         "OK% (usable%) is an upper bound on usefulness and cannot establish correctness. See `peerhub explain ask-metrics`.",
-        "Timeout: `peerhub explain ask-timeouts`.",
+        "Timeout: --timeout-seconds N. See `peerhub explain ask-timeouts`.",
         "Uncertain: Stop the stream and see the writes-and-uncertain lesson.",
     ])
 

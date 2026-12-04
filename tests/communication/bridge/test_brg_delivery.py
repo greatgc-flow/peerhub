@@ -8,6 +8,7 @@ import pytest
 
 from peerhub.extensions.bridge_errors import TerminalConflictError
 from peerhub.extensions.bridge_claims import StaleClaimError
+from peerhub.extensions.runtime_contract import reply_evidence
 from tests.communication.bridge_helpers import (bseed, delivery_rows, evidence, kinds, more_stream, offset_row, records, responses, sql)
 from tests.communication.fakes import CrashInjected, CrashInjector, FakeRuntimeTarget
 from tests.communication.harness.bridge import BridgeHarness
@@ -300,11 +301,12 @@ def test_brg_014_duplicate_terminal_callbacks_finalize_once(bridge_h):
 def test_brg_019_conflicting_duplicate_terminal_does_not_overwrite_truth(bridge_h):
     (rec,) = bseed(bridge_h)
     rt = FakeRuntimeTarget()
-    rt.script_deliver(("started", "e1"), ("terminal", {"response": "R1"}))
+    reply = {"response": "R1", **reply_evidence(terminal=True, answer_loss=False)}
+    rt.script_deliver(("started", "e1"), ("terminal", reply))
     bridge_h.delivery_cycle("b", "s", rt)
     tok = bridge_h.acquire_claim("b", "s", "bridge-1")
     committed = (delivery_rows(bridge_h, rec.record_id), responses(bridge_h), offset_row(bridge_h))
-    assert bridge_h.finalize_terminal(tok, {"response": "R1"}).outcome == "duplicate"  # control: identical repeat is idempotent
+    assert bridge_h.finalize_terminal(tok, reply).outcome == "duplicate"  # control: identical repeat is idempotent
     with pytest.raises(TerminalConflictError):
         bridge_h.finalize_terminal(tok, {"response": "R2"})
     assert (delivery_rows(bridge_h, rec.record_id), responses(bridge_h), offset_row(bridge_h)) == committed  # truth immutable

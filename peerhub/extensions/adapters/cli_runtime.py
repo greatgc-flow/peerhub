@@ -19,17 +19,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
-from peerhub._model_config import BATCH_TIMEOUT_ENV, positive_seconds
+from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
-                                                 SpawnFailure, WorkerStartFailure, check_argv)
+                                                 LaunchDeadlineExpired, SpawnFailure, WorkerStartFailure, check_argv)
 from peerhub.extensions.adapters.profiles import enabled_launch_options
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence
 
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountRef, AccountSnapshot
@@ -56,7 +56,7 @@ class CliRuntimeTarget:
                  profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
                  command: Sequence[str] | None = None, timeout_s: float = DEFAULT_TIMEOUT_S, max_bytes: int = DEFAULT_MAX_BYTES,
                  env_extra: Mapping[str, str] | None = None, extra_secrets: Iterable[str] = (),
-                 on_output: Callable[[str], None] | None = None,
+                 on_output: Callable[[str], None] | None = None, on_timeout_checkpoint: Callable[[float], None] | None = None,
                  account: AccountRef | None = None, env_unset: Iterable[str] = (), notice_alias: bool = False,
                  add_dirs: Iterable[str | Path] = (), task_class: str | None = None, file_only: bool = False) -> None:
         if kind not in registry.SPECS:
@@ -102,6 +102,7 @@ class CliRuntimeTarget:
         self._command = list(command) if command is not None else None
         self._timeout_s, self._max_bytes = positive_seconds(timeout_s, "timeout_s"), max_bytes
         self._on_output = on_output
+        self._on_timeout_checkpoint = on_timeout_checkpoint
         self._active_lock = threading.Lock()
         self._active: dict[str, BoundedProcess] = {}
         self._account = account
@@ -320,8 +321,6 @@ class CliRuntimeTarget:
 
     def deliver_supervised(self, external_session_id: str, record: Any, catch_up: list[Any],
                            publish_launch: Callable[[dict[str, Any]], None]) -> Iterable[RuntimeEvent]:
-        if sys.platform == "win32":
-            return self.deliver(external_session_id, record, catch_up)
         return self.deliver(external_session_id, record, catch_up, publish_launch=publish_launch)
 
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any], *,
@@ -353,13 +352,13 @@ class CliRuntimeTarget:
         if base is None:
             raise PrespawnError(common.executable_not_found(self._spec.binary))
         with self._active_lock:
-            vendor_session_id = self._resume_sessions.get(external_session_id)
+            requested_vendor_session = self._resume_sessions.get(external_session_id)
         if stream:
-            argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, vendor_session_id,
+            argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, requested_vendor_session,
                                                  options=self._launch_options, add_dirs=self.add_dirs)]
             stdin_payload: bytes | None = ag.encode_user_line(prompt)
         else:
-            argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, vendor_session_id,
+            argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
                                             options=self._launch_options, add_dirs=self.add_dirs)]
             stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
         try:
@@ -434,16 +433,27 @@ class CliRuntimeTarget:
             if publish_launch is not None:
                 if process["provider_identity"] is None and (sys.platform.startswith("linux") or created is None):
                     raise RuntimeTargetError("could not verify the supervised launch process")
-                publish_launch(process)
                 try:
+                    publish_launch({**process, "provider_job": proc.job_name, "deadline_monotonic": proc.deadline,
+                                    "limit_seconds": self._timeout_s})
                     proc.release_launch()
+                except LaunchDeadlineExpired:
+                    proc.abort()
+                    finished = True
+                    yield ("timeout", self._timeout_s, proc.termination_confirmed,
+                           {"kind": "total", "error": f"{self.runtime_kind} timed out after {self._timeout_s} seconds"})
+                    return
                 except SpawnFailure as e:
                     self._note("prespawn_failure")
                     raise PrespawnError(san.clean(f"cannot spawn {self._spec.binary}: {e}", common.EXCERPT_CHARS)) from e
                 except OSError as e:
                     raise RuntimeTargetError(san.clean(str(e), common.EXCERPT_CHARS)) from e
             yield ("started", f"{self.runtime_kind}:{proc.pid}:{uuid.uuid4().hex[:8]}", process)
-            res = proc.wait()
+            checkpoint = self._on_timeout_checkpoint
+            if checkpoint is not None and self._timeout_s > ASK_CHECKPOINT_SECONDS:
+                res = proc.wait(checkpoint=(ASK_CHECKPOINT_SECONDS, checkpoint))
+            else:
+                res = proc.wait()
             parser.close()
             finished = True
         finally:
@@ -481,9 +491,12 @@ class CliRuntimeTarget:
                 detail["background_cause"] = self._spec.background_cause
             yield ("timeout", limit, res.termination_confirmed, detail)
             return
-        if res.drain_timed_out:
+        if res.drain_timed_out or not res.stdout_eof or not res.stderr_eof:
             raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
+        if res.termination_confirmed is False:
+            raise RuntimeTargetError(f"{self.runtime_kind} process termination is unconfirmed{background}",
+                                     termination_confirmed=False)
         if res.parser_failed or parser.parser_failed:
             raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed)
@@ -529,15 +542,14 @@ class CliRuntimeTarget:
                     excerpt = common.provider_text(f"{term_err} | {excerpt}" if excerpt else term_err, san, common.EXCERPT_CHARS)
             raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}{f' ({cause})' if cause else ''}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed)
+        use_incremental_reply = res.stdout_truncated or parser.truncated or parser.oversized_count > 0
+        answer_parser = parser
+        if not stream and not use_incremental_reply:
+            answer_parser = IncrementalEventParser(self.runtime_kind, max_bytes=len(res.stdout), spec=self._spec)
+            answer_parser.feed(res.stdout)
+            answer_parser.close()
         try:
-            if res.stdout_truncated or parser.truncated or parser.oversized_count > 0:
-                if self.runtime_kind == "ag":
-                    raw_head = res.stdout.lstrip()
-                    if (raw_head and not raw_head.startswith(b"{")) or parser.ag_invalid_top_level:
-                        raise ValueError("ag output is not a well-formed top-level object")
-                text = parser.parse()
-            else:
-                text = self._spec.parse(stdout_text)
+            text = self._spec.parse(stdout_text) if stream else answer_parser.parse()
         except ValueError as e:
             err_msg = str(e)
             if parser.terminal_error_summary:
@@ -550,14 +562,25 @@ class CliRuntimeTarget:
                     err_msg = f"{err_msg} ({term_err})"
             raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}{background}", common.EXCERPT_CHARS)) from e
         cleaned_response = self._san.clean(text)
-        payload: dict[str, Any] = {"response": cleaned_response}  # secrets redacted; the prompt may legitimately be quoted
+        try:
+            cleaned_response.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RuntimeTargetError("reply contains invalid Unicode") from exc
+        # Stream mode validates its authoritative result in stream_stdout and
+        # does not feed the argv/JSONL parser.
+        payload: dict[str, Any] = {
+            "response": cleaned_response,
+            **reply_evidence(terminal=True, answer_loss=not stream and answer_parser.answer_loss),
+        }
         if self._account is not None:
             payload["env_scrubbed"] = list(self.env_scrubbed)
         if not cleaned_response.strip():
             payload["empty_response"] = True
             payload["task_effects"] = "unverified"
         if self.runtime_kind == "ag":
-            if denied := ag.denied_action_names(stdout_text):
+            denied = (ag.denied_action_names(stdout_text) if stream or not use_incremental_reply else
+                      ag.denied_actions_from_result(parser.ag_results[-1] if parser.ag_results else None))
+            if denied:
                 payload["denied_actions"] = denied
         elif self.runtime_kind == "cc":
             # Redact first, then cut to 120 chars; surfaced even with reply text so allow-rule mismatches are never silent (#303).
@@ -567,15 +590,18 @@ class CliRuntimeTarget:
                 payload["denied_actions"] = cc_denied
         if res.output_truncated or parser.truncated:
             payload["output_truncated"] = True
-            if res.stdout_truncated or parser.truncated:
-                usage = parser.parse_usage()
-                vendor_session_id = parser.parse_session_id()
-            else:
-                usage = self._spec.parse_usage(stdout_text)
-                vendor_session_id = self._spec.parse_session_id(stdout_text)
-        else:
+        if stream:
             usage = self._spec.parse_usage(stdout_text)
             vendor_session_id = self._spec.parse_session_id(stdout_text)
+        else:
+            usage = answer_parser.parse_usage()
+            vendor_session_id = None if answer_parser.turn_attribution_lost else answer_parser.parse_session_id()
+        if requested_vendor_session is not None and vendor_session_id is None:
+            raise RuntimeTargetError(f"{self.runtime_kind} could not confirm the requested resume session",
+                                     termination_confirmed=res.termination_confirmed)
+        if requested_vendor_session is not None and vendor_session_id != requested_vendor_session:
+            raise RuntimeTargetError(f"{self.runtime_kind} returned a different session from the requested resume",
+                                     termination_confirmed=res.termination_confirmed)
         if parser.oversized_count:
             payload["oversized_event_count"] = parser.oversized_count
         if display_truncated:
@@ -585,7 +611,7 @@ class CliRuntimeTarget:
         from peerhub.extensions.adapters.telemetry import parse_provider_usage
         from peerhub.extensions.usage_normalization import unknown_usage
         payload["provider_telemetry"] = (
-            unknown_usage("output_incomplete") if res.stdout_truncated or parser.truncated
+            unknown_usage("output_incomplete") if res.stdout_truncated or parser.truncated or answer_parser.turn_attribution_lost
             else parse_provider_usage(self.runtime_kind, stdout_text))
         if stream_validation is not None:  # decision D3 (#369): delivered, but usage is not derived from such a stream
             payload.pop("usage", None)

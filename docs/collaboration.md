@@ -55,7 +55,7 @@ by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for w
 | Design | Alternatives compared, one decision with its reasons | `deepthink` plus one seat of another family | two objections on the same mechanism: a top-tier seat or a new approach |
 | Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`); `standard` for a mechanical edit | repeated failure on the same step: `deepthink` |
 | Test | Regressions and edge cases found; the lead runs the full suite | `effort` | — |
-| Review | Independent defects found in the diff | the design stage's usual tier, another family; two seats of different families for a release | the usual tier is insufficient for a hard review: one top-tier seat |
+| Review | Independent defects found in the diff | the design stage's usual tier, another family; two seats of different families for a release (when every other family is out of quota or credentials, one fresh writer-family seat may stand in; record why in the proof) | the usual tier is insufficient for a hard review: one top-tier seat |
 
 Monitor view work is tracked in [#557](https://github.com/greatgc-flow/peerhub/issues/557) for 0.31.0.
 
@@ -127,6 +127,12 @@ answers the sync alone first and gets the work packet after acceptance. Why ther
 delta; `HEAVY` or `TAINTED` start fresh with a handoff. A resume of a HEAVY session is refused (`stream_heavy`) unless
 `--allow-heavy`, which is recorded.
 
+Review the cost before a second fix round or when health reports at least 5 million input tokens on the last turn.
+Use a narrow delta for a cheap clarification. Use a fresh stream for an independent review or a changed grant,
+and reconcile uncertain effects and any dirty workspace before handing off. Compare total input and wall time
+through acceptance, including fresh-stream orientation. Health shows measured last-turn input separately from
+per-call context, which stays unknown for Codex.
+
 **Handoff** (when a stream reaches its budget or changes hands, at most 2 KB): goal, state, done so far, open
 questions, next step, file references. Start the new stream with `--fresh` and the handoff as the query file.
 
@@ -165,6 +171,15 @@ discussion, 2026-12-02: cx and cc both chose the same-stream follow-up as the de
 4. **Everything else** (refines or extends the brief, overlaps the files in progress): the next turn on the same
    stream once the lane ends, carrying what changed and the revised acceptance checks. Check `diag health --stream`
    first. This keeps the context and the work, avoids a second writer, and the peer never acts on a stale brief.
+
+Record the batch ID, task ID, stream and pending prompt in the lead's supervised job. Stage additions as a local
+draft with zero provider calls. The lead can edit or remove them before sending. On completion, check the receipt
+and stream health. Check duplicate notifications against the receipt before sending. Send pending additions in
+arrival order as one next turn and wake only tasks that depend on this result. If health calls for a fresh turn,
+carry the delta and the partial worktree into the fresh brief. Resuming a HEAVY stream requires `--allow-heavy`.
+
+Use `peerhub diag health --stream STREAM --touches a.py,b.md` to see which listed files are currently dirty in
+the active delivery's workspace. The result records the workspace state at the time of the check.
 
 A file the running peer is told to re-read at checkpoints was rejected: nothing confirms the peer read it, and it
 can be read half-written or after the part it affects.

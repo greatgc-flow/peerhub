@@ -132,6 +132,8 @@ def test_ag_stream_fresh_and_resume_argv(session):
 @pytest.mark.parametrize("kind,sample,source", [("cc", CC, "cc.result.session_id"), ("cx", CX, "cx.thread.started"),
                                                    ("ag", AG, "ag.conversation_id")])
 def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypatch):
+    from peerhub.extensions.runtime_contract import reply_evidence
+
     invocations = []
 
     def process(argv, **kwargs):
@@ -139,6 +141,8 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
         stdin = kwargs["stdin"]
         result = ProcessResult(123, 0, sample.encode(), b"", False, False, 0.1,
                                stdin_state="none" if stdin is None else "complete", stdin_bytes_written=len(stdin or b""))
+        if kwargs["on_stdout"] is not None:
+            kwargs["on_stdout"](result.stdout)
         return SimpleNamespace(pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result)
 
     monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
@@ -148,7 +152,8 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     session = adapter.create_session()
     record = SimpleNamespace(body="question")
     first = list(adapter.deliver(session, record, []))
-    expected = {"response": "OK", "vendor_session": {"id": "opaque.A_1:-", "source": source}}
+    expected = {"response": "OK", "vendor_session": {"id": "opaque.A_1:-", "source": source},
+                **reply_evidence(terminal=True, answer_loss=False)}
     if kind in ("cx", "ag"):
         expected["usage"] = {"input_tokens": 200, "cached_input_tokens": 150, "output_tokens": 10}
     actual = first[-1][1]
@@ -203,8 +208,43 @@ def test_conflicting_ids_omit_terminal_candidate(kind, sample, monkeypatch):
     monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
         pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
     adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"])
+    if kind == "cx":
+        with pytest.raises(RuntimeTargetError, match="conflicting thread or turn"):
+            list(adapter.deliver("session", SimpleNamespace(body="question"), []))
+        return
     events = list(adapter.deliver("session", SimpleNamespace(body="question"), []))
-    assert "vendor_session" not in events[-1][1]
+    assert events[-1][1]["reply_complete"] is False
+    assert "vendor_session" not in events[-1][1] and "usage" not in events[-1][1]
+
+
+@pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX)])
+def test_resume_rejects_reply_for_different_vendor_session(kind, sample, monkeypatch):
+    result = ProcessResult(123, 0, sample.encode(), b"", False, False, 0.1,
+                           stdin_state="complete", stdin_bytes_written=8)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
+        pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"])
+    assert adapter.resume_session("session", vendor_session_id="expected") == "ok"
+    with pytest.raises(RuntimeTargetError, match="different session"):
+        list(adapter.deliver("session", SimpleNamespace(body="question"), []))
+
+
+@pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX), ("ag", AG)])
+def test_native_resume_requires_terminal_identity(kind, sample, monkeypatch):
+    if kind == "cc":
+        stdout = sample.replace(',"session_id":"opaque.A_1:-"', "")
+    elif kind == "cx":
+        stdout = "\n".join(sample.splitlines()[1:])
+    else:
+        stdout = sample.replace(',"conversation_id":"opaque.A_1:-"', "")
+    result = ProcessResult(123, 0, stdout.encode(), b"", False, False, 0.1,
+                           stdin_state="none" if kind == "ag" else "complete", stdin_bytes_written=8)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: SimpleNamespace(
+        pid=123, start=lambda *, suspended=False: None, cancel_launch=lambda: None, wait=lambda: result))
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
+    assert adapter.resume_session("session", vendor_session_id="expected") == "ok"
+    with pytest.raises(RuntimeTargetError, match="could not confirm"):
+        list(adapter.deliver("session", SimpleNamespace(body="question"), []))
 
 
 @pytest.mark.parametrize("kind", ["cc", "cx", "ag"])

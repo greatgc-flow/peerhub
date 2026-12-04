@@ -13,24 +13,24 @@ ALLOWED: dict[str, set[str]] = {
     "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
             "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
-    "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
+    "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
     "bridge": {"bridge_claims", "bridge_delivery", "bridge_schema", "bridge_sessions", "catchup"},
     "bridge_delivery": {"ask_budgets", "billing_port", "bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger",
                         "bridge_sessions", "runtime_contract", "session_receipts", "usage_normalization"},
     "bridge_ledger": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_errors", "bridge_registry",
-                      "delivery_projections", "delivery_reads", "liveness", "schema_guard", "session_receipts"},
+                      "delivery_projections", "delivery_reads", "liveness", "process_tree", "runtime_contract", "schema_guard", "session_receipts", "win_job"},
     "bridge_schema": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_registry", "schema_guard"},
     "bridge_sessions": {"bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger", "bridge_registry",
                         "catchup", "runtime_contract", "session_receipts"},
     "bridge_registry": {"delivery_projections", "session_receipts"},
     "ask_budgets": {"session_receipts"},
-    "stream_health": {"adapters", "bridge_delivery", "bridge_recovery"},
+    "stream_health": {"adapters", "ask_budgets", "bridge_delivery", "bridge_recovery", "delivery_reads", "workspace_changes"},
     "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
-    "profile_stats": {"adapters", "ask_budgets", "quota_probes", "schema_guard", "session_receipts"},  # adapters: limit_reason
-    "quota_refusal": {"adapters", "observation", "observation_model", "quota_windows"},  # 0.29.2: a refusal becomes quota evidence
+    "profile_stats": {"adapters", "ask_budgets", "quota_probes", "runtime_contract", "schema_guard", "session_receipts"},  # adapters: limit_reason
+    "quota_refusal": {"adapters", "diag_quota", "diag_read_model", "observation", "observation_model", "pool_health", "quota_windows"},
     "delivery_projection_rebuild": {"delivery_projections", "session_receipts"},
     "delivery_projections": {"session_receipts", "usage_normalization"},
     "bridge_control": {"bridge_claims", "bridge_errors", "bridge_registry", "runtime_contract"},
@@ -45,7 +45,7 @@ ALLOWED: dict[str, set[str]] = {
     "monitor_sessions": {"adapters", "monitor_queries", "monitor_values", "session_receipts", "usage_normalization"},
     "monitor_values": {"adapters"},
     "caller": {"process_tree"},
-    "liveness": {"caller", "process_tree"},
+    "liveness": {"caller", "process_tree", "win_job"},
     "lead_sessions": {"monitor_queries", "monitor_values",  # the activity window and display cleaners (#376)
                       "process_tree"},  # the creation FILETIME reader (neutral)
     # Read-only current-profile inspection, canonical observation evaluation,
@@ -59,7 +59,7 @@ ALLOWED: dict[str, set[str]] = {
     # M1 Diag
     "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
-    "diag_running": {"caller", "diag", "liveness"},
+    "diag_running": {"caller", "delivery_reads", "diag", "liveness"},
     "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
     "diag_quota": {"diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_read_model": {"adapters", "billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
@@ -69,7 +69,7 @@ ALLOWED: dict[str, set[str]] = {
     "quota_windows": {"observation_model", "quota_projection"},
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
-    "batch": {"process_tree"},
+    "batch": {"process_tree", "runtime_contract"},
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
     "skills": {"authoritative", "skill_models", "skill_projection", "skill_source", "sqlite_tx"},
@@ -77,6 +77,7 @@ ALLOWED: dict[str, set[str]] = {
     "skill_source": {"boundary", "skill_models"},
     "artifact": {"boundary"},
     # M3
+    "search": {"runtime_contract"},
     "a2a_http": {"a2a"},
     "a2a_journal": {"a2a"},
     "orchestration": {"orchestration_deadline", "orchestration_journal", "orchestration_model"},
@@ -145,7 +146,7 @@ def test_cli_adapter_layers_import_only_their_dependencies():
         "cli_runtime": {"ag", "ag_transport", "cc", "common", "event_parser", "live_output", "process",
                         "profiles", "registry", "sanitize", "telemetry"},
         "event_parser": {"common", "process", "telemetry"},  # the provider decoder hook is a ProviderSpec method (R-adapter-boundary)
-        "live_output": {"common"},
+        "live_output": {"common", "telemetry"},
         "registry": {"ag", "cc", "common", "cx"},
     }
     assert {name: actual.get(name, set()) for name in allowed} == allowed
@@ -160,7 +161,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
           "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health", "quota_refusal"}
-    helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest"}
+    helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},
         {"skills", "skill_models", "skill_projection", "skill_source"},

@@ -51,11 +51,13 @@ def _drain(gen):
 @pytest.mark.parametrize("fail_at", [1, 3])
 def test_worker_start_failure_kills_and_reaps_child(monkeypatch, fail_at):
     calls = Mock()
-    child = SimpleNamespace(pid=4242, poll=lambda: None, wait=calls.wait,
+    child = SimpleNamespace(pid=4242, poll=lambda: 1 if calls.wait.called else None, wait=calls.wait,
                             stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO())
     calls.kill_tree.return_value = True
     monkeypatch.setattr(process.subprocess, "Popen", lambda *args, **kwargs: child)
     monkeypatch.setattr(process, "kill_process_tree", calls.kill_tree)
+    monkeypatch.setattr(process, "snapshot_descendants", lambda _: {})
+    monkeypatch.setattr(process, "descendants_stopped", lambda *_: True)
     original_start = threading.Thread.start
     starts = 0
 
@@ -111,6 +113,7 @@ def test_broken_launch_gate_does_not_prove_exec_was_rejected(monkeypatch):
     close = Mock()
     monkeypatch.setattr(process, "os", SimpleNamespace(write=Mock(side_effect=BrokenPipeError), close=close))
     runner = BoundedProcess(["fake-cc"], stdin=None, cwd=".", env={})
+    runner._t0 = time.monotonic()
     runner._launch_gate, runner._launch_status = 101, 102
     with pytest.raises(BrokenPipeError):
         runner.release_launch()

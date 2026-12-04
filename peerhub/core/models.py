@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Mapping, Sequence, cast
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 
 SCHEMA_VERSION: str = "1.0"
@@ -167,6 +167,7 @@ class Stream(_CoreModel):
 
 class Record(_CoreModel):
     model_config = ConfigDict(extra="forbid", frozen=True)  # CORE-004: immutable after append
+    _linked_reply: tuple[str, str] | None = PrivateAttr(default=None)
 
     schema_version: Literal["1.0"] = Field(default="1.0", frozen=True)
     record_id: str = Field(..., min_length=1)
@@ -183,6 +184,11 @@ class Record(_CoreModel):
     payload_digest: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
     created_at: str = Field(default_factory=utc_now_iso)
     appended_at: str = Field(default_factory=utc_now_iso)
+
+    def with_linked_reply(self, body: str) -> Record:
+        projected = self.model_copy()
+        projected._linked_reply = (self.record_id, body)
+        return projected
 
     @field_validator("targets")
     @classmethod

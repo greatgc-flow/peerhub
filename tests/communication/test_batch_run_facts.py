@@ -19,7 +19,18 @@ from peerhub.cli.app import main
 from peerhub.core import load_limits, migrations
 from peerhub.extensions import ask, batch, bridge_schema, diag_running
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL
+from peerhub.extensions.runtime_contract import reply_evidence
 from tests.communication.test_batch_run import builder, write
+
+
+COMPLETE = reply_evidence(terminal=True, answer_loss=False)
+def _worker_identity(task_id, peer="cx"):
+    stream, request = batch.derive_ids("facts", task_id)
+    return dict(record_id=task_id, requested_record_id=task_id, stream_id=stream, request_id=request, peer_id=peer)
+
+
+def _complete_reply(task_id):
+    return json.dumps(dict(status="delivered", certainty="TERMINAL", response="reply", **_worker_identity(task_id), **COMPLETE)).encode()
 
 
 def _task(task_id, peer="cc", *, excuse=None, **fields):
@@ -72,6 +83,74 @@ def test_dry_run_reports_large_batches_and_active_counts_without_warnings(dry_ru
     assert lines[1].startswith("TASK PEER")
     assert [line.split()[0] for line in lines[2:2 + count]] == [row["task_id"] for row in report["tasks"]]
     assert lines[2 + count:] == [load_limits.format_load(sample)]
+
+
+def test_dry_run_reports_equal_configured_models_across_kinds(dry_run, monkeypatch, capsys):
+    model = "claude-sonnet-5-5"
+    bindings = {
+        "ca.effort": (model, None),
+        "cc.effort": (model, "medium"),
+        "cc.alias": (model, "high"),
+        "oa.standard": ("gpt-6-luna", None),
+        "cx.effort": ("gpt-6.2-sol", "medium"),
+    }
+
+    def target(kind, workspace, *, profile, writable):
+        configured_model, effort = bindings[profile]
+        resolved = "cc.effort" if profile == "cc.alias" else profile
+        return SimpleNamespace(session_binding=lambda: dict(profile=resolved, model=configured_model, effort=effort))
+
+    monkeypatch.setattr(ask, "build_ask_target", target)
+    monkeypatch.setattr(ask, "read_replay_counts", lambda *_: dict(settled=0, uncertain=0, pending=0, new=5))
+    argv = dry_run([
+        _task("r3", "ca", profile="ca.effort"),
+        _task("r1", "cc", profile="cc.effort"),
+        _task("api", "oa", profile="oa.standard"),
+        _task("r2", "cc", profile="cc.alias"),
+        _task("cli", "cx", profile="cx.effort"),
+    ])
+    assert main([*argv, "--dry-run", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["shared_configured_models"] == [{"model": model, "task_ids": ["r3", "r1", "r2"]}]
+    assert report["warnings"] == []
+    assert main([*argv, "--dry-run"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("shared configured model: ")] == [
+        "shared configured model: claude-sonnet-5-5 (r3, r1, r2)",
+    ]
+    assert lines[-4].startswith("    Timeout policy: ")
+    assert lines[-2:] == [batch.REPLAY_LINE.format(**report["replay"]), load_limits.format_load(report["load"])]
+
+
+@pytest.mark.parametrize(("second_kind", "models", "workspace_override"), [
+    ("ca", (None, ""), False),
+    ("ca", ("sonnet", "sonnet"), False),
+    ("ca", ("default", "default"), False),
+    ("ca", ("claude-sonnet-99-99", "claude-sonnet-99-99"), False),
+    ("ag", ("claude-sonnet-5-5", "claude-sonnet-5-5-medium"), False),
+    ("cc", ("claude-sonnet-5-5", "claude-sonnet-5-5"), False),
+    ("ca", ("claude-sonnet-5-5", "claude-opus-5-5"), True),
+], ids=["missing", "unversioned", "default-selector", "unknown", "suffix", "one-kind", "workspace-override"])
+def test_dry_run_skips_unknown_and_alias_only_model_matches(
+    dry_run, monkeypatch, capsys, second_kind, models, workspace_override,
+):
+    root = Path.cwd()
+    first_profile, second_profile = ("effort", "effort") if workspace_override else ("cc.alias1", f"{second_kind}.alias2")
+    first_workspace, second_workspace = (root / "tests", root / "peerhub") if workspace_override else (root, root)
+    bindings = {(str(first_workspace), first_profile): models[0], (str(second_workspace), second_profile): models[1]}
+
+    def target(kind, workspace, *, profile, writable):
+        return SimpleNamespace(session_binding=lambda: dict(profile=f"{kind}.effort", model=bindings[(workspace, profile)]))
+
+    monkeypatch.setattr(ask, "build_ask_target", target)
+    argv = dry_run([
+        _task("r1", "cc", profile=first_profile, workspace=str(first_workspace)),
+        _task("r2", second_kind, profile=second_profile, workspace=str(second_workspace)),
+    ])
+    assert main([*argv, "--dry-run", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["shared_configured_models"] == []
+    assert main([*argv, "--dry-run"]) == 0
+    assert "shared configured model:" not in capsys.readouterr().out
 
 
 def test_dry_run_displays_the_same_ownership_split_as_plan(dry_run, monkeypatch, capsys):
@@ -277,7 +356,7 @@ def test_dry_run_warns_at_resource_thresholds(dry_run, monkeypatch, capsys, ram_
 def no_scratch(monkeypatch):
     monkeypatch.setattr(batch, "store_scratch_dir", lambda _db: Mock(spec=Path))
     monkeypatch.setattr(batch, "tempfile", SimpleNamespace(TemporaryDirectory=lambda **_: nullcontext(".")))
-    monkeypatch.setattr(Path, "write_text", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(Path, "write_bytes", lambda *_args, **_kwargs: None)
 
 
 def test_runner_waits_on_both_resources_before_launch_and_leaves_running_work_alone(no_scratch, monkeypatch, capsys):
@@ -288,7 +367,6 @@ def test_runner_waits_on_both_resources_before_launch_and_leaves_running_work_al
     sample = load_limits.ResourceSample
     min_ram = load_limits.MIN_FREE_RAM_GB * load_limits._GB
     warn = load_limits.CPU_BUSY_WARN_PCT
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
 
     def spawn(argv, **kwargs):
         task_id, = argv
@@ -301,7 +379,7 @@ def test_runner_waits_on_both_resources_before_launch_and_leaves_running_work_al
                 exited.set()
             return 0
 
-        proc = SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO())
+        proc = SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(_complete_reply(task_id)), stderr=io.BytesIO())
         started.set()
         return proc
 
@@ -339,13 +417,12 @@ def test_runner_cancel_interrupts_resource_wait_without_launch(no_scratch, monke
     cancel = threading.Event()
     started = threading.Event()
     launches = []
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
 
     def spawn(argv, **kwargs):
         launches.append(argv[0])
         started.set()
         return SimpleNamespace(poll=lambda: 0 if cancel.is_set() else None, returncode=0,
-                               stdout=io.BytesIO(reply), stderr=io.BytesIO())
+                               stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO())
 
     real_wait = batch.wait
 
@@ -368,9 +445,8 @@ def test_runner_cancel_interrupts_resource_wait_without_launch(no_scratch, monke
 
 
 def test_runner_reuses_a_recent_sample_for_available_slots(no_scratch, monkeypatch):
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
     monkeypatch.setattr(batch.subprocess, "Popen", lambda argv, **_: SimpleNamespace(
-        poll=lambda: 0, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO()))
+        poll=lambda: 0, returncode=0, stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO()))
     monkeypatch.setattr(batch, "time", SimpleNamespace(monotonic=lambda: 0))
     reader = Mock(return_value=load_limits.ResourceSample())
     tasks = [batch.Task(name, "cx", "prompt", None, None, False, batch.DEFAULT_TIMEOUT_S)
@@ -383,7 +459,6 @@ def test_runner_reuses_a_recent_sample_for_available_slots(no_scratch, monkeypat
 
 def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, capsys):
     first_finish = threading.Event()
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
     real_wait = batch.wait
     waits = []
 
@@ -393,7 +468,7 @@ def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, ca
                 assert first_finish.wait(5)
             return 0
 
-        return SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO())
+        return SimpleNamespace(poll=poll, returncode=0, stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO())
 
     def wait_until_first_finishes(futures, *, timeout, return_when):
         waits.append((len(futures), timeout, return_when))
@@ -416,9 +491,8 @@ def test_runner_rechecks_gate_when_a_worker_finishes(no_scratch, monkeypatch, ca
 
 
 def test_runner_starts_with_a_warning_when_no_ask_is_running(no_scratch, monkeypatch, capsys):
-    reply = b'{"status": "delivered", "certainty": "TERMINAL", "response": "reply"}'
     monkeypatch.setattr(batch.subprocess, "Popen", lambda argv, **_: SimpleNamespace(
-        poll=lambda: 0, returncode=0, stdout=io.BytesIO(reply), stderr=io.BytesIO()))
+        poll=lambda: 0, returncode=0, stdout=io.BytesIO(_complete_reply(argv[0])), stderr=io.BytesIO()))
     task = batch.Task("only", "cx", "prompt", None, None, False, batch.DEFAULT_TIMEOUT_S)
     report = batch.run_batch([task], batch_id="facts", max_parallel=1, db="x.db",
                              argv_builder=lambda task, **_: [task.task_id],
@@ -474,7 +548,7 @@ def test_final_cli_counts_each_outcome(tmp_path, monkeypatch, capsys):
 def test_final_report_exposes_task_diagnostics_and_child_explain(no_scratch):
     explain = "peerhub explain ask_blocked_uncertain"
     results = {
-        "ok": {"status": "delivered", "certainty": "TERMINAL", "response": "reply"},
+        "ok": {"status": "delivered", "certainty": "TERMINAL", "response": "reply", **COMPLETE},
         "failed": {"certainty": "NOT_STARTED"},
         "uncertain": {"status": "uncertain", "guidance": {"explain_cmd": explain}},
         "blocked": {"status": "pending_earlier_record"},
@@ -484,7 +558,7 @@ def test_final_report_exposes_task_diagnostics_and_child_explain(no_scratch):
     def build(t, **_kwargs):
         if t.task_id == "setup-error":
             raise ValueError("worker setup failed")
-        return [sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps(results[t.task_id])]
+        return [sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps({**_worker_identity(t.task_id), **results[t.task_id]})]
 
     tasks = [batch.Task(task_id, "cx", "prompt", None, None, False, batch.DEFAULT_TIMEOUT_S)
              for task_id in [*results, "setup-error"]]
@@ -504,8 +578,9 @@ def test_final_report_exposes_task_diagnostics_and_child_explain(no_scratch):
             commands.append(explain)
         assert row["next"] == commands
         index = next(i for i, line in enumerate(lines) if line.startswith(row["task_id"] + " "))
-        assert lines[index + 1].startswith("    next: ")
-        assert all(part in lines[index + 1] for part in [*commands, request])
+        detail = index + (2 if lines[index + 1].startswith("    cause: ") else 1)
+        assert lines[detail].startswith("    next: ")
+        assert all(part in lines[detail] for part in [*commands, request])
 
 def test_responses_include_all_completed_replies_in_manifest_order(no_scratch, monkeypatch, capsys):
     from peerhub.core import workspace
@@ -516,7 +591,8 @@ def test_responses_include_all_completed_replies_in_manifest_order(no_scratch, m
 
     def spawn(argv, **kwargs):
         task_id = argv[0]
-        result = {"status": "delivered", "certainty": "TERMINAL", "response": f"reply for {task_id}"}
+        result = {"status": "delivered", "certainty": "TERMINAL", "response": f"reply for {task_id}",
+                  **_worker_identity(task_id), **COMPLETE}
         if task_id == "failed":
             result["status"] = "uncertain"
         return SimpleNamespace(poll=lambda: 0, returncode=0, stdout=io.BytesIO(json.dumps(result).encode()),
@@ -556,7 +632,7 @@ def test_batch_help_shows_a_valid_manifest_and_prompt_alternative(capsys, monkey
     tasks = batch.load_manifest("example.json", batch_id="help")
     from peerhub.extensions.ask import provider_traits
     batch.validate_tasks(tasks, kind_of=lambda peer: "cx", traits_of=provider_traits)  # the example's peer is a placeholder
-    assert set(row) == set(batch._KEYS) - {"prompt_file"}
+    assert set(row) == set(batch._KEYS) - {"prompt_file", "role_file"}
     assert "or prompt_file instead of prompt" in help_text.splitlines()
 
 

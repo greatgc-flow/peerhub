@@ -62,7 +62,9 @@ def test_ask_combines_query_files_in_option_order(capsys, monkeypatch):
         assert peer == "ag"
         assert prompt == "current state\n\n  task delta\n"
         assert options["query_file"] == "a-task.md"
-        return {"status": "delivered", "response": "ok"}
+        from peerhub.extensions.runtime_contract import reply_evidence
+
+        return {"status": "delivered", "response": "ok", **reply_evidence(terminal=True, answer_loss=False)}
 
     monkeypatch.setattr(ask_module, "ask", fake_ask)
     assert app.main(["--db", __file__, "ask", "ag", "--writable", "--json",

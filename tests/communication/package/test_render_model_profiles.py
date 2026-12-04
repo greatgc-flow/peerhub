@@ -56,7 +56,7 @@ def test_old_matching_probe_cannot_be_replayed_for_a_new_check():
            "peer": "cx", "probe_version": PROBE_VERSION, "outcome": "pass", "provider_cause": None,
            "cli": {"identity": "example", "version": defaults["observed_versions"]["cx"]},
            "started_at": "2026-12-02T01:00:00+00:00", "finished_at": "2026-12-02T01:00:03+00:00"}
-    evidence["attempts"] = [{**row, "digest": digest(row)}]
+    evidence["attempts"] = [*evidence["attempts"], {**row, "digest": digest(row)}]
     with pytest.raises(ValueError, match="cx.standard has no current probe"):
         renderer.current_evidence(defaults, evidence)
     row.update(started_at="2026-12-03T01:00:00+00:00", finished_at="2026-12-03T01:00:03+00:00")

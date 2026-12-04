@@ -26,6 +26,8 @@ from peerhub.extensions.adapters.profiles import (
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir
+from peerhub.extensions.runtime_contract import has_complete_reply, reply_verification
+from peerhub._reply_completeness import linked_reply_proof_sql
 from peerhub.extensions.schema_guard import refuse_future_schema
 from peerhub.extensions.session_receipts import json_object
 
@@ -78,6 +80,14 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
     fields.append("d.session_snapshot_json AS session" if "session_snapshot_json" in columns else "NULL AS session")
     fields.append("d.terminal_at AS terminal_at" if columns else "NULL AS terminal_at")
     fields.append("d.result_json AS result" if "result_json" in columns else "NULL AS result")
+    record_columns = {r[1] for r in conn.execute("PRAGMA table_info(records)")}
+    if ({"result_json", "response_record_id", "execution_id", "stream_id", "certainty"} <= columns
+            and {"body_json", "reply_to", "author_peer_id", "kind", "stream_id"} <= record_columns
+            and "bridge_evidence" in tables):
+        joins.append("LEFT JOIN records rr ON rr.record_id=d.response_record_id")
+        fields.append(f"{linked_reply_proof_sql('d', 'rr')} AS materialized_reply")
+    else:
+        fields.append("'incomplete' AS materialized_reply")
     # a delivery without a terminal result is still running only while its claim lease is live (epoch seconds)
     claim_columns = {r[1] for r in conn.execute("PRAGMA table_info(bridge_claims)")}
     fields.append("EXISTS(SELECT 1 FROM bridge_claims c WHERE c.stream_id=d.stream_id AND c.peer_id=d.peer_id "
@@ -137,7 +147,7 @@ def _timestamp(value: object) -> datetime | None:
 
 _CAUSE_EVIDENCE = ("refusal_detected", "prespawn_failure", "runtime_error", "runtime_timeout", "processes_dead")
 REFUSED_CAUSES = ("no_delivery", "prespawn", "quota", "limit", "cancelled")  # no reply was spent
-FAILED_CAUSES = ("denied", "empty", "error", "quota", "config", "provider", "timeout", "process_lost", "no_result")
+FAILED_CAUSES = ("denied", "empty", "error", "incomplete", "unverified", "quota", "config", "provider", "timeout", "process_lost", "no_result")
 _LIMIT_CAUSES = {"quota_exhausted": "quota", "usage_limit": "quota", "invalid_model": "config", "auth_failure": "config"}
 
 
@@ -147,7 +157,14 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
     state is `usable`, `open`, `refused` (no peer spend: no delivery, a prespawn failure, a provider refusal before
     work) or `failed`; cause is None for usable and open, else one of REFUSED_CAUSES or FAILED_CAUSES, first match wins.
     A runtime error outranks `processes_dead`, which the reaper adds later to the same delivery."""
+    stored = json_object(row["result"]) if isinstance(row["result"], str) else {}
+    if stored.get("reason") in ("truncated", "incomplete") and stored.get("error") is not None:
+        return "failed", "incomplete"
     state = reply_state(row["terminal_at"], row["result"], row["live"])
+    if state == "usable":
+        proof = dict(row).get("materialized_reply")
+        if proof != "complete":
+            return "failed", "unverified" if proof == "unverified" else "incomplete"
     if state != "failed":
         return state, None
     if row["delivery_id"] is None:
@@ -160,11 +177,14 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
     if row["ev_prespawn_failure"] is not None and row["certainty"] == "NOT_STARTED":
         return "refused", "prespawn"
     if row["terminal_at"] is not None:
-        stored = json_object(row["result"]) if isinstance(row["result"], str) else {}
         reply = stored.get("response")
+        verification = reply_verification(stored)
         if not (isinstance(reply, str) and reply.strip()):
             denied = json_object(row["terminal"]).get("denied_actions") or stored.get("denied_actions")
-            return "failed", "denied" if denied else "empty"
+            return "failed", ("denied" if denied else "error" if stored.get("error") is not None
+                              else "incomplete" if verification == "incomplete" else "empty")
+        if stored.get("error") is None and verification != "complete":
+            return "failed", verification
         return "failed", "error"
     if row["ev_runtime_error"] is not None:
         error = json_object(row["ev_runtime_error"]).get("error")
@@ -183,7 +203,7 @@ def reply_state(terminal_at: object, result: object, live: object = False) -> st
         return "open" if live else "failed"
     stored = json_object(result) if isinstance(result, str) else {}
     reply = stored.get("response")
-    return "usable" if isinstance(reply, str) and reply.strip() and stored.get("error") is None else "failed"
+    return "usable" if isinstance(reply, str) and reply.strip() and stored.get("error") is None and has_complete_reply(stored) else "failed"
 
 
 def cache_share(read: int | None, prompt: int | None) -> float | None:

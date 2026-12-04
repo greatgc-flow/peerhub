@@ -17,7 +17,7 @@ _AG_PROBE_TIMEOUT_S = TRANSPORT_PROBE_SECONDS
 @dataclass(frozen=True)
 class AgTransport:
     transport: str  # stream | argv | undetermined | invalid_config
-    source: str  # env | help
+    source: str  # env | help | timeout_fallback
     version: str | None
     error: str | None = None
 
@@ -29,10 +29,8 @@ class _HelpProbeFailure(ValueError):
     pass
 
 
-def _timeout_error(probe: str, flag: str, timeout_s: float | None) -> str:
-    wait = f" (no answer within {timeout_s:g} s)" if timeout_s is not None else ""
-    return (f"{probe} {flag}{wait}; agy is slow or hung: retry when the machine is less busy, "
-            f"or set {AG_TRANSPORT_ENV}=argv to skip detection")
+class _HelpProbeTimeout(_HelpProbeFailure):
+    pass
 
 
 def _probe_help(base: list[str], env: Mapping[str, str], cwd: str, factor: float,
@@ -47,10 +45,11 @@ def _probe_help(base: list[str], env: Mapping[str, str], cwd: str, factor: float
             break
         retry = False
         factor = max(factor, probe_timeout_factor())
-    for flag in ("timed_out", "silence_timed_out", "aborted", "stdout_truncated", "output_truncated", "drain_timed_out"):
+    for flag in ("aborted", "timed_out", "silence_timed_out", "stdout_truncated", "output_truncated", "drain_timed_out"):
         if getattr(r, flag):
-            error = _timeout_error("--help", flag, timeout_s) if flag in common.PROBE_TIMEOUT_FLAGS else f"--help {flag}"
-            raise _HelpProbeFailure(error)
+            if flag in common.PROBE_TIMEOUT_FLAGS:
+                raise _HelpProbeTimeout(flag)
+            raise _HelpProbeFailure(f"--help {flag}")
     if r.returncode != 0:
         raise _HelpProbeFailure(f"--help exit {r.returncode}")
     text = (r.stdout + r.stderr).decode("utf-8", "replace")
@@ -107,15 +106,17 @@ def _detect_ag_transport(base: list[str], env: Mapping[str, str], cwd: str, *,
     except SpawnFailure as e:
         return undetermined(f"--version could not start ({e})")
     if version.failure is not None:
-        why = (_timeout_error("--version", version.failure, version.timeout_s)
-               if version.failure in common.PROBE_TIMEOUT_FLAGS else f"--version {version.failure}")
-        return undetermined(why)
+        if version.failure in common.PROBE_TIMEOUT_FLAGS:
+            return AgTransport("argv", "timeout_fallback", None)
+        return undetermined(f"--version {version.failure}")
     if version.version is None:
         return undetermined("--version printed no version")
     try:
         transport = _cached_help(base, env, lambda: _probe_help(base, env, cwd, factor or probe_timeout_factor(), renew), renew)
     except SpawnFailure as e:
         return undetermined(f"--help could not start ({e})", version.version)
+    except _HelpProbeTimeout:
+        return AgTransport("argv", "timeout_fallback", version.version)
     except _HelpProbeFailure as e:
         return undetermined(str(e), version.version)
     return AgTransport(transport, "help", version.version)

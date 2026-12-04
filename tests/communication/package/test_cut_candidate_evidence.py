@@ -377,7 +377,7 @@ def workflow_problems(wf):
     if mx is None:
         bad.append("publish.yml needs a `matrix` job that proves every declared Python x OS cell for this candidate")
     else:
-        ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["full-matrix"]["strategy"]["matrix"]
+        ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["candidate-merge"]["strategy"]["matrix"]
         declared = {"os": sorted(ci["os"]), "python-version": sorted(ci["python-version"])}
         got = mx.get("strategy", {}).get("matrix", {})
         if {"os": sorted(got.get("os", [])), "python-version": sorted(got.get("python-version", []))} != declared:
@@ -446,7 +446,7 @@ def _mutate(kind):
         st = next(st for st in live if "--verify-draft-id" in st.get("run", ""))
         st["run"] = st["run"].replace("--draft-out", "--out")
     elif kind == "g3-upload-before-fetch":
-        i = next(i for i, st in enumerate(live) if "upload-artifact" in st.get("uses", ""))
+        i = next(i for i, st in enumerate(live) if st.get("with", {}).get("name") == "junit-g3")
         live.insert(0, live.pop(i))
     elif kind == "g3-continue-on-error":
         wf["jobs"]["live-validation"]["continue-on-error"] = True

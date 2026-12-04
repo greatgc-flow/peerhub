@@ -5,7 +5,8 @@ import json
 import re
 from typing import Any, cast
 
-from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, consistent_session_id, json_lines, usage_fields
+from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
+from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
@@ -16,14 +17,8 @@ _CONTENT_FILTER_PREFIX = "This content was flagged for possible cybersecurity ri
 _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
 
 
-def _error_message(event: dict[str, Any]) -> str | None:
-    msg: Any = event.get("message")
-    if not msg and isinstance(event.get("error"), dict):
-        msg = cast("dict[str, Any]", event["error"]).get("message")
-    return msg if isinstance(msg, str) else None
-
-
 class CxSpec(ProviderSpec):
+    brief_tools = "Use granted shell reads and named tests only."
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
@@ -124,41 +119,11 @@ class CxSpec(ProviderSpec):
         return "the provider connection broke before the reply completed" if _CONNECTION_BREAK.search(text) else None
 
     def parse(self, stdout: str) -> str:
-        events = json_lines(stdout)
-        for e in events:
-            if e.get("type") in ("turn.failed", "error"):
-                message = _error_message(e)
-                if e.get("type") == "error" and message is not None and self.retry_notice(message) is not None:
-                    continue  # a retry notice: only what follows decides
-                raise ValueError(f"cx reported {e.get('type')}")
-        activity_indices = [
-            i for i, e in enumerate(events)
-            if e.get("type") in ("turn.started", "item.started", "item.updated", "item.completed")
-        ]
-        if not activity_indices:
-            raise ValueError("no agent_message in cx output")
-        latest_activity = max(activity_indices)
-        if not any(e.get("type") == "turn.completed" for e in events[latest_activity + 1:]):
-            raise ValueError("cx output has no turn.completed after the latest activity (incomplete)")
-
-        msgs = [e["item"]["text"] for e in events if e.get("type") == "item.completed" and isinstance(e.get("item"), dict)
-                and e["item"].get("type") == "agent_message" and isinstance(e["item"].get("text"), str)]
-        if not msgs:
-            return ""
-        phase_msgs = [e["item"]["text"] for e in events if e.get("type") == "item.completed" and isinstance(e.get("item"), dict)
-                      and e["item"].get("type") == "agent_message" and e["item"].get("phase") == "final" and isinstance(e["item"].get("text"), str)]
-        if phase_msgs:
-            return "\n".join(phase_msgs)
-        return "\n".join(msgs)
+        return parse_event_reply(self, stdout)
 
     def parse_session_id(self, stdout: str) -> str | None:
-        events = json_lines(stdout)
-        started = [e for e in events if e.get("type") == "thread.started"]
-        return consistent_session_id(events, "thread_id", started[-1].get("thread_id") if started else None)
+        return parse_provider_events(self, stdout).parse_session_id()
 
     def parse_usage(self, stdout: str) -> dict[str, int] | None:
         # On resumed threads these are raw cumulative counters; the Bridge will store baselines.
-        results = [e for e in json_lines(stdout) if e.get("type") == "turn.completed"]
-        return usage_fields(results[-1].get("usage") if results else None,
-                             {"input_tokens": "input_tokens", "cached_input_tokens": "cached_input_tokens",
-                              "cache_write_tokens": "cache_write_input_tokens", "output_tokens": "output_tokens"})
+        return parse_provider_events(self, stdout).parse_usage()

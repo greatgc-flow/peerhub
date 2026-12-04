@@ -6,6 +6,8 @@ Core imports M3 = 0.
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import pytest
 
@@ -57,6 +59,52 @@ def test_src_001_initialization(env):
     results = index.search("anything")
     assert isinstance(results, list)
     assert len(results) == 0
+
+
+@pytest.mark.parametrize("missing", [None, "records", "bridge_deliveries", "bridge_evidence"])
+def test_search_upgrade_removes_old_reply_terms_before_ranking(env, missing):
+    from peerhub.extensions.ask import ask
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    store, index = env["store"], env["search_index"]
+
+    def append(key, body, **metadata):
+        return store.append_record(stream_id="stream-1", author_peer_id="peer:agent1", kind="response",
+                                   body=body, idempotency_key=key, metadata=metadata, created_at="2026-10-06T00:00:00Z")
+
+    legacy = append("old", "uniquelegacy sharedterm sharedterm sharedterm", delivery_id="d-old")
+    authored = append("authored", "authoredword")
+    runtime = FakeRuntimeTarget().script_deliver(("started", "e1"), ("terminal", {"response": "sharedterm"}))
+    verified = ask(Path(store.db_path), "cx", "query for the current reply", stream_id="verified", runtime=runtime)
+    for record in (legacy, authored):
+        index.index_record(record)
+    with sqlite3.connect(env["search_db"]) as conn:
+        conn.execute("PRAGMA user_version=0")
+        conn.execute("UPDATE fts_documents SET body=? WHERE doc_id=?", (legacy.body, legacy.record_id))
+        conn.execute("UPDATE doc_meta SET metadata_json=json_remove(metadata_json, '$.authored_record')")
+    index = SearchIndex(env["search_db"])
+    assert not index.search("uniquelegacy")
+    assert not index.search("uniquelegacy", metadata={"kind": "response"})
+    index.rebuild_from_sources(store)
+    assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified["response_record_id"]]
+    source = Path(store.db_path)
+    unavailable = source.with_name("offline.db")
+    if missing is None:
+        source.rename(unavailable)
+    else:
+        with closing(sqlite3.connect(source)) as conn, conn:
+            conn.execute(f"ALTER TABLE {missing} RENAME TO temporarily_unavailable")
+    try:
+        with pytest.raises(SearchProvenanceMissingError):
+            index.search("sharedterm")
+    finally:
+        if missing is None:
+            unavailable.rename(source)
+        else:
+            with closing(sqlite3.connect(source)) as conn, conn:
+                conn.execute(f"ALTER TABLE temporarily_unavailable RENAME TO {missing}")
+    assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified["response_record_id"]]
+    assert [hit.doc_id for hit in SearchIndex(env["search_db"]).search("authoredword")] == [authored.record_id]
 
 
 def test_src_002_provenance_strictly_included(env):

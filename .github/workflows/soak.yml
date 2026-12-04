@@ -33,7 +33,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
       - name: Run soak (SOAK-001, SOAK-002)
-        run: python -u -m pytest -q -m soak tests/communication/soak
+        run: python -u -m pytest -c pyproject.toml -q -m soak tests/communication/soak
       - name: Upload evidence JSON
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

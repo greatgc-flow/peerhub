@@ -16,7 +16,7 @@ def metric_cell(value: int | float | None, suffix: str = "") -> str:
 
 PROFILE_STATS_LEGEND = ("IN/ASK includes cache reads and writes. IN/ASK and OUT/ASK average measured tokens. "
                         "TOK% = asks with both counts / all.")
-USABLE_LEGEND = ("OK% = finished asks with a usable reply (not empty, no error, not marked rejected/retried)\n"
+USABLE_LEGEND = ("OK% = finished asks with a usable reply (verified, nonempty, no error or rejection/retry mark)\n"
                  "REF = refused before work (excluded from finished asks)")  # two lines under 120
 _REQUIRED_STAT_COLUMNS = 2  # always keep PROFILE and N
 

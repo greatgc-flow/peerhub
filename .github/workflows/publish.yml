@@ -9,6 +9,10 @@ on:
         description: "Draft GitHub Release ID to verify in dry-run mode"
         required: true
         type: string
+      release_tag:
+        description: "Expected tag of the draft GitHub Release"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -18,6 +22,70 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.fetch.outputs.sha256 }}
+      updated-at: ${{ steps.fetch.outputs.updated-at }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Read the draft release and its required assets
+        id: fetch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && -n "$RELEASE_TAG" ]] || {
+            echo "::error::Expected a numeric release_id and a release_tag"
+            exit 1
+          }
+          snapshot_dir="$(mktemp -d)"
+          projection='{id, tag_name, draft, target_commitish, updated_at, name, body, prerelease, assets: [.assets[] | {id, name}] | sort_by(.id)}'
+          snapshot="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq "$projection")"
+          jq -e --arg id "$RELEASE_ID" --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" '
+            (.id | tostring) == $id and .tag_name == $tag and .draft == true and .target_commitish == $sha
+          ' <<< "$snapshot" > /dev/null || {
+            echo "::error::Release ID, tag, draft state, or target commit differs from the dispatch"
+            exit 1
+          }
+          updated_at="$(jq -er '.updated_at | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))' <<< "$snapshot")"
+          jq --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            '. + {run_id: $run_id, run_attempt: $run_attempt}' <<< "$snapshot" > "$snapshot_dir/release.json"
+          assets=(g3.xml g3-slow.xml g3-e2e.xml release-receipt.json)
+          for name in "${assets[@]}"; do
+            asset_id="$(jq -er --arg name "$name" '
+              [.assets[] | select(.name == $name)] |
+              select(length == 1) | .[0].id | select(type == "number" and . > 0 and . == floor)
+            ' "$snapshot_dir/release.json")" || {
+              echo "::error::Expected one release asset with a valid ID for $name"
+              exit 1
+            }
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$snapshot_dir/$name"
+            test -s "$snapshot_dir/$name"
+          done
+          current="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq "$projection")"
+          test "$snapshot" = "$current" || {
+            echo "::error::Draft metadata or assets changed during snapshot capture"
+            exit 1
+          }
+          tar -cf "$RUNNER_TEMP/draft-release.tar" -C "$snapshot_dir" release.json "${assets[@]}"
+          digest="$(sha256sum "$RUNNER_TEMP/draft-release.tar")"
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+          echo "updated-at=$updated_at" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: draft-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/draft-release.tar
+          if-no-files-found: error
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -32,6 +100,7 @@ jobs:
         run: python -m tools.traceability
 
   candidate-ci:
+    needs: [draft-release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -48,12 +117,19 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          artifact-ids: ${{ needs.draft-release.outputs.artifact-id }}
+          path: ${{ runner.temp }}/draft-release
       - name: Select the exact candidate CI run
         id: candidate-ci
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
+          DRAFT_SNAPSHOT_SHA256: ${{ needs.draft-release.outputs.sha256 }}
+          DRAFT_SNAPSHOT_UPDATED_AT: ${{ needs.draft-release.outputs.updated-at }}
           PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
           test -n "$RELEASE_ID" || {
@@ -81,7 +157,11 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" >> "$GITHUB_OUTPUT"
+          draft_args=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            draft_args=(--draft-snapshot "$RUNNER_TEMP/draft-release/draft-release.tar" --draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256")
+          fi
+          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" "${draft_args[@]}" >> "$GITHUB_OUTPUT"
       - name: Download candidate CI reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -94,22 +174,23 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$GITHUB_SHA" --shard-plan "$GITHUB_WORKSPACE/ci/release-shard-plan.json" --candidate-state "$RUNNER_TEMP/candidate-state.json"
-          python -m tools.release_evidence --verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$GITHUB_SHA" --release-policy "$GITHUB_WORKSPACE/docs/m1_impl/release-policy.json"
+          python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$GITHUB_SHA" --shard-plan "$GITHUB_WORKSPACE/ci/release-shard-plan.json" --required-cases "$GITHUB_WORKSPACE/ci/release-required-cases.txt" --candidate-state "$RUNNER_TEMP/candidate-state.json"
+          python -m tools.release_evidence --verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$GITHUB_SHA" --release-policy "$GITHUB_WORKSPACE/docs/m1_impl/release-policy.json" --source-catalog-root "$GITHUB_WORKSPACE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-ci-junit
           path: ci-junit/
           if-no-files-found: error
+          overwrite: true
 
   # Provider CLIs are logged in only on the maintainer's machine, so the live gate never runs on a remote runner.
   # `python -m tools.live_gate --yes` (clean checkout of the release commit) writes g3.xml / g3-slow.xml / g3-e2e.xml bound to that
-  # commit; the maintainer attaches them to the GitHub Release (`gh release upload <tag> .peerhub/work/live-gate/g3*.xml`). This job only
-  # fetches those three exact files into an isolated directory; missing files fail it (publish stays blocked), and the
+  # commit; the maintainer attaches them to the GitHub Release (`gh release upload <tag> .peerhub/work/live-gate/g3*.xml`). This job
+  # verifies those exact files and the receipt from the draft snapshot or published release; missing files block publication, and the
   # release-evidence job below still verifies candidate binding, freshness and PASS of every live catalog test.
   live-validation:
     # G3 (release-gates.json): LIVE-CC-001, LIVE-CX-001, LIVE-AG-001, LIVE-004, LIVE-005, LIVE-006, LIVE-007, LIVE-008 come from the local evidence.
-    needs: [verify, candidate-ci]
+    needs: [verify, draft-release, candidate-ci]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -120,11 +201,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          artifact-ids: ${{ needs.draft-release.outputs.artifact-id }}
+          path: ${{ runner.temp }}/draft-release
       - name: Verify staged receipt, classification floor, and G3 assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
+          DRAFT_SNAPSHOT_SHA256: ${{ needs.draft-release.outputs.sha256 }}
+          DRAFT_SNAPSHOT_UPDATED_AT: ${{ needs.draft-release.outputs.updated-at }}
           EXPECTED_RECEIPT_SHA256: ${{ needs.candidate-ci.outputs.receipt-sha256 }}
           PEERHUB_RELEASE_PREPARED: ${{ vars.PEERHUB_RELEASE_PREPARED }}
         run: |
@@ -156,14 +244,29 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --verify-draft-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --version "$candidate_version" --draft-out "$GITHUB_WORKSPACE/junit" --verify-classification --expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256"
+          draft_args=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            draft_args=(--draft-snapshot "$RUNNER_TEMP/draft-release/draft-release.tar" --draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256")
+          fi
+          python -m tools.release_ci --verify-draft-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --version "$candidate_version" --draft-out "$GITHUB_WORKSPACE/junit" --verify-classification --expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256" "${draft_args[@]}"
           for f in g3.xml g3-slow.xml g3-e2e.xml; do
             test -s "$GITHUB_WORKSPACE/junit/$f" || { echo "::error::Missing or empty $f"; exit 1; }
           done
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            printf '%s\n' "$DRAFT_SNAPSHOT_SHA256" > "$RUNNER_TEMP/draft-release/sha256"
+            printf '%s\n' "$DRAFT_SNAPSHOT_UPDATED_AT" > "$RUNNER_TEMP/draft-release/updated-at"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: verified-draft-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/draft-release/
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: junit-g3
           path: junit/g3*.xml
+          overwrite: true
 
   build:
     # G4 package (wheel/sdist/runtime-data/clean-install/support-matrix/restart)
@@ -207,7 +310,7 @@ jobs:
       - name: Run G4 package tests against the built distributions
         env:
           PEERHUB_DIST_DIR: ${{ github.workspace }}/dist
-        run: python -u -m pytest -c pyproject.toml -q -n auto --junitxml=junit/g4.xml tests/communication/package --ignore=tests/communication/package/test_rel_matrix.py
+        run: python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -n auto --junitxml=junit/g4.xml tests/communication/package --ignore=tests/communication/package/test_rel_matrix.py
       - name: Bind G4 JUnit to the cutover candidate (source, policy, gate definitions)
         if: always()
         run: python -m tools.release_evidence --stamp-junit junit/g4.xml --gate G4 --commit "$(git rev-parse HEAD)" --dist dist
@@ -217,10 +320,13 @@ jobs:
           name: junit-g4
           path: junit/g4.xml
           if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
+          overwrite: true
 
   matrix:
     # G4 support matrix (REL-010/011, TD-18): every declared Python x OS cell must really pass the matrix tests for THIS candidate.
@@ -256,7 +362,7 @@ jobs:
       - name: Run the support-matrix tests on this cell
         env:
           PEERHUB_DIST_DIR: ${{ github.workspace }}/dist
-        run: python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml="junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml" tests/communication/package/test_rel_matrix.py
+        run: python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q --durations=25 --junitxml="junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml" tests/communication/package/test_rel_matrix.py
       - name: Bind this cell's JUnit to the candidate (commit, policy, exact wheels)
         if: always()
         run: python -m tools.release_evidence --stamp-junit "junit/g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml" --gate G4 --commit "$(git rev-parse HEAD)" --dist dist
@@ -266,12 +372,15 @@ jobs:
           name: junit-g4-matrix-${{ matrix.os }}-py${{ matrix.python-version }}
           path: junit/g4-matrix-*.xml
           if-no-files-found: error
+          overwrite: true
 
   release-evidence:
     # G5 evidence index + hashes: fails (exit 1) unless every blocking catalog test passed and every requirement is covered.
     needs: [verify, candidate-ci, live-validation, build, matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -300,21 +409,23 @@ jobs:
           junit_args=(--junit junit/g3.xml --junit junit/g3-slow.xml --junit junit/g3-e2e.xml --junit junit/g4.xml)
           python -m tools.release_evidence "${junit_args[@]}" --dist dist --out evidence --commit "$(git rev-parse HEAD)" --candidate --policy-file docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json --release-policy docs/m1_impl/release-policy.json --ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL" --g4-matrix-dir junit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         if: always()
         with:
           name: release-evidence
           path: evidence/
+          overwrite: true
 
-  publish:
-    needs: [verify, candidate-ci, live-validation, build, matrix, release-evidence]
-    # Manual dispatch is a safe live-validation/build dry run. Only a published
-    # GitHub Release may mint an OIDC token and publish the resulting artifact.
+  prepare-upload:
+    needs: [candidate-ci, release-evidence]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
+      actions: read
       contents: read
-      id-token: write
+    outputs:
+      has-files: ${{ steps.pypi-plan.outputs.has-files }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -322,28 +433,72 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
-      - name: Verify staged receipt digest matches candidate-ci
+      - name: Revalidate the published release and candidate CI attempt
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           EXPECTED_RECEIPT_SHA256: ${{ needs.candidate-ci.outputs.receipt-sha256 }}
         run: |
           test -n "$EXPECTED_RECEIPT_SHA256" || {
             echo "::error::Missing receipt-sha256 from candidate-ci"
             exit 1
           }
-          python -m tools.release_ci --verify-receipt-digest "$EXPECTED_RECEIPT_SHA256" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY"
+          PACKAGE_VERSION="$(python -c 'from tools.release_evidence import source_version; print(source_version())')"
+          test "$RELEASE_TAG" = "v$PACKAGE_VERSION"
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          python -m tools.release_ci --verify-receipt-digest "$EXPECTED_RECEIPT_SHA256" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --version "$PACKAGE_VERSION" --receipt-out "$RUNNER_TEMP/verified-receipt.json" --release-binding-out "$RUNNER_TEMP/release-binding.json"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: dist
-          path: dist/
-      - name: Plan deduplicated PyPI upload
+          artifact-ids: ${{ needs.release-evidence.outputs.artifact-id }}
+          path: evidence/
+      - name: Verify evidence packages and plan deduplicated PyPI upload
         id: pypi-plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          EXPECTED_RECEIPT_SHA256: ${{ needs.candidate-ci.outputs.receipt-sha256 }}
         run: |
+          python -m tools.release_evidence --verify-publish-bundle evidence --commit "$GITHUB_SHA" --verified-receipt "$RUNNER_TEMP/verified-receipt.json"
           PACKAGE_VERSION="$(python -c 'from tools.release_evidence import source_version; print(source_version())')"
-          python -m tools.release_ci --plan-pypi-upload dist --upload-dir upload-dist --version "$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Publish to PyPI
+          python -m tools.release_ci --plan-pypi-upload evidence/packages --upload-dir upload-dist --version "$PACKAGE_VERSION" > "$RUNNER_TEMP/pypi-plan"
+          python -m tools.release_ci --verify-release-binding "$RUNNER_TEMP/release-binding.json" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --version "$PACKAGE_VERSION" --verified-receipt "$RUNNER_TEMP/verified-receipt.json" --expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256"
+          cat "$RUNNER_TEMP/pypi-plan" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         if: steps.pypi-plan.outputs.has-files == 'true'
+        with:
+          name: pypi-upload-${{ github.run_attempt }}
+          path: upload-dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload-plan
+        with:
+          name: pypi-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pypi-plan
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, candidate-ci, live-validation, build, matrix, release-evidence, prepare-upload]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: pypi-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified-pypi-plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.prepare-upload.outputs.has-files == 'true'
+        with:
+          artifact-ids: ${{ needs.prepare-upload.outputs.artifact-id }}
+          path: upload-dist/
+      - name: Publish to PyPI
+        if: needs.prepare-upload.outputs.has-files == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: upload-dist/

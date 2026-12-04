@@ -413,6 +413,23 @@ def test_lessons_generation_drift():
     assert Path("docs/lessons.md").read_text(encoding="utf-8") == render_lessons_reference()
 
 
+def test_orchestrator_check_lesson_and_upgrade_discovery(capsys):
+    from peerhub._version import __version__
+    from peerhub.cli.lessons import lesson_index
+
+    (lesson,) = lesson_by_id("LeAd-ChEcK")
+    assert lesson["id"] == "orchestrator-check"
+    for alias in ("orchestrator-env", "token-check"):
+        assert lesson_by_id(alias) == [lesson]
+    assert main(["explain", lesson["id"]]) == 0
+    assert "default 30000 characters" in capsys.readouterr().out
+    (setup,) = lesson_by_id("setup")
+    assert "peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once." in setup["fix"]
+    ids = {"setup", "orchestrator-check"}
+    assert ids <= {row["id"] for row in lesson_index("0.30.4")}
+    assert not ids & {row["id"] for row in lesson_index(__version__)}
+
+
 def test_parallel_quota_lesson_names_the_decision_order():
     (lesson,) = [lesson for lesson in load_lessons() if lesson["id"] == "parallel-quota"]
     assert lesson["title"] == "Size parallel work: policy, freshness, task fit, then PACE"

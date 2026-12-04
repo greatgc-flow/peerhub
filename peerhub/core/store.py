@@ -17,6 +17,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, cast
 
+from peerhub._reply_completeness import managed_reply, record_reply_proof_sql, reply_verification
 from . import connection
 from .migrations import rollback_quietly, run_migrations
 from .read_only_probe import probe_table_roots
@@ -511,14 +512,16 @@ class CoreStore:
         self._fire("append.after_commit")  # committed; the caller has not been told yet (lost-response seam)
         return rec
 
-    def read_records(self, stream_id: str, after_position: int = 0, limit: int = 100) -> list[Record]:
+    def read_records(self, stream_id: str, after_position: int = 0, limit: int = 100, *,
+                     project_replies: bool = False) -> list[Record]:
         """Exclusive of after_position; limit must be positive (TD-22)."""
         if not _is_int(after_position) or after_position < 0:
             raise ValueError("after_position must be an integer >= 0")
         if not _is_int(limit) or limit < 1:
             raise ValueError("limit must be a positive integer")
-        with self._read() as conn:
-            return self.read_records_from(conn, stream_id, after_position, limit)
+        with (self.read_uow() if project_replies else self._read()) as conn:
+            read = self.projected_records_from if project_replies else self.read_records_from
+            return read(conn, stream_id, after_position, limit)
 
     @staticmethod
     def read_records_from(conn: sqlite3.Connection, stream_id: str, after_position: int, limit: int) -> list[Record]:
@@ -528,7 +531,38 @@ class CoreStore:
         ).fetchall()
         return [CoreStore._row_to_record(row) for row in rows]
 
-    def iter_records_snapshot(self, page_size: int = 500) -> Iterator[Record]:
+    @staticmethod
+    def projected_records_from(conn: sqlite3.Connection, stream_id: str, after_position: int, limit: int) -> list[Record]:
+        records = CoreStore.read_records_from(conn, stream_id, after_position, limit)
+        return [CoreStore.project_reply(conn, record) for record in records]
+
+    @staticmethod
+    def reply_body_from(conn: sqlite3.Connection, record_id: str) -> str | None:
+        """Read a verified managed reply from this snapshot, including its delivery linkage."""
+        if conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                        "AND name IN ('bridge_deliveries','bridge_evidence')").fetchone()[0] != 2:
+            return None
+        row = conn.execute(
+            "SELECT json_extract(r.body_json,'$') FROM records r WHERE r.record_id=? "
+            f"AND ({record_reply_proof_sql('r')})='complete'", (record_id,),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    @staticmethod
+    def project_reply(conn: sqlite3.Connection, record: Record) -> Record:
+        """Downgrade detached or conflicting positive evidence before projecting a record."""
+        if managed_reply(record.kind, record.metadata) and reply_verification(record.metadata) == "complete":
+            body = CoreStore.reply_body_from(conn, record.record_id)
+            if body is None or body != record.body:
+                return record.model_copy(update={"metadata": {**record.metadata, "reply_complete": False}})
+            return record.with_linked_reply(body)
+        return record
+
+    def project_current_reply(self, record: Record) -> Record:
+        with self.read_uow() as conn:
+            return self.project_reply(conn, record)
+
+    def iter_records_snapshot(self, page_size: int = 500, *, project_replies: bool = False) -> Iterator[Record]:
         """Yield all committed Records in (stream_id, position) order, from ONE read snapshot.
 
         Extension projections can rebuild without coupling to SQLite row layouts
@@ -548,7 +582,8 @@ class CoreStore:
                     if not rows:
                         break
                     for row in rows:
-                        yield self._row_to_record(row)
+                        record = self._row_to_record(row)
+                        yield self.project_reply(conn, record) if project_replies else record
                     position = rows[-1]["position"]
 
     def stream_head(self, stream_id: str) -> int:

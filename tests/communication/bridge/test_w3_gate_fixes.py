@@ -12,6 +12,7 @@ from peerhub.extensions.bridge_errors import (
     TerminalConflictError,
 )
 from peerhub.extensions.bridge_claims import ClaimScopeError
+from peerhub.extensions.runtime_contract import reply_evidence
 from peerhub.core.store import CoreStore
 from tests.communication.bridge_helpers import (bseed, delivery_rows, evidence, kinds, more_stream, offset_row, records, responses, sql)
 from tests.communication.fakes import CrashInjector, FakeRuntimeTarget
@@ -134,7 +135,8 @@ def test_cert_001_foreign_scope_token_cannot_mutate_another_delivery(bridge_h):
 def test_brg_014_delayed_callback_is_bound_to_its_own_delivery(bridge_h):
     bseed(bridge_h, n=2)
     rt = FakeRuntimeTarget()
-    rt.script_deliver(("started", "e1"), ("terminal", {"response": "R-1"}))
+    reply = {"response": "R-1", **reply_evidence(terminal=True, answer_loss=False)}
+    rt.script_deliver(("started", "e1"), ("terminal", reply))
     d1 = bridge_h.delivery_cycle("b", "s", rt).delivery_id
     rt.script_deliver(("started", "e2"), ("output", "partial"))
     d2 = bridge_h.delivery_cycle("b", "s", rt).delivery_id
@@ -144,7 +146,7 @@ def test_brg_014_delayed_callback_is_bound_to_its_own_delivery(bridge_h):
     with pytest.raises(TerminalConflictError):  # a delayed, different callback for delivery 1
         bridge_h.finalize_terminal(tok, {"response": "late-for-1"}, delivery_id=d1)
     assert (delivery_rows(bridge_h), responses(bridge_h), offset_row(bridge_h)) == before  # delivery 2 NOT finalized
-    assert bridge_h.finalize_terminal(tok, {"response": "R-1"}, delivery_id=d1).outcome == "duplicate"  # control: same truth
+    assert bridge_h.finalize_terminal(tok, reply, delivery_id=d1).outcome == "duplicate"  # control: same truth
     assert bridge_h.finalize_terminal(tok, {"response": "R-2"}, delivery_id=d2).outcome == "first"
 
 
@@ -334,12 +336,13 @@ def test_cert_001_foreign_scope_token_cannot_touch_terminal_delivery_evidence(br
     res = bridge_h.delivery_cycle("b", "s", FakeRuntimeTarget(), )
     tok_s2 = bridge_h.acquire_claim("b", "s2", "other", 1000)
     before = delivery_rows(bridge_h), evidence(bridge_h)
-    for result in ({"response": "ok"}, {"response": "different"}):  # identical-repeat and conflicting shapes
+    reply = {"response": "ok", **reply_evidence(terminal=True, answer_loss=False)}
+    for result in (reply, {**reply, "response": "different"}):  # identical-repeat and conflicting shapes
         with pytest.raises(ClaimScopeError):
             bridge_h.finalize_terminal(tok_s2, result, delivery_id=res.delivery_id)
     assert (delivery_rows(bridge_h), evidence(bridge_h)) == before  # no duplicate/conflict evidence written for a foreign scope
     tok_s = bridge_h.acquire_claim("b", "s", "bridge-1")
-    assert bridge_h.finalize_terminal(tok_s, {"response": "ok"}, delivery_id=res.delivery_id).outcome == "duplicate"  # control
+    assert bridge_h.finalize_terminal(tok_s, reply, delivery_id=res.delivery_id).outcome == "duplicate"  # control
 
 
 @pytest.mark.catalog_id("CERT-001")

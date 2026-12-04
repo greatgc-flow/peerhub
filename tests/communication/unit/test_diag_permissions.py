@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from peerhub.extensions.diag_permissions import format_permissions, permissions_report
 
 
@@ -62,6 +64,39 @@ def test_reader_without_path_limits_and_untrusted_workspace(tmp_path: Path) -> N
 def test_missing_settings_are_unknown_not_ok_for_ag(tmp_path: Path) -> None:
     report = _report(tmp_path)
     assert _peer(report, "ag")["status"] == "UNKNOWN" and _peer(report, "cx")["status"] == "OK"
+
+
+def test_cc_unreadable_layer_preserves_known_risks(monkeypatch: pytest.MonkeyPatch) -> None:
+    home, ws = Path("fixture-home"), Path("fixture-workspace")
+    project_file = ws / ".claude" / "settings.json"
+    local_file = ws / ".claude" / "settings.local.json"
+    reads: dict[Path, str | OSError] = {
+        home / ".gemini" / "antigravity-cli" / "settings.json": json.dumps({"trustedWorkspaces": [str(ws)]}),
+    }
+
+    def read(path: Path, **_: object) -> str:
+        contents = reads.get(path, FileNotFoundError(path))
+        if isinstance(contents, OSError):
+            raise contents
+        return contents
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert permissions_report(env={}, home=home, workspace=ws)["status"] == "OK"
+    warning = "Claude settings file is unreadable; check permissions and JSON"
+    for malformed in ("PRIVATE-MARKER", "[]", PermissionError(), IsADirectoryError()):
+        reads[local_file] = malformed
+        report = permissions_report(env={}, home=home, workspace=ws)
+        assert report["status"] == "UNKNOWN"
+        assert _peer(report, "cc")["findings"] == [warning]
+    reads[local_file] = "PRIVATE-MARKER"
+    reads[home / ".claude" / "settings.json"] = "[]"
+    reads[project_file] = json.dumps({"permissions": {"allow": ["Bash(git push:*)"]}})
+    report = permissions_report(env={}, home=home, workspace=ws)
+    assert report["status"] == "WARN"
+    cc = _peer(report, "cc")
+    assert cc["findings"] == [warning, "allow rule deletes, writes or publishes: Bash(git push:*)"]
+    assert len(cc["fixes"]) == 2
+    assert format_permissions(report).count(warning) == 1 and "PRIVATE-MARKER" not in json.dumps(report)
 
 
 def test_cli_prints_text_and_json_and_exits_four_on_findings(tmp_path: Path, monkeypatch, capsys) -> None:
