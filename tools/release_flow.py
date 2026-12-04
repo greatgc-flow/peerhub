@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from shutil import rmtree
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, Literal, Protocol
 from urllib.parse import quote
 from uuid import uuid4
@@ -130,6 +130,9 @@ class Runner(Protocol):
     def __call__(self, cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult: ...
 
 
+PREPARED_KEEP = 4
+
+
 def run(cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult:
     return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
@@ -216,7 +219,15 @@ class ReleaseFlow:
         return value
 
     def write_variable(self, name: str, value: dict[str, Any]) -> None:
-        result = self.gh("variable", "set", name, "--body", release_receipt.canonical_json(value).decode())
+        # Send the value as a request file: a large JSON body exceeds the Windows command-line limit.
+        body = json.dumps({"name": name, "value": release_receipt.canonical_json(value).decode()}).encode()
+        with TemporaryDirectory() as tmp:
+            request = Path(tmp) / "variable.json"
+            request.write_bytes(body)
+            endpoint = f"repos/{self.repo}/actions/variables/{name}"
+            result = self.api_request(endpoint, "-X", "PATCH", "--input", str(request))
+            if isinstance(result, subprocess.CompletedProcess) and re.search(rb"HTTP 404|Not Found", result.stderr or b""):
+                result = self.api_request(f"repos/{self.repo}/actions/variables", "-X", "POST", "--input", str(request))
         if not isinstance(result, subprocess.CompletedProcess) or result.returncode:
             raise FlowError(f"could not write Actions variable {name}")
 
@@ -237,6 +248,9 @@ class ReleaseFlow:
                 # A same-head merge must retain the open PR's binding.
                 record["pr_ci"] = previous["pr_ci"]
             rows[head] = record
+            # Keep the variable under the Actions size limit: retain the newest records only.
+            keep = sorted(rows, key=lambda key: str(rows[key].get("prepared_at", "")), reverse=True)[:PREPARED_KEEP]
+            rows = {key: rows[key] for key in rows if key in keep or key == head}
             self.write_variable(release_receipt.PREPARED_NAME, rows)
             actual = self.read_variable(release_receipt.PREPARED_NAME)
             if release_receipt.canonical_json(actual) != release_receipt.canonical_json(rows):
