@@ -28,11 +28,11 @@ from filelock import FileLock
 
 from tools.ci_platform import verify_required_cases, version_changed
 from tools.live_gate import (
-    EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest, quota_notice, read_live_quota,
+    EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest, quota_notice,
 )
 from tools import release_ci, release_classify, release_cli_capture, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
-from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, source_binding_errors, source_version
+from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, live_quota_record, source_binding_errors, source_version
 from tools.release_notes import release_notes
 
 JUNIT_NAMES = tuple(name for _, _, name in STAGES)
@@ -1077,9 +1077,8 @@ class ReleaseFlow:
             record = self.prepared(allow_g3_only=True)
             proof = record["proof"]
             verify_preparation(proof, self.head, record["base"], proof["cli_approval"], tier=record["tier"], g3=True)
-        snapshot = None if resume and self.live_checkpoint.exists() else read_live_quota(self.root, self.head)
-        if snapshot is not None:
-            quota_notice(snapshot)
+        if resume:
+            print("G3 resume rechecks quota deferrals against the checkpoint and candidate.", flush=True)
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         print(f"Running the live gate (spends provider quota). Log: {self.live_log}", flush=True)
         # Ctrl+C between Popen and the registration would leave the gate running with no owner: hold it until the
@@ -1092,13 +1091,12 @@ class ReleaseFlow:
                 interrupted.append(True)
             signal.signal(signal.SIGINT, interrupt)
         try:
-            args = [sys.executable, "-m", "tools.live_gate", "--yes", "--checkpoint", str(self.live_checkpoint)]
+            args = [sys.executable, "-m", "tools.live_gate", "--yes", "--checkpoint", str(self.live_checkpoint),
+                    "--quota-fallback"]
             if self.sharded():
                 args += ["--out", str(self.evidence_dir)]
             if resume:
                 args.append("--resume")
-            if snapshot is not None:
-                args += ["--quota-snapshot", json.dumps(snapshot, separators=(",", ":"))]
             process = self.run(args, cwd=self.root, log=self.live_log)
             if isinstance(process, subprocess.CompletedProcess):
                 raise TypeError("expected an asynchronous live-gate process")
@@ -1151,9 +1149,11 @@ class ReleaseFlow:
             raise FlowError(f"live gate exited {returncode}; see {self.live_log}")
         self.check_checkout()
         evidence = checkpoint_evidence(self.live_checkpoint, self.evidence_dir, self.live_json_dir,
-                                       self.head, self.version, self.root / RELEASE_POLICY_REL)
+                                       self.head, self.version, self.root / RELEASE_POLICY_REL, repo_root=self.root)
         if not set(JUNIT_NAMES) <= evidence.keys():
             raise FlowError("live gate did not complete all three stages")
+        if record := live_quota_record(self.evidence_dir / "g3.xml", self.head, self.root):
+            quota_notice(record)
         if self.evidence_dir != self.live_json_dir:
             for name in evidence:
                 if evidence_json_name(name, self.version):
@@ -1174,7 +1174,7 @@ class ReleaseFlow:
             if (actual := self.digest(name)) != hashes[name]:
                 raise FlowError(f"SHA-256 mismatch for {name}: expected {hashes[name]}, got {actual}")
         if errors := source_binding_errors([self.evidence_dir / name for name in JUNIT_NAMES],
-                                           self.head, self.root / RELEASE_POLICY_REL):
+                                           self.head, self.root / RELEASE_POLICY_REL, repo_root=self.root):
             raise FlowError("\n".join(errors))
         return names
 
@@ -1195,7 +1195,7 @@ class ReleaseFlow:
             raise FlowError(f"state has invalid live gate status or evidence: {state.live_status!r}")
         elif self.live_checkpoint.exists():
             checkpoint_evidence(self.live_checkpoint, self.evidence_dir, self.live_json_dir,
-                                self.head, self.version, self.root / RELEASE_POLICY_REL)
+                                self.head, self.version, self.root / RELEASE_POLICY_REL, repo_root=self.root)
         return state
 
     def validate(self, state: State, ci_first: bool, *, resume: bool = False) -> int:

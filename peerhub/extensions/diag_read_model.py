@@ -601,8 +601,6 @@ def plan_pools(report: DiagnosticReport, *,
         row: dict[str, object] = {"peer": r.peer, "pool": r.pool, "resource_pool_ref": r.ref, "left_pct": left,
                                   "resets_in_seconds": reset, "target_pct_per_hour": plan_budget(left, reset),
                                   "pace_pt": facts["pace_pt"], "forecast": facts["forecast"]}
-        if current_only:
-            row["provider_disabled"] = r.state == "ABSENT" and r.reason.startswith(DISABLED_REASON)
         step = facts["remaining_step"]
         if step is not None:
             row["remaining_step"] = step

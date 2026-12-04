@@ -26,8 +26,8 @@ from typing import Any
 from xml.etree.ElementTree import ParseError
 
 from tools.release_evidence import (
-    PROVIDER_CANARIES, RELEASE_POLICY_REL, junit_passed, live_quota_waivers, quota_number, source_binding_errors,
-    source_version,
+    G3_NODES, PROVIDER_CANARIES, RELEASE_POLICY_REL, candidate_quota_pools, g3_case_nodes, g3_stage_error,
+    junit_passed, live_quota_record, quota_number, source_binding_errors, source_version,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,41 +37,43 @@ STAGE_SELECTIONS = {"live": "live and not slow and not e2e", "slow": "slow and n
 CANARY_STAGE = ("canary", "optional public ask measurements (outside release catalog)", "canary.xml")
 EVIDENCE_DIR = ROOT / ".peerhub" / "work" / "live-gate"  # the canaries write <date>-v<version>.json here (git-ignored)
 PROVIDER_CLIS = ("agy", "claude", "codex")
-CANARY_MODULE = "tests/communication/live/test_live_canary.py"
 
 
 def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
                    rows: list[dict[str, Any]], *, unscoped_failures: dict[str, float] | None = None) -> dict[str, Any] | None:
+    from peerhub.extensions.observation_model import DISABLED_REASON
+    from peerhub.extensions.quota_windows import quota_reset_at
+
     peers: dict[str, list[dict[str, Any]]] = {}
     for peer, expected in mapped.items():
         failure_age = (unscoped_failures or {}).get(peer, float("inf"))
-        observed = [row for row in rows if row["peer"] == peer and row["pool"] in expected]
-        if {row["pool"] for row in observed} != expected or len(observed) != len(expected):
-            continue
         pools: list[dict[str, Any]] = []
-        for row in sorted(observed, key=lambda row: row["pool"]):
+        for name in sorted(expected):
+            ref = f"quota:{peer}:{name}"
+            readings = [row for row in rows if row.get("subject_ref") == peer and row.get("resource_pool_ref") == ref]
+            if len(readings) != 1:
+                break
+            row, = readings
             try:
                 age = quota_number(row.get("age_seconds"))
                 ttl = quota_number(row.get("ttl_seconds"))
-                if not (0 <= age < ttl and age < failure_age) or row.get("stale") is not False:
+                if not (0 <= age < ttl and age < failure_age):
                     break
-                health = row["health"]
-                timing = {"observed_at": read_at - age, "expires_at": read_at - age + ttl}
-                if health["state"] == "n/a" and row.get("provider_disabled") is True:
-                    pools.append({"pool": row["pool"], "state": "disabled", "effective_left_pct": None,
-                                  "resets_at": None, **timing})
+                payload = row["payload"]
+                evidence = {"pool": name, "subject_ref": peer, "resource_pool_ref": ref,
+                            "observed_at": read_at - age, "expires_at": read_at - age + ttl}
+                if row.get("state") == "ABSENT" and str(payload.get("reason", "")).startswith(DISABLED_REASON):
+                    pools.append({**evidence, "state": "disabled", "provider_disabled": True,
+                                  "remaining_fraction": None, "resets_at": None})
                     continue
-                if (quota_number(row.get("effective_left_pct")) != 0 or row.get("left_pct") is None
-                        or health["state"] not in ("blocked", "out")):
+                if row.get("state") != "MEASURED" or quota_number(payload.get("remaining_fraction")) != 0:
                     break
-                reset = min(quota_number(row.get("resets_in_seconds")),
-                            quota_number(health.get("effective_reset_in_seconds")))
-                if reset <= 0:
+                reset = quota_reset_at(row, payload, read_at)
+                if reset is None or reset <= read_at:
                     break
-            except (ValueError, OverflowError, KeyError, TypeError):
+            except (ValueError, OverflowError, KeyError, TypeError, AttributeError):
                 break
-            pools.append({"pool": row["pool"], "state": "exhausted", "effective_left_pct": 0,
-                          "resets_at": read_at + reset, **timing})
+            pools.append({**evidence, "state": "exhausted", "remaining_fraction": 0, "resets_at": reset})
         else:
             if any(pool["state"] == "exhausted" for pool in pools):
                 peers[peer] = pools
@@ -84,58 +86,44 @@ def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
 def read_live_quota(root: Path, head: str) -> dict[str, Any] | None:
     from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
     from peerhub.core.peer_kinds import ALIASES
-    from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
     from peerhub.extensions.diag_quota import read_quota_snapshot
-    from peerhub.extensions.diag_read_model import plan_observations, plan_pool_kind, plan_pools, report_number
+    from peerhub.extensions.diag_read_model import plan_observations, report_number
     from peerhub.extensions.observation_model import INCONCLUSIVE_QUOTA_STATES
 
     try:
         report = read_quota_snapshot(select_store(DEFAULT_DB_PATH, cwd=root).path)
         if report.status != "OK" or any(section.errors for section in report.sections.values()):
             return None
-        registry = known_model_pools(root)
-        mapped: dict[str, set[str]] = {}
-        incomplete: set[str] = set()
-        for profile in list_profiles(root, include_pool_source=True, include_meta=True):
-            prefix = str(profile["profile"]).partition(".")[0]
-            peer = ALIASES.get(prefix, prefix)
-            if peer in PROVIDER_CANARIES:
-                refs, _ = profile_pool_mapping(profile["fields"], registry)
-                if not refs:
-                    incomplete.add(peer)
-                mapped.setdefault(peer, set()).update(ref.rsplit(":", 1)[-1] for ref in refs)
-        rows = [{**row, "peer": plan_pool_kind(row)} for _, row, _ in plan_pools(report, current_only=True)]
-        items = plan_observations(report, current_only=True)
-        subject_kinds: dict[str, set[str]] = {}
-        for item in items:
-            if item.get("resource_pool_ref") and isinstance(subject := item.get("subject_ref"), str):
-                kind = plan_pool_kind({"peer": subject, "resource_pool_ref": item["resource_pool_ref"]})
-                subject_kinds.setdefault(subject, set()).add(kind)
+        mapped = candidate_quota_pools(root)
+        items = [dict(item) for item in plan_observations(report, current_only=True)]
         failures: dict[str, float] = {}
         for item in items:
-            if item.get("resource_pool_ref") is None and item.get("state") in INCONCLUSIVE_QUOTA_STATES:
+            if item.get("resource_pool_ref") is None and item.get("state") in (*INCONCLUSIVE_QUOTA_STATES, "UNAVAILABLE"):
                 subject = str(item.get("subject_ref"))
                 age = report_number(item.get("age_seconds"))
-                kinds = {ALIASES.get(subject, subject)} | subject_kinds.get(subject, set())
-                for peer in kinds & mapped.keys():
-                    failures[peer] = min(failures.get(peer, float("inf")), age if age is not None else 0)
+                peer = ALIASES.get(subject, subject)
+                failures[peer] = min(failures.get(peer, float("inf")), age if age is not None else 0)
     except (OSError, ValueError, sqlite3.Error):
         return None
-    complete = {peer: pools for peer, pools in mapped.items() if peer not in incomplete}
-    return quota_snapshot(head, report.read_at, complete, rows, unscoped_failures=failures)
+    return quota_snapshot(head, report.read_at, mapped, items, unscoped_failures=failures)
 
 
-def canary_deselections(snapshot: dict[str, Any] | None) -> list[str]:
-    return [arg for peer in (snapshot["peers"] if snapshot else ())
-            for arg in ("--deselect", f"{CANARY_MODULE}::{PROVIDER_CANARIES[peer][1]}")]
+def canary_deselections(snapshot: dict[str, Any] | None, report: str = "g3.xml") -> list[str]:
+    if snapshot is None:
+        return []
+    return [arg for case in sorted(g3_case_nodes(report, set(snapshot["peers"]), selected=False))
+            for arg in ("--deselect", case)]
 
 
-def quota_notice(snapshot: dict[str, Any]) -> None:
+def quota_notice(snapshot: dict[str, Any], *, resumed: bool = False) -> None:
     for peer, pools in snapshot["peers"].items():
         reset = datetime.fromtimestamp(max(pool["resets_at"] for pool in pools if pool["state"] == "exhausted"),
                                        timezone.utc).isoformat()
-        print(f"G3 skipped {PROVIDER_CANARIES[peer][1]} due to exhausted quota. "
-              f"Rerun this canary after the reset at {reset}.", flush=True)
+        for report in G3_NODES:
+            for node in sorted(g3_case_nodes(report, {peer}, selected=False)):
+                status = "retains quota deferral for" if resumed else "skipped"
+                print(f"G3 {status} {node.split('::', 1)[1]} due to exhausted quota. "
+                      f"Rerun this case after the reset at {reset}.", flush=True)
 
 
 def evidence_json_name(name: str, version: str) -> bool:
@@ -147,7 +135,7 @@ def file_digest(path: Path) -> str:
 
 
 def checkpoint_evidence(checkpoint: Path, out: Path, evidence_dir: Path, commit: str, version: str,
-                        policy: Path) -> dict[str, str]:
+                        policy: Path, *, repo_root: Path = ROOT) -> dict[str, str]:
     if not checkpoint.exists():
         return {}
     saved = json.loads(checkpoint.read_text(encoding="utf-8"))
@@ -162,7 +150,7 @@ def checkpoint_evidence(checkpoint: Path, out: Path, evidence_dir: Path, commit:
     for path in (*reports, evidence_dir / json_names[0]):
         if not path.is_file() or file_digest(path) != hashes[path.name]:
             raise ValueError(f"live checkpoint SHA-256 mismatch for {path.name}")
-    if errors := source_binding_errors(reports, commit, policy):
+    if errors := source_binding_errors(reports, commit, policy, repo_root=repo_root):
         raise ValueError("\n".join(errors))
     for report in reports:
         if not junit_passed(report):
@@ -196,12 +184,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=EVIDENCE_DIR, help="JUnit output directory")
     ap.add_argument("--checkpoint", type=Path, help="record hashes of completed full-gate stages for release_flow")
     ap.add_argument("--resume", action="store_true", help="reuse verified stages from --checkpoint")
-    ap.add_argument("--quota-snapshot", help=argparse.SUPPRESS)
+    ap.add_argument("--quota-fallback", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.peer and args.only not in ("live", "canary"):
         ap.error("--peer requires --only live or --only canary (partial evidence is not a complete release gate)")
-    if args.quota_snapshot is not None and not args.checkpoint:
-        ap.error("--quota-snapshot requires --checkpoint")
+    if args.quota_fallback and not args.checkpoint:
+        ap.error("--quota-fallback requires --checkpoint")
     if (args.checkpoint and args.only) or (args.resume and not args.checkpoint):
         ap.error("--checkpoint applies to the full gate and --resume requires --checkpoint")
     if os.environ.get("CI"):
@@ -221,10 +209,6 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     try:
-        if args.quota_snapshot is not None:
-            args.quota_snapshot = json.loads(args.quota_snapshot)
-            if not isinstance(args.quota_snapshot, dict) or not args.quota_snapshot:
-                raise ValueError("--quota-snapshot requires a nonempty JSON object")
         return run_stages(args, commit)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ParseError) as exc:
         print(f"live gate stopped: {exc}", file=sys.stderr)
@@ -236,6 +220,7 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
 
     args.out.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PEERHUB_LIVE": "1"}
+    env.pop("PEERHUB_LIVE_DEFERRED_PROVIDERS", None)
     hashes: dict[str, str] = {}
     before_json: dict[str, str] = {}
     version = ""
@@ -249,6 +234,17 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
             args.checkpoint.unlink(missing_ok=True)
         before_json = {p.name: file_digest(p) for p in EVIDENCE_DIR.glob(f"*-v{version}.json")
                        if p.is_file() and evidence_json_name(p.name, version)}
+    snapshot = None
+    if "g3.xml" in hashes:
+        snapshot = live_quota_record(args.out / "g3.xml", commit, ROOT)
+        if snapshot is None:
+            print("G3 resume reuses the runtime report without quota deferral.", flush=True)
+    elif args.quota_fallback:
+        snapshot = read_live_quota(ROOT, commit)
+    if snapshot is not None:
+        quota_notice(snapshot, resumed="g3.xml" in hashes)
+        env["PEERHUB_LIVE_DEFERRED_PROVIDERS"] = ",".join(sorted(snapshot["peers"]))
+        env["PEERHUB_LIVE_EVIDENCE_DIR"] = str(EVIDENCE_DIR)
     worst = 0
     stages = (CANARY_STAGE,) if args.only == "canary" else STAGES
     stages = tuple(stage for stage in stages if (not args.only or args.only == stage[0]) and stage[2] not in hashes)
@@ -260,19 +256,21 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
             selection = f"({selection}) and {args.peer}"
         print(f"== {label} (-m {selection})", flush=True)
         junit = args.out / name
-        snapshot = args.quota_snapshot if marker == "live" else None
         code = subprocess.call([sys.executable, "-u", "-m", "pytest", "-q", "-m", selection, f"--junitxml={junit}",
-                                *canary_deselections(snapshot),
+                                *canary_deselections(snapshot, name),
                                 "tests/communication/live"], cwd=ROOT, env=env)
         worst = worst or code
         if marker != "canary" and junit.is_file():
-            quota_metadata = {"quota_snapshot": snapshot} if snapshot is not None else {}
+            quota_metadata = {"quota_snapshot": snapshot} if marker == "live" and snapshot is not None else {}
             stamp_junit(junit, commit=commit, gate="G3", **quota_metadata)
         if code:
             break
         if args.checkpoint:
             if snapshot is not None:
-                live_quota_waivers(junit, commit)
+                if marker == "live":
+                    live_quota_record(junit, commit, ROOT)
+                elif error := g3_stage_error(junit, set(snapshot["peers"])):
+                    raise ValueError(error)
             if not junit_passed(junit):
                 raise ValueError(f"{name} did not pass all live tests")
             if marker == STAGES[0][0]:
