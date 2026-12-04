@@ -357,6 +357,16 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
             raise ValueError("live quota snapshot needs one complete capture per deferred account")
         if mapped[peer] != sorted(names) or not exhausted:
             raise ValueError("live quota snapshot needs all mapped pools and at least one exhausted pool per deferred peer")
+        attestation = doc.get("owner_attestation")
+        if (not isinstance(attestation, dict) or attestation.get("owner_ack_ag_exhausted") is not True
+                or attestation.get("quota_capture_id") != next(iter(captures))):
+            raise ValueError("live quota snapshot needs owner attestation for the ag capture")
+        try:
+            attested_at = quota_number(attestation.get("attested_at"))
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("live quota owner attestation needs a finite timestamp") from exc
+        if not read_at <= attested_at <= stamped_at:
+            raise ValueError("live quota owner attestation timestamp must be between the quota read and report stamp")
     if error := g3_stage_error(path, set(peers)):
         raise ValueError(error)
     return doc
@@ -429,7 +439,8 @@ def assess_evidence(junit_paths: list[Path], cand: dict, ttl: int, skew: int, no
     return out
 
 
-def source_binding_errors(paths: list[Path], commit: str, policy: Path | None, *, repo_root: Path = ROOT) -> list[str]:
+def source_binding_errors(paths: list[Path], commit: str, policy: Path | None, *, repo_root: Path = ROOT,
+                          allow_g3_prefix: bool = False) -> list[str]:
     bindings = assess_evidence(paths, candidate_fields(commit=commit, package_sha256=[]),
                                *load_release_policy(policy), _now(), repo_root=repo_root)
     errors = [f"{b['file']}: {b['status']} ({b['scope']}): {b['reason']}"
@@ -438,7 +449,8 @@ def source_binding_errors(paths: list[Path], commit: str, policy: Path | None, *
         return errors
     runtime = next((path for path in paths if path.name == "g3.xml"), None)
     record = live_quota_record(runtime, commit, repo_root) if runtime is not None else None
-    return quota_stage_errors(paths, set(record["peers"]) if record else set(), require_all=record is not None)
+    return quota_stage_errors(paths, set(record["peers"]) if record else set(),
+                              require_all=record is not None and not allow_g3_prefix)
 
 
 def junit_passed(path: Path, *, allow_skips: bool = False,

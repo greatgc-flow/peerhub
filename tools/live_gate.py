@@ -192,7 +192,7 @@ def checkpoint_evidence(checkpoint: Path, out: Path, evidence_dir: Path, commit:
     for path in (*reports, evidence_dir / json_names[0]):
         if not path.is_file() or file_digest(path) != hashes[path.name]:
             raise ValueError(f"live checkpoint SHA-256 mismatch for {path.name}")
-    if errors := source_binding_errors(reports, commit, policy, repo_root=repo_root):
+    if errors := source_binding_errors(reports, commit, policy, repo_root=repo_root, allow_g3_prefix=True):
         raise ValueError("\n".join(errors))
     for report in reports:
         if not junit_passed(report):
@@ -226,12 +226,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=EVIDENCE_DIR, help="JUnit output directory")
     ap.add_argument("--checkpoint", type=Path, help="record hashes of completed full-gate stages for release_flow")
     ap.add_argument("--resume", action="store_true", help="reuse verified stages from --checkpoint")
-    ap.add_argument("--quota-fallback", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--owner-ack-ag-exhausted", action="store_true",
+                    help="attest that the ag quota capture applies to the exhausted ag login used by this gate")
     args = ap.parse_args(argv)
     if args.peer and args.only not in ("live", "canary"):
         ap.error("--peer requires --only live or --only canary (partial evidence is not a complete release gate)")
-    if args.quota_fallback and not args.checkpoint:
-        ap.error("--quota-fallback requires --checkpoint")
+    if args.owner_ack_ag_exhausted and not args.checkpoint:
+        ap.error("--owner-ack-ag-exhausted requires --checkpoint")
     if (args.checkpoint and args.only) or (args.resume and not args.checkpoint):
         ap.error("--checkpoint applies to the full gate and --resume requires --checkpoint")
     if os.environ.get("CI"):
@@ -280,8 +281,20 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
     snapshot = None
     if "g3.xml" in hashes:
         snapshot = live_quota_record(args.out / "g3.xml", commit, ROOT)
-    elif args.quota_fallback:
+        if snapshot is not None and not args.owner_ack_ag_exhausted:
+            print("Rerunning G3 with all providers because this invocation omitted --owner-ack-ag-exhausted.",
+                  flush=True)
+            args.checkpoint.unlink()
+            hashes.clear()
+            snapshot = None
+    elif args.owner_ack_ag_exhausted:
         snapshot = read_live_quota(ROOT, commit)
+        if snapshot is not None:
+            snapshot = {**snapshot, "owner_attestation": {
+                "owner_ack_ag_exhausted": True,
+                "quota_capture_id": snapshot["peers"]["ag"][0]["quota_capture_id"],
+                "attested_at": datetime.now(timezone.utc).timestamp(),
+            }}
     if snapshot is not None:
         quota_notice(snapshot, resumed="g3.xml" in hashes)
         env["PEERHUB_LIVE_DEFERRED_PROVIDERS"] = ",".join(sorted(snapshot["peers"]))

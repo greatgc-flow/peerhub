@@ -208,8 +208,9 @@ a fix needs a hotfix release.
    candidate CI on the exact release SHA. Use `--resume` after an interruption
    while the evidence is current. On a post-merge cut, gather evidence on the
    resulting `main` SHA.
-   When ag quota is exhausted, the flow may defer only ag live nodes, from a
-   fresh successful ag `/usage` capture; every other provider's tests still run.
+   When ag quota is exhausted, pass `--owner-ack-ag-exhausted` on run or resume
+   to attest that the fresh successful ag `/usage` capture applies to the login
+   used by G3. Only ag live nodes may be deferred.
    Rerun each named deferred case after the reset the flow prints
    (R-release-live-quota-fallback).
 5. **Publish.** Verify the PyPI Trusted Publisher matches the repository,
