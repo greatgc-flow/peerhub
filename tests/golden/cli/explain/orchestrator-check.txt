@@ -10,5 +10,5 @@ orchestrator-check: Orchestrator self-check: environment, permissions and token 
        - Handoff: carry forward the task, grants, relevant commit and receipt IDs, and unresolved effects.
        - Permissions: peerhub diag permissions checks peers.
        - Briefs: name role, grant, legal tools, symbols and ranges, tests and reply format. For writable asks use one --expect-paths per glob. Choose a class from peerhub ask --help. Keep stdout and stderr apart.
-       - Sessions and quota: read peerhub diag --plan before launch. Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
+       - Sessions and quota: Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
   Issue: owner request <DATE>; #574

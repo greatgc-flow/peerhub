@@ -55,7 +55,7 @@ peerhub --db .peerhub/core.db ask <peer> "Reply OK" --profile <profile> --stream
 
 The reply prints on stdout with a receipt line; use a new `--request-id` for every ask and a new `--stream` for every new task.
 
-- AI agents read `peerhub guide` once and `peerhub diag --plan` before each launch. See [guide and explain](docs/commands.md#guide-and-explain) for lesson lookup.
+- AI agents use `peerhub guide` and `peerhub diag --plan` as described in [session setup](docs/collaboration.md#before-the-first-ask). See [guide and explain](docs/commands.md#guide-and-explain) for lesson lookup.
 - Shared stores: follow `peerhub explain caller-ownership` to export a unique `PEERHUB_OWNER` per lead session, a readable `PEERHUB_LEAD` and batch lane identifiers.
 - People use `peerhub monitor --snapshot` to read once or `peerhub monitor` for a live TTY watch with probes.
 - Something wrong: `peerhub explain report-issues` lists what to include before filing an issue.
@@ -104,7 +104,7 @@ peerhub ask <peer> "Summarize this repository" --stream review --request-id revi
 peerhub observation refresh --peers <peer>
 peerhub observation refresh --peers <peer> --system-dir D:\tools\portable  # explicit provider installation directory
 
-# AI agents read the plan each turn and before launch.
+# Read stored quota and load for the current session.
 peerhub diag --plan
 
 # Read committed observations without probing or writing.

@@ -27,7 +27,7 @@
 ## Develop and maintain
 
 - [Contributing](../CONTRIBUTING.md) covers development setup, testing, release gates, and issue reporting.
-- [Release workflow](release-workflow.md) defines the target tracks, tiers, and stages from a change to PyPI.
+- [Release checklist](../CONTRIBUTING.md#releasing) covers classification, verification and publication.
 - [What to update together](co-change.md) maps each kind of change to the docs, settings, requirements and checks it touches.
 - [Project status](STATUS.md) tracks current work and deferred items.
 - [Changelog](../CHANGELOG.md) records changes by release.
