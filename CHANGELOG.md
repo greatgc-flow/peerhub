@@ -10,8 +10,6 @@ they do not claim new validation or publication evidence.
 
 - Require green `ci-pass` on the preceding main push before running docs-only CI on main (#612).
 - Verify Publish's artifact-ID download and pattern fallback in the release DAG test (#612).
-- Keep quotas at the top of monitor and show lead and session context meters, observed growth, retained turns, and read-only actor detail with `monitor inspect-efficiency` (#557).
-- Preserve the monitor session sample on older stores and use the same lead reader for snapshots and watch (#608).
 - Use focused local tests and hosted full-suite and Pyright evidence for release preparation.
 - Verify documented release commands and remove quota guidance tests' dependency on parent workspace instructions.
 - Route prose-only main pushes through documentation checks with changed-link validation and the required `ci-pass` result.

@@ -1404,3 +1404,25 @@ def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
                                           expected_receipt_sha256=good_digest, receipt_out=verified_path)
     assert not verified_path.exists()
 
+
+
+def test_local_candidate_verifier_returns_report_digests_on_success(tmp_path, monkeypatch):
+    head, run_id = "a" * 40, 42
+    attempts = {f"candidate-merge ({os_name}, {py})": 1 for os_name, py in release_ci.CELLS}
+    ci_dir = tmp_path / "ci-junit"
+    _write_matrix_reports(ci_dir, head=head, run_id=run_id, attempts=attempts, omit_case=None)
+    monkeypatch.setattr(ev, "catalogs", lambda path: ([], set(), {}))
+    flow = release_flow.ReleaseFlow("0.30.5", REPO, release_flow.run, lambda _: None)
+    flow.head = head
+    flow.state_path = tmp_path / "state.json"
+
+    def download(*args):
+        for src, dest in zip(release_ci.matrix_junit_paths(ci_dir),
+                             release_ci.matrix_junit_paths(Path(args[-1])), strict=True):
+            dest.parent.mkdir()
+            dest.write_bytes(src.read_bytes())
+        return subprocess.CompletedProcess(args, 0, b"")
+
+    monkeypatch.setattr(flow, "gh", download)
+    digests = flow.verify_ci_reports(run_id, attempts=attempts)
+    assert digests and all(len(value) == 64 for value in digests.values())
