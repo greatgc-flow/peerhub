@@ -6,6 +6,10 @@ PeerHub remains on 0.x; breaking changes are called out explicitly.
 Historical entries are reconstructed from Git tags, commit subjects and PR titles;
 they do not claim new validation or publication evidence.
 
+## [Unreleased]
+
+- Shorten lane instructions and keep review, release, and development procedures in their owning docs.
+
 ## [0.30.5] - 2026-12-03
 
 - Release path (#562): a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`).

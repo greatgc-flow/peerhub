@@ -12,13 +12,17 @@ Each is optional. Adopt the ones whose cost you can see paying back. `peerhub ex
    only the stale pool that would change your decision.
 3. After an upgrade, `peerhub explain lessons --since <old version>` lists only the lessons that changed.
 
+Use `PEERHUB_DB` to select the shared store. Export a unique `PEERHUB_OWNER` and a readable `PEERHUB_LEAD` for each lead session.
+Use `PEERHUB_BATCH_ID` and `PEERHUB_BATCH_TASK` for batch lanes. See `peerhub explain caller-ownership`.
+
 ## Briefs that cost little
 
 - **Standing rules once, role rules per file.** Keep a short list of rules every AI follows in one entry file. Put the
   rules for one role (implementer, reviewer, integrator) in that role's own file, so a brief does not repeat them.
 - **Brief = role + task.** Keep the task's title, acceptance criteria, inputs and owned files in a task record. The
   brief names the role and the task id, and the peer loads its role file, the current state and a bounded slice of
-  the record itself (a few KB). Never paste history or ledgers into a brief.
+  the record itself (a few KB). Use current command output for facts and list every file an ag lane may need.
+  Never paste history or ledgers into a brief.
 - **Sync before work, by tier.** Before a writable lane works, it restates the state and the goal with sources and
   asks what is unclear (see [sync](#sync-before-work)). Short read-only work pays only a few lines. A lane that
   misunderstood the task costs more than the sync.
@@ -70,8 +74,7 @@ The design seat may check its own result for conformance to the design by resumi
 but that check never replaces the independent review.
 
 Top-tier seats are opt-in. When the usual tier falls short on hard analysis, design or review, use at most one
-top-tier seat within that stage. For a release, the two stage reviews of the change must average at least 80 and
-find no functional defects. [Release requirements](../CONTRIBUTING.md#release-lessons)
+top-tier seat within that stage. Escalation belongs within those stages. See the [release bar](../CONTRIBUTING.md#release-lessons).
 
 Check eligible profile cards for task fit. Use `profile stats --class` to compare the cost of deeper effort on similar work.
 Mark a reply when you discard it as unusable. An unused but sound reply is not marked. Use the receipt's
@@ -176,12 +179,33 @@ can be read half-written or after the part it affects.
 - Each vote is AGREE or OBJECT on that hash. It carries its findings and one negative test: an input that would break
   the item, and whether it fails safely.
 - Tag every finding at round 1. SAFETY means it can attach a wrong fact, hide a real defect or write outside scope;
-  everything else is EDGE. Only SAFETY blocks. Fix it once and send the objecting reviewer one confirmation with the
+  wasting substantial quota is also SAFETY. Everything else is EDGE. Only SAFETY blocks.
+  Fix it once and send the objecting reviewer one confirmation with the
   self-contained diff. EDGE findings become follow-up tasks.
+- Give a fix guide for every finding and worthwhile improvement. Name the change, file and function, regression test,
+  and sibling paths where the same defect could occur.
 - After a second SAFETY objection on the same mechanism, change the approach instead of patching it again. For
   example, move a fact parsed from free text into a structured field.
 - State the expected token cost of a review in the brief, and stop to report at twice the estimate.
 - Owner decisions are never put to a vote. An interpretation without the owner's words is asked, never applied.
+
+### Cross-checking a change
+
+Pick two model families by policy, freshness, task fit and PACE. Favor seats that did not review the previous round.
+Freeze the reviewed commit range, PR head or candidate in a detached review worktree. Put the diff in a scratch
+folder inside that checkout. List fixtures and goldens by path to keep bulky data out of the review packet.
+
+Use the [brief card](#sync-before-work) with read-only scope, commit IDs, citations to file lines and governing
+requirements, a probe and the file list. For a scoring review, ask for `SCORE: n/100`, SAFETY/EDGE findings and a
+short, non-overlapping list of other worthwhile improvements with fix guides. Keep the reply under 10 KB.
+
+Use a fresh output basename for each launch. Chain dependent asks when the scripts are available and read compact
+receipts first. The chain spec supports `ask PEER PROFILE WORKSPACE STREAM BRIEF OUT [flags]` and
+`if-score-below N then ask ...`. Open saved reply text for targeted verification. Resume the implementer's existing
+stream with the same binding for fixes. If the [release bar](../CONTRIBUTING.md#release-lessons) is missed, fix the
+findings and re-review changed surfaces with fresh seats. Verify each SAFETY claim in source, explain any
+reclassification, and prioritize findings both reviewers share. Score-based chaining still needs this triage because
+functional defects can block at any score.
 
 ## Picking profiles
 

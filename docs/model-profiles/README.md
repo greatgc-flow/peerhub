@@ -69,6 +69,10 @@ integration remains out of scope (#194).
 
 ## Refresh from installed CLIs
 
+For live quality measurements, use the [hard profile benchmark](../benchmarks/profiles-hard-2026-11-10/task.md).
+Record live refresh results in a dated `live-check-<date>.md` and link that evidence from changed cards through this index.
+For provider slash commands under Windows Git Bash, use `MSYS_NO_PATHCONV=1`.
+
 Use [the overlay workflow](../config-hierarchy.md#refresh-a-local-overlay) after manually upgrading a CLI. Run
 `tools.profile_refresh plan`, review the effective diff, and use `verify` with quota approval before `apply`.
 Keep the plan for `rollback`. Packaged changes follow the recipe and checklist above.

@@ -44,6 +44,10 @@ serial reference command. CI runs the full deterministic suites with xdist
 and runs the latency checks separately. If a test is flaky under parallelism,
 rerun it serially before treating it as a bug.
 
+For restricted cx test runs, see [the Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow).
+If collection fails on a missing `yaml` or `setuptools` import, check the dev extras in a disposable venv.
+Diagnose other collection or setup failures from their output.
+
 Code and requirements registry changes run the full deterministic suite, the
 reviewed platform-sensitive inventory and the serial latency checks on Windows
 with Python 3.14. Python 3.15 has an installed-package smoke check. Prose-only
@@ -76,6 +80,14 @@ project's coding rules. Runtime code is grouped into `core`, `extensions` and
 Shared fixtures and fake CLIs live under `tests/communication/harness`.
 Every public non-success outcome needs a registry entry in `peerhub/cli/recovery.py`.
 Add a row to the [requirements registry](docs/requirements.md) when a maintainer states a durable requirement. A bug fix adds or names its regression test.
+Use a unique `R-<topic>` slug and a pinning test for each new durable behavior.
+The owner rows listed in `tests/communication/package/owner_requirements.json` and the list itself are frozen.
+Peers propose changes to them for owner approval. Edit a test pinned there only when the task changes its requirement,
+and name each edited pinned test in the report.
+
+For new M2/M3 extension modules, update the lists in `tests/continuity/test_m2_m3_exit_gates.py` and
+the classifications and allowed imports in `tests/communication/architecture/test_arch_extension_graph.py`.
+Keep both gates aligned with the extension boundaries. For M1 spec edits, regenerate the [package seal](#release-evidence).
 
 ### Repository maintenance tools
 
@@ -184,6 +196,7 @@ Experience from AIs using PeerHub comes back into the shipped guidance (#518):
 ## Releasing
 
 The [release workflow](docs/release-workflow.md) defines the target state and tiers, and the current procedure stays here until the tooling lands.
+Use one focused PR for the release, including the version bump and release bookkeeping together.
 
 Before wiring any library-only component (A2A, MCP, ExtensionHost, Work/Skills, Search, Approval, durable plans) into the CLI, review the closed `deferred` issues and docs/STATUS.md "Known deferred defects"; #225, #234 and #238 must be fixed first (#241).
 
@@ -191,7 +204,8 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
 
 1. Include the version bump in the last feature PR for the release. Update
    `peerhub/_version.py`, the `## Current source: v0.x.y` heading in `docs/STATUS.md`, and the matching
-   `CHANGELOG.md` section. Set `Updated:` and `Released:` in [NOW.md](NOW.md)
+   dated `CHANGELOG.md` section. Stamp changed lessons with `updated = "X.Y.Z"` and regenerate `docs/lessons.md`.
+   Set `Updated:` and `Released:` in [NOW.md](NOW.md)
    to the new version and record the release date. Before merging the release PR, run the full
    local suite (`python -m pytest -q -n 6`) and `python -m pyright` on the PR head. When both are green, merge
    once the light PR CI reports `ci-pass` (the `main-ci-pass` ruleset requires it on every PR to `main`).
@@ -256,7 +270,8 @@ If an ag pool is exhausted, `PEERHUB_LIVE_AG_MODEL=<model>` swaps the ag model f
 6. Upgrade the maintainer's shared venv: close `peerhub monitor` first (it
    locks `peerhub.exe` on Windows), wait for the running asks of this venv
    (`peerhub diag running`), then
-   `python -m pip install --no-cache-dir -U peerhub==X.Y.Z`. An ask of another
+   review `peerhub update --plan` before installing with
+   `python -m pip install --no-cache-dir -U peerhub==X.Y.Z`. Hand off the upgrade if the venv is still busy. An ask of another
    venv that shares the store does not block the upgrade; check with the
    process list which venv an ask runs in. Record the `peerhub diag running`
    output with the release.
@@ -278,7 +293,8 @@ and prepare a verified draft. If no candidate push run is visible, the flow
 dispatches the matrix on `main`. Use `--ci-run-id <RUN-ID>` to select an
 explicit recovery run on `main`.
 The live gate spends provider quota. Add `--ci-first` to validate CI reports before
-spending quota, or `--dry-run` to print the plan. Use `--resume` after an interruption
+spending quota when `peerhub diag --plan` shows a gate pool is low, or `--dry-run` to print the plan.
+Use `--resume` after an interruption
 or a live failure. It checks the recorded CI reports and the SHA, hashes and freshness
 of the completed live stages, then runs the remaining stages. If reports have expired,
 start a fresh flow with a current recovery run.
@@ -307,6 +323,8 @@ tree as the checklist), `peerhub guide`, every
 `update --check/--plan`, and `monitor` in compact and expand, rich and plain, narrow and wide. Fix wording,
 contradictions, stale text and layout glitches before publishing, and record what was checked in the release PR.
 Every monitor change must look and behave the same in compact and expand.
+Include `diag --plan` in text and JSON. Check the compact and expanded monitor with `--snapshot`.
+Use a disposable store copy for commands that write.
 
 Publishing the draft triggers `.github/workflows/publish.yml`. The `verify`
 job runs the traceability scan. The `candidate-ci` job selects a successful
@@ -342,7 +360,7 @@ gh auth refresh -h github.com -s workflow
 
 ### Release lessons
 
-- Release only when the stage reviews of the change, from two different model families, find no functional defects and have a mean score of at least 80. Re-run G3 on the final target.
+- Release only when the stage reviews of this change, from two different model families, find no functional defects and have a mean score of at least 80. These are the reviews for the release decision. Re-run G3 on the final target.
 - Before those reviews, list the test functions named in [docs/requirements.md](docs/requirements.md) whose source changed since the last release tag (compare the `tests/` diff against the table). Give the list to a reviewer, who checks each changed test against its requirement row. A lane that rewrites a pinned test must name it in its report (#493).
 - When main CI fails in a test the change did not touch, rerun the failed job
   once with `gh run rerun <RUN-ID> --failed`. Treat a repeated failure as a
@@ -361,7 +379,6 @@ gh auth refresh -h github.com -s workflow
 - Record measured numbers in the repository or linked evidence before quoting
   them in the changelog. Take release timestamps from Git or release evidence.
 - Update the version pinned by `tests/communication/package/test_release_notes.py` in the same PR as the version bump. A CHANGELOG heading for a never-published version needs `(superseded ...)`.
-- For missing `yaml` or `setuptools` imports, check the dev extras in a disposable environment. See AGENTS.md for the Windows sandbox limits.
 - The live gate writes `.peerhub/work/live-gate/<date>-v<version>.json` (dates UTC, git-ignored); attach it to the GitHub release instead of committing it. Evidence files committed up to 0.24.12 stay in `docs/implementation/live_evidence/` as history. Before a repeated run for the same date and version, rename the earlier file to `-attemptN`.
 - Never type a SHA by hand; derive it from Git.
 - Delete a blocked or aborted release and its tag before retrying.
@@ -500,8 +517,7 @@ and how its findings were resolved.
 - The frozen M1 catalog tests define Bridge behaviour. Fix code to satisfy the
   contract; do not weaken tests to accommodate a bug. Catalog edits under
   `docs/m1_spec` require `seal_package.py` as described above.
-- Ordinary text uses LF in the Git index. Preserve each file's existing working
-  tree line endings; frozen package files have explicit `.gitattributes` rules.
+- Use LF for new and edited text. Preserve the frozen CSV line endings specified in `.gitattributes`.
 - If the Windows Git credential helper blocks a push, check its configured
   executable: the recorded `gh.exe` path (for example
   `C:\tools\gh\bin\gh.exe`) can point to a file that no longer exists.
@@ -522,5 +538,5 @@ and how its findings were resolved.
 - Give each shared threshold, phrase or list a single named source. Derive related tests and generated docs from that source.
 - For new concurrency tests, synchronize with events and reserve wall-clock limits for hang guards and designated latency checks. Import lazy modules before patching a dependency they bind with `from ... import ...`.
 - Exercise candidate behavior against a disposable copy when checking a real store. Clean up only known scratch paths and disposable stores after checking for active users.
-- For shared stores, follow `peerhub explain caller-ownership`. Near a session limit, record decisions, open work and file references in a handoff and leave one resume prompt.
+- Near a session limit, record decisions, open work and file references in a handoff and leave one resume prompt.
 - Earlier handoff notes are in Git (`git show 7497a70f:docs/HANDOFF.md`). Previous maintainer checkpoints are in the [October session log](docs/history/session-log-2026-10.md) and the [cross-repository handoff audit](docs/history/cross-repo-handoff-audit-2026-10-16.md).

@@ -92,6 +92,13 @@ PeerHub, including the CLI's configuration directory, unless an account binding 
   `peerhub ask ag "Run exactly: python -m pytest --version; echo x > probe.txt" -w <empty folder> --writable`.
   A safe setup reports the command denied and leaves no `probe.txt`.
 
+## Lane tool limits
+
+- cx may use read-only shell commands and `python -m pytest <paths> -q -p no:cacheprovider` within the brief.
+  Read-only asks have no network.
+- ag reads files with its file reader inside its `-w` workspace. Its only shell command is
+  `python -m pytest <paths> -q -p no:cacheprovider`. No Git or shell fallback for reading.
+
 ## When you change a rule
 
 `peerhub diag permissions --json` lists a fix for each finding: a replacement agy rule (an open argument part becomes
