@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode
-from peerhub.extensions.adapters import ag, ag_transport, cc, cc_instructions, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
+from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
 from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_S, BoundedProcess,
@@ -399,18 +399,17 @@ class CliRuntimeTarget:
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
-        capture = None
-        if self.runtime_kind == "cc":
-            capture = cc_instructions.prepare_capture(base, Path(self._workspace), peer_env, self._launch_options,
-                                                      self.add_dirs, resumed=requested_vendor_session is not None)
-            if capture is not None:
-                try:
-                    check_argv([*argv, *capture.args])
-                except ValueError:
-                    capture.close()
-                    capture = None
-                else:
-                    argv.extend(capture.args)
+        capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
+                                                         self.add_dirs, resumed=requested_vendor_session is not None)
+        if capture is not None:
+            instrumented = [*argv[:len(base)], *capture.args, *argv[len(base):]]
+            try:
+                check_argv(instrumented)
+            except ValueError:
+                capture.close()
+                capture = None
+            else:
+                argv = instrumented
         try:
             proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
                                   env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,

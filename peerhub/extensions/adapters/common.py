@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, cast
+from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, Protocol, cast
 
 from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
@@ -96,6 +96,13 @@ def executable_not_found(binary: str) -> str:
     """The message for a tool that is not on PATH. It names the next step and keeps the text `executable not found`:
     `peerhub.extensions.recovery_classification` classifies a launch failure by it."""
     return f"{binary} executable not found: install it and sign in {SETUP_HINT}"
+
+
+class InstructionCapture(Protocol):
+    @property
+    def args(self) -> list[str]: ...
+    def close(self) -> None: ...
+    def finish(self, session: str | None) -> None: ...
 
 
 class ProviderSpec:
@@ -198,6 +205,11 @@ class ProviderSpec:
     def exit_excerpt_source(self, res: ProcessResult) -> bytes:
         """Raw output for a nonzero exit. The caller redacts and bounds the excerpt."""
         return res.stderr or res.stdout
+
+    def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
+                                    options: frozenset[str], add_dirs: tuple[str, ...],
+                                    *, resumed: bool) -> InstructionCapture | None:
+        return None
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),

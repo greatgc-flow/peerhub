@@ -29,7 +29,7 @@ def _scope(base: list[str], cwd: Path, env: Mapping[str, str], options: frozense
     home, root = cache.user_home(env), cache.worktree_root(cwd)
     config = cache.normalized(Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude"))
     settings = [sorted(options & _DISCOVERY_OPTIONS), add_dirs, "resume" if resumed else "fresh"]
-    location = cache.cache_path("cc", identity, cwd, root, home, config, env, settings)
+    location = cache.cache_path("cc", identity, cwd, root, home, config, env, settings, discovery_prefixes=("CLAUDE_",))
     watched = [config / name for name in ("CLAUDE.md", "settings.json", "settings.local.json", ".credentials.json")]
     watched.extend((home / ".claude.json", home / ".claude" / "CLAUDE.md"))
     folders = dict.fromkeys((cwd, *cwd.parents, *map(Path, add_dirs)))

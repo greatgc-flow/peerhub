@@ -9,6 +9,7 @@ they do not claim new validation or publication evidence.
 ## [Unreleased]
 
 - Show startup instruction-file evidence and cross-peer differences in `diag`, with exact Codex paths, partial Claude hook evidence and unverified Antigravity candidates.
+- Preserve Claude's normal argument order around instruction hook settings and verify the instruction options against the CLI contract.
 
 ## [0.30.5] - 2026-12-03
 

@@ -68,12 +68,17 @@ def test_dashboard_includes_instruction_section_in_json_and_text(monkeypatch, ca
         evidence("cc", [CLAUDE]), evidence("cx", [AGENTS]), evidence("ag", [], confidence="unverified"),
     ))
     monkeypatch.setattr(diag, "collect_instruction_report", lambda cwd, **kwargs: report)
-    monkeypatch.setattr(ReadonlyDiag, "render", lambda *args, **kwargs: DiagnosticReport("OK", 100, {}, {}))
-    assert main(["--db", __file__, "diag", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    # A timestamp near the Unix epoch can underflow Windows local-time conversion.
+    monkeypatch.setattr(ReadonlyDiag, "render", lambda *args, **kwargs: DiagnosticReport("OK", 1_800_000_000, {}, {}))
+    code = main(["--db", __file__, "diag", "--json"])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    data = json.loads(captured.out)
     assert data["sections"] == {} and data["instruction_files"]["comparison"]["result"] == "yes"
-    assert main(["--db", __file__, "diag"]) == 0
-    assert "Differs across peers: yes" in capsys.readouterr().out
+    code = main(["--db", __file__, "diag"])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert "Differs across peers: yes" in captured.out
 
 
 class FakeAppServer:
@@ -258,7 +263,7 @@ def test_cc_normal_delivery_attaches_hook_and_binds_it_to_terminal_session(monke
         result = ProcessResult(123, 0, stdout, b"", False, False, 0.1, stdin_state="complete")
         return SimpleNamespace(pid=123, start=lambda **kw: None, cancel_launch=lambda: None, wait=lambda: result)
 
-    monkeypatch.setattr(cli_runtime.cc_instructions, "prepare_capture", capture)
+    monkeypatch.setattr(cli_runtime.cc, "prepare_capture", capture)
     monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
     monkeypatch.setattr(cli_runtime, "capture_process_identity", lambda pid: None)
     monkeypatch.setattr(cli_runtime, "process_created", lambda pid: None)
@@ -267,7 +272,7 @@ def test_cc_normal_delivery_attaches_hook_and_binds_it_to_terminal_session(monke
     assert list(adapter.deliver("fresh", record, []))[-1][1]["response"] == "OK"
     assert adapter.resume_session("resume", vendor_session_id="fixture") == "ok"
     assert list(adapter.deliver("resume", record, []))[-1][1]["response"] == "OK"
-    assert invocations[0][-2:] == invocations[1][-2:] == args
+    assert invocations[0][1:3] == invocations[1][1:3] == args
     assert "--resume" not in invocations[0] and "--resume" in invocations[1]
     assert attempts == [False, True] and finished == ["fixture", "fixture"]
 

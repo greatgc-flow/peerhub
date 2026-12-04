@@ -26,6 +26,7 @@ from peerhub.extensions.adapters import SPECS, launch_environment, resolve_binar
 from peerhub.extensions.adapters.cc_instructions import CC_METHOD, read_capture
 from peerhub.extensions.adapters.common import executable_fingerprint
 from peerhub.extensions.adapters.profiles import enabled_launch_options
+from peerhub.extensions.adapters.registry import CC_SPEC, CX_SPEC
 from peerhub.extensions.instruction_evidence import normalized
 from peerhub.extensions.quota_probes.common import finish_probe, real_command, spawn_probe
 
@@ -165,12 +166,14 @@ def _compare(observations: tuple[Evidence, ...], root: Path, home: Path) -> Comp
                     detail = f"{present.peer} loaded {_short(path, root, home)}; {absent.peer} did not"
                     return Comparison(result="yes", present_peer=present.peer, absent_peer=absent.peer, path=str(path),
                                       detail=". ".join([detail, *gaps]))
-    if not gaps and {row.peer for row in complete} == {"cc", "cx", "ag"}:
+    if not gaps and {row.peer for row in complete} == SPECS.keys():
         return Comparison(result="no", present_peer=None, absent_peer=None, path=None, detail="startup paths agree")
     if len(complete) >= 2:
         gaps.insert(0, " and ".join(row.peer for row in complete) + " agree")
-    elif "cc" in paths and "cx" in paths and paths["cc"].keys() == paths["cx"].keys():
-        gaps.insert(0, "cc and cx reported the same paths")
+    elif len(paths) == 2:
+        first, second = paths
+        if paths[first].keys() == paths[second].keys():
+            gaps.insert(0, f"{first} and {second} reported the same paths")
     return Comparison(result="unknown", present_peer=None, absent_peer=None, path=None,
                       detail="; ".join(gaps) or "no startup evidence")
 
@@ -194,7 +197,8 @@ def format_instructions(report: Report) -> str:
     lines = [f"Instruction files   cwd={report['display_cwd']}   scope=startup"]
     for peer in report["peers"]:
         collected_at = peer["collected_at"]
-        timing = ("scanned " if peer["peer"] == "ag" else "observed ") + collected_at if collected_at else None
+        candidate_scan = peer["method"] == AG_METHOD
+        timing = ("scanned " if candidate_scan else "observed ") + collected_at if collected_at else None
         lines.append("  ".join(filter(None, (
             peer["peer"], peer["method"], peer["confidence"], f"coverage={peer['coverage']}", timing,
         ))))
@@ -202,7 +206,7 @@ def format_instructions(report: Report) -> str:
             lines.append(f"    {peer['reason']}")
         if peer["confidence"] == "exact" and not peer["files"]:
             lines.append("    no startup files reported")
-        for heading, files in (("candidates" if peer["peer"] == "ag" else "", peer["files"]),
+        for heading, files in (("candidates" if candidate_scan else "", peer["files"]),
                                ("later loads", peer["later_files"]),
                                ("ambiguous phase", peer["unclassified_files"])):
             if heading and files:
@@ -339,7 +343,7 @@ def cached_cx(command: list[str], settings: list[str], cwd: Path, root: Path, ho
     launch = [*command, *settings]
     if identity is None:
         return collect_cx(launch, cwd, env, clock=clock)
-    location = cache.cache_path("cx", identity, cwd, root, home, config, env, settings)
+    location = cache.cache_path("cx", identity, cwd, root, home, config, env, settings, discovery_prefixes=("CODEX_",))
     rules = ("AGENTS.override.md", "AGENTS.md")
     watched = [config / name for name in (*rules, "config.toml", "auth.json")]
     watched.extend(folder / name for folder in (cwd, *cwd.parents)
@@ -450,11 +454,11 @@ def claude_evidence(events: object, stamp: float | None, *, session: str | None 
 
 def _collect_cc_evidence(cwd: Path, env: Mapping[str, str]) -> Evidence:
     try:
-        command = resolve_binary(SPECS["cc"])
+        command = resolve_binary(CC_SPEC)
         if not command:
             return Evidence("cc", CC_METHOD, "unknown", "unknown", reason="Claude CLI not found")
-        options = SPECS["cc"].applicable_options(enabled_launch_options("cc", cwd), writable=False, task_class=None)
-        child_env = launch_environment(SPECS["cc"], env, model_turn=True, options=options)
+        options = CC_SPEC.applicable_options(enabled_launch_options(CC_SPEC.kind, cwd), writable=False, task_class=None)
+        child_env = launch_environment(CC_SPEC, env, model_turn=True, options=options)
         stamp, events, reason = read_capture(command, cwd, child_env, options)
         if reason:
             return Evidence("cc", CC_METHOD, "unknown", "unknown", stamp, reason=reason)
@@ -575,9 +579,9 @@ def collect_instruction_report(cwd: Path, *, db: str = "", cc_account: str | Non
         cc = Evidence("cc", CC_METHOD, "unknown", "unknown", reason="could not resolve Claude account binding")
     ag = collect_ag(cwd, root, home)
     try:
-        env = launch_environment(SPECS["cx"], _account_environment("cx", cx_account, db, cwd))
-        command = real_command("cx")
-        cx = (cached_cx(command, SPECS["cx"].launch_prefix(cwd), cwd, root, home, env) if command else
+        env = launch_environment(CX_SPEC, _account_environment(CX_SPEC.kind, cx_account, db, cwd))
+        command = real_command(CX_SPEC.kind)
+        cx = (cached_cx(command, CX_SPEC.launch_prefix(cwd), cwd, root, home, env) if command else
               Evidence("cx", CX_METHOD, "unknown", "unknown", reason="Codex CLI not found"))
     except _AccountUnavailable:
         cx = Evidence("cx", CX_METHOD, "unknown", "unknown", reason="could not resolve Codex account binding")

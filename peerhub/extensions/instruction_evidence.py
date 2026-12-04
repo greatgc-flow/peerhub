@@ -39,11 +39,10 @@ def _digest(value: object) -> str:
 
 
 def cache_path(peer: str, version_identity: str, cwd: Path, root: Path, home: Path, config: Path,
-               env: Mapping[str, str], settings: object) -> Path:
+               env: Mapping[str, str], settings: object, *, discovery_prefixes: tuple[str, ...]) -> Path:
     base = Path(env["PEERHUB_CONFIG_HOME"]).expanduser() if env.get("PEERHUB_CONFIG_HOME") else home / ".peerhub" / "cache"
     # Environment values can affect discovery or account selection. Key by digest only.
-    prefixes = ("CODEX_",) if peer == "cx" else ("CLAUDE_", "CLAUDE_CODE_")
-    discovery = {key.upper(): value for key, value in env.items() if key.upper().startswith(prefixes)}
+    discovery = {key.upper(): value for key, value in env.items() if key.upper().startswith(discovery_prefixes)}
     scope = [peer, version_identity, *(os.path.normcase(path) for path in (cwd, root, home, config)), discovery, settings]
     return base / "instruction-files-v1" / peer / f"{_digest(scope)}.json"
 

@@ -28,6 +28,7 @@ CONTEXTUAL_DEFAULTS = {
     ("ask", "--effort"): None,
     ("ask", "--silence-timeout-seconds"): UNSET,
     ("diag running", "--limit"): None,
+    ("diag", "--workspace"): None,
     ("record append", "--created-at"): None,
     ("ask", "--stream"): None,  # stream depends on peer and request ID
     ("ask", "-w"): None,  # the current directory
