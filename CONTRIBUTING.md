@@ -101,7 +101,7 @@ explains the change and the checks you ran.
 Finish related changes and tests locally, then open one focused PR. Repeat the
 closing keyword for each issue the PR resolves. When deferring a proposal,
 record the reason and the condition that would reopen it on its issue.
-For security vulnerabilities, see [SECURITY.md](SECURITY.md); for Dependabot PRs, review the changelog and run tests (majors need cx review).
+Follow the [PR gates](#releasing). For security vulnerabilities, see [SECURITY.md](SECURITY.md).
 
 ## Knowledge placement
 
@@ -187,20 +187,20 @@ a fix needs a hotfix release.
 
 <a id="release-lessons"></a>
 
-1. **Classify the cumulative diff since the last published release.**
-   - **Docs-only:** run the affected documentation checks and stop at merge.
-     Skip the version bump, release and PyPI upload.
-   - **Code:** require CI and one [independent review](docs/collaboration.md#reviews-and-votes).
-     Require a second review only for release tooling, safety or data-loss paths.
+1. **Gate PRs before merge.** Routine code and docs PRs need CI only.
+   Also require one independent review at PR time for release tooling, safety or
+   data-loss paths. Resolve open SAFETY findings before merge.
+   Docs-only work stops at merge. Skip the version bump, release and PyPI upload.
+   Before cutting a release, classify the cumulative diff since the last published release.
 2. **Prepare the cut.** Update `peerhub/_version.py`, `docs/STATUS.md`, the
    version pin in `tests/communication/package/test_release_notes.py`, and the
    release section of `CHANGELOG.md`. Extract the notes with
    `python -m tools.release_notes --version X.Y.Z`. Verify the draft target
    against the full commit ID from `git rev-parse HEAD`.
-3. **Review the candidate.** Follow [local checks](#development-setup).
+3. **Verify the candidate.** Follow [local checks](#development-setup).
    Require a passing `python -m tools.cli_snapshot --check` for CLI evidence.
-   Review the golden snapshot diff and read only changed outputs. The review
-   gate is one independent review with no open SAFETY finding.
+   Read only the changed outputs in the golden snapshot diff. Independent
+   review happens only at PR time.
 4. **Prepare the draft.** From a clean checkout of the candidate, run
    `python -m tools.release_flow run --version X.Y.Z` with explicit quota
    opt-in for the [live gate](#local-live-gate). The flow binds the sharded

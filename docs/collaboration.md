@@ -167,7 +167,9 @@ changed files if any, checks and open risks. The lead reads only the verdict.
 
 ## Reviews and votes
 
-- Use one independent fresh session. Choose a different model family when available.
+- See the [PR gates](../CONTRIBUTING.md#releasing) for when independent review
+  is required. Use a fresh session for the review and choose a different model
+  family when available.
 - Freeze the item first (commit, file list, content hash). Review one item at a time.
 - Each vote is AGREE or OBJECT on that hash. It carries its findings and one negative test: an input that would break
   the item, and whether it fails safely.

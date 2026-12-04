@@ -183,7 +183,7 @@ Tiers: `standard` = eco, `effort` = normal (default for implementation), `deepth
 ### Suggested seats
 
 For independent replies with facts inline, start with these pairs. Check current availability with `peerhub diag --plan`.
-For release reviews, see the [release checklist](../CONTRIBUTING.md#releasing).
+For when to request independent review, see the [PR gates](../CONTRIBUTING.md#releasing).
 
 | Class | Profiles |
 | --- | --- |

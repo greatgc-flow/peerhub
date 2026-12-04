@@ -241,7 +241,7 @@ def test_independent_peer_votes_is_extended_not_duplicated():
     ids = [lesson["id"] for lesson in load_lessons()]
     assert ids.count("independent-peer-votes") == 1 and not [i for i in ids if "vote" in i and i != "independent-peer-votes"]
     text = _explained("independent-peer-votes")
-    for needle in ("one independent review in a fresh session", "different model family when available",
+    for needle in ("an independent review in a fresh session", "different model family when available",
                    "--fresh on a used stream", "up to 100 earlier records", "24 KB", "VERDICT / BLOCKERS / NITS",
                    "1.5 KB", "no `vote` command", "--max-parallel n --responses",
                    "reviewer who did not author the change", "not writable", "private empty directory"):
@@ -307,7 +307,7 @@ def test_contributing_release_checklist_is_short_and_covers_candidate_gates():
     steps = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
     assert len(steps.splitlines()) <= 60
     steps = " ".join(steps.split())
-    assert "stop at merge. Skip the version bump, release and PyPI upload." in steps
+    assert "Docs-only work stops at merge. Skip the version bump, release and PyPI upload." in steps
     assert "candidate CI on the exact release SHA" in steps
     assert "full commit ID from `git rev-parse HEAD`" in steps
     assert "Require a passing `python -m tools.cli_snapshot --check`" in steps

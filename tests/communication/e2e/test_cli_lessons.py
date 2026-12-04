@@ -148,13 +148,14 @@ def test_explain_json_envelope_is_the_same_for_index_and_keyword_lookup(capsys):
     assert {"id", "title", "symptom", "fix", "issue"} <= set(full)
 
 
-def test_review_recipe_links_to_the_release_bar():
-    """The review lesson links to the release checklist."""
+def test_review_recipe_matches_the_pr_gates():
     (lesson,) = lesson_by_id("review-recipe")
     fix = lesson["fix"]
     assert "CONTRIBUTING.md#releasing" in fix
     release = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
-    for phrase in ("one independent review with no open SAFETY finding",
+    for phrase in ("Routine code and docs PRs need CI only.",
+                   "one independent review at PR time for release tooling, safety or data-loss paths",
+                   "Independent review happens only at PR time.",
                    "a passing `python -m tools.cli_snapshot --check`", "shipped-artifact checks"):
         assert phrase in fix and phrase in " ".join(release.split())
 
@@ -212,7 +213,7 @@ def test_new_and_moved_lesson_content():
         assert needle in monitor, needle
     votes = by_id["independent-peer-votes"]["fix"]
     for needle in ("--max-parallel n --responses", "not writable", "private empty directory", "inline",
-                   "one independent review in a fresh session", "different model family when available", "VERDICT / BLOCKERS / NITS"):
+                   "an independent review in a fresh session", "different model family when available", "VERDICT / BLOCKERS / NITS"):
         assert needle in votes, needle
     timeouts = by_id["ask-timeouts"]["fix"]
     assert "600 seconds" in timeouts and "docs/guidance-reference.md#ask_uncertain" in timeouts
