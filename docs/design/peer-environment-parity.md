@@ -1,68 +1,68 @@
 # Which instruction files did each peer load?
 
-## Decisions · 2026-12-05
+## Decision · 2026-12-05
 
-Add an advisory **Instruction files** section to `peerhub diag` for cc, cx and ag. It answers a lead’s question before delegating work: “Which standing instructions are visible from this working directory, and where do the peers differ?” Use the resolved working directory, defaulting to the caller’s cwd. A linked worktree has its own Git root. PeerHub observes native CLI discovery. Rule files and their maintenance belong to their owners.
+Add an advisory **Instruction files** section to `peerhub diag` for the selected working directory (default: caller’s cwd). Report startup sources for cc and cx when the CLI identifies them. For ag, list files present in documented discovery locations under a separate candidate heading. PeerHub observes the environment. Rule files remain under their owners’ control.
 
-The policy remains unified by default. The owner defines named exceptions and their ceilings, the lead selects them per task, and ask and monitor identify effective options. Only the lead writes Git. A diagnostic difference or evidence gap is informational and has no effect on dispatch. [Existing launch options](../adapters/cli-options.md)
+Peer environments are unified by default. The owner defines named exceptions and ceilings, the lead selects them per task, and ask and monitor identify effective options. Git writes remain lead-only. A diagnostic difference or evidence gap has no effect on dispatch. [Existing launch options](../adapters/cli-options.md)
 
-## What the lead sees
+## Reading the report
 
-Proposed output for `peerhub diag` in `outer/repo/sub`, using illustrative paths and times. Every file inherits the method, confidence and observation time on its peer row. Levels describe location relative to the selected cwd and worktree. Render every observed file, including imports.
+Illustrative output for `outer/repo/sub`, with `repo` as the worktree root:
 
 ```text
-Instruction files   cwd=<repo>/sub
-cc  InstructionsLoaded   exact           observed 10:20Z
-    ancestor   <repo>/../CLAUDE.md
-    repo       <repo>/CLAUDE.md
-    cwd        <repo>/sub/CLAUDE.md
-cx  debug prompt-input   reconstructed   observed 10:21Z
-    repo       <repo>/AGENTS.md
-    cwd        <repo>/sub/AGENTS.md
-ag  conversation DB      best-effort     observed 10:18Z
-    user       ~/.gemini/GEMINI.md
-    repo       <repo>/AGENTS.md
-    repo       <repo>/GEMINI.md
-    cwd        <repo>/sub/AGENTS.md
-    cwd        <repo>/sub/GEMINI.md
-Differs across peers: yes — <repo>/AGENTS.md appears for cx and ag only.
+Instruction files   cwd=<repo>/sub   scope=startup
+cc  InstructionsLoaded                      exact                  observed 10:20Z
+    ancestor  <repo>/../CLAUDE.md           session_start
+    repo      <repo>/CLAUDE.md              session_start
+cx  app-server thread/start                 exact                  observed 10:21Z
+    repo      <repo>/AGENTS.md
+    cwd       <repo>/sub/AGENTS.md
+ag  documented discovery                    candidates-unverified  scanned 10:21Z
+    unverified (no CLI method) — candidates present
+    user      ~/.gemini/GEMINI.md
+    repo      <repo>/AGENTS.md
+    cwd       <repo>/sub/GEMINI.md
+Differs across peers: yes — cc loaded <repo>/CLAUDE.md; cx did not. ag unverified.
 ```
 
-Use `user` for a user rule, `ancestor` above the Git root, `repo` at the root (also when cwd equals root), `nested` between root and cwd, `cwd` at a deeper working directory, and `other` for a source elsewhere. Compare normalized absolute path sets before abbreviating paths for display. Ignore repeated events and enumeration order. Files with identical text at different paths still differ. The line compares observed sources only, with the confidence shown per peer. It makes no claim about rule precedence or model compliance.
+Each file inherits its peer’s method, confidence and timestamp. Levels are `user`, `plugin`, `ancestor` (above the worktree), `repo`, `nested` (between repo and cwd), `cwd` or `other`. At the repo root use `repo`. Compare normalized absolute paths using platform path semantics before abbreviating the home and repo paths for display. Preserve source order for display and ignore duplicates and order in the comparison.
 
-Print **yes** with a witness path and peers when comparable observations differ. If a third peer is unknown, name the differing pair and leave the third peer’s membership unresolved. Print **no** when all three usable observations yield the same set. Otherwise print **unknown** with the missing evidence. Incomplete captures can show positively identified files with a partial label, but omissions from them cannot establish a difference. An empty list requires affirmative evidence that discovery completed with zero files. Missing evidence gets an `unknown` row with method and reason.
+**Exact** identifies a path reported by the runtime. Coverage is separate: a partial observation can establish presence. To print **yes**, require an exact startup path on one peer and a complete, comparable startup list omitting it on another. Name the pair and path. Print **no** only for complete, exact, equal sets across all peers. Otherwise print **unknown** and the gap. If cc and cx agree, the line reads `unknown — cc and cx agree; ag unverified`. Candidate presence, an empty candidate scan, a stale observation or silence from a hook cannot establish loaded-file equality or absence.
 
-## How to collect evidence
+## Collection and failure modes
 
-The owner’s December 5 probe placed distinct rule files in `outer/`, `outer/repo/` (Git root) and `outer/repo/sub/` (cwd). The following observations apply to the tested versions and launch configuration. Reuse the working directory, account and discovery-affecting settings of the PeerHub invocation being described. Never ask the model to identify its sources. In the probe it misattributed paths.
+**cx · Codex app-server v2.** Launch `codex app-server` over JSON-RPC stdio with the target account, home and discovery settings. Send an `initialize` request with client info, await success, send the `initialized` notification, then request `thread/start` with `{"cwd":"<absolute cwd>","ephemeral":true}`. Read the matching response’s top-level `result.instructionSources` string array in server order (global first, when present). Close the child after the response or a bounded timeout. No turn or model call is needed. The owner’s 2026-12-05 check on 0.174.0 returned precisely the repo and subdirectory AGENTS.md paths. An explicit empty array is exact. Inspect the wire field before client defaults: missing field, malformed array, relative path, RPC failure or timeout yields `unknown` with the reason. [Protocol definition](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/thread.rs) · [Source change and older-server behavior](https://github.com/openai/codex/pull/17506)
 
-| Peer and confidence | Observation and collection method |
-|---|---|
-| cc 2.1.336 · exact | A per-run `--settings` file registering an `InstructionsLoaded` hook produced `file_path`, `memory_type` and `load_reason`. Discovery reached from cwd through repo and outer to the drive root and included `CLAUDE.local.md`. Capture startup events on a normal ask, using a local collector that extracts only these fields. Preserve existing hooks and effective settings. Bound the observation to that invocation’s startup so later file reads do not enter the comparison. Stream-json init’s `memory_paths` identified only the auto-memory directory. The probe did not cover `--setting-sources project,local`. Test hook compatibility with that mode and with the adapter’s instruction-suppression settings before using a capture from either. If capture would change discovery, or hook completion cannot be distinguished from silence, report the gap. [cc adapter](../../peerhub/extensions/adapters/cc.py) |
-| cx 0.174.0 · reconstructed | Run `codex debug prompt-input "<p>"` in the selected cwd with a fixed neutral prompt and matching discovery configuration. The probe took about 1.8 s without inference. Its JSON contained a merged `# AGENTS.md instructions for <cwd>` block with repo and sub content, excluding outer. The header identifies the working directory only. Enumerate eligible files in native order from the worktree root down to cwd, accounting for effective overrides, fallback names and any user instructions contributing to the block. Attribute paths only when the candidate contents uniquely explain the rendered block, allowing the CLI’s known separators and newline handling. Unexplained text, ambiguous identical candidates or unsupported truncation yield unknown coverage. Never list a candidate solely because it exists. |
-| agy 1.5.23 · best-effort | The CLI exposed no inspection flag. The probe’s SQLite conversation DB under `~/.gemini/antigravity-cli/conversations/<id>.db` contained protobuf records with rule paths and contents for repo and sub `AGENTS.md` and `GEMINI.md`, plus `~/.gemini/GEMINI.md`. Project discovery stopped at the Git root. Open only the DB for a known matching normal ask and account, read-only with a short timeout. Decode recognized rule records for that startup. A pathname mentioned in a message, an older turn or tool output is insufficient. Missing conversation binding, locked DB, unrecognized format or unsupported turn boundary yields unknown. The format is internal. |
+**cc · Claude Code headless hook.** Capture `InstructionsLoaded` on a normal ask with per-run `--settings`, preserving existing hooks and settings. Each event identifies an absolute `file_path`, `memory_type` and `load_reason`. Include `session_start` and its `include` descendants in the startup set, using `parent_file_path` for imports. Keep `nested_traversal`, `path_glob_match`, `compact` and their imports separate as later loads. Preserve `trigger_file_path` and `globs` when supplied. If an import’s phase is ambiguous, mark startup coverage partial. The owner observed ancestor and local files on 2.1.336. Capture under `--setting-sources project,local` remains unverified. [Hook reference](https://code.claude.com/docs/en/hooks#instructionsloaded)
 
-## Freshness and failure
+The hook misses AGENTS.md loaded directly through the **Project instructions** setting. An explicit CLAUDE.md import of AGENTS.md does fire it. Where direct loading is possible, label hook coverage partial even if other paths are exact. A compatible, already-running Agent SDK session can also report `(await query.getContextUsage()).memoryFiles` with path, type and tokens. Attribute those paths to the SDK and compare only a snapshot bound to the same session and startup phase. If instrumentation is unavailable or yields no evidence, show `unknown` with the reason. [Claude Code memory](https://code.claude.com/docs/en/memory#where-agentsmd-differs-from-claudemd) · [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript)
 
-On a diagnostic cache miss, run only the bounded local cx command. For cc and ag, reuse the most recent matching normal-ask startup observation. Until one exists, show `unknown — no matching observation`. Diag starts no model turn.
+**ag · Antigravity CLI 1.5.23.** Stream-json init, hooks and `/context` have no documented loaded-file list. Show `unverified (no CLI method)`. Enumerate present candidates from the CLI’s documented locations:
 
-Cache per peer, CLI version, normalized cwd and worktree root, account, and effective discovery settings (including cc setting sources, suppression and launch mode). Keep the capture time and method. Proposed reuse window is five minutes. Invalidate sooner on a changed input or a created, changed or removed candidate in the monitored discovery chain, including known imports and user files. Where the full dependency set cannot be enumerated, retain the capture timestamp and its historical meaning. Never transfer a fresh-start observation to a resumed context. On expiry show stale age, exclude the row from comparison and refresh by the same method. Distinguish unsupported CLI/version, timeout, access denied and parse failure in the affected row. Other peers still render.
+- At each directory from the start folder through the worktree root inclusive: `AGENTS.md`, `GEMINI.md` and direct `.agents/rules/*.md` children.
+- In the effective user home: both filenames under `~/.gemini/` and `~/.gemini/config/`, plus `~/.gemini/config/rules/*.md`.
+- For installed plugins: packaged rules under `~/.gemini/config/plugins/<plugin-folder>/rules/`.
 
-Extract locally and retain only the paths and metadata needed for this report. Abbreviate the account home in displayed paths. Discard raw prompts, rule text, hook payloads and DB blobs. Errors identify the failed method without dumping its input.
+Mark inaccessible scopes partial and an unavailable scan unknown. Display a successful empty scan as “no candidates found.” Activation conditions, a 24,000-byte per-file cap after includes, and a 20,000-token aggregate budget for active global and always-on rules limit what reaches context. File presence proves only candidacy. The internal conversation DB is outside this method. Proposed upstream feature request: expose loaded rule paths in documented headless output. [CLI rule discovery and limits](https://antigravity.google/docs/rules) · [Headless output](https://antigravity.google/docs/cli/headless)
 
-## TDD cases and PR order
+## Freshness
 
-Use synthetic CLI output, hook events, a fixture DB and a controlled clock. Live CLI checks require opt-in.
+Show the collection time for each peer. Reuse a cx snapshot or matching cc startup capture for up to five minutes, keyed by CLI version, account, cwd, worktree and effective discovery settings. Invalidate earlier on known rule or discovery-setting changes. An expired cx snapshot triggers a fresh local handshake. For cc, report stale or missing evidence until another matching normal ask. Keep resumed and fresh sessions separate. Rescan ag’s candidate locations on each diag. Report failures per peer. Store only path metadata and collection status. Collection requires neither model self-report nor rule contents.
 
-| Case | Input | Expected result |
+## Acceptance cases and PR order
+
+Use fixture transports, synthetic hook events, a file inventory and a controlled clock. Live checks are opt-in.
+
+| # | Input | Expected |
 |---|---|---|
-| 1 | Three observations as in the example, with a repeated cc event and a Windows path case variant | Correct levels and confidence on every file. Deduplicated paths. Difference line identifies a witness. Reordered equal sets yield no. |
-| 2 | cc startup includes an ancestor import and a local rule, then a later on-demand event. Repeat with only init memory paths or unverified setting sources. | First row shows both startup files as exact. Later event is excluded. Other runs show unknown with reason. Existing settings and hooks survive capture. |
-| 3 | cx JSON merges distinct repo and sub text. Outer has another candidate. Repeat in a linked worktree, with a shadowed default, ambiguous content and truncated JSON. | Only uniquely matched sources in the selected chain appear. Shadowed and outer files are excluded. Ambiguity and parse failure are reported. No inference request. |
-| 4 | Bound ag DB includes global and both project filenames at repo and sub, plus a path in chat text. Repeat with wrong conversation, locked DB and changed protobuf layout. | Five observed paths, best-effort. Chat path excluded. Failure variants show unknown. DB contents and state are preserved. |
-| 5 | Change cwd, account, version, settings or a candidate file, create a nearer override, advance past five minutes, or supply a resumed session. | Old observation never represents the new context. A cx cache hit avoids a subprocess. A miss refreshes cx locally. Missing cc/ag evidence causes zero extra asks. |
-| 6 | One peer unavailable, two comparable peers differ. Repeat with two equal peers, a partial list, and a peer with verified zero files. Include private rule text in fixture output. | First result names the differing pair. Equal pair plus missing peer yields unknown. Partial omissions never count as absence. Verified empty is displayed explicitly. Diag and cache omit rule text. Dispatch is unaffected. |
+| 1 | Fake app-server returns global, repo and nested paths, with an unrelated notification before its reply. | Validate handshake order, cwd and ephemeral flag. Display the matching response’s three exact paths in order. Child exits without a turn request. |
+| 2 | Wire responses contain an empty array, a missing field, a relative path or an RPC error. Separately, child stalls. | Only the explicit empty array yields exact zero. Other rows are unknown with reason. Timeout releases the child. |
+| 3 | cc startup file imports AGENTS.md. Later, traversal and glob events trigger imports, followed by compaction. Direct AGENTS loading is enabled. | Show startup import and parent, preserve lazy trigger metadata, exclude later events from startup comparison, mark hook coverage partial. A matching startup SDK snapshot can supply an exact missing path. Hook silence yields unknown. |
+| 4 | ag files exist above, at and below the repo-to-cwd chain, plus global and installed-plugin rules. Repeat with an oversized file, unreadable scope and empty scan. | List only in-scope candidates with levels. Large files remain candidates. State partial coverage or zero candidates as appropriate. No DB access or inference. |
+| 5 | cc positively reports a path absent from cx’s complete set. Then give cc and cx equal sets and ag different candidates. Finally omit a cx path only from a partial cc capture. | First result is yes with the witness. The other two are unknown. Candidate differences never decide the line. |
+| 6 | Within five minutes repeat diag, then vary account, settings, cwd, worktree or version, change a known rule, expire the clock, or switch to resume. | Reuse only fresh matching evidence. Refresh cx on miss, indicate missing or stale cc capture, rescan ag. Other peers and dispatch continue after a collector failure. |
 
-1. **Report and cx reconstruction** — add the diag section, path comparison, freshness handling and local cx inspection. Show explicit unknowns for the other peers. Cases 1, 3, 5 and 6.
-2. **cc observation** — capture startup hook events on normal asks. Verify that capture preserves each supported launch mode, including `project,local`. Cases 2 and 5.
-3. **ag observation** — add the read-only, version-tested decoder, bind it to a known startup and exercise the three-peer output. Cases 4–6. A CLI update that invalidates decoding leaves a visible unknown until the reader is verified.
+1. **Diagnostic section and cx** — implement the wire handshake, freshness and comparison. Cover cases 1, 2, 5 and 6.
+2. **cc hook capture** — bind events to normal asks, identify imports and later loads, expose coverage gaps, and verify supported setting sources. Cover cases 3, 5 and 6.
+3. **ag candidate inventory** — enumerate documented paths and exercise the full report with unverified ag evidence. Cover cases 4–6.
