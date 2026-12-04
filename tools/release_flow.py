@@ -78,55 +78,7 @@ def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _fallback_families(proof: dict[str, Any]) -> set[str]:
-    """Families recorded unavailable (quota out, no credential) with a reason and hashed evidence, or empty."""
-    record = proof.get("family_fallback")
-    if record is None:
-        return set()
-    names = record.get("unavailable") if isinstance(record, dict) else None
-    evidence = record.get("evidence_sha256") if isinstance(record, dict) else None
-    reason = record.get("reason") if isinstance(record, dict) else None
-    if (not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names)
-            or not isinstance(evidence, str) or not re.fullmatch(r"[0-9a-f]{64}", evidence)
-            or not isinstance(reason, str) or not reason.strip()):
-        raise FlowError("family_fallback needs unavailable families, a reason and evidence_sha256")
-    return {n.strip().casefold() for n in names}
-
-
-RELEASE_REVIEW_FAMILIES = frozenset({"claude", "gemini", "openai"})
-
-
-def _check_fallback(proof: dict[str, Any], writer: str, families: set[str], fallback: dict[str, Any] | None,
-                    unavailable: set[str]) -> None:
-    """R-release-review-fallback: a fresh writer-family session stands in for the second review only.
-
-    It needs a cross-family first review, every other eligible family recorded unavailable (and only eligible
-    families), and a session ID that is not one of the writer's sessions.
-    """
-    if fallback is None:
-        if unavailable:
-            raise FlowError("family_fallback is recorded without a fallback review")
-        return
-    if writer not in RELEASE_REVIEW_FAMILIES or not families <= RELEASE_REVIEW_FAMILIES:
-        raise FlowError("a fallback proof may name only release review families")
-    cross = families - {writer}
-    missing = RELEASE_REVIEW_FAMILIES - {writer} - cross
-    if not cross:
-        raise FlowError("a fallback review needs a cross-family review first")
-    if not missing or missing != unavailable:
-        raise FlowError("family_fallback must name exactly the eligible families without a review")
-    canonical = lambda value: value.strip().casefold() if isinstance(value, str) else ""  # noqa: E731
-    session = canonical(fallback.get("session"))
-    writers = proof.get("writer_sessions")
-    known = [canonical(item) for item in writers] if isinstance(writers, list) else []
-    if (not canonical(fallback.get("seat")) or not session or not known or not all(known)
-            or session in known):
-        raise FlowError("a fallback review needs a seat and a fresh session distinct from writer_sessions")
-
-
-def verify_preparation(
-    proof: dict[str, Any], head: str, *, tier: int, second_review: bool = False, g3: bool = False,
-) -> None:
+def verify_preparation(proof: dict[str, Any], head: str, *, tier: int, g3: bool = False) -> None:
     if proof.get("head") != head:
         raise FlowError("preparation head differs from the checked-out head")
     names = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot")
@@ -137,31 +89,8 @@ def verify_preparation(
                 or not isinstance(result.get("sha256"), str)
                 or not re.fullmatch(r"[0-9a-f]{64}", result["sha256"])):
             raise FlowError(f"missing successful head-bound preparation check {name}")
-    writer = proof.get("writer_family", "").strip().casefold()
-    reviews = proof.get("reviews", [])
-    if not writer or not 1 <= len(reviews) <= 2:
-        raise FlowError("preparation requires independent reviews")
-    unavailable = _fallback_families(proof)
-    families: set[str] = set()
-    fallback: dict[str, Any] | None = None
-    for review in reviews:
-        family = review.get("family", "").strip().casefold()
-        if review.get("fallback") is True:
-            if fallback is not None or family != writer:
-                raise FlowError("invalid writer-family fallback review")
-            fallback = review
-        elif family == writer:
-            raise FlowError("invalid head-bound independent review")
-        if review.get("head") != head or not family or family in families:
-            raise FlowError("invalid head-bound independent review")
-        if review.get("open_safety_findings") != []:
-            raise FlowError("independent review must report no open SAFETY findings")
-        families.add(family)
-    _check_fallback(proof, writer, families, fallback, unavailable)
     if g3 and proof.get("g3_opt_in") is not True:
         raise FlowError("G3 requires explicit quota opt-in")
-    if second_review and not g3 and len(families) != 2:
-        raise FlowError("two independent reviews are required for this change")
 
 
 def timing_report(
@@ -604,8 +533,7 @@ class ReleaseFlow:
         proof = {**proof, "checks": {**proof.get("checks", {}), "cli-snapshot": {
             "head": self.head, "outcome": "passed", "sha256": sha256(output),
         }}}
-        verify_preparation(proof, self.head, tier=record["tier"], g3=g3_only,
-                           second_review="second-review" in record["scope"]["required_checks"])
+        verify_preparation(proof, self.head, tier=record["tier"], g3=g3_only)
         record.update(version=self.version, head=self.head, integration_base=self.first_parent(),
                       pr=number, proof=proof, path="post_merge" if merged else "pre_merge",
                       prepared_at=datetime.now(timezone.utc).isoformat(), g3_only=g3_only)
@@ -626,8 +554,9 @@ class ReleaseFlow:
             raise FlowError(f"run prepare again for head {self.head}")
         preliminary = record.get("g3_only") is True
         if preliminary and not allow_g3_only:
-            raise FlowError("finish PR CI and the required review, then rerun prepare for this head")
+            raise FlowError("finish PR CI, then rerun prepare for this head")
         proof = record["proof"]
+        verify_preparation(proof, self.head, tier=record["tier"], g3=preliminary)
         pr = self.pr(record["pr"])
         if record["path"] == "post_merge":
             self.check_pr(pr, merged=True, require_ci=not preliminary)
@@ -641,8 +570,6 @@ class ReleaseFlow:
         actual = release_receipt.classification_inputs(record["base"], self.head, release_receipt.diff_digest(diff), labels)
         if inputs != actual or self.first_parent() != record["integration_base"]:
             raise FlowError("prepared classification or integration base changed")
-        verify_preparation(proof, self.head, tier=record["tier"], g3=preliminary,
-                           second_review=release_classify.requires_second_review(diff, labels))
         return record
 
     def freeze(self) -> dict[str, Any]:

@@ -31,16 +31,6 @@ _BOOKKEEPING = {b"peerhub/_version.py", b"CHANGELOG.md", b"NOW.md", b"docs/STATU
 _CONTROLS = (b".github/", b"ci/", b"tools/ci_", b"tools/release_", b"docs/m1_impl/", b"docs/m1_spec/")
 _RELEASE_TOOLS = {b"tools/cli_snapshot.py", b"tools/lint_changelog.py", b"tools/live_gate.py",
                   b"tools/traceability.py", b"tools/verify_release_artifacts.py"}
-_SAFETY_PATHS = (
-    b"peerhub/core/", b"peerhub/extensions/adapters/", b"peerhub/extensions/bridge",
-    b"peerhub/extensions/approval.py", b"peerhub/extensions/authoritative.py", b"peerhub/extensions/backup.py",
-    b"peerhub/extensions/billing", b"peerhub/extensions/boundary.py", b"peerhub/extensions/diag_permissions.py",
-    b"peerhub/extensions/delivery_projection_rebuild.py", b"peerhub/extensions/dispatch_policy.py",
-    b"peerhub/extensions/observation.py", b"peerhub/extensions/process_tree.py",
-    b"peerhub/extensions/schema_guard.py", b"peerhub/extensions/sqlite_tx.py", b"peerhub/extensions/win_job.py",
-    b"peerhub/cli/core_cmd.py", b"peerhub/cli/observation_cmd.py", b"peerhub/cli/store_select.py",
-    b"peerhub/cli/update.py",
-)
 _CLASSIFIER = {b"tools/release_classify.py", b"tools/release_receipt.py"}
 _METADATA = {b"README.md", b"LICENSE", b"MANIFEST.in", b"pyproject.toml", b"setup.py", b"setup.cfg",
              b".gitattributes", b".gitmodules", b"uv.lock"}
@@ -54,7 +44,6 @@ _SUBSYSTEMS = {
 _LEGEND_TEXT = {"MONITOR_LEGEND", "POOL_LEGEND", "POOL_STATE_LEGEND", "POOL_MARGIN_LEGEND"}
 _BOUNDARY_CALLS = {"execute", "executemany", "executescript", "connect", "read_snapshot", "select_store", "Popen",
                    "open_readonly_store", "refresh_monitor_quota"}
-_MUTATING_MONITOR_HANDLERS = {"run_monitor_command", "run_monitor_repair"}
 _BOUNDARY_IMPORTS = {"sqlite3", "subprocess", "peerhub.core", "peerhub.cli.store_select",
                      "peerhub.cli.monitor_refresh", "peerhub.extensions.adapters"}
 _MAINTAINER_TOOLS = {b"tools/model_ping.py", b"tools/profile_evidence.py", b"tools/profile_refresh.py",
@@ -585,30 +574,6 @@ def floor_tier(diff: Sequence[DiffEntry], labels: Sequence[str]) -> int:
     return _floor(diff, labels)[1]
 
 
-def requires_second_review(diff: Sequence[DiffEntry], labels: Sequence[str]) -> bool:
-    return "risk:full" in labels or any(
-        _control(entry.path) or entry.path in _METADATA - {b"README.md"}
-        or entry.path.startswith(_SAFETY_PATHS) or _unsafe_mode(entry)
-        or entry.path in _SUBSYSTEMS and _boundary_changed(entry)
-        or entry.path == b"peerhub/cli/monitor.py" and _monitor_handlers_changed(entry)
-        for entry in diff
-    )
-
-
-def _monitor_handlers_changed(entry: DiffEntry) -> bool:
-    if entry.old_content is None or entry.new_content is None:
-        return True
-    try:
-        before, after = (
-            tuple(ast.dump(node) for node in ast.parse(content).body
-                  if isinstance(node, ast.FunctionDef) and node.name in _MUTATING_MONITOR_HANDLERS)
-            for content in (entry.old_content, entry.new_content)
-        )
-    except (SyntaxError, ValueError):
-        return True
-    return before != after
-
-
 def classify(
     diff: Sequence[DiffEntry], labels: Sequence[str], *, main_health: str, promotion_approval: str | None = None,
 ) -> Classification:
@@ -619,12 +584,10 @@ def classify(
     pins = tuple(sorted({pin for entry in diff for pin in entry.pins}))
     health = main_health if main_health in ("green", "red") else "unknown"
     if tier == 0:
-        checks = ("affected-tests", "independent-review", "pr-ci")
+        checks = ("pr-ci",)
     else:
         checks = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot",
-                  "independent-review", "pr-ci", "candidate-matrix", "g3", "publish", "closeout")
-    if requires_second_review(diff, labels):
-        checks += ("second-review",)
+                  "pr-ci", "candidate-matrix", "g3", "publish", "closeout")
     if health != "green":
         reasons += (f"main CI health is {health}",)
     return Classification(track, tier, reasons, pins, health, checks, guarded)

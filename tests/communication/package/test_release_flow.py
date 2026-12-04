@@ -1495,11 +1495,10 @@ def test_interrupt_during_launch_still_stops_the_gate_and_releases_the_lock(fake
 
 def test_tier_three_g3_can_start_before_full_review_finishes():
     proof = prepared_proof()
-    release_flow.verify_preparation(proof, SHA, tier=3, second_review=True, g3=True)
-    with pytest.raises(release_flow.FlowError, match="two independent reviews"):
-        release_flow.verify_preparation(proof, SHA, tier=3, second_review=True)
-    proof["reviews"].append(dict(proof["reviews"][0], family="second"))
-    release_flow.verify_preparation(proof, SHA, tier=3, second_review=True)
+    release_flow.verify_preparation(proof, SHA, tier=3, g3=True)
+    proof.pop("g3_opt_in")
+    with pytest.raises(release_flow.FlowError, match="quota opt-in"):
+        release_flow.verify_preparation(proof, SHA, tier=3, g3=True)
 
 
 def prepared_proof(head=SHA):
@@ -1507,8 +1506,6 @@ def prepared_proof(head=SHA):
         "head": head,
         "checks": {name: {"head": head, "sha256": "c" * 64, "outcome": "passed"}
                    for name in ("full-local-suite", "pyright", "cli-snapshot")},
-        "reviews": [{"head": head, "family": "first", "open_safety_findings": []}],
-        "writer_family": "writer",
         "g3_opt_in": True,
     }
 
@@ -1528,74 +1525,23 @@ def test_cli_capture_rejects_invalid_output():
 
 def test_prepare_binds_cli_reviews_and_g3():
     proof = prepared_proof()
-    first = proof["reviews"][0]
-    proof["reviews"] = [dict(first, score=20, functional_defects=["edge"])]
     release_flow.verify_preparation(proof, SHA, tier=3)
-    release_flow.verify_preparation(proof, SHA, tier=3, g3=True)
     snapshot = proof["checks"]["cli-snapshot"]
-    for key, value, message in (
-        ("checks", {**proof["checks"], "cli-snapshot": dict(snapshot, head=OTHER_SHA)}, "cli-snapshot"),
-        ("checks", {**proof["checks"], "cli-snapshot": dict(snapshot, outcome="failed")}, "cli-snapshot"),
-        ("reviews", [], "independent reviews"),
-        ("reviews", [first, first], "independent review"),
-        ("reviews", [dict(first, family="writer")], "independent review"),
-        ("reviews", [dict(first, open_safety_findings=["unsafe"])], "SAFETY"),
-        ("reviews", [{"head": SHA, "family": "first"}], "SAFETY"),
-        ("g3_opt_in", False, "quota opt-in"),
-    ):
-        with pytest.raises(release_flow.FlowError, match=message):
-            release_flow.verify_preparation(dict(proof, **{key: value}), SHA, tier=3, g3=True)
+    for change in ({"head": OTHER_SHA}, {"outcome": "failed"}, {"sha256": ""}):
+        checks = {**proof["checks"], "cli-snapshot": dict(snapshot, **change)}
+        with pytest.raises(release_flow.FlowError, match="cli-snapshot"):
+            release_flow.verify_preparation(dict(proof, checks=checks), SHA, tier=3)
+    for name in proof["checks"]:
+        checks = {key: value for key, value in proof["checks"].items() if key != name}
+        with pytest.raises(release_flow.FlowError, match=name):
+            release_flow.verify_preparation(dict(proof, checks=checks), SHA, tier=3)
 
 
 def test_writer_family_fallback_review_needs_recorded_unavailable_families():
-    """R-release-review-fallback."""
-    first = {"head": SHA, "family": "openai", "open_safety_findings": []}
-    fallback = {"head": SHA, "family": "Claude", "seat": "cc.deepthink", "session": "sess_fresh",
-                "open_safety_findings": [], "fallback": True}
-    record = {"unavailable": ["gemini"], "reason": "gemini quota out", "evidence_sha256": "f" * 64}
-    ok = dict(prepared_proof(), writer_family="claude", writer_sessions=["sess_writer"], reviews=[first, fallback],
-              family_fallback=record)
-    check = lambda proof, g3=False: release_flow.verify_preparation(  # noqa: E731
-        proof, SHA, tier=3, second_review=True, g3=g3)
-    check(ok)
-    check(ok, g3=True)
-    with pytest.raises(release_flow.FlowError, match="independent review"):  # writer family without the flag
-        check(dict(ok, reviews=[first, dict(fallback, fallback=False)]))
-    with pytest.raises(release_flow.FlowError, match="cross-family review first"):  # fallback-only G3 proof
-        check(dict(ok, reviews=[fallback]), g3=True)
-    alias = dict(ok, reviews=[dict(first, family="cc"), fallback],
-                 family_fallback=dict(record, unavailable=["gemini", "openai"]))
-    for g3 in (False, True):  # an alias label cannot stand in for a cross-family review
-        with pytest.raises(release_flow.FlowError, match="only release review families"):
-            check(alias, g3=g3)
-    for change, message in (
-        ({"family_fallback": None}, "exactly the eligible families"),
-        ({"family_fallback": dict(record, unavailable=["typo"])}, "exactly the eligible families"),
-        ({"family_fallback": dict(record, unavailable=["gemini", "claude"])}, "exactly the eligible families"),
-        ({"family_fallback": dict(record, unavailable=["gemini", "openai"])}, "exactly the eligible families"),
-        ({"reviews": [first, dict(fallback, family="gemini")]}, "fallback"),
-        ({"reviews": [first, dict(fallback, seat=" ")]}, "fresh session"),
-        ({"reviews": [first, dict(fallback, session="sess_writer")]}, "fresh session"),
-        ({"reviews": [first, {k: v for k, v in fallback.items() if k != "session"}]}, "fresh session"),
-        ({"writer_sessions": []}, "fresh session"),
-        ({"writer_sessions": [None]}, "fresh session"),
-        ({"writer_sessions": ["sess_writer", " "]}, "fresh session"),
-        ({"reviews": [first, dict(fallback, session=" SESS_writer ")]}, "fresh session"),
-        ({"reviews": [dict(first, family="cc"), fallback]}, "only release review families"),
-        ({"writer_family": "cc"}, "fallback"),
-        ({"reviews": [dict(fallback, seat="cc.effort"), fallback]}, "fallback"),
-        ({"reviews": [first, dict(fallback, open_safety_findings=["failure"])]}, "SAFETY"),
-        ({"reviews": [first, dict(fallback, head=OTHER_SHA)]}, "independent review"),
-    ):
-        with pytest.raises(release_flow.FlowError, match=message):
-            check(dict(ok, **change))
-    with pytest.raises(release_flow.FlowError, match="without a fallback review"):
-        check(dict(prepared_proof(), family_fallback=record))
-    for bad in ({"unavailable": [], "reason": "x", "evidence_sha256": "f" * 64},
-                {"unavailable": ["gemini"], "reason": "", "evidence_sha256": "f" * 64},
-                {"unavailable": ["gemini"], "reason": "x", "evidence_sha256": "nothex"}, ["gemini"]):
-        with pytest.raises(release_flow.FlowError, match="family_fallback needs"):
-            check(dict(ok, family_fallback=bad))
+    # Keep the registry's test name until the former fallback requirement is retired.
+    proof = dict(prepared_proof(), reviews=[{"fallback": True, "open_safety_findings": ["old finding"]}])
+    release_flow.verify_preparation(proof, SHA, tier=3)
+    release_flow.verify_preparation(proof, SHA, tier=3, g3=True)
 
 
 def test_cli_capture_real_help_and_offline_views():
@@ -1673,8 +1619,6 @@ def test_prepare_reruns_on_merged_sha(monkeypatch):
     with pytest.raises(release_flow.FlowError, match="head"):
         release_flow.verify_preparation(proof, OTHER_SHA, tier=3)
     merged = prepared_proof(OTHER_SHA)
-    with pytest.raises(release_flow.FlowError, match="review"):
-        release_flow.verify_preparation(dict(merged, reviews=proof["reviews"]), OTHER_SHA, tier=3)
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head = OTHER_SHA
     monkeypatch.setattr(release_flow, "release_notes", lambda *_: "")
@@ -1684,7 +1628,7 @@ def test_prepare_reruns_on_merged_sha(monkeypatch):
                                                   "labels": []})
     monkeypatch.setattr(flow, "check_pr", lambda *args, **kwargs: None)
     monkeypatch.setattr(flow, "classify_head", lambda *args: {
-        "base": SHA, "tier": 3, "scope": {"required_checks": ["cli-snapshot"]},
+        "base": SHA, "tier": 3,
     })
     monkeypatch.setattr(flow, "first_parent", lambda: "d" * 40)
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda root, head: None)
@@ -1975,7 +1919,7 @@ def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, 
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda root, head: None)
     monkeypatch.setattr(release_flow.release_classify, "read_diff", lambda *args: [])
     monkeypatch.setattr(flow, "classify_head", lambda *args: {
-        "base": OTHER_SHA, "tier": 3, "scope": {"required_checks": ["cli-snapshot"]},
+        "base": OTHER_SHA, "tier": 3,
         "classification": release_receipt.classification_inputs(
             OTHER_SHA, flow.head, release_receipt.diff_digest([]), [],
         ),

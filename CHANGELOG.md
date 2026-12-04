@@ -8,7 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-- Automate the CLI snapshot and pre-upload artifact checks. Require one independent review with no open SAFETY findings, with a second review for release tooling and safety or data-loss paths. Keep docs-only changes out of package releases.
+- Automate the CLI snapshot and pre-upload artifact checks. Move independent review for release tooling, safety and data-loss changes to PR time. Keep docs-only changes out of package releases.
 
 ## [0.30.5] - 2026-12-03
 
