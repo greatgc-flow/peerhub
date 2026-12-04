@@ -20,6 +20,10 @@ they do not claim new validation or publication evidence.
 - Count anonymous context rows by peer, state and reason, and distinguish configured model from last observed model in SESSIONS (#557).
 - Keep G and 3P quota families separate when only their configured consumers overlap (#557).
 - Pin the eight packaged December 3 PONGs and retain the historical 3P refusal and unverified pool mappings (#551).
+- Show validated last-call context in expanded monitor, including ag input tokens when the window is unknown.
+- Inspect a lead or peer session's context evidence by scoped actor reference with optional JSON output.
+- Record provider token splits and bounded API rate evidence alongside legacy usage counters.
+- Expose the own and effective PACE inputs in plan JSON with the observed window and sample time.
 
 ## [0.30.5] - 2026-12-03
 

@@ -77,6 +77,12 @@ Use `--observation-db PATH` with `diag --plan` or `diag quota` to read observati
 
 Use `diag --plan --json` for scripts. Each pool includes its identity, its own left percentage (`left_pct`), effective left percentage (`effective_left_pct`), `PACE(pp)` (`pace_pt`), `BUDGET%/h` (`target_pct_per_hour`), effective `action`, limiting pool (`binding`), reason, its own reset and the effective reset after parent limits. JSON preserves numeric precision. `health` reports the pool's own state (after any scoped weekly parent cap) and `action` reports the effective gated action. When known, `remaining_step` and `effective_remaining_step` give the respective reporting steps as fractions (0.01 for whole percents). Plan text shows effective LEFT with up to two decimals and no trailing zeros, lists pools whose displayed LEFT has a reporting step, and uses `—` (`?` in ASCII) for an unknown value. The top-level `load` includes lease-active asks and current machine resources. A window with unknown remaining quota keeps its own refresh status and contributes no weekly gate. A window the plan omits stays `n/a` after it ages. A provider-disabled window is `n/a` until its TTL. A probe that could not tell (UNKNOWN or ERROR) keeps the pool's last conclusive reading in the plan (#504).
 
+The additive `pace_inputs.own` and `pace_inputs.effective` fields identify
+the pool, its stored remaining fraction and the measurement, start and reset
+timestamps used for PACE. Entries are null when PACE is unavailable. Compare
+weekly PACE after checking dispatch policy, task fit, freshness, parent gates,
+host load and work already in flight. Budget for retries, review and lead work.
+
 Bare `diag --json` preserves the observation payload's reporting step and relative reset when supplied. Text diagnostics label an elapsed exhaustion estimate `past est.`.
 
 | Command | Purpose |
@@ -92,6 +98,7 @@ Refresh only the stale pool that would change your decision. Use the refresh com
 |---|---|
 | `monitor` | Watch the dashboard or read one frame with `--snapshot`. See the [monitor guide](monitor.md). |
 | `monitor open` | Read a stored prompt with the short ID from RUNNING, e.g. `peerhub monitor open ID`. |
+| `monitor inspect-efficiency` | Read the context evidence for an actor reference printed by expanded monitor. Add `--json` for the structured result. |
 | `monitor repair` | Release dead leases and rebuild monitor projections from durable evidence. |
 | `monitor abandon` | With `--stream STREAM_ID --ask RECORD_ID`: preview the stranded ask, recorded and current HEAD, changed files and queued prompts. The store needs a readable generation marker and confirmed process cleanup. Claim expiry alone does not prove cleanup. Add `--apply --cause TEXT` and choose `--queue keep` or `--queue cancel` to record closure. The JSON receipt includes `working_tree_diff_stat_at_close` with the tracked diff sampled at apply time or `null`. |
 

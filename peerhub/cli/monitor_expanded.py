@@ -57,7 +57,8 @@ def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color:
                 if isinstance(selected_raw, Sequence) and not isinstance(selected_raw, str) else list(groups))
     selected = [g for g in selected if g not in {"overview", "coverage"}]
     context_sessions = dict_items(as_dict(as_dict(groups.get("context")).get("data")).get("sessions"))
-    if not any(not item.get("handle") or as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"}
+    if not any(not item.get("handle") or item.get("_efficiency_ref")
+               or as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"}
                for item in context_sessions):
         selected = [g for g in selected if g != "context"]
     coverage_partial = any(as_dict(group).get("status") not in {"OK", None}

@@ -6,9 +6,32 @@ from pathlib import Path
 
 from peerhub.extensions.adapters.ag import last_call_input, terminal_result
 from peerhub.extensions.adapters.telemetry import parse_provider_usage
+from peerhub.extensions.monitor_sessions import public_telemetry
 from peerhub.extensions.session_receipts import _context_fields  # pyright: ignore[reportPrivateUsage]
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "telemetry"
+
+
+def test_public_context_preserves_provider_scope_binding_and_zero() -> None:
+    binding = {"profile": None, "model": "model-a", "effort": None}
+    receipt = {"schema_version": 3, "handle": "h", "generation": 1, "observed_at": 10,
+               "configured_binding": binding}
+
+    def context(provider: str, **fields: object) -> dict[str, object]:
+        raw = json.dumps({**receipt, "provider_kind": provider, **fields})
+        return public_telemetry(raw, handle="h", generation=1, provider=provider, binding=binding)["context"]
+
+    ag = _context_fields({"tokens": 9270}, "ag", 10)
+    assert context("ag", **ag)["last_input_tokens"] == 9270
+    assert context("ag", **ag)["occupancy_tokens"] is None
+    assert context("ag", **ag)["percent"] is None
+    assert context("ag", **ag, configured_binding={**binding, "model": "other"})["state"] == "UNKNOWN"
+    assert context("cx", **ag)["occupancy_tokens"] is None
+    cc = _context_fields({"tokens": 7999, "window": 10000}, "cc", 10)
+    assert cc["context_pct"] == 79
+    assert context("cc", **cc)["percent"] == 79.99
+    assert context("cc", **_context_fields({"tokens": 0, "window": 10000}, "cc", 10))["percent"] == 0
+    assert context("ag", **_context_fields({"tokens": 0}, "ag", 10))["last_input_tokens"] == 0
 
 
 def test_last_call_input_is_recorded_and_prompt_totals_are_not() -> None:
@@ -31,7 +54,7 @@ def test_last_call_input_is_recorded_and_prompt_totals_are_not() -> None:
     stored = _context_fields({"tokens": 9270}, "ag", 1.0)
     assert stored == {"last_input_tokens": 9270, "context_window": None, "context_pct": None,
                       "source": "ag.stream.last_call", "window_reported_at": None}
-    for bad in ({"tokens": 0}, {"tokens": True}, {"tokens": 10**9}, {"tokens": 5, "window": 10}):
+    for bad in ({"tokens": -1}, {"tokens": True}, {"tokens": 10**9}, {"tokens": 5, "window": 10}):
         assert _context_fields(bad, "ag", 1.0)["source"] == "unknown"
     assert _context_fields({"tokens": 9270}, "cx", 1.0)["last_input_tokens"] is None
 

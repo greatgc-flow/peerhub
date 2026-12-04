@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any, Mapping, cast
 
 from peerhub.core.models import iso_timestamp
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES
@@ -85,6 +85,12 @@ def _token_counts(telemetry: Mapping[str, Any]) -> dict[str, int | None]:
         # so adding it again would double count.
         "prompt_tokens": normalized.get("provider_input_tokens"),
     }
+    factor_payload = usage.get("factors")
+    raw_factors = cast(Mapping[str, object], factor_payload).get("tokens") if isinstance(factor_payload, Mapping) else None
+    factors: Mapping[str, int | None] = cast(Mapping[str, int | None], raw_factors) if isinstance(raw_factors, Mapping) else {}
+    if usage.get("scope") == "delivery" and factors.get("prompt") is not None:
+        counts.update(prompt_tokens=factors.get("prompt"), cache_read_tokens=factors.get("cache_read"),
+                      cache_write_tokens=factors.get("cache_write"))
     return {key: value if type(value) is int and value >= 0 else None for key, value in counts.items()}
 
 
@@ -110,7 +116,7 @@ def ask_tokens(
         return _ask_counts(telemetry, counts)
     if (scope != "session_cumulative" or previous is None
             or previous.get("usage", {}).get("scope") != scope
-            or previous.get("provider_kind") != telemetry.get("provider_kind")):
+            or any(previous.get(key) != telemetry.get(key) for key in ("provider_kind", "handle", "generation"))):
         return dict.fromkeys(counts)
     baseline = _token_counts(previous)
     deltas: dict[str, int | None] = {}
