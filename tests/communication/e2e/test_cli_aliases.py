@@ -126,8 +126,10 @@ def test_ask_missing_or_unreadable_query_file_is_user_error(tmp_path, capsys, fl
         assert missing in payload["error"]["message"] and "[Errno" not in payload["error"]["message"]
         assert payload["guidance"]["code"] == "invalid_arguments"
         assert "check the path" in payload["guidance"]["summary"]
-    else:
+    elif flags:
         assert not captured.out
+    else:
+        assert captured.out.splitlines() == ["ASK-RESULT id=- status=error class=invalid_arguments"]
 
     bad_utf8 = tmp_path / "bad.bin"
     bad_utf8.write_bytes(b"\xff\xfe\x80")

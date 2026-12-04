@@ -648,7 +648,7 @@ def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch
     assert main(args) == 2 and not reached
     captured = capsys.readouterr()
     assert captured.out.splitlines() == ["ASK-RESULT id=q1 status=error class=quota pool=quota:cx:X-7D reset_in=2h00m"]
-    assert captured.err == ""
+    assert captured.err.splitlines() == ["[quota_blocked] ERROR: cached pool exhausted; next: peerhub explain quota_blocked"]
     assert main([*args, "--probe-quota"]) == 1
     assert len(reached) == 1
 
