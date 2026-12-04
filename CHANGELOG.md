@@ -13,6 +13,13 @@ they do not claim new validation or publication evidence.
 - Bound unchanged-version CI selection to 30 seconds, pin the exact main push and reuse source attempts, and require complete routing evidence before adopting or dispatching candidate CI (#574).
 - Preserve the catalog's known Claude edit-diff override when its setting is demoted to unverified, while rendering only verification guidance (#574).
 - Run single-use read-only batch chains serially with verified seat bindings, durable step gates and one final receipt. Explain receipt-first review in the offline guide and orchestrator lesson (#574).
+- Show running asks' measured elapsed time, same-class timing samples, recorded output and workspace progress (#552).
+- Capture the tracked diff stat when applying an operator closure after confirmed process cleanup (#552).
+- Keep running ask IDs visible as expanded rows compress and report how many asks are hidden (#557).
+- Show measured input tokens when compact RECENT has room and use the failed ask's own ID for its expanded query-file link (#557).
+- Count anonymous context rows by peer, state and reason, and distinguish configured model from last observed model in SESSIONS (#557).
+- Keep G and 3P quota families separate when only their configured consumers overlap (#557).
+- Pin the eight packaged December 3 PONGs and retain the historical 3P refusal and unverified pool mappings (#551).
 
 ## [0.30.5] - 2026-12-03
 

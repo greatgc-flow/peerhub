@@ -64,6 +64,29 @@ def test_restore_and_commit_are_reported(repo: Path) -> None:
     assert result["head_changed"] is True and workspace_changes.summary(result).endswith("; HEAD moved")
 
 
+def test_progress_counts_commits_and_net_tracked_diff(repo: Path) -> None:
+    head = workspace_changes.snapshot(repo)["head"]
+    _git(repo, "commit", "-qm", "checkpoint", "--allow-empty")
+    (repo / "edited.txt").write_text("a\nb\n", encoding="utf-8")
+    _git(repo, "add", "edited.txt")
+    (repo / "dirty.txt").write_text("committed\n", encoding="utf-8")
+    (repo / "removed.txt").unlink()
+    (repo / "untracked.txt").write_text("ignored by tracked diff\n", encoding="utf-8")
+    expected = {"files": 2, "insertions": 2, "deletions": 2, "binary_files": 0}
+    assert workspace_changes.inspect_progress(str(repo), head) == {
+        "commits_since_request": 1, "working_tree_diff_stat": expected,
+    }
+    assert workspace_changes.inspect_progress(str(repo), "a" * 40) == {
+        "commits_since_request": None, "working_tree_diff_stat": expected,
+    }
+    assert workspace_changes.inspect_progress(None, head) == {
+        "commits_since_request": None, "working_tree_diff_stat": None,
+    }
+    assert workspace_changes.inspect_progress(str(repo), head, deadline=0) == {
+        "commits_since_request": None, "working_tree_diff_stat": None,
+    }
+
+
 def test_scope_is_the_workspace_subtree(repo: Path) -> None:
     lane = repo / "lane"
     lane.mkdir()

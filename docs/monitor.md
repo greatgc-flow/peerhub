@@ -195,10 +195,12 @@ to cost, including failures. An ask lacking telemetry counts at the measured mea
 Compact cuts it at a profile boundary with `+N`; unbounded expand wraps it
 so every profile shows. The definitions are those of
 `profile stats` (`OK%`). The store is read at most once a minute. Expanded entries end their first line with the ask ID,
-and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follows the list once.
+and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follows the list once. When query-file links are
+enabled and a failed ask has its own local query file, its stored ask ID links to that file. Compact includes measured
+input tokens when the row fits.
 
 ```
- ● ok 3m cc.effort lead7 s-ab12 R u3 62k/6% c91% "reply"
+ ● ok 3m cc.effort lead7 s-ab12 R u3 62k/6% c91% in 41k "reply"
 ```
 
 | Field | Meaning |
@@ -292,15 +294,16 @@ unknown; `!` after the percentage marks 80% or more. Both layouts show the cappe
 | QUOTA | the same STATE, bar, LEFT, PACE(pp), MARGIN, EXH/RESET and FAMILY as POOLS, plus AGE when it fits. The bar uses the space left after the data columns. Reset credits and evidence notes follow. |
 | PEERS | up to eight sampled peer records. Provider peers show quota or billing evidence, profile, session reuse, context and account plan. Other peers show session and context details when present, or a truncation notice if the session sample was capped. |
 | EXECUTION | bridge delivery certainty (not started, may have started, started, terminal), session reuse and delivery latency. It measures delivery, not task success. |
-| SESSIONS | per peer: sessions sampled and how many were resumed (generation > 1); then the three most-used sessions (uses, then handle). The full list is in `--json`. |
+| SESSIONS | Per-peer sample and resume counts, then the three most-used sessions (uses, then handle). `configured` comes from current configuration and `last used` comes from dated session evidence. Missing models show `-`. The full list is in `--json`. |
 | USAGE | per peer: provider-reported tokens, sessions with and without usage, cache share; then the three heaviest sessions by provider input. |
-| CONTEXT | context occupancy; an estimate for `cc` asks says `est` and its age, and is not a live measurement. |
+| CONTEXT | Context occupancy with age for estimates. Rows lacking a session handle are counted by peer, state and reason. |
 
 The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The footer
 reports `Coverage: complete` or `Coverage: partial` when scope evidence is available.
 
 QUOTA groups pools by peer. The first pool for each peer in the POOLS `use first` order sets the peer group's rank.
 Within each peer group, families follow that same order and children stay under their parents.
+G and 3P remain separate when their configured consumers overlap.
 
 ### Accounts
 
@@ -336,7 +339,8 @@ ALERTS and RUNNING take priority over RECENT when space is limited.
   width a dropped column leaves goes to the bar (up to 40 cells). QUOTA's `Columns omitted:` lists the drops in that
   order. Line 2 drops status fields from the right and reserves room for the `Guide` link when enabled.
 - **Height.** Short frames shrink and drop sections from the bottom up in both layouts. Expanded RECENT switches to
-  single-line rows before giving up rows. POOLS keeps its heading, a row and the weekly gap together when space allows.
+  single-line rows before giving up rows. Expanded RUNNING can switch to one line per ask with its ID and the total
+  number of hidden running asks. POOLS keeps its heading, a row and the weekly gap together when space allows.
   The title and verdict have the highest priority.
 - **Never cut.** A row that does not fit is shortened with `…` (ASCII `~`) or loses whole fields; a link is never cut.
 

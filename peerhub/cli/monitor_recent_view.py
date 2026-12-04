@@ -35,7 +35,7 @@ from peerhub.extensions.monitor_queries import TEXT_NEWEST_ROWS
 RECENT_CAP = 5
 RECENT_EXPAND = 8
 NAME_CAP = 24
-_RECENT_DROPS = (("cache",), ("lead",), ("mode", "uses"), ("ctx",))  # the order narrow widths drop columns in
+_RECENT_DROPS = (("input",), ("cache",), ("lead",), ("mode", "uses"), ("ctx",))
 _RECENT_COLOURS = {"ok": "ok", "unsure": "warn", "overdue": "warn"}  # every other ended state is bad
 
 
@@ -139,8 +139,8 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
                     paint: bool = False, links: bool = False, limit: int | None = None) -> list[str]:
     """The compact RECENT rows (the first `limit`, RECENT_CAP by default, of `ended`):
     `ok 3m cc.effort lead7 s-ab12 R u3 62k/6% c91% "reply snippet"`: state, age since the end, profile, lead, name,
-    R resume | F fresh, `u<uses>`, context, cache-read share, the reply. A narrow width drops the cache share, then the
-    lead, then the mode with the uses, then the context; the name and the reply stay, and the reply is cut by cell width.
+    R resume | F fresh, `u<uses>`, context, cache-read share, measured input and the reply. A narrow width drops the
+    input, cache share, lead, mode with uses, then context. The name and reply stay and the reply is cut by cell width.
     The rich view puts a state dot before the state when that costs no column."""
     glyphs = RICH_GLYPHS[unicode]
 
@@ -155,6 +155,7 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
         ctx = f"{tokens}/{pct}%" if tokens and pct is not None else tokens or (f"{pct}%" if pct is not None else "-")
         if facts["ctx_estimate"]:
             ctx += f" {CONTEXT_ESTIMATE_LABEL}"
+        inputs = _kilo(facts["input"])
         table.append({
             "state": cell(row.get("state")),
             "age": compact_age(finite_number(row.get("age_s"))) if row.get("ended_exact") else "?",
@@ -162,9 +163,12 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
             "lead": short_text(cell(as_dict(row.get("lead")).get("label")), LEAD_LABEL_COLS, unicode),
             "name": short_text(cell(row.get("name")), NAME_CAP, unicode),
             "mode": facts["mode"] or "-", "uses": "-" if facts["uses"] is None else f"u{facts['uses']}",
-            "ctx": ctx, "cache": "-" if facts["cache_pct"] is None else f"c{facts['cache_pct']}%"})
+            "ctx": ctx, "cache": "-" if facts["cache_pct"] is None else f"c{facts['cache_pct']}%",
+            "input": f"in {inputs}" if inputs is not None else ""})
     replies = [(short_text(cell(_recent_text(row)), ACTIVITY_SNIPPET_COLS, unicode), bool(row.get("reply_line"))) for row in shown]
     order = ["state", "age", "profile", "lead", "name", "mode", "uses", "ctx", "cache"]
+    if any(fields["input"] for fields in table):
+        order.append("input")
     floor = min(24, max(cell_width(text) + (2 if quoted else 0) for text, quoted in replies))  # what the reply is given first
 
     def room(columns: list[str], dot: int) -> int:
@@ -206,7 +210,8 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
     colours = [_RECENT_COLOURS.get(str(row.get("state")), "bad") for row in shown]
     painter = column_painter(0, colours) if dotted and paint else None
     if links:
-        painter = query_painter(shown, columns.index("name"), painter)
+        link_rows = [row if row.get("state") == "ok" or row.get("_ask_id") else {} for row in shown]
+        painter = query_painter(link_rows, columns.index("name"), painter)
     return [" " + line for line in fit_table(cells, width - 1, unicode, right=(1,), elastic=len(columns), paint=painter)]
 
 
@@ -243,13 +248,14 @@ def _recent_entry(row: dict[str, Any], width: int, unicode: bool, keep: str | No
     joined = any(facts[key] is not None for key in ("mode", "uses", "generation")) or (ctx != "-" and not facts["ctx_estimate"])
     if facts["ctx_estimate"]:
         ctx += f" {CONTEXT_ESTIMATE_LABEL}"
+    ask_id = cell(row["_ask_id"]) if row.get("_ask_id") else None
     first = " ".join([
         cell(row.get("state")), *([SUPERSEDED_MARK] if row.get("superseded") else []),
         f"{timestamp_text(row.get('started_at'), '%H:%M')}-{timestamp_text(row.get('ended_at'), '%H:%M')}",
         f"({_duration(row.get('elapsed_s'))})", who, cell(as_dict(row.get("lead")).get("label")), cell(row.get("name")),
         "gen-" if facts["generation"] is None else f"gen{facts['generation']}", facts["mode"] or "-",
         "u-" if facts["uses"] is None else f"u{facts['uses']}", f"ctx {ctx}", *(["now"] if joined else []),
-        *([cell(row["_ask_id"])] if row.get("_ask_id") else [])])  # the ID for `peerhub outcome`, named once below
+        *([ask_id] if ask_id else [])])  # the ID for `peerhub outcome`, named once below
     cache = [part for part in (None if facts["cache_read"] is None else f"r{_kilo(facts['cache_read'])}",
                                None if facts["cache_write"] is None else f"w{_kilo(facts['cache_write'])}",
                                None if facts["cache_pct"] is None else f"{facts['cache_pct']}%") if part]
@@ -272,9 +278,14 @@ def _recent_entry(row: dict[str, Any], width: int, unicode: bool, keep: str | No
             texts = [fit_text(texts[0], max(1, half), unicode), fit_text(texts[1], max(1, room - half), unicode)]
     quote = [f'"{text}"' if value else text for text, value in zip(texts, (ask, said))]
     second = fit_text(f"{prefix}ask {quote[0]} -> reply {quote[1]}", width, unicode)
-    if links and second.startswith(prefix + "ask "):
-        second = prefix + link_query(row, "ask") + second[len(prefix) + 3:]
-    return [*wrap_text(first, width), second]
+    first_lines = wrap_text(first, width)
+    if links:
+        if row.get("state") == "ok":
+            if second.startswith(prefix + "ask "):
+                second = prefix + link_query(row, "ask") + second[len(prefix) + 3:]
+        elif ask_id and (first_lines[-1] == ask_id or first_lines[-1].endswith(" " + ask_id)):
+            first_lines[-1] = first_lines[-1][:-len(ask_id)] + link_query(row, ask_id)
+    return [*first_lines, second]
 
 
 def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool, keep: str | None, *, rich: bool = False,

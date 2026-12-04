@@ -7,7 +7,6 @@ overrides it). See docs/design/remaining-0.29-2026-11-29.md, D2 and D3.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 import time
@@ -20,7 +19,7 @@ from peerhub.extensions.ask_budgets import ask_delivery_tokens
 from peerhub.extensions.bridge_delivery import BridgeDelivery
 from peerhub.extensions.bridge_recovery import WorkspaceGenerationError, invocation_stopped, read_abandon_generation
 from peerhub.extensions.delivery_reads import running_delivery_rows, running_workspace_generation
-from peerhub.extensions.workspace_changes import working_tree_paths
+from peerhub.extensions.workspace_changes import local_workspace, working_tree_paths
 
 VERDICTS = ("OK", "HEAVY", "DRIFTED", "TAINTED", "UNKNOWN")
 _DOWNSTREAM_SUFFIX = re.compile(r"[1-9][0-9]*")
@@ -226,34 +225,11 @@ def _active_workspace(conn: sqlite3.Connection, db: Path, stream: str,
     return delivery_id, workspace if isinstance(workspace, str) else None, None
 
 
-def _remote_workspace(path: Path) -> bool:
-    anchor = path.anchor.replace("\\", "/")
-    if anchor.startswith("//") and re.fullmatch(r"//\?/[A-Za-z]:/", anchor) is None:
-        return True
-    if os.name == "nt":
-        from ctypes import windll
-
-        return windll.kernel32.GetDriveTypeW(path.anchor) == 4  # DRIVE_REMOTE
-    return False
-
-
 def _dirty_overlap(requested: Sequence[str], delivery_id: str | None, workspace: str | None,
                    reason: str | None) -> dict[str, Any]:
     dirty: list[str] | None = None
     if reason is None:
-        path = Path(workspace) if workspace else None
-        try:
-            if path is not None and path.is_absolute() and not _remote_workspace(path):
-                path = path.resolve(strict=True)
-                if _remote_workspace(path):
-                    path = None
-                else:
-                    with os.scandir(path):  # Check that the directory is accessible without reading any files.
-                        pass
-            else:
-                path = None
-        except (OSError, ValueError):
-            path = None
+        path = local_workspace(workspace)
         if path is None:
             reason = "workspace_unavailable"
         else:

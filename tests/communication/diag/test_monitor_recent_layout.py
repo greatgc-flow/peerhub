@@ -80,6 +80,53 @@ def test_query_file_osc_is_gated_and_closed_at_narrow_widths(frame, monkeypatch,
     assert open_file not in render_grouped_frame(payload, **options)
 
 
+def test_failed_recent_hyperlink_uses_its_own_ask_id(frame, monkeypatch):
+    query = Path(__file__).resolve()
+    facts = {"query_file": str(query), "workspace": str(query.parent), "host": host_id()}
+    failed = ended("failed", 10, state="error", reply=None)
+    failed.update(_caller_file=facts, _ask_id="rec-000000000001")
+    missing = ended("missing", 20, state="error", reply=None)
+    missing["_caller_file"] = facts
+    payload = build([failed, missing], frame)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("PEERHUB_NO_LINKS", raising=False)
+    monkeypatch.delenv("PEERHUB_MONITOR_TEXT", raising=False)
+    opening = osc_open(query.as_uri())
+    target = f"{opening}rec-000000000001\x1b]8;;\x1b\\"
+    screen = render_grouped_frame(payload, width=140, view="rich", links=True, expand=True)
+    assert screen.count(opening) == 1 and target in screen
+    assert opening not in render_grouped_frame(payload, width=60, view="plain", links=True, expand=True)
+    assert opening not in render_grouped_frame(payload, width=140, view="rich", expand=True)
+
+
+@pytest.mark.parametrize("view", ["plain", "rich"])
+def test_compact_recent_input_tokens_require_measurement_and_room(frame, view):
+    measured = ended("measured", 10, tokens={"input": 41_000})
+    missing = ended("missing", 20, tokens={"output": 2_000})
+    payload = build([measured, missing], frame)
+    wide = recent_rows(render_grouped_frame(payload, width=140, view=view, unicode=view == "rich"))
+    assert "in 41k" in next(line for line in wide if "measured" in line)
+    assert " in " not in next(line for line in wide if "missing" in line)
+    narrow = recent_rows(render_grouped_frame(payload, width=48, view=view, unicode=view == "rich"))
+    assert all("in 41k" not in line and cell_width(line) < 48 for line in narrow)
+
+
+@pytest.mark.parametrize("view", ["plain", "rich"])
+def test_expanded_height_keeps_running_ids_with_a_hidden_count(frame, view):
+    rows = [ask(name=f"working-{n}") for n in range(6)]
+    for n, row in enumerate(rows):
+        row["_ask_id"] = f"rec-{n:012x}"
+    payload = build(rows, frame)
+    payload["selected_groups"] = ["activity"]
+    full = render_grouped_frame(payload, width=118, view=view, unicode=view == "rich", expand=True)
+    assert all(row["_ask_id"][4:] in full for row in rows)
+    limited = render_grouped_frame(payload, width=118, height=12, view=view, unicode=view == "rich", expand=True)
+    assert len(limited.splitlines()) < 12 and all(cell_width(line) < 118 for line in limited.splitlines())
+    shown = sum(row["_ask_id"][4:] in limited for row in rows)
+    assert 0 < shown < len(rows)
+    assert f"+{len(rows) - shown} running asks hidden" in limited
+
+
 @pytest.fixture
 def busy(frame):  # noqa: F811
     rows = [ask(elapsed=41, name="running-a"), ask(elapsed=300, name="running-b", profile="cc.fable")]
@@ -189,7 +236,7 @@ def test_compact_rows_are_newest_first_and_five(busy):
 
 def test_compact_row_has_state_age_profile_lead_name_mode_uses_ctx_cache_reply(busy):
     row = recent_rows(render_grouped_frame(busy, view="plain", unicode=False, width=100))[0]
-    assert re.fullmatch(r' ok +1m +cc\.effort +lead7 +done-0 +R +u3 +62k/6% +c93% +"VERDICT: OK"', row), row
+    assert re.fullmatch(r' ok +1m +cc\.effort +lead7 +done-0 +R +u3 +62k/6% +c93% +in 41k +"VERDICT: OK"', row), row
 
 
 @pytest.mark.parametrize("view,unicode_mode", [("plain", False), ("rich", True)])
