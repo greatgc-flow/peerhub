@@ -1,0 +1,10 @@
+usage: peerhub session [-h] [--json] {list,show} ...
+
+positional arguments:
+  {list,show}
+    list       List retained sessions
+    show       Show a retained session by PeerHub handle
+
+options:
+  -h, --help   show this help message and exit
+  --json       Machine-readable JSON output

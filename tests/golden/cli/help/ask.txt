@@ -1,0 +1,74 @@
+usage: peerhub ask [-h] [--query-file PATH] [--role-file PATH] [--stream STREAM_ID]
+                   [--request-id REQUEST_ID] [--fresh] [--session HANDLE] [--downstream-of OLD]
+                   [--author-peer AUTHOR] [-w WORKSPACE] [--model MODEL] [--effort EFFORT]
+                   [-p PROFILE] [--writable] [--add-dir DIR]
+                   [--class {vote,review,lookup,plan,implement,other}] [--expect-paths GLOB]
+                   [--allow-heavy] [--timeout-seconds TIMEOUT_SECONDS]
+                   [--silence-timeout-seconds SILENCE_TIMEOUT_SECONDS]
+                   [--max-output-bytes MAX_OUTPUT_BYTES] [--dry-run] [--final-only]
+                   [--receipt-only] [--quiet] [--verbose] [--response-out FILE] [--probe-quota]
+                   [--json]
+                   peer [prompt]
+
+Reuse the latest compatible retained session of this peer/stream; otherwise start fresh with
+bounded catch-up. Select --fresh or an exact --session HANDLE. Results include a session handle
+and mode.
+
+positional arguments:
+  peer                  Peer ID (built-ins: cx/codex, cc/claude, ag/agy, ca, oa, ga)
+  prompt                Prompt text (exclusive with --query-file or --prompt-file)
+
+options:
+  -h, --help            show this help message and exit
+  --query-file, --prompt-file, --brief-file, --delta-file PATH
+                        Repeatable UTF-8 prompt file, exclusive with prompt. Files are joined in
+                        order with one blank line.
+  --role-file PATH      Prepend a UTF-8 role and the adapter's tools line to query files
+  --stream STREAM_ID    Conversation Stream (default: peer:<id>:chat; ca, oa and ga:
+                        peer:<id>:<request-id>, one ask per stream). Use a new stream ID for an
+                        independent vote or a new task
+  --request-id REQUEST_ID
+                        Reuse on retries; uncertain execution is never replayed automatically
+  --fresh               Allocate a fresh session with bounded Stream catch-up. An independent vote
+                        or new task needs a new stream ID
+  --session HANDLE      Reuse this exact retained handle; incompatible sessions are rejected
+  --downstream-of OLD   Start a downstream stream from a stopped, blocked or tainted stream;
+                        requires --stream OLD~N, --fresh and a new --request-id
+  --author-peer AUTHOR  Peer ID recorded as the prompt author (auto-registered)
+  -w, --workspace WORKSPACE
+                        Provider working directory; default: current directory
+  --model MODEL         Model to run; overrides the profile model
+  --effort EFFORT       Provider-specific reasoning effort override (default: use the selected
+                        profile's effort if set)
+  -p, --profile PROFILE
+                        Explicit Runtime Target profile; model/effort override its defaults
+  --writable            Let the peer write files in the workspace (default: read-only)
+  --add-dir DIR         add an existing workspace directory (repeatable; cc/ag or cx with
+                        --writable)
+  --class {vote,review,lookup,plan,implement,other}
+                        Task class recorded with the ask, so profile stats compare like with like
+  --expect-paths, --expect-glob GLOB
+                        Post-write check with --writable: report changes outside the globs as
+                        scope_breach. Other files stay writable. Repeat or separate globs with
+                        commas.
+  --allow-heavy         Resume a session at or above its resumed-turn budget instead of refusing
+                        (recorded)
+  --timeout-seconds TIMEOUT_SECONDS
+                        Override the total from ask_timeouts config. Packaged seconds by class:
+                        vote 1800, review 1800, lookup 600, plan 1800, implement 3600, other 600.
+                        Writable effort profiles have a packaged minimum of 1800 seconds.
+  --silence-timeout-seconds SILENCE_TIMEOUT_SECONDS
+                        Override the silence limit with positive seconds or off. Default follows
+                        ask_timeouts config (packaged: off).
+  --max-output-bytes MAX_OUTPUT_BYTES
+                        Stop collecting reply output after this many bytes (default 1000000)
+  --dry-run             Print the resolved ask without contacting a provider or writing the store
+  --final-only          Print only the final response, status, ask ID and session handle as
+                        compact JSON (execution only)
+  --receipt-only        Print bounded status, review evidence and a stored reply locator as
+                        compact JSON
+  --quiet               Print one ASK-RESULT line and the final reply (execution only)
+  --verbose             Show the reply and detailed execution notices
+  --response-out FILE   Write the final reply as UTF-8 and suppress its text on stdout
+  --probe-quota         Bypass the cached quota gate for an explicit probe
+  --json                Machine-readable JSON output

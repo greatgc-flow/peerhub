@@ -15,7 +15,7 @@ def test_stdout_has_one_final_session_trailer_and_replay_keeps_it(tmp_path, monk
     rt = FakeRuntimeTarget()
     rt.script_deliver(("started", "exec"), ("terminal", {"response": "answer"}))
     install_runtime(monkeypatch, rt)
-    argv = ["--db", str(tmp_path / "db"), "ask", "cx", "hello", "--request-id", "one"]
+    argv = ["--db", str(tmp_path / "db"), "ask", "cx", "hello", "--request-id", "one", "--verbose"]
     assert main(argv) == 0
     first = capsys.readouterr()
     assert first.err.startswith("Timeout policy: ") and first.out.startswith("answer\nsession: sess_")
@@ -66,7 +66,7 @@ def test_storage_error_after_allocation_retains_accepted_identity(tmp_path, monk
 def test_resumed_and_fallback_trailers_use_accepted_session(tmp_path, monkeypatch, capsys):
     rt = FakeRuntimeTarget()
     install_runtime(monkeypatch, rt)
-    argv = ["--db", str(tmp_path / "db"), "ask", "cx", "hello", "--request-id", "one"]
+    argv = ["--db", str(tmp_path / "db"), "ask", "cx", "hello", "--verbose", "--request-id", "one"]
     assert main(argv) == 0
     first = capsys.readouterr().out
     handle = first.split("session: ")[1].split()[0]

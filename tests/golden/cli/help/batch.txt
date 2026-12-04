@@ -1,0 +1,9 @@
+usage: peerhub batch [-h] [--json] {run} ...
+
+positional arguments:
+  {run}
+    run       Run a validated task manifest
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

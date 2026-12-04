@@ -1,0 +1,7 @@
+usage: peerhub stream list [-h] [--limit LIMIT] [--cursor CURSOR] [--json]
+
+options:
+  -h, --help       show this help message and exit
+  --limit LIMIT    Maximum streams per page (default 50)
+  --cursor CURSOR  Continue after the next_cursor of the previous page
+  --json           Machine-readable JSON output

@@ -1,0 +1,7 @@
+usage: peerhub account show [-h] --peer PEER [--json] [--show-root]
+
+options:
+  -h, --help   show this help message and exit
+  --peer PEER  Bound peer ID
+  --json       Machine-readable JSON output
+  --show-root  Include stored configuration root paths

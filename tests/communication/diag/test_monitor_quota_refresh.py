@@ -165,7 +165,7 @@ def test_monitor_and_profile_check_share_current_version_evidence(quota_age_conn
                  {"remaining_fraction": .70, "facts_report": old})
     db = str(Path(__file__).resolve())
     frame = monitor_read_model.render_monitor_frame(db, ["capacity"], read_at=now)
-    assert main(["--db", db, "profile", "check", "--json"]) == int(mismatch)
+    assert main(["--db", db, "profile", "check", "--json"]) == 0  # observed-version drift is a warning
     checked = json.loads(capsys.readouterr().out)
     drift = {peer: f"{peer}: version_drift" for peer in checked["version_drift"]}
     subjects = [a["subject"] for a in frame["alerts"] if a["code"] == "a6"]

@@ -1,0 +1,10 @@
+usage: peerhub peer register [-h] --peer PEER_ID [--name DISPLAY_NAME] [--adapter ADAPTER_REF]
+                             [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --peer PEER_ID        Peer ID to register
+  --name DISPLAY_NAME   Display name for the peer
+  --adapter ADAPTER_REF
+                        Adapter the peer runs on: cx, cc, ag, ca, oa or ga
+  --json                Machine-readable JSON output

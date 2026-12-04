@@ -1,0 +1,8 @@
+usage: peerhub session show [-h] [--json] handle
+
+positional arguments:
+  handle      PeerHub session handle from an ask receipt or session list
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

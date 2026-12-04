@@ -1,0 +1,7 @@
+usage: peerhub monitor repair [-h] [--chunk-size CHUNK_SIZE] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --chunk-size CHUNK_SIZE
+                        Bounded delivery read chunk (1-5000)
+  --json                Machine-readable JSON output

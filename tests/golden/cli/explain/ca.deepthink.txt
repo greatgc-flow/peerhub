@@ -1,0 +1,7 @@
+Profile: ca.deepthink (claude-opus-5-5 / provider default)
+use_for:       inline the text; ca reads no file; design votes, hard text reviews  [packaged]
+avoid_for:     tools, files, multi-turn work (one ask per stream)  [packaged]
+traits:        no tools, no workspace, no session; replies capped at 16,000 tokens; needs ant auth login; API credits  [packaged]
+evidence:      docs/model-profiles/live-check-<DATE>.md; #378  [packaged]
+card_checked:  <DATE>  [packaged]
+effort_evidence: Unmeasured. Uses the provider default.  [packaged]

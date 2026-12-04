@@ -1,0 +1,54 @@
+usage: peerhub batch run [-h] [--prompt-file PATH] [--to PEER[:PROFILE]] [--class CLASS]
+                         [--timeout-seconds TIMEOUT_SECONDS]
+                         [--silence-timeout-seconds SILENCE_TIMEOUT_SECONDS] --batch-id BATCH_ID
+                         --max-parallel MAX_PARALLEL [--dry-run] [--json] [--responses]
+                         [--verbose] [--receipt-only]
+                         [manifest]
+
+positional arguments:
+  manifest              Path to the JSON manifest (see the example below); or use --prompt-file
+                        with --to
+
+options:
+  -h, --help            show this help message and exit
+  --prompt-file PATH    Inline the material in this prompt file: every --to target starts fresh in
+                        an empty folder
+  --to PEER[:PROFILE]   A consultation target (repeatable). Inline the material in --prompt-file;
+                        every target starts in an empty folder under the store
+  --class CLASS         With --to: the task class of every task (vote, review, lookup, plan,
+                        implement, other); review when unset
+  --timeout-seconds TIMEOUT_SECONDS
+                        With --to: override the total seconds per task from ask_timeouts config
+  --silence-timeout-seconds SILENCE_TIMEOUT_SECONDS
+                        With --to: override the silence limit per task with positive seconds or
+                        off
+  --batch-id BATCH_ID   Batch ID; stream and request IDs derive from it
+  --max-parallel MAX_PARALLEL
+                        Run up to N tasks simultaneously (N >= 1)
+  --dry-run             Validate the manifest and list the tasks without running them
+  --json                Machine-readable JSON output
+  --responses           Include each completed task's reply text in the report
+  --verbose             Show detailed execution notices and task results
+  --receipt-only        Print bounded receipts for at most eight tasks as compact JSON
+
+Manifest example (task_id and peer required):
+{
+  "tasks": [
+    {
+      "task_id": "review",
+      "peer": "<peer>",
+      "prompt": "Review the code",
+      "workspace": ".",
+      "profile": "<profile>",
+      "writable": false,
+      "timeout_s": 1800.0,
+      "silence_timeout_s": "off",
+      "class": "review",
+      "overlap": "read"
+    }
+  ]
+}
+or prompt_file instead of prompt
+Dry-run warning kinds: free_ram, cpu_busy, workspace_overlap
+--responses prints each completed task's reply in full (can be large).
+Reusing a --batch-id replays settled tasks. Reconcile uncertain rows first.

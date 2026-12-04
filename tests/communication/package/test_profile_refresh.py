@@ -236,10 +236,14 @@ def test_profile_check_keeps_packaged_drift_visible_after_local_verification(mon
     text = capsys.readouterr().out
     assert "installed 9.1.0" in text and "local cx." in text and "packaged " + raw["defaults_revision"] in text
     identity = "replacement-with-same-version"
-    assert main([*command, "--json"]) == 1
+    assert main([*command, "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "PARTIAL"
     assert set(result["unverified_version_drift"]) == candidates.keys()
     assert {row["status"] for row in result["local_verifications"].values()} == {"executable-changed"}
+    assert main(command) == 0
+    captured = capsys.readouterr()
+    assert "WARN: cx: version_drift" in captured.out and captured.err == ""
 
 
 def test_prune_only_offers_still_owned_promoted_values(example, monkeypatch):

@@ -1,0 +1,10 @@
+usage: peerhub profile stats [-h] [--class {vote,review,lookup,plan,implement,other}]
+                             [-w WORKSPACE] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --class {vote,review,lookup,plan,implement,other}
+                        Count only asks recorded with this task class (ask --class)
+  -w, --workspace WORKSPACE
+                        Workspace whose profile files apply (default: current directory)
+  --json                Machine-readable JSON output

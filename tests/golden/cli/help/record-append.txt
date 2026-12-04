@@ -1,0 +1,19 @@
+usage: peerhub record append [-h] --stream STREAM_ID --author-peer AUTHOR_PEER_ID --kind KIND
+                             --body BODY --idempotency-key IDEMP_KEY [--created-at CREATED_AT]
+                             [--targets [TARGETS ...]] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --stream STREAM_ID    Stream ID to append to
+  --author-peer AUTHOR_PEER_ID
+                        Peer ID of the record author
+  --kind KIND           Record kind matching ^[a-z0-9][a-z0-9_.-]*$ (for example, message)
+  --body BODY           Record body as JSON. Input that is not valid JSON is stored as text.
+  --idempotency-key IDEMP_KEY
+                        Key that makes a retry of this append safe
+  --created-at CREATED_AT
+                        RFC 3339 timestamp (default: current UTC time). Pass the same timestamp on
+                        retries because it is part of the idempotency digest.
+  --targets [TARGETS ...]
+                        Peer IDs the record is addressed to
+  --json                Machine-readable JSON output

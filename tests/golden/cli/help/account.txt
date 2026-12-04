@@ -1,0 +1,14 @@
+usage: peerhub account [-h] [--json] {bind,list,show} ...
+
+Bind a new peer and root for each account. No rebind/unbind. Overwriting a bound peer with peer
+register makes ask refuse; recover with a new peer and root.
+
+positional arguments:
+  {bind,list,show}
+    bind            Bind a new peer to a cc/cx account root
+    list            List account bindings (read-only)
+    show            Show one account binding (read-only)
+
+options:
+  -h, --help        show this help message and exit
+  --json            Machine-readable JSON output

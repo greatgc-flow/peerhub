@@ -1,0 +1,16 @@
+usage: peerhub diag running [-h] [--json] [--peer PEER] [--limit LIMIT]
+
+Read-only. Deliveries whose claim lease has not expired and that are not acknowledged (certainty
+NOT_STARTED or STARTED), read from the store only: no provider is contacted and nothing is written
+or refreshed. A lease is not proof a process is alive; elapsed time comes from recorded start
+evidence and is null without it. Claims are matched to the workspace.generation file beside the
+database; without that file all generations match. Rows are oldest first. Exit: 0 ok, 4 storage
+fault, 5 database unavailable, 6 schema version.
+
+options:
+  -h, --help     show this help message and exit
+  --json         Machine-readable JSON output
+  --peer PEER    Only this peer (exact match, e.g. cx)
+  --limit LIMIT  Maximum rows to read, 1 or more. By default, read up to 20 rows.
+
+examples: peerhub diag running | peerhub --db ws.db diag running --json

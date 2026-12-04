@@ -1,0 +1,8 @@
+usage: peerhub peer get [-h] --peer PEER_ID [--json]
+
+show is an alias of get
+
+options:
+  -h, --help      show this help message and exit
+  --peer PEER_ID  Peer ID
+  --json          Machine-readable JSON output

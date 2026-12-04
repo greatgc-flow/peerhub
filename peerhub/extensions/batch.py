@@ -491,7 +491,7 @@ def _launch_flags() -> dict[str, Any]:
 
 def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: str, argv_builder: ArgvBuilder = default_argv_builder,
               cancel: threading.Event | None = None, grace_s: float = 30.0, responses: bool = False,
-              receipt_only: bool = False,
+              receipt_only: bool = False, summary_only: bool = False,
               resource_reader: Callable[[], ResourceSample] | None = None,
               read_terminal: Callable[[Task, str, str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     check_max_parallel(max_parallel)
@@ -613,6 +613,8 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             out_row["next"] = [explain]
         if responses and status == "COMPLETED" and result is not None:
             out_row["response"] = result["response"]  # the stored reply, as printed by `ask --json`
+        if summary_only and status == "COMPLETED" and result is not None and _matches_task_reply(result, t.peer, stream, request):
+            out_row["response_position"] = result.get("response_position")
         if receipt_only and result is not None and not (killed or unconfirmed or timed_out and status == "UNCERTAIN"):
             located = reason != "reply_inconsistent" and _matches_task_reply(result, t.peer, stream, request)
             out_row.update({key: result[key] for key in (
@@ -675,10 +677,10 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
                     sample_expires = time.monotonic() + RESOURCE_SAMPLE_MAX_AGE_SECONDS
                 in_flight = {future for future in in_flight if not future.done()}
                 if not warnings or not in_flight:
-                    if warnings:
+                    if warnings and not summary_only:
                         print(f"batch: starting with no ask running ({'; '.join(warnings)})", file=sys.stderr, flush=True)
                     break
-                if not waiting_reported:
+                if not waiting_reported and not summary_only:
                     print(f"batch: waiting for machine resources ({'; '.join(warnings)})", file=sys.stderr, flush=True)
                     waiting_reported = True
                 _, in_flight = wait(in_flight, timeout=RESOURCE_POLL_SECONDS, return_when=FIRST_COMPLETED)
@@ -818,6 +820,19 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
             }
             rows[-1].update({key: value for key, value in recovery.items() if value is not None})
     return _compact_json(dict(batch_id=_bounded_receipt_field(batch_id), rows=rows))
+
+
+def render_summary(report: Mapping[str, Any]) -> str:
+    lines: list[str] = []
+    for row in report["tasks"]:
+        if row["status"] == "COMPLETED":
+            position = row.get("response_position")
+            detail = f"reply={row['stream']}@{position}" if type(position) is int and position > 0 else f"stream={row['stream']}"
+        else:
+            failure = one_line_cause(row.get("reason") or "worker_failure")
+            detail = f"class={failure}"
+        lines.append(f"{row['task_id']} {row['status']} {detail}")
+    return "\n".join(lines)
 
 
 def render_text(report: Mapping[str, Any]) -> str:

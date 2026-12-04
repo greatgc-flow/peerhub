@@ -1,0 +1,10 @@
+usage: peerhub record [-h] [--json] {append,read} ...
+
+positional arguments:
+  {append,read}
+    append       Append a record
+    read         Read records from stream
+
+options:
+  -h, --help     show this help message and exit
+  --json         Machine-readable JSON output

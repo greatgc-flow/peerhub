@@ -56,6 +56,7 @@ def register_batch_parser(subparsers: Subparsers) -> None:
     batch_run.add_argument("--dry-run", action="store_true", help="Validate the manifest and list the tasks without running them")
     batch_run.add_argument("--json", action="store_true")
     batch_run.add_argument("--responses", action="store_true", help="Include each completed task's reply text in the report")
+    batch_run.add_argument("--verbose", action="store_true", help="Show detailed execution notices and task results")
     batch_run.add_argument("--receipt-only", action="store_true",
                            help="Print bounded receipts for at most eight tasks as compact JSON")
 
@@ -103,6 +104,7 @@ def run_batch(args: argparse.Namespace) -> int:
 
     db = os.path.abspath(args.db)
     warnings: list[str] | None = [] if args.dry_run else None
+    summary_only = not (args.dry_run or args.json or args.responses or args.receipt_only or args.verbose)
 
     @cache
     def dispatch_kind(peer: str, workspace: Path) -> str | None:
@@ -150,6 +152,9 @@ def run_batch(args: argparse.Namespace) -> int:
                 else:
                     code, exit_code = exc.code, exc.exit_code
                 message = f"task {task.task_id}: {exc}"
+                if summary_only:
+                    print(f"{task.task_id} FAILED class={code}")
+                    return exit_code
                 if args.json:
                     print(json.dumps(dict(status="error", error=dict(code=code, message=message))))
                 error_line(code, message, f"peerhub explain {code}")
@@ -198,9 +203,10 @@ def run_batch(args: argparse.Namespace) -> int:
         if consultation:
             for task in tasks:
                 cast(Path, task.workspace).mkdir(parents=True, exist_ok=True)
-        warning = stale_pool_warning(db, selected_profiles, open_ask_snapshot)
-        if warning:
-            print(warning, file=sys.stderr)
+        if not summary_only:
+            warning = stale_pool_warning(db, selected_profiles, open_ask_snapshot)
+            if warning:
+                print(warning, file=sys.stderr)
         if warnings is not None:
             from peerhub.core.load_limits import format_load
 
@@ -279,13 +285,15 @@ def run_batch(args: argparse.Namespace) -> int:
                 previous[signum] = signal.signal(signum, request_cancel)
             report = batch.run_batch(tasks, batch_id=args.batch_id, max_parallel=max_parallel,
                                      db=db, cancel=cancel, argv_builder=batch.default_argv_builder,
-                                     responses=args.responses, receipt_only=args.receipt_only,
+                                     responses=args.responses, receipt_only=args.receipt_only, summary_only=summary_only,
                                      read_terminal=recover)
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
         if args.receipt_only:
             print(batch.format_receipt(report["tasks"], batch_id=args.batch_id))
+        elif summary_only:
+            print(batch.render_summary(report))
         else:
             print(json.dumps(report, indent=2, ensure_ascii=True) if args.json else batch.render_text(report))
         return batch.exit_code(report)

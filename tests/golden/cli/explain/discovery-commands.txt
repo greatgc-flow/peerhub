@@ -1,0 +1,4 @@
+discovery-commands: Discovery and inspection commands
+  Symptom: Which read-only commands show quota, pools, sessions, accounts and models, and how the line-1 facts alert clears.
+  Fix: Use peerhub explain lessons to find a topic, peerhub diag --plan for machine and quota evidence, and peerhub profile list for models. See docs/commands.md for inspection commands and docs/model-profiles/README.md#refresh-from-installed-clis for fact drift.
+  Issue: <VERSION> plan D5

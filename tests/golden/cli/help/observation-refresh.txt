@@ -1,0 +1,12 @@
+usage: peerhub observation refresh [-h] [--peers PEERS [PEERS ...]] [--system-dir SYS_DIR]
+                                   [--timeout-seconds TIMEOUT_SECONDS] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --peers PEERS [PEERS ...]
+                        Peers to collect quota evidence for (default: cx cc ag). For batch
+                        planning, select providers whose quota could change the next wave.
+  --system-dir SYS_DIR  Explicit portable provider installation directory
+  --timeout-seconds TIMEOUT_SECONDS
+                        Probe timeout in seconds (default 15)
+  --json                Machine-readable JSON output
