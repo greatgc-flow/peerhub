@@ -14,6 +14,17 @@ def test_changelog_release_headings_match_git_tags() -> None:
     assert not missing, f"CHANGELOG.md contains release headings missing git tags: {missing}"
 
 
+def test_repository_changelog_uses_fragments() -> None:
+    lint_changelog.lint_pending_changelog(Path(__file__).resolve().parents[3])
+
+
+@pytest.mark.parametrize("body", ["", "\n", "- \n", "### Heading\n- Entry.\n", "- Entry.\ncontinued\n",
+                                  "- Entry.\n\n- Another.\n", "* Entry.\n"])
+def test_fragment_requires_nonempty_bullet_lines(body: str) -> None:
+    with pytest.raises(ValueError, match=r"changelog\.d/example\.md"):
+        lint_changelog.fragment_bullets("changelog.d/example.md", body)
+
+
 @pytest.mark.parametrize(
     ("headings", "tags", "expected"),
     [

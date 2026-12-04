@@ -9,6 +9,6 @@ You edit and test in your own worktree. The lead stages, commits, merges and upd
 - Never change an owner row (listed in `tests/communication/package/owner_requirements.json`) or that file; propose the
   change in your report. Do not rewrite a test pinned there unless the task changes that requirement, and list any
   pinned test you edited.
-- Add one CHANGELOG line per change under `## [Unreleased]`.
+- Record user-facing changes in one new `changelog.d/<short-slug>.md` file per PR, using `- ` bullet lines.
 - If the brief asks for a sync first, answer only the SYNC block (docs/collaboration.md#sync-before-work) and wait.
 - Report: files changed, tests run with results, tests NOT RUN and why, pinned tests edited, open questions.

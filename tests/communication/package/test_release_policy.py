@@ -57,6 +57,9 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     ) == 3
     readme = edit("README.md", b"# Old", b"# New")
     assert policy.floor_tier([readme], []) == 0
+    fragment = edit("changelog.d/monitor-wording.md", b"- Old.\n", b"- New.\n")
+    assert policy.floor_tier([readme, fragment], []) == 0
+    assert policy.floor_tier([display, fragment], []) == 1
     assert policy.classify([readme], [], main_health="green").required_checks == ("affected-tests", "pr-ci")
     assert policy.floor_tier([readme, display], []) == 3
     assert policy.floor_tier([edit("pyproject.toml", b"a", b"b")], []) == 3

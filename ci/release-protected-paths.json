@@ -6,6 +6,7 @@
     ".github/workflows/**",
     "tools/ci_*",
     "tools/check_doc_links.py",
+    "tools/lint_changelog.py",
     "tools/release_*",
     "tools/traceability.py",
     "tools/verify_release_artifacts.py",

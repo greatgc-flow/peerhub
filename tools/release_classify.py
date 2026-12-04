@@ -17,6 +17,7 @@ from peerhub.extensions.adapters.profiles import (
     BINDING_KEYS, CARD_KEYS, list_profiles_from_layers, model_pools_from_layers,
     profile_pool_mapping, validate_profile_layer,
 )
+from tools.lint_changelog import is_fragment_path
 from tools.release_receipt import canonical_json, diff_digest, is_commit_sha
 from tools.render_model_profiles import _blocks, _replace_block
 
@@ -398,7 +399,7 @@ def _bookkeeping(entry: DiffEntry) -> bool:
     if _unsafe_mode(entry):
         return False
     if entry.path != b"peerhub/_version.py":
-        return entry.path in _BOOKKEEPING
+        return entry.path in _BOOKKEEPING or is_fragment_path(entry.path.decode("utf-8", errors="surrogateescape"))
     if entry.old_content is None or entry.new_content is None:
         return False
     version = rb"(?m)^(__version__ = )(['\"])[0-9]+\.[0-9]+\.[0-9]+(?:[a-z0-9.]*)\2$"

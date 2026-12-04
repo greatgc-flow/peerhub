@@ -21,7 +21,7 @@ def test_role_index_paths_exist_and_reviewer_sections_are_present() -> None:
     for section in ("## Gate review or vote", "## Scoring review", "## Design consult", "## Fact-finding"):
         assert section in reviewer
     implementer = (REPO / "docs/roles/implementer.md").read_text(encoding="utf-8")
-    for duty in ("NOW.md", "regression test", "owner row", "CHANGELOG", "NOT RUN"):
+    for duty in ("NOW.md", "regression test", "owner row", "changelog.d/", "NOT RUN"):
         assert duty in implementer
 
 

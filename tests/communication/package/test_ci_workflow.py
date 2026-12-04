@@ -125,7 +125,8 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
 
 
 def test_windows_suite_routes_prose_to_doc_tests_and_code_to_full_suite(monkeypatch):
-    monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="README.md\0docs/design/monitor.md\0"))
+    prose_paths = "README.md\0docs/design/monitor.md\0changelog.d/monitor.md\0"
+    monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=prose_paths))
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "docs"
     monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="peerhub/extensions/adapters/cli_runtime.py\0"))
     assert ci_platform.windows_suite("pull_request", "base", "head", repo=ROOT) == "full"
