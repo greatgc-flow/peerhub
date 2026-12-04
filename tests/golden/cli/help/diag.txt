@@ -1,0 +1,35 @@
+usage: peerhub diag [-h] [--json] [--plan] [--pick]
+                    [--class {vote,review,lookup,plan,implement,other}] [--peer PEER]
+                    [--observation-db PATH]
+                    {health,quota,readiness,permissions,running,integrity} ...
+
+Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel
+work. Humans use `peerhub monitor`.
+
+positional arguments:
+  {health,quota,readiness,permissions,running,integrity}
+    health              Inspect stream or store health (read-only)
+    quota               Show current quota/rate-limit evidence (read-only, never refreshes)
+    readiness           Cached profile readiness (read-only; never probes)
+    permissions         Peer tool permissions (static read of each CLI's settings; never runs a
+                        provider)
+    running             Lease-active asks (read-only; a lease is not proof a process is alive)
+    integrity           Run the explicit full SQLite integrity check (read-only; may take time)
+
+options:
+  -h, --help            show this help message and exit
+  --json                Machine-readable JSON output
+  --plan                Decision facts from stored observations, in pool group, then profile id
+                        order. Target to reset (%/h) is JSON target_pct_per_hour. PACE(pp) is JSON
+                        pace_pt.
+  --pick                With --plan, print one eligible profile, pool and reason
+  --class {vote,review,lookup,plan,implement,other}
+                        With --plan, show usable reply rates for this class at 5 or more finished
+                        asks
+  --peer PEER           With --plan, show only these subjects (exact match, repeatable)
+  --observation-db PATH
+                        With --plan, read observations from this other workspace database (read-
+                        only, never created). Load still comes from the selected store.
+
+Examples: peerhub diag --plan | peerhub diag --json | peerhub monitor. Refresh a pool with peerhub
+observation refresh --peers <peer>.

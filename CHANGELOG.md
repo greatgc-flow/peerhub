@@ -8,6 +8,8 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Add offline CLI golden snapshots and verify release artifact versions, wheel RECORD hashes and both license files before PyPI upload.
+
 ## [0.30.5] - 2026-12-03
 
 ### Release path

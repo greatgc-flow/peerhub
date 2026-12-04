@@ -1,0 +1,10 @@
+usage: peerhub account bind [-h] --peer PEER --provider PROVIDER --alias ALIAS --root ROOT
+                            [--json]
+
+options:
+  -h, --help           show this help message and exit
+  --peer PEER          New peer ID to bind
+  --provider PROVIDER  Provider of the account: cc or cx
+  --alias ALIAS        Short name of the account
+  --root ROOT          Provider configuration root of the account
+  --json               Machine-readable JSON output

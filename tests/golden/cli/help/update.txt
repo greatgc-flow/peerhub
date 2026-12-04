@@ -1,0 +1,11 @@
+usage: peerhub update [-h] (--check | --plan) [--json]
+
+Check local versions, the bundled Codex catalog and public release metadata, or print a plan for
+the selected store. With --plan, exit 1 if asks are running, 4 or 5 if the store cannot be read,
+and 6 for an unsupported store schema.
+
+options:
+  -h, --help  show this help message and exit
+  --check     Check versions and packaged model defaults
+  --plan      Show blocking processes, upgrade commands and resume hints
+  --json      Machine-readable JSON output

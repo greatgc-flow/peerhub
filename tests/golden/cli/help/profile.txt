@@ -1,0 +1,12 @@
+usage: peerhub profile [-h] [--json] {list,show,stats,check} ...
+
+positional arguments:
+  {list,show,stats,check}
+    list                List configured profiles
+    show                Show effective profile values and source layers
+    stats               Aggregate stored ask measurements by profile
+    check               Check profile bindings, CLI versions and measurement age
+
+options:
+  -h, --help            show this help message and exit
+  --json                Machine-readable JSON output

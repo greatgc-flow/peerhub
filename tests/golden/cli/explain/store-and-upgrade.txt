@@ -1,0 +1,4 @@
+store-and-upgrade: Store selection, upgrade and restore hazards
+  Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
+  Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. The plan is blocked while an ask lease is live: wait for the lane. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. See README.md#upgrade and docs/config-hierarchy.md#store.
+  Issue: <VERSION> plan D5; #123; #518; #520; downstream lessons <DATE>

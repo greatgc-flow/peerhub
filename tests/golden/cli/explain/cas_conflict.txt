@@ -1,0 +1,10 @@
+Guidance Code: cas_conflict
+Meaning:       The offset revision changed before the update.
+Why:           The selected store, command arguments or persisted state did not satisfy the operation's requirements.
+Exit Code:     3
+Avoid:         Do not blindly replay provider work whose execution may already have begun.
+Recovery Steps:
+  1. Command: peerhub offset get --peer PEER --stream STREAM
+     Purpose: Inspect the reported state and correct the command or store selection
+     Prereqs: Use the intended store and inspect uncertain effects before retrying.
+Documentation: docs/config-hierarchy.md

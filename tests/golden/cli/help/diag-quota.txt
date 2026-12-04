@@ -1,0 +1,21 @@
+usage: peerhub diag quota [-h] [--observation-db PATH] [--peer PEER] [--pool POOL]
+                          [--max-age-seconds N] [--json]
+
+Latest quota/rate_limit observation per peer/pool as Diag evaluates it
+(MEASURED/STALE/ABSENT/ERROR/UNKNOWN/UNAVAILABLE). Missing evidence is UNKNOWN, never unlimited.
+Exit: 0 ok, 4 storage fault/corrupt evidence, 5 database or observation tables unavailable, 6
+schema version.
+
+options:
+  -h, --help            show this help message and exit
+  --observation-db PATH
+                        Read observations from this OTHER PeerHub workspace database (opened read-
+                        only, never created); default: the --db database
+  --peer PEER           Only this peer (exact match, e.g. ag, cc, cx)
+  --pool POOL           Only this pool (exact match, e.g. quota:cx:X-7D)
+  --max-age-seconds N   Show quota and rate-limit observations at most N seconds old (default: any
+                        age)
+  --json                Machine-readable JSON output
+
+examples: peerhub --db ws.db diag quota --json | peerhub --db ws.db diag quota --pool P
+--observation-db other_ws.db

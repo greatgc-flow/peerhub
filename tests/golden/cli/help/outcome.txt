@@ -1,0 +1,11 @@
+usage: peerhub outcome [-h] [--json] ask_id {accepted,rejected,retried}
+
+positional arguments:
+  ask_id                Ask ID from the receipt or requested_record_id in ask JSON
+  {accepted,rejected,retried}
+                        Record how you handled the ask. accepted (used the result), rejected
+                        (declined the result), retried (attempted the ask again)
+
+options:
+  -h, --help            show this help message and exit
+  --json                Machine-readable JSON output

@@ -1,0 +1,10 @@
+Guidance Code: profile_check_failed
+Meaning:       A model, effort, fallback or installed CLI version disagrees with the profile configuration.
+Why:           The effective binding or the packaged observed version disagrees with the check's evidence.
+Exit Code:     1
+Avoid:         Keep the observed version and card evidence tied to a real check.
+Recovery Steps:
+  1. Command: peerhub profile check --json
+     Purpose: Read the failing profile and evidence
+     Prereqs: Run from the workspace whose profile configuration you want to check.
+Documentation: docs/model-profiles/README.md#profile-change-checklist

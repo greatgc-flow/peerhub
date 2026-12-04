@@ -1,0 +1,11 @@
+usage: peerhub peer [-h] [--json] {register,get,show,list} ...
+
+positional arguments:
+  {register,get,show,list}
+    register            Register a peer
+    get (show)          Get a peer (show is an alias of get)
+    list                List peers (read-only, bounded)
+
+options:
+  -h, --help            show this help message and exit
+  --json                Machine-readable JSON output

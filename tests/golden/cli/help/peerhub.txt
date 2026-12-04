@@ -1,0 +1,32 @@
+usage: peerhub [-h] [--version] [--db DB] [--json]
+               {peer,stream,record,offset,ask,account,batch,profile,outcome,session,observation,monitor,diag,update,explain,guide} ...
+
+PeerHub CLI
+
+positional arguments:
+  {peer,stream,record,offset,ask,account,batch,profile,outcome,session,observation,monitor,diag,update,explain,guide}
+    peer                Peer commands
+    ask                 Deliver one prompt through the durable Session Bridge
+    account             Manage account-bound cc/cx peers
+    batch               Flat bounded-parallel asks
+    profile             Inspect effective local model profiles (read-only)
+    outcome             Append an outcome correction to a stored ask
+    session             Inspect retained sessions (read-only)
+    observation         Explicit observation collection (mutating)
+    monitor             Watch committed quota evidence and diagnostics
+    diag                Read-only, low-token diagnostics for AI agents (humans use `peerhub
+                        monitor`)
+    update              Check versions or print an upgrade plan (read-only)
+    explain             Explain outcome codes or look up operational lessons
+    guide               Print the offline quick reference
+
+options:
+  -h, --help            show this help message and exit
+  --version, -v, -V     show program's version number and exit
+  --db DB               Path to SQLite database
+  --json                Machine-readable JSON output
+
+Advanced: stream, record, offset. AI: peerhub guide, peerhub diag --plan | human, read once:
+peerhub monitor --snapshot | live watch with TTY probes: peerhub monitor | first ask: peerhub ask
+<peer> "prompt" --profile <profile> --stream ID --request-id R1 | bugs: peerhub explain report-
+issues

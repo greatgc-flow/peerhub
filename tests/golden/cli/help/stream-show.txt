@@ -1,0 +1,6 @@
+usage: peerhub stream show [-h] --stream STREAM_ID [--json]
+
+options:
+  -h, --help          show this help message and exit
+  --stream STREAM_ID  Stream ID
+  --json              Machine-readable JSON output

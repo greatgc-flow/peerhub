@@ -1,0 +1,18 @@
+usage: peerhub diag health [-h] [--stream STREAM_ID] [--peer PEER] [--touches PATHS]
+                           [--observation-db PATH] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --stream STREAM_ID    Optional stream ID to inspect (default: inspects the store and a bounded
+                        stream sample)
+  --peer PEER           With --stream: the peer whose session health to judge; unset: the stream's
+                        latest peer
+  --touches PATHS       Show which listed files are dirty in the active ask workspace (comma-
+                        separated, repeatable).
+  --observation-db PATH
+                        Read the observations summary from this OTHER PeerHub workspace database
+                        (opened read-only, never created); default: the --db database. The stream
+                        part always comes from --db.
+  --json                Machine-readable JSON output
+
+examples: peerhub diag health | peerhub diag health --stream s1

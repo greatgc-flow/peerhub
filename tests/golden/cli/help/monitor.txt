@@ -1,0 +1,69 @@
+usage: peerhub monitor [-h] [--interval-seconds INTERVAL] [--cycles CYCLES]
+                       [--peers PEERS [PEERS ...]] [--no-probe] [--timeout-seconds TIMEOUT]
+                       [--json] [--allow-agy-token-use] [--view {auto,rich,plain}]
+                       [--system-dir SYS_DIR] [--group GROUP] [--snapshot] [--compact | --expand]
+                       {open,repair,abandon} ...
+
+positional arguments:
+  {open,repair,abandon}
+    open                Read the stored prompt for a RUNNING ask ID
+    repair              Release dead asks and rebuild monitor projections from durable evidence
+    abandon             Inspect or close a stranded STARTED ask
+
+options:
+  -h, --help            show this help message and exit
+  --interval-seconds INTERVAL
+                        Run watch cycles every N s (positive seconds, default 60.0). On supported
+                        TTYs, the countdown redraws at most 1 Hz.
+  --cycles CYCLES       Number of cycles (default: 1 when stdout is not a TTY, until interrupted
+                        on a TTY; 0 = until interrupted everywhere)
+  --peers PEERS [PEERS ...]
+                        Peers to refresh quota for during watch (default: cx cc ag)
+  --no-probe            Disable automatic quota refresh on a TTY (also PEERHUB_MONITOR_PROBE=off)
+  --timeout-seconds TIMEOUT
+                        Probe timeout in seconds (default 15.0)
+  --json                Machine-readable JSON output
+  --allow-agy-token-use
+                        Keep collecting after agy /usage or /credits consumed model tokens
+  --view {auto,rich,plain}
+                        Dashboard style: auto (rich on a TTY), rich (colour), plain (ASCII
+                        override for ambiguous-width box glyphs, ▲▼ and █ in Korean/East-Asian
+                        locales). Set PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix
+                        (auto|rich|plain; explicit --view wins). Both show PACE; VT TTY redraws at
+                        most 1 Hz; non-TTY appends completed frames; TTY without VT appends
+                        without escapes
+  --system-dir SYS_DIR  Explicit portable provider installation directory
+  --group GROUP         Select groups for a snapshot or watch (repeatable, see group meanings
+                        below). Use --expand for detailed sections. JSON also has a top-level
+                        `alerts` list (id, ask) whatever the groups; ask alerts need the activity
+                        group.
+  --snapshot            Render one read-only grouped snapshot without refreshing providers
+  --compact             Render the compact dashboard (default)
+  --expand              Render detailed grouped sections with bars, pace and forecasts, including
+                        quota notes
+
+Group meanings (--group):
+  overview: Snapshot status and alerts
+  activity: Running and recent asks
+  peers: Peer profiles, quota, and session summaries
+  execution: Delivery certainty and outstanding work
+  sessions: Retained sessions and their bindings
+  usage: Recorded token usage and costs
+  context: Session context estimates
+  capacity: Quota pools and account status
+  runtime: Runtime profiles and launch evidence
+  coverage: Evidence coverage and sampling
+  store: Store identity and read status
+  all: Include every group
+
+PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = early | MARGIN=EXH-
+RESET, - = early | ? = too little data | EVN=even-burn left
+ok enough | low >0-10% | fast >10% + threat (2+ samples) | out 0% | aged stale | reset passed |
+n/a plan no longer reports it (diag quota may keep an older value) | ? unknown
+TIME: the header time is the snapshot time (when the store was read), not the time quota was
+measured
+LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity |
+ctx = context of the model's maximum input (! 80% or more; 106k = window unknown; ? unknown) |
+running asks | model | title
+CTX est: estimated context of a cc session at the end of its last ask (percent of the model's
+maximum input, with its age); not a live measurement

@@ -1,0 +1,8 @@
+Profile: ag.opus (claude-opus-5-5-medium / provider default)
+use_for:       hard read-only review on the 3P pool (not a top tier)  [packaged]
+avoid_for:     pairing with a cc Opus seat, routine work  [packaged]
+traits:        PONG <DATE> (agy <VERSION>); listed in the agy <VERSION> catalog; no write sandbox (#140)  [packaged]
+evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
+card_checked:  <DATE>  [packaged]
+effort_evidence: owner decision <DATE> (qualitative): medium to reduce token use  [packaged]
+fallback:      ag.deepthink  [packaged]

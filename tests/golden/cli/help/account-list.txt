@@ -1,0 +1,6 @@
+usage: peerhub account list [-h] [--json] [--show-root]
+
+options:
+  -h, --help   show this help message and exit
+  --json       Machine-readable JSON output
+  --show-root  Include stored configuration root paths

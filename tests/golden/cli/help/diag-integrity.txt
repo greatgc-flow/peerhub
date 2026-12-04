@@ -1,0 +1,7 @@
+usage: peerhub diag integrity [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output
+
+example: peerhub diag integrity
