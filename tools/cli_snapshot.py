@@ -36,7 +36,7 @@ def capture() -> dict[str, str]:
     from peerhub.cli.explain_cmd import run_explain
     from peerhub.cli.lessons import load_lessons
     from peerhub.cli.recovery import REGISTRY
-    from peerhub.cli.recovery_render import _RESULT_GUIDANCE_CODES
+    from peerhub.cli.recovery_render import RESULT_GUIDANCE_CODES
     from peerhub.extensions.adapters import profiles
 
     outputs: dict[str, str] = {}
@@ -61,7 +61,7 @@ def capture() -> dict[str, str]:
             name = command.replace(" ", "-") or "peerhub"
             outputs[f"help/{name}.txt"] = normalize(output.getvalue(), paths)
         topics = {
-            *inventory["explain_topics"], *REGISTRY, *_RESULT_GUIDANCE_CODES, "lessons", "list",
+            *inventory["explain_topics"], *REGISTRY, *RESULT_GUIDANCE_CODES, "lessons", "list",
             *(alias for lesson in load_lessons() for alias in lesson.get("aliases", ())),
             *(profile["profile"] for profile in profiles.list_profiles(ROOT)),
         }

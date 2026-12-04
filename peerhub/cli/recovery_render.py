@@ -11,7 +11,7 @@ from peerhub.cli.recovery import REGISTRY, GuidanceEntry
 
 
 # Result labels emitted by PeerHub can be explained directly.
-_RESULT_GUIDANCE_CODES: dict[str, str] = {
+RESULT_GUIDANCE_CODES: dict[str, str] = {
     "monitor abandon": "abandoned",
     "uncertain": "ask_uncertain",
     "blocked_uncertain": "ask_blocked_uncertain",
@@ -64,7 +64,7 @@ def get_guidance(
     ag_denied_actions: Sequence[str] = (),
 ) -> GuidanceEntry | None:
     """Retrieve guidance entry by guidance code or result label, optionally instantiated with execution context."""
-    canonical = _RESULT_GUIDANCE_CODES.get(code, code)
+    canonical = RESULT_GUIDANCE_CODES.get(code, code)
     entry = REGISTRY.get(canonical)
     if entry is None:
         return None
