@@ -86,7 +86,7 @@ def ask_effect(e, option):
             assert captured[1][2][key] is False
         elif option == "--json":
             code, out, err = e.run(db, "ask", "cx", "next")
-            assert code == 0 and out.startswith("hello\nsession: sess_")
+            assert code == 0 and not err and out.startswith("ASK-RESULT id=") and "reply=" in out
 
 
 def ask_dry_run_effect(e):
@@ -163,6 +163,9 @@ def ask_compact_effect(e, option):
     with patch("peerhub.extensions.ask.CliRuntimeTarget", return_value=runtime), \
          patch("peerhub.cli.monitor_refresh.refresh_dispatch_quota"):
         code, out, err = e.run(db, "ask", "cx", "prompt", *args)
+    if option == "--verbose":
+        assert code == 0 and out.startswith("hello\nsession: sess_")
+        return
     assert code == 0 and not err and out.startswith("ASK-RESULT rc=0 ")
     if option == "--response-out":
         assert len(out.splitlines()) == 1 and output.read_bytes() == b"hello"
@@ -239,6 +242,14 @@ def diag_pick_effect(e):
     seed_view_pool(db)
     code, out, err = e.run(db, "diag", "--plan", "--pick")
     assert code == 0 and not err and len(out.splitlines()) == 1 and out.startswith("PICK profile=- pool=- ")
+
+
+def diag_brief_effect(e):
+    db = e.fresh()
+    seed_view_pool(db)
+    code, out, err = e.run(db, "diag", "--plan", "--brief")
+    assert code == 0 and not err
+    assert out.splitlines() == ["view-peer view-5H LEFT 50% hold", "blocked: -"]
 
 
 def diag_plan_filter_effect(e, option):
@@ -703,6 +714,12 @@ def batch_effect(e, option):
     elif option == "--responses":  # a dry run ran nothing, so it has no replies to show
         code, out, err = e.run(db, *argv, "--responses")
         assert code == 0 and json.loads(out)["dry_run"] and "response" not in out and not err
+    elif option == "--verbose":
+        report = dict(batch_id="proof", max_parallel=2, tasks=[dict(task_id="a", peer="cx", status="COMPLETED")])
+        with patch.object(batch, "run_batch", return_value=report), \
+             patch("peerhub.core.workspace.Workspace"), patch("peerhub.extensions.bridge_ledger.reap_dead_asks"):
+            code, out, err = e.run(db, *argv[:-2], "--verbose")
+        assert code == 0 and not err and out.startswith("batch proof max-parallel 2\n")
     else:
         first = e.j(db, *argv)
         argv[argv.index(option) + 1] = "other" if option == "--batch-id" else "3"
@@ -871,7 +888,7 @@ EFFECT.update({f"ask {option}": (lambda e, option=option: session_selector_effec
 EFFECT.update({f"explain {option}": (lambda e, option=option: explain_effect(e, option))
                for option in ("code", "--json")})
 EFFECT.update({f"batch run {option}": (lambda e, option=option: batch_effect(e, option))
-               for option in ("manifest", "--batch-id", "--max-parallel", "--dry-run", "--json", "--responses")})
+               for option in ("manifest", "--batch-id", "--max-parallel", "--dry-run", "--json", "--responses", "--verbose")})
 EFFECT.update({f"account {action} {option}": (lambda e, action=action, option=option: account_effect(e, action, option))
                for action, options in (("bind", ("--peer", "--provider", "--alias", "--root", "--json")),
                                        ("list", ("--json", "--show-root")),
@@ -882,7 +899,7 @@ EFFECT["ask --class"] = ask_class_effect
 EFFECT.update({f"ask {option}": (lambda e, option=option: ask_expect_paths_effect(e, option))
                for option in ("--expect-paths", "--expect-glob")})
 EFFECT.update({f"ask {option}": (lambda e, option=option: ask_compact_effect(e, option))
-               for option in ("--quiet", "--response-out")})
+               for option in ("--quiet", "--response-out", "--verbose")})
 EFFECT["ask --probe-quota"] = ask_probe_quota_effect
 EFFECT["ask --allow-heavy"] = ask_allow_heavy_effect
 EFFECT["ask --downstream-of"] = ask_downstream_effect
@@ -899,6 +916,7 @@ EFFECT["batch run --receipt-only"] = batch_receipt_only_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
 EFFECT["diag --pick"] = diag_pick_effect
+EFFECT["diag --brief"] = diag_brief_effect
 EFFECT.update({f"diag {option}": (lambda e, option=option: diag_plan_filter_effect(e, option))
                for option in ("--peer", "--observation-db", "--class")})
 EFFECT["diag quota --max-age-seconds"] = diag_quota_age_effect

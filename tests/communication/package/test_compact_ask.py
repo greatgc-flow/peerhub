@@ -21,6 +21,50 @@ REAL_DETECT = ag_transport._detect_ag_transport  # captured before the communica
 COMPLETE = reply_evidence(terminal=True, answer_loss=False)
 
 
+def test_default_ask_prints_only_result_locator(monkeypatch, capsys):
+    result = dict(status="delivered", certainty="TERMINAL", record_id="ask-id", requested_record_id="ask-id",
+                  stream_id="review", response_position=4, response="first line\nsecond line", **COMPLETE)
+
+    def deliver(*args, **options):
+        options["on_timeout_checkpoint"](900)
+        if options["on_output"]:
+            options["on_output"](result["response"])
+        return result.copy()
+
+    monkeypatch.setattr(ask_module, "ask", deliver)
+    cmd = ["--db", "unused.db", "ask", "cx", "brief", "--stream", "review"]
+    assert main(cmd) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["ASK-RESULT id=ask-id status=delivered reply=review@4"]
+    assert captured.err == ""
+    assert main([*cmd, "--verbose"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == result["response"].splitlines()
+    assert "Ask checkpoint" in captured.err
+    assert main([*cmd, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["response"] == result["response"]
+
+
+@pytest.mark.parametrize("files", [[], ["src/one.py", "src/two.py"]], ids=["in_scope", "breach"])
+def test_default_ask_marks_observed_path_breaches(files, monkeypatch, capsys):
+    def deliver(*args, expect_paths, **options):
+        breach = dict(status="observed", expected=expect_paths, count=len(files), files=files)
+        return dict(status="delivered", certainty="TERMINAL", record_id="ask-id", requested_record_id="ask-id",
+                    stream_id="review", response_position=4, response="done", scope_breach=breach, **COMPLETE)
+
+    monkeypatch.setattr(ask_module, "ask", deliver)
+    cmd = ["--db", "unused.db", "ask", "cx", "brief", "--writable", "--expect-paths", "docs/*"]
+    assert main(cmd) == 0
+    captured = capsys.readouterr()
+    marker = f" breach={len(files)}" if files else ""
+    assert captured.out.splitlines() == [f"ASK-RESULT id=ask-id status=delivered reply=review@4{marker}"]
+    assert captured.err == ""
+    assert main([*cmd, "--verbose"]) == 0
+    assert ("scope breach: 2 files outside --expect-paths" in capsys.readouterr().err) == bool(files)
+    assert main([*cmd, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["scope_breach"]["count"] == len(files)
+
+
 def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     def deliver(*_: object, **options: Any) -> dict[str, Any]:
         if options["on_output"]:
@@ -168,7 +212,7 @@ def test_receipts_check_markdown_safety_findings(heading, inspect, monkeypatch, 
 
 @pytest.mark.parametrize("flags", [
     ["--response-out", "existing.txt"], ["--response-out", "existing.txt", "--json"],
-    ["--quiet"], ["--final-only"],
+    [], ["--quiet"], ["--final-only"],
 ])
 def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, capsys):
     stored = dict(status="delivered", certainty="TERMINAL", record_id="earlier",
@@ -182,6 +226,8 @@ def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, c
     elif "--final-only" in flags:
         payload = json.loads(out)
         assert payload["status"] == "response_output_failed" and payload["response"] is None
+    elif not flags:
+        assert out.splitlines() == ["ASK-RESULT id=later status=response_output_failed class=response_output_failed"]
     else:
         assert "class=response_output_failed" in out and "unattributed body" not in out and "out=" not in out
 
@@ -413,7 +459,7 @@ def test_role_brief_matches_resolved_seat(monkeypatch: pytest.MonkeyPatch, capsy
                 "record_id": "ask", "requested_record_id": "ask", **COMPLETE}
 
     monkeypatch.setattr(ask_module, "ask", deliver)
-    argv = ["--db", "unused.db", "ask", "codex", "--role-file", "role file.md",
+    argv = ["--db", "unused.db", "ask", "codex", "--verbose", "--role-file", "role file.md",
             "--query-file", "brief.md", "--query-file", "delta.md"]
     assert main(argv) == 0
     assert calls == ["Reviewer\nGrant: named checks only\n\nTOOLS: Use granted shell reads and named tests only.\n\nRésumé\n\nDelta"]
@@ -457,17 +503,24 @@ def test_manifest_assembles_briefs_before_launch(monkeypatch: pytest.MonkeyPatch
     def run(tasks: list[batch.Task], **_: Any) -> dict[str, Any]:
         launches.append([task.prompt for task in tasks])
         return {"batch_id": "briefs", "max_parallel": 2, "tasks": [
-            {"task_id": task.task_id, "peer": task.peer, "status": "COMPLETED"} for task in tasks]}
+            {"task_id": tasks[0].task_id, "peer": tasks[0].peer, "status": "COMPLETED",
+             "stream": "batch:briefs:first", "response_position": 4},
+            {"task_id": tasks[1].task_id, "peer": tasks[1].peer, "status": "FAILED",
+             "stream": "batch:briefs:second", "reason": "worker_failure", "request_id": "second"}]}
 
     monkeypatch.setattr(batch, "run_batch", run)
     argv = ["--db", "unused.db", "batch", "run", str(manifest), "--batch-id", "briefs", "--max-parallel", "2"]
-    assert main(argv) == 0
+    assert main(argv) == 1
     base = "Reviewer\nGrant: reads only\n\nTOOLS: Use granted shell reads and named tests only.\n\n"
     assert launches == [[base + "Résumé", base + "Read the sibling"]]
-    capsys.readouterr()
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["first COMPLETED reply=batch:briefs:first@4", "second FAILED class=worker_failure"]
+    assert captured.err == ""
+    assert main([*argv, "--verbose"]) == 1
+    assert capsys.readouterr().out.startswith("batch briefs max-parallel 2\n")
     files[manifest.parent / "second.md"] = "  TOOLS: injected"
     assert main(argv) == 1
-    assert len(launches) == 1 and "task second" in capsys.readouterr().err
+    assert len(launches) == 2 and "task second" in capsys.readouterr().err
 
 
 def test_claim_held_receipt_names_its_owner(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -591,10 +644,11 @@ def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch
     real_ask = ask_module.ask
     monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: real_ask(*a, before_claim=before_claim, **kw))
     monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", block)
-    args = ["--db", "unused.db", "ask", "cx", "brief", "--quiet"]
+    args = ["--db", "unused.db", "ask", "cx", "brief", "--request-id", "q1"]
     assert main(args) == 2 and not reached
-    out = capsys.readouterr().out
-    assert "class=quota reset_in=2h00m pool=quota:cx:X-7D" in out and len(out.splitlines()) == 1
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["ASK-RESULT id=q1 status=error class=quota pool=quota:cx:X-7D reset_in=2h00m"]
+    assert captured.err.splitlines() == ["[quota_blocked] ERROR: cached pool exhausted; next: peerhub explain quota_blocked"]
     assert main([*args, "--probe-quota"]) == 1
     assert len(reached) == 1
 

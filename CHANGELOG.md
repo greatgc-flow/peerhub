@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Add `diag --plan --brief` for usable pool rows and a blocked-pool line.
+- Default ask and batch execution to one line per job with a stored reply locator or failure class. The ask summary includes observed `--expect-paths` breach counts. Use `--verbose` for the detailed text output.
+- Report installed CLI version drift as a warning in `profile check` and exit successfully when drift is the only finding.
+
 ## [0.30.5] - 2026-12-03
 
 ### Release path
