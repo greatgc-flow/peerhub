@@ -90,27 +90,11 @@ def _gate(tmp_path, monkeypatch, argv, *, code=0, evidence=True):
     return live_gate.main([*argv, "--yes", "--out", str(tmp_path / "out")])
 
 
-def test_live_gate_prints_the_evidence_file_to_attach(tmp_path, monkeypatch, capsys):
-    from peerhub import __version__
-
-    assert _gate(tmp_path, monkeypatch, []) == 0
-    out = capsys.readouterr().out
-    assert f"2026-11-14-v{__version__}.json" in out and "v0.0.1" not in out
-
-
 def test_live_gate_prints_no_attach_line_after_a_failed_stage_or_for_canary(tmp_path, monkeypatch, capsys):
     assert _gate(tmp_path, monkeypatch, [], code=1) == 1
     assert "attach" not in capsys.readouterr().out
     assert _gate(tmp_path, monkeypatch, ["--only", "canary"]) == 0
     assert "attach" not in capsys.readouterr().out
-
-
-def test_live_gate_full_pass_without_evidence_file_fails(tmp_path, monkeypatch, capsys):
-    assert _gate(tmp_path, monkeypatch, [], evidence=False) == 1
-    err = capsys.readouterr().err
-    from peerhub import __version__
-
-    assert str(tmp_path) in err and f"-v{__version__}.json" in err
 
 
 def test_t1_live_evidence_merge_is_atomic_and_keeps_other_providers(tmp_path):

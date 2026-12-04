@@ -1,4 +1,4 @@
-"""Wave 7: REL-007 - release evidence bundle has commit/version, suite result, live canaries, package hashes (checksums) and a
+"""Wave 7: REL-007 - release evidence bundle has commit/version, suite result, package hashes (checksums) and a
 requirement coverage summary; a P0 requirement without passing evidence blocks readiness (fail closed)."""
 import hashlib
 import json
@@ -21,11 +21,6 @@ M23_CATALOG = [t for rel in ("docs/m2/test-catalog.m2.json", "docs/m3/test-catal
 REQS = {r["id"]: r for r in json.loads((TS / "requirements.json").read_text(encoding="utf-8"))["requirements"]}
 LIVE_IDS = ["LIVE-CC-001", "LIVE-CX-001", "LIVE-AG-001", "LIVE-004", "LIVE-005", "LIVE-006", "LIVE-007", "LIVE-008"]  # literal
 SOAK_IDS = ["SOAK-001", "SOAK-002"]
-# literal oracle (derived by hand from requirements.json): requirements that link a live-provider test
-REQS_WITH_LIVE = {"REQ-BRIDGE-001", "REQ-BRIDGE-003", "REQ-OBS-001", "REQ-REL-002", "REQ-REL-003"}
-P0_WITH_LIVE = ["REQ-BRIDGE-001", "REQ-OBS-001", "REQ-REL-002", "REQ-REL-003"]
-
-
 def junit(path, outcomes):
     """outcomes: {catalog_id: 'passed'|'failed'|'skipped'|'error'}; testcase names follow the repo convention test_<id>_...."""
     cases = []
@@ -38,9 +33,9 @@ def junit(path, outcomes):
     return path
 
 
-def all_ids(*, live, soak=False):
+def all_ids(*, soak=False):
     ids = [t["id"] for t in CATALOG + M23_CATALOG]
-    return [i for i in ids if (live or i not in LIVE_IDS) and (soak or i not in SOAK_IDS)]
+    return [i for i in ids if i not in LIVE_IDS and (soak or i not in SOAK_IDS)]
 
 
 @pytest.fixture
@@ -53,12 +48,12 @@ def manifest(tmp_path, dist_dir, outcomes, **kw):
     return ev.build_manifest(repo_root=REPO, junit_paths=[j], dist_dir=dist_dir, commit=kw.get("commit"))
 
 
-def test_rel_007_manifest_has_commit_version_suite_live_hashes_and_requirement_coverage(tmp_path, dist_dir, dist):
-    m = manifest(tmp_path, dist_dir, {i: "passed" for i in all_ids(live=True)}, commit="0123456789abcdef0123456789abcdef01234567")
+def test_rel_007_manifest_has_commit_version_suite_hashes_and_requirement_coverage(tmp_path, dist_dir, dist):
+    m = manifest(tmp_path, dist_dir, {i: "passed" for i in all_ids()}, commit="0123456789abcdef0123456789abcdef01234567")
     assert m["commit"] == "0123456789abcdef0123456789abcdef01234567"
     assert m["version"] == pkg_env.source_version()
-    assert m["deterministic_suite"]["passed"] == len(all_ids(live=False)) and m["deterministic_suite"]["failed"] == 0
-    assert m["live_canaries"] == {i: "passed" for i in LIVE_IDS}
+    assert m["deterministic_suite"]["passed"] == len(all_ids()) and m["deterministic_suite"]["failed"] == 0
+    assert "live_canaries" not in m
     want = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (dist.wheel, dist.sdist)}  # independent hashlib oracle
     assert {p["file"]: p["sha256"] for p in m["packages"]} == want
     assert {p["file"]: p["bytes"] for p in m["packages"]} == {p.name: p.stat().st_size for p in (dist.wheel, dist.sdist)}
@@ -67,19 +62,11 @@ def test_rel_007_manifest_has_commit_version_suite_live_hashes_and_requirement_c
     assert m["blockers"] == [] and m["release_ready"] is True
 
 
-def test_rel_007_missing_live_canaries_and_uncovered_p0_requirements_block_release(tmp_path, dist_dir):
-    m = manifest(tmp_path, dist_dir, {i: "passed" for i in all_ids(live=False)})  # deterministic suite only
-    assert m["live_canaries"] == {i: "missing" for i in LIVE_IDS}
-    assert m["requirement_coverage"]["uncovered_p0"] == P0_WITH_LIVE
-    assert set(m["requirement_coverage"]["uncovered"]) == REQS_WITH_LIVE
-    assert m["release_ready"] is False
-    assert any("live canary" in b and "LIVE-CC-001" in b for b in m["blockers"]), m["blockers"]
-    assert any("uncovered P0 requirement" in b for b in m["blockers"])
 
 
 @pytest.mark.parametrize("bad_status", ["failed", "skipped", "error"])
 def test_rel_007_a_non_passing_test_uncovers_exactly_its_requirements(tmp_path, dist_dir, bad_status):
-    outcomes = {i: "passed" for i in all_ids(live=True)}
+    outcomes = {i: "passed" for i in all_ids()}
     outcomes["SCH-003"] = bad_status  # SCH-003 is the only test of REQ-CORE-002 (requirements.json)
     m = manifest(tmp_path, dist_dir, outcomes)
     assert m["requirement_coverage"]["uncovered_p0"] == ["REQ-CORE-002"] and m["release_ready"] is False
@@ -91,18 +78,17 @@ def test_rel_007_a_non_passing_test_uncovers_exactly_its_requirements(tmp_path, 
     assert manifest(tmp_path, dist_dir, outcomes)["requirement_coverage"]["uncovered_p0"] == ["REQ-REL-007"]
 
 
-def test_rel_007_soak_is_non_blocking_and_a_failed_live_canary_blocks(tmp_path, dist_dir):
-    outcomes = {i: "passed" for i in all_ids(live=True)}
+def test_rel_007_soak_is_non_blocking_and_live_outcomes_do_not_block(tmp_path, dist_dir):
+    outcomes = {i: "passed" for i in all_ids()}
     outcomes.update({"SOAK-001": "failed", "SOAK-002": "failed"})
     assert manifest(tmp_path, dist_dir, outcomes)["release_ready"] is True  # G6 never blocks publish
     outcomes["LIVE-CX-001"] = "failed"
     m = manifest(tmp_path, dist_dir, outcomes)
-    assert m["live_canaries"]["LIVE-CX-001"] == "failed" and m["release_ready"] is False
-    assert any("LIVE-CX-001" in b for b in m["blockers"])
+    assert m["release_ready"] is True
 
 
 def test_rel_007_no_packages_or_version_mismatch_blocks_release(tmp_path, dist):
-    j = junit(tmp_path / "j.xml", {i: "passed" for i in all_ids(live=True)})
+    j = junit(tmp_path / "j.xml", {i: "passed" for i in all_ids()})
     empty = tmp_path / "empty"
     empty.mkdir()
     m = ev.build_manifest(repo_root=REPO, junit_paths=[j], dist_dir=empty, commit="a" * 40)
@@ -115,7 +101,7 @@ def test_rel_007_no_packages_or_version_mismatch_blocks_release(tmp_path, dist):
 
 
 def test_rel_007_bundle_checksums_detect_tampering_and_are_never_rewritten(tmp_path, dist_dir):
-    j = junit(tmp_path / "junit.xml", {i: "passed" for i in all_ids(live=True)})
+    j = junit(tmp_path / "junit.xml", {i: "passed" for i in all_ids()})
     out = tmp_path / "bundle"
     m = ev.build_manifest(repo_root=REPO, junit_paths=[j], dist_dir=dist_dir, commit="b" * 40)
     ev.write_bundle(out, m, [j], dist_dir)
@@ -141,7 +127,7 @@ def test_rel_007_bundle_checksums_detect_tampering_and_are_never_rewritten(tmp_p
 
 
 def test_rel_007_cli_writes_the_bundle_and_exits_nonzero_when_not_release_ready(tmp_path, dist_dir):
-    j = junit(tmp_path / "junit.xml", {i: "passed" for i in all_ids(live=False)})
+    j = junit(tmp_path / "junit.xml", {i: "passed" for i in all_ids() if i != "REL-001"})
     out = tmp_path / "b"
     cp = subprocess.run([pkg_env.sys.executable, "-m", "tools.release_evidence", "--junit", str(j), "--dist", str(dist_dir), "--out", str(out),
                          "--commit", "c" * 40], cwd=REPO, capture_output=True, text=True)
@@ -163,7 +149,7 @@ def _with_message(path, tid, tag, message=None):
 @pytest.mark.parametrize("tid", ["CTL-004", "ARCH-001", "SCH-003"])  # CTL-004 is the reported repro (its only requirement REQ-CONTROL-004)
 @pytest.mark.parametrize("bad", ["failed", "error", "skipped", "missing"])
 def test_rel_007_w9_any_blocking_test_not_passed_flips_readiness(tmp_path, dist_dir, tid, bad):
-    base = {i: "passed" for i in all_ids(live=True)}
+    base = {i: "passed" for i in all_ids()}
     assert manifest(tmp_path, dist_dir, base)["release_ready"] is True  # positive control
     if bad == "missing":
         base.pop(tid)
@@ -177,16 +163,16 @@ def test_rel_007_w9_any_blocking_test_not_passed_flips_readiness(tmp_path, dist_
         assert "REQ-CONTROL-004" in m["requirement_coverage"]["uncovered"] and any("uncovered requirement" in b for b in m["blockers"])
 
 
-@pytest.mark.parametrize("message,accepted", [("LIVE-OPT-IN[env=PEERHUB_LIVE;required=1;marker=live]: off", True),
-                                              ("LIVE-PROVIDER-UNAVAILABLE[provider=cc;reason=x]", True), ("CI-ONLY[job=x]", True),
-                                              ("flaky, skipping", False), ("", False), ("LIVE-OPT-IN no brackets", False)])
+@pytest.mark.parametrize("message,accepted", [("CI-ONLY[job=x]", True), ("SOAK-OPT-IN[env=x]: off", True),
+                                              ("LIVE-OPT-IN[env=PEERHUB_LIVE]: off", False),
+                                              ("flaky, skipping", False), ("", False), ("CI-ONLY no brackets", False)])
 def test_rel_007_w9_skip_is_accepted_only_with_machine_readable_reason_and_is_never_a_pass(tmp_path, dist_dir, message, accepted):
-    base = {i: "passed" for i in all_ids(live=True)}
+    base = {i: "passed" for i in all_ids()}
     j = junit(tmp_path / "junit.xml", base)
     _with_message(j, "CTL-004", "skipped", message)
     m = ev.build_manifest(repo_root=REPO, junit_paths=[j], dist_dir=dist_dir)
     assert m["unverified_blocking_tests"]["CTL-004"] == ("not_verified" if accepted else "skipped")
-    assert m["deterministic_suite"]["not_verified"] == (1 if accepted else 0) and m["deterministic_suite"]["passed"] == len(all_ids(live=False)) - 1
+    assert m["deterministic_suite"]["not_verified"] == (1 if accepted else 0) and m["deterministic_suite"]["passed"] == len(all_ids()) - 1
     assert m["release_ready"] is False  # an accepted skip stays explicit and unverified, never ready
 
 
@@ -205,7 +191,7 @@ def _add_case(path, tid, tag, message):
     ("CI-ONLY[python=3.12;os=ubuntu-latest]", False),
 ])
 def test_rel_007_matrix_skip_cannot_borrow_a_different_testcase_pass(tmp_path, dist_dir, reason, ready):
-    base = {i: "passed" for i in all_ids(live=True)}
+    base = {i: "passed" for i in all_ids()}
     j = junit(tmp_path / "junit.xml", base)
     _add_case(j, "REL-010", "skipped", reason)
     m = ev.build_manifest(repo_root=REPO, junit_paths=[j], dist_dir=dist_dir)
@@ -215,7 +201,7 @@ def test_rel_007_matrix_skip_cannot_borrow_a_different_testcase_pass(tmp_path, d
 
 
 def test_rel_007_evidence_backed_skip_alone_is_never_a_pass(tmp_path, dist_dir):
-    base = {i: "passed" for i in all_ids(live=True) if i != "REL-010"}
+    base = {i: "passed" for i in all_ids() if i != "REL-010"}
     j = junit(tmp_path / "junit.xml", base)
     _add_case(j, "REL-010", "skipped", "CI-ONLY[python=3.12;os=ubuntu-latest]: VERIFIED-CI (https://example/run/1); not runnable here")
     m = ev.build_manifest(repo_root=REPO, junit_paths=[j], dist_dir=dist_dir)

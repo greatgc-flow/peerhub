@@ -2,14 +2,19 @@
 
 <a id="2-tiers"></a>
 
-Use the [release checklist](../CONTRIBUTING.md#releasing).
+Follow the [release checklist](../CONTRIBUTING.md#releasing) and run from
+clean, merged `main`:
 
-On merged `main`, `run --version X.Y.Z --g3-opt-in` finds the merged PR and
-prepares the checked-out SHA using green full-suite CI and a local CLI snapshot.
-If CI is still running, retry once it passes. With head-bound local test and
-Pyright results, use `prepare --version X.Y.Z --evidence evidence.json`.
-Pass `--pr` to prepare an open PR or select the PR explicitly.
-For a frozen open PR, local evidence lets G3 start before candidate CI finishes.
+```powershell
+python -m tools.release_flow run --version X.Y.Z
+```
 
-If a stale cut blocks the run, verify and remove its draft by release ID and
-archive the stale state file if present. Use the fresh command printed by the flow.
+The command waits up to 30 minutes for exact-SHA main CI, checks the CLI
+snapshot, creates or reuses the draft, stages the receipt, and waits for the
+hosted dry run. After it passes, rerun with `--publish` to publish by release
+ID and wait for the PyPI workflow. You can supply `--publish` on the first run.
+
+Rerun the same command after an interruption to reuse the checkout's state
+in `.peerhub/work/release-flow/`. If a draft targets a different SHA, inspect
+the reported release ID before removing the abandoned draft or archiving
+state for a different cut.

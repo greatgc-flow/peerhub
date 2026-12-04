@@ -8,7 +8,7 @@ import re
 import subprocess
 import tarfile
 import xml.etree.ElementTree as ET
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -30,9 +30,12 @@ def test_hosted_verifier_uses_candidate_source_catalog(
                if step.get("name") == "Verify all candidate CI reports and source catalog coverage")
     candidate = REPO / "candidate"
     verifier = REPO / "verifier"
+    policy = (REPO / ev.RELEASE_POLICY_REL).read_text(encoding="utf-8")
 
     def read_catalog(path: Path, *, encoding: str) -> str:
         assert encoding == "utf-8"
+        if path == Path("policy.json"):
+            return policy
         assert path.is_relative_to(candidate) or path.is_relative_to(verifier)
         ids = ["REL-001", "REL-002"] if path.is_relative_to(verifier) else ["REL-001"]
         if path.name == "test-catalog.json":
@@ -43,8 +46,8 @@ def test_hosted_verifier_uses_candidate_source_catalog(
 
     monkeypatch.setattr(ev, "ROOT", verifier)
     monkeypatch.setattr(Path, "read_text", read_catalog)
-    monkeypatch.setattr(ev, "source_binding_errors", lambda *_: [])
     report = ET.ElementTree(ET.fromstring('<testsuite><testcase name="test_rel_001"/></testsuite>'))
+    monkeypatch.setattr(ev, "assess_evidence", lambda *_: [])
     monkeypatch.setattr(ev.ET, "parse", lambda *_: report)
     args = ["--verify-ci-junit", "ci-junit", "--verify-source-catalog", "--commit", "a" * 40,
             "--release-policy", "policy.json"]
@@ -82,7 +85,7 @@ def test_publish_isolates_draft_release_reads():
     for name, job in jobs.items():
         if name != "draft-release":
             assert all(not re.search(r"/releases/|\bgh\s+release\b", step.get("run", "")) for step in job["steps"])
-    for name, option in (("candidate-ci", "--candidate-out"), ("live-validation", "--verify-draft-id")):
+    for name, option in (("candidate-ci", "--candidate-out"), ("staged-verification", "--verify-draft-id")):
         job = jobs[name]
         assert job.get("permissions", wf["permissions"])["contents"] == "read"
         assert "draft-release" in job["needs"]
@@ -97,10 +100,10 @@ def test_publish_isolates_draft_release_reads():
         assert '--draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256"' in verify["run"]
         assert '"${draft_args[@]}"' in next(line for line in verify["run"].splitlines() if option in line)
     assert jobs["publish"]["if"] == "github.event_name == 'release'"
-    live_steps = jobs["live-validation"]["steps"]
-    verified = next(step for step in live_steps if step.get("with", {}).get("name") == "verified-draft-${{ github.run_attempt }}")
-    live_check = next(step for step in live_steps if "--verify-draft-id" in step.get("run", ""))
-    assert live_steps.index(live_check) < live_steps.index(verified)
+    staged_steps = jobs["staged-verification"]["steps"]
+    verified = next(step for step in staged_steps if step.get("with", {}).get("name") == "verified-draft-${{ github.run_attempt }}")
+    staged_check = next(step for step in staged_steps if "--verify-draft-id" in step.get("run", ""))
+    assert staged_steps.index(staged_check) < staged_steps.index(verified)
     assert verified["if"] == dispatch_only and verified["with"]["if-no-files-found"] == "error"
 
 
@@ -131,7 +134,7 @@ def _deny_draft_api(monkeypatch):
     ("missing-file", "missing required files"),
 ])
 def test_draft_snapshot_rejects_invalid_handoff(failure, message):
-    assets = {name: b"test evidence" for name in (*release_ci.G3_ASSET_NAMES, release_ci.RECEIPT_ASSET_NAME)}
+    assets = {name: b"test evidence" for name in release_ci.REQUIRED_RELEASE_ASSETS}
     release = {
         "id": 777, "tag_name": "v0.30.5", "draft": True,
         "assets": [{"name": name, "id": i} for i, name in enumerate(assets, 1)],
@@ -209,7 +212,7 @@ def _git(root: Path, *args: str) -> str:
 
 
 def _make_receipt(root: Path, *, base: str, head: str, integration_base: str, tier: int = 3,
-                  labels: list[str] | None = None, g3_shas: dict[str, str] | None = None) -> bytes:
+                  labels: list[str] | None = None) -> bytes:
     labels_sorted = sorted(set(labels or []), key=lambda s: s.encode("utf-8"))
     diff_digest = release_ci.compute_diff_digest(root, base, head)
     classification = {
@@ -235,7 +238,6 @@ def _make_receipt(root: Path, *, base: str, head: str, integration_base: str, ti
             "path": "post_merge",
             "reports": {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64},
         },
-        "g3": g3_shas or {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
     }
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
@@ -313,7 +315,6 @@ def test_publish_preserves_gates_and_deduplicates_upload():
     ("expired-report", "stale"),
     ("manifest-hash", "differs from evidence.json"),
     ("different-g2", "differ from the verified receipt"),
-    ("different-g3", "differ from the verified receipt"),
     ("none", None),
 ])
 def test_publish_verifies_g5_packages(tmp_path, monkeypatch, change, message):
@@ -326,34 +327,25 @@ def test_publish_verifies_g5_packages(tmp_path, monkeypatch, change, message):
     manifest = {"commit": commit, "version": "0.30.5", "release_ready": True,
                 "packages": [{"file": wheel, "sha256": package_hash}]}
     g2 = {f"{name}.xml" for name in release_ci.REPORT_NAMES}
-    g3 = set(release_ci.G3_ASSET_NAMES)
     g4 = {"g4.xml", *(f"g4-matrix-{os}-py{version}.xml" for os, version in release_ci.CELLS)}
-    reports = [tmp_path / name for name in sorted(g2 | g3 | g4)]
+    reports = [tmp_path / name for name in sorted(g2 | g4)]
     for path in reports:
-        gate = "G2" if path.name in g2 else "G3" if path.name in g3 else "G4"
-        if gate == "G3":
-            suite = ET.Element("testsuite")
-            for node in sorted(ev.g3_case_nodes(path.name, set(), selected=True)):
-                module, name = node.split("::")
-                ET.SubElement(suite, "testcase", classname=module.removesuffix(".py").replace("/", "."), name=name)
-            ET.ElementTree(suite).write(path, encoding="utf-8")
-        else:
-            path.write_bytes(b'<testsuite><testcase name="test_ok"/></testsuite>')
+        gate = "G2" if path.name in g2 else "G4"
+        path.write_bytes(b'<testsuite><testcase name="test_ok"/></testsuite>')
         if change == "unstamped-report" and path.name == "g4.xml":
             continue
-        now = ev._now()
+        now = datetime.now(timezone.utc)
         if change == "expired-report" and path.name == "g4.xml":
             now -= timedelta(days=365)
         ev.stamp_junit(path, commit=commit, gate=gate, dist_dir=dist if gate == "G4" else None, at=now)
     hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in reports}
     monkeypatch.setattr(release_ci, "compute_diff_digest", lambda *a: "d" * 64)
-    receipt = json.loads(_make_receipt(tmp_path, base="b" * 40, head=commit, integration_base="b" * 40,
-                                       g3_shas={name: hashes[name] for name in g3}))
+    receipt = json.loads(_make_receipt(tmp_path, base="b" * 40, head=commit, integration_base="b" * 40))
     receipt["candidate"]["reports"] = {name: hashes[name] for name in g2}
     receipt_path = tmp_path / "verified-receipt.json"
     receipt_path.write_bytes(release_receipt.canonical_json(receipt))
-    if change in ("different-g2", "different-g3", "manifest-hash"):
-        name = sorted(g2)[0] if change == "different-g2" else "g3.xml"
+    if change in ("different-g2", "manifest-hash"):
+        name = sorted(g2)[0] if change == "different-g2" else "g4.xml"
         path = tmp_path / name
         path.write_bytes(path.read_bytes() + b"\n")
         if change != "manifest-hash":
@@ -399,31 +391,29 @@ def test_publish_receipt_verification_and_upload_deduplication(tmp_path: Path):
     _git(repo, "commit", "-m", "v0.30.5")
     head = _git(repo, "rev-parse", "HEAD")
 
-    g3 = {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64}
     prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": []}}
     prep_raw = json.dumps({head: prep_entry})
-    good_raw = _make_receipt(repo, base=base, head=head, integration_base=base, g3_shas=g3)
+    good_raw = _make_receipt(repo, base=base, head=head, integration_base=base)
     good_obj = json.loads(good_raw)
     good_obj["preparation"] = {"name": "PEERHUB_RELEASE_PREPARED", "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()}
     good_raw = release_receipt.canonical_json(good_obj)
     verified = release_ci.verify_release_receipt(
-        good_raw, root=repo, head=head, base_sha=base, expected_labels=[], expected_g3_shas=g3,
+        good_raw, root=repo, head=head, base_sha=base, expected_labels=[],
         expected_integration_base=base, expected_candidate=good_obj["candidate"], prepared_raw=prep_raw,
     )
     assert verified["head"] == head
 
-    # Altered head, base, labels, diff_digest, classification_digest, g3 are all rejected.
+    # Altered head, base, labels, diff_digest, classification_digest are all rejected.
     for field, bad_val in [
         ("head", "f" * 40),
         ("integration_base", "e" * 40),
         ("classification_digest", "0" * 64),
-        ("g3", {**g3, "g3.xml": "9" * 64}),
     ]:
         bad_obj = {**good_obj, field: bad_val}
         with pytest.raises(ValueError):
             release_ci.verify_release_receipt(
                 json.dumps(bad_obj).encode("utf-8"),
-                root=repo, head=head, base_sha=base, expected_labels=[], expected_g3_shas=g3,
+                root=repo, head=head, base_sha=base, expected_labels=[],
                 expected_integration_base=base, expected_candidate=good_obj["candidate"], prepared_raw=prep_raw,
             )
 
@@ -431,7 +421,6 @@ def test_publish_receipt_verification_and_upload_deduplication(tmp_path: Path):
     with pytest.raises(ValueError):
         release_ci.verify_release_receipt(
             json.dumps(bad_labels).encode("utf-8"), root=repo, head=head, base_sha=base, expected_labels=[],
-            expected_g3_shas=g3, expected_integration_base=base, expected_candidate=good_obj["candidate"],
             prepared_raw=prep_raw,
         )
 
@@ -482,15 +471,9 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
     _git(repo, "commit", "-m", "v0.30.5")
     head = _git(repo, "rev-parse", "HEAD")
 
-    g3_bytes = {
-        "g3.xml": b"<testsuite><testcase name='t1'/></testsuite>",
-        "g3-slow.xml": b"<testsuite><testcase name='t2'/></testsuite>",
-        "g3-e2e.xml": b"<testsuite><testcase name='t3'/></testsuite>",
-    }
-    g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
     prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": []}}
     prep_raw = json.dumps({head: prep_entry})
-    receipt_obj = json.loads(_make_receipt(repo, base=base, head=head, integration_base=base, g3_shas=g3_shas))
+    receipt_obj = json.loads(_make_receipt(repo, base=base, head=head, integration_base=base))
     receipt_obj["preparation"] = {"name": "PEERHUB_RELEASE_PREPARED", "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()}
     receipt_bytes = release_receipt.canonical_json(receipt_obj)
 
@@ -500,13 +483,10 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
         "tag_name": "v0.30.5",
         "target_commitish": head,
         "assets": [
-            {"id": 1, "name": "g3.xml"},
-            {"id": 2, "name": "g3-slow.xml"},
-            {"id": 3, "name": "g3-e2e.xml"},
             {"id": 4, "name": "release-receipt.json"},
         ],
     }
-    assets = {**g3_bytes, release_ci.RECEIPT_ASSET_NAME: receipt_bytes}
+    assets = {release_ci.RECEIPT_ASSET_NAME: receipt_bytes}
     archive = _draft_tar(release_obj, assets)
     snapshot = release_ci.decode_draft_snapshot(
         archive, expected_sha256=hashlib.sha256(archive).hexdigest(), release_id=777, expected_tag="v0.30.5",
@@ -526,7 +506,6 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
         draft_snapshot=snapshot,
     )
     assert verified["head"] == head
-    assert (out_dir / "g3.xml").read_bytes() == g3_bytes["g3.xml"]
 
     # Wrong target_commitish -> rejected
     bad_release = {**release_obj, "target_commitish": "f" * 40}
@@ -579,7 +558,6 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
 
     prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": unsorted_labels}}
     prep_raw = json.dumps({head: prep_entry})
-    g3 = {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64}
     cand_ref: release_receipt.CandidateRef = {
         "head": head,
         "run_id": 42,
@@ -598,7 +576,6 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
         "preparation": {"name": release_receipt.PREPARED_NAME,
                         "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
         "candidate": cand_ref,
-        "g3": g3,
     }
     raw = release_receipt.encode_receipt(receipt_obj)
     verified = release_ci.verify_release_receipt(
@@ -607,7 +584,6 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
         head=head,
         base_sha=base,
         expected_labels=unsorted_labels,
-        expected_g3_shas=g3,
         expected_integration_base=base,
         expected_candidate=cand_ref,
         prepared_raw=prep_raw,
@@ -623,7 +599,6 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
             head=head,
             base_sha=base,
             expected_labels=unsorted_labels,
-            expected_g3_shas=g3,
             expected_integration_base=base,
             expected_candidate=cand_ref,
             prepared_raw=prep_raw,
@@ -636,8 +611,8 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
     wf_text = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     assert "actions/variables/PEERHUB_RELEASE_PREPARED" not in wf_text
     wf = yaml.safe_load(wf_text)
-    live_steps = wf["jobs"]["live-validation"]["steps"]
-    verify_step = next(s for s in live_steps if "--verify-draft-id" in s.get("run", ""))
+    staged_steps = wf["jobs"]["staged-verification"]["steps"]
+    verify_step = next(s for s in staged_steps if "--verify-draft-id" in s.get("run", ""))
     assert verify_step["env"]["PEERHUB_RELEASE_PREPARED"] == "${{ vars.PEERHUB_RELEASE_PREPARED }}"
 
     repo = tmp_path / "repo"
@@ -654,12 +629,6 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
     _git(repo, "commit", "-m", "v0.30.5")
     head = _git(repo, "rev-parse", "HEAD")
 
-    g3_bytes = {
-        "g3.xml": b"<testsuite><testcase name='t1'/></testsuite>",
-        "g3-slow.xml": b"<testsuite><testcase name='t2'/></testsuite>",
-        "g3-e2e.xml": b"<testsuite><testcase name='t3'/></testsuite>",
-    }
-    g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
     diff_digest = release_ci.compute_diff_digest(repo, base, head)
     classification = {"base": base, "head": head, "diff_digest": diff_digest, "labels": []}
     prepared_entry = {"head": head, "version": "0.30.5", "tier": 3, "base": base, "classification": classification}
@@ -680,7 +649,6 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
             "path": "post_merge",
             "reports": {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64},
         },
-        "g3": g3_shas,
     }
     receipt_bytes = release_receipt.encode_receipt(receipt_obj)
 
@@ -690,13 +658,10 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
         "tag_name": "v0.30.5",
         "target_commitish": head,
         "assets": [
-            {"id": 1, "name": "g3.xml"},
-            {"id": 2, "name": "g3-slow.xml"},
-            {"id": 3, "name": "g3-e2e.xml"},
             {"id": 4, "name": "release-receipt.json"},
         ],
     }
-    archive = _draft_tar(release_obj, {**g3_bytes, release_ci.RECEIPT_ASSET_NAME: receipt_bytes})
+    archive = _draft_tar(release_obj, {release_ci.RECEIPT_ASSET_NAME: receipt_bytes})
     snapshot_path = tmp_path / "draft-release.tar"
     snapshot_path.write_bytes(archive)
     _deny_draft_api(monkeypatch)
@@ -818,7 +783,7 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
     attempts = {f"candidate-merge ({os_name}, {py})": 1 for os_name, py in release_ci.CELLS}
     ci_dir = tmp_path / "ci-junit"
     reports = _write_matrix_reports(ci_dir, head=head, run_id=run_id, attempts=attempts, omit_case="xfail")
-    monkeypatch.setattr(ev, "catalogs", lambda path: ([], [], set(), {}))
+    monkeypatch.setattr(ev, "catalogs", lambda path: ([], set(), {}))
     with pytest.raises(ValueError if route != "local" else release_flow.FlowError,
                        match=r"missing passing required release cases: .*\[xfail\]"):
         if route == "hosted":
@@ -907,10 +872,9 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
         "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
         "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": reports},
-        "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
     }
     receipt_bytes = release_receipt.encode_receipt(receipt_obj)
-    assets = {**dict.fromkeys(release_ci.G3_ASSET_NAMES, b"<testsuite/>"), release_ci.RECEIPT_ASSET_NAME: receipt_bytes}
+    assets = {release_ci.RECEIPT_ASSET_NAME: receipt_bytes}
     release_obj = {
         "id": 777,
         "draft": True,
@@ -996,7 +960,6 @@ def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Pat
             "classification_digest": release_ci.compute_classification_digest(cls),
             "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
             "candidate": {"head": real_head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": rec_reports or reports},
-            "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
         }
         return release_receipt.encode_receipt(obj)
 
@@ -1073,7 +1036,6 @@ def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch):
             "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
             "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
             "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": cand_path, "reports": reports},
-            "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
         }
         return release_receipt.encode_receipt(obj)
 
@@ -1131,7 +1093,6 @@ def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch):
         "classification_digest": release_ci.compute_classification_digest(prep_entry_bad["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry_bad)).hexdigest()},
         "candidate": {"head": bad_frozen_head, "run_id": 42, "attempt": 1, "path": "pre_merge", "reports": reports},
-        "g3": {"g3.xml": "a" * 64, "g3-slow.xml": "b" * 64, "g3-e2e.xml": "c" * 64},
     })
     release_obj["target_commitish"] = bad_frozen_head
     frozen_dispatch = {**dispatch_main, "head_sha": bad_frozen_head, "head_branch": "rel/0.30.5-ff1"}
@@ -1147,9 +1108,9 @@ def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch):
         )
 
 
-def test_live_validation_runs_pinned_verifier_with_floor(tmp_path: Path, monkeypatch):
+def test_staged_verification_runs_pinned_verifier_with_floor(tmp_path: Path, monkeypatch):
     wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
-    live = wf["jobs"]["live-validation"]
+    live = wf["jobs"]["staged-verification"]
     checkout = next(st for st in live["steps"] if st.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["fetch-depth"] == 0
     verify_step = next(st for st in live["steps"] if "--verify-draft-id" in st.get("run", ""))
@@ -1162,8 +1123,7 @@ def test_live_validation_runs_pinned_verifier_with_floor(tmp_path: Path, monkeyp
 
     # 0.30.5 bootstrap: receipt tier 1 is rejected against Tier 3 floor.
     repo, base, head = _seed_release_repo(tmp_path)
-    g3_bytes = {"g3.xml": b"<testsuite/>", "g3-slow.xml": b"<testsuite/>", "g3-e2e.xml": b"<testsuite/>"}
-    g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
+
     prep_entry = {
         "head": head, "version": "0.30.5",
         "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
@@ -1175,13 +1135,12 @@ def test_live_validation_runs_pinned_verifier_with_floor(tmp_path: Path, monkeyp
         "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
         "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": {"g2.xml": "d" * 64}},
-        "g3": g3_shas,
     })
     release_obj = {
         "id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": head,
-        "assets": [{"id": 1, "name": "g3.xml"}, {"id": 2, "name": "g3-slow.xml"}, {"id": 3, "name": "g3-e2e.xml"}, {"id": 4, "name": "release-receipt.json"}],
+        "assets": [{"id": 4, "name": "release-receipt.json"}],
     }
-    asset_data = {1: g3_bytes["g3.xml"], 2: g3_bytes["g3-slow.xml"], 3: g3_bytes["g3-e2e.xml"], 4: receipt_bytes}
+    asset_data = {4: receipt_bytes}
     monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
     monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
     monkeypatch.setattr(release_ci, "fetch_releases", lambda r: [{"tag_name": "v0.30.4", "draft": False, "published_at": "2026-12-01T00:00:00Z"}])
@@ -1209,10 +1168,7 @@ def test_verify_staged_draft_rejects_duplicate_asset_names(tmp_path: Path, monke
     release_obj = {
         "id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": head,
         "assets": [
-            {"id": 1, "name": "g3.xml"},
-            {"id": 99, "name": "g3.xml"},
-            {"id": 2, "name": "g3-slow.xml"},
-            {"id": 3, "name": "g3-e2e.xml"},
+            {"id": 99, "name": release_ci.RECEIPT_ASSET_NAME},
             {"id": 4, "name": "release-receipt.json"},
         ],
     }
@@ -1226,7 +1182,7 @@ def test_verify_staged_draft_rejects_duplicate_asset_names(tmp_path: Path, monke
 
 def test_hosted_verification_runs_inside_the_verifier_worktree():
     wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
-    for job_name in ("candidate-ci", "live-validation"):
+    for job_name in ("candidate-ci", "staged-verification"):
         steps = wf["jobs"][job_name]["steps"]
         for step in steps:
             run_text = step.get("run", "")
@@ -1249,11 +1205,11 @@ def test_hosted_verification_runs_inside_the_verifier_worktree():
     ("tag", "tag"),
     ("sha", "target_commitish"),
     ("draft", "published"),
-    ("delete-g3", "g3.xml"),
-    ("replace-g3", "g3.xml"),
-    ("replace-g3-mid-read", "changed during verification"),
+    ("delete-receipt", "release-receipt.json"),
+    ("replace-receipt", "Staged receipt SHA-256"),
+    ("replace-receipt-mid-read", "changed during verification"),
     ("update-mid-read", "changed during verification"),
-    ("replace-g3-after-g5", ""),
+    ("replace-receipt-after-g5", ""),
     ("id-after-g5", ""),
     ("tag-after-g5", ""),
     ("sha-after-g5", ""),
@@ -1267,13 +1223,11 @@ def test_hosted_verification_runs_inside_the_verifier_worktree():
     ("remote-tag-after-g5", ""),
     ("supersede-ci", "superseded"),
 ])
-def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, capsys, change, message):
+def test_upload_authorization_rechecks_release_binding(tmp_path, monkeypatch, capsys, change, message):
     repo, head, base = "owner/repo", "a" * 40, "b" * 40
-    g3 = dict.fromkeys(release_ci.G3_ASSET_NAMES, b"<testsuite/>")
     monkeypatch.setattr(release_ci, "compute_diff_digest", lambda *a: "d" * 64)
-    raw = _make_receipt(tmp_path, base=base, head=head, integration_base=base,
-                        g3_shas={name: hashlib.sha256(data).hexdigest() for name, data in g3.items()})
-    assets = {**g3, release_ci.RECEIPT_ASSET_NAME: raw}
+    raw = _make_receipt(tmp_path, base=base, head=head, integration_base=base)
+    assets = {release_ci.RECEIPT_ASSET_NAME: raw}
     ids = {name: i for i, name in enumerate(assets, start=1)}
     release = dict(id=777, tag_name="v0.30.5", draft=False, target_commitish=head,
                    updated_at="2026-12-03T12:00:00Z",
@@ -1290,19 +1244,19 @@ def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, caps
         release["target_commitish"] = base
     elif change == "draft":
         release["draft"] = True
-    elif change == "delete-g3":
+    elif change == "delete-receipt":
         release["assets"].pop(0)
-    elif change == "replace-g3":
-        data[ids["g3.xml"]] = b"<testsuite name='replacement'/>"
+    elif change == "replace-receipt":
+        data[ids[release_ci.RECEIPT_ASSET_NAME]] = b"<testsuite name='replacement'/>"
     elif change == "supersede-ci":
         run["run_attempt"] = 2
 
     monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda *a: release)
     def download(_, asset_id):
         raw_asset = data[asset_id]
-        if asset_id == ids["g3-slow.xml"]:
-            if change == "replace-g3-mid-read":
-                release["assets"][0]["id"] = 20  # g3.xml was already downloaded
+        if asset_id == ids[release_ci.RECEIPT_ASSET_NAME]:
+            if change == "replace-receipt-mid-read":
+                release["assets"][0]["id"] = 20
             elif change == "update-mid-read":
                 release["updated_at"] = "2026-12-03T12:01:00Z"
         return raw_asset
@@ -1334,7 +1288,7 @@ def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, caps
 
         monkeypatch.setattr(release_ci, "_git", remote_ref)
         if change.endswith("-after-g5"):
-            if change == "replace-g3-after-g5":
+            if change == "replace-receipt-after-g5":
                 release["assets"][0]["id"] = 20
             elif change == "id-after-g5":
                 release["id"] = 778
@@ -1347,7 +1301,7 @@ def test_upload_authorization_rechecks_live_evidence(tmp_path, monkeypatch, caps
             elif change == "updated-after-g5":
                 release["updated_at"] = "2026-12-03T12:02:00Z"
             elif change == "digest-after-g5":
-                data[ids["g3.xml"]] += b"\n"
+                data[ids[release_ci.RECEIPT_ASSET_NAME]] += b"\n"
             elif change == "receipt-after-g5":
                 data[ids[release_ci.RECEIPT_ASSET_NAME]] += b"\n"
             elif change == "local-receipt-after-g5":
@@ -1385,9 +1339,9 @@ def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
     wf = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
     cand_outputs = wf["jobs"]["candidate-ci"]["outputs"]
     assert cand_outputs["receipt-sha256"] == "${{ steps.candidate-ci.outputs.receipt-sha256 }}"
-    live_step = next(st for st in wf["jobs"]["live-validation"]["steps"] if "--verify-draft-id" in st.get("run", ""))
-    assert live_step["env"]["EXPECTED_RECEIPT_SHA256"] == "${{ needs.candidate-ci.outputs.receipt-sha256 }}"
-    assert '--expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256"' in live_step["run"]
+    staged_step = next(st for st in wf["jobs"]["staged-verification"]["steps"] if "--verify-draft-id" in st.get("run", ""))
+    assert staged_step["env"]["EXPECTED_RECEIPT_SHA256"] == "${{ needs.candidate-ci.outputs.receipt-sha256 }}"
+    assert '--expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256"' in staged_step["run"]
 
     pub_steps = wf["jobs"]["prepare-upload"]["steps"]
     verify_idx = next(i for i, st in enumerate(pub_steps) if "--verify-receipt-digest" in st.get("run", ""))
@@ -1400,8 +1354,7 @@ def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
 
     # Mismatched receipt digest in verify_staged_draft or verify_receipt_digest -> rejected.
     repo, base, head = _seed_release_repo(tmp_path)
-    g3_bytes = {"g3.xml": b"<testsuite/>", "g3-slow.xml": b"<testsuite/>", "g3-e2e.xml": b"<testsuite/>"}
-    g3_shas = {k: hashlib.sha256(v).hexdigest() for k, v in g3_bytes.items()}
+
     prep_entry = {
         "head": head, "version": "0.30.5",
         "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
@@ -1413,14 +1366,13 @@ def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
         "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
         "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": {"g2.xml": "d" * 64}},
-        "g3": g3_shas,
     })
     good_digest = hashlib.sha256(receipt_bytes).hexdigest()
     release_obj = {
         "id": 777, "draft": True, "tag_name": "v0.30.5", "target_commitish": head,
-        "assets": [{"id": 1, "name": "g3.xml"}, {"id": 2, "name": "g3-slow.xml"}, {"id": 3, "name": "g3-e2e.xml"}, {"id": 4, "name": "release-receipt.json"}],
+        "assets": [{"id": 4, "name": "release-receipt.json"}],
     }
-    asset_data = {1: g3_bytes["g3.xml"], 2: g3_bytes["g3-slow.xml"], 3: g3_bytes["g3-e2e.xml"], 4: receipt_bytes}
+    asset_data = {4: receipt_bytes}
     monkeypatch.setattr(release_ci, "fetch_release_by_id", lambda r, rid: release_obj)
     monkeypatch.setattr(release_ci, "download_release_asset", lambda r, aid: asset_data[aid])
 

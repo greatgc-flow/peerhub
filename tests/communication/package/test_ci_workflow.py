@@ -326,7 +326,7 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
     assert "release-matrix" not in jobs
     assert "release-evidence" in jobs["publish"]["needs"]
     assert "matrix" in jobs["release-evidence"]["needs"]
-    assert "candidate-ci" in jobs["live-validation"]["needs"]
+    assert "candidate-ci" in jobs["staged-verification"]["needs"]
     assert "candidate-ci" in jobs["build"]["needs"] and "verify" in jobs["build"]["needs"]
     assert "candidate-ci" in jobs["release-evidence"]["needs"]
     assert [step["run"] for step in jobs["verify"]["steps"] if "run" in step] == ["python -m tools.traceability"]

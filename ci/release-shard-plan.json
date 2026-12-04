@@ -363,7 +363,7 @@
     "tests/communication/observation/test_obs_freshness.py::test_obs_010_latest_follows_capture_basis_for_any_source_order": 25.1,
     "tests/communication/observation/test_obs_freshness.py::test_obs_018_tie_break_property": 18.2,
     "tests/communication/observation/test_quota_probes.py::test_monitor_keeps_last_good_cc_pools_after_usage_timeout": 4.3,
-    "tests/communication/package/test_rel_007_evidence_bundle.py::test_rel_007_manifest_has_commit_version_suite_live_hashes_and_requirement_coverage": 8.6,
+    "tests/communication/package/test_rel_007_evidence_bundle.py::test_rel_007_manifest_has_commit_version_suite_hashes_and_requirement_coverage": 8.6,
     "tests/communication/package/test_rel_build_install.py::test_rel_002_fresh_environment_install_and_import_cli_smoke": 16.4,
     "tests/communication/package/test_rel_build_install.py::test_rel_002_installed_ask_emits_final_session_contract": 3.4,
     "tests/communication/package/test_rel_build_install.py::test_rel_003_fresh_workspace_smoke_with_restart_and_crash": 4.6,

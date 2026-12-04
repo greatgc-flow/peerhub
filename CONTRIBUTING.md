@@ -181,134 +181,33 @@ Experience from AIs using PeerHub comes back into the shipped guidance (#518):
 
 ## Releasing
 
-Cut a release on owner demand or at most once a week. Merge feature PRs to
-`main` without publishing. Batch single fixes into the next release unless
-a fix needs a hotfix release.
+Cut on owner demand or at most weekly. Batch fixes into the next cut unless a
+hotfix is needed.
 
 <a id="release-lessons"></a>
 
 1. **Gate PRs before merge.** Routine code and docs PRs need CI only.
    Also require one independent review at PR time for release tooling, safety or
-   data-loss paths. Resolve open SAFETY findings before merge.
+   data-loss paths. Resolve open SAFETY findings before merge. Independent review happens only at PR time.
    Docs-only work stops at merge. Skip the version bump, release and PyPI upload.
-   Before cutting a release, classify the cumulative diff since the last published release.
 2. **Prepare the cut.** Update `peerhub/_version.py`, `docs/STATUS.md`, the
    version pin in `tests/communication/package/test_release_notes.py`, and the
-   release section of `CHANGELOG.md`. Extract the notes with
-   `python -m tools.release_notes --version X.Y.Z`. Verify the draft target
-   against the full commit ID from `git rev-parse HEAD`.
-3. **Verify the candidate.** Follow [local checks](#development-setup).
-   Require a passing `python -m tools.cli_snapshot --check` for CLI evidence.
-   Read only the changed outputs in the golden snapshot diff. Independent
-   review happens only at PR time.
-4. **Prepare the draft.** From clean, merged `main`, run
-   `python -m tools.release_flow run --version X.Y.Z --g3-opt-in`.
-   It requires green candidate CI on the exact release SHA. Use the printed command after an interruption. With exhausted ag quota,
-   `--owner-ack-ag-exhausted` attests that the fresh successful ag `/usage`
-   capture applies to the G3 login. Rerun the named cases after the reported reset.
-5. **Publish.** Verify the PyPI Trusted Publisher matches the repository,
-   `.github/workflows/publish.yml` and the `pypi` environment. Start with
-   `python -m tools.release_flow publish --version X.Y.Z --stage-only` and
-   follow the printed commands to dispatch the hosted dry run and publish by ID.
-6. **Close.** Require the automated shipped-artifact checks in `publish.yml`
-   to pass. To upgrade the maintainer venv, close `peerhub monitor` (it
-   locks `peerhub.exe` on Windows), wait for asks in that venv to finish, then
-   run `python -m pip install --no-cache-dir -U peerhub==X.Y.Z`. Follow the
-   [handoff instructions](NOW.md).
+   release section of `CHANGELOG.md`. Merge the release PR.
+3. **Verify the release.** From clean, merged `main`, run
+   `python -m tools.release_flow run --version X.Y.Z`. It waits for green
+   exact-SHA main CI, checks the CLI snapshot (a passing
+   `python -m tools.cli_snapshot --check`), and stages the draft for a hosted
+   dry run. Rerun the same command after interruptions.
+4. **Publish.** Add `--publish` to authorize publication by release ID and wait
+   for the PyPI workflow. The workflow verifies the shipped artifacts
+   (shipped-artifact checks).
+   Follow the [handoff instructions](NOW.md).
 
-## Release evidence
+Optional provider tests run on demand with `python -m tools.live_gate --yes` and never block a release.
 
-### Local live gate
+See the [release workflow](docs/release-workflow.md) for recovery details.
 
-Real provider tests are excluded from default runs and CI. They require
-`PEERHUB_LIVE=1` plus an explicit marker selection. Even with that opt-in,
-the live fixtures skip when `CI` is set. Missing peer binaries skip the new
-per-peer ask measurements; authentication failures and missing usage fail.
-
-```powershell
-# All stages, complete release evidence (requires all three peer CLIs).
-python -m tools.live_gate --yes
-
-# Optional measurements for one peer; outside the release catalog.
-python -m tools.live_gate --yes --only canary --peer cx
-
-# API peer canaries spend API credits. See the setup link below.
-python -m tools.live_gate --yes --only canary --peer ca
-python -m tools.live_gate --yes --only canary --peer ga
-
-# Direct opt-in: -m live selects exactly the six M1 live-tier tests.
-# Select slow/e2e separately, or canary for optional ask measurements.
-$env:PEERHUB_LIVE = "1"
-python -m pytest -q -m live tests/communication/live
-python -m pytest -q -m "canary and cx" tests/communication/live
-```
-
-See [API peer setup and costs](docs/api-credits.md).
-
-The four optional `canary` scenarios measure each of cc, cx and ag through public `ask`
-with `--profile <peer>.standard`: text and positive input/output token usage,
-default retained-session recall on a normal second turn, `--writable` sentinel creation,
-and cancellation after committed STARTED evidence. The recall canary verifies the first response and all injected bodies omit the
-random token, alongside native identity and mode evidence. The cancellation test
-invokes the CLI in-process and delivers durable `control.cancel` through the
-Bridge to the real adapter, since there is no public cancel CLI command.
-It requires confirmed process-tree termination and no successful response.
-
-These four scenarios make at most five asks per peer (15 across all peers),
-with tiny prompts, bounded output and 240-second provider timeouts. They use
-temporary workspaces and databases, make no quota probes or test-level retries,
-and leave no persistent measurement files. Existing canaries add their own
-calls and sanitized evidence. Standard profiles resolve workspace/global
-overrides, so review local profile policy before spending quota. A single-peer
-gate run selects peer-marked tests and omits aggregate cases. `--only canary`
-writes separate `canary.xml` without a G3 stamp; these scenarios have no
-release-catalog IDs and are excluded from default tests, CI and the release
-gate. `--only live --peer <peer>` remains available for partial release
-evidence; skipped or missing catalog cases cannot satisfy the full G3 gate.
-
-PR3 adds a separately opted-in four-turn default/default/fresh/exact canary.
-It makes exactly four asks per selected provider with 240-second timeouts,
-bounded output, no retries and no quota probes. It checks handles, native
-identity digests, accepted modes, intervening response injection and receipts.
-It uses a scratch store under `.peerhub/work/` and stops on uncertainty.
-The ordinary canary selection skips this matrix unless its second opt-in is set:
-
-```powershell
-$env:PEERHUB_LIVE = "1"
-$env:PEERHUB_SESSION_SELECTION_LIVE = "1"
-python -m pytest -q -m "canary and cx" tests/communication/live/test_ask_measurements.py::test_fresh_exact_four_turn_session_matrix
-```
-
-This command spends up to four cx calls; selecting all peers spends up to 12.
-Unset `PEERHUB_SESSION_SELECTION_LIVE` after the bounded check. Optional canary
-results remain separate from release evidence.
-
-The API peers `ca`, `oa` and `ga` have five canaries in
-`tests/communication/live/test_api_peer_canary.py` (pytest markers `ca`, `oa`
-and `ga`), one real call each and no retries: `ca.standard` replies OK; a `ca`
-prompt whose first line is `@<temporary file>` comes back with the literal path
-and without the file's marker; `oa.standard` replies OK; `ga.standard` replies
-OK; `ga.effort` replies OK (every packaged `ga` profile is verified by a live
-call). They run in the canary stage only and spend API credits, not a
-subscription pool. Without `ant` on PATH the `ca` canaries skip with
-`LIVE-PROVIDER-UNAVAILABLE[provider=ca]`, and an `ant` that is not signed in
-fails them; without `OPENAI_API_KEY` the `oa` canary skips with
-`LIVE-OA-KEY-MISSING[env=OPENAI_API_KEY]`; without `GEMINI_API_KEY` the two `ga`
-canaries skip with `LIVE-GA-KEY-MISSING[env=GEMINI_API_KEY]`. Set a key in the
-environment of the shell that runs the gate, never on a command line.
-
-`tools/release_evidence.py` requires every blocking M1 catalog test and every
-M2/M3 catalog test (`docs/m2/test-catalog.m2.json` and
-`docs/m3/test-catalog.m3.json`, gate G2) to pass. Live `LIVE-*` tests must also
-pass, including the LIVE-007 slow and LIVE-008 e2e canaries. Skipped or missing
-tests do not count as passes; G6 soak is non-blocking.
-
-Candidate identity is the source revision plus sorted package digests. Source
-verification and live JUnit files bind to the source revision; G4 package and
-matrix evidence also binds to the exact built distributions. Freshness TTL and
-clock-skew tolerance come from `docs/m1_impl/release-policy.json`. Package and
-matrix tests use `PEERHUB_DIST_DIR` to test the built distributions.
-`tests/conftest.py` records `@pytest.mark.catalog_id` markers as JUnit properties.
+## Development evidence
 
 After **any edit under `docs/m1_spec`**, run:
 

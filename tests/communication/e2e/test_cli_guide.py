@@ -305,11 +305,10 @@ def test_readme_upgrade_guidance():
 
 def test_contributing_release_checklist_is_short_and_covers_candidate_gates():
     steps = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
-    assert len(steps.splitlines()) <= 60
+    assert len(steps.splitlines()) <= 40
     steps = " ".join(steps.split())
     assert "Docs-only work stops at merge. Skip the version bump, release and PyPI upload." in steps
-    assert "candidate CI on the exact release SHA" in steps
-    assert "full commit ID from `git rev-parse HEAD`" in steps
-    assert "Require a passing `python -m tools.cli_snapshot --check`" in steps
-    assert "automated shipped-artifact checks in `publish.yml`" in steps
-    assert "locks `peerhub.exe` on Windows" in steps
+    assert "exact-SHA main CI" in steps and "checks the CLI snapshot" in steps
+    assert "python -m tools.release_flow run --version X.Y.Z" in steps
+    assert "Add `--publish` to authorize publication by release ID" in steps
+    assert "verifies the shipped artifacts" in steps

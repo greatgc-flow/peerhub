@@ -7,7 +7,6 @@
     "tools/ci_*",
     "tools/release_*",
     "tools/traceability.py",
-    "tools/live_gate.py",
     "tools/verify_release_artifacts.py",
     "tools/render_model_profiles.py",
     "pyproject.toml",

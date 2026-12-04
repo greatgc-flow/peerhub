@@ -12,21 +12,16 @@ they do not claim new validation or publication evidence.
 
 ### Release path
 
-- Make the release one command: green exact-SHA CI can stand in for local test and Pyright evidence, `run` prepares a merged head itself and finds its PR, `--g3-opt-in` opts in to the live gate, stale state gives one recovery message, and each stop prints the next command.
-- Limit G3 quota deferrals to exhausted ag pools from a successful ag /usage probe and require `--owner-ack-ag-exhausted`. Apply the quota TTL to source observation times and check exact G3 stage inventories during hosted dry runs.
+- Release from merged main with one resumable command that verifies exact-SHA CI, stages a receipt, runs a hosted dry run, and publishes by release ID with explicit `--publish` authorization (#602, #583). Provider tests are optional.
 - Automate the CLI snapshot and pre-upload artifact checks. Move independent review for release tooling, safety and data-loss changes to PR time. Keep docs-only changes out of package releases.
 - Add a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`, #562). The combined release takes the Tier 3 bootstrap path with post-merge candidate CI.
 - Hosted Publish verifies protected controls and the evidence path from pinned main, reads the prepared record through `env:`, verifies a staged receipt and deduplicates PyPI uploads. `release_flow` prepares, freezes, adopts, stages and flips once by release ID, and records timing.
-- Hosted Publish dry runs read draft metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.
+- Hosted Publish dry runs read draft metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and staged-verification jobs.
 - Isolate PyPI OIDC to pinned download and publish actions. A read-only job verifies the receipt and G5 packages and hands off the deduplicated upload by artifact ID (#576).
 - Bind draft evidence archives to the workflow run and attempt, the release ID and the draft update timestamp. Reject older snapshots on partial reruns (#576).
 - Hosted Publish checks the verified candidate's source catalog using the verifier from pinned main (#567).
-- `release_flow prepare` records the open release PR's number, head SHA, green CI run ID and attempt, and requires that binding after merge when GitHub clears the run's pull request association. Cover merged preparation when the recorded CI attempt changes during `ci-pass` verification.
 - `release_flow run` waits for active exact-SHA main push CI before deciding whether to adopt candidate evidence or dispatch sharded candidate CI for an unchanged version.
 - Hosted verification runs inside the pinned verifier worktree and both publish jobs bind one staged receipt digest. The PyPI job reads contents explicitly. The bootstrap PR supports the 0.30.4 base planner, and the release CLI capture is host-independent.
-- `release_flow prepare` accepts one fresh writer-family session as the second review after a cross-family review when exactly the remaining eligible families are recorded unavailable (`family_fallback` with reason and evidence hash, `writer_sessions`).
-- Start opted-in Tier 3 G3 after local checks and the first independent review, and retire `--ci-first` for 0.30.5 and later (#562).
-- Defer every G3 live node that spends the exhausted provider's quota, including its runtime canary, quota probe, and public ask parameter. Require one complete capture with each candidate-mapped pool measured at zero or explicitly provider-disabled and at least one measured zero. Verify the remaining node IDs and report when to rerun deferred cases.
 - Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map. Gate reviewers name the violated invariant and pin each affected sibling with a negative test (#574).
 
 ### CI speed
