@@ -80,6 +80,14 @@ class StaleRelease(FlowError):
     pass
 
 
+class StalePreparationCI(FlowError):
+    pass
+
+
+class G3OptInRequired(FlowError):
+    pass
+
+
 def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -104,7 +112,7 @@ def verify_preparation(proof: dict[str, Any], head: str, *, tier: int, g3: bool 
         if not passed_local_check(proof, head, name):
             raise FlowError(f"missing successful head-bound preparation check {name}")
     if g3 and proof.get("g3_opt_in") is not True:
-        raise FlowError("G3 requires explicit quota opt-in")
+        raise G3OptInRequired("G3 requires explicit quota opt-in")
 
 
 def timing_report(
@@ -560,18 +568,19 @@ class ReleaseFlow:
             run_id = positive_id(candidate["id"], "preparation CI run")
             attempt = positive_id(candidate["run_attempt"], "preparation CI attempt")
             row = self.ci_run(run_id, branch=None)
-            if row["run_attempt"] != attempt or row["status"] != "completed" or row["conclusion"] != "success":
-                continue
-            jobs = self.jobs(run_id, attempt)
-            # Full ordinary pushes use the same shard union check under the windows-merge name.
-            if any(jobs.get(name) != "success" and (
-                not name.startswith("candidate-merge (")
-                or jobs.get(name.replace("candidate-merge", "windows-merge", 1)) != "success"
-            ) for name in self.required_jobs()):
-                continue
-            latest = self.ci_run(run_id, branch=None)
-            if (latest["run_attempt"], latest["status"], latest["conclusion"]) == (attempt, "completed", "success"):
-                return {"head": self.head, "run_id": run_id, "attempt": attempt}
+            green = (attempt, "completed", "success")
+            if (row["run_attempt"], row["status"], row["conclusion"]) == green:
+                jobs = self.jobs(run_id, attempt)
+                # Full ordinary pushes use the same shard union check under the windows-merge name.
+                if all(jobs.get(name) == "success" or (
+                    name.startswith("candidate-merge (")
+                    and jobs.get(name.replace("candidate-merge", "windows-merge", 1)) == "success"
+                ) for name in self.required_jobs()):
+                    row = self.ci_run(run_id, branch=None)
+                    if (row["run_attempt"], row["status"], row["conclusion"]) == green:
+                        return {"head": self.head, "run_id": run_id, "attempt": attempt}
+            if recorded is not None and row["run_attempt"] != attempt:
+                raise StalePreparationCI(f"preparation CI run {run_id} changed from attempt {attempt} to {row['run_attempt']}")
         raise FlowError(f"need green full-suite and pyright CI on {self.head} "
                         "or head-bound local results supplied to prepare --evidence")
 
@@ -642,7 +651,14 @@ class ReleaseFlow:
         proof = record["proof"]
         ci = proof.get("ci")
         if ci is not None:
-            self.preparation_ci(recorded=ci)
+            try:
+                self.preparation_ci(recorded=ci)
+            except StalePreparationCI as exc:
+                if auto_g3 is not None:
+                    return self.prepare(proof, record["pr"], g3_only=preliminary, g3_opt_in=auto_g3)
+                raise StalePreparationCI(
+                    f"{exc}\nNext: python -m tools.release_flow prepare --version {self.version} --pr {record['pr']}"
+                ) from exc
         verify_preparation(proof, self.head, tier=record["tier"], g3=preliminary, ci_verified=ci is not None)
         pr = self.pr(record["pr"])
         if record["path"] == "post_merge":
@@ -1076,7 +1092,7 @@ class ReleaseFlow:
         if self.sharded():
             record = self.prepared(allow_g3_only=True)
             if not self.g3_opt_in and record["proof"].get("g3_opt_in") is not True:
-                raise FlowError("G3 requires explicit quota opt-in")
+                raise G3OptInRequired("G3 requires explicit quota opt-in")
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         print(f"Running the live gate (spends provider quota). Log: {self.live_log}", flush=True)
         # Ctrl+C between Popen and the registration would leave the gate running with no owner: hold it until the
@@ -1725,6 +1741,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     version_arg = f"--version {args.version}"
     run_cmd = f"{release_cmd} run {version_arg}"
     publish_cmd = f"{release_cmd} publish {version_arg}"
+    g3_hint = "Add --g3-opt-in to spend live-gate quota."
     supplied = sys.argv[1:] if argv is None else argv
     next_cmd = f"{release_cmd} {subprocess.list2cmdline(supplied)}"
     if args.command == "run":
@@ -1737,12 +1754,15 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
                 freeze = flow.freeze()
                 print(json.dumps(freeze, indent=2))
                 print(f"Next: {release_cmd} prepare {version_arg} --pr {freeze['pr']} "
-                      "--evidence evidence.json --g3-opt-in", file=sys.stderr)
+                      "--evidence evidence.json", file=sys.stderr)
+                print(g3_hint, file=sys.stderr)
                 return 0
             if args.command == "prepare":
                 proof = json.loads(args.evidence.read_bytes()) if args.evidence else None
-                flow.prepare(proof, args.pr, g3_only=args.g3_only, g3_opt_in=args.g3_opt_in)
-                print(f"Next: {run_cmd} --g3-opt-in")
+                record = flow.prepare(proof, args.pr, g3_only=args.g3_only, g3_opt_in=args.g3_opt_in)
+                print(f"Next: {run_cmd}")
+                if record["proof"].get("g3_opt_in") is not True:
+                    print(g3_hint)
                 return 0
             if args.command == "publish":
                 flow.checkout()
@@ -1778,10 +1798,8 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
             frozen_state = None
             if sharded:
                 preparation = flow.prepared(allow_g3_only=True, auto_g3=flow.g3_opt_in)
-                if not flow.g3_opt_in and preparation["proof"].get("g3_opt_in") is not True:
-                    next_cmd += " --g3-opt-in"
-                    if not args.resume:
-                        raise FlowError("G3 requires explicit quota opt-in")
+                if not args.resume and not flow.g3_opt_in and preparation["proof"].get("g3_opt_in") is not True:
+                    raise G3OptInRequired("G3 requires explicit quota opt-in")
                 if preparation["path"] == "pre_merge":
                     if args.ci_run_id is not None:
                         raise FlowError("fast-forward uses the candidate dispatched on the frozen branch")
@@ -1814,7 +1832,10 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
         print(f"Release flow stopped: {exc}", file=sys.stderr)
         if args.command == "run" and args.resume and isinstance(exc, StaleRelease):
             next_cmd = run_cmd
-        print(f"Next: {next_cmd}", file=sys.stderr)
+        if not isinstance(exc, StalePreparationCI):
+            print(f"Next: {next_cmd}", file=sys.stderr)
+        if isinstance(exc, G3OptInRequired):
+            print(g3_hint, file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("Release flow interrupted.", file=sys.stderr)

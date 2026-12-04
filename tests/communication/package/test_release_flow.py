@@ -2313,10 +2313,10 @@ def test_prepare_binds_cli_reviews_and_g3():
             release_flow.verify_preparation(dict(proof, checks=checks), SHA, tier=3)
 
 
-@pytest.mark.parametrize(("flag", "proceeds"), [
-    ("--g3-opt-in", True), ("--owner-ack-ag-exhausted", True), (None, False),
+@pytest.mark.parametrize(("flag", "stale"), [
+    ("--g3-opt-in", False), ("--owner-ack-ag-exhausted", False), (None, False), (None, True),
 ])
-def test_run_prepares_merged_head_from_ci(monkeypatch, capsys, flag, proceeds):
+def test_run_prepares_merged_head_from_ci(monkeypatch, capsys, flag, stale):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
     monkeypatch.setattr(flow, "sharded", lambda: True)
@@ -2339,12 +2339,17 @@ def test_run_prepares_merged_head_from_ci(monkeypatch, capsys, flag, proceeds):
     snapshot_calls = []
     monkeypatch.setattr(flow, "run", lambda cmd, **kwargs:
                         snapshot_calls.append(cmd[2:]) or subprocess.CompletedProcess(cmd, 0, b"snapshot", b""))
-    records = {}
+    records = {SHA: {
+        "version": VERSION, "head": SHA, "path": "post_merge", "pr": 23,
+        "proof": {"head": SHA, "g3_opt_in": True, "promotion_approval": "approved",
+                  "ci": {"head": SHA, "run_id": RUN_ID, "attempt": 1}},
+    }} if stale else {}
     monkeypatch.setattr(flow, "read_variable", lambda _: records.copy())
     monkeypatch.setattr(flow, "update_prepared", records.__setitem__)
     pr = {"number": 23, "merged": True, "merge_commit_sha": SHA, "labels": [],
           "head": {"repo": {"full_name": REPO}}, "base": {"ref": "main", "repo": {"full_name": REPO}}}
-    run = {"id": RUN_ID, "event": "push", "head_branch": "main", "head_sha": SHA, "run_attempt": 1,
+    attempt = 2 if stale else 1
+    run = {"id": RUN_ID, "event": "push", "head_branch": "main", "head_sha": SHA, "run_attempt": attempt,
            "path": ".github/workflows/ci.yml", "status": "completed", "conclusion": "success",
            "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
     responses = {
@@ -2352,26 +2357,98 @@ def test_run_prepares_merged_head_from_ci(monkeypatch, capsys, flag, proceeds):
         "pulls/23": pr,
         candidate_runs_endpoint(SHA): [{"workflow_runs": [run]}],
         f"actions/runs/{RUN_ID}": run,
-        f"actions/runs/{RUN_ID}/attempts/1/jobs": [
+        f"actions/runs/{RUN_ID}/attempts/{attempt}/jobs": [
             {"jobs": [job(name.replace("candidate-merge", "windows-merge")) for name in REQUIRED_JOBS]},
         ],
     }
+    if stale:
+        responses[f"actions/runs/{RUN_ID}/attempts/1/jobs"] = [{"jobs": []}]
     monkeypatch.setattr(flow, "api", lambda endpoint, *flags: responses[endpoint])
 
     def construct(*args, owner_ack_ag_exhausted):
         assert owner_ack_ag_exhausted is (flag == "--owner-ack-ag-exhausted")
         return flow
 
+    if stale:
+        with pytest.raises(release_flow.StalePreparationCI,
+                           match=f"Next: python -m tools.release_flow prepare --version {VERSION} --pr 23"):
+            flow.prepared()
     monkeypatch.setattr(release_flow, "ReleaseFlow", construct)
+    proceeds = flag is not None or stale
     assert release_flow.main(["run", "--version", VERSION, *([flag] if flag else [])]) == int(not proceeds)
     record = records[SHA]
     assert (record["pr"], record["path"]) == (23, "post_merge")
-    assert record["proof"]["ci"] == {"head": SHA, "run_id": RUN_ID, "attempt": 1}
+    assert record["proof"]["ci"] == {"head": SHA, "run_id": RUN_ID, "attempt": attempt}
     assert record["proof"].get("g3_opt_in", False) is proceeds
+    if stale:
+        assert record["proof"]["promotion_approval"] == "approved"
     assert snapshot_calls == [["tools.cli_snapshot", "--check"]]
     assert bool(drafts) is proceeds
     if not proceeds:
-        assert f"Next: python -m tools.release_flow run --version {VERSION} --g3-opt-in" in capsys.readouterr().err
+        assert capsys.readouterr().err.splitlines()[-2:] == [
+            f"Next: python -m tools.release_flow run --version {VERSION}",
+            "Add --g3-opt-in to spend live-gate quota.",
+        ]
+
+
+@pytest.mark.parametrize("command", ["freeze", "prepare"])
+def test_release_next_command_keeps_g3_hint_separate(monkeypatch, capsys, command):
+    flow = SimpleNamespace(lock=nullcontext, freeze=lambda: {"pr": 23}, prepare=lambda *a, **k: {"proof": {}})
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *args, **kwargs: flow)
+    assert release_flow.main([command, "--version", VERSION]) == 0
+    output = capsys.readouterr()
+    assert (output.err if command == "freeze" else output.out).splitlines() == [
+        f"Next: python -m tools.release_flow "
+        + (f"prepare --version {VERSION} --pr 23 --evidence evidence.json" if command == "freeze"
+           else f"run --version {VERSION}"),
+        "Add --g3-opt-in to spend live-gate quota.",
+    ]
+
+
+@pytest.mark.parametrize("matches", [0, 2])
+def test_merged_pr_requires_one_match(monkeypatch, matches):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda root, head: None)
+    rows = [{"number": n, "merge_commit_sha": SHA, "base": {"ref": "main"}} for n in range(1, matches + 1)]
+    monkeypatch.setattr(flow, "api", lambda *args: [rows[:1], rows[1:]])
+    with pytest.raises(release_flow.FlowError, match="expected one PR merged"):
+        flow.merged_pr()
+
+
+@pytest.mark.parametrize("changes", [
+    {"conclusion": "cancelled"},
+    {"status": "in_progress", "conclusion": None},
+    {"head_branch": "wrong-branch"},
+])
+def test_preparation_ci_discovery_excludes_ineligible_runs(monkeypatch, changes):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    row = {"id": RUN_ID, "run_attempt": 1, "head_sha": SHA, "event": "push", "head_branch": "main",
+           "status": "completed", "conclusion": "success",
+           "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
+    monkeypatch.setattr(flow, "api", lambda *args: [{"workflow_runs": [dict(row, **changes)]}])
+    monkeypatch.setattr(flow, "ci_run", lambda *args, **kwargs: pytest.fail("ineligible run reached verification"))
+    with pytest.raises(release_flow.FlowError, match="need green full-suite"):
+        flow.preparation_ci()
+
+
+def test_premerge_preparation_still_requires_green_pr_ci(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    monkeypatch.setattr(flow, "checkout", lambda: None)
+    monkeypatch.setattr(release_flow, "release_notes", lambda *_: "")
+    monkeypatch.setattr(flow, "classify_head", lambda *args: {"tier": 3})
+    monkeypatch.setattr(flow, "pr", lambda number: {"state": "open", "head": {"sha": SHA}, "labels": []})
+    monkeypatch.setattr(flow, "preparation_ci", lambda: {"head": SHA, "run_id": RUN_ID, "attempt": 1})
+
+    def api(endpoint, *flags):
+        assert endpoint == candidate_runs_endpoint(SHA) + "&event=pull_request"
+        return [{"workflow_runs": []}]
+
+    monkeypatch.setattr(flow, "api", api)
+    with pytest.raises(release_flow.FlowError, match="release PR is missing a green CI attempt"):
+        flow.prepare(number=23)
 
 
 @pytest.mark.parametrize("defect", ["wrong-head", "red", "skipped-inventory", "missing-shard", "rerun"])
@@ -2389,7 +2466,7 @@ def test_preparation_ci_rejects_invalid_evidence(monkeypatch, defect):
     rows = iter([row, dict(row, run_attempt=2)] if defect == "rerun" else [row, row])
     monkeypatch.setattr(flow, "ci_run", lambda *args, **kwargs: next(rows))
     monkeypatch.setattr(flow, "jobs", lambda *args: jobs)
-    with pytest.raises(release_flow.FlowError, match="preparation CI head|need green full-suite"):
+    with pytest.raises(release_flow.FlowError, match="preparation CI head|need green full-suite|changed from attempt"):
         flow.preparation_ci(recorded={"head": OTHER_SHA if defect == "wrong-head" else SHA,
                                       "run_id": RUN_ID, "attempt": 1})
 
