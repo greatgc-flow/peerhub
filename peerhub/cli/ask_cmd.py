@@ -544,6 +544,8 @@ def run_ask(args: argparse.Namespace) -> int:
             if warning:
                 notice(warning)
         worker_options: dict[str, Any] = {"_batch_timeouts": batch_timeouts} if batch_timeouts is not None else {}
+        if (chain_binding := getattr(args, "chain_binding_payload", None)) is not None:
+            worker_options["_chain_binding"] = chain_binding
         if args.downstream_of is not None:
             worker_options["downstream_of"] = args.downstream_of
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,

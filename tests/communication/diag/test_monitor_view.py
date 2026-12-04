@@ -224,19 +224,24 @@ def test_compact_width_keeps_every_selected_group_visible(frame, width):
     assert all(len(line) <= width for line in rendered.splitlines())
 
 
-def test_grouped_view_reports_stale_unknown_and_partial_states_explicitly(frame):
+@pytest.mark.parametrize("handle", ["sess_0000000000000001", None])
+def test_grouped_view_reports_stale_unknown_and_partial_states_explicitly(frame, handle):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
-    frame["groups"]["context"]["data"]["sessions"][0]["context"].update(
-        percent=None, state="UNKNOWN", reason="no_context_measurement")
+    session = frame["groups"]["context"]["data"]["sessions"][0]
+    session["handle"] = handle
+    session["context"].update(percent=None, state="UNKNOWN", reason="no_context_measurement")
     frame["groups"]["capacity"]["status"] = "PARTIAL"
     frame["groups"]["capacity"]["coverage"] = {
         "read": "partial", "sample_size": 101, "truncated": True, "reason": "sample_cap"}
 
     rendered = render_grouped_frame(frame, view="plain", color=False, unicode=False, width=100)
 
-    assert "CONTEXT [" not in rendered
-    assert "no_context_measurement" not in rendered
+    assert ("CONTEXT [" in rendered) == (handle is None)
+    if handle is None:
+        assert "no_context_measurement (1 anonymous session)" in rendered
+    else:
+        assert "no_context_measurement" not in rendered
     assert "PARTIAL" in rendered
     assert "Coverage: partial" in rendered
 

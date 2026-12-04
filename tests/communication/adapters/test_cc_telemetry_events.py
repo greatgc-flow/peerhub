@@ -149,7 +149,12 @@ def _stream(*events: dict[str, object]) -> str:
 def test_the_recorded_cc_stream_gives_the_context_of_its_last_message():
     facts = parse_provider_usage("cc", REAL_CC_STREAM)
     assert facts["context"] == {"tokens": 2 + 14180 + 11666, "window": 1_000_000}
-    assert set(facts) == {"schema_version", "scope", "source", "reported", "normalized", "coverage", "context"}
+    assert set(facts) == {"schema_version", "scope", "source", "reported", "normalized", "coverage", "context", "factors"}
+    assert facts["factors"] == {
+        "schema_version": 2,
+        "reported": {"ephemeral_1h_input_tokens": 11_666, "ephemeral_5m_input_tokens": 0},
+        "request": None,
+    }
 
 
 def test_the_last_main_chain_message_and_the_exact_model_key_give_the_context():
@@ -161,6 +166,10 @@ def test_the_last_main_chain_message_and_the_exact_model_key_give_the_context():
     assert parse_provider_usage("cc", stream)["context"] == {"tokens": 2130, "window": 1_000_000}
     partial = _stream(_assistant(usage={"cache_read_input_tokens": 7}), _result())  # a missing token kind counts as zero
     assert parse_provider_usage("cc", partial)["context"] == {"tokens": 7, "window": 1_000_000}
+    zero = _stream(_assistant(usage={
+        "input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+    }), _result())
+    assert parse_provider_usage("cc", zero)["context"] == {"tokens": 0, "window": 1_000_000}
 
 
 @pytest.mark.parametrize("events", [
@@ -185,7 +194,11 @@ def test_the_last_main_chain_message_and_the_exact_model_key_give_the_context():
 def test_a_stream_without_an_exact_reading_gives_no_context(events: list[dict[str, object]]):
     facts = parse_provider_usage("cc", _stream(*events))
     assert "context" not in facts
-    assert set(facts) == {"schema_version", "scope", "source", "reported", "normalized", "coverage"}
+    expected_keys = {"schema_version", "scope", "source", "reported", "normalized", "coverage"}
+    if "usage" in events[-1]:
+        expected_keys.add("factors")
+        assert facts["factors"] == {"schema_version": 2, "reported": {}, "request": None}
+    assert set(facts) == expected_keys
 
 
 def test_an_oversized_or_other_provider_stream_gives_no_context():
@@ -230,7 +243,7 @@ def test_the_receipt_stores_the_context_in_its_existing_fields(tmp_path):
 
 
 @pytest.mark.parametrize(("tokens", "window", "pct"), [(999, 1000, 99), (1000, 1000, 100), (1, 100_000_000, 0), (1387, 1110, None),
-                                                       (1, 100_000_001, None), (0, 1000, None), (-1, 1000, None)])
+                                                       (1, 100_000_001, None), (0, 1000, 0), (0, 0, None), (-1, 1000, None)])
 def test_the_stored_percentage_floors_and_an_incoherent_reading_is_unknown(tmp_path, tokens: int, window: int, pct: int | None):
     detail, state, _ = _receipt(tmp_path, {**CC_MEASURED, "context": {"tokens": tokens, "window": window}})
     assert state == "MEASURED"

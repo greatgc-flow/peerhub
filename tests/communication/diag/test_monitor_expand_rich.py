@@ -73,7 +73,7 @@ def detail_payload() -> dict[str, Any]:
                                                               for item in sessions],
                                                 "coverage_by_scope": [{"peer_id": "cx", "complete": True}]}}
     groups["context"] = {"status": "OK", "data": {"sessions": [
-        {"peer_id": "cx", "context": {"percent": 25.0, "state": "MEASURED", "reason": None}}]}}
+        {"peer_id": "cx", "handle": "sess_cx_1", "context": {"percent": 25.0, "state": "MEASURED", "reason": None}}]}}
     groups["store"] = {"status": "OK", "data": {"schema_version": 7, "database_size_bytes": 2048}}
     groups["capacity"]["data"]["accounts"] = [
         {"peer_id": "cc", "plan": "max", "plan_status": "reported", "logged_in": True, "login_expiry_status": "n/a",

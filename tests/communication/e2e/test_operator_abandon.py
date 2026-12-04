@@ -77,6 +77,31 @@ def test_operator_closes_only_the_named_ask_and_handles_the_previewed_queue(tmp_
         assert all(queued.record_id not in history for history in runtime.catch_ups)
 
 
+@pytest.mark.parametrize("stat", [None, {"files": 1, "insertions": 3, "deletions": 1, "binary_files": 0}])
+def test_operator_abandon_persists_the_stat_at_application(tmp_path, capsys, monkeypatch, stat):
+    from peerhub.extensions import workspace_changes
+
+    db = tmp_path / "store" / "core.db"
+    runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1, True))
+    first = ask(db, "worker", "first", stream_id="work", request_id="one", workspace=tmp_path, runtime=runtime)
+    assert first["status"] == "uncertain"
+    args = ["--db", str(db), "monitor", "abandon", "--stream", "work", "--ask", first["record_id"], "--json"]
+    assert main(args) == 0
+    capsys.readouterr()
+    observed = []
+
+    def sample(workspace):
+        observed.append(workspace)
+        return stat
+
+    monkeypatch.setattr(workspace_changes, "working_tree_diff_stat", sample, raising=False)
+    assert main([*args, "--apply", "--queue", "keep", "--cause", "caller lost"]) == 0
+    assert json.loads(capsys.readouterr().out)["working_tree_diff_stat_at_close"] == stat
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["working_tree_diff_stat_at_close"] == stat
+    assert observed == [str(tmp_path)]
+
+
 def test_only_an_unsettled_started_prompt_is_a_closure_candidate():
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.row_factory = sqlite3.Row

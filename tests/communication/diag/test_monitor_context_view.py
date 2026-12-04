@@ -128,6 +128,34 @@ def test_the_context_section_stays_hidden_without_a_measured_or_estimated_sessio
     assert not any("CONTEXT [" in line for line in lines) and "no_context_measurement" not in " ".join(lines)
 
 
+def test_anonymous_context_groups_by_peer_state_and_reason(frame):
+    with_sessions(frame, session(DONE, estimated()), session("other", UNKNOWN, peer="ag"))
+    data = frame["groups"]["context"]["data"]["sessions"]
+    anonymous = {"peer_id": "ag", "context": UNKNOWN}
+    data.extend([anonymous, anonymous, {**anonymous, "context": {**UNKNOWN, "reason": "other"}},
+                 {**anonymous, "peer_id": "cx"}])
+    block = [line.strip() for line in part(expanded(frame), "-- CONTEXT [", ("-- ",))]
+    assert block.count("ag UNKNOWN | no_context_measurement") == 1
+    assert "ag UNKNOWN | no_context_measurement (2 anonymous sessions)" in block
+    assert "ag UNKNOWN | other (1 anonymous session)" in block
+    assert "cx UNKNOWN | no_context_measurement (1 anonymous session)" in block
+    data[:] = [anonymous, anonymous]
+    assert "ag UNKNOWN | no_context_measurement (2 anonymous sessions)" in "\n".join(expanded(frame))
+
+
+def test_session_model_display_uses_current_config_and_dated_observation(frame):
+    first = session(DONE, estimated())
+    first["telemetry"].update(resolved_model="observed-model", observed_at=NOW - 20)
+    second = session("other", UNKNOWN, peer="ag")
+    second["telemetry"]["resolved_model"] = "undated-model"
+    with_sessions(frame, first, second)
+    frame["configured_profiles"] = [{"profile": "cc.fable", "fields": {"model": {"value": "configured-model"}}}]
+    output = "\n".join(part(expanded(frame, width=160), "-- SESSIONS [", ("-- ",)))
+    assert "configured configured-model" in output and "last used observed-model" in output
+    assert "configured -" in output and "last used -" in output
+    assert "model-x" not in output and "undated-model" not in output
+
+
 def test_a_measured_context_row_is_unchanged(frame):
     with_sessions(frame, session(DONE, {"percent": 25.0, "state": "MEASURED", "reason": None}))
     block = part(expanded(frame), "-- CONTEXT [", ("-- ",))

@@ -140,6 +140,21 @@ def batch_receipt_only_effect(e):
     assert code == 2 and not out and "--receipt-only requires execution" in err
 
 
+def batch_chain_effect(e):
+    from peerhub.extensions.batch import derive_ids
+
+    db = e.fresh()
+    manifest = e.tmp / "chain.json"
+    manifest.write_text(json.dumps({"tasks": [
+        {"task_id": "facts", "peer": "cx", "prompt": "Check facts", "class": "lookup"},
+        {"task_id": "review", "peer": "cx", "prompt": "Review facts", "class": "review", "after": "facts"},
+    ]}), encoding="utf-8")
+    args = ("batch", "run", str(manifest), "--batch-id", "proof", "--max-parallel", "1", "--dry-run")
+    code, out, _ = e.run(db, *args, "--chain")
+    assert code == 0 and derive_ids("proof", "facts", chain=True)[0] in out
+    assert e.run(db, *args)[0] == 1
+
+
 def ask_role_file_effect(e):
     db = e.fresh(False)
     role, task = e.tmp / "role.md", e.tmp / "task.md"
@@ -896,6 +911,7 @@ EFFECT["ask --final-only"] = ask_final_only_effect
 EFFECT["ask --receipt-only"] = ask_receipt_only_effect
 EFFECT["ask --role-file"] = ask_role_file_effect
 EFFECT["batch run --receipt-only"] = batch_receipt_only_effect
+EFFECT["batch run --chain"] = batch_chain_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
 EFFECT["diag --pick"] = diag_pick_effect
@@ -915,6 +931,26 @@ EFFECT.update({"monitor --snapshot": lambda e: monitor_management_effect(e, ["mo
                "monitor --compact": lambda e: monitor_display_effect(e, "--compact"),
                "monitor repair --chunk-size": lambda e: monitor_management_effect(e, ["monitor", "repair", "--chunk-size", "1", "--json"], needs_bridge=True),
                "monitor repair --json": lambda e: monitor_management_effect(e, ["monitor", "repair", "--json"], needs_bridge=True)})
+def monitor_efficiency_effect(e):
+    from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.harness.bridge import BridgeHarness
+
+    harness = BridgeHarness(e.tmp / "efficiency")
+    bseed(harness)
+    harness.delivery_cycle("b", "s", _ProviderTelemetryRuntime())
+    db = str(harness.db_path)
+    code, text, _ = e.run(db, "monitor", "--snapshot", "--expand", "--group", "context", "--view", "plain")
+    assert code == 0
+    ref = next(word for word in text.split() if word.startswith("peer_session-"))
+    assert e.j(db, "monitor", "inspect-efficiency", ref)["actor"]["ref"] == ref
+    assert e.j(db, "monitor", "inspect-efficiency", ref[:-1] + "g", code=1)["reason"] == "invalid_ref"
+    assert e.run(db, "monitor", "inspect-efficiency", ref)[1].startswith(ref)
+
+
+EFFECT["monitor inspect-efficiency --json"] = monitor_efficiency_effect
+EFFECT["monitor inspect-efficiency actor_ref"] = monitor_efficiency_effect
+
 EFFECT.update({f"profile {command} {option}": (lambda e, command=command, option=option: profile_effect(e, command, option))
                for command in ("list", "show") for option in WORKSPACE_OPTIONS})
 EFFECT["profile show profile"] = lambda e: profile_effect(e, "show", "profile")

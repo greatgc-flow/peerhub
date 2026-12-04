@@ -134,7 +134,8 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                  elapsed_seconds: float = 0.0, read_at: float | None = None,
                  expand: bool = False, color: bool = False, bounded: bool = False,
                  keep: str | None = None, rich: bool = False, guide_url: str | None = None,
-                 profile_urls: Mapping[str, Any] | None = None) -> tuple[list[str], int]:
+                 profile_urls: Mapping[str, Any] | None = None,
+                 profile_models: Mapping[str, Any] | None = None) -> tuple[list[str], int]:
     """Return rendered data rows and the length of the QUOTA table prefix."""
     data = as_dict(group.get("data"))
     if data == {} and group.get("data") is None:
@@ -408,9 +409,17 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 resume = "resumable" if session.get("resumable") else "not resumable"
                 handle = clean_text(session.get("handle") or "") if expand else ""
                 uses = f"uses {format_count(session.get('uses'))}" if expand else ""
-                estimate = _estimate(as_dict(as_dict(session.get("telemetry")).get("context")), now) if expand else None
+                telemetry = as_dict(session.get("telemetry"))
+                estimate = _estimate(as_dict(telemetry.get("context")), now) if expand else None
+                model_field = f"{profile} / {model} ({effort})"
+                if profile_models is not None:
+                    configured = clean_text(profile_models.get(profile) or "-")
+                    observed_at = finite_number(telemetry.get("observed_at"))
+                    dated = observed_at is not None and 0 < observed_at <= (now if now is not None else observed_at)
+                    observed = clean_text(telemetry.get("resolved_model") or "-") if dated else "-"
+                    model_field = f"{profile} / configured {configured} / last used {observed}"
                 fields = [f"{peer_label(session)} {clean_text(session.get('state') or 'UNKNOWN')}", handle,
-                          f"gen {format_count(session.get('generation'))}", uses, f"{profile} / {model} ({effort})", resume,
+                          f"gen {format_count(session.get('generation'))}", uses, model_field, resume,
                           f"ctx {estimate}" if estimate else ""]
                 if bounded and expand:
                     tokens, inputs, cached = _usage_values(as_dict(as_dict(session.get("telemetry")).get("usage")),
@@ -492,22 +501,48 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
     elif group_id == "context":
         sessions = dict_items(data.get("sessions"))
         if sessions:
-            limit = len(sessions) if expand else min(2, len(sessions))
-            for session in sessions[:limit]:
+            entries: list[str | tuple[str, str, str]] = []
+            anonymous: dict[tuple[str, str, str], int] = {}
+            for session in sessions:
                 context = as_dict(session.get("context"))
                 percent = finite_number(context.get("percent"))
                 state = clean_text(context.get("state") or "UNKNOWN").upper()
+                peer = peer_label(session)
+                reason = clean_text(context.get("reason") or "context occupancy unreported")
+                last_call = state == "MEASURED" and context.get("last_input_tokens") is not None
+                ref = session.get("_efficiency_ref")
+                inspection = ref if expand and isinstance(ref, str) and len(ref) + len("inspect ") <= width else None
+                if not session.get("handle") and not last_call and not inspection:
+                    key = (peer, state, reason)
+                    if key not in anonymous:
+                        entries.append(key)
+                    anonymous[key] = anonymous.get(key, 0) + 1
+                    continue
                 estimate = _estimate(context, now)
                 cells = max(3, min(12, width // 12))
                 if estimate and percent is not None:  # #376 P2: an estimate with its age and its numbers, never MEASURED
-                    rows.append(f"{peer_label(session)} {estimate} {fraction_bar(percent / 100, cells, unicode)}{sep}"
-                                f"{format_count(context.get('occupancy_tokens'))} of {format_count(context.get('window_tokens'))} tokens")
+                    line = (f"{peer} {estimate} {fraction_bar(percent / 100, cells, unicode)}{sep}"
+                            f"{format_count(context.get('occupancy_tokens'))} of {format_count(context.get('window_tokens'))} tokens")
+                elif last_call:
+                    age = context_estimate_age(finite_number(context.get("observed_at")), now)
+                    sample = f", {compact_age(age)} ago" if age is not None else ""
+                    line = (f"{peer} {format_count(context.get('last_input_tokens'))} last-call input tokens"
+                            f"{sample}{sep}window unknown")
                 elif percent is not None and 0 <= percent <= 100 and state != "ESTIMATED":
-                    rows.append(f"{peer_label(session)} {percent:.0f}% {fraction_bar(percent / 100, cells, unicode)}{sep}{state}")
+                    line = f"{peer} {percent:.0f}% {fraction_bar(percent / 100, cells, unicode)}{sep}{state}"
                 else:
-                    rows.append(f"{peer_label(session)} UNKNOWN{sep}{clean_text(context.get('reason') or 'context occupancy unreported')}")
-            if not expand and len(sessions) > 2:
-                rows.append(f"+{len(sessions) - 2} sessions not shown")
+                    line = f"{peer} UNKNOWN{sep}{reason}"
+                entries.append(f"{line}{sep}inspect {inspection}" if inspection else line)
+            for entry in entries if expand else entries[:2]:
+                if isinstance(entry, str):
+                    rows.append(entry)
+                else:
+                    peer, state, reason = entry
+                    count = anonymous[entry]
+                    noun = "session" if count == 1 else "sessions"
+                    rows.append(f"{peer} {state}{sep}{reason} ({count} anonymous {noun})")
+            if not expand and len(entries) > 2:
+                rows.append(f"+{len(entries) - 2} context rows not shown")
         else:
             rows.append("Runtime context occupancy: unknown")
 

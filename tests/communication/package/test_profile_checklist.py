@@ -90,6 +90,28 @@ def test_december_2_lead_pings_distinguish_deliveries_from_3p_refusal():
     assert '`RESOURCE_EXHAUSTED` (429), "Third-party quota reached"' in note
 
 
+def test_december_3_eight_pongs_match_packaged_bindings(packaged_profiles):
+    expected = {
+        "ag.opus": "1.5.22", "ag.sonnet": "1.5.22", "ag.hydrogen": "1.5.22", "ag.neon": "1.5.22",
+        "cc.deepthink": "2.1.335", "cc.standard": "2.1.335", "cc.effort": "2.1.335", "cc.fable": "2.1.335",
+    }
+    evidence = read_evidence(EVIDENCE)
+    attempts = evidence["attempts"]
+    current = {profile["profile"]: row for profile, row in current_evidence(PACKAGED, evidence)}
+    assert {row["profile"] for row in attempts if row["started_at"].startswith("2026-12-03")} == expected.keys()
+    for profile_id, version in expected.items():
+        card = packaged_profiles[profile_id]
+        assert PACKAGED["profiles"][profile_id]["checked"] == card["card"]["card_checked"]["value"] == "2026-12-03"
+        row = current[profile_id]
+        model = card["fields"]["model"]["value"]
+        assert row["cli"]["version"] == version
+        assert row["observed"] == {"model": model, "effort": None}
+        assert row["outcome"] == "pass" and row["provider_cause"] is None
+    assert any(row["profile"] == "ag.opus" and row["outcome"] == "pending-quota"
+               for row in [*attempts, *evidence["archive"]])
+    assert all(PACKAGED["profiles"][name]["pools_source"] == "unverified" for name in ("ag.opus", "ag.sonnet"))
+
+
 def test_packaged_provider_optional_pool_fallbacks(packaged_profiles):
     invalid, _ = profile_stats.fallback_findings(list(packaged_profiles.values()))
     assert not invalid, invalid

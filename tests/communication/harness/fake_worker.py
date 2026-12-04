@@ -70,7 +70,8 @@ elif mode == "garbage":
 elif mode == "huge":
     sys.stdout.write("x" * 6_000_000)
     sys.stdout.flush()
-    finish(0, None)
+    # Stay alive until the supervisor stops this worker for overflowing its cap.
+    time.sleep(600)
 elif mode in ("hang", "grandchild"):
     if mode == "grandchild":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])

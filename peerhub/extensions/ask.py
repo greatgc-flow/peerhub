@@ -1,6 +1,7 @@
 """One-peer ask over the durable Session Bridge, independent of v0 dispatch."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -98,10 +99,29 @@ def _request_record(conn: sqlite3.Connection, stream: str, author: str, key: str
                         (stream, author, key)).fetchone()
 
 
+def _cancel_record_id(conn: sqlite3.Connection, delivery: sqlite3.Row) -> str | None:
+    if (not delivery["acked"] or delivery["certainty"] != NOT_STARTED
+            or delivery["result_json"] is not None or delivery["result_digest"] is not None):
+        return None
+    rows = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? "
+                        "AND kind='cancelled_before_invoke' ORDER BY seq DESC",
+                        (delivery["delivery_id"], delivery["stream_id"], delivery["peer_id"]))
+    with closing(rows):
+        for (detail,) in rows:
+            evidence = _evidence_detail(detail)
+            cancel_id = evidence.get("cancel_record_id")
+            if evidence.get("record_id") == delivery["record_id"] and isinstance(cancel_id, str) and cancel_id:
+                return cancel_id
+    return None
+
+
 def _settled_delivery(conn: sqlite3.Connection, stream: str, peer: str, record: str) -> sqlite3.Row | None:
-    return conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
-                        "AND acked=1 AND result_json IS NOT NULL ORDER BY attempt DESC LIMIT 1",
-                        (stream, peer, record)).fetchone()
+    rows = conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
+                        "AND acked=1 AND (result_json IS NOT NULL OR certainty=?) ORDER BY attempt DESC",
+                        (stream, peer, record, NOT_STARTED))
+    with closing(rows):
+        return next((delivery for delivery in rows
+                     if delivery["result_json"] is not None or _cancel_record_id(conn, delivery) is not None), None)
 
 
 def read_replay_counts(db: Path, requests: Iterable[tuple[str, str, str]]) -> dict[str, int] | None:
@@ -154,6 +174,14 @@ def _mark_reply_verification(result: dict[str, Any]) -> None:
 
 def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_id: str | None = None,
                           kind: str | None = None) -> dict[str, Any]:
+    if delivery["result_json"] is None and (cancel_id := _cancel_record_id(conn, delivery)) is not None:
+        cancelled = CycleResult("cancelled", delivery["record_id"], delivery["delivery_id"], NOT_STARTED,
+                                session_generation=delivery["session_generation"], detail={"cancel_record_id": cancel_id})
+        result = asdict(cancelled)
+        result.update(reason="cancelled_before_invoke", response=None)
+        result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
+        _set_ask_error(result)
+        return result
     stored = json.loads(delivery["result_json"])
     refused = stored.get("task_outcome") == "NOT_EXECUTED"
     incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
@@ -204,7 +232,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
 
 
 def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: str,
-                        task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None) -> dict[str, Any] | None:
+                        task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None,
+                        session_selector: str = "latest") -> dict[str, Any] | None:
     """Recover a committed batch reply after the worker died before sending its receipt."""
     with closing(open_ask_snapshot(db)) as conn:
         conn.row_factory = sqlite3.Row
@@ -220,7 +249,7 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         generation = db.parent / "workspace.generation"
         if not generation.is_file() or metadata.get("workspace_generation") != generation.read_text(encoding="utf-8"):
             return None
-        if writable is not None and (metadata.get("session_selector") != "latest" or any(
+        if writable is not None and (metadata.get("session_selector") != session_selector or any(
                 metadata.get(key) for key in ("downstream_of", "add_dirs", "expect_paths", "allow_heavy"))):
             return None
         settled = _settled_delivery(conn, stream, peer, row["record_id"])
@@ -228,7 +257,9 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
             return None
         registered = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone()
         result = _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
-        if settled["certainty"] != "TERMINAL" and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started"):
+        if (settled["certainty"] != "TERMINAL"
+                and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started")
+                and (result["status"], result.get("reason")) != ("cancelled", "cancelled_before_invoke")):
             return None
         return {**result, "requested_record_id": row["record_id"], "stream_id": stream, "request_id": request, "peer_id": peer}
 
@@ -585,7 +616,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         launch_gate: Callable[[Callable[[bool], ClaimToken | None]], ClaimToken] | None = None,
         before_dispatch: Callable[[Path, str], None] | None = None,
         query_file: str | Path | None = None, notice_alias: bool = False,
-        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
+        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None,
+        _chain_binding: str | None = None) -> dict[str, Any]:
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     if not prompt.strip():
@@ -680,6 +712,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = runtime
             # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
             check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
+        if _chain_binding is not None:
+            if (not isinstance(target, CliRuntimeTarget) or not fresh or runtime is not None
+                    or json.dumps([target.read_only_chain_binding(), hashlib.sha256(prompt.encode("utf-8")).hexdigest()],
+                                  ensure_ascii=True, separators=(",", ":")) != _chain_binding):
+                raise PrespawnError("chain binding changed since preflight")
         applied_policy = timeout_policy_payload(policy, getattr(target, "silence_mode", None), runtime=runtime)
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
@@ -718,6 +755,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             with storage_errors(), read_store() as conn:
                 conn.row_factory = sqlite3.Row
                 previous = _request_record(conn, sid, author, key)
+                if previous is not None and _chain_binding is not None:
+                    raise PrespawnError("chain request already exists; inspect saved evidence")
                 if lineage_facts := downstream_lineage(conn, sid):
                     lineage_receipt = dict(from_stream=lineage_facts["from_stream"], downstream=lineage_facts)
                 if previous is None:
@@ -957,13 +996,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             return failure
         finish_storage_admission()
         ev = bridge.execution_evidence(rec.record_id, peer_id)
-        # A closure may have committed between the read-only idempotency check and acquiring this claim.
-        if any(BridgeLedger.operator_closed(d) for d in ev["deliveries"]):
-            with closing(open_ask_snapshot(db)) as conn:
+        # Cancellation or closure can commit between the read-only idempotency check and acquiring this claim.
+        operator_closed = any(BridgeLedger.operator_closed(d) for d in ev["deliveries"])
+        if operator_closed or any(d["acked"] and d["certainty"] == NOT_STARTED and d["result_json"] is None
+                                  for d in ev["deliveries"]):
+            with read_snapshot(db) as conn:
                 closed = _settled_delivery(conn, sid, peer_id, rec.record_id)
-                assert closed is not None
-                return {**_read_delivery_result(conn, closed, peer_id, kind), "request_id": rid, "stream_id": sid,
-                        "peer_id": peer_id, "requested_record_id": rec.record_id, **lineage_receipt}
+                assert closed is not None or not operator_closed
+                if closed is not None:
+                    disposition = _read_delivery_result(conn, closed, peer_id, kind)
+                    if operator_closed or disposition["status"] == "cancelled":
+                        return {**disposition, "request_id": rid, "stream_id": sid, "peer_id": peer_id,
+                                "requested_record_id": rec.record_id, **lineage_receipt}
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
                         and bridge.delivery_details(d["delivery_id"]).get("task_outcome") == "NOT_EXECUTED"), None)

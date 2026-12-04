@@ -14,6 +14,7 @@ import stat
 import sys
 from collections.abc import Callable, Mapping
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any, cast
 
 from peerhub.extensions import process_tree
@@ -45,6 +46,19 @@ Listing = tuple[str, list[str]]
 Read = tuple[bytes, int, float]
 _TAIL_CACHE_CAP = LEAD_DIRS_CAP * LEAD_FILES_CAP
 _tail_cache: OrderedDict[tuple[str, int, int, int, int], Read] = OrderedDict()
+_CONTEXT_COMPONENTS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+@dataclass(frozen=True)
+class _ContextEvidence:
+    components: dict[str, int]
+    at: float | None
+    model: str | None
+    invalid: bool
+
+    @property
+    def tokens(self) -> int | None:
+        return sum(self.components.values()) if len(self.components) == len(_CONTEXT_COMPONENTS) else None
 
 
 class _Unreadable(Exception):
@@ -78,7 +92,7 @@ def process_ticks(pid: int, *, os_name: str | None = None) -> int | None:
 
 def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str], created: Probe,
                ticks: Probe = process_ticks, os_name: str = sys.platform,
-               host: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+               host: str | None = None, context_evidence: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(sessions, read) of the registered folders; read = {state: read | partial | error, unreadable, not_read}.
 
     A folder whose sessions cannot be listed (or that fails unexpectedly) makes the state `error`; the next folder is
@@ -92,7 +106,7 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
     for base in dirs[:LEAD_DIRS_CAP]:
         try:
             kept.update(_read_folder(base, kept, counts, now=now, text_on=text_on, secrets=secrets,
-                                     created=created, ticks=ticks, domain=domain))
+                                     created=created, ticks=ticks, domain=domain, context_evidence=context_evidence))
         except Exception:  # _Unreadable for the sessions folder; anything else is a defect that must not stop the frame
             failed = True
     state = "error" if failed else "partial" if counts["unreadable"] + counts["not_read"] else "read"
@@ -100,7 +114,8 @@ def read_leads(dirs: list[str], *, now: float, text_on: bool, secrets: list[str]
 
 
 def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, int], *, now: float, text_on: bool,
-                 secrets: list[str], created: Probe, ticks: Probe, domain: str) -> dict[str, dict[str, Any]]:
+                 secrets: list[str], created: Probe, ticks: Probe, domain: str,
+                 context_evidence: bool) -> dict[str, dict[str, Any]]:
     """The rows of one folder by session id: new sessions, and whole rows that replace an unconfirmed row of `kept`."""
     names = _candidates(base, counts)
     if not names:
@@ -131,7 +146,11 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
         if alive is None and (tail is None or now - tail[2] > ACTIVITY_SPAN_S):
             continue
         facts = _tail_facts(tail[0], tail[1], text_on) if tail else {}
-        rows[sid] = _row(item, alive, tail[2] if tail else None, facts, windows, text_on, secrets)
+        row = _row(item, alive, tail[2] if tail else None, facts, windows, text_on, secrets)
+        if context_evidence:
+            row["_context_evidence"] = _inspection_context(facts.get("context_evidence"), windows, secrets,
+                                                            cut=bool(tail and tail[1]))
+        rows[sid] = row
     return rows
 
 
@@ -337,7 +356,7 @@ def _json_object(piece: bytes) -> dict[str, Any] | None:
 def _tail_facts(data: bytes, offset: int, text_on: bool) -> dict[str, Any]:
     """The newest context, said, title and prompt values of a transcript tail, walking from the last line backwards."""
     pieces = data.split(b"\n")[1 if offset > 0 else 0:]
-    wanted = {"context", "said", "title", "prompt"} if text_on else {"context"}
+    wanted = {"context", "context_evidence", "said", "title", "prompt"} if text_on else {"context", "context_evidence"}
     found: dict[str, Any] = {}
     for piece in reversed(pieces):
         if wanted <= found.keys():
@@ -347,7 +366,10 @@ def _tail_facts(data: bytes, offset: int, text_on: bool) -> dict[str, Any]:
             continue
         kind = line.get("type")
         if kind == "assistant":
-            context = _context(line)
+            evidence = _context_evidence(line)
+            if evidence is not None:
+                found.setdefault("context_evidence", evidence)
+            context = _context(line, evidence)
             if context is None:
                 continue
             found.setdefault("context", context)
@@ -361,20 +383,37 @@ def _tail_facts(data: bytes, offset: int, text_on: bool) -> dict[str, Any]:
     return found
 
 
-def _context(line: dict[str, Any]) -> tuple[int, float | None, str | None] | None:
-    """(tokens, at, model) of a main-chain assistant line with a usable usage, else None."""
-    message: object = line.get("message")
-    usage: object = _obj(message).get("usage")
-    if line.get("isSidechain") is True or not isinstance(message, dict) or not isinstance(usage, dict):
+def _context_evidence(line: dict[str, Any]) -> _ContextEvidence | None:
+    message = _obj(line.get("message"))
+    if line.get("isSidechain") is True or not isinstance(line.get("message"), dict):
         return None
-    tokens = 0
-    for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-        value: object = cast(dict[str, Any], usage).get(key, 0)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            return None
-        tokens += value
-    model = cast(dict[str, Any], message).get("model")
-    return (tokens, iso_seconds(line.get("timestamp")), _matching(SAFE_MODEL, model)) if tokens > 0 else None
+    usage = _obj(message.get("usage"))
+    components = {key: value for key in _CONTEXT_COMPONENTS if type(value := usage.get(key)) is int and value >= 0}
+    return _ContextEvidence(components, iso_seconds(line.get("timestamp")), _matching(SAFE_MODEL, message.get("model")),
+                            any(key in usage and key not in components for key in _CONTEXT_COMPONENTS))
+
+
+def _context(line: dict[str, Any], evidence: _ContextEvidence | None = None) -> tuple[int, float | None, str | None] | None:
+    """Legacy LEADS sample, with absent kinds zero-filled and all-zero samples skipped."""
+    evidence = evidence if evidence is not None else _context_evidence(line)
+    if evidence is None or evidence.invalid:
+        return None
+    tokens = sum(evidence.components.values())
+    return (tokens, evidence.at, evidence.model) if tokens else None
+
+
+def _inspection_context(evidence: object, windows: dict[str, int], secrets: list[str], *, cut: bool) -> dict[str, Any]:
+    if not isinstance(evidence, _ContextEvidence):
+        return {"tokens": None, "window": None, "percent": None, "at": None,
+                "basis": "last_call_input", "source": "lead_usage",
+                "reason": "incomplete_tail" if cut else "no_context_measurement"}
+    tokens = evidence.tokens
+    model = _cleaned_match(SAFE_MODEL, evidence.model, 128, secrets)
+    window = windows.get(model) if model else None
+    return {"tokens": tokens, "window": window, "at": evidence.at,
+            "percent": min(tokens, window) * 100 / window if tokens is not None and window is not None else None,
+            "basis": "last_call_input", "source": "lead_usage", "components": evidence.components,
+            "reason": ("incomplete_components" if tokens is None else "window_unknown" if window is None else None)}
 
 
 def _said(message: object) -> str | None:

@@ -116,7 +116,7 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
     window = finite_number(item.get("context_window"), overflow_is_missing=True)
     pct = finite_number(item.get("context_pct"))
     if tokens is not None and window is not None and pct is not None:
-        mark = "!" if meter and pct >= LEAD_CONTEXT_MARK_PCT else ""
+        mark = "!" if (meter or item.get("_efficiency_ref")) and pct >= LEAD_CONTEXT_MARK_PCT else ""
         ctx = f"ctx {format_count(tokens)} of {format_count(window)} model max ({int(pct)}%{mark})"
     elif pct is not None or tokens is None:
         ctx = _ctx_cell(item)
@@ -131,6 +131,9 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
              f"started {timestamp_text(item.get('started_at'), '%Y-%m-%d %H:%MZ')}"]
     second = [f"model {txt(item.get('model'))}", ctx + ("" if tokens is None and pct is None else f" at {timestamp_text(item.get('context_at'))}"),
               *asks]
+    ref = item.get("_efficiency_ref")
+    if isinstance(ref, str) and len(ref) + len("inspect ") <= width:
+        second.append(f"inspect {ref}")
     third = [*([f"name {txt(item['name'])}"] if item.get("name") else []), f"cwd {txt(item.get('cwd'))}"]
     packed = [pack_fields(part, width, sep) for part in (first, second, third)]
     code = (None if not (meter and paint) else RICH_SGR["dim"] if pct is None

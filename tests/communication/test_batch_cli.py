@@ -1,15 +1,18 @@
 """Batch CLI contracts using scratch stores and fake workers only."""
 import json
+import hashlib
 import os
 import signal
 import sqlite3
 import sys
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
 
+from peerhub._reply_completeness import reply_evidence
 from peerhub.cli.app import main
 from peerhub.core.load_limits import ResourceSample
 from peerhub.extensions import batch
@@ -51,6 +54,129 @@ def test_implicit_miss_is_checked_after_manifest_validation(tmp_path, monkeypatc
 def argv(tmp_path, path, *options):
     return ["--db", str(tmp_path / "missing" / "core.db"), "batch", "run", str(path),
             "--batch-id", "b1", "--max-parallel", "2", *options]
+
+
+@pytest.mark.parametrize("case", ["preview", "parallel", "late-dependency", "writable", "gate", "policy-only"])
+def test_chain_preflight_rejects_unsafe_inputs(tmp_path, monkeypatch, capsys, case):
+    rows = [dict(task_id="first", peer="cx", prompt="Check facts", **{"class": "lookup"}),
+            dict(task_id="last", peer="cx", prompt="Review facts", after="first", **{"class": "review"})]
+    changes = {"late-dependency": {"after": "missing"}, "writable": {"writable": True},
+               "gate": {"when": {"verdict": "OBJECT"}}, "policy-only": {"peer": "cc"}}
+    rows[-1].update(changes.get(case, {}))
+    path = manifest(tmp_path, rows=rows)
+    db = tmp_path / "chain.db"
+    monkeypatch.setattr(batch.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected worker or provider"))
+    options = ["--dry-run"] if case == "preview" else []
+    args = ["--db", str(db), "batch", "run", str(path), "--batch-id", "chain-id", "--chain",
+            "--max-parallel", "2" if case == "parallel" else "1", *options]
+    assert main(args) == (0 if case == "preview" else 2)
+    if case == "preview":
+        stream, request = batch.derive_ids("chain-id", "first", chain=True)
+        output = capsys.readouterr().out
+        assert stream in output and request in output
+    assert not db.exists() and not db.with_name(db.name + ".chains").exists()
+
+
+@pytest.mark.parametrize("first_reply", ["verified", "incomplete", "wrong_request"])
+def test_chain_cli_emits_the_committed_receipt(tmp_path, monkeypatch, capsys, first_reply):
+    from peerhub._model_config import BATCH_CHAIN_ENV
+
+    rows = [dict(task_id="first", peer="cx", prompt="Check facts\r\nOffline", **{"class": "lookup"}),
+            dict(task_id="last", peer="cx", prompt="Review facts", after="first", **{"class": "review"})]
+    path = manifest(tmp_path, rows=rows)
+    db = tmp_path / "chain.db"
+    batch_id = "a" * 64
+    digest = hashlib.sha256(b"peerhub:chain:claim:v1\0" + batch_id.encode("ascii")).hexdigest()
+    claim = db.with_name(db.name + ".chains") / digest
+    calls = []
+
+    def popen(args, *, env, **kwargs):
+        task_id = env["PEERHUB_BATCH_TASK"]
+        calls.append(task_id)
+        stream, request = batch.derive_ids(batch_id, task_id, chain=True)
+        assert args[args.index("--stream") + 1] == stream and args[args.index("--request-id") + 1] == request
+        assert "--fresh" in args
+        query = Path(args[args.index("--query-file") + 1]).read_bytes()
+        binding, prompt_digest = json.loads(env[BATCH_CHAIN_ENV])
+        assert binding[0] == "cx" and prompt_digest == hashlib.sha256(query).hexdigest()
+        if task_id == "first":
+            assert query == b"Check facts\nOffline"
+        else:
+            assert query.endswith(batch.CHAIN_REVIEW_FRAME.encode()) and (claim / "step-1.json").is_file()
+        response = "VERDICT: AGREE\nSCORE: 100/100\nREPORT\nChecked.\nEND REPORT"
+        evidence = reply_evidence(terminal=True, answer_loss=task_id == "first" and first_reply == "incomplete")
+        reply = dict(status="delivered", certainty="TERMINAL", response=response, record_id=request,
+                     peer_id="cx", stream_id=stream, request_id="other" if task_id == "first" and first_reply == "wrong_request" else request,
+                     requested_record_id=request, response_record_id="reply", response_position=1, **evidence)
+        return SimpleNamespace(stdout=BytesIO(json.dumps(reply).encode()), stderr=BytesIO(), poll=lambda: 0, returncode=0)
+
+    monkeypatch.setattr(batch.subprocess, "Popen", popen)
+    args = ["--db", str(db), "batch", "run", str(path), "--batch-id", batch_id, "--chain", "--max-parallel", "1"]
+    verified = first_reply == "verified"
+    assert main(args) == (0 if verified else 1)
+    output = capsys.readouterr()
+    assert output.out.encode("ascii") == (claim / "final.json").read_bytes()
+    final = json.loads(output.out)
+    assert final["status"] == ("completed" if verified else "blocked")
+    assert final["rows"][0]["inspect"] is not verified
+    expected_calls = ["first", "last"] if verified else ["first"]
+    assert len(output.out) <= 16528 and calls == expected_calls
+    assert main(args) == 4
+    assert capsys.readouterr().err == "chain ID already used; inspect saved evidence\n"
+    assert calls == expected_calls
+
+
+def test_chain_recovery_ignores_ordinary_batch_ids(tmp_path, monkeypatch, capsys):
+    from peerhub.extensions import ask
+
+    rows = [dict(task_id="first", peer="cx", prompt="Review facts", **{"class": "review"}),
+            dict(task_id="last", peer="cx", prompt="Review facts", after="first", **{"class": "review"})]
+    path = manifest(tmp_path, rows=rows)
+    db = tmp_path / "chain.db"
+    ordinary = batch.derive_ids("same", "first")
+    expected = batch.derive_ids("same", "first", chain=True)
+    reads = []
+    launches = []
+
+    def read_terminal(db_path, peer, stream, request, prompt, *binding, writable, session_selector):
+        assert writable is False and session_selector == "fresh"
+        reads.append((stream, request))
+        if (stream, request) == ordinary:
+            reply = "VERDICT: AGREE\nSCORE: 100/100\nREPORT\nChecked.\nEND REPORT"
+            return dict(status="recovered_terminal", certainty="TERMINAL", response=reply, record_id=request,
+                        requested_record_id=request, response_record_id="stale", response_position=1,
+                        peer_id=peer, stream_id=stream, request_id=request,
+                        **reply_evidence(terminal=True, answer_loss=False))
+        return None
+
+    def lost_worker(args, **kwargs):
+        launches.append(args[args.index("--stream") + 1])
+        return SimpleNamespace(stdout=BytesIO(), stderr=BytesIO(), poll=lambda: 0, returncode=0)
+
+    monkeypatch.setattr(ask, "read_batch_terminal", read_terminal)
+    monkeypatch.setattr(batch.subprocess, "Popen", lost_worker)
+    args = ["--db", str(db), "batch", "run", str(path), "--batch-id", "same", "--chain", "--max-parallel", "1"]
+    assert main(args) == 1
+    final = json.loads(capsys.readouterr().out)
+    assert final["status"] == "blocked" and final["rows"][0]["inspect"]
+    assert reads == [expected] and launches == [expected[0]]
+
+
+def test_chain_terminal_recovery_requires_fresh_session(tmp_path):
+    from peerhub.extensions.ask import ask, read_batch_terminal
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    db = tmp_path / "chain.db"
+    runtime = FakeRuntimeTarget()
+    for fresh in (False, True):
+        stream, request = batch.derive_ids("chain", str(fresh), chain=True)
+        delivered = ask(db, "cx", "Brief", stream_id=stream, request_id=request, fresh=fresh, runtime=runtime)
+        recovered = read_batch_terminal(db, "cx", stream, request, "Brief", None,
+                                        runtime.binding(), runtime.fingerprint(), writable=False, session_selector="fresh")
+        if fresh:
+            assert recovered is not None and recovered["response_record_id"] == delivered["response_record_id"]
+        else:
+            assert recovered is None
 
 
 @pytest.mark.parametrize("profile,error,dry_run", [

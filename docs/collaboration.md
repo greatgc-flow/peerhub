@@ -181,6 +181,12 @@ carry the delta and the partial worktree into the fresh brief. Resuming a HEAVY 
 Use `peerhub diag health --stream STREAM --touches a.py,b.md` to see which listed files are currently dirty in
 the active delivery's workspace. The result records the workspace state at the time of the check.
 
+`peerhub diag running --json` adds progress facts for started deliveries. Compare elapsed time with the sample
+count and median for the same task class. The last recorded output can remain unknown during a turn. Commit
+counts use the HEAD recorded at the request, and the diff stat describes staged and unstaged tracked changes
+in the workspace. Applying `monitor abandon` captures the tracked diff stat after confirmed process cleanup,
+before the next turn can use the stream. The worktree remains available if the stat is unknown.
+
 A file the running peer is told to re-read at checkpoints was rejected: nothing confirms the peer read it, and it
 can be read half-written or after the part it affects.
 

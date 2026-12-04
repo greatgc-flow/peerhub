@@ -264,6 +264,15 @@ class CliRuntimeTarget:
         """Effective creation metadata; no cwd, credentials or vendor identity."""
         return dict(profile=self._profile, model=self._model, effort=self._effort, writable=self._writable)
 
+    def read_only_chain_binding(self) -> tuple[str, str, str | None, str, str]:
+        argv = self._spec.argv(self._model, self._effort, "", self._writable,
+                               options=self._launch_options, add_dirs=self.add_dirs)
+        if (self._writable or self.add_dirs or self._spec.workspace_access == "none"
+                or self._spec.read_only_isolation != "os_sandbox" or not self._spec.enforces_read_only(argv)):
+            raise PrespawnError("chain requires an OS-enforced read-only invocation without extra roots")
+        return (self.runtime_kind, str(Path(self._workspace).resolve(strict=True)),
+                self._profile, self.binding(), self.fingerprint())
+
     def quota_pools(self) -> list[str] | None:
         """Store quota is observed for the default account and known model pools."""
         if self._account is not None:
