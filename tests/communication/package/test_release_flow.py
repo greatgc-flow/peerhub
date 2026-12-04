@@ -217,6 +217,7 @@ def quota_pool(peer, pool, **overrides):
     return {"peer": peer, "pool": pool, "effective_left_pct": 0, "left_pct": 0, "stale": False,
             "age_seconds": 60, "ttl_seconds": 3600, "resets_in_seconds": 900,
             "subject_ref": peer, "resource_pool_ref": f"quota:{peer}:{pool}", "kind": "quota", "state": "MEASURED",
+            "observed_at": (NOW - timedelta(seconds=60)).isoformat(),
             "captured_at": (NOW - timedelta(seconds=60)).isoformat(), "capture_seq": 1,
             "payload": {"quota_capture_id": "a" * 32, **payload},
             "health": {"state": "out", "effective_reset_in_seconds": 900}, **overrides}
@@ -240,7 +241,7 @@ def add_g3_junit_case(suite, node):
 @pytest.mark.parametrize("change", ["fresh", "disabled", "absent", "omitted", "ambiguous_disabled", "stale", "partial", "unknown",
                                      "unknown_disabled", "failed_probe",
                                      "reset", "normal", "all"])
-def test_release_live_quota_fallback(change, capsys):
+def test_release_live_quota_fallback(change, capsys, monkeypatch):
     """R-release-live-quota-fallback."""
     mapped = {"ag": {"G-7D", "3P-7D"}, "cc": {"C-7D"}, "cx": {"X-7D"}}
     rows = [quota_pool("ag", "G-7D"), quota_pool("ag", "3P-7D")]
@@ -264,7 +265,13 @@ def test_release_live_quota_fallback(change, capsys):
                   "omitted": "not reported by provider", "ambiguous_disabled": "disabled by provider?"}[change]
         rows.append(quota_pool("ag", "G-5H", state="ABSENT", payload={"reason": reason}))
     elif change == "all":
-        rows.extend([quota_pool("cc", "C-7D"), quota_pool("cx", "X-7D")])
+        from peerhub.extensions.quota_probes import claude
+
+        binding = "b" * 64
+        monkeypatch.setattr(claude, "claude_login_binding", lambda _: binding)
+        cc = quota_pool("cc", "C-7D")
+        cc["payload"]["claude_login_binding"] = binding
+        rows.extend([cc, quota_pool("cx", "X-7D")])
         with pytest.raises(ValueError, match="at least one provider canary"):
             live_gate.quota_snapshot(SHA, NOW.timestamp(), mapped, rows)
         return
@@ -281,13 +288,13 @@ def test_release_live_quota_fallback(change, capsys):
     assert snapshot["mapped_pools"] == {"ag": sorted(mapped["ag"])}
     pools = {row["pool"]: row for row in snapshot["peers"]["ag"]}
     assert pools["G-7D"] == {
-        "pool": "G-7D", "state": "exhausted", "remaining_fraction": 0, "observed_at": NOW.timestamp() - 60,
+        "pool": "G-7D", "state": "exhausted", "remaining_fraction": 0, "source_observed_at": NOW.timestamp() - 60,
         "subject_ref": "ag", "resource_pool_ref": "quota:ag:G-7D",
         "quota_capture_id": "a" * 32,
         "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": NOW.timestamp() + 900}
     if change == "disabled":
         assert pools["G-5H"] == {
-            "pool": "G-5H", "state": "disabled", "remaining_fraction": None, "observed_at": NOW.timestamp() - 60,
+            "pool": "G-5H", "state": "disabled", "remaining_fraction": None, "source_observed_at": NOW.timestamp() - 60,
             "subject_ref": "ag", "resource_pool_ref": "quota:ag:G-5H", "provider_disabled": True,
             "quota_capture_id": "a" * 32,
             "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": None}
@@ -419,6 +426,61 @@ def test_release_live_quota_reads_current_subject(monkeypatch, sample):
         assert plan_pools(report, current_only=True)[0][1]["effective_left_pct"] is None
 
 
+def test_g3_keeps_claude_selected_for_unbound_quota_capture(monkeypatch):
+    monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", str(live_gate.ROOT / "account-a"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(live_gate.ROOT / "account-b"))
+    rows = [quota_pool("cc", "C-7D")]
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), {"cc": {"C-7D"}}, rows)
+    assert live_gate.canary_deselections(snapshot) == []
+
+
+def test_g3_claude_capture_matches_the_active_login(monkeypatch, tmp_path):
+    from peerhub.extensions.quota_probes import claude, common
+
+    account_a, account_b = tmp_path / "a", tmp_path / "b"
+    for root in (account_a, account_b):
+        root.mkdir()
+        (root / ".credentials.json").touch()
+    monkeypatch.setattr(common, "launch_env", lambda peer, env=None: dict(env if env is not None else os.environ))
+    for name in os.environ.copy():
+        if name.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_")):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", str(account_a))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(account_b))
+    binding = claude.claude_login_binding(claude.claude_quota_env())
+    assert binding is not None
+    row = quota_pool("cc", "C-7D")
+    row["payload"]["claude_login_binding"] = binding
+
+    def snapshot():
+        return live_gate.quota_snapshot(SHA, NOW.timestamp(), {"cc": {"C-7D"}}, [row])
+
+    assert snapshot() is None
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(account_a))
+    matched = snapshot()
+    assert matched is not None and matched["claude_login_binding"] == binding
+    (account_a / ".credentials.json").write_text("{}", encoding="utf-8")
+    assert snapshot() is None
+
+
+@pytest.mark.parametrize("source_age", [270, 300])
+def test_g3_quota_ttl_uses_source_time(quota_artifacts, source_age):
+    root, _, junit = quota_artifacts
+    observed_at = NOW - timedelta(seconds=source_age)
+    pools = release_evidence.candidate_quota_pools(live_gate.ROOT)["ag"]
+    rows = [quota_pool("ag", pool, observed_at=observed_at.isoformat()) for pool in pools]
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": pools}, rows)
+    if source_age == 300:
+        assert snapshot is None
+        return
+    assert {pool["source_observed_at"] for pool in snapshot["peers"]["ag"]} == {observed_at.timestamp()}
+    report = root / "g3.xml"
+    junit(report, release_evidence.g3_case_nodes(report.name, {"ag"}, selected=True))
+    stamp_junit(report, commit=SHA, gate="G3", at=NOW + timedelta(seconds=30), quota_snapshot=snapshot)
+    with pytest.raises(ValueError, match="fresh|candidate quota TTL"):
+        release_evidence.live_quota_record(report, SHA)
+
+
 def test_release_live_quota_snapshot_documents_integrity():
     workflow = (release_flow.ROOT / "docs/release-workflow.md").read_text(encoding="utf-8")
     assert "SHA-256 checks snapshot integrity" in workflow
@@ -518,7 +580,7 @@ def test_g3_rejects_stripped_quota_waiver(monkeypatch, quota_artifacts, entrypoi
     snapshot = candidate_quota_snapshot(disabled=mode == "ttl_disabled") if deferred else None
     if mode in ("ttl_measured", "ttl_disabled", "inside_ttl"):
         age = QUOTA_TTL_SECONDS - int(mode == "inside_ttl")
-        snapshot["peers"]["ag"][0]["observed_at"] = NOW.timestamp() - age
+        snapshot["peers"]["ag"][0]["source_observed_at"] = NOW.timestamp() - age
         snapshot["peers"]["ag"][0]["expires_at"] = NOW.timestamp() + 3600
     error = ("exact stage node IDs" if mode == "stripped" else "candidate quota TTL"
              if mode.startswith("ttl_") else None)
@@ -688,8 +750,9 @@ def test_release_live_quota_stage_wiring_and_resume(monkeypatch, quota_artifacts
     assert "resume rechecks quota deferrals" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("deferred", [True, False])
 @pytest.mark.parametrize("missing", [None, "slow", "e2e"])
-def test_release_live_quota_manifest_keeps_other_tests_required(monkeypatch, quota_artifacts, missing):
+def test_release_live_quota_manifest_keeps_other_tests_required(monkeypatch, quota_artifacts, missing, deferred):
     root, files, junit = quota_artifacts
     repo = release_flow.ROOT
     ids = ["LIVE-AG-001", "LIVE-CC-001", "LIVE-CX-001", "LIVE-004", "LIVE-007", "LIVE-008", "REL-005"]
@@ -702,12 +765,13 @@ def test_release_live_quota_manifest_keeps_other_tests_required(monkeypatch, quo
                         if path == requirements else read_text(path, **kw))
     version = release_evidence.source_version(repo)
     files[root / f"peerhub-{version}-py3-none-any.whl"] = b"fake wheel"
-    snapshot = candidate_quota_snapshot()
+    snapshot = candidate_quota_snapshot() if deferred else None
+    peer = "cc" if deferred else "ag"
     runtime, slow, e2e, package = [root / name for name in ("g3.xml", "g3-slow.xml", "g3-e2e.xml", "g4.xml")]
     for report, stage in ((runtime, None), (slow, "slow"), (e2e, "e2e")):
-        nodes = release_evidence.g3_case_nodes(report.name, {"ag"}, selected=True)
+        nodes = release_evidence.g3_case_nodes(report.name, {"ag"} if deferred else set(), selected=True)
         if stage and stage == missing:
-            nodes = {node for node in nodes if not node.endswith("[cc]")}
+            nodes = {node for node in nodes if not node.endswith(f"[{peer}]")}
         junit(report, nodes)
     junit(package, ("test_rel_005_passed",))
     stamp_junit(runtime, commit=SHA, gate="G3", quota_snapshot=snapshot)
@@ -717,12 +781,12 @@ def test_release_live_quota_manifest_keeps_other_tests_required(monkeypatch, quo
     manifest = release_evidence.build_manifest(
         repo_root=repo, junit_paths=[runtime, slow, e2e, package], dist_dir=root, commit=SHA, candidate=True,
         release_policy=repo / RELEASE_POLICY_REL, workflow_ci_junit=[])
-    assert manifest["live_canaries"]["LIVE-AG-001"] == "quota_deferred"
+    assert manifest["live_canaries"]["LIVE-AG-001"] == ("quota_deferred" if deferred else "passed")
     assert manifest["release_ready"] is (not missing)
     if missing == "slow":
-        assert any("g3-slow.xml" in blocker and "[cc]" in blocker for blocker in manifest["blockers"])
+        assert any("g3-slow.xml" in blocker and f"[{peer}]" in blocker for blocker in manifest["blockers"])
     if missing == "e2e":
-        assert any("g3-e2e.xml" in blocker and "[cc]" in blocker for blocker in manifest["blockers"])
+        assert any("g3-e2e.xml" in blocker and f"[{peer}]" in blocker for blocker in manifest["blockers"])
 
 
 def job(name, conclusion="success"):

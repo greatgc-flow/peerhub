@@ -306,6 +306,10 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
     peers = doc.get("peers")
     if not isinstance(peers, dict) or not peers or not peers.keys() < PROVIDER_CANARIES.keys():
         raise ValueError("live quota snapshot must leave at least one provider canary")
+    if "cc" in peers:
+        binding = doc.get("claude_login_binding")
+        if not isinstance(binding, str) or not re.fullmatch(r"[0-9a-f]{64}", binding):
+            raise ValueError("live quota snapshot needs a Claude login binding")
     read_at = quota_number(doc.get("read_at"))
     stamp = datetime.fromisoformat(props.get("stamped_at", ""))
     if stamp.tzinfo is None:
@@ -335,7 +339,7 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
             if not isinstance(capture_id, str) or not re.fullmatch(r"[0-9a-f]{32}", capture_id):
                 raise ValueError("live quota snapshot is missing a quota capture ID")
             captures.add(capture_id)
-            observed_at = quota_number(pool.get("observed_at"))
+            observed_at = quota_number(pool.get("source_observed_at"))
             if not observed_at <= read_at <= stamped_at < quota_number(pool.get("expires_at")):
                 raise ValueError("live quota snapshot needs fresh observations at the report stamp")
             if stamped_at - observed_at >= QUOTA_TTL_SECONDS:
@@ -367,9 +371,10 @@ def quota_stage_errors(paths: list[Path], deferred: set[str], *, require_all: bo
     stages = [path for path in paths if path.name in G3_NODES]
     names = {path.name for path in stages}
     missing = G3_NODES.keys() - names
-    errors = [f"{name}: missing stage report for quota deferral" for name in sorted(missing)] if require_all else []
+    context = "quota deferral" if deferred else "G3"
+    errors = [f"{name}: missing stage report for {context}" for name in sorted(missing)] if require_all else []
     if len(stages) != len(names):
-        errors.append("quota deferral requires one report per stage")
+        errors.append(f"{context} requires one report per stage")
     return errors + [error for path in stages if (error := g3_stage_error(path, deferred))]
 
 
@@ -512,14 +517,13 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         holds += [f"{action}: evidence {b['file']} is {b['status']}: {b['reason']}" for b in bindings if b["status"] != "accepted"]
         pkg_junit = [p for p, b in zip(used_junit, bindings) if b["status"] == "accepted" and b["scope"] == "package" and file_gate(p.name) == PACKAGE_GATE]
         live_junit = [p for p, b in zip(used_junit, bindings) if b["status"] == "accepted" and b["scope"] == "source" and file_gate(p.name) == "G3"]
+        deferred_peers: set[str] = set()
         for report in live_junit:
             if report.name == "g3.xml" and (record := live_quota_record(report, commit, repo_root)):
-                peers = set(record["peers"])
-                deferred.update(PROVIDER_CANARIES[peer][0] for peer in peers)
-                holds.extend(f"HOLD: {error}" for error in quota_stage_errors(live_junit, peers, require_all=True))
-        # Workflow CI used this check before quota deferrals. Deferrals also require it outside workflow CI.
-        if deferred or workflow_ci_junit is not None:
-            holds.extend(f"HOLD: {p.name} must contain passing tests" for p in live_junit if not junit_passed(p))
+                deferred_peers.update(record["peers"])
+        deferred = {PROVIDER_CANARIES[peer][0] for peer in deferred_peers}
+        if live_junit or workflow_ci_junit is not None:
+            holds.extend(f"HOLD: {error}" for error in quota_stage_errors(live_junit, deferred_peers, require_all=True))
         if workflow_ci_junit is not None:
             holds += [f"HOLD: {p.name} must be stamped at {scope} scope"
                       for p, b in zip(used_junit, bindings) if b["status"] == "accepted"

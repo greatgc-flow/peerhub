@@ -18,11 +18,14 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 from xml.etree.ElementTree import ParseError
+
+from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
 
 from tools.release_evidence import (
     G3_NODES, PROVIDER_CANARIES, RELEASE_POLICY_REL, candidate_quota_pools, g3_case_nodes, g3_stage_error,
@@ -40,6 +43,14 @@ PROVIDER_CLIS = ("agy", "claude", "codex")
 
 class AllProviderQuotasExhausted(ValueError):
     """A successful quota read found no provider available for G3."""
+
+
+def _g3_claude_binding(env: Mapping[str, str]) -> str | None:
+    from peerhub.extensions.quota_probes.claude import claude_login_binding, claude_quota_env
+
+    binding = claude_login_binding(env)
+    # The slow stage uses the quota probe, while runtime and e2e use the ambient login.
+    return binding if binding is not None and binding == claude_login_binding(claude_quota_env(env)) else None
 
 
 def _latest_quota_rows(rows: list[dict[str, Any]], peer: str) -> dict[str | None, dict[str, Any]]:
@@ -67,10 +78,11 @@ def _latest_quota_rows(rows: list[dict[str, Any]], peer: str) -> dict[str | None
 
 def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
                    rows: list[dict[str, Any]], *, unscoped_failures: dict[str, float] | None = None) -> dict[str, Any] | None:
-    from peerhub.extensions.observation_model import DISABLED_REASON
+    from peerhub.extensions.observation_model import DISABLED_REASON, instant_us
     from peerhub.extensions.quota_windows import quota_reset_at
 
     peers: dict[str, list[dict[str, Any]]] = {}
+    claude_binding = _g3_claude_binding(os.environ) if "cc" in mapped else None
     for peer, expected in mapped.items():
         latest = _latest_quota_rows(rows, peer)
         newest = next(iter(latest.values()), {})
@@ -84,7 +96,6 @@ def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
             ref = f"quota:{peer}:{name}"
             row = latest.get(ref)
             # A newer alias observation can invalidate quota for the built-in peer.
-            # Only observations for the exact account used by G3 can authorize a deferral.
             if row is None or row.get("subject_ref") != peer:
                 break
             try:
@@ -92,11 +103,16 @@ def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
                 ttl = quota_number(row.get("ttl_seconds"))
                 if not (0 <= age < ttl and age < failure_age):
                     break
+                source_observed_at = instant_us(row["observed_at"]) / 1_000_000
+                if not 0 <= read_at - source_observed_at < min(ttl, QUOTA_TTL_SECONDS):
+                    break
                 payload = row["payload"]
                 if payload.get("quota_capture_id") != capture_id:
                     break
+                if peer == "cc" and (claude_binding is None or payload.get("claude_login_binding") != claude_binding):
+                    break
                 evidence = {"pool": name, "subject_ref": peer, "resource_pool_ref": ref,
-                            "observed_at": read_at - age, "expires_at": read_at - age + ttl,
+                            "source_observed_at": source_observed_at, "expires_at": source_observed_at + ttl,
                             "quota_capture_id": capture_id}
                 reason = payload.get("reason")
                 if (row.get("state") == "ABSENT" and isinstance(reason, str)
@@ -117,8 +133,13 @@ def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
                 peers[peer] = pools
     if peers.keys() == PROVIDER_CANARIES.keys():
         raise AllProviderQuotasExhausted("G3 requires at least one provider canary, but all provider quotas are exhausted")
-    return {"head": head, "read_at": read_at, "peers": peers,
-            "mapped_pools": {peer: sorted(mapped[peer]) for peer in peers}} if peers else None
+    if not peers:
+        return None
+    snapshot = {"head": head, "read_at": read_at, "peers": peers,
+                "mapped_pools": {peer: sorted(mapped[peer]) for peer in peers}}
+    if "cc" in peers:
+        snapshot["claude_login_binding"] = claude_binding
+    return snapshot
 
 
 def read_live_quota(root: Path, head: str) -> dict[str, Any] | None:
@@ -279,6 +300,9 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
     snapshot = None
     if "g3.xml" in hashes:
         snapshot = live_quota_record(args.out / "g3.xml", commit, ROOT)
+        if snapshot and "cc" in snapshot["peers"] and any(name not in hashes for name in G3_NODES):
+            if _g3_claude_binding(env) != snapshot["claude_login_binding"]:
+                raise ValueError("Claude login changed since the deferred G3 checkpoint; restart G3 without --resume")
     elif args.quota_fallback:
         snapshot = read_live_quota(ROOT, commit)
     if snapshot is not None:

@@ -662,11 +662,16 @@ def test_publish_evidence_uses_candidate_source_live_assets_and_exact_g4_dist(mo
             assert source_errors[problem] in capsys.readouterr().err
 
         junit_args = []
-        live_stages = {"g3.xml": [i for i, gate in GATE_OF.items() if gate == "G3" and i not in {"LIVE-007", "LIVE-008"}],
-                       "g3-slow.xml": ["LIVE-007"] if problem != "live-borrow" else ["OTHER-001"],
-                       "g3-e2e.xml": ["LIVE-008"]}
-        for name, stage in live_stages.items():
-            path = junit(root / name, dict.fromkeys(stage, "passed"))
+        for name in ev.G3_NODES:
+            path = root / name
+            suite = ET.Element("testsuite")
+            if name == "g3-slow.xml" and problem == "live-borrow":
+                ET.SubElement(suite, "testcase", name="test_other_001")
+            else:
+                for node in sorted(ev.g3_case_nodes(name, set(), selected=True)):
+                    module, case = node.split("::")
+                    ET.SubElement(suite, "testcase", classname=module.removesuffix(".py").replace("/", "."), name=case)
+            ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)
             ev.stamp_junit(path, commit=SHA, gate="G3", at=NOW)
             junit_args.extend(["--junit", str(path)])
         matrix_cases = {"REL-010": "passed", "REL-011": "passed"}

@@ -476,6 +476,8 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
             state = EvidenceState(evidence.state.value)
             measurement = evidence.value
             payload: dict[str, Any] = {"evidence_ref": str(evidence.evidence_ref), "quota_capture_id": capture_id}
+            if kind == "cc" and (binding := reading.extra.get("claude_login_binding")):
+                payload["claude_login_binding"] = binding
             pool_ref = None
             if measurement is not None and state == EvidenceState.MEASURED:
                 pool_ref = f"quota:{kind}:{measurement.quota_pool_scope}"
@@ -503,7 +505,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                     warnings.append(f"{peer}: {extra_data.get('reason', 'probe_warning')}: {extra_data['warning']}")
             pending_obs.append((
                 peer, pool_ref, evidence.source_tag, state, payload,
-                epoch_to_iso(evidence.observed_at or evidence.captured_at),
+                epoch_to_iso(evidence.captured_at if evidence.observed_at is None else evidence.observed_at),
                 epoch_to_iso(evidence.captured_at), "quota",
             ))
 

@@ -8,6 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Bind Claude G3 quota deferrals to the active login, apply the quota TTL to source observation times, and check exact G3 stage inventories during hosted dry runs.
 - Automate the CLI snapshot and pre-upload artifact checks. Move independent review for release tooling, safety and data-loss changes to PR time. Keep docs-only changes out of package releases.
 - Add `diag --plan --brief` for usable pool rows and a blocked-pool line.
 - Default ask and batch execution to one line per job with a stored reply locator or failure class. The ask summary includes observed `--expect-paths` breach counts. Use `--verbose` for the detailed text output.
