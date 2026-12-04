@@ -203,7 +203,7 @@ a fix needs a hotfix release.
    review happens only at PR time.
 4. **Prepare the draft.** From clean, merged `main`, run
    `python -m tools.release_flow run --version X.Y.Z --g3-opt-in`.
-   Use the printed command after an interruption. With exhausted ag quota,
+   It requires green candidate CI on the exact release SHA. Use the printed command after an interruption. With exhausted ag quota,
    `--owner-ack-ag-exhausted` attests that the fresh successful ag `/usage`
    capture applies to the G3 login. Rerun the named cases after the reported reset.
 5. **Publish.** Verify the PyPI Trusted Publisher matches the repository,
