@@ -1251,8 +1251,13 @@ class ReleaseFlow:
             draft = self.release()
         if stale:
             if draft is not None or state.create_sent:
-                raise StaleRelease(f"state {self.state_path} binds {state.head}; checkout HEAD is {self.head}")
-            release_ci.require_on_main(self.root, state.head)
+                raise StaleRelease(f"state {self.state_path} binds {state.head}; checkout HEAD is {self.head}; "
+                                   f"run `git checkout --detach {state.head}` and rerun")
+            try:
+                release_ci.require_on_main(self.root, state.head)
+            except ValueError as exc:
+                raise FlowError(f"stale state {self.state_path} binds {state.head}, which is not on main; "
+                                f"move the state file aside by hand and rerun ({exc})") from exc
             archive = self.state_path.with_suffix(f".{state.head}.old")
             if archive.exists():
                 archive = self.state_path.with_suffix(f".{state.head}.{uuid4().hex}.old")
