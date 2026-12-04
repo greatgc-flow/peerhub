@@ -45,6 +45,26 @@ def test_default_ask_prints_only_result_locator(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["response"] == result["response"]
 
 
+@pytest.mark.parametrize("files", [[], ["src/one.py", "src/two.py"]], ids=["in_scope", "breach"])
+def test_default_ask_marks_observed_path_breaches(files, monkeypatch, capsys):
+    def deliver(*args, expect_paths, **options):
+        breach = dict(status="observed", expected=expect_paths, count=len(files), files=files)
+        return dict(status="delivered", certainty="TERMINAL", record_id="ask-id", requested_record_id="ask-id",
+                    stream_id="review", response_position=4, response="done", scope_breach=breach, **COMPLETE)
+
+    monkeypatch.setattr(ask_module, "ask", deliver)
+    cmd = ["--db", "unused.db", "ask", "cx", "brief", "--writable", "--expect-paths", "docs/*"]
+    assert main(cmd) == 0
+    captured = capsys.readouterr()
+    marker = f" breach={len(files)}" if files else ""
+    assert captured.out.splitlines() == [f"ASK-RESULT id=ask-id status=delivered reply=review@4{marker}"]
+    assert captured.err == ""
+    assert main([*cmd, "--verbose"]) == 0
+    assert ("scope breach: 2 files outside --expect-paths" in capsys.readouterr().err) == bool(files)
+    assert main([*cmd, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["scope_breach"]["count"] == len(files)
+
+
 def test_compact_ask_only_displays_settled_reply(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     def deliver(*_: object, **options: Any) -> dict[str, Any]:
         if options["on_output"]:

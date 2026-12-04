@@ -314,6 +314,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         cleaned = clean_text(raw)
         return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
 
+    breach: dict[str, Any] = result.get("scope_breach") or {}
     if _summary(args):
         job = result.get("requested_record_id") or args.request_id or "-"
         stream = result.get("stream_id")
@@ -328,12 +329,14 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail = f"reply={value(stream)}@{position}" if type(position) is int and position > 0 else f"stream={value(stream)}"
         if facts["class"] == "quota":
             detail += "".join(f" {key}={value(facts[key])}" for key in ("pool", "reset_in", "resets_at") if facts.get(key))
+        count = breach.get("count")
+        if args.expect_paths and breach.get("status") == "observed" and type(count) is int and count > 0:
+            detail += f" breach={count}"
         status = failure if failure == "response_output_failed" else result.get("status") or "error"
         print(f"ASK-RESULT id={value(job)} status={value(status)} {detail}")
         return
 
     changes: dict[str, Any] = result.get("workspace_changes") or {}
-    breach: dict[str, Any] = result.get("scope_breach") or {}
     timing = getattr(args, "ask_started_at", None)
     uncertain = result.get("status") in ("uncertain", "blocked_uncertain") or result.get("processed_status") == "blocked_uncertain"
     state = "OK" if rc == 0 else "UNCERTAIN" if uncertain else "FAILED"
