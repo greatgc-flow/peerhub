@@ -186,8 +186,10 @@ def _close_in(conn: sqlite3.Connection, token: ClaimToken, inspection: dict[str,
     queued = _queue(conn, row)
     if [r.record_id for r in queued] != inspection["queued_records"]:
         raise ValueError("Queued prompts changed since inspection")
+    workspace = json.loads(row["metadata_json"]).get("ask_workspace")
+    diff_stat = workspace_changes.working_tree_diff_stat(workspace if isinstance(workspace, str) else None)
     closure = {**inspection, "status": "abandoned", "cause": cause, "queue": queue, "closed_at": now,
-               "claim_generation": token.generation}
+               "claim_generation": token.generation, "working_tree_diff_stat_at_close": diff_stat}
     mapping = bridge_registry.generation(conn, stream, peer, row["session_generation"])
     if mapping is not None and mapping["state"] not in ("LOST", "TOMBSTONED"):
         conn.execute("UPDATE bridge_session_history SET state='LOST',vendor_session_id=NULL WHERE session_handle=?",

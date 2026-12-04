@@ -27,7 +27,7 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, MONITOR_LEGEND
 from peerhub.cli.monitor_links import link_profiles
 from peerhub.cli.monitor_quota_view import display_peer_quotas, frame_consumers, frame_pools, quota_refresh_facts
-from peerhub.cli.monitor_running_view import ask_split, running_total
+from peerhub.cli.monitor_running_view import ask_split, compact_running, running_total
 from peerhub.cli.monitor_sections import group_label, group_lines
 
 
@@ -57,7 +57,9 @@ def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color:
                 if isinstance(selected_raw, Sequence) and not isinstance(selected_raw, str) else list(groups))
     selected = [g for g in selected if g not in {"overview", "coverage"}]
     context_sessions = dict_items(as_dict(as_dict(groups.get("context")).get("data")).get("sessions"))
-    if not any(as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"} for item in context_sessions):
+    if not any(not item.get("handle") or item.get("_efficiency_ref")
+               or as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"}
+               for item in context_sessions):
         selected = [g for g in selected if g != "context"]
     coverage_partial = any(as_dict(group).get("status") not in {"OK", None}
                            or _group_has_uncertain_measurement(as_dict(group).get("data"), depth=0)
@@ -122,16 +124,23 @@ def _expanded_frame(payload: dict[str, Any], display: dict[str, Any], footer: st
     elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0.0
     now = None if read_at is None else read_at + elapsed
     if "activity" in selected:
+        activity = as_dict(groups.get("activity"))
         if rich:
-            frame.running, frame.leads = rich_activity(as_dict(groups.get("activity")), payload, now, target, unicode, paint, keep)
+            frame.running, frame.leads = rich_activity(activity, payload, now, target, unicode, paint, keep)
         else:
-            frame.running, frame.leads = plain_activity(as_dict(groups.get("activity")), payload, now, target, unicode, keep)
+            frame.running, frame.leads = plain_activity(activity, payload, now, target, unicode, keep)
+        activity_data = as_dict(activity.get("data"))
+        if height is not None and ask_split(activity_data)[0]:
+            frame.running_short, frame.running_total = compact_running(
+                activity_data, target, unicode, keep, rich=rich, paint=paint, links=bool(payload.get("_file_links")))
     frame.pools_total = 0  # the expanded frame's final hidden-row hint counts the trim
     ladder = frame_line_ladder(frame, target, unicode, keep)
     top = next(ladder)
     detail_groups = [gid for gid in FRAME_DETAIL_ORDER if gid in selected]
     detail_groups.extend(gid for gid in selected if gid != "activity" and gid not in FRAME_DETAIL_ORDER)
     profile_urls = as_dict(payload.get("_profile_urls"))
+    profile_models = {str(item["profile"]): as_dict(as_dict(item.get("fields")).get("model")).get("value")
+                      for item in dict_items(payload.get("configured_profiles")) if item.get("profile")}
     for group_id in detail_groups:
         group = as_dict(groups.get(group_id))
         status = clean_text(group.get("status") or "UNKNOWN").upper()
@@ -142,7 +151,8 @@ def _expanded_frame(payload: dict[str, Any], display: dict[str, Any], footer: st
         rows, _ = group_lines(group_id, group, width=group_width, unicode=unicode,
                                 elapsed_seconds=elapsed, read_at=read_at, expand=expand, color=paint, keep=keep, rich=rich,
                                 bounded=height is not None and not rich, guide_url=payload.get("_state_doc_url"),
-                                profile_urls=profile_urls)
+                                profile_urls=profile_urls,
+                                profile_models=profile_models if "configured_profiles" in payload else None)
         if status in {"ERROR", "FAILED"}:
             rows.insert(0, group_error(payload, group_id))
         label = group_label(group_id, group, status, read_at, elapsed)

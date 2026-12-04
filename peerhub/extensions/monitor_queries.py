@@ -314,7 +314,7 @@ def peer_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def session_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(
+    statement = (
         "SELECT h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
         "h.last_seen,h.created_at,h.tombstoned_at,COALESCE(s.binding_json, h.binding) AS binding_json,"
         "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,"
@@ -323,8 +323,21 @@ def session_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "FROM bridge_session_history ORDER BY rowid DESC LIMIT 101) h "
         "LEFT JOIN bridge_session_monitor_stats s ON s.session_handle=h.session_handle "
         "LEFT JOIN bridge_evidence e ON e.seq=s.latest_telemetry_seq AND e.kind='session_telemetry' "
-        "ORDER BY h.rowid DESC"
-    ).fetchall()
+    )
+    linked = (
+        "AND e.stream_id=h.stream_id AND e.peer_id=h.peer_id "
+        "AND EXISTS (SELECT 1 FROM bridge_deliveries d WHERE d.delivery_id=e.delivery_id "
+        "AND d.session_handle=h.session_handle AND d.session_generation=h.session_generation "
+        "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty) "
+    )
+    order = "ORDER BY h.rowid DESC"
+    try:
+        return conn.execute(statement + linked + order).fetchall()
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such column: d.session_handle":
+            raise
+        # Older stores still have session counts, but cannot prove telemetry ownership.
+        return conn.execute(statement + "AND 0 " + order).fetchall()
 
 
 def delivery_scope_rows(conn: sqlite3.Connection, start_day: str, end_day: str) -> list[sqlite3.Row]:

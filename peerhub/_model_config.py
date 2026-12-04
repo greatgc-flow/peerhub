@@ -20,6 +20,7 @@ from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS, TASK_CLASSES
 WORKSPACE_PROFILE_CONFIG = Path(".peerhub/config/models.toml")
 PACKAGED_MODEL_CONFIG = "model-defaults.toml"
 BATCH_TIMEOUT_ENV = "PEERHUB_BATCH_TIMEOUT_POLICY"
+BATCH_CHAIN_ENV = "PEERHUB_BATCH_CHAIN_BINDING"
 NATIVE_KILL_SECONDS = 10
 NATIVE_REAP_SECONDS = 10
 NATIVE_DRAIN_SECONDS = 5
@@ -57,7 +58,7 @@ def batch_worker_seconds(total: float, grace: float) -> float:
 
 
 def without_batch_timeout(env: Mapping[str, str]) -> dict[str, str]:
-    return {name: value for name, value in env.items() if name.upper() != BATCH_TIMEOUT_ENV}
+    return {name: value for name, value in env.items() if name.upper() not in (BATCH_TIMEOUT_ENV, BATCH_CHAIN_ENV)}
 
 
 def config_home() -> Path:
@@ -126,6 +127,11 @@ def encode_batch_timeouts(scope: dict[str, str | None], policy: AskTimeouts) -> 
 
 def pop_batch_timeouts() -> str | None:
     values = [os.environ.pop(name) for name in list(os.environ) if name.upper() == BATCH_TIMEOUT_ENV]
+    return values[0] if len(values) == 1 else "" if values else None
+
+
+def pop_chain_binding() -> str | None:
+    values = [os.environ.pop(name) for name in list(os.environ) if name.upper() == BATCH_CHAIN_ENV]
     return values[0] if len(values) == 1 else "" if values else None
 
 

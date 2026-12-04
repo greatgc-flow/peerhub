@@ -299,3 +299,17 @@ directly against the API:
   the store.
 
 Not measured: a rate limit as such, and a safety block.
+
+### Usage factors
+
+New usage receipts carry a version 2 `factors` object alongside the legacy
+usage counters. Its token fields retain provider-specific prompt, cache,
+output and thinking counters, and report unknown values as null. Gemini
+keeps tool prompt tokens separate from the prompt and output. Claude cache
+creation TTL buckets appear when reported.
+
+HTTP receipts can include the observed status, request and token limits and
+remaining counts, and reset or retry durations in milliseconds. These are
+response-time observations. A refusal can carry rate evidence with unknown
+inference usage. The fields do not estimate a charge or establish account-wide
+quota.

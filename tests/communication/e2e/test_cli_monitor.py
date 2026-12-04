@@ -13,6 +13,56 @@ from peerhub._console import ANSI_ESCAPE
 from tests.communication.e2e.cli_extension_effects import lead_isolated_env
 
 
+def test_efficiency_inspection_is_scoped_and_read_only(monkeypatch, capsys):
+    from peerhub.cli import monitor, store_select
+    from peerhub.extensions import monitor_read_model
+
+    calls = []
+    monkeypatch.setattr(store_select, "report_missing_store", lambda *args, **kwargs: False)
+    monkeypatch.setattr(monitor, "refresh_monitor_quota", lambda *args: pytest.fail("provider refresh"))
+    ref = "lead-123456789abc-abcdef012345-01234567"
+    actor = {"ref": ref, "kind": "lead", "as_of": 10, "context": {"tokens": 0, "window": None, "reason": "window_unknown"}}
+
+    def read(_db, groups, **kwargs):
+        calls.append((groups, kwargs["efficiency"]))
+        return {"_efficiency": {"lead": {"scope": "123456789abc", "sample": "abcdef012345",
+                                        "actors": [actor], "digests": ["0123456789abcdef"]}},
+                "errors": {}}
+
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    assert main(["--db", "fixture.db", "monitor", "inspect-efficiency", ref.upper(), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["actor"]["context"]["tokens"] == 0
+    assert calls == [(["activity"], True)]
+    assert main(["--db", "fixture.db", "monitor", "inspect-efficiency", ref]) == 0
+    assert "0 input tokens" in capsys.readouterr().out
+    assert main(["--db", "fixture.db", "monitor", "inspect-efficiency",
+                 ref.replace("123456789abc", "000000000000"), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "scope_mismatch"
+
+
+def test_efficiency_inspection_keeps_legacy_json_group_selection(monkeypatch, capsys):
+    from peerhub.cli import store_select
+    from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_IDS
+    from peerhub.extensions import monitor_read_model
+
+    def read(_db, groups, **kwargs):
+        assert kwargs["efficiency"] is False
+        return {"status": "OK", "groups": {group: {"status": "OK"} for group in groups}}
+
+    monkeypatch.setattr(store_select, "report_missing_store", lambda *args, **kwargs: False)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
+    for options, groups in (([], DEFAULT_GROUPS), (["--group", "all"], GROUP_IDS)):
+        assert main(["--db", "fixture.db", "monitor", "--snapshot", "--json", *options]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["selected_groups"] == list(groups)
+        assert payload["available_groups"] == list(GROUP_IDS)
+        assert "_efficiency" not in payload
+
+    monkeypatch.setattr(store_select, "report_missing_store", lambda *args, **kwargs: True)
+    assert main(["--db", "fixture.db", "monitor", "inspect-efficiency",
+                 "lead-123456789abc-abcdef012345-01234567", "--json"]) == 5
+
+
 def _child_env(tmp_path, **extra):
     """The environment of a child `peerhub` process: no real Claude folder is read (#376 test 18)."""
     return lead_isolated_env(tmp_path, dict(os.environ, **extra))

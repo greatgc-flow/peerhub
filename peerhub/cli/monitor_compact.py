@@ -92,6 +92,7 @@ class CompactFrame:
     alerts: list[str] | None = None
     running: list[str] | None = None  # [RUNNING header, *rows]; None when `activity` is not selected
     running_total: int = 0
+    running_short: list[str] | None = None  # one row per ask when expanded entries cannot fit
     leads: list[str] | None = None  # [LEADS header, *rows]; None when there is no lead to show and the read was complete
     leads_total: int = 0
     recent: list[str] | None = None  # [RECENT header, *rows]; None when there is no ended ask
@@ -147,7 +148,8 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
     pool_gap = [fit(line) for line in frame.pool_gap]
     pool_facts = [[fit(part) for part in wrap_text(line, width)] for line in frame.pool_facts]
     pool_legend = [fit(line) for line in frame.pool_legend]
-    totals = {"running": frame.running_total, "leads": frame.leads_total, "pools": frame.pools_total}
+    totals = {"running": 0 if frame.running_short else frame.running_total,
+              "leads": frame.leads_total, "pools": frame.pools_total}
     nouns = {"running": "more", "leads": "leads", "pools": "pools"}
     header_lines = {"pools": frame.pools_header_lines}
     pool_row_sizes = frame.pool_row_sizes.copy()
@@ -163,7 +165,10 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
             return []
         rows = row_count(key, lines)
         hidden = totals.get(key, 0) - rows
-        extra = [overflow(hidden, nouns[key], width, unicode)] if hidden > 0 and rows > 0 else []
+        extra: list[str] = []
+        if hidden > 0 and rows > 0:
+            extra.append(fit(f"+{hidden} running asks hidden") if key == "running" and frame.running_short
+                         else overflow(hidden, nouns[key], width, unicode))
         if key == "running" and rows and frame.running_hint:
             extra.append(fit(frame.running_hint))
         if key == "pools":
@@ -200,6 +205,10 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
         rows = parts[key]
         if rows and key == "recent" and frame.recent_short:
             rows[1:] = [fit(line) for line in frame.recent_short]
+            yield assemble()
+        if rows and key == "running" and frame.running_short:
+            rows[:] = [fit(line) for line in frame.running_short]
+            totals[key] = frame.running_total
             yield assemble()
         if key in totals:
             while pop_rows(key, 1):

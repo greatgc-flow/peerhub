@@ -70,7 +70,7 @@ def test_ag_deepthink_is_deep_read_only_review_on_the_gemini_pool_and_carbon_is_
     assert "code writing" in profiles["cx.standard"]["avoid_for"]
 
 
-def test_3p_profiles_wait_for_a_ping_and_cite_the_catalog_note():
+def test_3p_profiles_show_dated_pong_and_unverified_pools():
     profiles, exact = PACKAGED["profiles"], PACKAGED["exact_model_pools"]
     catalog_path = "docs/model-profiles/live-check-2026-12-02.md"
     probe_path = "docs/model-profiles/live-check-2026-12-03.md"

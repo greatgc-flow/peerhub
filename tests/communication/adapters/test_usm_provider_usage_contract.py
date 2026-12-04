@@ -43,7 +43,7 @@ SENTINELS = ("cc-vendor-session-sentinel", "cx-vendor-thread-sentinel", "ag-vend
 def test_usm_usage_01_native_fields_scope_and_privacy(kind, filename, expected):
     raw = (FIXTURES / filename).read_text(encoding="utf-8")
     facts = parse_provider_usage(kind, raw)
-    assert facts == expected
+    assert facts == {**expected, "factors": {"schema_version": 2, "reported": {}, "request": None}}
     serialized = json.dumps(facts, sort_keys=True)
     assert all(secret not in serialized for secret in SENTINELS)
 

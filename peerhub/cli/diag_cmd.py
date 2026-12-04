@@ -376,7 +376,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if not Path(args.db).is_file():
             report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source)
             return 5
-        rep = running_report(args.db, peer=args.peer, limit=args.limit)
+        rep = running_report(args.db, peer=args.peer, limit=args.limit, include_progress=True)
         print(json.dumps(rep, indent=2, ensure_ascii=True) if args.json else format_running(rep, width=FrameOutput.width()))
         code = DIAG_EXIT_BY_STATUS[rep["status"]]
         if code and not args.json:

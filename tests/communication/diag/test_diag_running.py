@@ -494,6 +494,56 @@ def test_exactly_twenty_is_not_truncated(db):
     assert len(rep["rows"]) == 20 and rep["truncated"] is False
 
 
+def test_running_progress_samples_own_output_and_measured_same_class_asks(lease_store, monkeypatch):
+    from peerhub.extensions import diag_running
+
+    seed_leases(lease_store, 2)
+    lease_store.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id='d1'")
+    lease_store.execute("INSERT INTO records(record_id,idempotency_key,metadata_json) VALUES ('r1','ask:q',?)", (json.dumps({
+        "task_class": "review", "ask_workspace": "D:/lane", "ask_workspace_head": "a" * 40,
+    }),))
+    lease_store.executemany(
+        "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) VALUES (?,?,?,?,?,?)",
+        [(delivery, "s1", "cx", kind, "STARTED", json.dumps({"observed_at_s": stamp}))
+         for delivery, kind, stamp in (("d1", "output", NOW - 3), ("d1", "heartbeat", NOW - 1),
+                                         ("other", "output", NOW - 2))],
+    )
+    lease_store.executemany(
+        "INSERT INTO records(record_id,idempotency_key,metadata_json) VALUES (?,?,?)",
+        [(f"done{n}", f"ask:done{n}", json.dumps({"task_class": task_class}))
+         for n, task_class in ((10, "review"), (11, "review"), (12, "write"), (13, "review"))],
+    )
+    for n, elapsed in ((10, 2_000_000_000), (11, 6_000_000_000), (12, 99_000_000_000), (13, None)):
+        lease_store.execute(
+            "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,attempt,certainty,"
+            "claim_generation,acked) VALUES (?,?,?,?,?,1,1,'NOT_STARTED',1,0)",
+            (f"done{n}", n, f"done{n}", "cx", f"done{n}"),
+        )
+        lease_store.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id=?", (f"done{n}",))
+        lease_store.execute("UPDATE bridge_deliveries SET certainty='TERMINAL',acked=1 WHERE delivery_id=?", (f"done{n}",))
+        lease_store.execute(
+            "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+            "VALUES (?,?,?,'terminal','TERMINAL',?)",
+            (f"done{n}", f"done{n}", "cx", json.dumps({"peerhub_timing": {"elapsed_ns": elapsed}})),
+        )
+    lease_store.execute(
+        "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+        "VALUES ('d1','s1','cx','session_call','STARTED',?)", (json.dumps({"started_at": NOW - 30}),),
+    )
+    lease_store.commit()
+    monkeypatch.setattr(diag_running, "inspect_progress", lambda workspace, head, *, deadline: {
+        "commits_since_request": 2 if (workspace, head) == ("D:/lane", "a" * 40) else None,
+        "working_tree_diff_stat": {"files": 1, "insertions": 2, "deletions": 0},
+    })
+    row = report(__file__, include_progress=True, peer="cx")["rows"][1]
+    assert row["elapsed_s"] == 30.0
+    assert row["progress"] == {
+        "task_class": "review", "sample_count": 2, "median_elapsed_s": 4.0,
+        "last_provider_activity_at": NOW - 3, "commits_since_request": 2,
+        "working_tree_diff_stat": {"files": 1, "insertions": 2, "deletions": 0},
+    }
+
+
 def test_report_has_no_progress_or_staleness_fields(db):
     add(db, 1)
     rep = report(db)

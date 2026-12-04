@@ -59,7 +59,7 @@ ALLOWED: dict[str, set[str]] = {
     # M1 Diag
     "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
-    "diag_running": {"caller", "delivery_reads", "diag", "liveness"},
+    "diag_running": {"caller", "delivery_reads", "diag", "liveness", "workspace_changes"},
     "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
     "diag_quota": {"diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_read_model": {"adapters", "billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
@@ -69,7 +69,7 @@ ALLOWED: dict[str, set[str]] = {
     "quota_windows": {"observation_model", "quota_projection"},
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
-    "batch": {"process_tree", "runtime_contract"},
+    "batch": {"chain_storage", "process_tree", "runtime_contract"},
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
     "skills": {"authoritative", "skill_models", "skill_projection", "skill_source", "sqlite_tx"},
@@ -164,6 +164,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},
+        {"batch", "chain_storage"},
         {"skills", "skill_models", "skill_projection", "skill_source"},
         {"orchestration", "orchestration_deadline", "orchestration_journal", "orchestration_model"},
     )
