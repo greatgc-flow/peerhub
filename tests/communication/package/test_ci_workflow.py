@@ -1,6 +1,7 @@
 """CI routing and sharding contracts and Windows inventory guard."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -31,7 +32,7 @@ def test_full_pr_requires_shard_union_and_retires_superseded_jobs():
         assert "needs.plan.outputs.windows_suite == 'full'" in jobs[job]["if"]
         assert job in jobs["ci-pass"]["needs"]
     assert jobs["candidate-merge"]["name"] == (
-        "${{ needs.plan.outputs.candidate == 'true' && 'candidate-merge' || 'windows-merge' }} "
+        "${{ (needs.plan.outputs.candidate == 'true' || github.event_name == 'push') && 'candidate-merge' || 'windows-merge' }} "
         "(${{ matrix.os }}, ${{ matrix.python-version }})"
     )
     verify = next(step for step in jobs["candidate-merge"]["steps"] if step.get("name") == "Verify shard union and merge JUnit")
@@ -160,6 +161,20 @@ def test_docs_lane_runs_discovered_tests_after_installing_dependencies():
     assert not docs.get("continue-on-error")
 
 
+def test_docs_link_check_reports_broken_links_to_changed_anchors(monkeypatch, capsys):
+    from tools import check_doc_links
+
+    target = check_doc_links.ROOT / "docs" / "commands.md"
+    source = check_doc_links.ROOT / "README.md"
+    monkeypatch.setattr(check_doc_links, "content", lambda path: (
+        "[broken](docs/commands.md#missing)\n[unrelated](missing.md)\n" if path == source else ""
+    ))
+    assert check_doc_links.main(changed={target}) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "README.md:1: docs/commands.md#missing", "1 broken relative links",
+    ]
+
+
 def test_doc_tests_command_lists_repository_doc_checks(monkeypatch, capsys):
     monkeypatch.chdir(ROOT)
     assert ci_platform.main(["doc-tests"]) == 0
@@ -185,11 +200,47 @@ def test_doc_tests_discover_markdown_and_split_docs_paths(monkeypatch):
     assert ci_platform.doc_tests(ROOT) == ["tests/fixture_test.py", "tests/test_markdown.py"]
 
 
-def test_windows_suite_escalates_main_and_scheduled_runs(monkeypatch):
-    monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="README.md\0"))
-    assert ci_platform.windows_suite("push", "base", "head", ref="refs/heads/main", repo=ROOT) == "full"
+@pytest.mark.parametrize(("paths", "expected"), [
+    ("CHANGELOG.md\0docs/design/cycle.md\0", "docs"),
+    ("docs/design/renamed.md\0docs/lessons.md\0", "full"),
+    ("docs/model-profiles/removed.md\0", "full"),
+    ("docs/design/cycle.md\0peerhub/_version.py\0", "full"),
+    ("", "full"),
+])
+def test_windows_suite_routes_main_pushes_by_the_integration_diff(monkeypatch, paths, expected):
+    def diff(root, *args):
+        assert args == ("diff", "--no-renames", "--name-only", "-z", "before", "after", "--")
+        return paths
+
+    monkeypatch.setattr(ci_platform, "git_output", diff)
+    assert ci_platform.windows_suite("push", "before", "after", ref="refs/heads/main", repo=ROOT) == expected
+    assert ci_platform.windows_suite("push", "before", "after", ref="refs/heads/feature", repo=ROOT) == "full"
+    assert ci_platform.windows_suite("push", "0" * 40, "after", ref="refs/heads/main", repo=ROOT) == "full"
     assert ci_platform.windows_suite("schedule", "base", "head", repo=ROOT) == "full"
     assert ci_platform.windows_suite("pull_request", "", "head", repo=ROOT) == "full"
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_main_push_reuses_only_a_verified_integration_tree(monkeypatch, matched):
+    before, head = "a" * 40, "b" * 40
+    binding = {"before": before, "target": head} if matched else None
+    saved = []
+    monkeypatch.setattr(ci_platform, "_find_reusable_candidate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ci_platform, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(ci_platform, "windows_suite", lambda *args, **kwargs: "full")
+    monkeypatch.setattr(ci_platform.release_ci, "find_pr_tree_binding", lambda *args, **kwargs: binding)
+    route = ci_platform.plan("push", "refs/heads/main", before, head, False, repo=ROOT, repo_slug="o/r",
+                             tree_binding_out=SimpleNamespace(write_bytes=saved.append))
+    assert route["tree_reuse"] == str(matched).lower()
+    assert route["windows_suite"] == ("skip" if matched else "full")
+    if matched:
+        assert json.loads(saved[0]) == binding
+        quick = {"compatibility-smoke": "success", "pytest-oracle-compat": "success"}
+        ci_platform.verify_ci_results("push", False, "skip", quick, tree_reuse=True)
+        with pytest.raises(ValueError, match="pytest-oracle-compat"):
+            ci_platform.verify_ci_results("push", False, "skip", {"compatibility-smoke": "success"}, tree_reuse=True)
+    else:
+        assert saved == []
 
 
 @pytest.mark.parametrize(("event", "dispatch", "bump", "candidate", "matrix", "suite"), [
@@ -254,8 +305,9 @@ def test_aggregate_ci_result_requires_expected_lanes_and_only_skips_for_full_mat
     for event in ("pull_request", "push"):
         with pytest.raises(ValueError, match="unexpected Windows skip"):
             ci_platform.verify_ci_results(event, False, "skip", quick)
-    with pytest.raises(ValueError, match="unexpected Windows docs"):
-        ci_platform.verify_ci_results("push", False, "docs", quick)
+    ci_platform.verify_ci_results("push", False, "docs", quick | {"windows-docs": "success"})
+    with pytest.raises(ValueError, match="windows-docs"):
+        ci_platform.verify_ci_results("push", False, "docs", quick | {"windows-docs": "failure"})
     for lane in quick | shards:
         for status in ("failure", "cancelled", "skipped"):
             with pytest.raises(ValueError, match=lane):
@@ -336,7 +388,7 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
         if checkout_refs:
             assert all(ref == "${{ github.sha }}" for ref in checkout_refs)
     candidate = jobs["candidate-ci"]
-    assert candidate["permissions"] == {"contents": "read", "actions": "read"}
+    assert candidate["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     checkout = candidate["steps"][0]
     assert checkout["with"]["fetch-depth"] == 0
     select = next(step for step in candidate["steps"] if step.get("id") == "candidate-ci")
@@ -350,11 +402,13 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
     assert download["with"] == {
         "github-token": "${{ github.token }}",
         "run-id": "${{ steps.candidate-ci.outputs.run-id }}",
-        "pattern": "junit-g2-rc-matrix-*",
+        "artifact-ids": "${{ steps.candidate-ci.outputs.report-artifact-ids }}",
+        "pattern": "${{ !steps.candidate-ci.outputs.report-artifact-ids && 'junit-g2-rc-matrix-*' || '' }}",
         "path": "ci-junit/",
     }
     verify = next(step for step in candidate["steps"] if "--verify-ci-junit \"$GITHUB_WORKSPACE/ci-junit\"" in step.get("run", ""))
-    assert '--commit "$GITHUB_SHA"' in verify["run"] and "--verify-source-catalog" in verify["run"]
+    assert '--commit "$GITHUB_SHA"' in verify["run"]
+    assert '--verify-source-catalog --commit "$TESTED_SHA"' in verify["run"]
     upload = next(step for step in candidate["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert upload["with"]["name"] == "candidate-ci-junit" and upload["with"]["path"] == "ci-junit/"
     assert candidate["steps"].index(select) < candidate["steps"].index(download) < candidate["steps"].index(verify) < candidate["steps"].index(upload)
@@ -418,10 +472,11 @@ def test_ci_dispatch_stamps_and_uploads_source_reports_for_every_candidate_cell(
     assert f'--out "{report}"' in verify["run"]
     stamp = next(step for step in steps if "--stamp-junit" in step.get("run", ""))
     candidate = "needs.plan.outputs.candidate == 'true'"
-    assert stamp["if"] == candidate
+    assert candidate in stamp["if"] and "github.event_name == 'push'" in stamp["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in stamp["if"]
     assert f'--stamp-junit "{report}" --gate G2 --commit "$(git rev-parse HEAD)"' in stamp["run"]
     upload = next(step for step in steps if step.get("with", {}).get("name") == f"junit-{name}")
-    assert upload["if"] == candidate
+    assert upload["if"] == stamp["if"]
     assert upload["with"]["path"] == report
     assert upload["with"]["if-no-files-found"] == "error"
     assert upload["with"]["overwrite"] is True

@@ -390,10 +390,11 @@ def workflow_problems(wf):
             bad.append("release-evidence must need the matrix job and read its per-cell JUnit files")
     ci = wf["jobs"].get("candidate-ci", {})
     ci_steps = [st for st in ci.get("steps", []) if st.get("id") == "candidate-ci"
-                or st.get("with", {}).get("pattern") == "junit-g2-rc-matrix-*"
+                or (st.get("uses", "").startswith("actions/download-artifact@") and "run-id" in st.get("with", {}))
                 or "--verify-ci-junit" in st.get("run", "")]
     if (len(ci_steps) != 3 or any(st.get("if") or st.get("continue-on-error") for st in ci_steps)
             or ci_steps[1].get("with", {}).get("run-id") != "${{ steps.candidate-ci.outputs.run-id }}"
+            or ci_steps[1].get("with", {}).get("artifact-ids") != "${{ steps.candidate-ci.outputs.report-artifact-ids }}"
             or '--verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog' not in ci_steps[2].get("run", "")
             or any("candidate-ci" not in wf["jobs"][name]["needs"] for name in ("staged-verification", "build", "release-evidence"))):
         bad.append("staged verification, build and evidence must wait for the candidate CI reports and source catalog")

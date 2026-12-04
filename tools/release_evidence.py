@@ -290,7 +290,7 @@ def candidate_ci_errors(directory: Path, commit: str, policy: Path, *, repo_root
 
 def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, commit: str | None = None, candidate: bool = False,
                    policy_path: Path | None = None, release_policy: Path | None = None, now: datetime | None = None,
-                   workflow_ci_junit: list[Path] | None = None) -> dict:
+                   workflow_ci_junit: list[Path] | None = None, ci_tested_commit: str | None = None) -> dict:
     ts = Path(repo_root) / "docs/m1_spec/06_GUIDES/TEST_SET"
     reqs = json.loads((ts / "requirements.json").read_text(encoding="utf-8"))["requirements"]
     ids, m23_ids, gates = catalogs(repo_root)
@@ -309,7 +309,12 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         fields = candidate_fields(commit=commit, package_sha256=_package_shas(dist_dir))
         cid = candidate_id(fields)
         cand_block = {**fields, "candidate_id": cid}
-        bindings = assess_evidence(used_junit, fields, *load_release_policy(release_policy), now or _now())
+        policy, ttl = load_release_policy(release_policy)
+        checked_at = now or _now()
+        source_fields = candidate_fields(commit=ci_tested_commit or commit, package_sha256=[])
+        source_reports = set(workflow_ci_junit or ())
+        bindings = [assess_evidence([p], source_fields if p in source_reports else fields, policy, ttl, checked_at)[0]
+                    for p in used_junit]
         action = str(pol.get("on_stale", "HOLD"))
         holds += [f"{action}: evidence {b['file']} is {b['status']}: {b['reason']}" for b in bindings if b["status"] != "accepted"]
         pkg_junit = [p for p, b in zip(used_junit, bindings) if b["status"] == "accepted" and b["scope"] == "package" and file_gate(p.name) == PACKAGE_GATE]
@@ -453,7 +458,12 @@ def verify_publish_bundle(bundle: Path, *, commit: str, verified_receipt: Path) 
     if {name: hashes[name] for name in g2} != receipt["candidate"]["reports"]:
         return ["G5 report hashes differ from the verified receipt"]
     fields = candidate_fields(commit=commit, package_sha256=_package_shas(packages))
-    bindings = assess_evidence(paths, fields, *load_release_policy(ROOT / RELEASE_POLICY_REL), _now())
+    source = receipt["candidate"].get("tree_source")
+    source_fields = candidate_fields(commit=source["tested"] if source else commit, package_sha256=[])
+    policy, ttl = load_release_policy(ROOT / RELEASE_POLICY_REL)
+    checked_at = _now()
+    bindings = [assess_evidence([p], source_fields if p.name in g2 else fields, policy, ttl, checked_at)[0]
+                for p in paths]
     errors = [f"G5 report {entry['file']}: {entry['status']} ({entry['scope']}): {entry['reason']}"
               for entry in bindings if entry["status"] != "accepted"
               or entry["scope"] != ("package" if entry["file"] in g4 else "source")]
@@ -472,6 +482,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--release-policy", type=Path, default=None, help="repo-owned release policy with policy_ttl_seconds (required with --candidate)")
     ap.add_argument("--ci-junit-dir", type=Path, help="download directory for all candidate CI artifacts")
     ap.add_argument("--ci-run-url", help="URL of the validated candidate CI run")
+    ap.add_argument("--ci-tested-commit", help="verified checkout SHA from the candidate CI run")
     ap.add_argument("--g4-matrix-dir", type=Path, help="require a digest-bound G4 support matrix report for every cell")
     ap.add_argument("--verify-ci-junit", type=Path, help="verify all downloaded candidate CI reports and exit")
     ap.add_argument("--verify-source-catalog", action="store_true", help="also require passing source catalog coverage in --verify-ci-junit")
@@ -528,10 +539,13 @@ def main(argv: list[str] | None = None) -> int:
         if a.ci_junit_dir is None:
             ap.error("--g4-matrix-dir requires --ci-junit-dir")
         a.junit.extend(a.g4_matrix_dir / f"{G4_MATRIX_PREFIX}{os_name}-py{version}.xml" for os_name, version in CELLS)
+    if a.ci_tested_commit is not None and (a.g4_matrix_dir is None or not re.fullmatch(r"[0-9a-f]{40}", a.ci_tested_commit)):
+        ap.error("--ci-tested-commit requires the G4 matrix and a full SHA")
     try:
         m = build_manifest(repo_root=ROOT, junit_paths=a.junit, dist_dir=a.dist, commit=a.commit, candidate=a.candidate, policy_path=a.policy_file,
                            release_policy=a.release_policy,
-                           workflow_ci_junit=matrix_junit_paths(a.ci_junit_dir) if a.g4_matrix_dir is not None else None)
+                           workflow_ci_junit=matrix_junit_paths(a.ci_junit_dir) if a.g4_matrix_dir is not None else None,
+                           ci_tested_commit=a.ci_tested_commit)
     except ValueError as e:
         ap.error(str(e))
     if a.ci_run_url:

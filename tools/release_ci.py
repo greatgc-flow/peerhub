@@ -15,6 +15,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -24,6 +25,7 @@ from tools.release_receipt import (
     PREPARED_NAME,
     PreparationRef,
     ReleaseReceipt,
+    TreeSource,
     canonical_json,
     classification_digest,
     classification_inputs,
@@ -36,6 +38,8 @@ CELLS = [("windows-latest", version) for version in ("3.14", "3.15")]
 REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 REPORT_PATTERN = "junit-g2-rc-matrix-*"
 WORKFLOW = "ci.yml"
+ORACLE_JOBS = {f"pytest-oracle-compat ({version})" for version in ("8.4.2", "9.1.1")}
+TREE_TARGET_JOBS = ORACLE_JOBS | {"plan", "ci-pass", "compatibility-smoke"}
 BRANCH = "main"
 DISPATCH = "workflow_dispatch"
 PROTECTED_MANIFEST_REL = "ci/release-protected-paths.json"
@@ -43,6 +47,7 @@ SHARD_PLAN_REL = "ci/release-shard-plan.json"
 REQUIRED_CASES_REL = "ci/release-required-cases.txt"
 PUSH_RECORD_ARTIFACT = "push-record"
 PUSH_RECORD_FILE = "push-record.json"
+TREE_RECEIPT_FILE = "tree-receipt.json"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 BOOTSTRAP_VERSION = "0.30.5"
 BOOTSTRAP_BASE_TAG = "v0.30.4"
@@ -64,16 +69,20 @@ def matrix_junit_paths(root: Path) -> list[Path]:
 
 def github_rows(endpoint: str, key: str) -> list[dict[str, Any]]:
     result = subprocess.run(["gh", "api", "--paginate", "--slurp", endpoint],
-                            check=True, stdout=subprocess.PIPE, encoding="utf-8")
-    return [row for page in json.loads(result.stdout) for row in page[key]]
+                            check=True, stdout=subprocess.PIPE, encoding="utf-8", timeout=30)
+    return [row for page in json.loads(result.stdout) for row in (page[key] if key else page)]
 
 
-def fetch_workflow_run(repo: str, run_id: int) -> dict[str, Any]:
+def github_object(endpoint: str) -> dict[str, Any]:
     proc = subprocess.run(
-        ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"],
+        ["gh", "api", endpoint],
         check=True, capture_output=True, encoding="utf-8", timeout=30,
     )
     return json.loads(proc.stdout)
+
+
+def fetch_workflow_run(repo: str, run_id: int) -> dict[str, Any]:
+    return github_object(f"repos/{repo}/actions/runs/{run_id}")
 
 
 def fetch_releases(repo: str) -> list[dict[str, Any]]:
@@ -294,7 +303,7 @@ def verify_push_record(
 
 
 def _effective_run_job_attempts(
-    repo: str, run: dict[str, Any], commit: str, required: set[str],
+    repo: str, run: dict[str, Any], commit: str, required: set[str], *, tested: str = "",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, int]] | None:
     run_id = int(run["id"])
     actions = f"repos/{repo}/actions"
@@ -321,7 +330,7 @@ def _effective_run_job_attempts(
     if latest.keys() != required:
         return None
     if not all(
-        job["head_sha"] == commit and job["run_id"] == run_id
+        job["head_sha"] in {commit, tested or commit} and job["run_id"] == run_id
         and job["status"] == "completed" and job["conclusion"] == "success"
         for job in latest.values()
     ):
@@ -332,6 +341,167 @@ def _effective_run_job_attempts(
 def _effective_run_jobs(repo: str, run: dict[str, Any], commit: str, required: set[str]) -> dict[str, dict[str, Any]] | None:
     resolved = _effective_run_job_attempts(repo, run, commit, required)
     return None if resolved is None else resolved[0]
+
+
+def pr_tree_jobs(plan: dict[str, Any] | Path) -> set[str]:
+    return ({name.replace("candidate-merge (", "windows-merge (") for name in required_jobs(plan)}
+            | ORACLE_JOBS | {"compatibility-smoke", "plan"})
+
+
+def read_run_json_artifact(
+    repo: str, run_id: int, name: str, filename: str,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    rows = github_rows(f"repos/{repo}/actions/runs/{run_id}/artifacts?name={name}", "artifacts")
+    matches = [row for row in rows if row.get("name") == name and row.get("expired") is False]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError(f"ambiguous CI artifact {name}")
+    row = matches[0]
+    artifact_id, digest = row["id"], row.get("digest", "")
+    if type(artifact_id) is not int or artifact_id < 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError(f"invalid CI artifact identity for {name}")
+    proc = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}/zip"],
+                          check=True, capture_output=True, timeout=30)
+    if "sha256:" + hashlib.sha256(proc.stdout).hexdigest() != digest:
+        raise ValueError(f"CI artifact digest mismatch for {name}")
+    with zipfile.ZipFile(io.BytesIO(proc.stdout)) as archive:
+        entries = archive.infolist()
+        if len(entries) != 1 or entries[0].filename != filename or entries[0].file_size > 65536:
+            raise ValueError(f"invalid CI artifact contents for {name}")
+        record = json.loads(archive.read(entries[0]))
+    if not isinstance(record, dict):
+        raise ValueError(f"invalid CI record for {name}")
+    return record, {"id": artifact_id, "digest": digest}
+
+
+def fetch_tree_receipt(repo: str, run_id: int, attempt: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    return read_run_json_artifact(repo, run_id, f"tree-receipt-{run_id}-{attempt}", TREE_RECEIPT_FILE)
+
+
+def find_pr_tree_binding(repo: str, before: str, target: str, *, root: Path) -> dict[str, Any] | None:
+    if not repo or not all(SHA_RE.fullmatch(sha) for sha in (before, target)):
+        return None
+    if _git(root, "rev-parse", f"{target}^1").strip() != before or not protected_equal(root, before, target):
+        return None
+    tree = _git(root, "rev-parse", f"{target}^{{tree}}").strip()
+
+    def same_repo(row: dict[str, Any] | None) -> bool:
+        return (row or {}).get("full_name", "").casefold() == repo.casefold()
+
+    prefix = f"repos/{repo}"
+    pulls = github_rows(f"{prefix}/commits/{target}/pulls", "")
+    integrated = [pr for pr in pulls if pr.get("merge_commit_sha") == target and pr.get("merged_at")
+                  and pr["base"]["ref"] == BRANCH and same_repo(pr["base"]["repo"])
+                  and same_repo(pr["head"]["repo"])]
+    if len(integrated) != 1:
+        return None
+    pr = integrated[0]
+    head = pr["head"]["sha"]
+    if not SHA_RE.fullmatch(head):
+        return None
+    rows = github_rows(f"{prefix}/{candidate_runs_endpoint(head)}&event=pull_request", "workflow_runs")
+    runs = [run for run in rows if run.get("event") == "pull_request" and run.get("head_sha") == head
+            and run.get("head_branch") == pr["head"]["ref"]
+            and run.get("path", "").partition("@")[0] == f".github/workflows/{WORKFLOW}"
+            and same_repo(run.get("repository")) and same_repo(run.get("head_repository"))
+            and (not run.get("pull_requests") or
+                 any(pull["number"] == pr["number"] and pull["base"]["ref"] == BRANCH
+                     for pull in run["pull_requests"]))]
+    if not runs:
+        return None
+    run = max(runs, key=lambda row: row["id"])
+    if (run.get("status"), run.get("conclusion")) != ("completed", "success"):
+        return None
+    run_id, attempt = int(run["id"]), int(run["run_attempt"])
+    result = fetch_tree_receipt(repo, run_id, attempt)
+    if result is None:
+        return None
+    record, artifact = result
+    base, tested = record.get("base", ""), record.get("tested", "")
+    required = pr_tree_jobs(json.loads(_git(root, "show", f"{target}:{SHARD_PLAN_REL}")))
+    expected = {"schema_version": 1, "repository": repo, "pr": pr["number"], "run_id": run_id,
+                "attempt": attempt, "head": head, "base": base, "tested": tested,
+                "tree": tree, "lanes": sorted(required)}
+    if record != expected or not all(SHA_RE.fullmatch(sha) for sha in (base, tested)):
+        return None
+    checkout = github_object(f"{prefix}/git/commits/{tested}")
+    if (checkout["sha"] != tested or checkout["tree"]["sha"] != tree
+            or [parent["sha"] for parent in checkout["parents"]] != [base, head]
+            or not protected_equal(root, base, target)):
+        return None
+    effective = _effective_run_job_attempts(repo, run, head, required, tested=tested)
+    if effective is None:
+        return None
+    latest = fetch_workflow_run(repo, run_id)
+    keys = ("id", "event", "head_sha", "run_attempt", "status", "conclusion")
+    if any(latest.get(key) != run.get(key) for key in keys):
+        return None
+    return {"source": record, "artifact": artifact, "target": target, "before": before,
+            "job_attempts": effective[1]}
+
+
+def verify_push_tree_binding(
+    repo: str, target: str, run_id: int, attempt: int, *, root: Path,
+) -> dict[str, Any] | None:
+    stored = read_run_json_artifact(repo, run_id, f"tree-binding-{run_id}-{attempt}", "tree-binding.json")
+    if stored is None:
+        return None
+    binding, _ = stored
+    before = _first_parent(root, target)
+    current = find_pr_tree_binding(repo, before, target, root=root)
+    if current is None or current != binding:
+        raise ValueError("main push tree binding is stale or differs from current PR CI")
+    return current
+
+
+def matrix_report_artifacts(repo: str, run_id: int) -> tuple[dict[str, int], dict[str, str]] | None:
+    rows = github_rows(f"repos/{repo}/actions/runs/{run_id}/artifacts", "artifacts")
+    artifacts: dict[str, int] = {}
+    digests: dict[str, str] = {}
+    for name in REPORT_NAMES:
+        matches = [row for row in rows if row.get("name") == f"junit-{name}" and row.get("expired") is False]
+        if not matches:
+            return None
+        if (len(matches) != 1 or type(matches[0].get("id")) is not int or matches[0]["id"] < 1
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0].get("digest", ""))):
+            raise ValueError(f"invalid candidate artifact for {name}")
+        artifacts[f"{name}.xml"] = matches[0]["id"]
+        digests[f"{name}.xml"] = matches[0]["digest"].removeprefix("sha256:")
+    return artifacts, digests
+
+
+def select_tree_candidate(
+    repo: str, target: str, push_run_id: int, push_attempt: int, *, root: Path,
+) -> tuple[TreeSource, dict[str, Any]] | None:
+    binding = verify_push_tree_binding(repo, target, push_run_id, push_attempt, root=root)
+    if binding is None:
+        return None
+    push = fetch_workflow_run(repo, push_run_id)
+    if (push.get("id") != push_run_id or push.get("run_attempt") != push_attempt
+            or push.get("event") != "push" or not is_candidate_run(push, repo, target)
+            or push.get("path", "").partition("@")[0] != f".github/workflows/{WORKFLOW}"
+            or (push.get("status"), push.get("conclusion")) != ("completed", "success")
+            or _effective_run_jobs(repo, push, target, TREE_TARGET_JOBS) is None):
+        raise ValueError("main push tree binding requires current green target checks")
+    record = binding["source"]
+    reports = matrix_report_artifacts(repo, record["run_id"])
+    if reports is None:
+        return None
+    artifacts, digests = reports
+    return ({"tested": record["tested"], "push_run_id": push_run_id, "push_attempt": push_attempt,
+             "artifacts": artifacts, "artifact_digests": digests}, binding)
+
+
+def revalidate_tree_candidate(
+    repo: str, target: str, source: TreeSource, run_id: int, attempt: int, *, root: Path,
+) -> dict[str, int]:
+    selected = select_tree_candidate(repo, target, source["push_run_id"], source["push_attempt"], root=root)
+    if (selected is None or selected[0] != source or selected[1]["source"]["run_id"] != run_id
+            or selected[1]["source"]["attempt"] != attempt):
+        raise ValueError("tree candidate source or artifacts changed after selection")
+    return {name.replace("windows-merge (", "candidate-merge ("): value
+            for name, value in selected[1]["job_attempts"].items()}
 
 
 def _has_matching_push_record(repo: str, runs: list[dict[str, Any]], commit: str, expected_before: str) -> bool:
@@ -665,6 +835,14 @@ def _read_release_asset(
 def _verify_receipt_run(repo: str, receipt: ReleaseReceipt) -> dict[str, Any]:
     candidate = receipt["candidate"]
     run_id, attempt, head = candidate["run_id"], candidate["attempt"], receipt["head"]
+    if "tree_source" in candidate:
+        revalidate_tree_candidate(repo, head, candidate["tree_source"], run_id, attempt, root=Path.cwd())
+        run = fetch_workflow_run(repo, run_id)
+        if (run.get("id"), run.get("event"), run.get("run_attempt"), run.get("status"), run.get("conclusion")) != (
+            run_id, "pull_request", attempt, "completed", "success",
+        ):
+            raise ValueError("tree candidate attempt changed during receipt verification")
+        return run
     run = fetch_workflow_run(repo, run_id)
     if (
         run.get("id") != run_id
@@ -731,6 +909,10 @@ def select_receipt_candidate(
     cand = cast(CandidateRef, receipt["candidate"])
     run_id = int(cand["run_id"])
     attempt = int(cand["attempt"])
+    if source := receipt["candidate"].get("tree_source"):
+        job_attempts = revalidate_tree_candidate(repo, head, source, run_id, attempt, root=root)
+        return {"run_id": run_id, "attempt": attempt, "receipt": receipt, "job_attempts": job_attempts,
+                "receipt_sha256": receipt_sha256}
     run = _verify_receipt_run(repo, receipt)
 
     required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
@@ -796,6 +978,7 @@ def verify_ci_reports(
     merge_cells = {f"{cell['os']}-py{cell['python']}": str(cell["merge"])
                    for cell in plan_data.get("cells", []) if cell.get("merge")}
     run_id = str(receipt["candidate"]["run_id"])
+    tested = receipt["candidate"].get("tree_source", {}).get("tested", head)
     for path in reports:
         cell = path.stem.removeprefix("g2-rc-matrix-")
         merge_job = merge_cells.get(cell)
@@ -806,7 +989,7 @@ def verify_ci_reports(
         if attempt is None or not suites:
             raise ValueError(f"{path.name} is missing an effective candidate merge")
         expected_props = {
-            "shard.commit": head,
+            "shard.commit": tested,
             "shard.run_id": run_id,
             "shard.attempt": str(attempt),
             "shard.cell": cell,
@@ -986,6 +1169,7 @@ def main() -> None:
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--tier", type=int, default=None)
     args = parser.parse_args()
+    source: TreeSource | None = None
     try:
         if args.plan_pypi_upload is not None:
             if not args.version or args.upload_dir is None:
@@ -1085,16 +1269,20 @@ def main() -> None:
                 args.candidate_out.write_text(json.dumps(selected), encoding="utf-8")
             run_id = int(selected["run_id"])
             receipt_sha256 = str(selected["receipt_sha256"])
+            source = selected["receipt"]["candidate"].get("tree_source")
         else:
             run_id = find_candidate_run(args.repo, args.commit, plan=args.shard_plan, version=args.version,
                                         expected_before=args.expected_before)
             receipt_sha256 = None
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"{exc}\n")
     print(f"run-id={run_id}")
     print(f"run-url=https://github.com/{args.repo}/actions/runs/{run_id}")
     if receipt_sha256 is not None:
         print(f"receipt-sha256={receipt_sha256}")
+        print(f"tested-sha={source['tested'] if source else args.commit}")
+    if source is not None:
+        print("report-artifact-ids=" + ",".join(str(value) for value in source["artifacts"].values()))
 
 
 if __name__ == "__main__":

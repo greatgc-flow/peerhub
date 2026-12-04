@@ -1,4 +1,5 @@
-"""Check relative Markdown links in README.md and docs/."""
+"""Check relative Markdown links in repository documentation."""
+import argparse
 from functools import cache
 from pathlib import Path
 import re
@@ -30,9 +31,14 @@ def anchors(path: Path) -> set[str]:
     return found
 
 
-def main() -> int:
+def main(*, changed: set[Path] | None = None) -> int:
     broken = 0
-    for path in [ROOT / 'README.md', *sorted((ROOT / 'docs').rglob('*.md'))]:
+    anchors.cache_clear()
+    paths = {ROOT / 'README.md', *(ROOT / 'docs').rglob('*.md')}
+    if changed is not None:
+        paths.update(ROOT.glob('*.md'))
+        paths.update(path for path in changed if path.suffix.lower() == '.md' and path.is_file())
+    for path in sorted(paths):
         body = content(path)
         for match in LINKS.finditer(body):
             raw = match[1] or match[2]
@@ -40,6 +46,8 @@ def main() -> int:
                 continue
             url = urlsplit(raw)
             target = (path.parent / unquote(url.path)).resolve() if url.path else path
+            if changed is not None and path not in changed and target not in changed:
+                continue
             fragment = unquote(url.fragment).lower()
             if not target.exists() or (
                 fragment and target.suffix.lower() == '.md' and fragment not in anchors(target)
@@ -52,4 +60,12 @@ def main() -> int:
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--range', nargs=2, metavar=('BASE', 'HEAD'))
+    args = parser.parse_args()
+    changed = None
+    if args.range is not None:
+        from tools.ci_platform import changed_paths
+
+        changed = {ROOT / path for path in changed_paths(ROOT, *args.range)}
+    raise SystemExit(main(changed=changed))

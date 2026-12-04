@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -118,15 +119,20 @@ def prose_suite(paths: set[str]) -> str:
 
 
 def windows_suite(event: str, base: str, head: str, force_full: bool = False, *, ref: str = "", repo: Path | None = None) -> str:
-    if force_full or event != "pull_request" or not base or set(base) == {"0"}:
+    integrated = event == "push" and ref == MAIN_REF
+    if force_full or not (event == "pull_request" or integrated) or not base or set(base) == {"0"}:
         return "full"
     root = repo or Path.cwd()
     try:
-        paths = set(git_output(root, "diff", "--no-renames", "--name-only", "-z", base, head).split("\0")) - {""}
+        paths = changed_paths(root, base, head)
     except (OSError, subprocess.SubprocessError, ValueError):
         return "full"
 
     return prose_suite(paths)
+
+
+def changed_paths(root: Path, base: str, head: str) -> set[str]:
+    return set(git_output(root, "diff", "--no-renames", "--name-only", "-z", base, head, "--").split("\0")) - {""}
 
 
 def _module_name_for(path: Path, repo: Path) -> str:
@@ -260,6 +266,7 @@ def plan(
     freeze_raw: str | None = None,
     repo_slug: str = "",
     shard_plan_path: Path | None = None,
+    tree_binding_out: Path | None = None,
 ) -> dict[str, str]:
     freeze_text = os.environ.get("PEERHUB_RELEASE_FREEZE", "") if freeze_raw is None else freeze_raw
     release_pr_light = _freeze_is_eligible(
@@ -269,7 +276,9 @@ def plan(
     reuse = False
     reuse_run_id = ""
     reuse_run_attempt = ""
-    if event == "push" and ref == MAIN_REF and SHA_RE.fullmatch(head):
+    main_push = event == "push" and ref == MAIN_REF
+    push_suite = windows_suite(event, base, head, ref=ref, repo=repo) if main_push else None
+    if main_push and push_suite != "docs" and SHA_RE.fullmatch(head):
         cand = (
             _find_reusable_candidate(repo_slug, head, root=repo, plan_path=shard_plan_path)
             if shard_plan_path is not None
@@ -283,16 +292,28 @@ def plan(
                 reuse_run_id = str(run_id)
                 reuse_run_attempt = str(attempt)
 
+    tree_reuse = False
     if reuse or release_pr_light:
         candidate = False
         full_matrix = False
         suite = "skip"
     else:
         candidate = (event == "workflow_dispatch" and dispatch_matrix) or (
-            event == "push" and ref == MAIN_REF and version_changed(base, head, repo=repo)
+            main_push and push_suite != "docs" and version_changed(base, head, repo=repo)
         )
         full_matrix = event == "schedule" or candidate
-        suite = "skip" if full_matrix else windows_suite(event, base, head, ref=ref, repo=repo)
+        suite = "skip" if full_matrix else (push_suite or windows_suite(event, base, head, ref=ref, repo=repo))
+        if tree_binding_out is not None and main_push and (suite == "full" or candidate):
+            try:
+                binding = release_ci.find_pr_tree_binding(repo_slug, base, head, root=repo)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+                print(f"Using full CI because the PR tree could not be verified: {exc}", file=sys.stderr)
+                binding = None
+            if binding is not None:
+                tree_binding_out.write_bytes(release_ci.canonical_json(binding))
+                tree_reuse = True
+                candidate = full_matrix = False
+                suite = "skip"
 
     return {
         "candidate": str(candidate).lower(),
@@ -302,7 +323,20 @@ def plan(
         "reuse": str(reuse).lower(),
         "reuse_run_id": reuse_run_id,
         "reuse_run_attempt": reuse_run_attempt,
+        "tree_reuse": str(tree_reuse).lower(),
     }
+
+
+def write_pr_tree_receipt(
+    out: Path, *, root: Path, repository: str, pr: int, run_id: int, attempt: int, head: str, base: str,
+) -> None:
+    tested, parent, pr_head, tree = git_output(root, "rev-parse", "HEAD", "HEAD^1", "HEAD^2", "HEAD^{tree}").splitlines()
+    if (parent, pr_head) != (base, head) or pr < 1 or run_id < 1 or attempt < 1:
+        raise ValueError("checked-out PR merge commit does not match the workflow event")
+    record = {"schema_version": 1, "repository": repository, "pr": pr, "run_id": run_id,
+              "attempt": attempt, "head": head, "base": base, "tested": tested, "tree": tree,
+              "lanes": sorted(release_ci.pr_tree_jobs(root / release_ci.SHARD_PLAN_REL))}
+    out.write_bytes(release_ci.canonical_json(record))
 
 
 def write_push_record(
@@ -768,8 +802,13 @@ def verify_ci_results(
     *,
     release_pr_light: bool = False,
     reuse: bool = False,
+    tree_reuse: bool = False,
 ) -> None:
-    if reuse:
+    if tree_reuse:
+        if event != "push" or full_matrix or windows_suite != "skip" or reuse or release_pr_light:
+            raise ValueError("tree reuse is only valid on a main push with skipped Windows suite")
+        expected = {"compatibility-smoke", "pytest-oracle-compat"}
+    elif reuse:
         expected = {"candidate-reuse"}
         if event != "push" or full_matrix or windows_suite != "skip":
             raise ValueError("reuse is only valid on a main push with skipped Windows suite")
@@ -782,7 +821,7 @@ def verify_ci_results(
             raise ValueError("matrix route requires the separate Windows suite to be skipped")
         expected = {"pytest-oracle-compat", *SHARD_LANES}
     else:
-        if windows_suite == "docs" and event == "pull_request":
+        if windows_suite == "docs" and event in {"pull_request", "push"}:
             suite_lanes = ("windows-docs",)
         elif windows_suite == "full" and event != "schedule":
             suite_lanes = SHARD_LANES
@@ -830,6 +869,16 @@ def main(argv: list[str] | None = None) -> int:
     route.add_argument("--head", required=True)
     route.add_argument("--dispatch-matrix", choices=("true", "false"), default="false")
     route.add_argument("--repo-slug", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    route.add_argument("--tree-binding-out", type=Path)
+
+    tree_record = sub.add_parser("write-pr-tree-receipt")
+    tree_record.add_argument("--out", type=Path, required=True)
+    tree_record.add_argument("--repository", required=True)
+    tree_record.add_argument("--pr", type=int, required=True)
+    tree_record.add_argument("--run-id", type=int, required=True)
+    tree_record.add_argument("--attempt", type=int, required=True)
+    tree_record.add_argument("--head", required=True)
+    tree_record.add_argument("--base", required=True)
 
     doc_cmd = sub.add_parser("doc-tests", help="list pytest files that reference repository documentation")
     doc_cmd.add_argument("--out", type=Path, default=None)
@@ -896,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument("--windows-suite", required=True)
     aggregate.add_argument("--release-pr-light", choices=("true", "false"), default="false")
     aggregate.add_argument("--reuse", choices=("true", "false"), default="false")
+    aggregate.add_argument("--tree-reuse", choices=("true", "false"), default="false")
     for lane in CHECK_LANES:
         aggregate.add_argument(f"--{lane}-result", default="")
 
@@ -909,8 +959,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.event, args.ref, args.base, args.head,
                 args.dispatch_matrix == "true",
                 repo=Path.cwd(), base_ref=args.base_ref, repo_slug=args.repo_slug,
+                tree_binding_out=args.tree_binding_out,
             ).items():
                 print(f"{name}={value}")
+        elif args.command == "write-pr-tree-receipt":
+            write_pr_tree_receipt(args.out, root=Path.cwd(), repository=args.repository, pr=args.pr,
+                                  run_id=args.run_id, attempt=args.attempt, head=args.head, base=args.base)
         elif args.command == "doc-tests":
             selected = doc_tests(Path.cwd())
             if args.out is not None:
@@ -980,6 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
                 {name: value for name, value in results.items() if value},
                 release_pr_light=args.release_pr_light == "true",
                 reuse=args.reuse == "true",
+                tree_reuse=args.tree_reuse == "true",
             )
     except (OSError, subprocess.SubprocessError, ET.ParseError, ValueError) as exc:
         print(f"{args.command} failed: {exc}", file=sys.stderr)

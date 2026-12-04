@@ -12,6 +12,7 @@ from peerhub.cli.guide import render_guide
 from peerhub.cli.lessons import lesson_by_id, load_lessons, lookup_lessons, render_lesson, render_lessons_reference
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.extensions import monitor_alerts
+from tools import cli_snapshot
 
 pytestmark = [pytest.mark.unit]
 MONITOR_LESSON = "monitor-states"
@@ -148,16 +149,14 @@ def test_explain_json_envelope_is_the_same_for_index_and_keyword_lookup(capsys):
     assert {"id", "title", "symptom", "fix", "issue"} <= set(full)
 
 
-def test_review_recipe_matches_the_pr_gates():
+def test_review_recipe_links_the_pr_gates_and_runs_snapshot_check():
     (lesson,) = lesson_by_id("review-recipe")
     fix = lesson["fix"]
     assert "CONTRIBUTING.md#releasing" in fix
     release = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
-    for phrase in ("Routine code and docs PRs need CI only.",
-                   "one independent review at PR time for release tooling, safety or data-loss paths",
-                   "Independent review happens only at PR time.",
-                   "a passing `python -m tools.cli_snapshot --check`", "shipped-artifact checks"):
-        assert phrase in fix and phrase in " ".join(release.split())
+    (command,) = re.findall(r"`(python -m tools\.cli_snapshot [^`]+)`", fix)
+    assert f"`{command}`" in release
+    assert cli_snapshot.main(command.split()[3:]) == 0
 
 
 def test_instruction_diet_points_agents_to_the_planning_view(capsys):

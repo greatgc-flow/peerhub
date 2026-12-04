@@ -10,6 +10,13 @@ they do not claim new validation or publication evidence.
 
 - Keep quotas at the top of monitor and show lead and session context meters, observed growth, retained turns, and read-only actor detail with `monitor inspect-efficiency` (#557).
 - Preserve the monitor session sample on older stores and use the same lead reader for snapshots and watch (#608).
+- Use focused local tests and hosted full-suite and Pyright evidence for release preparation.
+- Verify documented release commands and remove quota guidance tests' dependency on parent workspace instructions.
+- Route prose-only main pushes through documentation checks with changed-link validation and the required `ci-pass` result.
+- Bind full PR runs to the tested commit and tree so a matching main integration can verify the original lanes.
+- Reuse verified main or same-tree PR release reports before dispatching candidate CI.
+- Prepare the version, STATUS and changelog in a protected release PR from `release_flow run`.
+- Document strict-off integration and the required main push result for publishing.
 
 ## [0.30.5] - 2026-12-03
 

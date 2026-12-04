@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
 
 if TYPE_CHECKING:
     from tools.release_classify import DiffEntry
@@ -29,12 +29,21 @@ class PreparationRef(TypedDict):
     sha256: str
 
 
+class TreeSource(TypedDict):
+    tested: str
+    push_run_id: int
+    push_attempt: int
+    artifacts: dict[str, int]
+    artifact_digests: dict[str, str]
+
+
 class CandidateRef(TypedDict):
     head: str
     run_id: int
     attempt: int
     path: Literal["pre_merge", "post_merge"]
     reports: dict[str, str]
+    tree_source: NotRequired[TreeSource]
 
 
 class ReleaseReceipt(TypedDict):
@@ -137,11 +146,26 @@ def _checked(value: object) -> ReleaseReceipt:
     preparation = _object(record["preparation"], set(PreparationRef.__required_keys__), "preparation")
     if preparation["name"] != PREPARED_NAME or not _is_digest(preparation["sha256"]):
         raise ValueError("invalid receipt preparation reference")
-    candidate = _object(record["candidate"], set(CandidateRef.__required_keys__), "candidate")
+    raw_candidate = record["candidate"]
+    has_tree_source = isinstance(raw_candidate, dict) and "tree_source" in raw_candidate
+    candidate_keys = (set(CandidateRef.__required_keys__) - {"tree_source"}
+                      | ({"tree_source"} if has_tree_source else set()))
+    candidate = _object(raw_candidate, candidate_keys, "candidate")
     if (candidate["head"] != head or candidate["path"] not in ("pre_merge", "post_merge")
             or not _positive_int(candidate["run_id"]) or not _positive_int(candidate["attempt"])):
         raise ValueError("invalid receipt candidate reference")
     _evidence(candidate["reports"], "candidate reports")
+    if has_tree_source:
+        source = _object(candidate["tree_source"], set(TreeSource.__required_keys__), "tree source")
+        artifacts = _object(source["artifacts"], set(cast(dict[str, str], candidate["reports"])), "tree artifacts")
+        digests = _object(source["artifact_digests"], set(artifacts), "tree artifact digests")
+        if (candidate["path"] != "post_merge" or not is_commit_sha(source["tested"])
+                or not _positive_int(source["push_run_id"]) or not _positive_int(source["push_attempt"])
+                or source["push_run_id"] == candidate["run_id"]
+                or not all(_positive_int(artifact) for artifact in artifacts.values())
+                or len(set(artifacts.values())) != len(artifacts)
+                or not all(_is_digest(digest) for digest in digests.values())):
+            raise ValueError("invalid receipt tree source")
     return cast(ReleaseReceipt, record)
 
 
