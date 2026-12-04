@@ -1,0 +1,25 @@
+ag-recipe: ag recipe for permissions, empty replies and long asks
+api-peers: API peers ca, oa and ga: text-only asks on API credits
+ask-basics: Ask basics: stream reuse, long asks, tiers, transport
+ask-metrics: Ask receipts, outcomes, and profile measurements
+ask-timeouts: Ask timeout policy by task class
+batch-shell-crlf: Shell batching on Windows (CRLF, last line)
+caller-ownership: Identify your session's running asks
+caller-timeout-claim-held: A cut-off reply usually means your tool timed out, not peerhub
+cc-allow-rules: cc and cx permissions, sandbox limits and long asks
+collaboration: Collaboration playbook: route by task class, sync before work, role files, cross-family review
+discovery-commands: Discovery and inspection commands
+exit-codes: CLI exit codes and error output
+independent-peer-votes: Independent review votes
+installed-vs-checkout: Installed vs checkout mismatch
+instruction-diet: Keep peer instructions, memory and quota spend small
+invalid-arguments: invalid_arguments CLI input
+monitor-states: Monitor layout, quota states and alerts
+orchestrator-check: Orchestrator self-check: environment, permissions and token cost of the lead session
+parallel-quota: Size parallel work: policy, freshness, task fit, then PACE
+peer-subagents: Peer sub-agents inside one ask
+report-issues: Report an issue
+setup: Setup and onboarding: first steps, peer prerequisites and tool permissions
+store-and-upgrade: Store selection, upgrade and restore hazards
+store-missing: store_missing database selection
+writes-and-uncertain: Writes, uncertain results and secrets

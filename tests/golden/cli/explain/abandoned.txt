@@ -1,0 +1,10 @@
+Guidance Code: abandoned
+Meaning:       An operator closed the stranded ask and recorded the queue decision.
+Why:           Execution started and its effects can be incomplete. The closure preserves that certainty and its cause.
+Exit Code:     1
+Avoid:         Apply only after inspection, with --apply --cause TEXT and either --queue keep or --queue cancel. Closure never authorizes a retry of the abandoned delivery.
+Recovery Steps:
+  1. Command: peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID
+     Purpose: Read the workspace evidence, queued prompts and any recorded closure
+     Prereqs: Use the prompt record ID from stream health.
+Documentation: docs/remote-ask.md

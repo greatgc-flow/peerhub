@@ -1,0 +1,10 @@
+Guidance Code: invalid_manifest
+Meaning:       Batch validation failed before any worker was launched.
+Why:           The manifest, peer resolution, workspace boundaries or batch options are invalid.
+Exit Code:     1
+Avoid:         Do not change the batch identifier to bypass an uncertain earlier execution.
+Recovery Steps:
+  1. Command: peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run
+     Purpose: Correct the reported validation error and validate the manifest
+     Prereqs: Use the intended manifest and batch identifier.
+Documentation: docs/batch.md

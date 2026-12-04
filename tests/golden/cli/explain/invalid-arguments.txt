@@ -1,0 +1,4 @@
+invalid-arguments: invalid_arguments CLI input
+  Symptom: The command arguments were rejected.
+  Fix: Run peerhub COMMAND --help, correct the arguments and retry only if no execution began.
+  Issue: <VERSION>

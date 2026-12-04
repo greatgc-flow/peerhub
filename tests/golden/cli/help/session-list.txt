@@ -1,0 +1,13 @@
+usage: peerhub session list [-h] [--stream STREAM] [--peer PEER] [--limit LIMIT] [--cursor CURSOR]
+                            [--json]
+
+List retained sessions ordered by stream_id, peer_id, generation descending, and handle
+descending.
+
+options:
+  -h, --help       show this help message and exit
+  --stream STREAM  Only sessions of this stream
+  --peer PEER      Only sessions of this peer
+  --limit LIMIT    Maximum sessions per page (default 20)
+  --cursor CURSOR  Continue after the next_cursor of the previous page
+  --json           Machine-readable JSON output

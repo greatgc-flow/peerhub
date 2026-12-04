@@ -1,0 +1,4 @@
+instruction-diet: Keep peer instructions, memory and quota spend small
+  Symptom: Every peer ask re-reads a large memory index or instruction file, a per-turn observation refresh burns quota, headless cc cannot run pytest, or 60-word votes run on the heaviest profile.
+  Fix: For headless cc, allow a single repo-local pytest launcher that sets the environment and forwards arguments. Prefix rules miss environment-prefixed commands. Read peerhub diag --plan each turn. Refresh only the stale pool that would change the decision. Keep peer memory and instructions small and workspace-scoped. Keep global rules generic. See docs/collaboration.md#route-by-task-class for tier floors.
+  Issue: #337

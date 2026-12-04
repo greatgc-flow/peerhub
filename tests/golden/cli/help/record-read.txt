@@ -1,0 +1,8 @@
+usage: peerhub record read [-h] --stream STREAM_ID [--after AFTER] [--limit LIMIT] [--json]
+
+options:
+  -h, --help          show this help message and exit
+  --stream STREAM_ID  Stream ID to read
+  --after AFTER       Read records after this position (default 0)
+  --limit LIMIT       Maximum records to read (default 50)
+  --json              Machine-readable JSON output

@@ -1,0 +1,7 @@
+usage: peerhub profile list [-h] [-w WORKSPACE] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  -w, --workspace WORKSPACE
+                        Workspace whose profile files apply (default: current directory)
+  --json                Machine-readable JSON output

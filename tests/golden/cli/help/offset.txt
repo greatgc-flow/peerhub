@@ -1,0 +1,10 @@
+usage: peerhub offset [-h] [--json] {get,advance} ...
+
+positional arguments:
+  {get,advance}
+    get          Get peer offset
+    advance      Advance peer offset with CAS
+
+options:
+  -h, --help     show this help message and exit
+  --json         Machine-readable JSON output

@@ -1,0 +1,4 @@
+api-peers: API peers ca, oa and ga: text-only asks on API credits
+  Symptom: A vote, text review or documentation check spends a subscription pool of cc, cx or ag although it needs no tools or files; or a ca/oa/ga ask is refused (request_rejected), ends truncated or incomplete, or does not see a file; or the credit balance of an API is wanted.
+  Fix: Inline text with --query-file and choose --profile or --model. Use one ask per stream. See docs/api-credits.md for API credits, credentials and outcomes.
+  Issue: #378, #381, #384

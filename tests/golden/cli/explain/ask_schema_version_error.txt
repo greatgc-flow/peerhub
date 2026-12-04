@@ -1,0 +1,10 @@
+Guidance Code: ask_schema_version_error
+Meaning:       The selected store uses an unsupported schema version.
+Why:           This PeerHub version cannot read the selected store schema.
+Exit Code:     6
+Avoid:         Do not edit schema version metadata or downgrade the store to bypass this check.
+Recovery Steps:
+  1. Command: peerhub --version
+     Purpose: Check the installed version and use a PeerHub version compatible with this store
+     Prereqs: Verify the selected --db path is the intended store.
+Documentation: docs/migrations.md

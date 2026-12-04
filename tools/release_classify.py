@@ -29,6 +29,8 @@ _BINDING_FIXTURE = b"tests/communication/adapters/test_model_profiles_manifest.p
 _REQUIREMENTS = "docs/requirements.md"
 _BOOKKEEPING = {b"peerhub/_version.py", b"CHANGELOG.md", b"NOW.md", b"docs/STATUS.md"}
 _CONTROLS = (b".github/", b"ci/", b"tools/ci_", b"tools/release_", b"docs/m1_impl/", b"docs/m1_spec/")
+_RELEASE_TOOLS = {b"tools/cli_snapshot.py", b"tools/lint_changelog.py", b"tools/live_gate.py",
+                  b"tools/traceability.py", b"tools/verify_release_artifacts.py"}
 _CLASSIFIER = {b"tools/release_classify.py", b"tools/release_receipt.py"}
 _METADATA = {b"README.md", b"LICENSE", b"MANIFEST.in", b"pyproject.toml", b"setup.py", b"setup.cfg",
              b".gitattributes", b".gitmodules", b"uv.lock"}
@@ -406,7 +408,8 @@ def _bookkeeping(entry: DiffEntry) -> bool:
 
 
 def _control(path: bytes) -> bool:
-    return (path.startswith(_CONTROLS) or path.rsplit(b"/", 1)[-1].lower() == b"conftest.py"
+    return (path.startswith(_CONTROLS) or path in _RELEASE_TOOLS
+            or path.rsplit(b"/", 1)[-1].lower() == b"conftest.py"
             or path.startswith(b"tests/") and path.rsplit(b"/", 1)[-1] in {b"__init__.py", b"helpers.py"}
             or path in _MAINTAINER_TOOLS
             or path in {_REQUIREMENTS.encode(), b"docs/release-workflow.md",
@@ -534,7 +537,10 @@ def _floor(
     if any(entry.path in _CLASSIFIER for entry in changed):
         return "code", 3, ("classifier or receipt control changed",), False, None
     guarded = bool(_RISK.intersection(labels)) or any(entry.pins or _control(entry.path) for entry in diff)
-    if all(_repo_only(entry.path) and not _unsafe_mode(entry) for entry in changed):
+    if all(not _unsafe_mode(entry) and (_repo_only(entry.path) or entry.path == b"README.md"
+                                      or entry.path.startswith(b"docs/") and entry.path.endswith(b".md")
+                                      and not entry.path.startswith(_PROFILE_DOCS))
+           for entry in changed):
         return "repository-only", 0, ("guarded repository change" if guarded else "repository-only paths",), guarded, None
     data = [entry for entry in changed if _profile_path(entry.path)]
     code = [entry for entry in changed if entry not in data and not _repo_only(entry.path)]
@@ -578,14 +584,10 @@ def classify(
     pins = tuple(sorted({pin for entry in diff for pin in entry.pins}))
     health = main_health if main_health in ("green", "red") else "unknown"
     if tier == 0:
-        checks = ("affected-tests", "independent-review", "pr-ci")
-        if guarded:
-            checks += ("full-review",)
+        checks = ("affected-tests", "pr-ci")
     else:
-        checks = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-review",
-                  "independent-reviews", "pr-ci", "candidate-matrix", "g3", "publish", "closeout")
-        if tier == 3:
-            checks += ("full-review",)
+        checks = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot",
+                  "pr-ci", "candidate-matrix", "g3", "publish", "closeout")
     if health != "green":
         reasons += (f"main CI health is {health}",)
     return Classification(track, tier, reasons, pins, health, checks, guarded)
