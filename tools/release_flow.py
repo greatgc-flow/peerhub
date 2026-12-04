@@ -133,6 +133,10 @@ class Runner(Protocol):
 PREPARED_KEEP = 4
 
 
+def file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def run(cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult:
     return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
