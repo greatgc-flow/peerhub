@@ -123,7 +123,7 @@ def g3_stage_error(path: Path, deferred: set[str]) -> str | None:
              for case in root.iter("testcase")]
     missing, extra = sorted(expected - set(cases)), sorted(set(cases) - expected)
     if missing or extra or len(cases) != len(set(cases)):
-        return (f"{path.name}: quota deferral requires exact stage node IDs "
+        return (f"{path.name}: G3 requires exact stage node IDs "
                 f"(missing={missing}, unexpected={extra}, duplicates={len(cases) - len(set(cases))})")
     if not junit_passed(path):
         return f"{path.name}: all remaining live tests must pass"
@@ -424,11 +424,11 @@ def source_binding_errors(paths: list[Path], commit: str, policy: Path | None, *
                                *load_release_policy(policy), _now(), repo_root=repo_root)
     errors = [f"{b['file']}: {b['status']} ({b['scope']}): {b['reason']}"
               for b in bindings if b["status"] != "accepted" or b["scope"] != "source"]
-    if not errors:
-        for path in paths:
-            if path.name == "g3.xml" and (record := live_quota_record(path, commit, repo_root)):
-                errors.extend(quota_stage_errors(paths, set(record["peers"])))
-    return errors
+    if errors:
+        return errors
+    runtime = next((path for path in paths if path.name == "g3.xml"), None)
+    record = live_quota_record(runtime, commit, repo_root) if runtime is not None else None
+    return quota_stage_errors(paths, set(record["peers"]) if record else set())
 
 
 def junit_passed(path: Path, *, allow_skips: bool = False,
@@ -672,13 +672,14 @@ def verify_publish_bundle(bundle: Path, *, commit: str, verified_receipt: Path) 
         if {name: hashes[name] for name in names} != recorded:
             return ["G5 report hashes differ from the verified receipt"]
     fields = candidate_fields(commit=commit, package_sha256=_package_shas(packages))
-    bindings = assess_evidence(paths, fields, *load_release_policy(ROOT / RELEASE_POLICY_REL), _now())
+    bindings = assess_evidence(paths, fields, *load_release_policy(ROOT / RELEASE_POLICY_REL), _now(),
+                               repo_root=ROOT)
     errors = [f"G5 report {entry['file']}: {entry['status']} ({entry['scope']}): {entry['reason']}"
               for entry in bindings if entry["status"] != "accepted"
               or entry["scope"] != ("package" if entry["file"] in g4 else "source")]
     if not errors:
         errors.extend(source_binding_errors([path for path in paths if path.name in g3], commit,
-                                            ROOT / RELEASE_POLICY_REL))
+                                            ROOT / RELEASE_POLICY_REL, repo_root=ROOT))
     return errors
 
 

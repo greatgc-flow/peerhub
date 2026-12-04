@@ -16,7 +16,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -37,6 +36,10 @@ STAGE_SELECTIONS = {"live": "live and not slow and not e2e", "slow": "slow and n
 CANARY_STAGE = ("canary", "optional public ask measurements (outside release catalog)", "canary.xml")
 EVIDENCE_DIR = ROOT / ".peerhub" / "work" / "live-gate"  # the canaries write <date>-v<version>.json here (git-ignored)
 PROVIDER_CLIS = ("agy", "claude", "codex")
+
+
+class AllProviderQuotasExhausted(ValueError):
+    """A successful quota read found no provider available for G3."""
 
 
 def _latest_quota_rows(rows: list[dict[str, Any]], peer: str) -> dict[str | None, dict[str, Any]]:
@@ -109,19 +112,19 @@ def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
             if any(pool["state"] == "exhausted" for pool in pools):
                 peers[peer] = pools
     if peers.keys() == PROVIDER_CANARIES.keys():
-        raise ValueError("G3 requires at least one provider canary, but all provider quotas are exhausted")
+        raise AllProviderQuotasExhausted("G3 requires at least one provider canary, but all provider quotas are exhausted")
     return {"head": head, "read_at": read_at, "peers": peers,
             "mapped_pools": {peer: sorted(mapped[peer]) for peer in peers}} if peers else None
 
 
 def read_live_quota(root: Path, head: str) -> dict[str, Any] | None:
-    from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
-    from peerhub.core.peer_kinds import ALIASES
-    from peerhub.extensions.diag_quota import read_quota_snapshot
-    from peerhub.extensions.diag_read_model import plan_observations, report_number
-    from peerhub.extensions.observation_model import INCONCLUSIVE_QUOTA_STATES
-
     try:
+        from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
+        from peerhub.core.peer_kinds import ALIASES
+        from peerhub.extensions.diag_quota import read_quota_snapshot
+        from peerhub.extensions.diag_read_model import plan_observations, report_number
+        from peerhub.extensions.observation_model import INCONCLUSIVE_QUOTA_STATES
+
         report = read_quota_snapshot(select_store(DEFAULT_DB_PATH, cwd=root).path)
         if report.status != "OK" or any(section.errors for section in report.sections.values()):
             return None
@@ -134,9 +137,12 @@ def read_live_quota(root: Path, head: str) -> dict[str, Any] | None:
                 age = report_number(item.get("age_seconds"))
                 peer = ALIASES.get(subject, subject)
                 failures[peer] = min(failures.get(peer, float("inf")), age if age is not None else 0)
-    except (OSError, ValueError, sqlite3.Error):
+        return quota_snapshot(head, report.read_at, mapped, items, unscoped_failures=failures)
+    except AllProviderQuotasExhausted:
+        raise
+    except Exception:
+        # Quota evidence is optional. If it cannot be read or interpreted, run every G3 test.
         return None
-    return quota_snapshot(head, report.read_at, mapped, items, unscoped_failures=failures)
 
 
 def canary_deselections(snapshot: dict[str, Any] | None, report: str = "g3.xml") -> list[str]:
@@ -260,7 +266,8 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
             raise ValueError("live checkpoint requires a full HEAD SHA")
         version = source_version(ROOT)
         if args.resume:
-            hashes = checkpoint_evidence(args.checkpoint, args.out, EVIDENCE_DIR, commit, version, ROOT / RELEASE_POLICY_REL)
+            hashes = checkpoint_evidence(args.checkpoint, args.out, EVIDENCE_DIR, commit, version,
+                                        ROOT / RELEASE_POLICY_REL, repo_root=ROOT)
         else:
             args.checkpoint.unlink(missing_ok=True)
         before_json = {p.name: file_digest(p) for p in EVIDENCE_DIR.glob(f"*-v{version}.json")

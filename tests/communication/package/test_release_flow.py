@@ -486,6 +486,106 @@ def test_release_live_quota_cli_requires_checkpoint(monkeypatch, capsys):
     assert "--quota-fallback requires --checkpoint" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("entrypoint", ["resume", "publish"])
+@pytest.mark.parametrize("mode", ["full", "deferred", "stripped"])
+def test_g3_rejects_stripped_quota_waiver(monkeypatch, quota_artifacts, entrypoint, mode):
+    bundle, files, junit = quota_artifacts
+    reports = bundle / "junit"
+    g3 = set(release_flow.JUNIT_NAMES)
+    deferred = {"ag"} if mode != "full" else set()
+    snapshot = candidate_quota_snapshot() if deferred else None
+    for name in g3:
+        path = reports / name
+        junit(path, release_evidence.g3_case_nodes(name, deferred, selected=True))
+        stamp_junit(path, commit=SHA, gate="G3", quota_snapshot=snapshot if name == "g3.xml" else None)
+    if mode == "stripped":
+        path = reports / "g3.xml"
+        tree = ET.parse(path)
+        properties = tree.getroot().find("properties")
+        removed = [prop for prop in properties if prop.get("name") in {
+            "candidate.live_quota_snapshot", "candidate.live_quota_sha256"}]
+        assert len(removed) == 2
+        for prop in removed:
+            properties.remove(prop)
+        tree.write(path, encoding="utf-8")
+
+    g3_hashes = {name: live_gate.file_digest(reports / name) for name in g3}
+    policy = release_flow.ROOT / RELEASE_POLICY_REL
+    if entrypoint == "resume":
+        evidence = bundle / JSON_NAME
+        files[evidence] = b"{}"
+        checkpoint = bundle / "checkpoint.json"
+        hashes = g3_hashes | {JSON_NAME: live_gate.file_digest(evidence)}
+        live_gate.write_checkpoint(checkpoint, SHA, hashes)
+        if mode == "stripped":
+            with pytest.raises(ValueError, match="exact stage node IDs"):
+                live_gate.checkpoint_evidence(checkpoint, reports, bundle, SHA, VERSION, policy)
+        else:
+            assert live_gate.checkpoint_evidence(checkpoint, reports, bundle, SHA, VERSION, policy) == hashes
+    else:
+        packages = bundle / "packages"
+        wheel = packages / f"peerhub-{VERSION}-py3-none-any.whl"
+        files[wheel] = b"package"
+        g2 = {f"{name}.xml" for name in release_evidence.REPORT_NAMES}
+        g4 = {"g4.xml", *(f"{release_evidence.G4_MATRIX_PREFIX}{os}-py{version}.xml"
+                          for os, version in release_evidence.CELLS)}
+        for name in g2 | g4:
+            path = reports / name
+            junit(path, ["test_passed"])
+            stamp_junit(path, commit=SHA, gate="G2" if name in g2 else "G4",
+                        dist_dir=packages if name in g4 else None)
+        hashes = g3_hashes | {name: live_gate.file_digest(reports / name) for name in g2 | g4}
+        manifest = {"release_ready": True, "commit": SHA, "version": VERSION,
+                    "packages": [{"file": wheel.name, "sha256": live_gate.file_digest(wheel)}],
+                    "deterministic_suite": {"junit_sha256": hashes}}
+        files[bundle / "evidence.json"] = json.dumps(manifest).encode()
+        receipt = {"head": SHA, "version": VERSION, "candidate": {"reports": {name: hashes[name] for name in g2}},
+                   "g3": g3_hashes}
+        receipt_path = bundle / "receipt.json"
+        files[receipt_path] = json.dumps(receipt).encode()
+        files[bundle / "SHA256SUMS"] = "".join(
+            f"{live_gate.file_digest(path)}  {path.relative_to(bundle).as_posix()}\n" for path in files).encode()
+        monkeypatch.setattr(Path, "is_dir", lambda path: path == packages)
+        monkeypatch.setattr(Path, "iterdir", lambda path: iter((wheel,)))
+        monkeypatch.setattr(Path, "rglob", lambda path, pattern: iter(files))
+        monkeypatch.setattr(release_evidence, "source_version", lambda: VERSION)
+        monkeypatch.setattr(release_evidence, "decode_receipt", json.loads)
+        errors = release_evidence.verify_publish_bundle(bundle, commit=SHA, verified_receipt=receipt_path)
+        if mode == "stripped":
+            assert any("g3.xml" in error and "exact stage node IDs" in error for error in errors)
+        else:
+            assert errors == []
+
+
+def test_g3_quota_reader_exception_runs_full_gate(monkeypatch, quota_artifacts):
+    from peerhub.cli import store_select
+
+    out, files, junit = quota_artifacts
+    monkeypatch.setattr(live_gate, "EVIDENCE_DIR", out)
+    monkeypatch.setattr(live_gate, "source_version", lambda _: VERSION)
+
+    def broken_store(*_, **__):
+        raise KeyError("quota mapping unavailable")
+
+    monkeypatch.setattr(store_select, "select_store", broken_store)
+    seen = []
+
+    def fake_pytest(cmd, **kwargs):
+        path = Path(next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--junitxml=")))
+        assert "--deselect" not in cmd
+        seen.append(path.name)
+        junit(path, release_evidence.g3_case_nodes(path.name, set(), selected=True))
+        if path.name == "g3.xml":
+            files[out / JSON_NAME] = b"{}"
+        return 0
+
+    monkeypatch.setattr(live_gate.subprocess, "call", fake_pytest)
+    args = SimpleNamespace(out=out, checkpoint=out / "checkpoint.json", resume=False, only=None,
+                           peer=None, quota_fallback=True)
+    assert live_gate.run_stages(args, SHA) == 0
+    assert seen == list(release_flow.JUNIT_NAMES)
+
+
 def test_release_live_quota_stage_wiring_and_resume(monkeypatch, quota_artifacts, capsys):
     out, files, junit = quota_artifacts
     monkeypatch.setattr(live_gate, "EVIDENCE_DIR", out)
@@ -536,7 +636,7 @@ def test_release_live_quota_stage_wiring_and_resume(monkeypatch, quota_artifacts
     saved["evidence_sha256"][e2e.name] = live_gate.file_digest(e2e)
     live_gate.write_json(checkpoint, saved)
     calls.clear()
-    with pytest.raises(ValueError, match=r"g3-e2e.xml: quota deferral requires exact stage node IDs.*\[cc\]"):
+    with pytest.raises(ValueError, match=r"g3-e2e.xml: G3 requires exact stage node IDs.*\[cc\]"):
         live_gate.run_stages(args, SHA)
     assert calls == []
 
@@ -751,7 +851,10 @@ class Fake:
                 continue
             self.live_stages_run.append(name)
             path = self.evidence / name
-            path.write_bytes(b'<testsuite><testcase name="test_live_case"/></testsuite>')
+            suite = ET.Element("testsuite")
+            for node in sorted(release_evidence.g3_case_nodes(name, set(), selected=True)):
+                add_g3_junit_case(suite, node)
+            ET.ElementTree(suite).write(path, encoding="utf-8")
             stamp_junit(path, commit=self.live_sha, gate="G3", at=NOW)
             hashes[name] = live_gate.file_digest(path)
         if limit and (self.write_json or JSON_NAME in hashes):
