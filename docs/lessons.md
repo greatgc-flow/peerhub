@@ -163,7 +163,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Orchestrator self-check: environment, permissions and token cost of the lead session (`orchestrator-check`)
 
 - Aliases: `lead-check`, `orchestrator-env`, `token-check`
-- Updated: 0.30.5
+- Updated: 0.30.6
 - Keywords: orchestrator, lead, check, environment, settings, token, tokens, context, compact, compaction, output, cap, diff, MCP, skills, permissions, polling, background, brief, session, quota, efficiency
 - Symptom: A lead session spends time and tokens on repeated calls, large context or output, polling, permission prompts or quota surprises.
 - Fix: Run once per lead session and after upgrades. Reduce extra calls first, then context and output. Check managed, user, project, local, launch and environment layers. Treat unresolved layers and keys absent from your version's schema or help as unknown. Leave managed settings to the owner.
@@ -177,6 +177,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - Permissions: peerhub diag permissions checks peers.
   - Briefs: name role, grant, legal tools, symbols and ranges, tests and reply format. For writable asks use one --expect-paths per glob. Choose a class from peerhub ask --help. Keep stdout and stderr apart.
   - Sessions and quota: read peerhub diag --plan before launch. Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
+  - Chain: run peerhub batch run MANIFEST --chain --batch-id ID --max-parallel 1 for dependent read-only tasks. Read the receipt first. Open the stored reply when more evidence is needed. Start writes separately after review.
 - Issue: owner request 2026-12-03; #574
 
 ## Size parallel work: policy, freshness, task fit, then PACE (`parallel-quota`)

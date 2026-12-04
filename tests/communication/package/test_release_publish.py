@@ -828,7 +828,8 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
             ci_platform.verify_reuse(repo="owner/repo", commit=head, base=base, run_id=run_id, attempt=1,
                                      junit_dir=ci_dir, root=REPO)
         else:
-            flow = release_flow.ReleaseFlow("0.30.5", REPO, release_flow.run, lambda _: None)
+            flow = release_flow.ReleaseFlow(ev.source_version(REPO), REPO, release_flow.run, lambda _: None)
+            assert flow.sharded()
             flow.head = head
             flow.state_path = tmp_path / "state.json"
 

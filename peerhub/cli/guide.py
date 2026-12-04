@@ -39,6 +39,7 @@ def render_guide() -> str:
         "Results: Mark a reply when you discard it as unusable. An unused but sound reply is not marked. "
         "OK% (usable%) is an upper bound on usefulness and cannot establish correctness. See `peerhub explain ask-metrics`.",
         "Timeout: --timeout-seconds N. See `peerhub explain ask-timeouts`.",
+        "Lead: Chain read-only tasks; read receipts first. See orchestrator-check.",
         "Uncertain: Stop the stream and see the writes-and-uncertain lesson.",
     ])
 

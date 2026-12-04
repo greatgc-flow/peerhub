@@ -15,8 +15,9 @@ import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, cast
 
@@ -108,7 +109,8 @@ def is_candidate_run(run: dict[str, Any], repo: str, commit: str, *, version: st
     return False
 
 
-def _git(root: Path, *args: str, stdin_text: str | None = None) -> str:
+def _git(root: Path, *args: str, stdin_text: str | None = None,
+         remaining: Callable[[], float | None] | None = None) -> str:
     return subprocess.run(
         ["git", *args],
         cwd=root,
@@ -116,28 +118,30 @@ def _git(root: Path, *args: str, stdin_text: str | None = None) -> str:
         check=True,
         capture_output=True,
         encoding="utf-8",
-        timeout=30,
+        timeout=remaining() if remaining else 30,
     ).stdout
 
 
-def _is_shallow(root: Path) -> bool:
-    return _git(root, "rev-parse", "--is-shallow-repository").strip() != "false"
+def _is_shallow(root: Path, *, remaining: Callable[[], float | None] | None = None) -> bool:
+    return _git(root, "rev-parse", "--is-shallow-repository", remaining=remaining).strip() != "false"
 
 
-def require_on_main(root: Path, head: str) -> None:
+def require_on_main(root: Path, head: str, *, remaining: Callable[[], float | None] | None = None) -> None:
     history_error = "Cannot verify origin/main history. Run git fetch to fetch full history for origin/main."
     try:
-        if _is_shallow(root):
+        if _is_shallow(root, remaining=remaining):
             raise ValueError(history_error)
-        history = _git(root, "rev-list", "--first-parent", f"refs/remotes/origin/{BRANCH}", "--")
+        history = _git(root, "rev-list", "--first-parent", f"refs/remotes/origin/{BRANCH}", "--", remaining=remaining)
     except (OSError, subprocess.SubprocessError) as exc:
+        if remaining is not None and isinstance(exc, subprocess.TimeoutExpired):
+            raise
         raise ValueError(history_error) from exc
     if head not in history.splitlines():
         raise ValueError(f"Candidate {head} is not on the first-parent history of origin/main")
 
 
-def _resolve_commit(root: Path, ref: str) -> str:
-    sha = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+def _resolve_commit(root: Path, ref: str, *, remaining: Callable[[], float | None] | None = None) -> str:
+    sha = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}", remaining=remaining).strip()
     if not SHA_RE.fullmatch(sha):
         raise ValueError(f"Invalid commit {ref!r}")
     return sha
@@ -153,8 +157,8 @@ def _first_parent(root: Path, head: str) -> str:
     return parents[0]
 
 
-def _tree_entries(root: Path, commit: str) -> dict[str, tuple[str, str]]:
-    out = _git(root, "ls-tree", "-r", "-z", "--full-tree", commit)
+def _tree_entries(root: Path, commit: str, *, remaining: Callable[[], float | None] | None = None) -> dict[str, tuple[str, str]]:
+    out = _git(root, "ls-tree", "-r", "-z", "--full-tree", commit, remaining=remaining)
     entries: dict[str, tuple[str, str]] = {}
     for record in out.split("\0"):
         if not record:
@@ -166,18 +170,18 @@ def _tree_entries(root: Path, commit: str) -> dict[str, tuple[str, str]]:
     return entries
 
 
-def _verify_blobs_present(root: Path, oids: Iterable[str]) -> None:
+def _verify_blobs_present(root: Path, oids: Iterable[str], *, remaining: Callable[[], float | None] | None = None) -> None:
     unique = sorted(set(oids))
     if not unique:
         return
-    out = _git(root, "cat-file", "--batch-check", stdin_text="\n".join(unique) + "\n")
+    out = _git(root, "cat-file", "--batch-check", stdin_text="\n".join(unique) + "\n", remaining=remaining)
     for line in out.splitlines():
         if line.endswith(" missing"):
             raise ValueError(f"Missing protected Git blob: {line}")
 
 
-def _load_protected_patterns(root: Path, base: str) -> list[str]:
-    raw = _git(root, "show", f"{base}:{PROTECTED_MANIFEST_REL}")
+def _load_protected_patterns(root: Path, base: str, *, remaining: Callable[[], float | None] | None = None) -> list[str]:
+    raw = _git(root, "show", f"{base}:{PROTECTED_MANIFEST_REL}", remaining=remaining)
     data = json.loads(raw)
     if not isinstance(data, dict) or not isinstance(data.get("protected"), list):
         raise ValueError(f"Invalid protected manifest at {base}:{PROTECTED_MANIFEST_REL}")
@@ -190,18 +194,22 @@ def _is_protected(path: str, patterns: Sequence[str]) -> bool:
     return any(posix.full_match(pat, case_sensitive=False) for pat in patterns)
 
 
-def verify_protected_paths(root: Path, base: str, head: str) -> None:
+def verify_protected_paths(root: Path, base: str, head: str,
+                           *, remaining: Callable[[], float | None] | None = None) -> None:
     """Verify protected control inputs match in path, mode, and blob bytes between base and head."""
     try:
-        if _is_shallow(root):
+        if _is_shallow(root, remaining=remaining):
             raise ValueError("Cannot verify protected paths in a shallow clone")
-        base_sha = _resolve_commit(root, base)
-        head_sha = _resolve_commit(root, head)
-        patterns = _load_protected_patterns(root, base_sha)
-        base_tree = {p: v for p, v in _tree_entries(root, base_sha).items() if _is_protected(p, patterns)}
-        head_tree = {p: v for p, v in _tree_entries(root, head_sha).items() if _is_protected(p, patterns)}
-        _verify_blobs_present(root, [oid for _, oid in (*base_tree.values(), *head_tree.values())])
+        base_sha = _resolve_commit(root, base, remaining=remaining)
+        head_sha = _resolve_commit(root, head, remaining=remaining)
+        patterns = _load_protected_patterns(root, base_sha, remaining=remaining)
+        tree_entries = partial(_tree_entries, remaining=remaining)
+        base_tree = {p: v for p, v in tree_entries(root, base_sha).items() if _is_protected(p, patterns)}
+        head_tree = {p: v for p, v in tree_entries(root, head_sha).items() if _is_protected(p, patterns)}
+        _verify_blobs_present(root, [oid for _, oid in (*base_tree.values(), *head_tree.values())], remaining=remaining)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        if remaining is not None and isinstance(exc, subprocess.TimeoutExpired):
+            raise
         raise ValueError(f"Cannot verify protected paths: {exc}") from exc
     if base_tree != head_tree:
         changed = sorted(set(base_tree) ^ set(head_tree) | {p for p in set(base_tree) & set(head_tree) if base_tree[p] != head_tree[p]})
@@ -217,18 +225,19 @@ def protected_equal(root: Path, base: str, head: str) -> bool:
     return True
 
 
-def verify_frozen_candidate(root: Path, ref: CandidateRef, *, integration_base: str) -> None:
+def verify_frozen_candidate(root: Path, ref: CandidateRef, *, integration_base: str,
+                            remaining: Callable[[], float | None] | None = None) -> None:
     """Verify pre-merge candidate ancestry and protected-control equality against integration_base."""
     if not SHA_RE.fullmatch(integration_base) or not SHA_RE.fullmatch(ref["head"]):
         raise ValueError("Candidate and integration_base must be full Git SHAs")
-    require_on_main(root, integration_base)
-    parents_line = _git(root, "rev-list", "--parents", "-n", "1", ref["head"]).strip().split()
+    require_on_main(root, integration_base, remaining=remaining)
+    parents_line = _git(root, "rev-list", "--parents", "-n", "1", ref["head"], remaining=remaining).strip().split()
     parents = parents_line[1:]
     if len(parents) != 1:
         raise ValueError(f"Candidate {ref['head']} must have a single parent (no merge side parents), got {parents}")
     if parents[0] != integration_base:
         raise ValueError(f"Candidate {ref['head']} parent {parents[0]} does not match integration_base {integration_base}")
-    verify_protected_paths(root, integration_base, ref["head"])
+    verify_protected_paths(root, integration_base, ref["head"], remaining=remaining)
 
 
 def required_jobs(plan: dict[str, Any] | Path) -> set[str]:
@@ -253,14 +262,15 @@ def push_record_artifact_name(commit: str, run_id: int | str, attempt: int | str
     return f"{PUSH_RECORD_ARTIFACT}-{commit}-{run_id}-{attempt}"
 
 
-def fetch_push_record(repo: str, run_id: int, attempt: int, *, commit: str = "") -> dict[str, Any] | None:
+def fetch_push_record(repo: str, run_id: int, attempt: int, *, commit: str = "",
+                      timeout: float | None = 30) -> dict[str, Any] | None:
     """Download the run-bound main push record artifact for a push workflow run."""
     artifact_name = push_record_artifact_name(commit, run_id, attempt) if commit else PUSH_RECORD_ARTIFACT
     with tempfile.TemporaryDirectory() as tmp:
         out_dir = Path(tmp)
         proc = subprocess.run(
             ["gh", "run", "download", str(run_id), "--repo", repo, "--name", artifact_name, "--dir", str(out_dir)],
-            check=False, capture_output=True, encoding="utf-8", timeout=30,
+            check=False, capture_output=True, encoding="utf-8", timeout=timeout,
         )
         if proc.returncode != 0:
             return None

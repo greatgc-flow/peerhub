@@ -140,6 +140,21 @@ def batch_receipt_only_effect(e):
     assert code == 2 and not out and "--receipt-only requires execution" in err
 
 
+def batch_chain_effect(e):
+    from peerhub.extensions.batch import derive_ids
+
+    db = e.fresh()
+    manifest = e.tmp / "chain.json"
+    manifest.write_text(json.dumps({"tasks": [
+        {"task_id": "facts", "peer": "cx", "prompt": "Check facts", "class": "lookup"},
+        {"task_id": "review", "peer": "cx", "prompt": "Review facts", "class": "review", "after": "facts"},
+    ]}), encoding="utf-8")
+    args = ("batch", "run", str(manifest), "--batch-id", "proof", "--max-parallel", "1", "--dry-run")
+    code, out, _ = e.run(db, *args, "--chain")
+    assert code == 0 and derive_ids("proof", "facts", chain=True)[0] in out
+    assert e.run(db, *args)[0] == 1
+
+
 def ask_role_file_effect(e):
     db = e.fresh(False)
     role, task = e.tmp / "role.md", e.tmp / "task.md"
@@ -896,6 +911,7 @@ EFFECT["ask --final-only"] = ask_final_only_effect
 EFFECT["ask --receipt-only"] = ask_receipt_only_effect
 EFFECT["ask --role-file"] = ask_role_file_effect
 EFFECT["batch run --receipt-only"] = batch_receipt_only_effect
+EFFECT["batch run --chain"] = batch_chain_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
 EFFECT["diag --pick"] = diag_pick_effect

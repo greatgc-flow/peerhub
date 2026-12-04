@@ -36,9 +36,6 @@ from tools.release_notes import release_notes
 JUNIT_NAMES = tuple(name for _, _, name in STAGES)
 POLL_SECONDS = 10
 PUSH_DISCOVERY_POLLS = 3
-PUSH_ROUTE_POLL_SECONDS = 60
-PUSH_ROUTE_PROGRESS_SECONDS = 5 * 60
-PUSH_ROUTE_WAIT_SECONDS = 30 * 60
 ACTIVE_CI_STATUSES = {"queued", "in_progress", "requested", "waiting", "pending"}
 LIVE_WAIT_SECONDS = 1
 LIVE_STOP_SECONDS = 30
@@ -250,6 +247,7 @@ class ReleaseFlow:
         self.sleep = sleep
         self.clock = clock
         self.keep_lock = False
+        self.push_deadline: float | None = None
         self.live_process: LiveProcess | None = None  # registered the moment the gate is launched
         self.repo: str
         self.head: str
@@ -263,14 +261,25 @@ class ReleaseFlow:
             raise FlowError(f"{' '.join(result.args)} exited {result.returncode}" + (f": {detail}" if detail else ""))
         return result.stdout
 
+    def push_time_left(self, limit: float | None = None) -> float | None:
+        if self.push_deadline is None:
+            return limit
+        remaining = self.push_deadline - self.clock()
+        if remaining <= 0:
+            raise FlowError("main push wait deadline exceeded")
+        return remaining if limit is None else min(remaining, limit)
+
     def git(self, *args: str) -> str:
-        return self.checked(self.run(["git", *args], cwd=self.root)).decode("utf-8", errors="replace").strip()
+        return self.checked(self.run(["git", *args], cwd=self.root, timeout=self.push_time_left())).decode(
+            "utf-8", errors="replace").strip()
 
     def gh(self, *args: str, cwd: Path | None = None) -> CommandResult:
-        return self.run(["gh", *args, "--repo", f"github.com/{self.repo}"], cwd=cwd or self.root)
+        return self.run(["gh", *args, "--repo", f"github.com/{self.repo}"], cwd=cwd or self.root,
+                        timeout=self.push_time_left())
 
     def api_request(self, path: str, *flags: str) -> CommandResult:
-        return self.run(["gh", "api", "--hostname", "github.com", *flags, path], cwd=self.root, timeout=60)
+        return self.run(["gh", "api", "--hostname", "github.com", *flags, path], cwd=self.root,
+                        timeout=self.push_time_left(60))
 
     def api_bytes(self, endpoint: str, *flags: str) -> bytes:
         return self.checked(self.api_request(f"repos/{self.repo}/{endpoint}", *flags))
@@ -825,9 +834,14 @@ class ReleaseFlow:
             raise FlowError("main candidate reuse failed")
         base = self.first_parent()
         try:
-            record = release_ci.fetch_push_record(self.repo, push_id, attempt, commit=self.head)
+            timeout = {"timeout": self.push_time_left(30)} if self.push_deadline is not None else {}
+            record = release_ci.fetch_push_record(self.repo, push_id, attempt, commit=self.head, **timeout)
             release_ci.verify_push_record(record, repo=self.repo, commit=self.head,
                                           expected_before=base, run_id=push_id, attempt=attempt)
+        except subprocess.TimeoutExpired as exc:
+            if self.push_deadline is not None:
+                raise FlowError("main push wait deadline exceeded") from exc
+            raise FlowError(f"main candidate reuse push record is invalid: {exc}") from exc
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise FlowError(f"main candidate reuse push record is invalid: {exc}") from exc
         assert record is not None  # verify_push_record rejects missing records
@@ -841,53 +855,116 @@ class ReleaseFlow:
             raise FlowError("candidate reuse source attempt is no longer current and green")
         source: release_ci.CandidateRef = {"head": self.head, "run_id": source_id, "attempt": source_attempt,
                                           "path": "pre_merge", "reports": {}}
-        release_ci.verify_frozen_candidate(self.root, source, integration_base=base)
+        if self.push_deadline is None:
+            release_ci.verify_frozen_candidate(self.root, source, integration_base=base)
+        else:
+            release_ci.verify_frozen_candidate(self.root, source, integration_base=base,
+                                               remaining=self.push_time_left)
+            self.push_time_left()
+            try:
+                current = self.ci_run(source_id, event=DISPATCH, branch=None)
+            except FlowError as exc:
+                self.push_time_left()
+                raise FlowError("main push superseded: candidate source identity changed") from exc
+            if (current["run_attempt"] != source_attempt or current["head_branch"] != row["head_branch"]
+                    or current["status"] != "completed" or current["conclusion"] != "success"):
+                raise FlowError("main push superseded: candidate source changed during verification")
         return State(self.head, source_id, initial_ci_attempt=source_attempt,
                      candidate_branch=row["head_branch"], candidate_path="pre_merge")
 
-    def wait_for_push_route(self, run_id: int, run: dict[str, Any]) -> dict[str, Any]:
-        attempt = positive_id(run.get("run_attempt"), "main push attempt")
-        next_progress = self.clock()
-        deadline = next_progress + PUSH_ROUTE_WAIT_SECONDS
-        while run["status"] in ACTIVE_CI_STATUSES:
-            now = self.clock()
-            if now >= deadline:
-                raise FlowError(f"timed out after {PUSH_ROUTE_WAIT_SECONDS // 60} minutes waiting for "
-                                f"main push CI run {run_id} attempt {attempt} ({run['status']})")
-            if now >= next_progress:
-                print(f"Waiting for main push CI run {run_id} attempt {attempt} ({run['status']}).", flush=True)
-                next_progress = now + PUSH_ROUTE_PROGRESS_SECONDS
-            self.sleep(min(PUSH_ROUTE_POLL_SECONDS, deadline - now))
+    def pinned_push(self, run_id: int, attempt: int) -> dict[str, Any]:
+        try:
             run = self.ci_run(run_id, event="push")
-            if run.get("run_attempt") != attempt:
-                raise FlowError(f"main push CI run {run_id} changed attempt while waiting for CI selection")
-        if run["status"] != "completed":
-            raise FlowError(f"main push CI run {run_id} has unknown status {run['status']!r}")
-        if run["conclusion"] != "success":
-            raise FlowError(f"main push CI run {run_id} attempt {attempt} concluded {run['conclusion']}")
+        except FlowError as exc:
+            self.push_time_left()
+            raise FlowError(f"main push superseded: {exc}") from exc
+        if run.get("run_attempt") != attempt:
+            raise FlowError("main push superseded: attempt changed")
         return run
+
+    @staticmethod
+    def require_green_push(run: dict[str, Any]) -> None:
+        if run.get("status") != "completed" or run.get("conclusion") != "success":
+            raise FlowError(f"main push ended without success ({run.get('status')}/{run.get('conclusion')})")
+
+    def select_unchanged_ci(self) -> State:
+        self.push_deadline = self.clock() + POLL_SECONDS * PUSH_DISCOVERY_POLLS
+        try:
+            for poll in range(PUSH_DISCOVERY_POLLS):
+                pushes = self.main_pushes()
+                if pushes:
+                    break
+                if poll + 1 == PUSH_DISCOVERY_POLLS:
+                    raise FlowError("main push missing")
+                self.sleep(self.push_time_left(POLL_SECONDS) or 0)
+            listed = pushes[0]
+            run_id = positive_id(listed.get("id"), "main push run")
+            attempt = positive_id(listed.get("run_attempt"), "main push attempt")
+            run = self.pinned_push(run_id, attempt)
+            if run.get("status") in ACTIVE_CI_STATUSES:
+                print(f"Waiting for main push CI run {run_id} attempt {attempt}.", flush=True)
+            while run.get("status") in ACTIVE_CI_STATUSES:
+                self.sleep(self.push_time_left(POLL_SECONDS) or 0)
+                run = self.pinned_push(run_id, attempt)
+            self.require_green_push(run)
+
+            job_attempts: dict[str, int] = {}
+            jobs = self.jobs(run_id, attempt, attempts=job_attempts)
+            reuse = jobs.get("candidate-reuse")
+            if any(jobs.get(name) != "success" or job_attempts.get(name) != attempt
+                   for name in ("plan", "ci-pass")) or reuse not in {"success", "skipped"}:
+                raise FlowError("main push routing evidence incomplete")
+            if reuse == "success":
+                state = self.adopt_reuse(run, jobs, job_attempts)
+            else:
+                required = self.required_jobs() - {"ci-pass"}
+                skipped = all(jobs.get(name) == "skipped" for name in required)
+                # Ordinary full CI shares shard, serial and inventory jobs and names its merges windows-merge.
+                ordinary = (all(jobs.get(name.replace("candidate-merge (", "windows-merge (")) == "success"
+                                for name in required)
+                            and all(jobs.get(name) in (None, "skipped") for name in required
+                                    if name.startswith("candidate-merge (")))
+                if job_attempts.get("candidate-reuse") != attempt or not (skipped or ordinary):
+                    raise FlowError("main push routing evidence incomplete")
+                state = None
+
+            ref = f"refs/heads/{BRANCH}"
+            if self.git("ls-remote", "origin", ref).split() != [self.head, ref]:
+                raise FlowError("main push superseded: main moved")
+            pushes = self.main_pushes()
+            if not pushes:
+                raise FlowError("main push missing")
+            if (pushes[0].get("id"), pushes[0].get("run_attempt")) != (run_id, attempt):
+                raise FlowError("main push superseded: latest run or attempt changed")
+            self.require_green_push(self.pinned_push(run_id, attempt))
+            self.push_time_left()
+            if state is not None:
+                return state
+            dispatched = self.dispatch()
+            return State(self.head, dispatched, initial_ci_attempt=self.ci_run(dispatched)["run_attempt"])
+        except subprocess.TimeoutExpired as exc:
+            raise FlowError("main push wait deadline exceeded") from exc
+        finally:
+            self.push_deadline = None
 
     def select_ci(self, explicit_run: int | None) -> State:
         if explicit_run is not None:
             return State(self.head, explicit_run, initial_ci_attempt=self.ci_run(explicit_run)["run_attempt"])
         changed = version_changed(f"{self.head}^", self.head, repo=self.root)
-        if not changed and not self.sharded():
-            return State(self.head, self.dispatch())
+        if not changed:
+            return self.select_unchanged_ci() if self.sharded() else State(self.head, self.dispatch())
         for poll in range(PUSH_DISCOVERY_POLLS):
             pushes = self.main_pushes()
             for row in pushes:
                 run_id = row["id"]
                 run = self.ci_run(run_id, event="push")
-                if not changed and self.sharded():
-                    # An unchanged-version push can still be running the reuse verifier.
-                    run = self.wait_for_push_route(run_id, run)
                 attempt = run["run_attempt"]
                 if run["status"] == "completed":
                     job_attempts: dict[str, int] = {}
                     jobs = self.jobs(run_id, attempt, attempts=job_attempts)
                     if jobs.get("candidate-reuse") not in (None, "skipped"):
                         return self.adopt_reuse(run, jobs, job_attempts)
-                    if not changed or not any(
+                    if not any(
                         jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}
                     ):
                         # Only version-changing pushes run the candidate route.
@@ -897,11 +974,10 @@ class ReleaseFlow:
                 break
             if poll + 1 < PUSH_DISCOVERY_POLLS:
                 self.sleep(POLL_SECONDS)
-        if changed and self.sharded():
+        if self.sharded():
             raise FlowError("no exact-SHA main candidate push was found")
         run_id = self.dispatch()
-        attempt = self.ci_run(run_id)["run_attempt"] if self.sharded() else 1
-        return State(self.head, run_id, initial_ci_attempt=attempt)
+        return State(self.head, run_id)
 
     def jobs(self, run_id: int, attempt: int, *, attempts: dict[str, int] | None = None) -> dict[str, str]:
         latest: dict[str, str] = {}

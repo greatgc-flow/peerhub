@@ -10,6 +10,32 @@ peerhub batch run tasks.json --batch-id review-001 --max-parallel n --json
 
 `peerhub batch run --help` includes a JSON example for the manifest path argument.
 
+## Dependent read-only tasks
+
+```powershell
+peerhub batch run MANIFEST --chain --batch-id ID --max-parallel 1
+```
+
+A chain has two to eight `lookup`, `review` or `vote` tasks in manifest order.
+Each task after the first sets `after` to the preceding task's `task_id`. Use
+read-only seats with OS-enforced workspace isolation. `--dry-run` validates
+the chain and displays its derived stream and request IDs without claiming
+the ID or starting a task.
+
+A lookup advances on a clean, attributable reply. A review or vote advances
+on a complete `AGREE` report with clean evidence. Review and vote prompts
+include the required report frame. An objection, incomplete evidence, binding
+drift or cancellation stops execution. Start any writes in a separate ask.
+PeerHub sets `PEERHUB_BATCH_CHAIN_BINDING` internally for each ask worker to
+compare the frozen seat and prompt against its resolved invocation.
+
+Each chain ID is single-use for its store. Under `<store>.chains`, the chain's
+hashed directory holds `claim.json`, one `step-N.json` per attempted task and
+`final.json` after completion. The CLI prints the committed final receipt and
+exits 0 for `completed` or 1 for `blocked`. A reused ID or storage failure
+exits 4. If the process stops before emitting a receipt, inspect the saved
+evidence and use the exact reply locator in the original store.
+
 Use `--receipt-only` to receive status and bounded review reports for up to eight tasks in manifest order. The execution exit code is unchanged and each available reply locator can be [checked against the original store](commands.md#ask). Use this flag on its own during execution.
 
 A manifest row with `prompt_file` can set `role_file`. Both paths are relative to the manifest unless absolute. PeerHub joins the role, the resolved CLI adapter's tools advice and the task before starting any worker. Leave the `TOOLS:` header to PeerHub.

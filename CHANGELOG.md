@@ -8,6 +8,12 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.6] - unreleased
+
+- Bound unchanged-version CI selection to 30 seconds, pin the exact main push and reuse source attempts, and require complete routing evidence before adopting or dispatching candidate CI (#574).
+- Preserve the catalog's known Claude edit-diff override when its setting is demoted to unverified, while rendering only verification guidance (#574).
+- Run single-use read-only batch chains serially with verified seat bindings, durable step gates and one final receipt. Explain receipt-first review in the offline guide and orchestrator lesson (#574).
+
 ## [0.30.5] - 2026-12-03
 
 ### Release path
