@@ -441,16 +441,18 @@ class ReleaseFlow:
 
         base = parent_of(source)
         files = self.cut_files_at(base)
-        expected = preparation_files(files, self.version, match[1])
-        # The squash parent may contain fragments added since the PR was opened.
+        fragments = {path: data for path, data in files.items() if is_fragment_path(path)}
+        # Apply the original fragment set to each parent so later edits and new fragments carry forward.
         for head in dict.fromkeys((source, commit)):
             parent = base if head == source else parent_of(head)
             before = files if parent == base else self.cut_files_at(parent)
             after = tested if head == source else self.cut_files_at(head)
+            cut = {path: before[path] for path in CUT_PATHS}
+            expected = preparation_files(cut | fragments, self.version, match[1])
             changed = self.git("diff", "--no-renames", "--name-only", "-z", parent, head, "--").split("\0")
             updated = {path: data for path, data in (before | expected).items() if data is not None}
             if (not expected or set(changed) - {""} != expected.keys() or after != updated
-                    or any(before.get(path) != files.get(path) for path in expected)):
+                    or any(before.get(path) != data for path, data in fragments.items())):
                 raise FlowError("preparation commit contains conflicting edits")
 
     def prepare_cut(self) -> None:
@@ -703,7 +705,7 @@ class ReleaseFlow:
                 merged_only: bool = False, checked_out: bool = False) -> dict[str, Any]:
         if not checked_out:
             self.checkout()
-        changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        changelog = self.cut_files_at(self.head)["CHANGELOG.md"]
         try:
             unreleased = release_notes(changelog, "Unreleased")
         except ValueError:

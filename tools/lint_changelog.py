@@ -11,7 +11,8 @@ FRAGMENT_DIR = "changelog.d"
 
 
 def is_fragment_path(path: str) -> bool:
-    return path.rpartition("/")[0] == FRAGMENT_DIR and path.endswith(".md")
+    directory, _, name = path.rpartition("/")
+    return directory == FRAGMENT_DIR and len(name) > len(".md") and name.endswith(".md")
 
 
 def fragment_bullets(path: str, text: str) -> str:
@@ -27,8 +28,15 @@ def lint_pending_changelog(root: Path) -> None:
     if (versions[:1] != ["Unreleased"] or versions.count("Unreleased") != 1
             or not re.search(r"^## \[Unreleased\]\n\s*(?=^## \[|\Z)", changelog, re.MULTILINE)):
         raise ValueError(f"CHANGELOG.md needs one empty ## [Unreleased] heading. Add entries under {FRAGMENT_DIR}/")
-    for path in sorted((root / FRAGMENT_DIR).glob("*.md", case_sensitive=True)):
-        fragment_bullets(path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
+    try:
+        entries = sorted((root / FRAGMENT_DIR).iterdir())
+    except FileNotFoundError:
+        return
+    for path in entries:
+        relative = path.relative_to(root).as_posix()
+        if not is_fragment_path(relative) or path.is_symlink() or not path.is_file():
+            raise ValueError(f"{relative} must be a file named {FRAGMENT_DIR}/<short-slug>.md")
+        fragment_bullets(relative, path.read_text(encoding="utf-8"))
 
 
 def get_git_tags(repo_root: Path) -> set[str]:
