@@ -62,6 +62,7 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
                             "state": "UNKNOWN", "reason": "invalid_or_missing_receipt"}}
     def model(value: object) -> str | None:
         return value if isinstance(value, str) and SAFE_MODEL.fullmatch(value) else None
+    from peerhub.extensions.adapters import SPECS
     from peerhub.extensions.session_receipts import AG_CONTEXT_SOURCE, CONTEXT_SOURCE, CONTEXT_TOKENS_MAX, context_estimate
     from peerhub.extensions.usage_normalization import validate_provider_usage
     stored_binding = detail.get("configured_binding")
@@ -84,7 +85,9 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
     eligible = binding_matches and sample_time is not None and sample_time >= 0
     estimated = (eligible and estimate is not None and finite_number(pct, overflow_is_missing=True) == estimate[2]
                  and window_time is not None and window_time >= 0)
-    last_call = (eligible and binding is not None and provider == "ag" and detail.get("source") == AG_CONTEXT_SOURCE
+    spec = SPECS.get(provider)
+    last_call = (eligible and binding is not None and spec is not None and spec.reports_last_call_context
+                 and detail.get("source") == AG_CONTEXT_SOURCE
                  and type(occupancy) is int and 0 <= occupancy <= CONTEXT_TOKENS_MAX
                  and window is None and pct is None and window_at is None)
     valid_context = estimated or last_call

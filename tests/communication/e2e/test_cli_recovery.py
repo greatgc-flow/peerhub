@@ -435,6 +435,7 @@ def _standalone_validation_error_codes() -> set[str]:
             (["stream", "show", "--stream", "absent"], "stream_not_found"),
             (["session", "show", "sess_0000000000000000"], "session_not_found"),
             (["monitor", "open", "000000000000"], "ask_not_found"),
+            (["monitor", "inspect-efficiency", "invalid-ref"], "monitor_efficiency_unavailable"),
             (["diag", "health", "--observation-db", missing], "diag_unavailable"),
         ):
             check(["--db", db, *argv], expected)

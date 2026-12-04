@@ -2,11 +2,12 @@ usage: peerhub monitor [-h] [--interval-seconds INTERVAL] [--cycles CYCLES]
                        [--peers PEERS [PEERS ...]] [--no-probe] [--timeout-seconds TIMEOUT]
                        [--json] [--allow-agy-token-use] [--view {auto,rich,plain}]
                        [--system-dir SYS_DIR] [--group GROUP] [--snapshot] [--compact | --expand]
-                       {open,repair,abandon} ...
+                       {open,inspect-efficiency,repair,abandon} ...
 
 positional arguments:
-  {open,repair,abandon}
+  {open,inspect-efficiency,repair,abandon}
     open                Read the stored prompt for a RUNNING ask ID
+    inspect-efficiency  Read context evidence for an actor shown in --expand
     repair              Release dead asks and rebuild monitor projections from durable evidence
     abandon             Inspect or close a stranded STARTED ask
 

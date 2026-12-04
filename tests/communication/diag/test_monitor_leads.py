@@ -177,6 +177,30 @@ def test_the_read_model_does_not_import_the_lead_reader():
     assert not any("lead_sessions" in (name or "") for name in names)
 
 
+def test_snapshot_and_watch_use_the_same_lead_reader(monkeypatch, capsys):
+    from peerhub.cli import store_select
+    from peerhub.cli.app import main
+    from peerhub.extensions import lead_sessions
+
+    seen: list[Reader] = []
+    marker = [session("from-the-patched-module")]
+    monkeypatch.setattr(store_select, "report_missing_store", lambda *args, **kwargs: False)
+    monkeypatch.setattr(lead_sessions, "lead_dirs", lambda env: [])
+    monkeypatch.setattr(lead_sessions, "read_leads", lambda dirs, **facts: (marker, READ))
+
+    def render(*args: Any, lead_reader: Reader, **kwargs: Any) -> dict[str, Any]:
+        seen.append(lead_reader)
+        assert lead_reader() == (marker, READ)
+        return {"status": "OK", "groups": {"activity": {"status": "OK"}}}
+
+    monkeypatch.setattr(mrm, "render_monitor_frame", render)
+    args = ["--db", "fixture.db", "monitor", "--group", "activity", "--json"]
+    assert main([*args, "--snapshot"]) == 0
+    assert main([*args, "--cycles", "1", "--no-probe"]) == 0
+    assert len(seen) >= 2 and all(item is seen[0] for item in seen)
+    assert capsys.readouterr().err == ""
+
+
 # 13. when the reader runs -------------------------------------------------------------------------------------------
 def test_the_reader_gets_the_facts_and_runs_after_the_read_transaction(db):
     running_ask(db, "s-1", "sess-raw-1")

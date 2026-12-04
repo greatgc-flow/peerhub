@@ -495,6 +495,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         if activity_data is not None:  # only when activity was read, after the read transaction
             monitor_activity.merge_activity_leads(activity_data, lead_reader, now=now, text_on=text_on,
                                                   process_probe=process_probe,
+                                                  context_evidence=human,
                                                   inspect=inspect_leads if scope is not None else None)
             lead_read = activity_data["leads_read"]
             if scope is not None and lead_read is not None and lead_read["state"] == "error" and not inspection["lead"]["actors"]:

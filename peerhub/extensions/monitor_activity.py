@@ -476,11 +476,12 @@ def read_activity_group(conn: sqlite3.Connection, db_path: str, now: float, *, h
 
 def merge_activity_leads(data: dict[str, Any], lead_reader: LeadReader | None, *, now: float, text_on: bool,
                          process_probe: Callable[[int], object] | None,
+                         context_evidence: bool = False,
                          inspect: Callable[[list[dict[str, Any]]], None] | None = None) -> None:
     from peerhub.extensions.adapters.sanitize import env_secrets
     sessions, leads_read = _lead_sessions(lead_reader, now=now, text_on=text_on, secrets=env_secrets(),
                                           created=process_probe or _process_created,
-                                          **({"context_evidence": True} if inspect is not None else {}))
+                                          **({"context_evidence": True} if context_evidence or inspect is not None else {}))
     if inspect is not None:
         inspect(sessions)
     _merge_leads(data, sessions, leads_read)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from functools import lru_cache, partial
+from functools import lru_cache
 from importlib import resources
 import json
 import math
@@ -279,7 +279,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         try:
             with storage_errors():
                 return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
-                                            lead_reader=partial(_lead_reader, context_evidence=not args.json),
+                                            lead_reader=_lead_reader,
                                             efficiency=expand and not args.json)
         except SchemaVersionError:
             return {"schema_version": "2.0", "status": "FAILED", "groups": {},
@@ -497,7 +497,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     try:
         with storage_errors():
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
-                                           lead_reader=partial(_lead_reader, context_evidence=not args.json),
+                                           lead_reader=_lead_reader,
                                            efficiency=expand and not args.json)
     except SchemaVersionError:
         payload = {"schema_version": "2.0", "status": "FAILED", "selected_groups": selected,

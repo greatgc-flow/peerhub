@@ -9,6 +9,7 @@ they do not claim new validation or publication evidence.
 ## [Unreleased]
 
 - Keep quotas at the top of monitor and show lead and session context meters, observed growth, retained turns, and read-only actor detail with `monitor inspect-efficiency` (#557).
+- Preserve the monitor session sample on older stores and use the same lead reader for snapshots and watch (#608).
 
 ## [0.30.5] - 2026-12-03
 

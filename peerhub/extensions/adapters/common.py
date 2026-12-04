@@ -112,6 +112,7 @@ class ProviderSpec:
     resume_flag: str  # token looked up in `--help` output to report CLI-level resume support
     stdin_prompt: bool
     can_resume: bool = False
+    reports_last_call_context: bool = False  # context input telemetry without a model window
     reset_credit_rule: str | None = None  # optional quota capability and its observed rule
     max_prompt_bytes: int = MAX_PROMPT_BYTES  # provider-specific inline limit (argv-borne prompts are far smaller)
     background_cause: str | None = None  # failure-text cause when a stream event requests a background task (#545)
