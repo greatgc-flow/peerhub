@@ -27,7 +27,9 @@ import psutil
 from filelock import FileLock
 
 from tools.ci_platform import verify_required_cases, version_changed
-from tools.live_gate import EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest
+from tools.live_gate import (
+    EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest, quota_notice, read_live_quota,
+)
 from tools import release_ci, release_classify, release_cli_capture, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
 from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, source_binding_errors, source_version
@@ -1075,6 +1077,9 @@ class ReleaseFlow:
             record = self.prepared(allow_g3_only=True)
             proof = record["proof"]
             verify_preparation(proof, self.head, record["base"], proof["cli_approval"], tier=record["tier"], g3=True)
+        snapshot = None if resume and self.live_checkpoint.exists() else read_live_quota(self.root, self.head)
+        if snapshot is not None:
+            quota_notice(snapshot)
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         print(f"Running the live gate (spends provider quota). Log: {self.live_log}", flush=True)
         # Ctrl+C between Popen and the registration would leave the gate running with no owner: hold it until the
@@ -1092,6 +1097,8 @@ class ReleaseFlow:
                 args += ["--out", str(self.evidence_dir)]
             if resume:
                 args.append("--resume")
+            if snapshot is not None:
+                args += ["--quota-snapshot", json.dumps(snapshot, separators=(",", ":"))]
             process = self.run(args, cwd=self.root, log=self.live_log)
             if isinstance(process, subprocess.CompletedProcess):
                 raise TypeError("expected an asynchronous live-gate process")

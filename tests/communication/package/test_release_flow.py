@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,6 +37,90 @@ NAMES = (*release_flow.JUNIT_NAMES, JSON_NAME)
 CELL = next(name for name in sorted(REQUIRED_JOBS) if name.startswith("candidate-shard ("))
 PUBLISH = f"gh release edit {TAG} --draft=false"
 NOTES = b"### Added\n\n- Candidate note.\n"
+
+
+def quota_pool(peer, pool, **overrides):
+    return {"peer": peer, "pool": pool, "effective_left_pct": 0, "left_pct": 0, "stale": False,
+            "age_seconds": 60, "ttl_seconds": 3600, "resets_in_seconds": 900,
+            "health": {"state": "out", "effective_reset_in_seconds": 900}, **overrides}
+
+
+@pytest.mark.parametrize("change", ["fresh", "disabled", "stale", "partial", "unknown", "failed_probe",
+                                     "reset", "normal", "all"])
+def test_release_live_quota_fallback(change, capsys):
+    """R-release-live-quota-fallback."""
+    mapped = {"ag": {"G-7D", "3P-7D"}, "cc": {"C-7D"}, "cx": {"X-7D"}}
+    rows = [quota_pool("ag", "G-7D"), quota_pool("ag", "3P-7D")]
+    if change == "stale":
+        rows[1]["stale"] = True
+    elif change == "partial":
+        rows.pop()
+    elif change == "unknown":
+        rows[1]["left_pct"] = None
+    elif change == "reset":
+        rows[1]["resets_in_seconds"] = 0
+    elif change == "normal":
+        rows[1]["effective_left_pct"] = 2
+    elif change == "disabled":
+        mapped["ag"].add("G-5H")
+        rows.append(quota_pool("ag", "G-5H", action="n/a", health={"state": "n/a"}))
+    elif change == "all":
+        rows.extend([quota_pool("cc", "C-7D"), quota_pool("cx", "X-7D")])
+        with pytest.raises(ValueError, match="at least one provider canary"):
+            live_gate.quota_snapshot(SHA, NOW.timestamp(), mapped, rows)
+        return
+
+    failures = {"ag": 30} if change == "failed_probe" else {"ag": 120}
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), mapped, rows, unscoped_failures=failures)
+    if change not in ("fresh", "disabled"):
+        assert snapshot is None
+        assert live_gate.canary_deselections(snapshot) == []
+        return
+    assert live_gate.canary_deselections(snapshot) == [
+        "--deselect", "tests/communication/live/test_live_canary.py::test_live_ag_001_agy_discovery_and_minimal_canary"]
+    assert snapshot["head"] == SHA
+    assert snapshot["peers"] == {"ag": [
+        {"pool": pool, "effective_left_pct": 0, "observed_at": NOW.timestamp() - 60,
+         "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": NOW.timestamp() + 900}
+        for pool in ("3P-7D", "G-7D")
+    ]}
+    live_gate.quota_notice(snapshot)
+    output = capsys.readouterr().out
+    assert "G3 skipped test_live_ag_001_agy_discovery_and_minimal_canary" in output
+    assert "Rerun this canary after the reset at 2026-11-21T04:20:06.000500+00:00" in output
+
+
+def test_release_live_quota_snapshot_verification(monkeypatch):
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": {"G-7D"}}, [quota_pool("ag", "G-7D")])
+    tree = ET.ElementTree(ET.fromstring('<testsuite><testcase name="test_live_cc_001_passed"/>'
+                                       '<testcase name="test_live_cx_001_passed"/></testsuite>'))
+    report = Path("g3.xml")
+    original_write = ET.ElementTree.write
+    output = BytesIO()
+    monkeypatch.setattr(ET, "parse", lambda path: tree)
+    monkeypatch.setattr(ET.ElementTree, "write", lambda self, path, **kw: original_write(self, output, **kw))
+    stamp_junit(report, commit=SHA, gate="G3", at=NOW, quota_snapshot=snapshot)
+    stamped = ET.fromstring(output.getvalue())
+    tree = ET.ElementTree(stamped)
+    assert release_evidence.live_quota_waivers(report, SHA) == {"LIVE-AG-001"}
+    monkeypatch.setattr(Path, "is_file", lambda path: path == report)
+    policy = release_flow.ROOT / RELEASE_POLICY_REL
+    monkeypatch.setattr(release_evidence, "_now", lambda: NOW)
+    assert release_evidence.source_binding_errors([report], SHA, policy) == []
+    with pytest.raises(ValueError, match="different HEAD"):
+        release_evidence.live_quota_waivers(report, OTHER_SHA)
+    cx = stamped.findall("testcase")[1]
+    stamped.remove(cx)
+    with pytest.raises(ValueError, match="canary coverage"):
+        release_evidence.live_quota_waivers(report, SHA)
+    stamped.append(cx)
+    prop = stamped.find("properties/property[@name='candidate.live_quota_snapshot']")
+    assert prop is not None
+    prop.set("value", prop.attrib["value"].replace("G-7D", "other"))
+    with pytest.raises(ValueError, match="SHA-256"):
+        release_evidence.live_quota_waivers(report, SHA)
+    errors = release_evidence.source_binding_errors([report], SHA, policy)
+    assert len(errors) == 1 and "quota snapshot SHA-256 mismatch" in errors[0]
 
 
 def job(name, conclusion="success"):
@@ -424,6 +509,7 @@ class Fake:
 def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(release_flow, "is_windows", lambda: True)
     monkeypatch.setattr(release_evidence, "_now", lambda: NOW)
+    monkeypatch.setattr(release_flow, "read_live_quota", lambda *_: None)
     (tmp_path / "peerhub").mkdir()
     (tmp_path / "peerhub/_version.py").write_text(f'__version__ = "{VERSION}"\n', encoding="utf-8")
     (tmp_path / "CHANGELOG.md").write_text(f"## [{VERSION}]\n\n" + NOTES.decode(), encoding="utf-8")

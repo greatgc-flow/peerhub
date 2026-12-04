@@ -16,13 +16,19 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 from xml.etree.ElementTree import ParseError
 
-from tools.release_evidence import RELEASE_POLICY_REL, junit_passed, source_binding_errors, source_version
+from tools.release_evidence import (
+    PROVIDER_CANARIES, RELEASE_POLICY_REL, junit_passed, live_quota_waivers, quota_number, source_binding_errors,
+    source_version,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = (("live", "runtime canaries", "g3.xml"), ("slow", "real adapter and quota probes", "g3-slow.xml"),
@@ -31,6 +37,90 @@ STAGE_SELECTIONS = {"live": "live and not slow and not e2e", "slow": "slow and n
 CANARY_STAGE = ("canary", "optional public ask measurements (outside release catalog)", "canary.xml")
 EVIDENCE_DIR = ROOT / ".peerhub" / "work" / "live-gate"  # the canaries write <date>-v<version>.json here (git-ignored)
 PROVIDER_CLIS = ("agy", "claude", "codex")
+CANARY_MODULE = "tests/communication/live/test_live_canary.py"
+
+
+def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
+                   rows: list[dict[str, Any]], *, unscoped_failures: dict[str, float] | None = None) -> dict[str, Any] | None:
+    peers: dict[str, list[dict[str, Any]]] = {}
+    for peer, expected in mapped.items():
+        failure_age = (unscoped_failures or {}).get(peer, float("inf"))
+        observed = [row for row in rows if row["peer"] == peer and row["pool"] in expected]
+        if {row["pool"] for row in observed} != expected or len(observed) != len(expected):
+            continue
+        pools: list[dict[str, Any]] = []
+        for row in sorted(observed, key=lambda row: row["pool"]):
+            try:
+                age = quota_number(row.get("age_seconds"))
+                ttl = quota_number(row.get("ttl_seconds"))
+                if not (0 <= age < ttl and age < failure_age) or row.get("stale") is not False:
+                    break
+                health = row["health"]
+                if health["state"] == "n/a" and row.get("action") == "n/a":
+                    continue  # A current explicit omission or disabled window is outside this account's budget.
+                if (quota_number(row.get("effective_left_pct")) != 0 or row.get("left_pct") is None
+                        or health["state"] not in ("blocked", "out")):
+                    break
+                reset = min(quota_number(row.get("resets_in_seconds")),
+                            quota_number(health.get("effective_reset_in_seconds")))
+                if reset <= 0:
+                    break
+            except (ValueError, OverflowError, KeyError, TypeError):
+                break
+            pools.append({"pool": row["pool"], "effective_left_pct": 0, "observed_at": read_at - age,
+                          "expires_at": read_at - age + ttl, "resets_at": read_at + reset})
+        else:
+            if pools:
+                peers[peer] = pools
+    if peers.keys() == PROVIDER_CANARIES.keys():
+        raise ValueError("G3 requires at least one provider canary, but all provider quotas are exhausted")
+    return {"head": head, "read_at": read_at, "peers": peers} if peers else None
+
+
+def read_live_quota(root: Path, head: str) -> dict[str, Any] | None:
+    from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
+    from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
+    from peerhub.extensions.diag_quota import read_quota_snapshot
+    from peerhub.extensions.diag_read_model import plan_observations, plan_pools, report_number
+    from peerhub.extensions.observation_model import INCONCLUSIVE_QUOTA_STATES
+
+    try:
+        report = read_quota_snapshot(select_store(DEFAULT_DB_PATH, cwd=root).path)
+        if report.status != "OK" or any(section.errors for section in report.sections.values()):
+            return None
+        registry = known_model_pools(root)
+        mapped: dict[str, set[str]] = {}
+        incomplete: set[str] = set()
+        for profile in list_profiles(root, include_pool_source=True, include_meta=True):
+            peer = str(profile["profile"]).partition(".")[0]
+            if peer in PROVIDER_CANARIES:
+                refs, _ = profile_pool_mapping(profile["fields"], registry)
+                if not refs:
+                    incomplete.add(peer)
+                mapped.setdefault(peer, set()).update(ref.rsplit(":", 1)[-1] for ref in refs)
+        rows = [dict(row) for _, row, _ in plan_pools(report, current_only=True)]
+        failures: dict[str, float] = {}
+        for item in plan_observations(report, current_only=True):
+            peer = str(item.get("subject_ref"))
+            if item.get("resource_pool_ref") is None and item.get("state") in INCONCLUSIVE_QUOTA_STATES:
+                age = report_number(item.get("age_seconds"))
+                failures[peer] = min(failures.get(peer, float("inf")), age if age is not None else 0)
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    complete = {peer: pools for peer, pools in mapped.items() if peer not in incomplete}
+    return quota_snapshot(head, report.read_at, complete, rows, unscoped_failures=failures)
+
+
+def canary_deselections(snapshot: dict[str, Any] | None) -> list[str]:
+    return [arg for peer in (snapshot["peers"] if snapshot else ())
+            for arg in ("--deselect", f"{CANARY_MODULE}::{PROVIDER_CANARIES[peer][1]}")]
+
+
+def quota_notice(snapshot: dict[str, Any]) -> None:
+    for peer, pools in snapshot["peers"].items():
+        reset = datetime.fromtimestamp(max(pool["resets_at"] for pool in pools), timezone.utc).isoformat()
+        print(f"G3 skipped {PROVIDER_CANARIES[peer][1]} due to exhausted quota. "
+              f"Rerun this canary after the reset at {reset}.", flush=True)
 
 
 def evidence_json_name(name: str, version: str) -> bool:
@@ -66,13 +156,17 @@ def checkpoint_evidence(checkpoint: Path, out: Path, evidence_dir: Path, commit:
 
 
 def write_checkpoint(checkpoint: Path, commit: str, hashes: dict[str, str]) -> None:
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    write_json(checkpoint, {"head": commit, "evidence_sha256": hashes})
+
+
+def write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
-        with NamedTemporaryFile(dir=checkpoint.parent, delete=False) as stream:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write(json.dumps({"head": commit, "evidence_sha256": hashes}).encode("utf-8"))
-        temporary.replace(checkpoint)
+            stream.write(json.dumps(data).encode("utf-8"))
+        temporary.replace(path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -87,10 +181,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=EVIDENCE_DIR, help="JUnit output directory")
     ap.add_argument("--checkpoint", type=Path, help="record hashes of completed full-gate stages for release_flow")
     ap.add_argument("--resume", action="store_true", help="reuse verified stages from --checkpoint")
+    ap.add_argument("--quota-snapshot", type=json.loads, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.peer and args.only not in ("live", "canary"):
         ap.error("--peer requires --only live or --only canary (partial evidence is not a complete release gate)")
-    if (args.checkpoint and args.only) or (args.resume and not args.checkpoint):
+    if (args.checkpoint and args.only) or ((args.resume or args.quota_snapshot) and not args.checkpoint):
         ap.error("--checkpoint applies to the full gate and --resume requires --checkpoint")
     if os.environ.get("CI"):
         print("refusing to run in CI: the live gate is local-only", file=sys.stderr)
@@ -144,14 +239,19 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
             selection = f"({selection}) and {args.peer}"
         print(f"== {label} (-m {selection})", flush=True)
         junit = args.out / name
+        snapshot = args.quota_snapshot if marker == "live" else None
         code = subprocess.call([sys.executable, "-u", "-m", "pytest", "-q", "-m", selection, f"--junitxml={junit}",
+                                *canary_deselections(snapshot),
                                 "tests/communication/live"], cwd=ROOT, env=env)
         worst = worst or code
         if marker != "canary" and junit.is_file():
-            stamp_junit(junit, commit=commit, gate="G3")
+            quota_metadata = {"quota_snapshot": snapshot} if snapshot is not None else {}
+            stamp_junit(junit, commit=commit, gate="G3", **quota_metadata)
         if code:
             break
         if args.checkpoint:
+            if snapshot is not None:
+                live_quota_waivers(junit, commit)
             if not junit_passed(junit):
                 raise ValueError(f"{name} did not pass all live tests")
             if marker == STAGES[0][0]:
@@ -160,6 +260,14 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
                            and (digest := file_digest(p)) != before_json.get(p.name)}
                 if len(changed) != 1:
                     raise ValueError(f"expected one new or updated <date>-v{version}.json from the live gate")
+                if snapshot is not None:
+                    evidence_name = next(iter(changed))
+                    path = EVIDENCE_DIR / evidence_name
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                    for peer in snapshot["peers"]:
+                        doc["providers"].get(peer, {}).pop("canary", None)
+                    write_json(path, doc)
+                    changed[evidence_name] = file_digest(path)
                 hashes.update(changed)
             hashes[name] = file_digest(junit)
             write_checkpoint(args.checkpoint, commit, hashes)

@@ -1,9 +1,8 @@
 """M1/M2/M3 release evidence bundle (REL-007): commit/version, deterministic suite result, live canaries, package hashes and a
 requirement coverage summary, with SHA-256 checksums over every bundle file.
 
-Fail closed: `release_ready` is true only if EVERY catalog test on a blocking gate (any priority; everything but G6) has a PASSED
-result (failed/error/missing/skipped all block; a skip alone is never a pass).
-EVERY requirement is covered, all live canaries passed, at least one package exists, and every package version equals the source version.
+Fail closed: every blocking catalog test must pass, with a candidate-bound quota exception for an exhausted provider's G3 canary.
+Every requirement must be covered, at least one package must exist, and every package version must equal the source version.
 Soak (G6) is non-blocking and does not affect readiness.
 
 Usage: python -m tools.release_evidence --junit J.xml [--junit ...] --dist DIR --out OUTDIR [--commit SHA]   (exit 1 if not ready)
@@ -13,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -20,6 +20,7 @@ import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from tools.release_ci import CELLS, REPORT_NAMES, REQUIRED_RELEASE_ASSETS, matrix_junit_paths
 from tools.release_receipt import RECEIPT_NAME, decode_receipt
@@ -42,6 +43,18 @@ G4_MATRIX_PREFIX = "g4-matrix-"
 G4_MATRIX_MODULE = "tests.communication.package.test_rel_matrix"
 G4_MATRIX_SMOKES = ("test_rel_010_python_matrix_cell", "test_rel_011_os_matrix_cell_path_and_newline_smoke")
 REQUIRED_BINDING = ("source_revision", "stamped_at", "id", "gate")
+PROVIDER_CANARIES = {
+    "ag": ("LIVE-AG-001", "test_live_ag_001_agy_discovery_and_minimal_canary"),
+    "cc": ("LIVE-CC-001", "test_live_cc_001_claude_discovery_and_minimal_canary"),
+    "cx": ("LIVE-CX-001", "test_live_cx_001_codex_discovery_and_minimal_canary"),
+}
+QUOTA_PROPERTIES = {"live_quota_snapshot", "live_quota_sha256"}
+
+
+def quota_number(value: object) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        raise ValueError("quota snapshot needs finite numeric readings and timestamps")
+    return float(value)
 
 
 def _sha(p: Path) -> str:
@@ -154,7 +167,7 @@ def _now() -> datetime:
 
 
 def stamp_junit(path: Path, *, commit: str, gate: str, repo_root: Path = ROOT, dist_dir: Path | None = None, policy_path: Path | None = None,
-                at: datetime | None = None) -> None:
+                at: datetime | None = None, quota_snapshot: dict[str, Any] | None = None) -> None:
     """Bind a JUnit file to the candidate inputs known where it was produced (<property name="candidate.*">) and record when."""
     if not re.fullmatch(r"G[0-9]", gate):
         raise ValueError(f"gate must look like G0..G9, not {gate!r}")
@@ -165,6 +178,9 @@ def stamp_junit(path: Path, *, commit: str, gate: str, repo_root: Path = ROOT, d
         props["package_sha256"] = ",".join(pkgs)
     fields = candidate_fields(commit=commit, package_sha256=pkgs)
     props["id"] = candidate_id(scoped_fields(fields, dist_dir is not None))
+    if quota_snapshot is not None:
+        snapshot = json.dumps(quota_snapshot, sort_keys=True, separators=(",", ":"))
+        props.update(live_quota_snapshot=snapshot, live_quota_sha256=hashlib.sha256(snapshot.encode()).hexdigest())
     tree = ET.parse(path)
     root = tree.getroot()
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
@@ -192,6 +208,45 @@ def _bound_props(path: Path) -> dict[str, str] | None:
     if not seen or any(x != seen[0] for x in seen):
         return None
     return seen[0]
+
+
+def live_quota_waivers(path: Path, commit: str) -> set[str]:
+    props = _bound_props(path) or {}
+    if not QUOTA_PROPERTIES.intersection(props):
+        return set()
+    snapshot = props.get("live_quota_snapshot", "")
+    if hashlib.sha256(snapshot.encode()).hexdigest() != props.get("live_quota_sha256"):
+        raise ValueError("live quota snapshot SHA-256 mismatch")
+    if path.name != "g3.xml":
+        raise ValueError("live quota snapshot belongs in g3.xml")
+    doc = json.loads(snapshot)
+    if not isinstance(doc, dict) or doc.get("head") != commit or props.get("source_revision") != commit:
+        raise ValueError("live quota snapshot is bound to a different HEAD")
+    peers = doc.get("peers")
+    if not isinstance(peers, dict) or not peers or not peers.keys() < PROVIDER_CANARIES.keys():
+        raise ValueError("live quota snapshot must leave at least one provider canary")
+    read_at = quota_number(doc.get("read_at"))
+    stamped_at = datetime.fromisoformat(props.get("stamped_at", "")).timestamp()
+    if read_at > stamped_at:
+        raise ValueError("live quota snapshot was read after the report was stamped")
+    for pools in peers.values():
+        if not isinstance(pools, list) or not pools:
+            raise ValueError("live quota snapshot needs a nonempty mapped pool list")
+        names: set[str] = set()
+        for pool in pools:
+            if not isinstance(pool, dict) or not isinstance(name := pool.get("pool"), str) or not name or name in names:
+                raise ValueError("live quota snapshot has invalid or duplicate pools")
+            names.add(name)
+            if (quota_number(pool.get("effective_left_pct")) != 0
+                    or not quota_number(pool.get("observed_at")) <= read_at < quota_number(pool.get("expires_at"))
+                    or read_at >= quota_number(pool.get("resets_at"))):
+                raise ValueError("live quota snapshot needs fresh, exhausted pools before reset")
+    waived = {PROVIDER_CANARIES[peer][0] for peer in peers}
+    canaries = [catalog_id for catalog_id, _ in PROVIDER_CANARIES.values()]
+    outcomes = junit_outcomes([path], canaries)
+    if any(outcomes[case] != ("missing" if case in waived else "passed") for case in canaries):
+        raise ValueError("live quota snapshot does not match provider canary coverage")
+    return waived
 
 
 def assess_evidence(junit_paths: list[Path], cand: dict, ttl: int, skew: int, now: datetime) -> list[dict]:
@@ -234,6 +289,12 @@ def assess_evidence(junit_paths: list[Path], cand: dict, ttl: int, skew: int, no
             out.append({"file": p.name, "status": "future", "scope": scope,
                         "reason": f"stamped {int(-age)}s in the future, beyond max_clock_skew_seconds {skew}"})
             continue
+        if QUOTA_PROPERTIES.intersection(props):
+            try:
+                live_quota_waivers(p, cand["source_revision"])
+            except (ValueError, OverflowError) as exc:
+                out.append({"file": p.name, "status": "mismatched", "scope": scope, "reason": str(exc)})
+                continue
         out.append({"file": p.name, "status": "accepted", "scope": scope, "reason": "current and bound to the candidate"})
     return out
 
@@ -308,6 +369,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
     bindings: list[dict] = []
     holds: list[str] = []
     used_junit = [Path(p) for p in junit_paths]
+    deferred: set[str] = set()
     pol: dict = {}
     if candidate:
         pol_path = Path(policy_path) if policy_path else Path(repo_root) / POLICY_REL
@@ -320,6 +382,11 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         holds += [f"{action}: evidence {b['file']} is {b['status']}: {b['reason']}" for b in bindings if b["status"] != "accepted"]
         pkg_junit = [p for p, b in zip(used_junit, bindings) if b["status"] == "accepted" and b["scope"] == "package" and file_gate(p.name) == PACKAGE_GATE]
         live_junit = [p for p, b in zip(used_junit, bindings) if b["status"] == "accepted" and b["scope"] == "source" and file_gate(p.name) == "G3"]
+        for report in live_junit:
+            if report.name == "g3.xml":
+                deferred.update(live_quota_waivers(report, commit))
+        if deferred or workflow_ci_junit is not None:
+            holds.extend(f"HOLD: {p.name} must contain passing tests" for p in live_junit if not junit_passed(p))
         if workflow_ci_junit is not None:
             holds += [f"HOLD: {p.name} must be stamped at {scope} scope"
                       for p, b in zip(used_junit, bindings) if b["status"] == "accepted"
@@ -336,7 +403,6 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         outcomes.update(junit_outcomes(live_junit, live_ids))
         outcomes.update(junit_outcomes(pkg_junit, pkg_ids))
         holds.extend(f"HOLD: {error}" for error in _source_report_errors(ci_reports))
-        holds.extend(f"HOLD: {p.name} must contain passing tests" for p in live_junit if not junit_passed(p))
         holds.extend(f"HOLD: {p.name} must contain both passing G4 matrix smoke tests for its cell"
                      for p in pkg_junit if p.name.startswith(G4_MATRIX_PREFIX) and not _g4_cell_passed(p))
     else:
@@ -344,6 +410,15 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
     if candidate and workflow_ci_junit is None:  # package-gate tests must match the released package digests
         pkg_out = junit_outcomes(pkg_junit, ids, m23_ids)
         outcomes = {i: (pkg_out[i] if gates[i] == PACKAGE_GATE else outcomes[i]) for i in ids}
+        if deferred:
+            outcomes.update(junit_outcomes(live_junit, live_ids))
+    for case in deferred:
+        if outcomes.get(case) == "missing":
+            outcomes[case] = "quota_deferred"
+
+    def satisfied(case: str) -> bool:
+        return outcomes[case] in ("passed", "quota_deferred")
+
     blockers: list[str] = list(holds)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         blockers.append(f"commit is not a full git sha: {commit!r}")
@@ -354,7 +429,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
              "missing": sum(outcomes[i] == "missing" for i in det), "junit_sha256": {Path(p).name: _sha(Path(p)) for p in junit_paths if Path(p).is_file()}}
     live = {i: outcomes[i] for i in live_ids}
     for i, st in live.items():
-        if st != "passed":
+        if not satisfied(i):
             blockers.append(f"live canary {i} is {st}")
     blocking = {i for i in ids if gates[i] != "G6"}
     unverified = {i: outcomes[i] for i in ids if i in blocking and i not in live_ids and outcomes[i] != "passed"}
@@ -363,7 +438,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
     uncovered, uncovered_p0 = [], []
     for r in reqs:
         linked = [t for t in r.get("tests") or [] if t in blocking]
-        if not r.get("tests") or not all(outcomes[t] == "passed" for t in linked):  # no linked tests at all = uncovered, never a crash
+        if not r.get("tests") or not all(satisfied(t) for t in linked):  # no linked tests at all = uncovered, never a crash
             uncovered.append(r["id"])
             if r["priority"] == "P0":
                 uncovered_p0.append(r["id"])
@@ -383,7 +458,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         valid = set(pol["normalized_states"]["valid"])
         for g in [g["id"] for g in json.loads((Path(repo_root) / GATES_REL).read_text(encoding="utf-8"))["gates"] if g.get("blocking")]:
             gids = [i for i in ids if gates[i] == g]
-            if gids and not all(outcomes[i] == "passed" and "PASS" in valid for i in gids):
+            if gids and not all(satisfied(i) and "PASS" in valid for i in gids):
                 blockers.append(f"HOLD: blocking gate {g} has no complete current PASS evidence bound to the candidate (every test of the gate must pass)")
     extra = {"candidate": cand_block, "evidence_bindings": bindings, "hold_reasons": [b for b in blockers if b.startswith(("HOLD", "REVERIFY"))]} if candidate else {}
     return {**extra, "schema_version": 1, "commit": commit, "version": version, "deterministic_suite": suite, "live_canaries": live, "unverified_blocking_tests": unverified,
