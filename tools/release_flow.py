@@ -93,6 +93,34 @@ def _fallback_families(proof: dict[str, Any]) -> set[str]:
     return {n.strip().casefold() for n in names}
 
 
+RELEASE_REVIEW_FAMILIES = frozenset({"claude", "gemini", "openai"})
+
+
+def _check_fallback(proof: dict[str, Any], writer: str, families: set[str], fallback: dict[str, Any] | None,
+                    unavailable: set[str]) -> None:
+    """R-release-review-fallback: a fresh writer-family session stands in for the second review only.
+
+    It needs a cross-family first review, every other eligible family recorded unavailable (and only eligible
+    families), and a session ID that is not one of the writer's sessions.
+    """
+    if fallback is None:
+        if unavailable:
+            raise FlowError("family_fallback is recorded without a fallback review")
+        return
+    cross = families - {writer}
+    missing = RELEASE_REVIEW_FAMILIES - {writer} - cross
+    if not cross:
+        raise FlowError("a fallback review needs a cross-family review first")
+    if not missing or missing != unavailable:
+        raise FlowError("family_fallback must name exactly the eligible families without a review")
+    session = fallback.get("session")
+    writer_sessions = proof.get("writer_sessions")
+    seat = fallback.get("seat")
+    if (not isinstance(seat, str) or not seat.strip() or not isinstance(session, str) or not session.strip()
+            or not isinstance(writer_sessions, list) or not writer_sessions or session in writer_sessions):
+        raise FlowError("a fallback review needs a seat and a fresh session distinct from writer_sessions")
+
+
 def verify_preparation(
     proof: dict[str, Any], head: str, baseline: str, approval: dict[str, Any], *, tier: int, g3: bool = False,
 ) -> None:
@@ -118,26 +146,22 @@ def verify_preparation(
     unavailable = _fallback_families(proof)
     families: set[str] = set()
     scores: list[int] = []
-    fallbacks = 0
+    fallback: dict[str, Any] | None = None
     for review in reviews:
         family = review.get("family", "").strip().casefold()
         score = review.get("score")
         if review.get("fallback") is True:
-            # R-release-review-fallback: a fresh writer-family seat stands in only when every other family is
-            # recorded unavailable; at most one per proof.
-            seat = review.get("seat")
-            fallbacks += 1
-            if family != writer or not unavailable or fallbacks > 1 or not isinstance(seat, str) or not seat.strip():
+            if fallback is not None or family != writer:
                 raise FlowError("invalid writer-family fallback review")
+            fallback = review
         elif family == writer:
             raise FlowError("invalid head-bound independent review or unresolved functional defect")
-        if family in unavailable:
-            raise FlowError("a review comes from a family recorded as unavailable")
         if (review.get("head") != head or not family or family in families
                 or type(score) is not int or not 0 <= score <= 100 or review.get("functional_defects") != []):
             raise FlowError("invalid head-bound independent review or unresolved functional defect")
         families.add(family)
         scores.append(score)
+    _check_fallback(proof, writer, families, fallback, unavailable)
     if g3 and proof.get("g3_opt_in") is not True:
         raise FlowError("G3 requires explicit quota opt-in")
     if not g3 and (len(scores) != 2 or sum(scores) < 160):
