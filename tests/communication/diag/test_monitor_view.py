@@ -457,7 +457,7 @@ def test_plain_ascii_monitor_replaces_middle_dot_cleanly_without_question_marks(
     for line in rendered.splitlines():
         # G/M5: an unknown family is a real fact; the legend explains the `?` cell on purpose.
         if "cx 5h" not in line and line.strip() not in POOL_LEGEND:
-            assert " ? " not in line
+            assert " ? " not in line.replace("ctx ?", "ctx").replace("turns ?", "turns")
 
 
 def test_expand_renders_loaded_detail_rows_and_discloses_sessions_beyond_the_top_three(frame):
@@ -524,10 +524,10 @@ def test_expanded_sessions_show_uses_after_gen_and_compact_view_does_not(frame):
          "configured_binding": {"profile": "cx.standard", "model": "gpt-test", "effort": "medium"}},
     ]
     expanded = render_grouped_frame(frame, view="plain", unicode=False, width=120, expand=True)
-    assert "sess_a | gen 1 | uses 3 | cx.standard" in expanded
-    assert "sess_b | gen 2 | uses ? | cx.standard" in expanded
+    assert "sess_a | ctx ? | gen 1 | turns 3 | cx.standard" in expanded
+    assert "sess_b | ctx ? | gen 2 | turns ? | cx.standard" in expanded
     compact = render_grouped_frame(frame, view="plain", unicode=False, width=120)
-    assert "uses" not in compact
+    assert "turns" not in compact
 
 
 def test_narrow_sessions_drop_trailing_fields_whole_for_every_row(frame):
@@ -538,14 +538,14 @@ def test_narrow_sessions_drop_trailing_fields_whole_for_every_row(frame):
          "configured_binding": {"profile": "cx.standard", "model": "gpt-test", "effort": "medium"}}
         for n in (1, 2)]
     full = render_grouped_frame(frame, view="plain", unicode=False, width=120, expand=True)
-    assert "sess_1 | gen 1 | uses 1 | cx.standard / gpt-test (medium) | resumable" in full
+    assert "sess_1 | ctx ? | gen 1 | turns 1 | cx.standard / gpt-test (medium) | resumable" in full
     assert "Columns omitted" not in full
     narrow = render_grouped_frame(frame, view="plain", unicode=False, width=80, expand=True)
     rows = [line for line in narrow.splitlines() if "sess_" in line]
     assert len(rows) == 2 and "~" not in narrow
-    assert all(line.endswith("cx.standard / gpt-test (medium)") for line in rows)
+    assert all("ctx ? | gen" in line and line.rsplit(" | ", 1)[-1].startswith("turns ") for line in rows)
     assert "resumable" not in narrow.split("SESSIONS [")[1].split("Columns omitted:")[0]
-    assert "Columns omitted: resumable" in narrow
+    assert "Columns omitted: profile resumable" in narrow
 
 
 def test_limited_height_drops_other_groups_before_clipping_quota(frame):

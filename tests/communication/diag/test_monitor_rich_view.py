@@ -428,14 +428,19 @@ def test_the_context_meter_has_five_cells_and_is_defined_for_every_ctx_form(over
     assert f"  {ascii_cell}  " in row_of(rich(payload, unicode=False, color=False), "docs-site")
 
 
-def test_the_meter_goes_before_a_leads_column_drops():
+def test_the_meter_goes_before_a_leads_column_drops(monkeypatch):
     payload = quiet_payload()
     payload["groups"]["activity"]["data"]["leads"] = [
         lead("l" * 14, session=sess(alive=None, active_at=NOW - 720, context_pct=100, title=None))]
     for width in range(100, 30, -1):
         old = row_of(plain(payload, width=width), "l" * 14).split()
         new = row_of(strip(rich(payload, width=width)), "l" * 14).split()
-        assert [cell for cell in new if not re.fullmatch("[■□]+", cell)] == [cell.replace("~", "…") for cell in old], width
+        ascii_cells = [cell.replace("■", "#").replace("□", ".").replace("…", "~") for cell in new]
+        assert ascii_cells == old, width
+        with monkeypatch.context() as control:
+            control.setattr("peerhub.cli.monitor_leads_view._ctx_meter", lambda cell, pct, unicode: cell)
+            unmetered = row_of(plain(payload, width=width), "l" * 14).split()
+        assert [cell for cell in old if cell != "#####"] == unmetered, width
     assert row_of(strip(rich(payload, width=40)), "l" * 14).split() == ["l" * 14, "?busy", "12m", "ctx", "100%!"]
 
 

@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from peerhub.extensions import bridge_registry, delivery_projections
+from peerhub.extensions import bridge_registry, bridge_schema, delivery_projections
 from peerhub.extensions import monitor_read_model as mrm
+from peerhub.extensions.monitor_queries import session_rows
 from peerhub.extensions.session_receipts import CONTEXT_SOURCE
 from tests.communication.diag.test_monitor_activity import (  # noqa: F401
     NOW, caller, claim, db, delivery, frame, iso)
@@ -108,6 +109,33 @@ def test_the_join_does_not_depend_on_the_visible_session_sample(db):
     assert "s-old" not in listed and out["groups"]["sessions"]["data"]["truncated"] is True
     ask = next(a for a in out["groups"]["activity"]["data"]["asks"] if a["name"] == "s-old")
     assert ask["session"] is not None and ask["session"]["generation"] == 1 and ask["session"]["uses"] == 3
+
+
+def test_the_session_sample_reads_legacy_delivery_schema_with_scoped_receipts():
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        for stmt in (*bridge_schema._DDL, *bridge_registry.DDL, *delivery_projections.DDL):  # pyright: ignore[reportPrivateUsage]
+            conn.execute(stmt)
+        conn.execute(
+            "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
+            "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at) "
+            "VALUES ('h','s','cc','cc','ext',1,'fp','{}',1,'ACTIVE',1,1)")
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "VALUES ('d','s','cc','session_telemetry','TERMINAL','{}')")
+        conn.execute("INSERT INTO bridge_session_monitor_stats(session_handle,latest_telemetry_seq,binding_json,counts_complete) "
+                     "VALUES ('h',1,'{}',0)")
+        (row,) = session_rows(conn)
+        assert row["detail"] == "{}" and row["delivery_id"] is None
+        conn.execute("ALTER TABLE bridge_deliveries ADD COLUMN session_handle TEXT")
+        (row,) = session_rows(conn)
+        assert row["detail"] is None and row["delivery_id"] is None
+        conn.execute("INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
+                     "attempt,certainty,claim_generation,session_generation,session_handle) "
+                     "VALUES ('d',1,'s','cc','r',1,1,'NOT_STARTED',1,1,'h')")
+        conn.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id='d'")
+        conn.execute("UPDATE bridge_deliveries SET certainty='TERMINAL' WHERE delivery_id='d'")
+        (row,) = session_rows(conn)
+        assert row["detail"] == "{}" and row["delivery_id"] == "d"
 
 
 def test_the_join_adds_no_select_statement(db):

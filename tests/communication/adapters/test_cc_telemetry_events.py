@@ -163,6 +163,15 @@ def test_the_last_main_chain_message_and_the_exact_model_key_give_the_context():
     assert parse_provider_usage("cc", partial)["context"] == {"tokens": 7, "window": 1_000_000}
 
 
+def test_explicit_zero_context_survives_parser_and_receipt_validation():
+    from peerhub.extensions.session_receipts import _context_fields  # pyright: ignore[reportPrivateUsage]
+
+    usage = dict.fromkeys(("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"), 0)
+    context = parse_provider_usage("cc", _stream(_assistant(usage=usage), _result()))["context"]
+    assert context == {"tokens": 0, "window": 1_000_000}
+    assert _context_fields(context, "cc", 10)["context_pct"] == 0
+
+
 @pytest.mark.parametrize("events", [
     [_assistant(), _result({f"{OPUS}[1m]": {"contextWindow": 1_000_000}})],  # no exact model key
     [_assistant(), _result({OPUS.upper(): {"contextWindow": 1_000_000}})],
@@ -230,7 +239,7 @@ def test_the_receipt_stores_the_context_in_its_existing_fields(tmp_path):
 
 
 @pytest.mark.parametrize(("tokens", "window", "pct"), [(999, 1000, 99), (1000, 1000, 100), (1, 100_000_000, 0), (1387, 1110, None),
-                                                       (1, 100_000_001, None), (0, 1000, None), (-1, 1000, None)])
+                                                       (1, 100_000_001, None), (0, 1000, 0), (-1, 1000, None)])
 def test_the_stored_percentage_floors_and_an_incoherent_reading_is_unknown(tmp_path, tokens: int, window: int, pct: int | None):
     detail, state, _ = _receipt(tmp_path, {**CC_MEASURED, "context": {"tokens": tokens, "window": window}})
     assert state == "MEASURED"
