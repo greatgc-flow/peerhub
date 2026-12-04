@@ -1083,7 +1083,7 @@ def test_stale_release_state_archives_only_without_release(monkeypatch, existing
         flow.save_state.assert_called_once_with(selected)
         flow.publish.assert_called_once_with(selected, authorized=False)
     else:
-        error = (ValueError, "origin/main") if existing == "rewritten" else (release_flow.StaleRelease, "binds")
+        error = (release_flow.FlowError, "not on main; move the state file aside") if existing == "rewritten" else (release_flow.StaleRelease, "binds")
         with pytest.raises(error[0], match=error[1]):
             flow.release_run(authorized=False)
         flow.state_path.rename.assert_not_called()
