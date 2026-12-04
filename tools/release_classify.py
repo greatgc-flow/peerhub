@@ -549,7 +549,8 @@ def _floor(
         return "code", 3, ("classifier or receipt control changed",), False, None
     guarded = bool(_RISK.intersection(labels)) or any(entry.pins or _control(entry.path) for entry in diff)
     if all(not _unsafe_mode(entry) and (_repo_only(entry.path) or entry.path == b"README.md"
-                                      or entry.path.startswith(b"docs/") and entry.path.endswith(b".md"))
+                                      or entry.path.startswith(b"docs/") and entry.path.endswith(b".md")
+                                      and not entry.path.startswith(_PROFILE_DOCS))
            for entry in changed):
         return "repository-only", 0, ("guarded repository change" if guarded else "repository-only paths",), guarded, None
     data = [entry for entry in changed if _profile_path(entry.path)]

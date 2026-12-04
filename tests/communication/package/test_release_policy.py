@@ -63,6 +63,7 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     assert policy.floor_tier([edit("tools/release_classify.py", b"a", b"b")], []) == 3
     assert policy.floor_tier([replace(display, new_mode="100755")], []) == 3
     assert policy.floor_tier([edit("docs/commands.md", b"a", b"b")], []) == 0
+    assert policy.floor_tier([edit("docs/model-profiles/live-check-x.md", b"a", b"b")], []) != 0
     version = edit("peerhub/_version.py", b'__version__ = "0.30.4"\n', b'__version__ = "0.30.5"\n')
     assert policy.floor_tier([version], []) == 0
     assert policy.floor_tier([replace(version, new_mode="100755")], []) == 3
