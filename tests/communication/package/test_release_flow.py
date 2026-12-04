@@ -279,33 +279,29 @@ def test_cli_capture_is_host_independent(monkeypatch, tmp_path):
     assert json.loads(first["monitor-json"])["store_selection"]["path"].startswith("<fixture>/")
 
 
-def test_prepare_rejects_unassigned_changelog_changes(tmp_path, monkeypatch):
-    flow = release_flow.ReleaseFlow(VERSION, tmp_path, Fake(tmp_path), lambda _: None)
-    changelog = tmp_path / "CHANGELOG.md"
-    changelog.write_text(f"## [Unreleased]\n\n### Fixes\n\n- Unassigned change.\n\n"
-                         f"## [{VERSION}] - 2026-12-03\n\n- Release notes.\n", encoding="utf-8")
+def test_prepare_rejects_unassigned_changelog_changes(monkeypatch):
+    root = Path(".")
+    flow = release_flow.ReleaseFlow(VERSION, root, Fake(root), lambda _: None)
+    changelog = (f"## [Unreleased]\n\n### Fixes\n\n- Unassigned change.\n\n"
+                 f"## [{VERSION}] - 2026-12-03\n\n- Release notes.\n")
+    flow.head = SHA
+    monkeypatch.setattr(flow, "cut_files_at", lambda _: {"CHANGELOG.md": changelog})
     monkeypatch.setattr(flow, "checkout", lambda: None)
     monkeypatch.setattr(flow, "pr", lambda number: pytest.fail("unassigned change reached PR verification"))
     with pytest.raises(release_flow.FlowError, match="Unreleased"):
         flow.prepare({}, 1)
 
 
-def released_changelog_root(root: Path) -> Path:
-    """A root whose changelog has no Unreleased entries, independent of the live CHANGELOG.md."""
-    (root / "CHANGELOG.md").write_text(f"## [Unreleased]\n\n## [{VERSION}] - 2026-12-03\n\n- Release notes.\n",
-                                       encoding="utf-8")
-    return root
-
-
-def test_prepare_reruns_on_merged_sha(monkeypatch, tmp_path):
+def test_prepare_reruns_on_merged_sha(monkeypatch):
     proof = prepared_proof()
     with pytest.raises(release_flow.FlowError, match="head"):
         release_flow.verify_preparation(proof, OTHER_SHA)
     merged = prepared_proof(OTHER_SHA)
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
-    flow.root = released_changelog_root(tmp_path)
     flow.head = OTHER_SHA
-    monkeypatch.setattr(release_flow, "release_notes", lambda *_: "")
+    monkeypatch.setattr(flow, "cut_files_at", lambda _: {
+        "CHANGELOG.md": f"## [Unreleased]\n\n## [{VERSION}] - 2026-12-03\n\n- Release notes.\n",
+    })
     monkeypatch.setattr(flow, "checkout", lambda: None)
     monkeypatch.setattr(flow, "check_checkout", lambda: None)
     monkeypatch.setattr(flow, "pr", lambda number: {"number": number, "merged": True, "merge_commit_sha": OTHER_SHA,
@@ -840,19 +836,164 @@ def test_release_preparation_folds_notes_once_and_rejects_conflicting_versions()
     paths = {
         "peerhub/_version.py": '__version__ = "1.2.3"\n',
         "docs/STATUS.md": "## Current source: v1.2.3\n\nHistorical v1.2.3.\n",
-        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n- Next.\n\n## [1.2.3] - 2026-12-01\n\n- Old.\n",
+        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-12-01\n\n- Old.\n",
+        "changelog.d/z-last.md": "- Last.\n",
+        "changelog.d/a-first.md": "- First.\n- Second.\n",
     }
     changes = release_flow.preparation_files(paths, "1.2.4", "2026-12-05")
     assert changes == {
         "peerhub/_version.py": '__version__ = "1.2.4"\n',
         "docs/STATUS.md": "## Current source: v1.2.4\n\nHistorical v1.2.3.\n",
-        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.2.4] - 2026-12-05\n\n- Next.\n\n"
+        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.2.4] - 2026-12-05\n\n- First.\n- Second.\n- Last.\n\n"
                         "## [1.2.3] - 2026-12-01\n\n- Old.\n",
+        "changelog.d/a-first.md": None,
+        "changelog.d/z-last.md": None,
     }
-    assert release_flow.preparation_files(changes, "1.2.4", "2026-12-06") == {}
+    prepared = {path: data for path, data in changes.items() if data is not None}
+    assert release_flow.preparation_files(prepared, "1.2.4", "2026-12-06") == {}
+    assert release_flow.preparation_files({**prepared, "changelog.d/next.md": "- Later.\n"},
+                                          "1.2.4", "2026-12-06") == {}
     with pytest.raises(release_flow.FlowError, match="conflicting"):
-        release_flow.preparation_files({**changes, "docs/STATUS.md": "## Current source: v1.2.5\n"},
+        release_flow.preparation_files({**prepared, "docs/STATUS.md": "## Current source: v1.2.5\n"},
                                        "1.2.4", "2026-12-05")
+    with pytest.raises(release_flow.FlowError, match="a-first.md"):
+        release_flow.preparation_files({**paths, "changelog.d/a-first.md": "## Not a bullet\n"},
+                                       "1.2.4", "2026-12-05")
+
+
+def test_merged_cut_keeps_fragments_added_after_preparation(monkeypatch):
+    flow = release_flow.ReleaseFlow("1.2.4", Path("."), Fake(Path(".")), lambda _: None)
+    original = {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n- Old.\n",
+        "changelog.d/cut.md": "- Included.\n",
+    }
+    prepared = {
+        "peerhub/_version.py": '__version__ = "1.2.4"\n',
+        "docs/STATUS.md": "## Current source: v1.2.4\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.4] - 2026-12-05\n\n- Included.\n\n## [1.2.3]\n\n- Old.\n",
+    }
+    later = {"changelog.d/later.md": "- Next release.\n"}
+    changes_on_main = {"docs/STATUS.md": "\nStatus updated on main.\n", "CHANGELOG.md": "- Prior release correction.\n"}
+    main = original | later | {path: original[path] + extra for path, extra in changes_on_main.items()}
+    merged = prepared | later | {path: prepared[path] + extra for path, extra in changes_on_main.items()}
+    trees = {"base": original, "pr": prepared, "main": main, "merged": merged}
+    monkeypatch.setattr(flow, "cut_files_at", trees.__getitem__)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *_: None)
+
+    def git(*args):
+        if args[0] == "rev-list":
+            commit = args[-1]
+            return f"{commit} " + {"pr": "base", "merged": "main"}[commit]
+        assert args[:4] == ("diff", "--no-renames", "--name-only", "-z")
+        before, after = (trees[ref] for ref in args[4:6])
+        return "\0".join(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+    monkeypatch.setattr(flow, "git", git)
+    flow.verify_cut_commit("merged", source="pr")
+    del trees["merged"]["changelog.d/later.md"]
+    with pytest.raises(release_flow.FlowError, match="conflicting edits"):
+        flow.verify_cut_commit("merged", source="pr")
+
+
+def test_cut_files_at_reads_git_tree_with_or_without_fragments(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, check=True, timeout=30).stdout
+
+    git("init", "--quiet")
+    files = {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n- Old.\n",
+    }
+
+    def commit(contents):
+        for name, text in contents.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+        git("add", "--", *contents)
+        git("-c", "user.name=Release Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "-m", "Test tree")
+        return git("rev-parse", "HEAD").decode().strip()
+
+    base = commit(files)
+    # Non-ASCII names require the NUL-delimited output to avoid Git path quoting.
+    fragments = {"changelog.d/café.md": "- First.\n", "changelog.d/next.md": "- Second.\n"}
+    head = commit(fragments)
+    flow = release_flow.ReleaseFlow("1.2.4", tmp_path, release_flow.run, lambda _: None)
+    assert flow.cut_files_at(base) == files
+    assert flow.cut_files_at(head) == files | fragments
+
+
+def test_update_to_prepared_cut_fetches_the_original_pr_head(monkeypatch):
+    root = Path(".")
+    flow = release_flow.ReleaseFlow(VERSION, root, Fake(root), lambda _: None)
+    calls = []
+    monkeypatch.setattr(flow, "check_checkout", lambda: None)
+    monkeypatch.setattr(flow, "fetch_main", lambda: None)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *_: None)
+    monkeypatch.setattr(flow, "git", lambda *args: calls.append(args))
+    monkeypatch.setattr(flow, "verify_cut_commit", lambda commit, *, source: calls.append(("verify", commit, source)))
+
+    flow.update_to_prepared_cut({"number": 9, "merge_commit_sha": SHA, "head": {"sha": OTHER_SHA}})
+
+    assert calls == [
+        ("fetch", "--no-tags", "origin", "refs/pull/9/head"),
+        ("verify", SHA, OTHER_SHA),
+        ("merge", "--ff-only", SHA),
+    ]
+
+
+def test_release_checkout_requires_preparation_when_only_fragments_are_pending(monkeypatch):
+    root = Path(".")
+    flow = release_flow.ReleaseFlow("1.2.4", root, Fake(root), lambda _: None)
+    monkeypatch.setattr(flow, "fetch_main", lambda: None)
+    monkeypatch.setattr(flow, "check_checkout", lambda: None)
+    answers = {("rev-parse", "HEAD"): SHA, ("remote", "get-url", "origin"): f"https://github.com/{REPO}.git"}
+    monkeypatch.setattr(flow, "git", lambda *args: answers[args])
+    monkeypatch.setattr(flow, "cut_files_at", lambda _: {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n- Old.\n",
+        "changelog.d/pending.md": "- Pending.\n",
+    })
+
+    with pytest.raises(release_flow.UnpreparedCut, match="needs a release preparation PR"):
+        flow.checkout()
+
+
+def test_prepare_cut_deletes_fragments_in_the_release_tree(monkeypatch):
+    flow = release_flow.ReleaseFlow("1.2.4", Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    monkeypatch.setattr(flow, "release_state", lambda: (None, None))
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    monkeypatch.setattr(flow, "api", lambda _: [])
+    monkeypatch.setattr(flow, "check_main", lambda: None)
+    monkeypatch.setattr(flow, "classify_head", lambda *_: {})
+    monkeypatch.setattr(flow, "git", lambda *_: "base-tree")
+    monkeypatch.setattr(flow, "cut_files_at", lambda _: {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n",
+        "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n- Old.\n",
+        "changelog.d/cut.md": "- Included.\n",
+    })
+    pr = {"number": 9, "head": {"sha": OTHER_SHA}, "merged": True}
+    monkeypatch.setattr(flow, "pr", lambda _: pr)
+    monkeypatch.setattr(flow, "update_to_prepared_cut", lambda _: None)
+    requests = {}
+
+    def post(endpoint, payload):
+        requests[endpoint] = payload
+        return {"sha": OTHER_SHA} if endpoint.startswith("git/") else pr
+
+    monkeypatch.setattr(flow, "post_json", post)
+    flow.prepare_cut()
+    entries = {entry["path"]: entry for entry in requests["git/trees"]["tree"]}
+    assert entries["changelog.d/cut.md"] == {"path": "changelog.d/cut.md", "type": "blob", "mode": "100644", "sha": None}
+    assert "- Included.\n" in entries["CHANGELOG.md"]["content"]
+    assert set(requests) == {"git/trees", "git/commits", "git/refs", "pulls"}
 
 
 def test_release_preparation_reuses_the_open_pr_after_interrupting(monkeypatch):

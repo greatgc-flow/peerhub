@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from peerhub import __version__
 from peerhub.cli.app import build_parser, main
 from peerhub.cli.lessons import lesson_by_id, load_lessons
 from peerhub.cli.guide import GUIDE_MAX_BYTES
@@ -270,7 +269,7 @@ def test_0_25_0_changelog_names_each_m1_change():
     for needle in ("`peerhub guide`", "1600 bytes", "--max-parallel 3", "VERDICT / BLOCKERS / NITS", "`alias_of`",
                    "`effort_override`", "`suggest`", "`measurement`", "`cx.deepthink`", "unmeasured", "0.25.0 plan"):
         assert needle in flat, needle
-    assert "## [Unreleased]" in changelog or f"## [{__version__}]" in changelog
+    assert release_notes(changelog, "Unreleased") == "\n"
     assert "\r" not in changed
 
 

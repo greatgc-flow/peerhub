@@ -28,6 +28,7 @@ from filelock import FileLock
 
 from tools.ci_platform import verify_required_cases, version_changed
 from tools import release_ci, release_classify, release_receipt
+from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
 from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, parse_source_version, source_version
 from tools.release_notes import release_notes
@@ -90,7 +91,7 @@ class UnpreparedCut(FlowError):
     pass
 
 
-def preparation_files(files: dict[str, str], version: str, date: str) -> dict[str, str]:
+def preparation_files(files: dict[str, str], version: str, date: str) -> dict[str, str | None]:
     version_path, status_path, changelog_path = CUT_PATHS
     current = parse_source_version(files[version_path])
     if tuple(map(int, current.split("."))) > tuple(map(int, version.split("."))):
@@ -106,6 +107,14 @@ def preparation_files(files: dict[str, str], version: str, date: str) -> dict[st
             or versions.count(version) > 1 or (version in versions and versions[1] != version)):
         raise FlowError(f"conflicting CHANGELOG sections for v{version}")
     unreleased = changelog[sections[0].end():sections[1].start() if len(sections) > 1 else len(changelog)].strip()
+    fragments = []
+    if version not in versions:
+        fragments = sorted(path for path in files if is_fragment_path(path))
+        try:
+            bullets = "\n".join(fragment_bullets(path, files[path]) for path in fragments)
+        except ValueError as exc:
+            raise FlowError(str(exc)) from exc
+        unreleased = "\n\n".join(part for part in (unreleased, bullets) if part)
     if version in versions:
         if unreleased:
             start = sections[1].end()
@@ -131,7 +140,7 @@ def preparation_files(files: dict[str, str], version: str, date: str) -> dict[st
     status = re.sub(r"^## Current source: v[0-9.]+$", f"## Current source: v{version}",
                     status, count=1, flags=re.MULTILINE)
     updated = {version_path: version_text, status_path: status, changelog_path: changelog}
-    return {path: data for path, data in updated.items() if data != files[path]}
+    return {path: data for path, data in updated.items() if data != files[path]} | dict.fromkeys(fragments)
 
 
 def sha256(raw: bytes) -> str:
@@ -396,14 +405,16 @@ class ReleaseFlow:
         if not match:
             raise FlowError("origin must point to a GitHub repository")
         self.repo = match[1]
-        files = {path: (self.root / path).read_text(encoding="utf-8") for path in CUT_PATHS}
+        files = self.cut_files_at(self.head)
         if preparation_files(files, self.version, datetime.now(timezone.utc).date().isoformat()):
             raise UnpreparedCut(f"v{self.version} needs a release preparation PR")
         self._sharded = (self.root / release_ci.SHARD_PLAN_REL).is_file()
 
     def cut_files_at(self, commit: str) -> dict[str, str]:
+        names = self.git("ls-tree", "--name-only", "-z", commit, "--", f"{FRAGMENT_DIR}/").split("\0")
+        fragments = [path for path in names if is_fragment_path(path)]
         return {path: self.checked(self.run(["git", "show", f"{commit}:{path}"], cwd=self.root)).decode("utf-8")
-                for path in CUT_PATHS}
+                for path in (*CUT_PATHS, *fragments)}
 
     def post_json(self, endpoint: str, payload: dict[str, Any]) -> Any:
         path = self.state_path.parent / f"release-request-{uuid4().hex}.json"
@@ -413,22 +424,36 @@ class ReleaseFlow:
         finally:
             path.unlink(missing_ok=True)
 
-    def verify_cut_commit(self, commit: str) -> None:
-        tested = self.cut_files_at(commit)
+    def verify_cut_commit(self, commit: str, *, source: str | None = None) -> None:
+        source = source or commit
+        tested = self.cut_files_at(source)
         match = re.search(rf"^## \[{re.escape(self.version)}\] - (\d{{4}}-\d{{2}}-\d{{2}})$",
                           tested["CHANGELOG.md"], re.MULTILINE)
         if not match:
             raise FlowError("preparation commit has no dated release section")
-        parents = self.git("rev-list", "--parents", "-n", "1", commit).split()
-        if len(parents) != 2 or parents[0] != commit:
-            raise FlowError("preparation must contain a single release commit")
-        base = parents[1]
-        release_ci.require_on_main(self.root, base)
+
+        def parent_of(head: str) -> str:
+            parents = self.git("rev-list", "--parents", "-n", "1", head).split()
+            if len(parents) != 2 or parents[0] != head:
+                raise FlowError("preparation must contain a single release commit")
+            release_ci.require_on_main(self.root, parents[1])
+            return parents[1]
+
+        base = parent_of(source)
         files = self.cut_files_at(base)
-        expected = preparation_files(files, self.version, match[1])
-        changed = self.git("diff", "--no-renames", "--name-only", base, commit, "--").splitlines()
-        if not expected or set(changed) != expected.keys() or tested != files | expected:
-            raise FlowError("preparation commit contains conflicting edits")
+        fragments = {path: data for path, data in files.items() if is_fragment_path(path)}
+        # Apply the original fragment set to each parent so later edits and new fragments carry forward.
+        for head in dict.fromkeys((source, commit)):
+            parent = base if head == source else parent_of(head)
+            before = files if parent == base else self.cut_files_at(parent)
+            after = tested if head == source else self.cut_files_at(head)
+            cut = {path: before[path] for path in CUT_PATHS}
+            expected = preparation_files(cut | fragments, self.version, match[1])
+            changed = self.git("diff", "--no-renames", "--name-only", "-z", parent, head, "--").split("\0")
+            updated = {path: data for path, data in (before | expected).items() if data is not None}
+            if (not expected or set(changed) - {""} != expected.keys() or after != updated
+                    or any(before.get(path) != data for path, data in fragments.items())):
+                raise FlowError("preparation commit contains conflicting edits")
 
     def prepare_cut(self) -> None:
         state, release = self.release_state()
@@ -468,7 +493,8 @@ class ReleaseFlow:
                 raise FlowError("release preparation produced no changes")
             tree = self.post_json("git/trees", {
                 "base_tree": self.git("rev-parse", f"{base}^{{tree}}"),
-                "tree": [{"path": path, "content": data, "type": "blob", "mode": "100644"}
+                "tree": [{"path": path, "type": "blob", "mode": "100644",
+                          **({"sha": None} if data is None else {"content": data})}
                          for path, data in changes.items()],
             })
             commit = self.post_json("git/commits", {"message": title, "tree": tree["sha"], "parents": [base]})
@@ -501,7 +527,13 @@ class ReleaseFlow:
         self.check_checkout()
         self.fetch_main()
         release_ci.require_on_main(self.root, merged)
-        self.verify_cut_commit(merged)
+        source = pr["head"]["sha"]
+        if not release_receipt.is_commit_sha(source):
+            raise FlowError("preparation PR has no source commit")
+        if source != merged:
+            number = positive_id(pr["number"], "preparation PR")
+            self.git("fetch", "--no-tags", "origin", f"refs/pull/{number}/head")
+        self.verify_cut_commit(merged, source=source)
         self.git("merge", "--ff-only", merged)
 
     def intake(self) -> dict[str, Any]:
@@ -673,7 +705,7 @@ class ReleaseFlow:
                 merged_only: bool = False, checked_out: bool = False) -> dict[str, Any]:
         if not checked_out:
             self.checkout()
-        changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        changelog = self.cut_files_at(self.head)["CHANGELOG.md"]
         try:
             unreleased = release_notes(changelog, "Unreleased")
         except ValueError:

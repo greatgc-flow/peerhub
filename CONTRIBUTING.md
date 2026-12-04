@@ -105,6 +105,7 @@ Finish related changes and tests locally, then open one focused PR. Repeat the
 closing keyword for each issue the PR resolves. When deferring a proposal,
 record the reason and the condition that would reopen it on its issue.
 Follow the [PR gates](#releasing). For security vulnerabilities, see [SECURITY.md](SECURITY.md).
+Record user-facing changes in one new `changelog.d/<short-slug>.md` file per PR, using `- ` bullet lines.
 
 ## Knowledge placement
 
@@ -199,7 +200,7 @@ hotfix is needed.
    main push blocks release.
 2. **Prepare the cut.** From clean `main`, run
    `python -m tools.release_flow run --version X.Y.Z`. It sets the package
-   version and STATUS heading and folds Unreleased in a protected release PR
+   version and STATUS heading, then folds `changelog.d/*.md` into the version section and deletes them in a protected release PR
    when preparation is needed. The release-notes tests read the package version.
 3. **Verify the release.** The command waits for green exact-SHA main CI,
    checks the CLI snapshot (a passing

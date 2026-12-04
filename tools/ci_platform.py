@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from tools import release_ci
+from tools.lint_changelog import is_fragment_path
 
 MAIN_REF = "refs/heads/main"
 SHARD_LANES = ("candidate-shard", "candidate-serial", "candidate-merge", "candidate-inventory")
@@ -109,7 +110,7 @@ def prose_suite(paths: set[str]) -> str:
         lowered = path.lower()
         if lowered in {"docs/requirements.md", "docs/lessons.md"} or lowered.startswith("docs/model-profiles/"):
             return False
-        if lowered in {"readme.md", "contributing.md", "changelog.md", "now.md"}:
+        if lowered in {"readme.md", "contributing.md", "changelog.md", "now.md"} or is_fragment_path(path):
             return True
         return lowered.startswith("docs/") and lowered.endswith(".md") and not any(
             part in {"m1_spec", "m1_impl", "schemas", "generated"}
