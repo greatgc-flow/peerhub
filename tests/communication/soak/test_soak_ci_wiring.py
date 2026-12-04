@@ -30,6 +30,7 @@ def test_soak_workflow_is_scheduled_non_blocking_and_uploads_evidence():
 def test_soak_is_g6_non_blocking_and_publish_does_not_depend_on_it():
     gates = {g["id"]: g for g in json.loads((REPO / "docs/m1_spec/08_LIFECYCLE/release-gates.json").read_text(encoding="utf-8"))["gates"]}
     assert gates["G6"]["blocking"] is False and gates["G6"]["on_fail"] == "OBSERVE" and gates["G6"]["phase"] == "soak"
+    assert gates["G3"]["blocking"] is False and gates["G3"]["on_fail"] == "OBSERVE" and gates["G3"]["phase"] == "live"
     # positive control: a blocking gate is recognised as blocking by the same check
     assert gates["G2"]["blocking"] is True
     assert "soak" not in (WF / "publish.yml").read_text(encoding="utf-8").lower()

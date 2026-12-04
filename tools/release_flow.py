@@ -78,6 +78,10 @@ class StaleRelease(FlowError):
     pass
 
 
+class ReleaseNotFound(FlowError):
+    pass
+
+
 class StalePreparationCI(FlowError):
     pass
 
@@ -348,7 +352,7 @@ class ReleaseFlow:
                 return release
             if poll + 1 < DRAFT_READ_POLLS:
                 self.sleep(DRAFT_READ_SECONDS)
-        raise FlowError(f"draft verification failed: release ID {release_id} for {self.tag} is not readable")
+        raise ReleaseNotFound(f"draft verification failed: release ID {release_id} for {self.tag} is not readable")
 
     def release(self, release_id: int | None = None) -> dict[str, Any] | None:
         pages = self.api("releases", "--paginate", "--slurp")
@@ -427,7 +431,8 @@ class ReleaseFlow:
             raise FlowError("preparation commit contains conflicting edits")
 
     def prepare_cut(self) -> None:
-        if self.state_path.is_file() or self.release() is not None:
+        state, release = self.release_state()
+        if state is not None or release is not None:
             raise FlowError("release preparation conflicts with existing release state or a GitHub release")
         self.check_remote_tag()
         branch = f"rel/{self.version}-prepare"
@@ -1218,10 +1223,12 @@ class ReleaseFlow:
             except ValueError as exc:
                 raise FlowError(f"{path.name}: {exc}") from exc
 
-    def resume_state(self) -> State:
+    def resume_state(self, *, allow_stale: bool = False) -> State:
         stored = json.loads(self.state_path.read_bytes())
         state = State(**{name: stored[name] for name in State.__dataclass_fields__ if name in stored})
-        if state.head != self.head:
+        if not release_receipt.is_commit_sha(state.head):
+            raise FlowError(f"state HEAD is invalid: {state.head!r}")
+        if state.head != self.head and not allow_stale:
             raise StaleRelease(f"state {self.state_path} binds {state.head}; checkout HEAD is {self.head}")
         if type(state.ci_run_id) is not int or state.ci_run_id < 1:
             raise FlowError(f"state CI run ID is invalid: {state.ci_run_id!r}")
@@ -1230,6 +1237,34 @@ class ReleaseFlow:
         if type(state.initial_ci_attempt) is not int or state.initial_ci_attempt < 1:
             raise FlowError("state initial_ci_attempt must be a positive integer")
         return state
+
+    def release_state(self) -> tuple[State | None, dict[str, Any] | None]:
+        state = self.resume_state(allow_stale=True) if self.state_path.is_file() else None
+        if state is None:
+            return None, self.release()
+        stale = state.head != self.head
+        try:
+            draft = self.release(state.release_id)
+        except ReleaseNotFound:
+            if not stale or state.release_id is None or state.create_sent:
+                raise
+            draft = self.release()
+        if stale:
+            if draft is not None or state.create_sent:
+                raise StaleRelease(f"state {self.state_path} binds {state.head}; checkout HEAD is {self.head}; "
+                                   f"run `git checkout --detach {state.head}` and rerun")
+            try:
+                release_ci.require_on_main(self.root, state.head)
+            except ValueError as exc:
+                raise FlowError(f"stale state {self.state_path} binds {state.head}, which is not on main; "
+                                f"move the state file aside by hand and rerun ({exc})") from exc
+            archive = self.state_path.with_suffix(f".{state.head}.old")
+            if archive.exists():
+                archive = self.state_path.with_suffix(f".{state.head}.{uuid4().hex}.old")
+            self.state_path.rename(archive)
+            print(f"Archived stale release state at {archive}.", flush=True)
+            state = None
+        return state, draft
 
     def asset_mismatch(self, asset: dict[str, Any], digest: str, *, size: int | None = None) -> str | None:
         name = asset["name"]
@@ -1408,18 +1443,15 @@ class ReleaseFlow:
         if run_id != state.dry_run_id:
             raise FlowError("dry run must be dispatched for this staged release by release_flow")
         run = self.workflow_run(run_id, retry_404=True)
-        if (run.get("id") != run_id or run.get("head_sha") != self.head or run.get("event") != DISPATCH
-                or run.get("path", "").partition("@")[0] != f".github/workflows/{PUBLISH_WORKFLOW}"
-                or run.get("status") != "completed" or run.get("conclusion") != "success"
-                or any((run.get(key) or {}).get("full_name", "").casefold() != self.repo.casefold()
-                       for key in ("repository", "head_repository"))):
+        if (run.get("id") != run_id or not self.is_publish_run(run, DISPATCH)
+                or run.get("status") != "completed" or run.get("conclusion") != "success"):
             raise FlowError("hosted dry run is not green for the staged release head")
         attempt = positive_id(run.get("run_attempt"), "hosted dry run attempt")
         pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
         jobs = [job for page in pages for job in page["jobs"]]
         current = {"draft-release", "candidate-ci", "staged-verification", "release-evidence"}
         for name in ("verify", "draft-release", "candidate-ci", "staged-verification", "build", "release-evidence"):
-            matching = [job for job in jobs if job["name"] == name and job["head_sha"] == self.head
+            matching = [job for job in jobs if job["name"] == name and job["head_sha"] == run["head_sha"]
                         and job["run_id"] == run_id and job["status"] == "completed"]
             if len(matching) != 1 or matching[0]["conclusion"] != "success":
                 raise FlowError(f"hosted dry run is missing green {name}")
@@ -1450,13 +1482,17 @@ class ReleaseFlow:
     def publish_runs(self, event: str, release_id: int) -> list[dict[str, Any]]:
         action = "Dry run" if event == DISPATCH else "Publish"
         title = f"{action} {self.tag} (release {release_id})"
-        pages = self.api(f"actions/workflows/{PUBLISH_WORKFLOW}/runs?head_sha={self.head}&event={event}",
+        ref_filter = f"branch={BRANCH}" if event == DISPATCH else f"head_sha={self.head}"
+        pages = self.api(f"actions/workflows/{PUBLISH_WORKFLOW}/runs?{ref_filter}&event={event}",
                          "--paginate", "--slurp")
         return sorted((row for page in pages for row in page["workflow_runs"] if row.get("display_title") == title
                        and self.is_publish_run(row, event)), key=lambda row: row["id"], reverse=True)
 
     def is_publish_run(self, row: dict[str, Any], event: str) -> bool:
-        return (row.get("head_sha") == self.head and row.get("event") == event
+        # Dry-run jobs report the workflow ref's SHA. The verified draft snapshot binds the release SHA.
+        ref_matches = (row.get("head_branch") == BRANCH and release_receipt.is_commit_sha(row.get("head_sha"))
+                       if event == DISPATCH else row.get("head_sha") == self.head)
+        return (ref_matches and row.get("event") == event
                 and row.get("path", "").partition("@")[0] == f".github/workflows/{PUBLISH_WORKFLOW}"
                 and all((row.get(key) or {}).get("full_name", "").casefold() == self.repo.casefold()
                         for key in ("repository", "head_repository")))
@@ -1532,9 +1568,9 @@ class ReleaseFlow:
                 state.dry_run_id = positive_id(runs[0]["id"], "existing hosted dry run")
                 existing = True
             else:
-                self.check_main()
                 state.dry_run_id = self.dispatch_workflow(
                     PUBLISH_WORKFLOW, BRANCH, f"release_id={release_id}", f"release_tag={self.tag}",
+                    f"release_sha={state.head}",
                 )
             self.save_state(state)
         self.wait_for_publish_run(state.dry_run_id, DISPATCH, rerun_failed=existing)
@@ -1578,8 +1614,7 @@ class ReleaseFlow:
             self.prepare_cut()
             self.checkout()
         release_ci.require_on_main(self.root, self.head)
-        state = self.resume_state() if self.state_path.is_file() else None
-        draft = self.release(state.release_id if state else None)
+        state, draft = self.release_state()
         if draft is not None:
             release_id = positive_id(draft["id"], "GitHub release")
             if draft.get("target_commitish") != self.head:
@@ -1595,8 +1630,6 @@ class ReleaseFlow:
                     print(f"{self.tag} was already published on GitHub (release ID {release_id}).")
                 return
             self.check_draft(draft)
-        elif state is None:
-            self.check_main()
         self.prepared(auto=True, number=number)
         if state is None:
             state = self.select_ci(explicit_ci)

@@ -1158,6 +1158,10 @@ def test_manual_dispatch_requires_release_id_and_cuts_evidence_tag_route():
     assert "evidence_tag" not in inputs
     assert inputs["release_id"]["required"] is True
     assert inputs["release_tag"]["required"] is True
+    assert inputs["release_sha"]["required"] is True
+    assert wf["env"]["CANDIDATE_SHA"] == "${{ inputs.release_sha || github.sha }}"
+    fetch = wf["jobs"]["draft-release"]["steps"][0]["run"]
+    assert '--arg sha "$CANDIDATE_SHA"' in fetch and '.target_commitish == $sha' in fetch
     wf_text = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     assert "evidence_tag" not in wf_text
     assert "gh release download" not in wf_text

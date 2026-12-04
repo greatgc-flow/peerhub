@@ -5,7 +5,7 @@
 - Artifact SHA256: `[required]`
 - Requirement/Test baseline: `[required]`
 - G0/G1/G2 results: `[required]`
-- G3 Live result: `[required or N/A rationale]`
+- G3 Live observation, if run: `[result]`
 - G4 Package result: `[required]`
 - Clean-install environment: `[required]`
 - Migration/restore proof: `[required or N/A rationale]`

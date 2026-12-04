@@ -3,7 +3,7 @@ requirement coverage summary, with SHA-256 checksums over every bundle file.
 
 Fail closed: every blocking release catalog test must pass.
 Every requirement must be covered, at least one package must exist, and every package version must equal the source version.
-Soak (G6) is non-blocking and does not affect readiness.
+Live provider checks (G3) and soak (G6) are observational.
 
 Usage: python -m tools.release_evidence --junit J.xml [--junit ...] --dist DIR --out OUTDIR [--commit SHA]   (exit 1 if not ready)
 """
@@ -37,6 +37,7 @@ PROP = "candidate."  # JUnit <property> namespace written by stamp_junit
 # only count from package-scoped files.
 PACKAGE_GATE = "G4"
 SOURCE_GATES = {"G0", "G1", "G2", "G7"}
+REQUIRED_TEST_GATES = SOURCE_GATES | {PACKAGE_GATE}
 G4_MATRIX_PREFIX = "g4-matrix-"
 G4_MATRIX_MODULE = "tests.communication.package.test_rel_matrix"
 G4_MATRIX_SMOKES = ("test_rel_010_python_matrix_cell", "test_rel_011_os_matrix_cell_path_and_newline_smoke")
@@ -268,7 +269,7 @@ def catalogs(repo_root: Path) -> tuple[list[str], set[str], dict[str, str]]:
                    for t in json.loads((Path(repo_root) / rel).read_text(encoding="utf-8"))["tests"]]
     m23_ids = {t["id"] for t in m23_catalog}
     gates.update({i: "G2" for i in m23_ids})
-    ids = [t["id"] for t in catalog + m23_catalog if gates[t["id"]] in SOURCE_GATES | {PACKAGE_GATE, "G6"}]
+    ids = [t["id"] for t in catalog + m23_catalog if gates[t["id"]] in REQUIRED_TEST_GATES | {"G6"}]
     return ids, m23_ids, gates
 
 
@@ -343,12 +344,12 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
     blockers: list[str] = list(holds)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         blockers.append(f"commit is not a full git sha: {commit!r}")
-    det = [i for i in ids if gates[i] != "G6"]
+    det = [i for i in ids if gates[i] in REQUIRED_TEST_GATES]
     suite = {"total": len(det), "passed": sum(outcomes[i] == "passed" for i in det),
              "failed": sum(outcomes[i] in ("failed", "error") for i in det), "skipped": sum(outcomes[i] == "skipped" for i in det),
              "not_verified": sum(outcomes[i] == "not_verified" for i in det),
              "missing": sum(outcomes[i] == "missing" for i in det), "junit_sha256": {Path(p).name: _sha(Path(p)) for p in junit_paths if Path(p).is_file()}}
-    blocking = {i for i in ids if gates[i] != "G6"}
+    blocking = set(det)
     unverified = {i: outcomes[i] for i in ids if i in blocking and outcomes[i] != "passed"}
     for i, st in unverified.items():
         blockers.append(f"blocking test {i} (gate {gates[i]}) is {st}" + (" (not verified; an accepted skip is never a pass)" if st == "not_verified" else ""))

@@ -455,7 +455,7 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
         checkout_refs = [step.get("with", {}).get("ref") for step in jobs[job_name]["steps"]
                          if step.get("uses", "").startswith("actions/checkout@")]
         if checkout_refs:
-            assert all(ref == "${{ github.sha }}" for ref in checkout_refs)
+            assert all(ref == "${{ env.CANDIDATE_SHA }}" for ref in checkout_refs)
     candidate = jobs["candidate-ci"]
     assert candidate["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     checkout = candidate["steps"][0]
@@ -463,7 +463,7 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
     select = next(step for step in candidate["steps"] if step.get("id") == "candidate-ci")
     assert 'git rev-parse HEAD' in select["run"]
     assert 'git rev-parse "refs/tags/$RELEASE_TAG^{commit}"' in select["run"]
-    assert '"$GITHUB_SHA"' in select["run"]
+    assert '"$CANDIDATE_SHA"' in select["run"]
     assert 'tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha"' in select["run"]
     assert select["env"]["RELEASE_TAG"] == "${{ github.event.release.tag_name }}"
     download = next(step for step in candidate["steps"] if "run-id" in step.get("with", {}))
@@ -476,7 +476,7 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
         "path": "ci-junit/",
     }
     verify = next(step for step in candidate["steps"] if "--verify-ci-junit \"$GITHUB_WORKSPACE/ci-junit\"" in step.get("run", ""))
-    assert '--commit "$GITHUB_SHA"' in verify["run"]
+    assert '--commit "$CANDIDATE_SHA"' in verify["run"]
     assert '--verify-source-catalog --commit "$TESTED_SHA"' in verify["run"]
     upload = next(step for step in candidate["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert upload["with"]["name"] == "candidate-ci-junit" and upload["with"]["path"] == "ci-junit/"

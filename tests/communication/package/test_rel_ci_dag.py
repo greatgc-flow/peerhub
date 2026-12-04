@@ -1,4 +1,4 @@
-"""Wave 7: REL-005 (deterministic CI needs no provider quota) and REL-006 (publish is causally gated by the live job)."""
+"""Wave 7: REL-005 (deterministic CI needs no provider quota) and REL-006 (publish depends on blocking gates)."""
 import copy
 import json
 import os
@@ -302,14 +302,14 @@ def _bypass(job):
 
 
 def _blocking_gate_ids():
-    return sorted(g for g, v in _gates().items() if v["blocking"] is True and g != "G3")
+    return sorted(g for g, v in _gates().items() if v["blocking"] is True)
 
 
 def test_rel_006_every_blocking_gate_in_release_gates_json_maps_to_a_job_in_publish_needs_closure():
     gates = _gates()
     blocking = _blocking_gate_ids()
     assert set(blocking) == set(GATE_JOB), f"release-gates.json blocking gates {blocking} vs mapped {sorted(GATE_JOB)}"  # a new gate needs a job
-    assert "G6" not in GATE_JOB and gates["G6"]["blocking"] is False  # soak never gates publish
+    assert all(gates[g]["blocking"] is False and g not in GATE_JOB for g in ("G3", "G6"))
     wf = yaml.safe_load(PUBLISH_TEXT)
     clo = closure(wf, "publish")
     for g in blocking:
@@ -328,9 +328,11 @@ def test_rel_006_every_blocking_gate_in_release_gates_json_maps_to_a_job_in_publ
     assert {"matrix", "verify"} <= set(_needs(wf["jobs"]["publish"]))
     assert {"candidate-ci", "staged-verification", "build", "matrix", "verify"} <= closure(wf, "release-evidence")
     # The candidate matrix provides G0/G1/G2 and the G7 invariants before release evidence is assembled.
-    for g in ("G4", "G5"):
+    for g in ("G4", "G5", "G7"):
         for dep in gates[g]["depends_on"]:
-            if dep == "G3":  # Optional provider tests retain their frozen catalog IDs.
+            if g == "G7" and dep == "G4":
+                # Release evidence joins the package and invariant jobs.
+                assert GATE_JOB[dep] in closure(wf, GATE_JOB["G5"])
                 continue
             assert GATE_JOB[dep] in closure(wf, GATE_JOB[g]), f"{g} must wait for {dep}"
     ok = {GATE_JOB[g]: "success" for g in blocking}

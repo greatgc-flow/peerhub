@@ -18,7 +18,9 @@ ID and wait for the PyPI workflow. You can supply `--publish` on the first run.
 Complete evidence from hosted main CI or a verified same-tree PR run is used
 before considering a candidate dispatch.
 
-Rerun the same command after an interruption to reuse the checkout's state
-in `.peerhub/work/release-flow/`. If a draft targets a different SHA, inspect
-the reported release ID before removing the abandoned draft or archiving
-state for a different cut.
+Rerun from the pinned commit after an interruption to reuse the state in
+`.peerhub/work/release-flow/`. The hosted dry run uses that commit even when
+main advances. The pinned commit must remain on main's first-parent history.
+On a newer checkout, the flow archives older state when release discovery is
+empty and draft creation is settled. When a draft exists, resume from its
+target commit.

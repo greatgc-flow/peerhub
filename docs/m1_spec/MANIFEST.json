@@ -247,8 +247,8 @@
     },
     {
       "path": "06_GUIDES/TEST_SET/RELEASE_GATE_MATRIX.md",
-      "bytes": 1130,
-      "sha256": "116f497b827db0814c7c71dc13a810f6113a078c52877077ed77e299c0c7ec2f"
+      "bytes": 1126,
+      "sha256": "dde4122daecaf39696d9014a5b5743f6c3de9f4f3ac88d524b30acca88e3504f"
     },
     {
       "path": "06_GUIDES/TEST_SET/STATE_MACHINE_COVERAGE.json",
@@ -402,8 +402,8 @@
     },
     {
       "path": "08_LIFECYCLE/RELEASE_PROMOTION_ROLLBACK.md",
-      "bytes": 2422,
-      "sha256": "d0d2b0d9ee3a37e98982ea6def01535ce2edf5c30b876b7e4e13719f2703d84e"
+      "bytes": 2369,
+      "sha256": "cea9e0519e1c22dcaaef9e2903b5ea5959ea5a0c1e9bfeac245e70fd3bbd733e"
     },
     {
       "path": "08_LIFECYCLE/RUNBOOKS/DATA_CORRUPTION_MIGRATION_RUNBOOK.md",
@@ -447,8 +447,8 @@
     },
     {
       "path": "08_LIFECYCLE/TEMPLATES/RELEASE_EVIDENCE_INDEX.md",
-      "bytes": 577,
-      "sha256": "fc647fc9aa30411d2fd62f89163149119e7c2dbdc53a58fbda33455aea93b900"
+      "bytes": 571,
+      "sha256": "93331337165212d45e32d58809fd2e453209ff6b6b81d66c141d4f4338d93df3"
     },
     {
       "path": "08_LIFECYCLE/closed-loop.json",
@@ -472,8 +472,8 @@
     },
     {
       "path": "08_LIFECYCLE/release-gates.json",
-      "bytes": 1926,
-      "sha256": "d9f0b09a5ec7db67f5bcb7ec8fa21b0fdc1ae2043907f4dd5aab4ce630010b9d"
+      "bytes": 1902,
+      "sha256": "6693848299b9f07159f30aa3e7793ca4240ece56d72604e8da444423c980de7e"
     },
     {
       "path": "08_LIFECYCLE/release-gates.schema.json",
@@ -657,8 +657,8 @@
     },
     {
       "path": "tools/validate_package.py",
-      "bytes": 36171,
-      "sha256": "25ed7797b25bb2b83f51b0affcac432e55d0be69c89cd198c826aab0f3290c9f"
+      "bytes": 36537,
+      "sha256": "24186ffac67ddccb29b5d4c5f97aac0ffdb1a520406c8ceae4d66aafb968077e"
     },
     {
       "path": "tools/validate_unified_conformance.py",

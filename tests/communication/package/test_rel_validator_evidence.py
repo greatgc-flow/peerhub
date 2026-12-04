@@ -72,6 +72,15 @@ def test_rel_004_source_version_matches_built_metadata_and_schema_copies_match_t
     assert cat["count"] == len(cat["tests"])
 
 
+def test_rel_004_validator_rejects_g3_as_publish_evidence(pkg_copy):
+    path = pkg_copy / "08_LIFECYCLE/release-gates.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    next(gate for gate in config["gates"] if gate["id"] == "G5")["evidence"].append("G3")
+    path.write_text(json.dumps(config), encoding="utf-8")
+    result = validate(pkg_copy)
+    assert result.returncode == 1 and "G3 cannot be a publish or invariant dependency" in result.stdout
+
+
 # ----------------------------------------------------------------------------------------------------- REL-013
 def _tamper_flip(pkg):
     flip_one_byte(pkg / "02_EXTENSIONS/EXTENSION_CATALOG.md")

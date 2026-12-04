@@ -294,6 +294,8 @@ if life_dir.exists():
         if required_gate not in gate_by: errors.append("Missing lifecycle release gate: "+required_gate)
     if gate_by.get("G5",{}).get("on_fail") not in {"HOLD","ROLLBACK_OR_HOLD"}: errors.append("Publish gate lacks fail-closed action")
     if gate_by.get("G7",{}).get("on_fail") != "ROLLBACK_OR_HOLD": errors.append("Invariant gate must rollback or hold")
+    live=gate_by.get("G3",{})
+    if live.get("blocking") is not False or live.get("on_fail")!="OBSERVE": errors.append("G3 must be non-blocking and OBSERVE")
     for g in gate_rows:
         if g.get("blocking") and g.get("on_fail")=="OBSERVE": errors.append("Blocking gate cannot merely OBSERVE: "+g.get("id","?"))
         for dep in g.get("depends_on",[]):
@@ -315,12 +317,14 @@ if life_dir.exists():
             out.add(x); stack.extend(gate_by.get(x,{}).get("depends_on",[]))
         return out
     publish_anc=gate_ancestors("G5")
-    required_publish_anc={"G0","G1","G2","G3","G4","G7"}
+    required_publish_anc={"G0","G1","G2","G4","G7"}
     if not required_publish_anc.issubset(publish_anc): errors.append("Publish gate dependency DAG misses: "+",".join(sorted(required_publish_anc-publish_anc)))
+    if "G3" in publish_anc | gate_ancestors("G7") or "G3" in gate_by.get("G5",{}).get("evidence",[]):
+        errors.append("G3 cannot be a publish or invariant dependency or required publish evidence")
     if test_dir.exists():
         blocking_gates={x['id'] for x in gate_rows if x.get('blocking')}
         for x in gate_entries:
-            if x.get('priority')=='P0' and x.get('primary_gate') not in blocking_gates:
+            if x.get('priority')=='P0' and x.get('primary_gate') not in blocking_gates | {"G3"}:
                 errors.append(f"P0 test maps to non-blocking gate: {x.get('test_id')} -> {x.get('primary_gate')}")
 
     signal_rows=signals.get("signals",[])
