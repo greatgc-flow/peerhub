@@ -262,7 +262,20 @@ class BridgeDelivery(BridgeSessions):
                         consumed.append(r.record_id)
                     self._advance_to(token, r.position)
                 else:
-                    return r
+                    # Older cancellations could commit acknowledgement before the offset write.
+                    with self.claims.snapshot() as conn:
+                        cancelled = conn.execute(
+                            "SELECT d.delivery_id,json_extract(e.detail,'$.cancel_record_id') "
+                            "FROM bridge_deliveries d JOIN bridge_evidence e USING(delivery_id) "
+                            "WHERE d.delivery_id=(SELECT delivery_id FROM bridge_deliveries "
+                            "WHERE stream_id=? AND peer_id=? AND record_id=? ORDER BY attempt DESC LIMIT 1) "
+                            "AND d.acked=1 AND d.certainty='NOT_STARTED' AND d.result_json IS NULL AND d.result_digest IS NULL "
+                            "AND e.kind='cancelled_before_invoke' LIMIT 1",
+                            (stream, peer, r.record_id),
+                        ).fetchone()
+                    if cancelled is None:
+                        return r
+                    self._cancel_attempt(token, r, cancelled[0], cancelled[1])
 
     def _run_runtime(self, token: ClaimToken, runtime: RuntimeTarget, rec: Record, did: str, ext: str, gen: int, catch_up: list[Any]) -> CycleResult:
         started = False

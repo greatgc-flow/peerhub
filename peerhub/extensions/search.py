@@ -374,8 +374,9 @@ class SearchIndex:
         try:
             with closing(create_connection(source[0], readonly=True)) as authority:
                 authority.execute("BEGIN")
-                if authority.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='records'").fetchone() is None:
-                    raise SearchProvenanceMissingError("Authoritative reply source has no records table")
+                if authority.execute("SELECT count(*) FROM sqlite_schema WHERE type='table' "
+                                     "AND name IN ('records','bridge_deliveries','bridge_evidence')").fetchone()[0] != 3:
+                    raise SearchProvenanceMissingError("Authoritative reply source is missing required tables")
                 stale = [doc_id for doc_id, indexed in candidates
                          if (body := CoreStore.reply_body_from(authority, doc_id)) is None
                          or json.dumps(body, ensure_ascii=False) != indexed]

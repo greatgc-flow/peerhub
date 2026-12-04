@@ -834,6 +834,17 @@ class BridgeLedger(BridgeControl):
                     result = dict(result, session=accepted)
                     result.setdefault("error", None)
                     dig = self._validate_result(result)
+                    if (accepted.get("mode") == "resumed" and has_complete_reply(result)
+                            and (row["certainty"] != TERMINAL or row["result_digest"] != dig)):
+                        mapping = bridge_registry.generation(conn, token.stream_id, token.peer_id, row["session_generation"])
+                        if (mapping is None or mapping["session_handle"] != row["session_handle"]
+                                or mapping["external_session_id"] != row["external_session_id"]
+                                or mapping["state"] in ("LOST", "TOMBSTONED")
+                                or (bridge_registry.native_mapping(mapping) and (
+                                    mapping["vendor_session_id"] is None
+                                    or bridge_registry.observed_vendor_session(result) != mapping["vendor_session_id"]))):
+                            result["reply_complete"] = False
+                            dig = self._validate_result(result)
                 settled = row["acked"] or row["result_json"] is not None or row["result_digest"] is not None
                 barred = conn.execute(
                     "SELECT 1 FROM bridge_evidence WHERE delivery_id=? AND "

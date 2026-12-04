@@ -542,7 +542,7 @@ def test_late_legacy_callback_is_audit_evidence_only(bridge_h):
     assert receipt["inspect"] and receipt["reason"] == "uncertain"
 
 
-@pytest.mark.parametrize("kind", ["refusal", "refusal_evidence", "incomplete", "cancel", "cancel_pending", "rejected", "operator",
+@pytest.mark.parametrize("kind", ["refusal", "refusal_evidence", "incomplete", "cancel", "cancel_pending", "cancel_commit", "cancel_acked", "rejected", "operator",
                                    "processes_dead", "orphan_timeout_requested", "orphan_timeout_signalled", "orphan_reaped"])
 def test_callback_cannot_replace_settled_disposition(bridge_h, monkeypatch, kind):
     from peerhub.extensions.bridge_errors import TerminalConflictError
@@ -550,20 +550,29 @@ def test_callback_cannot_replace_settled_disposition(bridge_h, monkeypatch, kind
     from tests.communication.bridge_helpers import bseed
     from tests.communication.fakes import CrashInjected, FakeRuntimeTarget
 
-    record, = bseed(bridge_h)
+    queued = bseed(bridge_h, n=2 if kind == "cancel_acked" else 1)
+    record = queued[0]
     token = bridge_h.acquire_claim("b", "s", bridge_h.bridge.owner_id)
     did = bridge_h.bridge.begin_attempt(token, record)
     if kind == "cancel":
         bridge_h.bridge._cancel_attempt(token, record, did, "cancel-fixture")
-    elif kind == "cancel_pending":
+    elif kind in ("cancel_pending", "cancel_commit"):
+        seam = "bridge.cancel_skip_before_ack" if kind == "cancel_pending" else "bridge.cancel_ack_before_offset"
+
         def crash(point):
-            if point == "bridge.cancel_skip_before_ack":
+            if point == seam:
                 raise CrashInjected(point)
 
         with monkeypatch.context() as interruption:
             interruption.setattr(bridge_h.bridge, "_hook", crash)
             with pytest.raises(CrashInjected):
                 bridge_h.bridge._cancel_attempt(token, record, did, "cancel-fixture")
+        assert bridge_h.store.get_offset("b", "s").read_through_position == 0
+    elif kind == "cancel_acked":
+        bridge_h.bridge._note(token, did, "cancelled_before_invoke", record_id=record.record_id, cancel_record_id="cancel-fixture")
+        with bridge_h.cs.fenced(token) as conn:
+            conn.execute("UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=?", (did,))
+        assert bridge_h.store.get_offset("b", "s").read_through_position == 0
     elif kind == "rejected":
         bridge_h.bridge._reject_selector(token, record, did, {"code": "delivery_failed", "message": "fixture"})
     else:
@@ -608,10 +617,21 @@ def test_callback_cannot_replace_settled_disposition(bridge_h, monkeypatch, kind
         recovered = bridge_h.bridge.run_cycle(token, runtime)
         assert recovered.status == "incomplete" and not runtime.count("deliver")
         assert disposition() == (*before[:3], 1, None)
-    if kind == "cancel_pending":
+    if kind in ("cancel_pending", "cancel_commit"):
+        assert before[3] == 0
         runtime = FakeRuntimeTarget()
         assert bridge_h.bridge.run_cycle(token, runtime).status == "cancelled" and not runtime.count("deliver")
         assert disposition() == (*before[:3], 1, None)
+        assert bridge_h.store.get_offset("b", "s").read_through_position == record.position
+    if kind == "cancel_acked":
+        runtime = FakeRuntimeTarget()
+        result = bridge_h.bridge.run_cycle(token, runtime)
+        assert (result.status, result.record_id) == ("delivered", queued[1].record_id)
+        assert bridge_h.store.get_offset("b", "s").read_through_position == queued[1].position
+        assert bridge_h.bridge.run_cycle(token, runtime).status == "idle"
+        assert runtime.count("deliver") == 1 and disposition() == before
+        with pytest.raises(TerminalConflictError, match="settled disposition"):
+            bridge_h.finalize_terminal(token, envelope("cx", "s", "r"), did)
     if kind != "refusal_evidence" and before[3]:
         with bridge_h.cs.fenced(token) as conn:
             with pytest.raises(sqlite3.IntegrityError, match="immutable"):

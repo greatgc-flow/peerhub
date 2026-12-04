@@ -61,28 +61,53 @@ def test_restart_persists_mapping_and_watermark(tmp_path):
     assert evidence and all("native-ext-1" not in row[0] for row in evidence)
 
 
+def _native_request(h, runtime, request):
+    return add(h, f"ask:{request}", author="user", kind="prompt", targets=["b"], metadata={
+        "binding": runtime.binding(), "adapter_fingerprint": runtime.fingerprint(),
+        "workspace_generation": h.ws.generation(), "session_selector": "latest",
+    })
+
+
+def _assert_native_reply(h, runtime, request, response_id, expected):
+    from peerhub.extensions import batch
+    from peerhub.extensions.ask import read_batch_terminal
+
+    reply = next(r for r in h.store.read_records("s", project_replies=True) if r.record_id == response_id)
+    assert reply.metadata["reply_complete"] is (expected is not None)
+    recovered = read_batch_terminal(h.db_path, "b", "s", request, f"ask:{request}", None,
+                                    runtime.binding(), runtime.fingerprint())
+    assert recovered is not None and recovered["response"] == expected
+    outcome = batch.classify_worker(0 if expected is not None else 1, json.dumps(recovered))
+    assert outcome == (("COMPLETED", None) if expected is not None else ("UNVERIFIED", "reply_incomplete"))
+    if expected is None:
+        receipt, = json.loads(batch.format_receipt([{**recovered, "class": "review"}]))["rows"]
+        assert receipt["inspect"] and receipt["verdict"] is None
+
+
 @pytest.mark.parametrize("kind", ["cc", "cx", "ag"])
 @pytest.mark.parametrize("identity", [None, "foreign"])
 def test_native_watermark_requires_identity_and_preserves_unseen_context(bridge_h, kind, identity):
     h = bridge_h
-    bseed(h)
+    bseed(h, peers=("a", "user", "b"))
     rt = NativeRuntimeTarget()
     rt.runtime_kind = kind
     h.delivery_cycle("b", "s", rt)
     previous = h.current_mapping("b", "s")
-    withheld = add(h, "withheld")
+    withheld = _native_request(h, rt, "withheld")
     terminal = {"response": "unattributed"}
     if identity is not None:
         terminal["vendor_session"] = {"id": identity}
     rt.script_deliver(("started", "unattributed"), ("terminal", terminal))
     h.clock.advance(2)
-    h.delivery_cycle("b", "s", rt)
+    unverified = h.delivery_cycle("b", "s", rt)
+    _assert_native_reply(h, rt, "withheld", unverified.response_record_id, None)
     assert h.current_mapping("b", "s") == previous
-    confirmed = add(h, "confirmed")
+    confirmed = _native_request(h, rt, "confirmed")
     result = h.delivery_cycle("b", "s", rt)
     assert result.status == "delivered" and rt.vendor_ids[-1] == previous["vendor_session_id"]
     assert withheld.record_id in rt.catch_ups[-1]
     assert h.current_mapping("b", "s")["context_watermark"] == confirmed.position
+    _assert_native_reply(h, rt, "confirmed", result.response_record_id, "ok")
 
 
 def test_native_first_turn_without_identity_does_not_refresh_history(bridge_h):
@@ -111,6 +136,28 @@ def test_unresolved_native_callback_does_not_bind_history(bridge_h):
     h.clock.advance(9)
     h.finalize_terminal(token, {"response": "audit only", "vendor_session": {"id": "native-ext-1"}}, did)
     assert h.current_mapping("b", "s") == previous
+
+
+@pytest.mark.parametrize("identity", [None, "foreign", "matching"])
+def test_native_callback_requires_bound_identity(bridge_h, identity):
+    h = bridge_h
+    bseed(h, peers=("a", "user", "b"))
+    rt = NativeRuntimeTarget()
+    h.delivery_cycle("b", "s", rt)
+    previous = h.current_mapping("b", "s")
+    request = _native_request(h, rt, "callback")
+    token = h.acquire_claim("b", "s", h.bridge.owner_id)
+    did = h.bridge.begin_attempt(token, request)
+    h.bridge._resolve_session(token, rt, request, did)
+    h.bridge.transition(token, did, "STARTED", "started")
+    result = {"response": "callback body", **reply_evidence(terminal=True, answer_loss=False)}
+    if identity is not None:
+        result["vendor_session"] = {"id": previous["vendor_session_id"] if identity == "matching" else identity}
+    committed = h.finalize_terminal(token, result, did)
+    _assert_native_reply(h, rt, "callback", committed.response_record_id, "callback body" if identity == "matching" else None)
+    assert h.finalize_terminal(token, result, did).outcome == "duplicate"
+    assert h.current_mapping("b", "s")["context_watermark"] == (
+        request.position if identity == "matching" else previous["context_watermark"])
 
 
 @pytest.mark.parametrize("legacy_layout", [False, True])

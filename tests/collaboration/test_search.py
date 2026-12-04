@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 import pytest
 
@@ -60,7 +61,8 @@ def test_src_001_initialization(env):
     assert len(results) == 0
 
 
-def test_search_upgrade_removes_old_reply_terms_before_ranking(env):
+@pytest.mark.parametrize("missing", [None, "records", "bridge_deliveries", "bridge_evidence"])
+def test_search_upgrade_removes_old_reply_terms_before_ranking(env, missing):
     from peerhub.extensions.ask import ask
     from tests.communication.fakes import FakeRuntimeTarget
 
@@ -87,12 +89,20 @@ def test_search_upgrade_removes_old_reply_terms_before_ranking(env):
     assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified["response_record_id"]]
     source = Path(store.db_path)
     unavailable = source.with_name("offline.db")
-    source.rename(unavailable)
+    if missing is None:
+        source.rename(unavailable)
+    else:
+        with closing(sqlite3.connect(source)) as conn, conn:
+            conn.execute(f"ALTER TABLE {missing} RENAME TO temporarily_unavailable")
     try:
         with pytest.raises(SearchProvenanceMissingError):
             index.search("sharedterm")
     finally:
-        unavailable.rename(source)
+        if missing is None:
+            unavailable.rename(source)
+        else:
+            with closing(sqlite3.connect(source)) as conn, conn:
+                conn.execute(f"ALTER TABLE temporarily_unavailable RENAME TO {missing}")
     assert [hit.doc_id for hit in index.search("sharedterm", limit=1)] == [verified["response_record_id"]]
     assert [hit.doc_id for hit in SearchIndex(env["search_db"]).search("authoredword")] == [authored.record_id]
 
