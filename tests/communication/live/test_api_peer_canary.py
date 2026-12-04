@@ -1,5 +1,5 @@
 """Local paid canaries of the API peers ca, oa (#378) and ga (#381). They spend API credits: opt-in only (PEERHUB_LIVE=1
-and `-m canary`, for example `python -m tools.live_gate --yes --only canary --peer ca`), never part of the release gate.
+and `-m canary`, for example `python -m tools.live_gate --yes --only canary --peer ca`), for on-demand measurement.
 
 One real call each through the public `ask` function on a store in tmp_path; no retries."""
 from __future__ import annotations

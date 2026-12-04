@@ -47,7 +47,6 @@ class ReleaseReceipt(TypedDict):
     classification_digest: str
     preparation: PreparationRef
     candidate: CandidateRef
-    g3: dict[str, str]
 
 
 def canonical_json(value: object) -> bytes:
@@ -143,7 +142,6 @@ def _checked(value: object) -> ReleaseReceipt:
             or not _positive_int(candidate["run_id"]) or not _positive_int(candidate["attempt"])):
         raise ValueError("invalid receipt candidate reference")
     _evidence(candidate["reports"], "candidate reports")
-    _evidence(record["g3"], "G3")
     return cast(ReleaseReceipt, record)
 
 
@@ -169,7 +167,6 @@ def verify_receipt(
     labels: Sequence[str],
     preparation: PreparationRef,
     candidate: CandidateRef,
-    g3: dict[str, str],
 ) -> None:
     """Match the receipt against Git and independently obtained evidence."""
     _checked(receipt)
@@ -181,7 +178,6 @@ def verify_receipt(
         ("classification", receipt["classification"], expected),
         ("preparation", receipt["preparation"], preparation),
         ("candidate", receipt["candidate"], candidate),
-        ("G3", receipt["g3"], g3),
     )
     for field, recorded, actual in checks:
         if recorded != actual:

@@ -1,4 +1,4 @@
-"""Run candidate CI and local live validation, then prepare a GitHub release draft."""
+"""Prepare, verify and publish a GitHub release from merged main."""
 from __future__ import annotations
 
 import argparse
@@ -6,19 +6,17 @@ import hashlib
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from shutil import rmtree
 from tempfile import NamedTemporaryFile
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol
 from urllib.parse import quote
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError, parse
@@ -27,28 +25,25 @@ import psutil
 from filelock import FileLock
 
 from tools.ci_platform import verify_required_cases, version_changed
-from tools.live_gate import (
-    EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest, quota_notice,
-)
 from tools import release_ci, release_classify, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
-from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, live_quota_record, source_binding_errors, source_version
+from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, source_version
 from tools.release_notes import release_notes
 
-JUNIT_NAMES = tuple(name for _, _, name in STAGES)
+ROOT = Path(__file__).resolve().parents[1]
 POLL_SECONDS = 10
 PUSH_DISCOVERY_POLLS = 3
 PUSH_ROUTE_POLL_SECONDS = 60
 PUSH_ROUTE_PROGRESS_SECONDS = 5 * 60
 PUSH_ROUTE_WAIT_SECONDS = 30 * 60
+DISPATCH_READ_POLLS = 6
 ACTIVE_CI_STATUSES = {"queued", "in_progress", "requested", "waiting", "pending"}
-LIVE_WAIT_SECONDS = 1
-LIVE_STOP_SECONDS = 30
 RETRY_POLLS = 18
 DRAFT_READ_POLLS = 6
 DRAFT_READ_SECONDS = 5
 FREEZE_NAME = "PEERHUB_RELEASE_FREEZE"
 PUBLISH_WORKFLOW = "publish.yml"
+PUBLISH_WAIT_SECONDS = 90 * 60
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -84,10 +79,6 @@ class StalePreparationCI(FlowError):
     pass
 
 
-class G3OptInRequired(FlowError):
-    pass
-
-
 def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -103,7 +94,7 @@ def passed_local_check(proof: dict[str, Any], head: str, name: str) -> bool:
             and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
 
 
-def verify_preparation(proof: dict[str, Any], head: str, *, tier: int, g3: bool = False,
+def verify_preparation(proof: dict[str, Any], head: str, *, tier: int,
                        ci_verified: bool = False) -> None:
     if proof.get("head") != head:
         raise FlowError("preparation head differs from the checked-out head")
@@ -111,8 +102,6 @@ def verify_preparation(proof: dict[str, Any], head: str, *, tier: int, g3: bool 
     for name in names:
         if not passed_local_check(proof, head, name):
             raise FlowError(f"missing successful head-bound preparation check {name}")
-    if g3 and proof.get("g3_opt_in") is not True:
-        raise G3OptInRequired("G3 requires explicit quota opt-in")
 
 
 def timing_report(
@@ -134,59 +123,21 @@ def positive_id(value: object, label: str) -> int:
     return value
 
 
-class LiveProcess(Protocol):
-    @property
-    def pid(self) -> int: ...
-    def poll(self) -> int | None: ...
-    def wait(self, timeout: float | None = None) -> int: ...
-
-
-def wait_for_live(live: LiveProcess) -> int:
-    while True:
-        try:
-            return live.wait(timeout=LIVE_WAIT_SECONDS)
-        except subprocess.TimeoutExpired:
-            continue
-
-
-CommandResult = subprocess.CompletedProcess[bytes] | LiveProcess
+CommandResult = subprocess.CompletedProcess[bytes]
 
 
 class Runner(Protocol):
-    def __call__(self, cmd: list[str], *, cwd: Path, log: Path | None = None,
-                 timeout: float | None = None) -> CommandResult: ...
+    def __call__(self, cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult: ...
 
 
-def _live_gate_running() -> bool:
-    """True when any process runs the live gate module; its PID may be missing from a lock (a kill before the record)."""
-    for proc in psutil.process_iter(["cmdline"]):
-        with suppress(psutil.Error):
-            if "tools.live_gate" in (proc.info.get("cmdline") or []):
-                return True
-    return False
-
-
-def is_windows() -> bool:
-    return sys.platform == "win32"
-
-
-def run(cmd: list[str], *, cwd: Path, log: Path | None = None, timeout: float | None = None) -> CommandResult:
-    if log is None:
-        return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
-    windows = is_windows()
-    # Keep the gate alive through a console Ctrl+C so the caller can stop its tree by PID.
-    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0
-    with log.open("wb") as stream:
-        return subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=stream,
-                                stderr=subprocess.STDOUT, creationflags=flags, start_new_session=not windows)
+def run(cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult:
+    return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
 
 @dataclass
 class State:
     head: str
     ci_run_id: int
-    live_status: str = "pending"
-    evidence_sha256: dict[str, str] = field(default_factory=dict[str, str])
     retry_requested: bool = False
     initial_ci_attempt: int = 1
     release_id: int | None = None
@@ -196,39 +147,29 @@ class State:
     report_sha256: dict[str, str] = field(default_factory=dict[str, str])
     staged_asset_id: int | None = None
     dry_run_id: int | None = None
-    flip_sent: bool = False
     timings: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
 
 
 class ReleaseFlow:
     def __init__(self, version: str, root: Path, runner: Runner, sleep: Callable[[float], None],
-                 clock: Callable[[], float] = time.monotonic, *, owner_ack_ag_exhausted: bool = False) -> None:
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.version = version
         self.tag = f"v{version}"
         self.root = root
         self._sharded = (root / release_ci.SHARD_PLAN_REL).is_file() and source_version(root) == version
-        self.live_json_dir = root / EVIDENCE_DIR.relative_to(ROOT)
-        self.state_path = self.live_json_dir.with_name("release-flow") / f"state-{version}.json"
-        self.evidence_dir = self.state_path.with_name(f"evidence-{version}") if self.sharded() else self.live_json_dir
+        self.state_path = root / ".peerhub" / "work" / "release-flow" / f"state-{version}.json"
+        self.evidence_dir = self.state_path.with_name(f"evidence-{version}")
         self.lock_path = self.state_path.with_name(f"lock-{version}")
-        self.live_checkpoint = self.state_path.with_name(f"live-{version}.json")
-        self.live_log = self.evidence_dir / "release-flow-live.log"
         self.intake_path = self.state_path.with_name(f"intake-{version}.json")
         self.freeze_path = self.state_path.with_name(f"freeze-{version}.json")
         self.run = runner
         self.sleep = sleep
         self.clock = clock
-        self.owner_ack_ag_exhausted = owner_ack_ag_exhausted
-        self.g3_opt_in = False
-        self.keep_lock = False
-        self.live_process: LiveProcess | None = None  # registered the moment the gate is launched
         self.repo: str
         self.head: str
 
     @staticmethod
     def checked(result: CommandResult) -> bytes:
-        if not isinstance(result, subprocess.CompletedProcess):
-            raise TypeError("expected a completed command")
         if result.returncode:
             detail = (result.stderr or result.stdout or b"").decode("utf-8", errors="replace").strip()
             raise FlowError(f"{' '.join(result.args)} exited {result.returncode}" + (f": {detail}" if detail else ""))
@@ -293,7 +234,7 @@ class ReleaseFlow:
                 record["prepared_at"] = previous["prepared_at"]
             if (previous and previous.get("pr") == record.get("pr")
                     and "pr_ci" in previous and "pr_ci" not in record):
-                # A same-head merge or G3-only preparation must retain the open PR's binding.
+                # A same-head merge must retain the open PR's binding.
                 record["pr_ci"] = previous["pr_ci"]
             rows[head] = record
             self.write_variable(release_receipt.PREPARED_NAME, rows)
@@ -368,8 +309,6 @@ class ReleaseFlow:
         if len(ids) > 1:
             raise FlowError(f"multiple GitHub releases match {self.tag}: {', '.join(map(str, sorted(ids)))}")
         recorded = self.release_by_id(release_id) if release_id is not None else None
-        if published := next((row for row in matches if row.get("draft") is False), None):
-            return published
         if recorded is not None:
             return recorded
         return self.release_by_id(next(iter(ids))) if ids else None
@@ -377,29 +316,6 @@ class ReleaseFlow:
     def check_remote_tag(self) -> None:
         if self.git("ls-remote", "--tags", "origin", f"refs/tags/{self.tag}"):
             raise FlowError(f"remote tag {self.tag} already exists on origin")
-
-    def check_existing(self, resume: bool, release_id: int | None, *, create_sent: bool) -> dict[str, Any] | None:
-        if self.git("tag", "--list", self.tag):
-            target = self.git("rev-parse", "--verify", f"refs/tags/{self.tag}^{{commit}}")
-            if target != self.head:
-                raise FlowError(f"tag {self.tag} resolves to {target}; expected HEAD {self.head}")
-            raise FlowError(f"tag {self.tag} already exists")
-        self.check_remote_tag()
-        draft = self.release(release_id)
-        if draft is not None:
-            if draft.get("draft") is True and draft.get("target_commitish") != self.head:
-                stale_id = positive_id(draft.get("id"), "stale draft")
-                raise StaleRelease(
-                    f"draft {self.tag} target {draft.get('target_commitish')!r} differs from HEAD {self.head}; "
-                    f"verify and remove stale GitHub draft ID {stale_id}, then run without --resume"
-                )
-            if not resume or draft.get("draft") is not True:
-                raise FlowError(f"release {self.tag} already exists")
-        elif create_sent:
-            raise FlowError(f"draft creation may have reached GitHub; check the GitHub releases page for {self.tag} "
-                            f"(https://github.com/{self.repo}/releases). If no release exists, set \"create_sent\" "
-                            f"to false in {self.state_path} and resume")
-        return draft
 
     def checkout(self) -> None:
         self.fetch_main()
@@ -418,27 +334,6 @@ class ReleaseFlow:
         if not match:
             raise FlowError("origin must point to a GitHub repository")
         self.repo = match[1]
-
-    def preflight(self, resume: bool, *, frozen: bool = False) -> dict[str, Any] | None:
-        self.checkout()
-        if not frozen:
-            self.check_main()
-        release_id = None
-        create_sent = False
-        if self.state_path.is_file():
-            stored = json.loads(self.state_path.read_text(encoding="utf-8"))
-            value = stored.get("release_id")
-            if stored.get("head") != self.head:
-                draft_id = f" (recorded ID {value})" if type(value) is int and value > 0 else ""
-                raise StaleRelease(
-                    f"state HEAD {stored.get('head')} differs from checkout HEAD {self.head}; "
-                    f"verify and remove any stale {self.tag} draft by ID{draft_id}, archive {self.state_path}, "
-                    "then run without --resume"
-                )
-            if value is not None:
-                release_id = positive_id(value, "state release")
-            create_sent = stored.get("create_sent", False)
-        return self.check_existing(resume, release_id, create_sent=create_sent)
 
     def intake(self) -> dict[str, Any]:
         if self.intake_path.is_file():
@@ -491,7 +386,7 @@ class ReleaseFlow:
         numbers = {positive_id(pr.get("number"), "release PR") for page in pages for pr in page
                    if pr.get("merge_commit_sha") == self.head and pr["base"]["ref"] == BRANCH}
         if len(numbers) != 1:
-            raise FlowError(f"expected one PR merged as {self.head}; specify its number with prepare --pr")
+            raise FlowError(f"expected one PR merged as {self.head}; specify its number with --pr")
         return numbers.pop()
 
     def check_pr(self, pr: dict[str, Any], *, merged: bool, require_ci: bool = True) -> dict[str, Any] | None:
@@ -551,42 +446,59 @@ class ReleaseFlow:
             return None
         return {"pr": pr["number"], "head": tested, "run_id": run_id, "attempt": attempt}
 
-    def preparation_ci(self, *, recorded: dict[str, Any] | None = None) -> dict[str, Any]:
-        if recorded is None:
-            pages = self.api(candidate_runs_endpoint(self.head), "--paginate", "--slurp")
-            candidates = sorted(
-                (row for page in pages for row in page["workflow_runs"]
-                 if is_candidate_run(row, self.repo, self.head, version=self.version)
-                 and row.get("status") == "completed" and row.get("conclusion") == "success"),
-                key=lambda row: row["id"], reverse=True,
-            )
-        else:
+    def preparation_ci(self, *, recorded: dict[str, Any] | None = None,
+                       main_only: bool = True) -> dict[str, Any]:
+        if recorded is not None:
             if recorded.get("head") != self.head:
                 raise FlowError("preparation CI head differs from the checked-out head")
-            candidates = [{"id": recorded.get("run_id"), "run_attempt": recorded.get("attempt")}]
-        for candidate in candidates:
-            run_id = positive_id(candidate["id"], "preparation CI run")
-            attempt = positive_id(candidate["run_attempt"], "preparation CI attempt")
-            row = self.ci_run(run_id, branch=None)
-            green = (attempt, "completed", "success")
-            if (row["run_attempt"], row["status"], row["conclusion"]) == green:
-                jobs = self.jobs(run_id, attempt)
-                # Full ordinary pushes use the same shard union check under the windows-merge name.
-                if all(jobs.get(name) == "success" or (
-                    name.startswith("candidate-merge (")
-                    and jobs.get(name.replace("candidate-merge", "windows-merge", 1)) == "success"
-                ) for name in self.required_jobs()):
-                    row = self.ci_run(run_id, branch=None)
-                    if (row["run_attempt"], row["status"], row["conclusion"]) == green:
-                        return {"head": self.head, "run_id": run_id, "attempt": attempt}
-            if recorded is not None and row["run_attempt"] != attempt:
-                raise StalePreparationCI(f"preparation CI run {run_id} changed from attempt {attempt} to {row['run_attempt']}")
-        raise FlowError(f"need green full-suite and pyright CI on {self.head} "
-                        "or head-bound local results supplied to prepare --evidence")
+            run_id = positive_id(recorded.get("run_id"), "preparation CI run")
+            attempt = positive_id(recorded.get("attempt"), "preparation CI attempt")
+        elif main_only:
+            for poll in range(PUSH_DISCOVERY_POLLS):
+                pushes = self.main_pushes()
+                if pushes:
+                    break
+                if poll + 1 < PUSH_DISCOVERY_POLLS:
+                    self.sleep(POLL_SECONDS)
+            if not pushes:
+                raise FlowError(f"no exact-SHA main push CI found for {self.head}")
+            run_id = positive_id(pushes[0]["id"], "main push CI")
+            attempt = positive_id(pushes[0]["run_attempt"], "main push attempt")
+        else:
+            pages = self.api(candidate_runs_endpoint(self.head), "--paginate", "--slurp")
+            runs = [row for page in pages for row in page["workflow_runs"]
+                    if is_candidate_run(row, self.repo, self.head, version=self.version)
+                    and row["status"] == "completed" and row["conclusion"] == "success"]
+            if not runs:
+                raise FlowError(f"need green full-suite and pyright CI on {self.head}")
+            run = max(runs, key=lambda row: row["id"])
+            run_id = positive_id(run["id"], "preparation CI run")
+            attempt = positive_id(run["run_attempt"], "preparation CI attempt")
+        event = "push" if main_only else None
+        branch = BRANCH if main_only else None
+        run = self.ci_run(run_id, event=event, branch=branch)
+        if run["run_attempt"] != attempt:
+            raise StalePreparationCI(f"preparation CI run {run_id} changed from attempt {attempt} to {run['run_attempt']}")
+        if main_only:
+            run = self.wait_for_push_route(run_id, run)
+        jobs = self.jobs(run_id, attempt)
+        required = self.required_jobs()
+        full = all(jobs.get(name) == "success" or (
+            name.startswith("candidate-merge (")
+            and jobs.get(name.replace("candidate-merge", "windows-merge", 1)) == "success"
+        ) for name in required)
+        reused = main_only and jobs.get("candidate-reuse") == jobs.get("ci-pass") == "success"
+        latest = self.ci_run(run_id, event=event, branch=branch)
+        if latest["run_attempt"] != attempt:
+            raise StalePreparationCI(f"preparation CI run {run_id} changed from attempt {attempt} to {latest['run_attempt']}")
+        if not (full or reused) or (latest["status"], latest["conclusion"]) != ("completed", "success"):
+            raise FlowError(f"need green full-suite and pyright CI on {self.head}")
+        return {"head": self.head, "run_id": run_id, "attempt": attempt}
 
     def prepare(self, proof: dict[str, Any] | None = None, number: int | None = None, *,
-                g3_only: bool = False, g3_opt_in: bool = False) -> dict[str, Any]:
-        self.checkout()
+                merged_only: bool = False, checked_out: bool = False) -> dict[str, Any]:
+        if not checked_out:
+            self.checkout()
         changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
         try:
             unreleased = release_notes(changelog, "Unreleased")
@@ -599,6 +511,8 @@ class ReleaseFlow:
             number = self.merged_pr()
         pr = self.pr(positive_id(number, "release PR"))
         merged = inferred or (pr.get("merged") is True and pr.get("merge_commit_sha") == self.head)
+        if merged_only and not merged:
+            raise FlowError("run requires the merged release PR")
         if merged and not inferred:
             release_ci.require_on_main(self.root, self.head)
         if merged and self.freeze_path.is_file():
@@ -606,27 +520,28 @@ class ReleaseFlow:
             if freeze.get("head") != self.head and freeze.get("path") != "post_merge":
                 self.invalidate_freeze(freeze, self.main_sha(), "UI merge")
         proof = {"head": self.head} if proof is None else dict(proof)
-        proof.pop("ci", None)  # CI evidence comes from GitHub.
+        # CI evidence comes from GitHub. Keep only supported preparation inputs.
+        proof = {name: proof[name] for name in ("head", "checks", "promotion_approval") if name in proof}
         if proof.get("head") != self.head:
             raise FlowError("preparation head differs from the checked-out head")
-        if g3_opt_in:
-            proof["g3_opt_in"] = True
         labels = [row["name"] for row in pr["labels"]]
         record = self.classify_head(labels, proof.get("promotion_approval"))
-        if not all(passed_local_check(proof, self.head, name) for name in preparation_checks(record["tier"])):
+        if merged:
             proof["ci"] = self.preparation_ci()
+        elif not all(passed_local_check(proof, self.head, name) for name in preparation_checks(record["tier"])):
+            proof["ci"] = self.preparation_ci(main_only=False)
         # Post-merge preparation can verify the merged SHA even when GitHub clears the PR run association.
-        pr_ci = self.check_pr(pr, merged=merged, require_ci=not (g3_only or merged and "ci" in proof))
+        pr_ci = self.check_pr(pr, merged=merged, require_ci=not merged)
         self.check_checkout()
         output = self.checked(self.run([sys.executable, "-m", "tools.cli_snapshot", "--check"], cwd=self.root))
         self.check_checkout()
         proof = {**proof, "checks": {**proof.get("checks", {}), "cli-snapshot": {
             "head": self.head, "outcome": "passed", "sha256": sha256(output),
         }}}
-        verify_preparation(proof, self.head, tier=record["tier"], g3=g3_only, ci_verified="ci" in proof)
+        verify_preparation(proof, self.head, tier=record["tier"], ci_verified="ci" in proof)
         record.update(version=self.version, head=self.head, integration_base=self.first_parent(),
                       pr=number, proof=proof, path="post_merge" if merged else "pre_merge",
-                      prepared_at=datetime.now(timezone.utc).isoformat(), g3_only=g3_only)
+                      prepared_at=datetime.now(timezone.utc).isoformat(), schema_version=1)
         if pr_ci is not None:
             record["pr_ci"] = pr_ci
         self.update_prepared(self.head, record)
@@ -638,33 +553,31 @@ class ReleaseFlow:
             raise FlowError("release head must have one parent")
         return parents[1]
 
-    def prepared(self, *, allow_g3_only: bool = False, auto_g3: bool | None = None) -> dict[str, Any]:
+    def prepared(self, *, auto: bool = False, number: int | None = None) -> dict[str, Any]:
         record = self.read_variable(release_receipt.PREPARED_NAME).get(self.head)
-        if record is None and auto_g3 is not None:
-            self.check_main()
-            return self.prepare(g3_opt_in=auto_g3)
+        if auto and (not record or record.get("schema_version") != 1 or record["path"] != "post_merge"):
+            return self.prepare(number=number, merged_only=True, checked_out=True)
         if not record or record.get("head") != self.head or record.get("version") != self.version:
             raise FlowError(f"missing valid preparation for head {self.head}")
-        preliminary = record.get("g3_only") is True
-        if preliminary and not allow_g3_only:
-            raise FlowError("finish PR CI, then rerun prepare for this head")
+        if number is not None and number != record["pr"]:
+            raise FlowError("requested PR differs from the recorded release PR")
         proof = record["proof"]
         ci = proof.get("ci")
         if ci is not None:
             try:
-                self.preparation_ci(recorded=ci)
-            except StalePreparationCI as exc:
-                if auto_g3 is not None:
-                    return self.prepare(proof, record["pr"], g3_only=preliminary, g3_opt_in=auto_g3)
-                raise StalePreparationCI(
-                    f"{exc}\nNext: python -m tools.release_flow prepare --version {self.version} --pr {record['pr']}"
-                ) from exc
-        verify_preparation(proof, self.head, tier=record["tier"], g3=preliminary, ci_verified=ci is not None)
+                self.preparation_ci(recorded=ci, main_only=record["path"] == "post_merge")
+            except StalePreparationCI:
+                if not auto:
+                    raise
+                return self.prepare(proof, record["pr"], merged_only=True, checked_out=True)
+        verify_preparation(proof, self.head, tier=record["tier"], ci_verified=ci is not None)
         pr = self.pr(record["pr"])
         if record["path"] == "post_merge":
-            self.check_pr(pr, merged=True, require_ci=not preliminary and ci is None)
+            if ci is None:
+                raise FlowError("merged preparation requires exact-SHA main CI")
+            self.check_pr(pr, merged=True, require_ci=False)
         elif pr.get("state") == "open":
-            self.check_pr(pr, merged=False, require_ci=not preliminary)
+            self.check_pr(pr, merged=False)
         elif pr["head"]["sha"] != self.head or pr.get("merged") is not True:
             raise FlowError("prepared fast-forward PR changed or closed")
         inputs = record["classification"]
@@ -772,12 +685,8 @@ class ReleaseFlow:
                     for owner in owners:
                         if psutil.pid_exists(int(owner)):
                             raise FlowError(f"release lock already exists at {self.lock_path} (PID {owner} is running)")
-                    # Take over only a lock that names one dead release PID and no live gate: a recorded gate PID, an
-                    # unreadable lock or a running live gate can leave descendants spending provider quota.
-                    if len(owners) != 1 or len(fields) != 1 or _live_gate_running():
-                        raise FlowError(f"release lock at {self.lock_path} names {' '.join(fields) or 'no PID'}; "
-                                        "a live gate or its descendants may still run. Confirm that no tools.live_gate "
-                                        "or provider process from that release is running, then delete the lock and retry.")
+                    if len(owners) != 1 or len(fields) != 1:
+                        raise FlowError(f"release lock at {self.lock_path} has an unrecognized owner record")
                     print(f"Taking over stale release lock at {self.lock_path} (previous PID: {owners[0]}).",
                           file=sys.stderr)
                     self.lock_path.unlink()
@@ -788,28 +697,11 @@ class ReleaseFlow:
         try:
             yield
         finally:
-            if not self.keep_lock:
-                with guard:
-                    self.lock_path.unlink(missing_ok=True)
-
-    def _record_gate_owner(self, gate_pid: int) -> None:
-        # A live gate may outlive its release process. Replace the PID record atomically.
-        with NamedTemporaryFile(dir=self.lock_path.parent, delete=False) as stream:
-            tmp = Path(stream.name)
-            stream.write(f"{os.getpid()}\n{gate_pid}\n".encode("ascii"))
-        try:
-            with FileLock(str(self.lock_path) + ".guard"):
-                tmp.replace(self.lock_path)
-        finally:
-            tmp.unlink(missing_ok=True)
+            with guard:
+                self.lock_path.unlink(missing_ok=True)
 
     def save_state(self, state: State) -> None:
-        data = asdict(state)
-        if not self.sharded():
-            for name in ("candidate_branch", "candidate_path", "report_sha256",
-                         "staged_asset_id", "dry_run_id", "flip_sent", "timings"):
-                data.pop(name)
-        self.write_atomic(self.state_path, release_receipt.canonical_json(data))
+        self.write_atomic(self.state_path, release_receipt.canonical_json(asdict(state)))
 
     def sharded(self) -> bool:
         return self._sharded
@@ -819,8 +711,19 @@ class ReleaseFlow:
             return REQUIRED_JOBS
         return release_ci.required_jobs(self.root / release_ci.SHARD_PLAN_REL)
 
+    def workflow_run(self, run_id: int, *, retry_404: bool = False) -> dict[str, Any]:
+        polls = DISPATCH_READ_POLLS if retry_404 else 1
+        for poll in range(polls):
+            try:
+                return self.api(f"actions/runs/{run_id}")
+            except FlowError as exc:
+                if poll + 1 == polls or not str(exc).endswith("(HTTP 404)"):
+                    raise
+                self.sleep(POLL_SECONDS)
+        raise AssertionError("run lookup exhausted without a response")
+
     def ci_run(self, run_id: int, *, event: str | None = None, branch: str | None = BRANCH) -> dict[str, Any]:
-        row = self.api(f"actions/runs/{run_id}")
+        row = self.workflow_run(run_id, retry_404=event != "push")
         if row["head_sha"] != self.head:
             raise FlowError(f"CI run {run_id} head SHA {row['head_sha']} differs from HEAD {self.head}")
         if event is not None and row["event"] != event:
@@ -845,14 +748,21 @@ class ReleaseFlow:
     def dispatch(self) -> int:
         self.fetch_main()
         self.check_main()
-        run_id = self.dispatch_workflow(WORKFLOW, BRANCH, "full_matrix=true")
-        try:
-            self.fetch_main()
-            self.check_main()
-            self.ci_run(run_id, event=DISPATCH)
-        except FlowError as exc:
-            raise FlowError(f"{exc}; dispatch run {run_id} needs a re-cut") from exc
-        return run_id
+        return self.dispatch_workflow(WORKFLOW, BRANCH, "full_matrix=true")
+
+    def dispatched_candidate(self) -> State:
+        # A dispatch can succeed before the run ID reaches the local state file.
+        endpoint = f"{candidate_runs_endpoint(self.head)}&event={DISPATCH}"
+        pages = self.api(endpoint, "--paginate", "--slurp")
+        matches = [row for page in pages for row in page["workflow_runs"]
+                   if row.get("display_title") == "Release candidate CI"
+                   and row.get("event") == DISPATCH and row.get("head_branch") == BRANCH
+                   and is_candidate_run(row, self.repo, self.head)]
+        run_id = self.dispatch() if not matches else positive_id(
+            max(matches, key=lambda row: row["id"])["id"], "existing candidate CI",
+        )
+        run = self.ci_run(run_id, event=DISPATCH)
+        return State(self.head, run_id, initial_ci_attempt=positive_id(run["run_attempt"], "candidate CI attempt"))
 
     def main_pushes(self, head: str | None = None) -> list[dict[str, Any]]:
         sha = head or self.head
@@ -944,9 +854,7 @@ class ReleaseFlow:
                 self.sleep(POLL_SECONDS)
         if changed and self.sharded():
             raise FlowError("no exact-SHA main candidate push was found")
-        run_id = self.dispatch()
-        attempt = self.ci_run(run_id)["run_attempt"] if self.sharded() else 1
-        return State(self.head, run_id, initial_ci_attempt=attempt)
+        return self.dispatched_candidate()
 
     def jobs(self, run_id: int, attempt: int, *, attempts: dict[str, int] | None = None) -> dict[str, str]:
         latest: dict[str, str] = {}
@@ -970,11 +878,10 @@ class ReleaseFlow:
                 break
         return latest
 
-    def wait_for_ci(self, state: State, check_live: Callable[[], None] | None = None) -> int:
+    def wait_for_ci(self, state: State) -> int:
         waiting_for_retry = 0
+        push_deadline = self.clock() + PUSH_ROUTE_WAIT_SECONDS
         while True:
-            if check_live is not None:
-                check_live()
             run_id = state.ci_run_id
             row = self.state_ci_run(state)
             attempt = row["run_attempt"]
@@ -1029,7 +936,10 @@ class ReleaseFlow:
                 self.save_state(state)
             elif row["status"] not in ACTIVE_CI_STATUSES:
                 raise FlowError(f"CI run {run_id} has unknown status {row['status']!r}")
-            self.sleep(POLL_SECONDS)
+            remaining = push_deadline - self.clock()
+            if remaining <= 0:
+                raise FlowError(f"timed out waiting for CI run {run_id} attempt {attempt} ({row['status']})")
+            self.sleep(min(POLL_SECONDS, remaining))
 
     def state_ci_run(self, state: State) -> dict[str, Any]:
         return self.ci_run(state.ci_run_id, branch=state.candidate_branch)
@@ -1081,184 +991,18 @@ class ReleaseFlow:
             except ValueError as exc:
                 raise FlowError(f"{path.name}: {exc}") from exc
 
-    def digest(self, name: str) -> str:
-        path = self.evidence_dir / name
-        if not path.is_file():
-            raise FlowError(f"evidence file missing: {name}")
-        return file_digest(path)
-
-    def start_live(self, resume: bool) -> LiveProcess:
-        self.check_checkout()
-        if self.sharded():
-            record = self.prepared(allow_g3_only=True)
-            if not self.g3_opt_in and record["proof"].get("g3_opt_in") is not True:
-                raise G3OptInRequired("G3 requires explicit quota opt-in")
-        self.evidence_dir.mkdir(parents=True, exist_ok=True)
-        print(f"Running the live gate (spends provider quota). Log: {self.live_log}", flush=True)
-        # Ctrl+C between Popen and the registration would leave the gate running with no owner: hold it until the
-        # child is registered for cleanup, then raise it.
-        interrupted: list[bool] = []
-        main = threading.current_thread() is threading.main_thread()
-        previous = signal.getsignal(signal.SIGINT) if main else None
-        if main:
-            def interrupt(_signum: int, _frame: object) -> None:
-                interrupted.append(True)
-            signal.signal(signal.SIGINT, interrupt)
-        try:
-            args = [sys.executable, "-m", "tools.live_gate", "--yes", "--checkpoint", str(self.live_checkpoint)]
-            if self.owner_ack_ag_exhausted:
-                args.append("--owner-ack-ag-exhausted")
-            if self.sharded():
-                args += ["--out", str(self.evidence_dir)]
-            if resume:
-                args.append("--resume")
-            process = self.run(args, cwd=self.root, log=self.live_log)
-            if isinstance(process, subprocess.CompletedProcess):
-                raise TypeError("expected an asynchronous live-gate process")
-            self.live_process = process
-            self._record_gate_owner(process.pid)
-        finally:
-            if main:
-                signal.signal(signal.SIGINT, previous)  # type: ignore[arg-type]
-        if interrupted:
-            raise KeyboardInterrupt
-        return process
-
-    def stop_live(self, live: LiveProcess) -> None:
-        self.keep_lock = True
-        terminate_failed = False
-        try:
-            if is_windows():
-                if live.poll() is None:
-                    # Unconfirmed tree termination (any error, a timeout, or "not found" after the parent exited) keeps
-                    # the lock: descendants of the gate could still be spending provider quota.
-                    terminate_failed = True
-                    result = self.run(["taskkill", "/PID", str(live.pid), "/T", "/F"],
-                                      cwd=self.root, timeout=LIVE_STOP_SECONDS)
-                    if (isinstance(result, subprocess.CompletedProcess) and result.returncode == 128
-                            and live.poll() is not None):
-                        return
-                    self.checked(result)
-                    terminate_failed = False
-            else:
-                with suppress(ProcessLookupError):
-                    os.killpg(live.pid, signal.SIGKILL)
-        finally:
-            deadline = self.clock() + LIVE_STOP_SECONDS
-            while True:
-                remaining = deadline - self.clock()
-                if remaining <= 0:
-                    if live.poll() is None:
-                        raise FlowError(f"ERROR: Live gate PID {live.pid} is still running. Provider quota may still be spent. "
-                                        f"The lock at {self.lock_path} stays in place until the live gate has stopped.")
-                    break
-                try:
-                    live.wait(timeout=min(LIVE_WAIT_SECONDS, remaining))
-                except subprocess.TimeoutExpired:
-                    continue
-                break
-            self.keep_lock = terminate_failed
-
-    def live_evidence(self, returncode: int) -> dict[str, str]:
-        if returncode:
-            raise FlowError(f"live gate exited {returncode}; see {self.live_log}")
-        self.check_checkout()
-        evidence = checkpoint_evidence(self.live_checkpoint, self.evidence_dir, self.live_json_dir,
-                                       self.head, self.version, self.root / RELEASE_POLICY_REL, repo_root=self.root)
-        if not set(JUNIT_NAMES) <= evidence.keys():
-            raise FlowError("live gate did not complete all three stages")
-        if record := live_quota_record(self.evidence_dir / "g3.xml", self.head, self.root):
-            quota_notice(record)
-        if self.evidence_dir != self.live_json_dir:
-            for name in evidence:
-                if evidence_json_name(name, self.version):
-                    self.write_atomic(self.evidence_dir / name, (self.live_json_dir / name).read_bytes())
-        return evidence
-
-    def check_hashes(self, state: State) -> list[str]:
-        hashes = state.evidence_sha256
-        if not isinstance(cast(object, hashes), dict):  # state is loaded from JSON
-            raise FlowError("state evidence_sha256 must map evidence names to their SHA-256")
-        json_names = [name for name in hashes if evidence_json_name(name, self.version)]
-        if missing := set(JUNIT_NAMES) - hashes.keys():
-            raise FlowError(f"state SHA-256 missing for {', '.join(sorted(missing))}")
-        if len(json_names) != 1 or len(hashes) != len(JUNIT_NAMES) + 1:
-            raise FlowError(f"state must contain SHA-256 for exactly one <date>-{self.tag}.json alongside the JUnit files")
-        names = [*JUNIT_NAMES, *json_names]
-        for name in names:
-            if (actual := self.digest(name)) != hashes[name]:
-                raise FlowError(f"SHA-256 mismatch for {name}: expected {hashes[name]}, got {actual}")
-        if errors := source_binding_errors([self.evidence_dir / name for name in JUNIT_NAMES],
-                                           self.head, self.root / RELEASE_POLICY_REL, repo_root=self.root):
-            raise FlowError("\n".join(errors))
-        return names
-
     def resume_state(self) -> State:
-        state = State(**json.loads(self.state_path.read_text(encoding="utf-8")))
+        stored = json.loads(self.state_path.read_bytes())
+        state = State(**{name: stored[name] for name in State.__dataclass_fields__ if name in stored})
         if state.head != self.head:
-            raise FlowError(f"state HEAD {state.head} differs from checkout HEAD {self.head}")
+            raise StaleRelease(f"state {self.state_path} binds {state.head}; checkout HEAD is {self.head}")
         if type(state.ci_run_id) is not int or state.ci_run_id < 1:
             raise FlowError(f"state CI run ID is invalid: {state.ci_run_id!r}")
         if type(state.retry_requested) is not bool:
             raise FlowError("state retry_requested must be true or false")
         if type(state.initial_ci_attempt) is not int or state.initial_ci_attempt < 1:
             raise FlowError("state initial_ci_attempt must be a positive integer")
-        self.state_ci_run(state)
-        if state.live_status == "passed":
-            self.check_hashes(state)
-        elif state.live_status not in {"pending", "running", "failed"} or state.evidence_sha256:
-            raise FlowError(f"state has invalid live gate status or evidence: {state.live_status!r}")
-        elif self.live_checkpoint.exists():
-            checkpoint_evidence(self.live_checkpoint, self.evidence_dir, self.live_json_dir,
-                                self.head, self.version, self.root / RELEASE_POLICY_REL, repo_root=self.root)
         return state
-
-    def validate(self, state: State, ci_first: bool, *, resume: bool = False) -> int:
-        attempt = self.wait_for_ci(state) if ci_first else None
-        live: LiveProcess | None = None
-        started = time.time()
-
-        def record_live_timing(outcome: str) -> None:
-            if self.sharded():
-                number = 1 + sum(event["stage"] == "g3" for event in state.timings)
-                state.timings.append({"stage": "g3", "attempt": number, "queued": started, "started": started,
-                                      "finished": time.time(), "outcome": outcome, "head": self.head})
-
-        try:
-            state.live_status = "running"
-            self.save_state(state)
-            process = self.start_live(resume)
-            live = process
-
-            def collect(returncode: int) -> None:
-                state.evidence_sha256 = self.live_evidence(returncode)
-                state.live_status = "passed"
-                record_live_timing("success")
-                self.save_state(state)
-
-            def collect_if_done() -> None:
-                if state.live_status == "running" and (code := process.poll()) is not None:
-                    collect(code)
-
-            if attempt is None:
-                attempt = self.wait_for_ci(state, collect_if_done)
-            if state.live_status == "running":
-                collect(wait_for_live(process))
-            return attempt
-        except BaseException as exc:
-            try:
-                live = live or self.live_process
-                if live is not None and state.live_status == "running":
-                    self.stop_live(live)
-            finally:
-                if state.live_status == "running":
-                    state.live_status = "failed"
-                    state.evidence_sha256 = {}
-                    record_live_timing("failure")
-                    self.save_state(state)
-            if not isinstance(exc, (Exception, KeyboardInterrupt)):
-                raise FlowError(f"live validation interrupted ({type(exc).__name__})") from exc
-            raise
 
     def asset_mismatch(self, asset: dict[str, Any], digest: str, *, size: int | None = None) -> str | None:
         name = asset["name"]
@@ -1287,43 +1031,10 @@ class ReleaseFlow:
         if draft.get("draft") is not True or draft.get("target_commitish") != self.head:
             raise FlowError(f"draft verification failed: {self.tag} must be a draft targeting HEAD {self.head}")
 
-    def inspect_draft(self, draft: dict[str, Any], state: State, names: list[str],
-                      *, repair: bool = False) -> tuple[list[str], list[str]]:
-        self.check_draft(draft)
-        assets = draft["assets"]
-        asset_names = [asset["name"] for asset in assets]
-        present = set(asset_names)
-        missing = [name for name in names if name not in present]
-        if len(present) != len(asset_names) or present - set(names) or (missing and not repair):
-            raise FlowError(f"draft verification failed: expected assets {', '.join(names)}; found {', '.join(asset_names)}")
-        corrupt: list[str] = []
-        for asset in assets:
-            name = asset["name"]
-            if mismatch := self.asset_mismatch(asset, state.evidence_sha256[name]):
-                if not repair:
-                    raise FlowError(f"draft verification failed: {mismatch}")
-                corrupt.append(name)
-        return missing, corrupt
-
     def upload_asset(self, release_id: int, name: str) -> None:
         path = f"https://uploads.github.com/repos/{self.repo}/releases/{release_id}/assets?name={quote(name, safe='')}"
         self.checked(self.api_request(path, "--method", "POST", "--input", str(self.evidence_dir / name),
                                       "-H", "Content-Type: application/octet-stream"))
-
-    def repair_draft(self, draft: dict[str, Any], release_id: int, state: State, names: list[str]) -> None:
-        missing, corrupt = self.inspect_draft(draft, state, names, repair=True)
-        if missing:
-            self.check_hashes(state)
-            for name in missing:
-                self.upload_asset(release_id, name)
-        assets = {asset["name"]: asset for asset in draft["assets"]}
-        for name in corrupt:
-            self.check_hashes(state)
-            asset_id = positive_id(assets[name].get("id"), f"asset {name}")
-            self.api_bytes(f"releases/assets/{asset_id}", "--method", "DELETE")
-            self.upload_asset(release_id, name)
-        if missing or corrupt:
-            self.inspect_draft(self.release_by_id(release_id), state, names)
 
     def record_release_id(self, state: State, release_id: int) -> None:
         state.release_id = release_id
@@ -1352,118 +1063,24 @@ class ReleaseFlow:
         return (isinstance(result, subprocess.CompletedProcess) and result.returncode != 0
                 and re.match(rb"HTTP/\S+ (?:403|422)(?:\s|$)", result.stdout) is not None)
 
-    def prepare_draft(self, state: State, resume: bool, attempt: int) -> None:
-        self.fetch_main()
-        self.check_checkout()
-        if self.sharded():
-            release_ci.require_on_main(self.root, self.head)
-            self.prepared()
-        else:
-            self.check_main()
+    def prepare_draft(self, state: State, draft: dict[str, Any] | None, attempt: int) -> None:
+        self.check_publish_ancestry()
         current = self.state_ci_run(state)
-        if current["run_attempt"] != attempt or current["status"] != "completed" or current["conclusion"] != "success":
+        if (current["run_attempt"], current["status"], current["conclusion"]) != (attempt, "completed", "success"):
             raise FlowError(f"CI run {state.ci_run_id} changed after verification of attempt {attempt}")
-        draft = self.check_existing(resume, state.release_id, create_sent=state.create_sent)
         if draft is None:
+            self.check_remote_tag()
+            if state.create_sent:
+                raise FlowError(f"draft creation may have reached GitHub. Check releases for {self.tag}; "
+                                f"if creation failed, set create_sent to false in {self.state_path} and rerun")
             notes_path = self.evidence_dir / "notes.md"
-            notes_path.write_bytes(self.notes().encode("utf-8"))
-            names = self.check_hashes(state)
-            release_id = self.create_draft(state, notes_path)
-            self.check_draft(self.release_by_id(release_id))
-            for name in names:
-                self.upload_asset(release_id, name)
-            verified = self.release(release_id)
-            assert verified is not None  # a recorded release ID must resolve or raise
-            self.inspect_draft(verified, state, names)
-        else:
-            release_id = positive_id(draft["id"], "GitHub release")
-            if state.release_id is None:
-                self.record_release_id(state, release_id)
-            names = self.check_hashes(state)
-            if self.sharded() and any(asset["name"] == release_receipt.RECEIPT_NAME for asset in draft["assets"]):
-                self.inspect_draft({**draft, "assets": [asset for asset in draft["assets"]
-                                                       if asset["name"] != release_receipt.RECEIPT_NAME]}, state, names)
-            else:
-                self.repair_draft(draft, release_id, state, names)
-        self.check_remote_tag()
-        if self.sharded():
-            print(f"Stage the verified draft with python -m tools.release_flow publish --version {self.version} --stage-only")
-        else:
-            print(f"Publish the verified draft manually:\ngh release edit {self.tag} --draft=false --repo github.com/{self.repo}")
-        print(f"After the publish workflow succeeds, verify PyPI with a clean install of peerhub=={self.version}.")
-
-    def freeze_state(self, *, resume: bool) -> State | None:
-        if not self.freeze_path.is_file():
-            return None
-        freeze = json.loads(self.freeze_path.read_bytes())
-        if freeze.get("head") != self.head or freeze.get("path") != "pre_merge":
-            return None
-        main = self.main_sha()
-        if main == self.head or self.on_main():
-            if not resume:
-                raise FlowError("fast-forward already integrated; resume its recorded run")
-            return None
-        if main != freeze["integration_base"]:
-            self.invalidate_freeze(freeze, main, "base moved")
-            raise FlowError("freeze invalidated; prepare a replacement cut")
-        branch, base = freeze["branch"], freeze["integration_base"]
-        if self.first_parent() != base or not release_ci.protected_equal(self.root, base, self.head):
-            raise FlowError("candidate no longer satisfies protected fast-forward eligibility")
-        if resume:
-            if not self.state_path.is_file() and freeze.get("candidate_run"):
-                run_id = freeze["candidate_run"]
-                run = self.ci_run(run_id, event=DISPATCH, branch=branch)
-                return State(self.head, run_id, initial_ci_attempt=run["run_attempt"],
-                             candidate_branch=branch, candidate_path="pre_merge")
-            return None
-        run_id = freeze.get("candidate_run")
-        if run_id is None:
-            run_id = self.dispatch_workflow(WORKFLOW, branch, "full_matrix=true")
-            freeze["candidate_run"] = run_id
-            self.write_atomic(self.freeze_path, release_receipt.canonical_json(freeze))
-        run = self.ci_run(run_id, event=DISPATCH, branch=branch)
-        return State(self.head, run_id, initial_ci_attempt=run["run_attempt"],
-                     candidate_branch=branch, candidate_path="pre_merge")
-
-    def on_main(self) -> bool:
-        try:
-            release_ci.require_on_main(self.root, self.head)
-        except ValueError:
-            return False
-        return True
-
-    def integrate(self, state: State) -> None:
-        freeze = json.loads(self.freeze_path.read_bytes())
-        record = self.prepared()
-        base = freeze["integration_base"]
-        ref: release_ci.CandidateRef = {"head": self.head, "run_id": state.ci_run_id,
-                                        "attempt": state.initial_ci_attempt + int(state.retry_requested),
-                                        "path": "pre_merge", "reports": state.report_sha256}
-        self.fetch_main()
-        release_ci.verify_frozen_candidate(self.root, ref, integration_base=base)
-        if record["pr"] != freeze["pr"] or record["path"] != "pre_merge" or not ref["reports"]:
-            raise FlowError("fast-forward is missing prepared PR or candidate evidence")
-        current = self.main_sha()
-        if current == self.head or self.on_main():
-            self.clear_freeze(freeze)
-            return
-        if current != base:
-            self.invalidate_freeze(freeze, current, "base moved")
-            raise FlowError("freeze invalidated; prepare a replacement cut")
-        candidate = self.state_ci_run(state)
-        if (candidate["run_attempt"] != ref["attempt"] or candidate["status"] != "completed"
-                or candidate["conclusion"] != "success"):
-            raise FlowError("candidate attempt changed before integration")
-        try:
-            self.git("push", "origin", f"{self.head}:refs/heads/{BRANCH}")
-        except (FlowError, subprocess.SubprocessError) as exc:
-            self.fetch_main()
-            current = self.main_sha()
-            if current != self.head and not self.on_main():
-                if current != base:
-                    self.invalidate_freeze(freeze, current, "lost push race")
-                raise FlowError(f"fast-forward push failed: {exc}") from exc
-        self.clear_freeze(freeze)
+            self.write_atomic(notes_path, self.notes().encode("utf-8"))
+            draft = self.release_by_id(self.create_draft(state, notes_path))
+        self.check_draft(draft)
+        if draft.get("body") != self.notes():
+            raise FlowError("release notes differ from the candidate changelog")
+        if state.release_id is None:
+            self.record_release_id(state, positive_id(draft["id"], "GitHub release"))
 
     def check_publish_ancestry(self) -> None:
         self.fetch_main()
@@ -1492,24 +1109,14 @@ class ReleaseFlow:
         else:
             pushes = [run] if run["event"] == "push" else self.main_pushes()
             self.check_push_record(pushes, base)
-        self.check_hashes(state)
         receipt: release_receipt.ReleaseReceipt = {
             "schema_version": 1, "version": self.version, "head": self.head, "integration_base": base,
             "tier": record["tier"], "classification": record["classification"],
             "classification_digest": release_receipt.classification_digest(record["classification"]),
             "preparation": {"name": release_receipt.PREPARED_NAME,
                             "sha256": sha256(release_receipt.canonical_json(record))},
-            "candidate": candidate, "g3": {name: state.evidence_sha256[name] for name in JUNIT_NAMES},
+            "candidate": candidate,
         }
-        draft = self.release_by_id(positive_id(state.release_id, "recorded release"))
-        if draft.get("body") != self.notes():
-            raise FlowError("release notes differ from the candidate changelog")
-        assets = [asset for asset in draft["assets"] if asset["name"] in JUNIT_NAMES]
-        if sorted(asset["name"] for asset in assets) != sorted(JUNIT_NAMES):
-            raise FlowError("draft must contain exactly one of each G3 asset")
-        for asset in assets:
-            if self.asset_mismatch(asset, receipt["g3"][asset["name"]]):
-                raise FlowError(f"draft G3 asset {asset['name']} does not match local evidence")
         return release_receipt.encode_receipt(receipt)
 
     def check_push_record(self, pushes: list[dict[str, Any]], base: str) -> None:
@@ -1533,8 +1140,6 @@ class ReleaseFlow:
 
     def persist_receipt(self, raw: bytes) -> None:
         path = self.evidence_dir / release_receipt.RECEIPT_NAME
-        if path.exists() and path.read_bytes() != raw:
-            raise FlowError("local staged receipt differs from current evidence")
         self.write_atomic(path, raw)
 
     def receipt_asset(self, draft: dict[str, Any], raw: bytes) -> int | None:
@@ -1568,7 +1173,7 @@ class ReleaseFlow:
     def verify_dry_run(self, run_id: int, state: State) -> release_ci.DraftReleaseSnapshot:
         if run_id != state.dry_run_id:
             raise FlowError("dry run must be dispatched for this staged release by release_flow")
-        run = self.api(f"actions/runs/{run_id}")
+        run = self.workflow_run(run_id, retry_404=True)
         if (run.get("id") != run_id or run.get("head_sha") != self.head or run.get("event") != DISPATCH
                 or run.get("path", "").partition("@")[0] != f".github/workflows/{PUBLISH_WORKFLOW}"
                 or run.get("status") != "completed" or run.get("conclusion") != "success"
@@ -1578,8 +1183,8 @@ class ReleaseFlow:
         attempt = positive_id(run.get("run_attempt"), "hosted dry run attempt")
         pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
         jobs = [job for page in pages for job in page["jobs"]]
-        current = {"draft-release", "candidate-ci", "live-validation", "release-evidence"}
-        for name in ("verify", "draft-release", "candidate-ci", "live-validation", "build", "release-evidence"):
+        current = {"draft-release", "candidate-ci", "staged-verification", "release-evidence"}
+        for name in ("verify", "draft-release", "candidate-ci", "staged-verification", "build", "release-evidence"):
             matching = [job for job in jobs if job["name"] == name and job["head_sha"] == self.head
                         and job["run_id"] == run_id and job["status"] == "completed"]
             if len(matching) != 1 or matching[0]["conclusion"] != "success":
@@ -1608,48 +1213,98 @@ class ReleaseFlow:
         if not pushes or pushes[0].get("status") != "completed" or pushes[0].get("conclusion") != "success":
             raise FlowError("exact-SHA main push is absent, active or failed")
 
-    def publish(self, state: State, *, stage_only: bool = False, dry_run_id: int | None = None,
-                dispatch_dry_run: bool = False) -> None:
+    def publish_runs(self, event: str, release_id: int) -> list[dict[str, Any]]:
+        action = "Dry run" if event == DISPATCH else "Publish"
+        title = f"{action} {self.tag} (release {release_id})"
+        pages = self.api(f"actions/workflows/{PUBLISH_WORKFLOW}/runs?head_sha={self.head}&event={event}",
+                         "--paginate", "--slurp")
+        return sorted((row for page in pages for row in page["workflow_runs"] if row.get("display_title") == title
+                       and self.is_publish_run(row, event)), key=lambda row: row["id"], reverse=True)
+
+    def is_publish_run(self, row: dict[str, Any], event: str) -> bool:
+        return (row.get("head_sha") == self.head and row.get("event") == event
+                and row.get("path", "").partition("@")[0] == f".github/workflows/{PUBLISH_WORKFLOW}"
+                and all((row.get(key) or {}).get("full_name", "").casefold() == self.repo.casefold()
+                        for key in ("repository", "head_repository")))
+
+    def wait_for_publish_run(self, run_id: int, event: str, *, rerun_failed: bool = False) -> None:
+        deadline = self.clock() + PUBLISH_WAIT_SECONDS
+        row = self.workflow_run(run_id, retry_404=True)
+        initial = positive_id(row.get("run_attempt"), "publish workflow attempt")
+        expected = initial
+        if (row.get("id") == run_id and self.is_publish_run(row, event) and rerun_failed
+                and row["status"] == "completed" and row["conclusion"] != "success"):
+            self.checked(self.gh("run", "rerun", str(run_id)))
+            expected += 1
+        print(f"Waiting for hosted {event} run {run_id} attempt {expected}.", flush=True)
+        while True:
+            if row.get("id") != run_id or not self.is_publish_run(row, event):
+                raise FlowError(f"publish workflow run {run_id} identity mismatch")
+            if row["run_attempt"] == expected and row["status"] == "completed":
+                if row["conclusion"] != "success":
+                    raise FlowError(f"publish workflow run {run_id} concluded {row['conclusion']}")
+                return
+            if (row["run_attempt"] not in {initial, expected}
+                    or row["status"] not in ACTIVE_CI_STATUSES | {"completed"}):
+                raise FlowError(f"publish workflow run {run_id} changed attempt or reported an unknown status")
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                raise FlowError(f"timed out waiting for publish workflow run {run_id}")
+            self.sleep(min(POLL_SECONDS, remaining))
+            row = self.workflow_run(run_id)
+
+    def wait_for_pypi(self, release_id: int, *, rerun_failed: bool) -> None:
+        for poll in range(DISPATCH_READ_POLLS):
+            runs = self.publish_runs("release", release_id)
+            if runs:
+                run_id = positive_id(runs[0]["id"], "PyPI publish run")
+                self.wait_for_publish_run(run_id, "release", rerun_failed=rerun_failed)
+                print(f"PyPI workflow {run_id} passed for {self.tag} (release ID {release_id}).")
+                return
+            if poll + 1 < DISPATCH_READ_POLLS:
+                self.sleep(POLL_SECONDS)
+        raise FlowError(f"PyPI workflow for release ID {release_id} is not visible yet")
+
+    def publish(self, state: State, *, authorized: bool) -> None:
         self.check_publish_ancestry()
         release_id = positive_id(state.release_id, "recorded release")
         draft = self.release_by_id(release_id)
-        raw = self.publication_receipt(state)
-        self.persist_receipt(raw)
-        asset_id = self.receipt_asset(draft, raw)
-        if draft.get("draft") is False:
-            if asset_id is None or asset_id != state.staged_asset_id or draft.get("target_commitish") != self.head:
-                raise FlowError("published release does not match the staged release")
-            return
         self.check_draft(draft)
-        if stage_only:
-            if asset_id is None:
-                self.upload_asset(release_id, release_receipt.RECEIPT_NAME)
-                draft = self.release_by_id(release_id)
-                self.check_draft(draft)
-                asset_id = self.receipt_asset(draft, raw)
+        raw = self.publication_receipt(state)
+        receipts = [asset for asset in draft["assets"] if asset["name"] == release_receipt.RECEIPT_NAME]
+        if len(receipts) == 1 and receipts[0].get("state") == "starter":
+            # A failed GitHub upload can leave an empty asset that blocks another upload.
+            starter_id = positive_id(receipts[0].get("id"), "incomplete receipt asset")
+            self.api_bytes(f"releases/assets/{starter_id}", "--method", "DELETE")
+            draft = self.release_by_id(release_id)
+            self.check_draft(draft)
+        asset_id = self.receipt_asset(draft, raw)
+        if asset_id is None:
+            self.persist_receipt(raw)
+            self.upload_asset(release_id, release_receipt.RECEIPT_NAME)
+            draft = self.release_by_id(release_id)
+            self.check_draft(draft)
+            asset_id = self.receipt_asset(draft, raw)
             if asset_id is None:
                 raise FlowError("receipt upload did not read back")
-            if state.staged_asset_id != asset_id:
-                state.staged_asset_id, state.dry_run_id = asset_id, None
-                self.save_state(state)
-            return
-        if asset_id is None or asset_id != state.staged_asset_id:
-            raise FlowError("run publish --stage-only to verify the staged receipt")
-        if state.flip_sent:
-            raise FlowError(f"release {release_id} still reads as draft after an uncertain flip; verify its status by ID")
-        if dispatch_dry_run:
-            ref = BRANCH
-            if self.main_sha() != self.head:
-                ref = f"rel/{self.version}-dry-run"
-                self.git("push", "origin", f"{self.head}:refs/heads/{ref}")
-            state.dry_run_id = self.dispatch_workflow(
-                PUBLISH_WORKFLOW, ref, f"release_id={release_id}", f"release_tag={self.tag}",
-            )
+        if state.staged_asset_id != asset_id:
+            state.staged_asset_id, state.dry_run_id = asset_id, None
             self.save_state(state)
-            print(f"Hosted dry run {state.dry_run_id} dispatched for {self.tag}.")
-            return
-        self.check_main_health_for_publish()
-        snapshot = self.verify_dry_run(positive_id(dry_run_id or state.dry_run_id, "hosted dry run"), state)
+
+        existing = state.dry_run_id is not None
+        if state.dry_run_id is None:
+            runs = self.publish_runs(DISPATCH, release_id)
+            if runs:
+                state.dry_run_id = positive_id(runs[0]["id"], "existing hosted dry run")
+                existing = True
+            else:
+                self.check_main()
+                state.dry_run_id = self.dispatch_workflow(
+                    PUBLISH_WORKFLOW, BRANCH, f"release_id={release_id}", f"release_tag={self.tag}",
+                )
+            self.save_state(state)
+        self.wait_for_publish_run(state.dry_run_id, DISPATCH, rerun_failed=existing)
+        snapshot = self.verify_dry_run(state.dry_run_id, state)
         self.check_publish_ancestry()
         self.check_main_health_for_publish()
         self.check_remote_tag()
@@ -1657,28 +1312,61 @@ class ReleaseFlow:
         self.check_draft(latest)
         if self.receipt_asset(latest, raw) != asset_id:
             raise FlowError("staged receipt changed before publication")
-        self.check_verified_draft(latest, snapshot)
-        endpoint = f"releases/{release_id}"
-        state.flip_sent = True
-        self.save_state(state)
         try:
-            result = self.api_request(f"repos/{self.repo}/{endpoint}", "--method", "PATCH", "-F", "draft=false",
-                                      "--include")
-            if self.definitive_rejection(result):
-                state.flip_sent = False
-                self.save_state(state)
-            self.checked(result)
+            self.check_verified_draft(latest, snapshot)
+        except FlowError:
+            # Re-run all jobs on the same hosted run to capture a fresh draft snapshot.
+            self.checked(self.gh("run", "rerun", str(state.dry_run_id)))
+            raise
+        if not authorized:
+            print(f"Hosted dry run {state.dry_run_id} passed. To publish:\n"
+                  f"python -m tools.release_flow run --version {self.version} --publish")
+            return
+        try:
+            self.checked(self.api_request(f"repos/{self.repo}/releases/{release_id}", "--method", "PATCH",
+                                          "-F", "draft=false", "--include"))
         except (FlowError, OSError, subprocess.SubprocessError):
-            reread = self.release_by_id(release_id)
-            if reread.get("draft") is True:
+            if self.release_by_id(release_id).get("draft") is not False:
                 raise
         observed = self.release_by_id(release_id)
         if observed.get("draft") is not False or observed.get("target_commitish") != self.head:
             raise FlowError("release flip did not read back by ID")
         if self.receipt_asset(observed, raw) != asset_id:
             raise FlowError("release receipt changed during the flip")
-        state.flip_sent = False
-        self.save_state(state)
+        self.wait_for_pypi(release_id, rerun_failed=False)
+
+    def release_run(self, *, authorized: bool, number: int | None = None, explicit_ci: int | None = None) -> None:
+        self.checkout()
+        release_ci.require_on_main(self.root, self.head)
+        state = self.resume_state() if self.state_path.is_file() else None
+        draft = self.release(state.release_id if state else None)
+        if draft is not None:
+            release_id = positive_id(draft["id"], "GitHub release")
+            if draft.get("target_commitish") != self.head:
+                raise StaleRelease(f"release ID {release_id} targets {draft.get('target_commitish')}; expected {self.head}")
+            if draft.get("draft") is False:
+                release_ci.verify_remote_tag(self.root, self.tag, self.head)
+                assets = [asset for asset in draft["assets"] if asset["name"] == release_receipt.RECEIPT_NAME]
+                if len(assets) != 1 or (state and assets[0]["id"] != state.staged_asset_id):
+                    raise FlowError("published release does not match the staged receipt")
+                if authorized:
+                    self.wait_for_pypi(release_id, rerun_failed=True)
+                else:
+                    print(f"{self.tag} was already published on GitHub (release ID {release_id}).")
+                return
+            self.check_draft(draft)
+        elif state is None:
+            self.check_main()
+        self.prepared(auto=True, number=number)
+        if state is None:
+            state = self.select_ci(explicit_ci)
+            self.save_state(state)
+            print(f"Bound CI run {state.ci_run_id} to {state.head}.", flush=True)
+        elif explicit_ci is not None and explicit_ci != state.ci_run_id:
+            raise FlowError("requested CI run differs from the recorded candidate")
+        attempt = self.wait_for_ci(state)
+        self.prepare_draft(state, draft, attempt)
+        self.publish(state, authorized=authorized)
 
 
 def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = ROOT,
@@ -1688,100 +1376,31 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--version", required=True, metavar="X.Y.Z")
     command = commands.add_parser("run", parents=[common])
-    command.add_argument("--dry-run", action="store_true", help="print the plan without executing it")
-    command.add_argument("--owner-ack-ag-exhausted", action="store_true",
-                         help="attest that the ag quota capture applies to the exhausted ag login used by G3")
-    command.add_argument("--g3-opt-in", action="store_true", help="opt in to the live gate and its quota use")
-    command.add_argument("--ci-run-id", type=int, help="use an exact-HEAD main CI run, such as a recovery dispatch")
-    mode = command.add_mutually_exclusive_group()
-    mode.add_argument("--resume", action="store_true", help="reuse recorded CI and evidence and repair partial draft uploads")
-    mode.add_argument("--ci-first", action="store_true", help=argparse.SUPPRESS)
+    command.add_argument("--publish", action="store_true", help="publish after the hosted dry run passes")
+    command.add_argument("--pr", type=int, help="select the PR when merge lookup is ambiguous")
+    command.add_argument("--ci-run-id", type=int, help="select an exact-HEAD recovery CI run")
     prepare = commands.add_parser("prepare", parents=[common])
     prepare.add_argument("--pr", type=int, help="release PR number (inferred for a merged head)")
-    prepare.add_argument("--evidence", type=Path, help="optional head-bound local check results")
-    prepare.add_argument("--g3-opt-in", action="store_true", help="record explicit opt-in to G3")
-    prepare.add_argument("--g3-only", action="store_true", help="record prerequisites for opted-in G3 before PR CI")
+    prepare.add_argument("--evidence", type=Path, help="head-bound local checks for open-PR preparation")
+    publish = commands.add_parser("publish", parents=[common], help="continue the release from its current state")
+    publish.add_argument("--publish", action="store_true", help="publish after the hosted dry run passes")
     commands.add_parser("freeze", parents=[common])
-    publish = commands.add_parser("publish", parents=[common])
-    phase = publish.add_mutually_exclusive_group()
-    phase.add_argument("--stage-only", action="store_true")
-    phase.add_argument("--dispatch-dry-run", action="store_true")
-    phase.add_argument("--dry-run-id", type=int)
     timing = commands.add_parser("timing", parents=[common])
     timing.add_argument("--pypi-at", required=True, type=datetime.fromisoformat, help="observed PyPI publication timestamp")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
         parser.error("--version must be X.Y.Z")
-    if (args.command == "run" and args.ci_first
-            and tuple(map(int, args.version.split("."))) >= tuple(map(int, release_ci.BOOTSTRAP_VERSION.split(".")))):
-        command.error("unrecognized arguments: --ci-first")
-    if args.command == "run" and args.ci_run_id is not None and (args.ci_run_id < 1 or args.resume):
-        command.error("--ci-run-id must be positive and cannot be combined with --resume")
-    if args.command == "run" and args.dry_run:
-        print(f"1. Fetch origin and verify a clean checkout for v{args.version}.")
-        print("2. For the fast-forward path, use freeze and prepare on the exact PR head. "
-              "On the ordinary path, squash and prepare automatically on the merged SHA.")
-        if args.resume:
-            print("3. Validate the recorded SHA, candidate CI attempt and completed live evidence hashes. "
-                  "Wait for CI and finish any remaining live stages.")
-        else:
-            print(f"3. Bind main CI run {args.ci_run_id} to HEAD." if args.ci_run_id is not None else
-                  "3. Run candidate CI on the frozen branch or select exact-SHA evidence on main. "
-                  "Dispatch on main only for the unchanged-version recovery path when needed.")
-            print("   Wait for green CI, then run the opted-in live gate." if args.ci_first
-                  else "   Wait for CI while the opted-in local live gate runs.")
-        print("4. Fast-forward the verified frozen head when applicable, then prepare and verify the draft.")
-        print("5. Use publish --stage-only to stage and verify the receipt. "
-              "Use publish --dispatch-dry-run to start the hosted dry run.")
-        print("6. After the hosted dry run and exact-SHA main push are green, use publish to flip the draft once by ID.")
-        return 0
-    flow = ReleaseFlow(args.version, root, runner, sleep, clock,
-                       owner_ack_ag_exhausted=args.command == "run" and args.owner_ack_ag_exhausted)
-    release_cmd = "python -m tools.release_flow"
-    version_arg = f"--version {args.version}"
-    run_cmd = f"{release_cmd} run {version_arg}"
-    publish_cmd = f"{release_cmd} publish {version_arg}"
-    g3_hint = "Add --g3-opt-in to spend live-gate quota."
-    supplied = sys.argv[1:] if argv is None else argv
-    next_cmd = f"{release_cmd} {subprocess.list2cmdline(supplied)}"
-    if args.command == "run":
-        flow.g3_opt_in = args.g3_opt_in or args.owner_ack_ag_exhausted
-        if flow.g3_opt_in:
-            run_cmd += " --owner-ack-ag-exhausted" if args.owner_ack_ag_exhausted else " --g3-opt-in"
+    if args.command == "run" and args.ci_run_id is not None and args.ci_run_id < 1:
+        command.error("--ci-run-id must be positive")
+    flow = ReleaseFlow(args.version, root, runner, sleep, clock)
     try:
         with flow.lock():
             if args.command == "freeze":
-                freeze = flow.freeze()
-                print(json.dumps(freeze, indent=2))
-                print(f"Next: {release_cmd} prepare {version_arg} --pr {freeze['pr']} "
-                      "--evidence evidence.json", file=sys.stderr)
-                print(g3_hint, file=sys.stderr)
-                return 0
-            if args.command == "prepare":
+                print(json.dumps(flow.freeze(), indent=2))
+            elif args.command == "prepare":
                 proof = json.loads(args.evidence.read_bytes()) if args.evidence else None
-                record = flow.prepare(proof, args.pr, g3_only=args.g3_only, g3_opt_in=args.g3_opt_in)
-                print(f"Next: {run_cmd}")
-                if record["proof"].get("g3_opt_in") is not True:
-                    print(g3_hint)
-                return 0
-            if args.command == "publish":
-                flow.checkout()
-                state = flow.resume_state()
-                if not args.stage_only and state.staged_asset_id is None:
-                    next_cmd = f"{publish_cmd} --stage-only"
-                elif not (args.stage_only or args.dispatch_dry_run or args.dry_run_id or state.dry_run_id):
-                    next_cmd = f"{publish_cmd} --dispatch-dry-run"
-                flow.publish(state, stage_only=args.stage_only, dry_run_id=args.dry_run_id,
-                             dispatch_dry_run=args.dispatch_dry_run)
-                if args.stage_only:
-                    print(f"Next: {publish_cmd} --dispatch-dry-run")
-                elif args.dispatch_dry_run:
-                    print(f"Next: gh run watch {state.dry_run_id} --exit-status --repo {flow.repo}")
-                    print(f"After it passes: {publish_cmd}")
-                else:
-                    print(f"Next: gh run list --workflow {PUBLISH_WORKFLOW} --event release --repo {flow.repo}")
-                return 0
-            if args.command == "timing":
+                flow.prepare(proof, args.pr)
+            elif args.command == "timing":
                 flow.checkout()
                 preparation = flow.prepared()
                 state = flow.resume_state()
@@ -1792,54 +1411,13 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
                 print(json.dumps(timing_report(state.timings, classified=preparation["classified_at"],
                                                frozen=datetime.fromisoformat(frozen).timestamp(),
                                                pypi=args.pypi_at.timestamp()), indent=2))
-                return 0
-            sharded = flow.sharded()
-            draft = flow.preflight(args.resume, frozen=sharded)
-            frozen_state = None
-            if sharded:
-                preparation = flow.prepared(allow_g3_only=True, auto_g3=flow.g3_opt_in)
-                if not args.resume and not flow.g3_opt_in and preparation["proof"].get("g3_opt_in") is not True:
-                    raise G3OptInRequired("G3 requires explicit quota opt-in")
-                if preparation["path"] == "pre_merge":
-                    if args.ci_run_id is not None:
-                        raise FlowError("fast-forward uses the candidate dispatched on the frozen branch")
-                    frozen_state = flow.freeze_state(resume=args.resume)
-                    if frozen_state is None and not flow.on_main() and not args.resume:
-                        raise FlowError("use the frozen fast-forward PR or prepare again after squash merge")
-                else:
-                    if args.resume:
-                        release_ci.require_on_main(flow.root, flow.head)
-                    else:
-                        flow.check_main()
-            if args.resume:
-                state = frozen_state or flow.resume_state()
-                if draft is not None and state.release_id is None:
-                    flow.record_release_id(state, positive_id(draft["id"], "GitHub release"))
-                attempt = (flow.wait_for_ci(state) if state.live_status == "passed"
-                           else flow.validate(state, ci_first=True, resume=True))
             else:
-                state = frozen_state or flow.select_ci(args.ci_run_id)
-                flow.live_checkpoint.unlink(missing_ok=True)
-                flow.save_state(state)
-                next_cmd = f"{run_cmd} --resume"
-                print(f"Bound CI run {state.ci_run_id} to {state.head}.", flush=True)
-                attempt = flow.validate(state, args.ci_first)
-            if sharded and state.candidate_path == "pre_merge" and flow.freeze_path.is_file():
-                flow.integrate(state)
-            flow.prepare_draft(state, args.resume, attempt)
-    except (FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError,
+                flow.release_run(authorized=args.publish, number=getattr(args, "pr", None),
+                                 explicit_ci=getattr(args, "ci_run_id", None))
+    except (KeyboardInterrupt, FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError,
             subprocess.SubprocessError) as exc:
-        print(f"Release flow stopped: {exc}", file=sys.stderr)
-        if args.command == "run" and args.resume and isinstance(exc, StaleRelease):
-            next_cmd = run_cmd
-        if not isinstance(exc, StalePreparationCI):
-            print(f"Next: {next_cmd}", file=sys.stderr)
-        if isinstance(exc, G3OptInRequired):
-            print(g3_hint, file=sys.stderr)
-        return 1
-    except KeyboardInterrupt:
-        print("Release flow interrupted.", file=sys.stderr)
-        print(f"Next: {next_cmd}", file=sys.stderr)
+        message = "Release flow interrupted." if isinstance(exc, KeyboardInterrupt) else f"Release flow stopped: {exc}"
+        print(message, file=sys.stderr)
         return 1
     return 0
 

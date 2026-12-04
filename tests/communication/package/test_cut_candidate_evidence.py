@@ -97,7 +97,7 @@ class Env:
 
     def evidence(self, outcomes=None, *, age=0, commit=SHA, dist="same", repo=REPO, stamp=True, policy=None, gate="G4", stamp_gate=None):
         self.n += 1
-        j = junit(self.tmp / f"{gate.lower()}-{self.n}.xml", outcomes or {i: "passed" for i in all_ids(live=True)})  # the name says which gate
+        j = junit(self.tmp / f"{gate.lower()}-{self.n}.xml", outcomes or {i: "passed" for i in all_ids()})  # the name says which gate
         if stamp:
             ev.stamp_junit(j, commit=commit, gate=stamp_gate or gate, repo_root=repo, dist_dir=self.dist if dist == "same" else dist,
                            policy_path=policy or self.policy, at=NOW - timedelta(seconds=age))
@@ -220,7 +220,7 @@ def test_cut_013_missing_blocking_gate_evidence_holds_naming_the_gate(env):
     gate_of = {e["test_id"]: e["primary_gate"] for e in json.loads(
         (REPO / "docs/m1_spec/06_GUIDES/TEST_SET/TEST_RELEASE_GATE_MAP.json").read_text(encoding="utf-8"))["entries"]}
     gate_of.update({t["id"]: "G2" for t in M23_CATALOG})
-    outcomes = {i: "passed" for i in all_ids(live=True) if gate_of[i] != "G1"}
+    outcomes = {i: "passed" for i in all_ids() if gate_of[i] != "G1"}
     m = env.manifest([env.evidence(outcomes, age=1)])
     assert m["release_ready"] is False and "HOLD: blocking gate G1 has no complete current PASS evidence" in holds(m)
     assert "gate G0 " not in holds(m)
@@ -228,7 +228,7 @@ def test_cut_013_missing_blocking_gate_evidence_holds_naming_the_gate(env):
 
 @pytest.mark.parametrize("kind", ["skipped", "failed", "unbound"])
 def test_cut_014_skipped_failed_and_unbound_evidence_is_never_a_pass(env, kind):
-    ids = all_ids(live=True)
+    ids = all_ids()
     if kind == "unbound":
         m = env.manifest([env.evidence(stamp=False)])
         assert "is unbound" in holds(m) and m["evidence_bindings"][0]["status"] == "unbound"
@@ -278,13 +278,13 @@ def test_cut_candidate_policy_changes_preserve_binding(env, tmp_path):
 
 
 def test_cut_018_manifest_without_candidate_mode_is_unchanged(env):
-    m = ev.build_manifest(repo_root=REPO, junit_paths=[junit(env.tmp / "p.xml", {i: "passed" for i in all_ids(live=True)})], dist_dir=env.dist,
+    m = ev.build_manifest(repo_root=REPO, junit_paths=[junit(env.tmp / "p.xml", {i: "passed" for i in all_ids()})], dist_dir=env.dist,
                           commit=SHA)
     assert "candidate" not in m and "hold_reasons" not in m and m["release_ready"] is True
 
 
 def test_cut_019_cli_flow_stamp_then_candidate_with_policy_file(env, tmp_path):
-    j = junit(tmp_path / "g4.xml", {i: "passed" for i in all_ids(live=True)})
+    j = junit(tmp_path / "g4.xml", {i: "passed" for i in all_ids()})
     rp = ["--release-policy", str(RELEASE_POLICY)]
     run = lambda *a: subprocess.run([sys.executable, "-m", "tools.release_evidence", *a], cwd=REPO, capture_output=True, text=True)
     assert run("--stamp-junit", str(j), "--gate", "G4", "--commit", SHA, "--dist", str(env.dist)).returncode == 0
@@ -307,7 +307,6 @@ def test_cut_020_no_hard_coded_time_threshold_in_the_tool():
 
 
 GATE_JOBS = (("build", "G4", ["g4"]),)
-G3_FILES = ("g3", "g3-slow", "g3-e2e")  # produced and stamped locally by `python -m tools.live_gate`, fetched from the Release assets
 
 
 def workflow_problems(wf):
@@ -335,9 +334,6 @@ def workflow_problems(wf):
         if f"--gate {gate} " not in st["run"]:
             bad.append(f"{job}: stamp step must pass --gate {gate}")
         for n in names:
-            writers = [x for x in steps[:idx_stamp[0]] if f"--junitxml=junit/{n}.xml" in x.get("run", "")]
-            if n.startswith("g3-") and (len(writers) != 1 or writers[0].get("if") != "always()" or writers[0]["run"].count("pytest") != 1):
-                bad.append(f"{job}: junit/{n}.xml must come from its own step with if: always()")
             if f"--stamp-junit junit/{n}.xml" not in st["run"]:
                 bad.append(f"{job}: junit/{n}.xml is not stamped")
             if not any(f"--junitxml=junit/{n}.xml" in x.get("run", "") for x in steps[:idx_stamp[0]]):
@@ -351,28 +347,26 @@ def workflow_problems(wf):
             build = [i for i, x in enumerate(steps) if "python -m build" in x.get("run", "")]
             if not build or idx_stamp[0] < build[0] or "--dist dist" not in st["run"]:
                 bad.append("build: G4 must be stamped after the build with --dist dist")
-    live = wf["jobs"]["live-validation"]
+    live = wf["jobs"]["staged-verification"]
     if live.get("runs-on") != "ubuntu-latest":
-        bad.append("live-validation must not depend on a provider machine (provider logins exist only locally)")
+        bad.append("staged-verification must run on an Ubuntu runner")
     if live.get("continue-on-error"):
-        bad.append("live-validation must fail closed")
+        bad.append("staged-verification must fail closed")
     lsteps = live["steps"]
     fetch = [i for i, st in enumerate(lsteps) if "--verify-draft-id" in st.get("run", "")]
     if len(fetch) != 1:
-        bad.append("live-validation: needs exactly one pinned Release-asset verify/fetch step")
+        bad.append("staged-verification: needs exactly one pinned Release-asset verify/fetch step")
     else:
         run = lsteps[fetch[0]]["run"]
         for need in ("git worktree add --detach", "PYTHONPATH=", "--verify-classification", "--draft-out"):
             if need not in run:
-                bad.append(f"live-validation: missing {need}")
+                bad.append(f"staged-verification: missing {need}")
         if "evidence_tag" in run or "gh release download" in run:
-            bad.append("live-validation: must not use evidence_tag or gh release download fallback")
-        up = [i for i, x in enumerate(lsteps) if "upload-artifact" in x.get("uses", "") and str(x.get("with", {}).get("name")) == "junit-g3"]
+            bad.append("staged-verification: must not use evidence_tag or gh release download fallback")
+        up = [i for i, step in enumerate(lsteps)
+              if step.get("with", {}).get("name") == "verified-draft-${{ github.run_attempt }}"]
         if not up or min(up) < fetch[0]:
-            bad.append("live-validation: junit-g3 must be uploaded after the fetch")
-    for n in G3_FILES:
-        if f"junit/{n}.xml" not in ev_run:
-            bad.append(f"evidence step does not read junit/{n}.xml")
+            bad.append("verified snapshot must be uploaded after receipt verification")
     mx = wf["jobs"].get("matrix")
     if mx is None:
         bad.append("publish.yml needs a `matrix` job that proves every declared Python x OS cell for this candidate")
@@ -401,8 +395,8 @@ def workflow_problems(wf):
     if (len(ci_steps) != 3 or any(st.get("if") or st.get("continue-on-error") for st in ci_steps)
             or ci_steps[1].get("with", {}).get("run-id") != "${{ steps.candidate-ci.outputs.run-id }}"
             or '--verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog' not in ci_steps[2].get("run", "")
-            or any("candidate-ci" not in wf["jobs"][name]["needs"] for name in ("live-validation", "build", "release-evidence"))):
-        bad.append("live validation, build and evidence must wait for the candidate CI reports and source catalog")
+            or any("candidate-ci" not in wf["jobs"][name]["needs"] for name in ("staged-verification", "build", "release-evidence"))):
+        bad.append("staged verification, build and evidence must wait for the candidate CI reports and source catalog")
     evj = wf["jobs"]["release-evidence"]
     ci_download = [st for st in evj["steps"] if st.get("with", {}).get("name") == "candidate-ci-junit"]
     if (len(ci_download) != 1 or any(st.get("if") or st.get("continue-on-error") for st in ci_download)
@@ -433,23 +427,13 @@ def _mutate(kind):
     import copy
     wf = copy.deepcopy(yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")))
     ev_step = next(st for st in wf["jobs"]["release-evidence"]["steps"] if "release_evidence" in st.get("run", ""))
-    live = wf["jobs"]["live-validation"]["steps"]
     build = wf["jobs"]["build"]["steps"]
     if kind == "no-release-policy":
         ev_step["run"] = ev_step["run"].replace("--release-policy docs/m1_impl/release-policy.json", "")
-    elif kind == "g3-self-hosted":
-        wf["jobs"]["live-validation"]["runs-on"] = ["self-hosted", "Windows", "X64", "peerhub-live"]
-    elif kind == "g3-no-presence-check":
-        st = next(st for st in live if "--verify-draft-id" in st.get("run", ""))
-        st["run"] = st["run"].replace("--verify-classification", "")
-    elif kind == "g3-fetch-missing-file":
-        st = next(st for st in live if "--verify-draft-id" in st.get("run", ""))
-        st["run"] = st["run"].replace("--draft-out", "--out")
-    elif kind == "g3-upload-before-fetch":
-        i = next(i for i, st in enumerate(live) if st.get("with", {}).get("name") == "junit-g3")
-        live.insert(0, live.pop(i))
-    elif kind == "g3-continue-on-error":
-        wf["jobs"]["live-validation"]["continue-on-error"] = True
+    elif kind == "receipt-self-hosted":
+        wf["jobs"]["staged-verification"]["runs-on"] = ["self-hosted", "Windows", "X64", "peerhub-live"]
+    elif kind == "receipt-continue-on-error":
+        wf["jobs"]["staged-verification"]["continue-on-error"] = True
     elif kind == "stamp-not-always":
         next(st for st in build if "--stamp-junit" in st.get("run", "")).pop("if")
     elif kind == "g4-stamp-before-build":
@@ -489,8 +473,6 @@ def _mutate(kind):
         wf["jobs"]["matrix"]["continue-on-error"] = True
     elif kind == "evidence-ignores-matrix":
         ev_step["run"] = ev_step["run"].replace("--g4-matrix-dir junit", "")
-    elif kind == "evidence-skips-g3-slow":
-        ev_step["run"] = ev_step["run"].replace("--junit junit/g3-slow.xml", "")
     elif kind == "evidence-skips-ci-reports":
         ev_step["run"] = ev_step["run"].replace('--ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL"', "")
     elif kind in {"ci-fetch-wrong-run", "ci-fetch-continue-on-error"}:
@@ -499,8 +481,8 @@ def _mutate(kind):
             st["with"]["run-id"] = "${{ github.run_id }}"
         else:
             st["continue-on-error"] = True
-    elif kind == "live-skips-ci-preflight":
-        wf["jobs"]["live-validation"]["needs"].remove("candidate-ci")
+    elif kind == "receipt-skips-ci-preflight":
+        wf["jobs"]["staged-verification"]["needs"].remove("candidate-ci")
     elif kind == "build-skips-ci-preflight":
         wf["jobs"]["build"]["needs"].remove("candidate-ci")
     elif kind == "ci-skips-source-catalog":
@@ -511,11 +493,11 @@ def _mutate(kind):
     return wf
 
 
-@pytest.mark.parametrize("kind", ["no-release-policy", "g3-self-hosted", "g3-no-presence-check", "g3-fetch-missing-file", "g3-upload-before-fetch",
-                                  "evidence-skips-ci-reports", "ci-fetch-wrong-run", "ci-fetch-continue-on-error", "live-skips-ci-preflight",
+@pytest.mark.parametrize("kind", ["no-release-policy", "receipt-self-hosted",
+                                  "evidence-skips-ci-reports", "ci-fetch-wrong-run", "ci-fetch-continue-on-error", "receipt-skips-ci-preflight",
                                   "build-skips-ci-preflight", "ci-skips-source-catalog", "verify-skips-traceability",
-                                  "g3-continue-on-error", "stamp-not-always", "g4-stamp-before-build",
-                                  "g4-upload-before-stamp", "g4-no-dist", "evidence-skips-g3-slow", "no-gate-arg",
+                                  "receipt-continue-on-error", "stamp-not-always", "g4-stamp-before-build",
+                                  "g4-upload-before-stamp", "g4-no-dist", "no-gate-arg",
                                   "publish-always", "publish-no-release-event",
                                   "publish-drops-evidence-need", "evidence-continue-on-error", "matrix-dropped-from-needs",
                                   "verify-missing", "verify-needs-build", "matrix-rebuilds-dist", "matrix-cell-dropped", "matrix-not-package-scoped", "matrix-continue-on-error", "evidence-ignores-matrix"])
@@ -564,7 +546,7 @@ def test_cut_025_wheel_swapped_after_stamping_and_g4_reused_across_candidates(en
 
 
 def test_cut_026_source_scoped_evidence_alone_cannot_satisfy_the_package_gate(env):
-    src = env.evidence(age=5, dist=None, gate="G0")  # stamped without package digests (like G0-G3)
+    src = env.evidence(age=5, dist=None, gate="G0")  # stamped without package digests
     props = ev._bound_props(src)
     assert "package_sha256" not in props and re.fullmatch(r"[0-9a-f]{64}", props["id"])
     m = env.manifest([src])
@@ -576,8 +558,8 @@ def test_cut_026_source_scoped_evidence_alone_cannot_satisfy_the_package_gate(en
 
 
 def test_cut_027_missing_junit_file_is_a_hold_not_a_crash(env, tmp_path):
-    m = env.manifest([env.evidence(age=5), tmp_path / "g3.xml"])
-    assert [b["status"] for b in m["evidence_bindings"]] == ["accepted", "missing"] and "g3.xml is missing" in holds(m)
+    m = env.manifest([env.evidence(age=5), tmp_path / "g2.xml"])
+    assert [b["status"] for b in m["evidence_bindings"]] == ["accepted", "missing"] and "g2.xml is missing" in holds(m)
     assert m["release_ready"] is False
 
 
@@ -623,10 +605,10 @@ GATE_OF.update({t["id"]: "G2" for t in M23_CATALOG})
 
 
 @pytest.mark.parametrize("problem", [None, "G0", "G1", "G2", "source-skip", "source-missing", "source-wrong-sha",
-                                     "source-empty", "source-failed", "live-borrow", "matrix-missing", "matrix-empty",
+                                     "source-empty", "source-failed", "matrix-missing", "matrix-empty",
                                      "matrix-incomplete", "matrix-wrong-cell", "matrix-wrong-sha", "matrix-source-only",
                                      "dist-changed"])
-def test_publish_evidence_uses_candidate_source_live_assets_and_exact_g4_dist(monkeypatch, capsys, problem):
+def test_publish_evidence_uses_candidate_source_and_exact_g4_dist(monkeypatch, capsys, problem):
     root = Path(gettempdir()).resolve() / f"peerhub-candidate-evidence-{uuid4().hex}"
     root.mkdir()
     try:
@@ -646,8 +628,6 @@ def test_publish_evidence_uses_candidate_source_live_assets_and_exact_g4_dist(mo
                     cases["SCH-003"] = "skipped"
                 if problem == "source-failed":
                     cases["OTHER-001"] = "failed"
-            if problem == "live-borrow":
-                cases["LIVE-007"] = "passed"
             commit = "b" * 40 if changed and problem == "source-wrong-sha" else SHA
             ev.stamp_junit(junit(path, cases), commit=commit, gate="G2", at=NOW)
 
@@ -661,24 +641,11 @@ def test_publish_evidence_uses_candidate_source_live_assets_and_exact_g4_dist(mo
         if problem in source_errors:
             assert source_errors[problem] in capsys.readouterr().err
 
-        junit_args = []
-        for name in ev.G3_NODES:
-            path = root / name
-            suite = ET.Element("testsuite")
-            if name == "g3-slow.xml" and problem == "live-borrow":
-                ET.SubElement(suite, "testcase", name="test_other_001")
-            else:
-                for node in sorted(ev.g3_case_nodes(name, set(), selected=True)):
-                    module, case = node.split("::")
-                    ET.SubElement(suite, "testcase", classname=module.removesuffix(".py").replace("/", "."), name=case)
-            ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)
-            ev.stamp_junit(path, commit=SHA, gate="G3", at=NOW)
-            junit_args.extend(["--junit", str(path)])
         matrix_cases = {"REL-010": "passed", "REL-011": "passed"}
         package = {i: "passed" for i, gate in GATE_OF.items() if gate == "G4" and i not in matrix_cases}
         g4 = junit(root / "g4.xml", package)
         ev.stamp_junit(g4, commit=SHA, gate="G4", dist_dir=dist, at=NOW)
-        junit_args.extend(["--junit", str(g4)])
+        junit_args = ["--junit", str(g4)]
         matrix_dir = root / "g4-matrix"
         matrix_dir.mkdir()
         changed_cell = "g4-matrix-windows-latest-py3.14.xml"
@@ -706,7 +673,7 @@ def test_publish_evidence_uses_candidate_source_live_assets_and_exact_g4_dist(mo
         assert code == int(problem is not None)
         result = json.loads(capsys.readouterr().out)
         if problem:
-            message = {**source_errors, "source-missing": f"{source_report} is missing", "live-borrow": "live canary LIVE-007 is missing",
+            message = {**source_errors, "source-missing": f"{source_report} is missing",
                        "matrix-missing": f"{changed_cell} is missing", "matrix-empty": f"{changed_cell} is missing",
                        "matrix-incomplete": f"{changed_cell} must contain both passing G4 matrix smoke tests",
                        "matrix-wrong-cell": f"{changed_cell} must contain both passing G4 matrix smoke tests",
@@ -747,7 +714,7 @@ def test_cut_029_invalid_skew_tolerance_is_refused(env, tmp_path, bad):
 
 
 def test_cut_030_evidence_is_bound_to_its_gate(env, tmp_path):
-    ids = all_ids(live=True)
+    ids = all_ids()
     g0 = env.evidence({i: "passed" for i in ids}, gate="G0", dist=None, age=5)
     assert env.manifest([g0, env.evidence(age=5)])["release_ready"] is True  # control: G0 file under its own name
     renamed = tmp_path / "g1-renamed.xml"
@@ -766,16 +733,16 @@ def test_cut_030_evidence_is_bound_to_its_gate(env, tmp_path):
     with pytest.raises(ValueError, match="gate"):
         ev.stamp_junit(g0, commit=SHA, gate="nonsense")
     # package digests count only from a G4 file
-    g3 = env.evidence({i: "passed" for i in ids}, gate="G3", age=5)  # stamped with --dist but evaluated as G3
-    m = env.manifest([g3])
+    g2 = env.evidence({i: "passed" for i in ids}, gate="G2", age=5)
+    m = env.manifest([g2])
     assert m["evidence_bindings"][0]["scope"] == "package" and "package digests of the dist being released" in holds(m)
 
 
 def test_cut_031_a_gate_needs_every_one_of_its_tests_to_pass(env):
-    g1 = [i for i in all_ids(live=True) if GATE_OF[i] == "G1"]
+    g1 = [i for i in all_ids() if GATE_OF[i] == "G1"]
     assert len(g1) >= 2
     for kind in ("failed", "missing"):
-        outcomes = {i: "passed" for i in all_ids(live=True)}
+        outcomes = {i: "passed" for i in all_ids()}
         if kind == "failed":
             outcomes[g1[0]] = "failed"
         else:
@@ -799,7 +766,7 @@ def test_cut_032_requirement_without_linked_tests_is_uncovered_not_a_crash(tmp_p
     del data["requirements"][0]["tests"]
     rp.write_text(json.dumps(data), encoding="utf-8")
     dist = make_dist(tmp_path / "dist")
-    j = junit(tmp_path / "junit.xml", {i: "passed" for i in all_ids(live=True)})
+    j = junit(tmp_path / "junit.xml", {i: "passed" for i in all_ids()})
     m = ev.build_manifest(repo_root=root, junit_paths=[j], dist_dir=dist, commit=SHA)
     assert victim in m["requirement_coverage"]["uncovered"] and m["release_ready"] is False
     data["requirements"][0]["tests"] = []
@@ -807,35 +774,13 @@ def test_cut_032_requirement_without_linked_tests_is_uncovered_not_a_crash(tmp_p
     assert victim in ev.build_manifest(repo_root=root, junit_paths=[j], dist_dir=dist, commit=SHA)["requirement_coverage"]["uncovered"]
 
 
-@pytest.mark.parametrize("tid,filename", [("LIVE-007", "test_quota_canary.py"), ("LIVE-008", "test_cli_canary.py")])
-@pytest.mark.parametrize("provider", ["cx", "cc", "ag"])
-@pytest.mark.parametrize("bad", ["failure", "error", "skipped"])
-def test_cut_live_stage_provider_case_must_pass(env, tid, filename, provider, bad):
-    import ast
-
-    module = ast.parse((REPO / "tests/communication/live" / filename).read_text(encoding="utf-8"))
-    name = next(node.name for node in module.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"))
-    base = env.evidence({i: "passed" for i in all_ids(live=True) if i != tid})
-    stage = env.evidence({tid: "passed"}, gate="G3", dist=None)
-    tree = ET.parse(stage)
-    suite = next(tree.getroot().iter("testsuite"))
-    for case in list(suite.findall("testcase")):
-        suite.remove(case)
-    for kind in ("cx", "cc", "ag"):
-        case = ET.SubElement(suite, "testcase", classname=filename, name=f"{name}[{kind}]")
-        if kind == provider:
-            ET.SubElement(case, bad, message="provider probe did not pass")
-    tree.write(stage, encoding="utf-8", xml_declaration=True)
-    manifest = env.manifest([base, stage])
-    assert not manifest["release_ready"]
-    assert manifest["live_canaries"][tid] == {"failure": "failed", "error": "error", "skipped": "skipped"}[bad]
 
 
 def test_cut_matrix_union_of_eight_executed_cell_files_passes(env):
     paths = []
     for py in ("3.11", "3.12", "3.13", "3.14"):
         for os_name in ("ubuntu-latest", "windows-latest"):
-            path = env.evidence({i: "passed" for i in all_ids(live=True) if i not in {"REL-010", "REL-011"}})
+            path = env.evidence({i: "passed" for i in all_ids() if i not in {"REL-010", "REL-011"}})
             tree = ET.parse(path)
             suite = next(tree.getroot().iter("testsuite"))
             for name in ("test_rel_010_python_matrix_cell", "test_rel_011_os_matrix_cell_path_and_newline_smoke"):

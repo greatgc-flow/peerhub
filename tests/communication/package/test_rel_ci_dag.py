@@ -84,38 +84,33 @@ def closure(wf, job):
 
 
 # ----------------------------------------------------------------------------- REL-006
-def test_rel_006_publish_job_cannot_run_when_the_live_provider_gate_fails():
+def test_rel_006_publish_job_cannot_run_when_staged_receipt_verification_fails():
     wf = _wf("publish.yml")
-    assert "live-validation" in closure(wf, "publish") and "build" in closure(wf, "publish")
-    ok = {"live-validation": "success", "build": "success"}
+    assert "staged-verification" in closure(wf, "publish") and "build" in closure(wf, "publish")
+    ok = {"staged-verification": "success", "build": "success"}
     assert runs(wf, "publish", ok) is True  # positive control: all green publishes on a release
     assert runs(wf, "publish", ok, event="workflow_dispatch") is False  # dispatch is a dry run
     for bad in ("failure", "cancelled", "skipped"):
-        assert runs(wf, "publish", {**ok, "live-validation": bad}) is False, bad
+        assert runs(wf, "publish", {**ok, "staged-verification": bad}) is False, bad
     assert runs(wf, "publish", {**ok, "build": "failure"}) is False
-    assert wf["jobs"]["live-validation"].get("continue-on-error") is not True  # a failed live gate must not count as success
+    assert wf["jobs"]["staged-verification"].get("continue-on-error") is not True  # a failed receipt verification must not count as success
 
 
-def test_rel_006_live_gate_covers_every_advertised_provider_and_a_missing_gate_blocks_publish():
+def test_rel_006_missing_staged_verification_blocks_publish():
     wf = _wf("publish.yml")
-    from tools import live_gate
-    assert sorted(live_gate.PROVIDER_CLIS) == ["agy", "claude", "codex"]  # the local gate refuses to run unless every advertised provider CLI exists
-    text = yaml.safe_dump(wf["jobs"]["live-validation"])
-    assert "self-hosted" not in text and all(f"{n}.xml" in text for n in ("g3", "g3-slow", "g3-e2e"))  # remote job only fetches local evidence
-    # missing live job: publish still names it in needs -> unresolved dependency -> fail closed (does not run)
     gone = copy.deepcopy(wf)
-    del gone["jobs"]["live-validation"]
+    del gone["jobs"]["staged-verification"]
     assert runs(gone, "publish", {"build": "success"}) is False
-    # the simulator really detects broken wiring (mutation fixtures; each must be reported as publishing despite a failed live gate)
-    live_fail = {"live-validation": "failure", "build": "success"}
+    # the simulator really detects broken wiring (mutation fixtures; each must be reported as publishing despite a failed receipt verification)
+    receipt_failure = {"staged-verification": "failure", "build": "success"}
     m1 = copy.deepcopy(wf)
-    m1["jobs"]["live-validation"]["continue-on-error"] = True
+    m1["jobs"]["staged-verification"]["continue-on-error"] = True
     m2 = copy.deepcopy(wf)
     m2["jobs"]["publish"]["needs"] = "build"
     m3 = copy.deepcopy(wf)
     m3["jobs"]["publish"]["if"] = "always() && github.event_name == 'release'"
     for name, broken in (("continue-on-error", m1), ("needs-dropped", m2), ("always()", m3)):
-        assert runs(broken, "publish", live_fail) is True, name
+        assert runs(broken, "publish", receipt_failure) is True, name
 
 
 # ----------------------------------------------------------------------------- REL-005
@@ -257,24 +252,24 @@ def test_rel_005_live_and_soak_tests_are_deselected_by_the_default_command(tmp_p
 
 # ----------------------------------------------------------------------------- REL-006 (textual YAML mutations + gate DAG linkage)
 PUBLISH_TEXT = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
-GATE_JOB = {"G0": "candidate-ci", "G1": "candidate-ci", "G2": "candidate-ci", "G3": "live-validation", "G4": "build",
+GATE_JOB = {"G0": "candidate-ci", "G1": "candidate-ci", "G2": "candidate-ci", "G4": "build",
             "G5": "release-evidence", "G7": "candidate-ci"}  # release-gates.json blocking gate -> publish.yml job that provides it
-PUBLISH_NEEDS = "needs: [verify, candidate-ci, live-validation, build, matrix, release-evidence, prepare-upload]"
+PUBLISH_NEEDS = "needs: [verify, candidate-ci, staged-verification, build, matrix, release-evidence, prepare-upload]"
 
 
 def _mutate(text, how):
     if how == "continue_on_error":
-        out = text.replace("  live-validation:\n", "  live-validation:\n    continue-on-error: true\n", 1)
+        out = text.replace("  staged-verification:\n", "  staged-verification:\n    continue-on-error: true\n", 1)
     elif how == "needs_dropped":
         out = text.replace(PUBLISH_NEEDS, "needs: build", 1)
-    elif how == "live_not_needed_list":
+    elif how == "receipt_not_needed_list":
         out = text.replace(PUBLISH_NEEDS, "needs: [build]", 1)
     elif how == "always":
         marker = "\n  publish:"
         head, tail = text.split(marker, 1)  # the publish JOB's own condition (the build job has a step-level `if` too)
         out = head + marker + tail.replace("if: github.event_name == 'release'", "if: always() && github.event_name == 'release'", 1)
-    elif how == "live_removed":
-        a = text.index("  live-validation:")
+    elif how == "receipt_removed":
+        a = text.index("  staged-verification:")
         b = text.index("  build:")
         out = text[:a] + text[b:]
     else:
@@ -283,19 +278,19 @@ def _mutate(text, how):
     return out
 
 
-@pytest.mark.parametrize("how", ["continue_on_error", "needs_dropped", "live_not_needed_list", "always"])
+@pytest.mark.parametrize("how", ["continue_on_error", "needs_dropped", "receipt_not_needed_list", "always"])
 def test_rel_006_textually_mutated_real_workflow_yaml_is_caught(how):
     wf = yaml.safe_load(_mutate(PUBLISH_TEXT, how))
-    live_fail = {"live-validation": "failure", "build": "success"}
-    assert runs(yaml.safe_load(PUBLISH_TEXT), "publish", live_fail) is False  # control: the real file blocks
-    assert runs(wf, "publish", live_fail) is True  # the mutated file would publish despite a failed live gate
-    assert "live-validation" not in closure(wf, "publish") or how in ("continue_on_error", "always")
+    receipt_failure = {"staged-verification": "failure", "build": "success"}
+    assert runs(yaml.safe_load(PUBLISH_TEXT), "publish", receipt_failure) is False  # control: the real file blocks
+    assert runs(wf, "publish", receipt_failure) is True  # the mutated file would publish despite a failed receipt verification
+    assert "staged-verification" not in closure(wf, "publish") or how in ("continue_on_error", "always")
 
 
-def test_rel_006_removed_live_job_leaves_publish_unrunnable_and_gate_linkage_fails():
-    wf = yaml.safe_load(_mutate(PUBLISH_TEXT, "live_removed"))
+def test_rel_006_removed_receipt_job_leaves_publish_unrunnable_and_gate_linkage_fails():
+    wf = yaml.safe_load(_mutate(PUBLISH_TEXT, "receipt_removed"))
     assert runs(wf, "publish", {"build": "success"}) is False  # dangling needs -> fail closed
-    assert GATE_JOB["G3"] not in wf["jobs"]
+    assert "staged-verification" not in wf["jobs"]
 
 
 def _gates():
@@ -307,7 +302,7 @@ def _bypass(job):
 
 
 def _blocking_gate_ids():
-    return sorted(g for g, v in _gates().items() if v["blocking"] is True)
+    return sorted(g for g, v in _gates().items() if v["blocking"] is True and g != "G3")
 
 
 def test_rel_006_every_blocking_gate_in_release_gates_json_maps_to_a_job_in_publish_needs_closure():
@@ -326,15 +321,17 @@ def test_rel_006_every_blocking_gate_in_release_gates_json_maps_to_a_job_in_publ
     for job in clo:  # no bypass anywhere in the closure or on publish itself
         assert not _bypass(wf["jobs"][job]), f"{job}: continue-on-error/always() bypass"
     assert not _bypass(wf["jobs"]["publish"])
-    assert closure(wf, "publish") == {"verify", "draft-release", "candidate-ci", "live-validation", "build", "matrix", "release-evidence", "prepare-upload"}
+    assert closure(wf, "publish") == {"verify", "draft-release", "candidate-ci", "staged-verification", "build", "matrix", "release-evidence", "prepare-upload"}
     assert _needs(wf["jobs"]["verify"]) == []
-    assert set(_needs(wf["jobs"]["live-validation"])) == {"verify", "draft-release", "candidate-ci"}
+    assert set(_needs(wf["jobs"]["staged-verification"])) == {"verify", "draft-release", "candidate-ci"}
     assert set(_needs(wf["jobs"]["build"])) == {"verify", "candidate-ci"}
     assert {"matrix", "verify"} <= set(_needs(wf["jobs"]["publish"]))
-    assert {"candidate-ci", "live-validation", "build", "matrix", "verify"} <= closure(wf, "release-evidence")
+    assert {"candidate-ci", "staged-verification", "build", "matrix", "verify"} <= closure(wf, "release-evidence")
     # The candidate matrix provides G0/G1/G2 and the G7 invariants before release evidence is assembled.
-    for g in ("G3", "G4", "G5"):
+    for g in ("G4", "G5"):
         for dep in gates[g]["depends_on"]:
+            if dep == "G3":  # Optional provider tests retain their frozen catalog IDs.
+                continue
             assert GATE_JOB[dep] in closure(wf, GATE_JOB[g]), f"{g} must wait for {dep}"
     ok = {GATE_JOB[g]: "success" for g in blocking}
     assert runs(wf, "publish", ok) is True  # positive control
@@ -369,32 +366,13 @@ def test_rel_006_mutated_yaml_per_gate_is_caught(gate):
     assert runs(alw, "publish", bad) is True and _bypass(alw["jobs"]["publish"])
 
 
-def test_rel_006_live_job_selects_the_six_m1_live_tests_with_opt_in():
-    wf = yaml.safe_load(PUBLISH_TEXT)
-    live = wf["jobs"]["live-validation"]
-    assert live["runs-on"] == "ubuntu-latest"  # provider logins exist only locally: the job fetches evidence, it never calls providers
-    from tools import live_gate
-    assert [(m, n) for m, _, n in live_gate.STAGES] == [("live", "g3.xml"), ("slow", "g3-slow.xml"), ("e2e", "g3-e2e.xml")]
-    cmd = " ".join(f"-m {m}" for m, _, _ in live_gate.STAGES)
-    import json
-    ids = sorted(t["id"] for t in json.loads((REPO / "docs/m1_spec/06_GUIDES/TEST_SET/test-catalog.json").read_text(encoding="utf-8"))["tests"]
-                 if t.get("live_provider"))
-    assert ids == ["LIVE-004", "LIVE-005", "LIVE-006", "LIVE-007", "LIVE-008", "LIVE-AG-001", "LIVE-CC-001", "LIVE-CX-001"]
-    col = pkg_env.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-m", "live", "tests/communication/live"], cwd=REPO)
-    assert len(re.findall(r"::test_live_", col.stdout)) == 6, col.stdout  # `-m live` (not slow/e2e) really selects all six
-    assert cmd.startswith("-m live")  # the first local stage selects the six; slow/e2e would deselect all six
-    for marker, catalog_key in (("slow", "test_live_007_"), ("e2e", "test_live_008_")):
-        stage = pkg_env.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
-                            "-m", marker, "tests/communication/live"], cwd=REPO)
-        assert stage.returncode == 0 and len(re.findall("::" + catalog_key, stage.stdout)) == 3, stage.stdout
 
 
 
 def test_rel_006_publish_evidence_job_runs_the_release_evidence_tool_over_every_gate_junit():
     wf = yaml.safe_load(PUBLISH_TEXT)
     run = next(st["run"] for st in wf["jobs"]["release-evidence"]["steps"] if "release_evidence" in st.get("run", ""))
-    for report in ("g3", "g3-slow", "g3-e2e", "g4"):
-        assert f"--junit junit/{report}.xml" in run
+    assert "--junit junit/g4.xml" in run
     assert '--ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL"' in run
     assert "--g4-matrix-dir junit" in run
     ci = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
@@ -410,7 +388,7 @@ def test_rel_006_publish_evidence_job_runs_the_release_evidence_tool_over_every_
 
 def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_without_providers():
     wf = _wf("publish.yml")
-    assert set(wf["jobs"]) == {"verify", "draft-release", "candidate-ci", "live-validation", "build", "matrix", "release-evidence", "prepare-upload", "publish"}
+    assert set(wf["jobs"]) == {"verify", "draft-release", "candidate-ci", "staged-verification", "build", "matrix", "release-evidence", "prepare-upload", "publish"}
     verify = wf["jobs"]["verify"]
     assert _needs(verify) == []
     scans = [step for step in verify["steps"] if "run" in step]

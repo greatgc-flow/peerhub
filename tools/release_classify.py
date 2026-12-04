@@ -29,7 +29,7 @@ _BINDING_FIXTURE = b"tests/communication/adapters/test_model_profiles_manifest.p
 _REQUIREMENTS = "docs/requirements.md"
 _BOOKKEEPING = {b"peerhub/_version.py", b"CHANGELOG.md", b"NOW.md", b"docs/STATUS.md"}
 _CONTROLS = (b".github/", b"ci/", b"tools/ci_", b"tools/release_", b"docs/m1_impl/", b"docs/m1_spec/")
-_RELEASE_TOOLS = {b"tools/cli_snapshot.py", b"tools/lint_changelog.py", b"tools/live_gate.py",
+_RELEASE_TOOLS = {b"tools/cli_snapshot.py", b"tools/lint_changelog.py",
                   b"tools/traceability.py", b"tools/verify_release_artifacts.py"}
 _CLASSIFIER = {b"tools/release_classify.py", b"tools/release_receipt.py"}
 _METADATA = {b"README.md", b"LICENSE", b"MANIFEST.in", b"pyproject.toml", b"setup.py", b"setup.cfg",
@@ -587,7 +587,7 @@ def classify(
         checks = ("affected-tests", "pr-ci")
     else:
         checks = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot",
-                  "pr-ci", "candidate-matrix", "g3", "publish", "closeout")
+                  "pr-ci", "candidate-matrix", "publish", "closeout")
     if health != "green":
         reasons += (f"main CI health is {health}",)
     return Classification(track, tier, reasons, pins, health, checks, guarded)
