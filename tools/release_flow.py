@@ -28,7 +28,7 @@ from filelock import FileLock
 
 from tools.ci_platform import verify_required_cases, version_changed
 from tools.live_gate import EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest
-from tools import release_ci, release_classify, release_cli_capture, release_receipt
+from tools import release_ci, release_classify, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
 from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, source_binding_errors, source_version
 from tools.release_notes import release_notes
@@ -125,52 +125,43 @@ def _check_fallback(proof: dict[str, Any], writer: str, families: set[str], fall
 
 
 def verify_preparation(
-    proof: dict[str, Any], head: str, baseline: str, approval: dict[str, Any], *, tier: int, g3: bool = False,
+    proof: dict[str, Any], head: str, *, tier: int, second_review: bool = False, g3: bool = False,
 ) -> None:
     if proof.get("head") != head:
         raise FlowError("preparation head differs from the checked-out head")
-    names = {"full-local-suite"} if tier == 3 else {"focused-tests"}
-    if tier == 3 and not g3:
-        names.add("full-review")
+    names = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot")
     checks = proof.get("checks", {})
-    for name in names | {"pyright"}:
+    for name in names:
         result = checks.get(name, {})
         if (result.get("head") != head or result.get("outcome") != "passed"
                 or not isinstance(result.get("sha256"), str)
                 or not re.fullmatch(r"[0-9a-f]{64}", result["sha256"])):
             raise FlowError(f"missing successful head-bound preparation check {name}")
-    if (proof.get("cli_approval") != approval or approval.get("head") != head
-            or approval.get("baseline") != baseline):
-        raise FlowError("missing or stale CLI approval")
     writer = proof.get("writer_family", "").strip().casefold()
     reviews = proof.get("reviews", [])
     if not writer or not 1 <= len(reviews) <= 2:
         raise FlowError("preparation requires independent reviews")
     unavailable = _fallback_families(proof)
     families: set[str] = set()
-    scores: list[int] = []
     fallback: dict[str, Any] | None = None
     for review in reviews:
         family = review.get("family", "").strip().casefold()
-        score = review.get("score")
         if review.get("fallback") is True:
             if fallback is not None or family != writer:
                 raise FlowError("invalid writer-family fallback review")
             fallback = review
         elif family == writer:
-            raise FlowError("invalid head-bound independent review or unresolved functional defect")
-        if (review.get("head") != head or not family or family in families
-                or type(score) is not int or not 0 <= score <= 100 or review.get("functional_defects") != []):
-            raise FlowError("invalid head-bound independent review or unresolved functional defect")
+            raise FlowError("invalid head-bound independent review")
+        if review.get("head") != head or not family or family in families:
+            raise FlowError("invalid head-bound independent review")
+        if review.get("open_safety_findings") != []:
+            raise FlowError("independent review must report no open SAFETY findings")
         families.add(family)
-        scores.append(score)
     _check_fallback(proof, writer, families, fallback, unavailable)
     if g3 and proof.get("g3_opt_in") is not True:
         raise FlowError("G3 requires explicit quota opt-in")
-    if not g3 and (len(scores) != 2 or sum(scores) < 160):
-        raise FlowError("two independent reviews with a mean score of at least 80 are required")
-    if g3 and len(scores) == 2 and sum(scores) < 160:
-        raise FlowError("G3 cannot proceed with a below-bar review pair")
+    if second_review and not g3 and len(families) != 2:
+        raise FlowError("two independent reviews are required for this change")
 
 
 def timing_report(
@@ -512,12 +503,12 @@ class ReleaseFlow:
         conclusion = health[0].get("conclusion") if health else None
         main_health = "green" if conclusion == "success" else ("red" if conclusion else "unknown")
         classification = release_classify.classify(diff, labels, main_health=main_health, promotion_approval=promotion)
+        if classification.tier == 0:
+            raise FlowError("Tier 0 changes integrate without a package release")
         if intake["base_tag"] == release_ci.BOOTSTRAP_BASE_TAG and self.version == release_ci.BOOTSTRAP_VERSION:
             tier = 3
         else:
             tier = classification.tier
-        if tier == 0:
-            raise FlowError("Tier 0 changes integrate without a package release")
         inputs = release_receipt.classification_inputs(
             intake["base"], self.head, release_receipt.diff_digest(diff), labels,
         )
@@ -587,8 +578,7 @@ class ReleaseFlow:
             return None
         return {"pr": pr["number"], "head": tested, "run_id": run_id, "attempt": attempt}
 
-    def prepare(self, proof: dict[str, Any], capture: dict[str, Any], number: int,
-                *, g3_only: bool = False) -> dict[str, Any]:
+    def prepare(self, proof: dict[str, Any], number: int, *, g3_only: bool = False) -> dict[str, Any]:
         self.checkout()
         changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
         try:
@@ -608,15 +598,14 @@ class ReleaseFlow:
         pr_ci = self.check_pr(pr, merged=merged, require_ci=not g3_only)
         labels = [row["name"] for row in pr["labels"]]
         record = self.classify_head(labels, proof.get("promotion_approval"))
-        approval = {
-            "head": capture["head"], "baseline": capture["baseline"], "fixture": capture["fixture"],
-            "capture": release_cli_capture.capture_digest(capture["after"]),
-            "baseline_capture": release_cli_capture.capture_digest(capture["before"]),
-        }
-        if (approval["fixture"] != release_cli_capture.FIXTURE_DIGEST
-                or any(capture[key] != approval[key] for key in ("capture", "baseline_capture"))):
-            raise FlowError("invalid CLI capture binding")
-        verify_preparation(proof, self.head, record["base"], approval, tier=record["tier"], g3=g3_only)
+        self.check_checkout()
+        output = self.checked(self.run([sys.executable, "-m", "tools.cli_snapshot", "--check"], cwd=self.root))
+        self.check_checkout()
+        proof = {**proof, "checks": {**proof.get("checks", {}), "cli-snapshot": {
+            "head": self.head, "outcome": "passed", "sha256": sha256(output),
+        }}}
+        verify_preparation(proof, self.head, tier=record["tier"], g3=g3_only,
+                           second_review="second-review" in record["scope"]["required_checks"])
         record.update(version=self.version, head=self.head, integration_base=self.first_parent(),
                       pr=number, proof=proof, path="post_merge" if merged else "pre_merge",
                       prepared_at=datetime.now(timezone.utc).isoformat(), g3_only=g3_only)
@@ -637,9 +626,8 @@ class ReleaseFlow:
             raise FlowError(f"run prepare again for head {self.head}")
         preliminary = record.get("g3_only") is True
         if preliminary and not allow_g3_only:
-            raise FlowError("finish PR CI and both reviews, then rerun prepare for this head")
+            raise FlowError("finish PR CI and the required review, then rerun prepare for this head")
         proof = record["proof"]
-        verify_preparation(proof, self.head, record["base"], proof["cli_approval"], tier=record["tier"], g3=preliminary)
         pr = self.pr(record["pr"])
         if record["path"] == "post_merge":
             self.check_pr(pr, merged=True, require_ci=not preliminary)
@@ -648,13 +636,13 @@ class ReleaseFlow:
         elif pr["head"]["sha"] != self.head or pr.get("merged") is not True:
             raise FlowError("prepared fast-forward PR changed or closed")
         inputs = record["classification"]
-        actual = release_receipt.classification_inputs(
-            record["base"], self.head, release_receipt.diff_digest(
-                release_classify.read_diff(self.root, record["base"], self.head)),
-            [row["name"] for row in pr["labels"]],
-        )
+        diff = release_classify.read_diff(self.root, record["base"], self.head)
+        labels = [row["name"] for row in pr["labels"]]
+        actual = release_receipt.classification_inputs(record["base"], self.head, release_receipt.diff_digest(diff), labels)
         if inputs != actual or self.first_parent() != record["integration_base"]:
             raise FlowError("prepared classification or integration base changed")
+        verify_preparation(proof, self.head, tier=record["tier"], g3=preliminary,
+                           second_review=release_classify.requires_second_review(diff, labels))
         return record
 
     def freeze(self) -> dict[str, Any]:
@@ -1073,8 +1061,8 @@ class ReleaseFlow:
         self.check_checkout()
         if self.sharded():
             record = self.prepared(allow_g3_only=True)
-            proof = record["proof"]
-            verify_preparation(proof, self.head, record["base"], proof["cli_approval"], tier=record["tier"], g3=True)
+            if record["proof"].get("g3_opt_in") is not True:
+                raise FlowError("G3 requires explicit quota opt-in")
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         print(f"Running the live gate (spends provider quota). Log: {self.live_log}", flush=True)
         # Ctrl+C between Popen and the registration would leave the gate running with no owner: hold it until the
@@ -1674,8 +1662,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     prepare = commands.add_parser("prepare", parents=[common])
     prepare.add_argument("--pr", required=True, type=int)
     prepare.add_argument("--evidence", required=True, type=Path)
-    prepare.add_argument("--capture", required=True, type=Path)
-    prepare.add_argument("--g3-only", action="store_true", help="record prerequisites for opted-in G3 before PR CI and final review")
+    prepare.add_argument("--g3-only", action="store_true", help="record prerequisites for opted-in G3 before PR CI")
     commands.add_parser("freeze", parents=[common])
     publish = commands.add_parser("publish", parents=[common])
     phase = publish.add_mutually_exclusive_group()
@@ -1717,8 +1704,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
                 print(json.dumps(flow.freeze(), indent=2))
                 return 0
             if args.command == "prepare":
-                flow.prepare(json.loads(args.evidence.read_bytes()), json.loads(args.capture.read_bytes()),
-                             positive_id(args.pr, "release PR"), g3_only=args.g3_only)
+                flow.prepare(json.loads(args.evidence.read_bytes()), positive_id(args.pr, "release PR"), g3_only=args.g3_only)
                 return 0
             if args.command == "publish":
                 flow.checkout()

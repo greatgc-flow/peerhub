@@ -1049,3 +1049,12 @@ def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, mon
 
     ci_platform.verify_reuse(repo=repo_slug, commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
+
+
+def test_publish_verifies_release_artifacts_before_upload():
+    """The automated artifact check replaces the human shipped-tag review, so publish must depend on it."""
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[3] / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    runs = [str(step.get("run", "")) for step in jobs["prepare-upload"]["steps"]]
+    assert any("python -m tools.verify_release_artifacts" in run and "--tag" in run for run in runs)
+    assert "prepare-upload" in jobs["publish"]["needs"]

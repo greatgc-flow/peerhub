@@ -8,7 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-- Add offline CLI golden snapshots and verify release artifact versions, wheel RECORD hashes and both license files before PyPI upload.
+- Automate the CLI snapshot and pre-upload artifact checks. Require one independent review with no open SAFETY findings, with a second review for release tooling and safety or data-loss paths. Keep docs-only changes out of package releases.
 
 ## [0.30.5] - 2026-12-03
 

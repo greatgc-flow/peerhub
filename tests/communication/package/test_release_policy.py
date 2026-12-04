@@ -55,7 +55,9 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     assert policy.floor_tier(
         [edit("peerhub/cli/monitor.py", b'db.execute("SELECT 1")', b'db.execute("DELETE FROM facts")')], [],
     ) == 3
-    assert policy.floor_tier([edit("README.md", b"# Old", b"# New")], []) == 3
+    readme = edit("README.md", b"# Old", b"# New")
+    assert policy.floor_tier([readme], []) == 0
+    assert policy.floor_tier([readme, display], []) == 3
     assert policy.floor_tier([edit("pyproject.toml", b"a", b"b")], []) == 3
     assert policy.floor_tier([edit("new/path", b"a", b"b")], []) == 3
     assert policy.floor_tier([edit("tools/release_classify.py", b"a", b"b")], []) == 3
@@ -114,12 +116,27 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     green = policy.classify([display], [], main_health="green")
     assert green.pins == ()
     assert "focused-tests" in green.required_checks
+    assert "cli-snapshot" in green.required_checks
+    assert "second-review" not in green.required_checks
     assert "candidate-matrix" in green.required_checks
     for health in ("red", "unknown"):
         result = policy.classify([display], [], main_health=health)
         assert result.main_health == health
         assert result.tier == green.tier
         assert set(result.required_checks) >= set(green.required_checks)
+
+    guide = edit("peerhub/cli/guide.py", b"a", b"b")
+    assert policy.classify([guide], [], main_health="green").tier == 3
+    assert not policy.requires_second_review([guide], [])
+    assert policy.requires_second_review([guide], ["risk:full"])
+    monitor_abandon = edit("peerhub/cli/monitor.py",
+                           b"def run_monitor_command(args):\n    apply_abandon(args)\n",
+                           b"def run_monitor_command(args):\n    if args.cancel:\n        apply_abandon(args)\n")
+    assert policy.requires_second_review([monitor_abandon], [])
+    for path in ("tools/cli_snapshot.py", "tools/verify_release_artifacts.py", "tools/release_flow.py",
+                 "peerhub/extensions/approval.py", "peerhub/core/store.py"):
+        result = policy.classify([guide, edit(path, b"a", b"b")], [], main_health="green")
+        assert "second-review" in result.required_checks
 
 
 def test_promotion_uses_clean_approved_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
