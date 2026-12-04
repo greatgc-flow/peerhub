@@ -1,15 +1,12 @@
 """Claude usage and account probes."""
-import hashlib
 import math
 import os
 import re
-import stat
 import subprocess
 import sys
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence, TypedDict
+from typing import Any, Callable, Optional, Sequence, TypedDict
 
 from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
 from peerhub.extensions.observation_model import EvidenceState, account_text, valid_epoch_seconds
@@ -185,34 +182,6 @@ def _parse_claude_usage(
     return rows, complete and section is None, timezone_error
 
 
-def claude_login_binding(env: Mapping[str, str]) -> str | None:
-    """Fingerprint the local login file's metadata without opening it or exposing its path."""
-    if any(value and name.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_"))
-           for name, value in env.items()):
-        return None
-    try:
-        root = Path(env["CLAUDE_CONFIG_DIR"]) if env.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude"
-        if not root.is_absolute():  # Probe and model turns can run in different working directories.
-            return None
-        root = root.resolve(strict=True)
-        login = (root / ".credentials.json").resolve(strict=True)
-        info = login.stat()
-        if not stat.S_ISREG(info.st_mode) or not info.st_ino:
-            return None
-    except (OSError, RuntimeError, ValueError):
-        return None
-    metadata = (os.path.normcase(str(root)), os.path.normcase(str(login)), info.st_dev, info.st_ino,
-                info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    return hashlib.sha256(repr(metadata).encode()).hexdigest()
-
-
-def claude_quota_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    launched = common.launch_env("cc", env)
-    if root := launched.get("PEERHUB_CLAUDE_CONFIG_DIR"):
-        launched["CLAUDE_CONFIG_DIR"] = root
-    return launched
-
-
 def poll_claude_usage(
     ids: IdSource,
     instance_id: str,
@@ -237,8 +206,13 @@ def poll_claude_usage(
     if not claude_cmd:
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl),)
 
-    env = claude_quota_env()
-    login_binding = claude_login_binding(env)
+    env = common.launch_env("cc")
+    claude_cfg_dir = (
+        os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR")
+        or env.get("CLAUDE_CONFIG_DIR")
+    )
+    if claude_cfg_dir:
+        env["CLAUDE_CONFIG_DIR"] = claude_cfg_dir
 
     # Direct binary invocation (bypassing claude.cmd wrapper per pattern a)
     # avoids both cmd.exe '&' splitting and orphaned grandchild process leaks.
@@ -329,8 +303,6 @@ def poll_claude_usage(
             results.append(common.fail_closed(ids, instance_id, profile_id, EvidenceState.UNKNOWN, observed_at, freshness_ttl,
                                               extra={"pool_scope": pool_scope, "reason": "claude_usage_partial"}))
 
-    if login_binding is not None and claude_login_binding(env) == login_binding:
-        results = [replace(row, extra={**row.extra, "claude_login_binding": login_binding}) for row in results]
     return tuple(results)
 
 
@@ -395,7 +367,10 @@ def poll_claude_account(*, clock: Optional[Callable[[], float]] = None, deadline
     command = common.launch_command("cc", resolved_sys)
     if not command:
         return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
-    env = claude_quota_env()
+    env = common.launch_env("cc")
+    root = os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR") or env.get("CLAUDE_CONFIG_DIR")
+    if root:
+        env["CLAUDE_CONFIG_DIR"] = root
     proc = None
     try:
         proc = common.spawn_probe(cancellation, [*command, "auth", "status"], cwd=str(common.resolve_workspace_root(resolved_sys)), env=env,

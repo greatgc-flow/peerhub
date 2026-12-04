@@ -50,6 +50,8 @@ PROVIDER_CANARIES = {
     "cx": ("LIVE-CX-001", "test_live_cx_001_codex_discovery_and_minimal_canary"),
 }
 QUOTA_PROPERTIES = {"live_quota_snapshot", "live_quota_sha256"}
+# The ag probe emits this source on measured or disabled pools only after a successful /usage exit.
+G3_QUOTA_SOURCE = "agy_cli_usage"
 LIVE_TEST_DIR = "tests/communication/live"
 G3_NODES = {
     "g3.xml": (
@@ -82,7 +84,7 @@ def candidate_quota_pools(repo_root: Path) -> dict[str, set[str]]:
     incomplete: set[str] = set()
     for name, entry in profiles.items():
         peer = name.partition(".")[0]
-        if peer not in PROVIDER_CANARIES:
+        if peer != "ag":
             continue
         if not isinstance(entry, dict):
             raise ValueError("invalid candidate profile entry")
@@ -304,12 +306,8 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
     if not isinstance(doc, dict) or doc.get("head") != commit or props.get("source_revision") != commit:
         raise ValueError("live quota snapshot is bound to a different HEAD")
     peers = doc.get("peers")
-    if not isinstance(peers, dict) or not peers or not peers.keys() < PROVIDER_CANARIES.keys():
-        raise ValueError("live quota snapshot must leave at least one provider canary")
-    if "cc" in peers:
-        binding = doc.get("claude_login_binding")
-        if not isinstance(binding, str) or not re.fullmatch(r"[0-9a-f]{64}", binding):
-            raise ValueError("live quota snapshot needs a Claude login binding")
+    if not isinstance(peers, dict) or peers.keys() != {"ag"}:
+        raise ValueError("live quota snapshot can defer only ag")
     read_at = quota_number(doc.get("read_at"))
     stamp = datetime.fromisoformat(props.get("stamped_at", ""))
     if stamp.tzinfo is None:
@@ -335,6 +333,8 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
             names.add(name)
             if pool.get("subject_ref") != peer or pool.get("resource_pool_ref") != f"quota:{peer}:{name}":
                 raise ValueError("live quota snapshot has a mismatched account or pool identity")
+            if pool.get("source") != G3_QUOTA_SOURCE:
+                raise ValueError("live quota snapshot needs observations from a successful ag /usage probe")
             capture_id = pool.get("quota_capture_id")
             if not isinstance(capture_id, str) or not re.fullmatch(r"[0-9a-f]{32}", capture_id):
                 raise ValueError("live quota snapshot is missing a quota capture ID")

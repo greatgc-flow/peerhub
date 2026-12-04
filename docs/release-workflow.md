@@ -133,21 +133,22 @@ ship, split or defer decision for each.
      and both reviews are required for integration.
      Candidate CI and the remaining verification can continue during G3. Bind
      source and live evidence to the tested SHA.
-     `release_flow run` reads stored quota before G3. The candidate's pinned
-     profiles determine the expected pools. Any non-pinned or unmapped profile
-     makes that provider ineligible for deferral. The active account's newest capture
-     must cover every mapped pool, with each pool reporting its own measured
+     `release_flow run` reads stored ag quota before G3. Every other provider's
+     tests remain selected. The candidate's pinned ag profiles determine the
+     expected pools. A non-pinned or unmapped ag profile prevents deferral.
+     The newest capture must come from a successful ag /usage probe and cover
+     every mapped pool, with each pool reporting its own measured
      zero or an explicit provider-disabled reading and at least one measured
      zero. Stores with older untagged readings need a fresh capture using the
-     candidate's quota collector. G3 defers every live node that spends the
-     exhausted provider's quota, including its runtime canary, quota probe,
+     candidate's quota collector. G3 defers every live node that spends
+     exhausted ag quota, including its runtime canary, quota probe,
      and public ask parameter.
      Slow and e2e deselections inherit the runtime snapshot. Publish uses the
      runtime report stamp to judge quota freshness and applies the candidate's
      quota TTL from each observation time, before any exhausted pool resets.
      Deferral verification requires all three reports. Start a fresh G3 run
-     after an incomplete run with deferrals. At least one provider canary and every other
-     live test must pass. Run, resume, and publish verify the exact remaining
+     after an incomplete run with deferrals. Every selected live test must
+     pass. Run, resume, and publish verify the exact remaining
      node IDs in each stage. The head-bound `g3.xml` records every mapped pool,
      and publish recomputes the pool set from the candidate.
      Update `G3_NODES` when a live node ID changes. A package test compares the
