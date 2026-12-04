@@ -18,7 +18,7 @@ M23_IDS = {t["id"] for t in M23_CATALOG}
 @pytest.fixture
 def evidence(tmp_path):
     env = Env(tmp_path)
-    m1 = env.evidence({i: "passed" for i in all_ids(live=True) if i not in M23_IDS})
+    m1 = env.evidence({i: "passed" for i in all_ids() if i not in M23_IDS})
     m23 = env.evidence({i: "passed" for i in M23_IDS}, gate="G2", dist=None)
     return env, m1, m23
 
@@ -28,7 +28,7 @@ def test_m23_all_catalog_tests_pass_in_candidate_evidence(evidence):
     manifest = env.manifest([m1, m23])
     assert manifest["release_ready"] and manifest["blockers"] == []
     assert manifest["unverified_blocking_tests"] == {}
-    assert manifest["deterministic_suite"]["passed"] == len(all_ids(live=False))
+    assert manifest["deterministic_suite"]["passed"] == len(all_ids())
 
 
 @pytest.mark.parametrize("tid", ["EXT-001", "SRC-001"])
@@ -70,7 +70,7 @@ def test_m23_property_only_ids_are_evidence_and_every_case_must_pass(evidence, b
     if bad:
         duplicate = ET.SubElement(suite, "testcase", name="test_marker_only_behavior[other]")
         duplicate.append(ET.fromstring(ET.tostring(props)))
-        ET.SubElement(duplicate, bad, message="LIVE-OPT-IN[env=x]: off")
+        ET.SubElement(duplicate, bad, message="CI-ONLY[job=x]: off")
         tree.write(m23, encoding="utf-8", xml_declaration=True)
         manifest = env.manifest([m1, m23])
         assert not manifest["release_ready"]

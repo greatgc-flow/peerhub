@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-EVIDENCE_DIR = ROOT / ".peerhub" / "work" / "live-gate"  # git-ignored; attached to the GitHub release, not committed
+EVIDENCE_DIR = ROOT / ".peerhub" / "work" / "live-gate"  # git-ignored local reports
 OPT_IN_ENV = "PEERHUB_LIVE"
 PROVIDERS = ("cc", "cx", "ag")
 PROMPT = "Reply with OK"  # <= 20 tokens, fixed tiny response contract
@@ -82,11 +82,7 @@ def evidence_path() -> Path:
 
 def load_evidence(path: Path | None = None) -> dict:
     p = path or evidence_path()
-    doc = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"schema": "peerhub-m1-live-evidence/1", "providers": {}}
-    if (os.environ.get("PEERHUB_LIVE_EVIDENCE_DIR")
-            and "ag" in os.environ.get("PEERHUB_LIVE_DEFERRED_PROVIDERS", "").split(",")):
-        doc["providers"].get("ag", {}).pop("canary", None)
-    return doc
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"schema": "peerhub-m1-live-evidence/1", "providers": {}}
 
 
 def replace_with_retry(src: Path, dst: Path, attempts: int = 20, delay: float = 0.05) -> None:

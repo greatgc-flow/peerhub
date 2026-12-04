@@ -325,6 +325,18 @@ Use `peerhub monitor --snapshot --view rich --expand --group capacity` for indiv
 reset forecasts, accounts and reset credits. Add `--group activity` for active and recent asks or
 `--group peers` for peer details. Use `peerhub monitor open ID` to inspect an ask shown in RUNNING.
 
+LEADS and SESSIONS show context occupancy where the input count and model window
+are known. The five-cell meter uses `#.` in ASCII. LEADS shows signed growth
+per call when the latest comparable transcript calls support it. SESSIONS shows
+the number of retained uses. A Claude Code receipt provides an occupancy
+estimate. Antigravity may report the last call's input with an unknown window.
+
+Copy an `inspect` ref from a LEADS or CONTEXT row in `monitor --expand` and run
+`peerhub monitor inspect-efficiency REF` on the same store. Add `--json` for
+structured context, timestamps and available turns or token counts. If the
+actor sample changes, copy the new ref. Inspection reads stored evidence and
+registered lead transcripts without refreshing providers.
+
 ## Narrow and small terminals
 
 ALERTS and RUNNING take priority over RECENT when space is limited.

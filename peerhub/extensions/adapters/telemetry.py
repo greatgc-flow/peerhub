@@ -54,19 +54,20 @@ def _cc_context(events: list[dict[str, Any]], result: dict[str, Any]) -> dict[st
     entry: object = cast("dict[str, Any]", listed).get(model) if isinstance(model, str) else None
     if not isinstance(usage, dict) or not isinstance(entry, dict):
         return None
-    values: list[object] = [cast("dict[str, Any]", usage).get(key, 0)
-                            for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+    parts_keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    values: list[object] = [cast("dict[str, Any]", usage).get(key, 0) for key in parts_keys]
     values.append(cast("dict[str, Any]", entry).get("contextWindow"))
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
         return None
     *parts, window = cast("list[int]", values)
-    return {"tokens": sum(parts), "window": window} if sum(parts) and window else None
+    tokens = sum(parts)
+    return {"tokens": tokens, "window": window} if window and (tokens or all(key in usage for key in parts_keys)) else None
 
 
 def _ag_context(_events: list[dict[str, Any]], envelope: dict[str, Any]) -> dict[str, int] | None:
     """{tokens} of the last model call of an ag turn (#524), from the adapter's flattened result; agy reports no window."""
     tokens: object = envelope.get("last_call_input_tokens")
-    return {"tokens": tokens} if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0 else None
+    return {"tokens": tokens} if type(tokens) is int and tokens >= 0 else None
 
 
 class _UsageEvents(NamedTuple):

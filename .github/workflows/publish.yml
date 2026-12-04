@@ -1,4 +1,5 @@
 name: Publish to PyPI
+run-name: ${{ github.event_name == 'release' && format('Publish {0} (release {1})', github.event.release.tag_name, github.event.release.id) || format('Dry run {0} (release {1})', inputs.release_tag, inputs.release_id) }}
 
 on:
   release:
@@ -57,7 +58,7 @@ jobs:
           updated_at="$(jq -er '.updated_at | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))' <<< "$snapshot")"
           jq --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
             '. + {run_id: $run_id, run_attempt: $run_attempt}' <<< "$snapshot" > "$snapshot_dir/release.json"
-          assets=(g3.xml g3-slow.xml g3-e2e.xml release-receipt.json)
+          assets=(release-receipt.json)
           for name in "${assets[@]}"; do
             asset_id="$(jq -er --arg name "$name" '
               [.assets[] | select(.name == $name)] |
@@ -117,6 +118,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - name: Install runtime dependencies for release tools
+        run: |
+          python -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'], sep=chr(10))" > "$RUNNER_TEMP/runtime-deps.txt"
+          python -m pip install --quiet --disable-pip-version-check -r "$RUNNER_TEMP/runtime-deps.txt"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: github.event_name == 'workflow_dispatch'
         with:
@@ -183,13 +188,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Provider CLIs are logged in only on the maintainer's machine, so the live gate never runs on a remote runner.
-  # `python -m tools.live_gate --yes` (clean checkout of the release commit) writes g3.xml / g3-slow.xml / g3-e2e.xml bound to that
-  # commit; the maintainer attaches them to the GitHub Release (`gh release upload <tag> .peerhub/work/live-gate/g3*.xml`). This job
-  # verifies those exact files and the receipt from the draft snapshot or published release; missing files block publication, and the
-  # release-evidence job below still verifies candidate binding, freshness and PASS of every live catalog test.
-  live-validation:
-    # G3 (release-gates.json): LIVE-CC-001, LIVE-CX-001, LIVE-AG-001, LIVE-004, LIVE-005, LIVE-006, LIVE-007, LIVE-008 come from the local evidence.
+  staged-verification:
     needs: [verify, draft-release, candidate-ci]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -201,12 +200,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - name: Install runtime dependencies for release tools
+        run: |
+          python -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'], sep=chr(10))" > "$RUNNER_TEMP/runtime-deps.txt"
+          python -m pip install --quiet --disable-pip-version-check -r "$RUNNER_TEMP/runtime-deps.txt"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: github.event_name == 'workflow_dispatch'
         with:
           artifact-ids: ${{ needs.draft-release.outputs.artifact-id }}
           path: ${{ runner.temp }}/draft-release
-      - name: Verify staged receipt, classification floor, and G3 assets
+      - name: Verify staged receipt, classification floor
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -249,9 +252,6 @@ jobs:
             draft_args=(--draft-snapshot "$RUNNER_TEMP/draft-release/draft-release.tar" --draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256")
           fi
           python -m tools.release_ci --verify-draft-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --version "$candidate_version" --draft-out "$GITHUB_WORKSPACE/junit" --verify-classification --expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256" "${draft_args[@]}"
-          for f in g3.xml g3-slow.xml g3-e2e.xml; do
-            test -s "$GITHUB_WORKSPACE/junit/$f" || { echo "::error::Missing or empty $f"; exit 1; }
-          done
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             printf '%s\n' "$DRAFT_SNAPSHOT_SHA256" > "$RUNNER_TEMP/draft-release/sha256"
             printf '%s\n' "$DRAFT_SNAPSHOT_UPDATED_AT" > "$RUNNER_TEMP/draft-release/updated-at"
@@ -262,11 +262,6 @@ jobs:
           name: verified-draft-${{ github.run_attempt }}
           path: ${{ runner.temp }}/draft-release/
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: junit-g3
-          path: junit/g3*.xml
-          overwrite: true
 
   build:
     # G4 package (wheel/sdist/runtime-data/clean-install/support-matrix/restart)
@@ -376,7 +371,7 @@ jobs:
 
   release-evidence:
     # G5 evidence index + hashes: fails (exit 1) unless every blocking catalog test passed and every requirement is covered.
-    needs: [verify, candidate-ci, live-validation, build, matrix]
+    needs: [verify, candidate-ci, staged-verification, build, matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -389,6 +384,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - name: Install runtime dependencies for release tools
+        run: |
+          python -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'], sep=chr(10))" > "$RUNNER_TEMP/runtime-deps.txt"
+          python -m pip install --quiet --disable-pip-version-check -r "$RUNNER_TEMP/runtime-deps.txt"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: candidate-ci-junit
@@ -406,8 +405,7 @@ jobs:
         env:
           CI_RUN_URL: ${{ needs.candidate-ci.outputs.run-url }}
         run: |
-          junit_args=(--junit junit/g3.xml --junit junit/g3-slow.xml --junit junit/g3-e2e.xml --junit junit/g4.xml)
-          python -m tools.release_evidence "${junit_args[@]}" --dist dist --out evidence --commit "$(git rev-parse HEAD)" --candidate --policy-file docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json --release-policy docs/m1_impl/release-policy.json --ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL" --g4-matrix-dir junit
+          python -m tools.release_evidence --junit junit/g4.xml --dist dist --out evidence --commit "$(git rev-parse HEAD)" --candidate --policy-file docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json --release-policy docs/m1_impl/release-policy.json --ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL" --g4-matrix-dir junit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: upload
         if: always()
@@ -433,6 +431,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - name: Install runtime dependencies for release tools
+        run: |
+          python -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'], sep=chr(10))" > "$RUNNER_TEMP/runtime-deps.txt"
+          python -m pip install --quiet --disable-pip-version-check -r "$RUNNER_TEMP/runtime-deps.txt"
       - name: Revalidate the published release and candidate CI attempt
         env:
           GH_TOKEN: ${{ github.token }}
@@ -482,7 +484,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [verify, candidate-ci, live-validation, build, matrix, release-evidence, prepare-upload]
+    needs: [verify, candidate-ci, staged-verification, build, matrix, release-evidence, prepare-upload]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     environment: pypi

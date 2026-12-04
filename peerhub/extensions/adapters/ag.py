@@ -42,6 +42,7 @@ def _cause_part(text: str) -> str:
 class AgSpec(common.ProviderSpec):
     brief_tools = "Use granted file tools and explicitly granted tests only."
     can_resume = True
+    reports_last_call_context = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
     win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
@@ -416,7 +417,7 @@ def last_call_input(steps: list[dict[str, Any]]) -> int | None:
     if "input_tokens" not in counters and "cache_read_tokens" not in counters:
         return None
     total = counters.get("input_tokens", 0) + counters.get("cache_read_tokens", 0)
-    return total or None
+    return total if total or {"input_tokens", "cache_read_tokens"} <= counters.keys() else None
 
 
 def encode_user_line(prompt: str) -> bytes:

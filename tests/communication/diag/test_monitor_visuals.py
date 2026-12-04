@@ -25,11 +25,11 @@ def test_both_lead_layouts_survive_oversized_context_counts(expand):
     if expand:
         lines = plain_leads(data, 0, 120, False, None)
         assert any("lead" in row and "busy" in row for row in lines)
-        assert any("ctx 100%!" in row for row in lines)
+        assert any("ctx ##### 100%!" in row for row in lines)
         assert any("100%!" in row for row in rich_leads(data, 0, 120, False, False, None))
     else:
         lines, count = compact_leads({"activity": {"data": data}}, 0, 120, False)
-        assert count == 1 and lines and any("lead" in row and "ctx 100%!" in row for row in lines)
+        assert count == 1 and lines and any("lead" in row and "ctx ##### 100%!" in row for row in lines)
 
 
 def test_left_uses_up_to_two_decimals_and_preserves_tiny_positive_reserves() -> None:

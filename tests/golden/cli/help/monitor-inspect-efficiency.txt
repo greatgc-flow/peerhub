@@ -1,0 +1,8 @@
+usage: peerhub monitor inspect-efficiency [-h] [--json] actor_ref
+
+positional arguments:
+  actor_ref   Opaque actor reference shown after inspect in --expand
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

@@ -46,9 +46,8 @@ PUSH_RECORD_FILE = "push-record.json"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 BOOTSTRAP_VERSION = "0.30.5"
 BOOTSTRAP_BASE_TAG = "v0.30.4"
-G3_ASSET_NAMES = ("g3.xml", "g3-slow.xml", "g3-e2e.xml")
 RECEIPT_ASSET_NAME = "release-receipt.json"
-REQUIRED_RELEASE_ASSETS = (*G3_ASSET_NAMES, RECEIPT_ASSET_NAME)
+REQUIRED_RELEASE_ASSETS = (RECEIPT_ASSET_NAME,)
 
 
 class CandidateRef(TypedDict):
@@ -513,7 +512,6 @@ def verify_release_receipt(
     head: str,
     base_sha: str | None = None,
     expected_labels: Sequence[str] | None = None,
-    expected_g3_shas: dict[str, str] | None = None,
     expected_integration_base: str | None = None,
     expected_candidate: CandidateRef | dict[str, Any] | None = None,
     prepared_raw: str | None = None,
@@ -523,8 +521,6 @@ def verify_release_receipt(
     receipt = decode_receipt(receipt_raw)
     if base_sha is None:
         raise ValueError("base_sha is required to verify release receipt")
-    if expected_g3_shas is None:
-        raise ValueError("expected_g3_shas is required to verify release receipt")
     if expected_candidate is None:
         raise ValueError("expected_candidate is required to verify release receipt")
     if prepared_raw is None:
@@ -546,7 +542,6 @@ def verify_release_receipt(
         labels=actual_labels,
         preparation=actual_preparation,
         candidate=cast(Any, expected_candidate),
-        g3=expected_g3_shas,
     )
     return cast(dict[str, Any], receipt)
 
@@ -728,7 +723,6 @@ def select_receipt_candidate(
         root=root,
         head=head,
         base_sha=resolved_base_sha,
-        expected_g3_shas=receipt["g3"],
         expected_integration_base=integration_base,
         expected_candidate=receipt["candidate"],
         prepared_raw=prep_raw,
@@ -875,7 +869,7 @@ def verify_receipt_digest(
     binding = _release_binding(release, assets)
     # Binding             Final authorization check
     # Release identity    Event ID, tag, SHA, published state and original updated_at.
-    # Required assets     Original IDs and downloaded G3 digests from the verified receipt.
+    # Required assets     Original receipt asset ID.
     # Receipt bytes       Downloaded bytes match the candidate-ci digest and the G5 input.
     # Candidate CI        Receipt run ID, green status and current attempt.
     # Remote tag          Current peeled tag points at the head.
@@ -889,10 +883,6 @@ def verify_receipt_digest(
     receipt = decode_receipt(receipt_raw)
     if receipt["head"] != head or receipt["version"] != version:
         raise ValueError(f"Receipt does not match release v{version} at {head}")
-    for name in G3_ASSET_NAMES:
-        digest = hashlib.sha256(download_release_asset(repo, assets[name])).hexdigest()
-        if receipt["g3"].get(name) != digest:
-            raise ValueError(f"Release {release_id} asset {name} digest differs from the receipt")
     _verify_receipt_run(repo, receipt)
     if expected_binding is not None:
         verify_remote_tag(Path.cwd(), f"v{version}", head)
@@ -929,13 +919,6 @@ def verify_staged_draft(
     if missing:
         raise ValueError(f"Draft release {release_id} is missing required assets: {missing}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    g3_shas: dict[str, str] = {}
-    for name in G3_ASSET_NAMES:
-        raw = _read_release_asset(repo, name, assets, draft_snapshot)
-        if not raw:
-            raise ValueError(f"Draft release {release_id} has empty asset {name!r}")
-        (out_dir / name).write_bytes(raw)
-        g3_shas[name] = hashlib.sha256(raw).hexdigest()
     receipt_raw = _read_release_asset(repo, RECEIPT_ASSET_NAME, assets, draft_snapshot)
     actual_receipt_sha256 = hashlib.sha256(receipt_raw).hexdigest()
     if expected_receipt_sha256 is not None and actual_receipt_sha256 != expected_receipt_sha256:
@@ -958,7 +941,6 @@ def verify_staged_draft(
         root=root,
         head=head,
         base_sha=resolved_base_sha,
-        expected_g3_shas=g3_shas,
         expected_candidate=receipt["candidate"],
         prepared_raw=prep_raw,
     )

@@ -113,6 +113,7 @@ def _estimate(detail: dict[str, object], **change: object) -> None:
 
 @pytest.mark.parametrize("change", [
     {}, {"context_pct": 80.0}, {"last_input_tokens": 100, "context_pct": 100},
+    {"last_input_tokens": 0, "context_pct": 0},
     {"last_input_tokens": 1, "context_window": 100_000_000, "context_pct": 0}, {"window_reported_at": SAMPLE_AT - 5}])
 def test_a_cc_estimate_is_exposed_with_its_time(tmp_path, change):
     stored: dict[str, object] = {}
@@ -135,7 +136,6 @@ def test_a_cc_estimate_is_exposed_with_its_time(tmp_path, change):
     ("percentage is text", {"context_pct": "80"}),
     ("percentage missing", {"context_pct": None}),
     ("occupancy exceeds window", {"last_input_tokens": 101, "context_pct": 100}),
-    ("no occupancy", {"last_input_tokens": 0, "context_pct": 0}),
     ("negative occupancy", {"last_input_tokens": -1, "context_pct": -1}),
     ("occupancy is a bool", {"last_input_tokens": True, "context_pct": 1}),
     ("occupancy is a float", {"last_input_tokens": 80.0}),

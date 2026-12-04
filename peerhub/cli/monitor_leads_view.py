@@ -56,14 +56,33 @@ def _leads_header(data: dict[str, Any], leads: list[dict[str, Any]]) -> str:
     return header
 
 
-def _ctx_cell(item: dict[str, Any]) -> str:
-    pct = finite_number(item.get("context_pct"))
+def context_cell(pct: float | None, count: object, unicode: bool, *, meter: bool = False) -> str:
     if pct is not None:
-        return f"ctx {int(pct)}%" + ("!" if pct >= LEAD_CONTEXT_MARK_PCT else "")
-    tokens = finite_number(item.get("context_tokens"), overflow_is_missing=True)
+        cell = f"ctx {int(pct)}%" + ("!" if pct >= LEAD_CONTEXT_MARK_PCT else "")
+        return _ctx_meter(cell, pct, unicode) if meter else cell
+    tokens = finite_number(count, overflow_is_missing=True)
     if tokens is not None and tokens >= 0:
         return f"ctx {int(tokens) // 1000}k" if tokens >= 1000 else f"ctx {int(tokens)}"
     return "ctx ?"
+
+
+def _lead_context(item: dict[str, Any]) -> tuple[float | None, Any, Any, Any]:
+    evidence = as_dict(item.get("_context_evidence"))
+    if evidence:
+        return finite_number(evidence.get("percent")), evidence.get("tokens"), evidence.get("window"), evidence.get("at")
+    return finite_number(item.get("context_pct")), item.get("context_tokens"), item.get("context_window"), item.get("context_at")
+
+
+def _growth_cell(item: dict[str, Any]) -> str:
+    growth = finite_number(item.get("context_growth"), overflow_is_missing=True)
+    if growth is None or abs(growth) < 1000:
+        return ""
+    # Choose units before formatting to keep two significant figures and a short cell.
+    amount = float(f"{growth / 1000:.2g}")
+    if abs(amount) < 1000:
+        return f"{amount:+g}k/call"
+    amount /= 1000
+    return f"{amount:+g}M/call" if abs(amount) < 1000 else ""
 
 
 def _lead_cells(lead: dict[str, Any], now: float, unicode: bool, keep: str | None) -> list[str]:
@@ -77,7 +96,8 @@ def _lead_cells(lead: dict[str, Any], now: float, unicode: bool, keep: str | Non
     state = ("?" if item.get("alive") is None else "") + known if known else "?"  # the flag only on a known state
     active = finite_number(item.get("active_at"))
     model = re.sub(r"^claude-", "", clean_text(item.get("model") or ""))
-    return [label, state, "-" if active is None else compact_age(now - active), _ctx_cell(item), run,
+    pct, tokens, _, _ = _lead_context(item)
+    return [label, state, "-" if active is None else compact_age(now - active), context_cell(pct, tokens, unicode), run,
             short_text(cell_text(model or None, unicode, "-", keep), 16, unicode), cell_text(item.get("title"), unicode, "", keep)]
 
 
@@ -95,10 +115,10 @@ def _ctx_meter(cell: str, pct: float | None, unicode: bool) -> str:
 
 def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: bool = True,
                keep: str | None = None, *, sep: str = " | ", meter: bool = False, paint: bool = False) -> list[str]:
-    """Every field of one lead (#376 3.4): its session (the lead and process, then model, context and asks, then name
-    and cwd, then title, prompt and said), or why it has none. `meter` (the rich --expand frame, P23) puts the
-    compact frame's context meter before the context numbers and its `!` at 80% or more; `paint` colours the meter
-    as the compact frame does (bad from 80%, dim without a percent)."""
+    """Lay out the lead, process, context, asks and transcript fields.
+
+    Show a meter for known occupancy. The rich view also reserves meter space for unknown occupancy.
+    """
 
     def txt(value: object) -> str:
         return cell_text(value, unicode, "?", keep)
@@ -112,25 +132,31 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
                else "no session found (ended, or its Claude folder is not in PEERHUB_LEAD_DIRS)")
         return pack_fields([*head, why, *asks], width, sep)
     active = finite_number(item.get("active_at"))
-    tokens = finite_number(item.get("context_tokens"), overflow_is_missing=True)
-    window = finite_number(item.get("context_window"), overflow_is_missing=True)
-    pct = finite_number(item.get("context_pct"))
+    pct, raw_tokens, raw_window, context_at = _lead_context(item)
+    tokens = finite_number(raw_tokens, overflow_is_missing=True)
+    window = finite_number(raw_window, overflow_is_missing=True)
     if tokens is not None and window is not None and pct is not None:
-        mark = "!" if meter and pct >= LEAD_CONTEXT_MARK_PCT else ""
-        ctx = f"ctx {format_count(tokens)} of {format_count(window)} model max ({int(pct)}%{mark})"
+        ctx = context_cell(pct, raw_tokens, unicode, meter=True) + f" ({format_count(raw_tokens)} / {format_count(raw_window)} tokens)"
     elif pct is not None or tokens is None:
-        ctx = _ctx_cell(item)
+        ctx = context_cell(pct, tokens, unicode, meter=True)
     else:
-        ctx = f"ctx {format_count(tokens)} (window unknown)"
-    if meter:
+        ctx = f"ctx {format_count(raw_tokens)} (window unknown)"
+    if meter and pct is None:
         ctx = _ctx_meter(ctx, pct, unicode)
     first = [*head, f"{txt(item.get('state'))} since {timestamp_text(item.get('state_since'))}",  # A-4: with the date
              "active ?" if active is None or now is None else f"active {compact_age(now - active)} ago",
              "alive" if item.get("alive") is True else "alive ?", f"pid {txt(item.get('pid'))}",
              f"entry {txt(item.get('entry'))}", f"claude {txt(item.get('version'))}",
              f"started {timestamp_text(item.get('started_at'), '%Y-%m-%d %H:%MZ')}"]
-    second = [f"model {txt(item.get('model'))}", ctx + ("" if tokens is None and pct is None else f" at {timestamp_text(item.get('context_at'))}"),
+    second = [f"model {txt(item.get('model'))}", ctx + ("" if tokens is None and pct is None else f" at {timestamp_text(context_at)}"),
               *asks]
+    if width >= 60 and (growth := _growth_cell(item)):
+        with_growth = [*second, growth]
+        if len(pack_fields(with_growth, width, sep)) == len(pack_fields(second, width, sep)):
+            second = with_growth
+    ref = item.get("_efficiency_ref")
+    if isinstance(ref, str) and len(ref) + len("inspect ") <= width:
+        second.append(f"inspect {ref}")
     third = [*([f"name {txt(item['name'])}"] if item.get("name") else []), f"cwd {txt(item.get('cwd'))}"]
     packed = [pack_fields(part, width, sep) for part in (first, second, third)]
     code = (None if not (meter and paint) else RICH_SGR["dim"] if pct is None
@@ -174,9 +200,18 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
     titled = any(row[-1] for row in table)
     table = [row if titled else row[:-1] for row in table]
     elastic = 6 if titled else None
-    pcts = [finite_number(as_dict(lead.get("session")).get("context_pct")) for lead in leads[:LEADS_CAP]]
-    metered = [[*row[:3], _ctx_meter(row[3], pct, unicode), *row[4:]] for row, pct in zip(table, pcts)]
-    meters = rich and table_columns(metered, width - 1, elastic)[0] >= table_columns(table, width - 1, elastic)[0]
+    items = [as_dict(lead.get("session")) for lead in leads[:LEADS_CAP]]
+    pcts = [_lead_context(item)[0] for item in items]
+    metered = [[*row[:3], _ctx_meter(row[3], pct, unicode) if pct is not None or rich else row[3], *row[4:]]
+               for row, pct in zip(table, pcts)]
+    meters = table_columns(metered, width - 1, elastic)[0] >= table_columns(table, width - 1, elastic)[0]
+    chosen = metered if meters else table
+    growth = [_growth_cell(item) for item in items]
+    if any(growth):
+        extended = [[*row[:5], rate, *row[5:]] for row, rate in zip(chosen, growth)]
+        extended_elastic = 7 if titled else None
+        if table_columns(extended, width - 1, extended_elastic)[0] == len(extended[0]):
+            chosen, elastic = extended, extended_elastic
 
     def painter(index: int, col: int, text: str) -> str:
         if col != 3 or not text.startswith("ctx "):
@@ -187,7 +222,7 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
             return f"ctx {paint_text(meter, RICH_SGR['dim'])} {value}"
         return f"ctx {paint_text(text[4:], RICH_SGR['bad'])}" if pct >= LEAD_CONTEXT_MARK_PCT else text
 
-    rows = fit_table(metered if meters else table, width - 1, unicode, right=(2,), elastic=elastic,
+    rows = fit_table(chosen, width - 1, unicode, right=(2,), elastic=elastic,
                   paint=painter if meters and paint else None)
     return [heading_rule(header, width, unicode, paint) if rich else header, *(" " + line for line in rows)], len(leads)
 

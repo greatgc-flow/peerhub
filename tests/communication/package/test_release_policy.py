@@ -259,7 +259,6 @@ def test_receipt_canonical_bindings() -> None:
         "preparation": {"name": "PEERHUB_RELEASE_PREPARED", "sha256": EVIDENCE},
         "candidate": {"head": HEAD, "run_id": 101, "attempt": 2, "path": "post_merge",
                       "reports": {"source.xml": EVIDENCE}},
-        "g3": {"g3.xml": EVIDENCE},
     }
     encoded = encode_receipt(receipt)
     assert encoded.startswith(b'{"candidate":') and b'"labels":["Alpha","alpha","\xc3\xa9"]' in encoded
@@ -276,7 +275,7 @@ def test_receipt_canonical_bindings() -> None:
             receipt, version="0.30.5", head=head, integration_base=parent, base=base, diff_digest=delta,
             labels=expected_labels,
             preparation={"name": "PEERHUB_RELEASE_PREPARED", "sha256": evidence},
-            candidate=receipt["candidate"], g3=receipt["g3"],
+            candidate=receipt["candidate"],
         )
 
     verify()
@@ -301,11 +300,10 @@ def test_receipt_canonical_bindings() -> None:
     for altered in (
         encoded.replace(b'"version":"0.30.5"', b'"version":"0.30.6"'),
         encoded.replace(b'"source.xml":"' + EVIDENCE.encode(), b'"source.xml":"' + b"6" * 64),
-        encoded.replace(b'"g3.xml":"' + EVIDENCE.encode(), b'"g3.xml":"' + b"6" * 64),
     ):
         with pytest.raises(ValueError, match="binding"):
             verify_receipt(
                 decode_receipt(altered), version="0.30.5", head=HEAD, integration_base=PARENT, base=BASE,
                 diff_digest=delta, labels=labels, preparation=receipt["preparation"],
-                candidate=receipt["candidate"], g3=receipt["g3"],
+                candidate=receipt["candidate"],
             )
