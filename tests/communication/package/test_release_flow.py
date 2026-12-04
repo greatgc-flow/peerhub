@@ -1668,7 +1668,7 @@ def test_prepare_rejects_unassigned_changelog_changes(tmp_path, monkeypatch):
         flow.prepare({}, {}, 1)
 
 
-def test_prepare_reruns_on_merged_sha(monkeypatch):
+def test_prepare_reruns_on_merged_sha(monkeypatch, fake):
     from tools import release_cli_capture
 
     proof = prepared_proof()
@@ -1683,7 +1683,7 @@ def test_prepare_reruns_on_merged_sha(monkeypatch):
     with pytest.raises(release_flow.FlowError, match="review"):
         release_flow.verify_preparation(dict(merged, reviews=proof["reviews"]), OTHER_SHA, SHA,
                                         merged["cli_approval"], tier=3)
-    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow = release_flow.ReleaseFlow(VERSION, fake.root, fake, lambda _: None)
     flow.head = OTHER_SHA
     monkeypatch.setattr(flow, "checkout", lambda: None)
     monkeypatch.setattr(flow, "pr", lambda number: {"number": number, "merged": True, "merge_commit_sha": OTHER_SHA,
@@ -1924,10 +1924,10 @@ def test_pr_gate_binds_to_the_pull_request_run(monkeypatch, outcome):
     "other-pr-binding", "explicit-other-pr", "no-record", "wrong-head", "wrong-bound-head",
     "fork", "wrong-attempt", "stale-attempt", "open-without-pulls",
 ])
-def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, case):
+def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, fake, case):
     from tools import release_cli_capture, release_receipt
 
-    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow = release_flow.ReleaseFlow(VERSION, fake.root, fake, lambda _: None)
     flow.head, flow.repo = SHA, REPO
     pr = {"number": 23, "state": "open", "merged": False, "labels": [],
           "head": {"sha": SHA, "ref": "rel/0.30.5"}}

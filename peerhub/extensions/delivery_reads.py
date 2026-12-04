@@ -5,12 +5,12 @@ import json
 import sqlite3
 from contextlib import closing
 from itertools import islice
+from math import isfinite
 from pathlib import Path
 from statistics import median
 from typing import Any, Callable, cast
 
 from peerhub.core.peer_kinds import TASK_CLASSES
-from peerhub.core.scalars import finite_number
 
 
 # These reads are correlated to the selected delivery. Each invocation commits
@@ -112,27 +112,28 @@ def running_progress_evidence(conn: sqlite3.Connection, rows: list[dict[str, Any
         if not isinstance(task_class, str) or task_class not in TASK_CLASSES:
             task_class = None
         if task_class is not None and task_class not in class_samples:
-            elapsed = "json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.peerhub_timing.elapsed_ns')"
             sample = [ns / 1e9 for (ns,) in conn.execute(
-                f"SELECT {elapsed} FROM bridge_evidence e JOIN bridge_deliveries d USING(delivery_id) "
-                "JOIN records r USING(record_id) WHERE e.kind='terminal' AND e.certainty='TERMINAL' "
+                "WITH timings AS (SELECT e.seq, json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,"
+                "'$.peerhub_timing.elapsed_ns') AS elapsed_ns "
+                "FROM bridge_evidence e JOIN bridge_deliveries d USING(delivery_id) JOIN records r USING(record_id) "
+                "WHERE e.kind='terminal' AND e.certainty='TERMINAL' "
                 "AND d.certainty='TERMINAL' AND d.acked=1 "
-                "AND json_extract(CASE WHEN json_valid(r.metadata_json) THEN r.metadata_json END,'$.task_class')=? "
-                f"AND typeof({elapsed})='integer' AND {elapsed}>=0 ORDER BY e.seq DESC LIMIT 100", (task_class,)
+                "AND json_extract(CASE WHEN json_valid(r.metadata_json) THEN r.metadata_json END,'$.task_class')=?) "
+                "SELECT elapsed_ns FROM timings WHERE typeof(elapsed_ns)='integer' AND elapsed_ns>=0 "
+                "ORDER BY seq DESC LIMIT 100", (task_class,)
             )]
             class_samples[task_class] = (len(sample), median(sample) if sample else None)
         count, middle = class_samples.get(task_class, (None, None)) if task_class is not None else (None, None)
-        output_detail = "CASE WHEN json_valid(detail) THEN detail END"
         activity = conn.execute(
-            f"SELECT json_extract({output_detail},'$.observed_at_s') "
+            "SELECT json_extract(CASE WHEN json_valid(detail) THEN detail END,'$.observed_at_s') "
             "FROM bridge_evidence WHERE delivery_id=? AND kind='output' AND certainty='STARTED' "
-            f"AND json_type({output_detail},'$.observed_at_s') IN ('integer','real') "
+            "AND json_type(CASE WHEN json_valid(detail) THEN detail END,'$.observed_at_s') IN ('integer','real') "
             "AND seq>COALESCE((SELECT MAX(seq) FROM bridge_evidence WHERE delivery_id=? AND kind='about_to_invoke'),0) "
             "ORDER BY seq DESC LIMIT 1", (row["delivery_id"], row["delivery_id"])
         ).fetchone()
         row["progress"] = {
             "task_class": task_class, "sample_count": count, "median_elapsed_s": middle,
-            "last_provider_activity_at": finite_number(activity[0], overflow_is_missing=True) if activity else None,
+            "last_provider_activity_at": float(activity[0]) if activity and isfinite(activity[0]) else None,
         }
         row["progress_workspace"] = meta.get("ask_workspace")
         row["progress_head"] = meta.get("ask_workspace_head")
