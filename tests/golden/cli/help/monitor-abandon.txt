@@ -1,0 +1,12 @@
+usage: peerhub monitor abandon [-h] --stream STREAM_ID --ask RECORD_ID [--apply] [--cause TEXT]
+                               [--queue {keep,cancel}] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --stream STREAM_ID    Stream containing the stranded ask
+  --ask RECORD_ID       Prompt record ID from diag health
+  --apply               Record the closure. Without this flag, show a read-only preview.
+  --cause TEXT          Cause to record with --apply
+  --queue {keep,cancel}
+                        Disposition of the listed queued prompts with --apply
+  --json                Machine-readable JSON output

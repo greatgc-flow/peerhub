@@ -1,0 +1,9 @@
+usage: peerhub observation [-h] [--json] {refresh} ...
+
+positional arguments:
+  {refresh}
+    refresh   Collect provider quota and account evidence into append-only Observations
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

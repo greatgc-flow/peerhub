@@ -458,9 +458,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           EXPECTED_RECEIPT_SHA256: ${{ needs.candidate-ci.outputs.receipt-sha256 }}
         run: |
           python -m tools.release_evidence --verify-publish-bundle evidence --commit "$GITHUB_SHA" --verified-receipt "$RUNNER_TEMP/verified-receipt.json"
+          python -m tools.verify_release_artifacts --dist evidence/packages --tag "$RELEASE_TAG"
           PACKAGE_VERSION="$(python -c 'from tools.release_evidence import source_version; print(source_version())')"
           python -m tools.release_ci --plan-pypi-upload evidence/packages --upload-dir upload-dist --version "$PACKAGE_VERSION" > "$RUNNER_TEMP/pypi-plan"
           python -m tools.release_ci --verify-release-binding "$RUNNER_TEMP/release-binding.json" --release-id "$RELEASE_ID" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --version "$PACKAGE_VERSION" --verified-receipt "$RUNNER_TEMP/verified-receipt.json" --expected-receipt-sha256 "$EXPECTED_RECEIPT_SHA256"

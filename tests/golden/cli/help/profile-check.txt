@@ -1,0 +1,11 @@
+usage: peerhub profile check [-h] [--offline] [-w WORKSPACE] [--json]
+
+Check effective profile bindings, installed catalogs and CLI versions, fallback seats and
+measurement age.
+
+options:
+  -h, --help            show this help message and exit
+  --offline             Skip installed CLI catalog and version probes
+  -w, --workspace WORKSPACE
+                        Workspace whose profile files apply (default: current directory)
+  --json                Machine-readable JSON output

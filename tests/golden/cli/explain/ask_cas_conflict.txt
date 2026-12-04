@@ -1,0 +1,10 @@
+Guidance Code: ask_cas_conflict
+Meaning:       A compare-and-swap revision check failed.
+Why:           The stored revision changed before the guarded update could commit.
+Exit Code:     3
+Avoid:         Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first.
+Recovery Steps:
+  1. Command: peerhub diag health --stream STREAM_ID
+     Purpose: Inspect current stream state before retrying the original request
+     Prereqs: Provide the affected stream identifier.
+Documentation: docs/remote-ask.md

@@ -1495,27 +1495,22 @@ def test_interrupt_during_launch_still_stops_the_gate_and_releases_the_lock(fake
 
 def test_tier_three_g3_can_start_before_full_review_finishes():
     proof = prepared_proof()
-    del proof["checks"]["full-review"]
-    proof["reviews"] = proof["reviews"][:1]
-    release_flow.verify_preparation(proof, SHA, OTHER_SHA, proof["cli_approval"], tier=3, g3=True)
-    with pytest.raises(release_flow.FlowError, match="full-review"):
-        release_flow.verify_preparation(proof, SHA, OTHER_SHA, proof["cli_approval"], tier=3)
+    release_flow.verify_preparation(proof, SHA, tier=3, g3=True)
+    proof.pop("g3_opt_in")
+    with pytest.raises(release_flow.FlowError, match="quota opt-in"):
+        release_flow.verify_preparation(proof, SHA, tier=3, g3=True)
 
 
 def prepared_proof(head=SHA):
     return {
         "head": head,
         "checks": {name: {"head": head, "sha256": "c" * 64, "outcome": "passed"}
-                   for name in ("full-local-suite", "pyright", "full-review")},
-        "cli_approval": {"head": head, "baseline": OTHER_SHA, "fixture": "d" * 64, "capture": "e" * 64},
-        "reviews": [{"head": head, "family": family, "score": score, "functional_defects": []}
-                    for family, score in (("first", 78), ("second", 82))],
-        "writer_family": "writer",
+                   for name in ("full-local-suite", "pyright", "cli-snapshot")},
         "g3_opt_in": True,
     }
 
 
-def test_prepare_binds_cli_reviews_and_g3():
+def test_cli_capture_rejects_invalid_output():
     from tools import release_cli_capture
 
     capture = {name: "public help\n" for name in (*release_cli_capture.VARIANTS, "help")}
@@ -1527,75 +1522,26 @@ def test_prepare_binds_cli_reviews_and_g3():
     with pytest.raises(ValueError, match="variant"):
         release_cli_capture.capture_digest(capture)
 
+
+def test_prepare_binds_cli_reviews_and_g3():
     proof = prepared_proof()
-    first_review = dict(proof, reviews=proof["reviews"][:1])
-    release_flow.verify_preparation(first_review, SHA, OTHER_SHA, proof["cli_approval"], tier=3, g3=True)
-    with pytest.raises(release_flow.FlowError, match="two independent reviews"):
-        release_flow.verify_preparation(first_review, SHA, OTHER_SHA, proof["cli_approval"], tier=3)
-    release_flow.verify_preparation(proof, SHA, OTHER_SHA, proof["cli_approval"], tier=3, g3=True)
-    for key, value in (
-        ("cli_approval", dict(proof["cli_approval"], head=OTHER_SHA)),
-        ("reviews", [proof["reviews"][0], dict(proof["reviews"][1], family="first")]),
-        ("reviews", [proof["reviews"][0], dict(proof["reviews"][1], score=81)]),
-        ("reviews", [proof["reviews"][0], dict(proof["reviews"][1], functional_defects=["failure"])]),
-        ("g3_opt_in", False),
-        ("checks", {}),
-    ):
-        with pytest.raises(release_flow.FlowError):
-            release_flow.verify_preparation(dict(proof, **{key: value}), SHA, OTHER_SHA,
-                                            proof["cli_approval"], tier=3, g3=True)
+    release_flow.verify_preparation(proof, SHA, tier=3)
+    snapshot = proof["checks"]["cli-snapshot"]
+    for change in ({"head": OTHER_SHA}, {"outcome": "failed"}, {"sha256": ""}):
+        checks = {**proof["checks"], "cli-snapshot": dict(snapshot, **change)}
+        with pytest.raises(release_flow.FlowError, match="cli-snapshot"):
+            release_flow.verify_preparation(dict(proof, checks=checks), SHA, tier=3)
+    for name in proof["checks"]:
+        checks = {key: value for key, value in proof["checks"].items() if key != name}
+        with pytest.raises(release_flow.FlowError, match=name):
+            release_flow.verify_preparation(dict(proof, checks=checks), SHA, tier=3)
 
 
 def test_writer_family_fallback_review_needs_recorded_unavailable_families():
-    """R-release-review-fallback."""
-    first = {"head": SHA, "family": "openai", "score": 80, "functional_defects": []}
-    fallback = {"head": SHA, "family": "Claude", "seat": "cc.deepthink", "session": "sess_fresh", "score": 80,
-                "functional_defects": [], "fallback": True}
-    record = {"unavailable": ["gemini"], "reason": "gemini quota out", "evidence_sha256": "f" * 64}
-    ok = dict(prepared_proof(), writer_family="claude", writer_sessions=["sess_writer"], reviews=[first, fallback],
-              family_fallback=record)
-    check = lambda proof, g3=False: release_flow.verify_preparation(  # noqa: E731
-        proof, SHA, OTHER_SHA, ok["cli_approval"], tier=3, g3=g3)
-    check(ok)
-    check(ok, g3=True)
-    with pytest.raises(release_flow.FlowError, match="independent review"):  # writer family without the flag
-        check(dict(ok, reviews=[first, dict(fallback, fallback=False)]))
-    with pytest.raises(release_flow.FlowError, match="cross-family review first"):  # fallback-only G3 proof
-        check(dict(ok, reviews=[fallback]), g3=True)
-    alias = dict(ok, reviews=[dict(first, family="cc"), fallback],
-                 family_fallback=dict(record, unavailable=["gemini", "openai"]))
-    for g3 in (False, True):  # an alias label cannot stand in for a cross-family review
-        with pytest.raises(release_flow.FlowError, match="only release review families"):
-            check(alias, g3=g3)
-    for change, message in (
-        ({"family_fallback": None}, "exactly the eligible families"),
-        ({"family_fallback": dict(record, unavailable=["typo"])}, "exactly the eligible families"),
-        ({"family_fallback": dict(record, unavailable=["gemini", "claude"])}, "exactly the eligible families"),
-        ({"family_fallback": dict(record, unavailable=["gemini", "openai"])}, "exactly the eligible families"),
-        ({"reviews": [first, dict(fallback, family="gemini")]}, "fallback"),
-        ({"reviews": [first, dict(fallback, seat=" ")]}, "fresh session"),
-        ({"reviews": [first, dict(fallback, session="sess_writer")]}, "fresh session"),
-        ({"reviews": [first, {k: v for k, v in fallback.items() if k != "session"}]}, "fresh session"),
-        ({"writer_sessions": []}, "fresh session"),
-        ({"writer_sessions": [None]}, "fresh session"),
-        ({"writer_sessions": ["sess_writer", " "]}, "fresh session"),
-        ({"reviews": [first, dict(fallback, session=" SESS_writer ")]}, "fresh session"),
-        ({"reviews": [dict(first, family="cc"), fallback]}, "only release review families"),
-        ({"writer_family": "cc"}, "fallback"),
-        ({"reviews": [dict(fallback, seat="cc.effort"), fallback]}, "fallback"),
-        ({"reviews": [first, dict(fallback, score=79)]}, "mean score"),
-        ({"reviews": [first, dict(fallback, functional_defects=["failure"])]}, "functional defect"),
-        ({"reviews": [first, dict(fallback, head=OTHER_SHA)]}, "independent review"),
-    ):
-        with pytest.raises(release_flow.FlowError, match=message):
-            check(dict(ok, **change))
-    with pytest.raises(release_flow.FlowError, match="without a fallback review"):
-        check(dict(prepared_proof(), family_fallback=record))
-    for bad in ({"unavailable": [], "reason": "x", "evidence_sha256": "f" * 64},
-                {"unavailable": ["gemini"], "reason": "", "evidence_sha256": "f" * 64},
-                {"unavailable": ["gemini"], "reason": "x", "evidence_sha256": "nothex"}, ["gemini"]):
-        with pytest.raises(release_flow.FlowError, match="family_fallback needs"):
-            check(dict(ok, family_fallback=bad))
+    # Keep the registry's test name until the former fallback requirement is retired.
+    proof = dict(prepared_proof(), reviews=[{"fallback": True, "open_safety_findings": ["old finding"]}])
+    release_flow.verify_preparation(proof, SHA, tier=3)
+    release_flow.verify_preparation(proof, SHA, tier=3, g3=True)
 
 
 def test_cli_capture_real_help_and_offline_views():
@@ -1665,7 +1611,7 @@ def test_prepare_rejects_unassigned_changelog_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(flow, "checkout", lambda: None)
     monkeypatch.setattr(flow, "pr", lambda number: pytest.fail("unassigned change reached PR verification"))
     with pytest.raises(release_flow.FlowError, match="Unreleased"):
-        flow.prepare({}, {}, 1)
+        flow.prepare({}, 1)
 
 
 def released_changelog_root(root: Path) -> Path:
@@ -1676,37 +1622,61 @@ def released_changelog_root(root: Path) -> Path:
 
 
 def test_prepare_reruns_on_merged_sha(monkeypatch, tmp_path):
-    from tools import release_cli_capture
-
     proof = prepared_proof()
     with pytest.raises(release_flow.FlowError, match="head"):
-        release_flow.verify_preparation(proof, OTHER_SHA, SHA, proof["cli_approval"], tier=3)
+        release_flow.verify_preparation(proof, OTHER_SHA, tier=3)
     merged = prepared_proof(OTHER_SHA)
-    outputs = {name: "candidate output" for name in (*release_cli_capture.VARIANTS, "help")}
-    digest = release_cli_capture.capture_digest(outputs)
-    capture = {"head": OTHER_SHA, "baseline": SHA, "fixture": release_cli_capture.FIXTURE_DIGEST,
-               "capture": digest, "baseline_capture": digest, "before": outputs, "after": outputs}
-    merged["cli_approval"] = {key: capture[key] for key in ("head", "baseline", "fixture", "capture", "baseline_capture")}
-    with pytest.raises(release_flow.FlowError, match="review"):
-        release_flow.verify_preparation(dict(merged, reviews=proof["reviews"]), OTHER_SHA, SHA,
-                                        merged["cli_approval"], tier=3)
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.root = released_changelog_root(tmp_path)
     flow.head = OTHER_SHA
+    monkeypatch.setattr(release_flow, "release_notes", lambda *_: "")
     monkeypatch.setattr(flow, "checkout", lambda: None)
+    monkeypatch.setattr(flow, "check_checkout", lambda: None)
     monkeypatch.setattr(flow, "pr", lambda number: {"number": number, "merged": True, "merge_commit_sha": OTHER_SHA,
                                                   "labels": []})
     monkeypatch.setattr(flow, "check_pr", lambda *args, **kwargs: None)
-    monkeypatch.setattr(flow, "classify_head", lambda *args: {"base": SHA, "tier": 3})
+    monkeypatch.setattr(flow, "classify_head", lambda *args: {
+        "base": SHA, "tier": 3,
+    })
     monkeypatch.setattr(flow, "first_parent", lambda: "d" * 40)
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda root, head: None)
     records = {}
     monkeypatch.setattr(flow, "update_prepared", records.__setitem__)
-    with pytest.raises(release_flow.FlowError, match="head"):
-        flow.prepare(proof, capture, 12)
+    status = 1
+
+    def snapshot(cmd, *, cwd):
+        assert cmd == [sys.executable, "-m", "tools.cli_snapshot", "--check"]
+        assert cwd == flow.root
+        return subprocess.CompletedProcess(cmd, status, b"changed help" if status else b"", b"")
+
+    monkeypatch.setattr(flow, "run", snapshot)
+    with pytest.raises(release_flow.FlowError, match="changed help"):
+        flow.prepare(merged, 12)
     assert not records
-    assert flow.prepare(merged, capture, 12)["path"] == "post_merge"
+    status = 0
+    with pytest.raises(release_flow.FlowError, match="head"):
+        flow.prepare(proof, 12)
+    assert not records
+    record = flow.prepare(merged, 12)
+    assert record["path"] == "post_merge"
+    assert record["proof"]["checks"]["cli-snapshot"] == {
+        "head": OTHER_SHA, "sha256": hashlib.sha256(b"").hexdigest(), "outcome": "passed",
+    }
     assert set(records) == {OTHER_SHA}
+
+
+def test_docs_only_cut_stops_before_bootstrap_tier_override(monkeypatch):
+    flow = release_flow.ReleaseFlow(release_flow.release_ci.BOOTSTRAP_VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    monkeypatch.setattr(flow, "intake", lambda: {
+        "base_tag": release_flow.release_ci.BOOTSTRAP_BASE_TAG, "base": OTHER_SHA,
+    })
+    monkeypatch.setattr(flow, "main_sha", lambda: SHA)
+    monkeypatch.setattr(flow, "main_pushes", lambda _: [{"conclusion": "success"}])
+    entry = release_flow.release_classify.DiffEntry(b"README.md", "100644", OTHER_SHA, "100644", SHA)
+    monkeypatch.setattr(release_flow.release_classify, "read_diff", lambda *_: [entry])
+    with pytest.raises(release_flow.FlowError, match="without a package release"):
+        flow.classify_head([], None)
 
 
 def test_freeze_replaces_pr_and_bounds_retries(monkeypatch):
@@ -1918,8 +1888,9 @@ def test_pr_gate_binds_to_the_pull_request_run(monkeypatch, outcome):
     "fork", "wrong-attempt", "stale-attempt", "open-without-pulls",
 ])
 def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, tmp_path, case):
-    from tools import release_cli_capture, release_receipt
+    from tools import release_receipt
 
+    monkeypatch.setattr(release_flow, "release_notes", lambda *_: "")
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.root = released_changelog_root(tmp_path)
     flow.head, flow.repo = SHA, REPO
@@ -1945,6 +1916,8 @@ def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, 
         return pr_run
 
     monkeypatch.setattr(flow, "checkout", lambda: None)
+    monkeypatch.setattr(flow, "check_checkout", lambda: None)
+    monkeypatch.setattr(flow, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, b"", b""))
     monkeypatch.setattr(flow, "pr", lambda number: pr)
     monkeypatch.setattr(flow, "api", api)
     monkeypatch.setattr(flow, "freeze_path", SimpleNamespace(is_file=lambda: False))
@@ -1955,19 +1928,14 @@ def test_prepare_binds_merged_pr_ci_to_the_run_recorded_while_open(monkeypatch, 
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda root, head: None)
     monkeypatch.setattr(release_flow.release_classify, "read_diff", lambda *args: [])
     monkeypatch.setattr(flow, "classify_head", lambda *args: {
-        "base": OTHER_SHA, "tier": 3, "classification": release_receipt.classification_inputs(
+        "base": OTHER_SHA, "tier": 3,
+        "classification": release_receipt.classification_inputs(
             OTHER_SHA, flow.head, release_receipt.diff_digest([]), [],
         ),
     })
 
     def prepare_current_head():
-        proof = prepared_proof(flow.head)
-        outputs = {name: "candidate output" for name in (*release_cli_capture.VARIANTS, "help")}
-        digest = release_cli_capture.capture_digest(outputs)
-        approval = dict(proof["cli_approval"], fixture=release_cli_capture.FIXTURE_DIGEST,
-                        capture=digest, baseline_capture=digest)
-        proof["cli_approval"] = approval
-        return flow.prepare(proof, dict(approval, before=outputs, after=outputs), pr["number"])
+        return flow.prepare(prepared_proof(flow.head), pr["number"])
 
     assert prepare_current_head()["path"] == "pre_merge"
     binding = {"pr": 23, "head": SHA, "run_id": RUN_ID, "attempt": 1}

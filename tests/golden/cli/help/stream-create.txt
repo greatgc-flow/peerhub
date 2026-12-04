@@ -1,0 +1,10 @@
+usage: peerhub stream create [-h] --stream STREAM_ID [--title TITLE] [--members [MEMBERS ...]]
+                             [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --stream STREAM_ID    Stream ID to create
+  --title TITLE         Stream title
+  --members [MEMBERS ...]
+                        Peer IDs that are members of the stream
+  --json                Machine-readable JSON output

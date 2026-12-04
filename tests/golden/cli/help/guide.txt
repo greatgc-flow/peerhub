@@ -1,0 +1,7 @@
+usage: peerhub guide [-h] [--json]
+
+Print the offline quick reference. Use peerhub profile list for model profiles.
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

@@ -1,0 +1,12 @@
+usage: peerhub offset advance [-h] --peer PEER_ID --stream STREAM_ID --position NEW_POSITION
+                              --revision EXPECTED_REVISION [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --peer PEER_ID        Peer ID
+  --stream STREAM_ID    Stream ID
+  --position NEW_POSITION
+                        New offset position
+  --revision EXPECTED_REVISION
+                        Offset revision this update expects (from offset get)
+  --json                Machine-readable JSON output

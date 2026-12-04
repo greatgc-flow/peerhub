@@ -1,0 +1,11 @@
+usage: peerhub stream [-h] [--json] {create,show,list} ...
+
+positional arguments:
+  {create,show,list}
+    create            Create a stream
+    show              Show stream details
+    list              List streams (read-only, bounded)
+
+options:
+  -h, --help          show this help message and exit
+  --json              Machine-readable JSON output

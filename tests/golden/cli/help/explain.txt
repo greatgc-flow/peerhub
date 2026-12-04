@@ -1,0 +1,11 @@
+usage: peerhub explain [-h] [--json] [--since VERSION] [code ...]
+
+positional arguments:
+  code             Guidance code, profile, lesson ID or alias, or keywords. Omit it or use lessons
+                   (also list) for the index.
+
+options:
+  -h, --help       show this help message and exit
+  --json           Machine-readable JSON output
+  --since VERSION  With the lessons index: only lessons changed after this release (catch up after
+                   an upgrade)

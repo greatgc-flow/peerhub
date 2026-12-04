@@ -1,0 +1,10 @@
+usage: peerhub profile show [-h] [-w WORKSPACE] [--json] profile
+
+positional arguments:
+  profile               Profile ID to inspect (for example, cx.standard)
+
+options:
+  -h, --help            show this help message and exit
+  -w, --workspace WORKSPACE
+                        Workspace whose profile files apply (default: current directory)
+  --json                Machine-readable JSON output

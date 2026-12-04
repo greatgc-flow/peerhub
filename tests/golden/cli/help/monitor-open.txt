@@ -1,0 +1,8 @@
+usage: peerhub monitor open [-h] [--json] id
+
+positional arguments:
+  id          Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

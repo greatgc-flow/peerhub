@@ -55,12 +55,16 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     assert policy.floor_tier(
         [edit("peerhub/cli/monitor.py", b'db.execute("SELECT 1")', b'db.execute("DELETE FROM facts")')], [],
     ) == 3
-    assert policy.floor_tier([edit("README.md", b"# Old", b"# New")], []) == 3
+    readme = edit("README.md", b"# Old", b"# New")
+    assert policy.floor_tier([readme], []) == 0
+    assert policy.classify([readme], [], main_health="green").required_checks == ("affected-tests", "pr-ci")
+    assert policy.floor_tier([readme, display], []) == 3
     assert policy.floor_tier([edit("pyproject.toml", b"a", b"b")], []) == 3
     assert policy.floor_tier([edit("new/path", b"a", b"b")], []) == 3
     assert policy.floor_tier([edit("tools/release_classify.py", b"a", b"b")], []) == 3
     assert policy.floor_tier([replace(display, new_mode="100755")], []) == 3
     assert policy.floor_tier([edit("docs/commands.md", b"a", b"b")], []) == 0
+    assert policy.floor_tier([edit("docs/model-profiles/live-check-x.md", b"a", b"b")], []) != 0
     version = edit("peerhub/_version.py", b'__version__ = "0.30.4"\n', b'__version__ = "0.30.5"\n')
     assert policy.floor_tier([version], []) == 0
     assert policy.floor_tier([replace(version, new_mode="100755")], []) == 3
@@ -114,12 +118,21 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     green = policy.classify([display], [], main_health="green")
     assert green.pins == ()
     assert "focused-tests" in green.required_checks
+    assert "cli-snapshot" in green.required_checks
+    assert all("review" not in check for check in green.required_checks)
     assert "candidate-matrix" in green.required_checks
     for health in ("red", "unknown"):
         result = policy.classify([display], [], main_health=health)
         assert result.main_health == health
         assert result.tier == green.tier
         assert set(result.required_checks) >= set(green.required_checks)
+
+    guide = edit("peerhub/cli/guide.py", b"a", b"b")
+    for path in ("tools/release_flow.py", "peerhub/extensions/approval.py", "peerhub/core/store.py"):
+        result = policy.classify([guide, edit(path, b"a", b"b")], [], main_health="green")
+        assert result.tier == 3
+        assert "full-local-suite" in result.required_checks
+        assert all("review" not in check for check in result.required_checks)
 
 
 def test_promotion_uses_clean_approved_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
