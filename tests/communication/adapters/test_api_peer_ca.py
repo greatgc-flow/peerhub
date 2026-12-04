@@ -504,7 +504,7 @@ def test_cli_prints_the_stream_it_chose_before_the_session_line(tmp_path, monkey
 
     monkeypatch.setitem(api.API_TARGETS, "ca", lambda workspace, **kw: CaRuntimeTarget(
         workspace, command=[sys.executable, FAKE_ANT], **kw))
-    base = ["--db", str(tmp_path / "core.db"), "ask", "ca", "question", "-w", str(tmp_path), "--profile", "ca.standard"]
+    base = ["--db", str(tmp_path / "core.db"), "ask", "ca", "question", "-w", str(tmp_path), "--profile", "ca.standard", "--verbose"]
     assert main([*base, "--request-id", "r9"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "OK" and lines[1] == "stream: peer:ca:r9" and lines[2].startswith("session: sess_")

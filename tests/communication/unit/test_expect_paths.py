@@ -81,7 +81,7 @@ def test_cli_requires_writable_and_prints_one_breach_line(repo: Path, monkeypatc
         "status": "delivered", "response": "ok", "certainty": "TERMINAL", "record_id": "a", "requested_record_id": "a",
         **reply_evidence(terminal=True, answer_loss=False),
         "scope_breach": {"status": "observed", "expected": options["expect_paths"], "count": 2, "files": ["x.py", "y.py"]}})
-    assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*"]) == 0
+    assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*", "--verbose"]) == 0
     err = capsys.readouterr().err
     assert "scope breach: 2 files outside --expect-paths (x.py, y.py)" in err
     many = [f"f{i}.py" for i in range(7)]
@@ -89,5 +89,5 @@ def test_cli_requires_writable_and_prints_one_breach_line(repo: Path, monkeypatc
         "status": "delivered", "response": "ok", "certainty": "TERMINAL", "record_id": "a", "requested_record_id": "a",
         **reply_evidence(terminal=True, answer_loss=False),
         "scope_breach": {"status": "observed", "expected": options["expect_paths"], "count": 7, "files": many}})
-    assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*"]) == 0
+    assert main(["--db", "unused.db", "ask", "cx", "x", "--writable", "--expect-paths", "docs/*", "--verbose"]) == 0
     assert "scope breach: 7 files outside --expect-paths (f0.py, f1.py, f2.py, f3.py, f4.py +2)" in capsys.readouterr().err

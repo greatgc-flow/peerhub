@@ -1322,8 +1322,7 @@ def test_ag_nonempty_denied_action_receipt(kit, tmp_path, monkeypatch, capsys, s
     events[-1]["result"].update(response="done", denied_actions=[{"action": "command"}])
     argv = _ag_cli_args(kit, tmp_path, monkeypatch, _stdout(events, stream), stream)
     argv += ["--writable", "--request-id", "r1"]
-    if output == "json":
-        argv.append("--json")
+    argv.append("--json" if output == "json" else "--verbose")
     for status in ("delivered", "recovered_terminal"):
         assert main(argv) == 0
         captured = capsys.readouterr()

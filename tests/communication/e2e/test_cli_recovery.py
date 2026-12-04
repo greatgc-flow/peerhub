@@ -93,7 +93,7 @@ def test_non_ag_delivery_failure_keeps_diag_health_hint(tmp_path, monkeypatch, c
         "error": {"code": "delivery_failed", "message": "Execution ended as failed_not_started."},
     })
     argv = ["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"]
-    assert main(argv + (["--json"] if json_output else [])) == 1
+    assert main(argv + (["--json"] if json_output else ["--verbose"])) == 1
     captured = capsys.readouterr()
     assert "[ask_delivery_failed]" in captured.err
     assert "diag health" in captured.err
@@ -441,8 +441,8 @@ def _standalone_validation_error_codes() -> set[str]:
         check(["--db", missing, "peer", "list"], "store_missing")
         assert not Path(missing).exists()
 
-        # A confirmed CLI version mismatch reaches the profile check error renderer.
-        with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({}, "test unavailable")), \
+        # A missing model reaches the profile check error renderer.
+        with patch("peerhub.extensions.profile_stats._installed_catalog", return_value=({"other-model": None}, None)), \
                 patch("peerhub.extensions.profile_stats._installed_version", return_value=("0.0.1", None)):
             check(["--db", db, "profile", "check", "--workspace", scratch], "profile_check_failed")
 
@@ -465,7 +465,7 @@ def _standalone_validation_error_codes() -> set[str]:
         with patch("peerhub.cli.batch_cmd.resolve_dispatch_kind", side_effect=busy), \
                 patch.object(batch_mod, "load_manifest", return_value=[task]), \
                 patch.object(batch_mod, "run_batch", side_effect=AssertionError("batch started")):
-            check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy"], "storage_busy")
+            check(["--db", db, "batch", "run", "tasks.json", "--max-parallel", "1", "--batch-id", "busy", "--verbose"], "storage_busy")
 
         # Inject storage/dispatch faults at the command boundary, keeping the
         # real top-level exception translation and stderr renderer under test.
@@ -810,7 +810,7 @@ def test_scenario_uncertain_and_pending_earlier_record(tmp_path, monkeypatch, ca
     assert safety_hint in data["guidance"]["summary"]
 
     # Check human stderr on uncertain outcome
-    code = main(["--db", str(db), "ask", "cx", "first question (text)", "--stream", "s2"])
+    code = main(["--db", str(db), "ask", "cx", "first question (text)", "--stream", "s2", "--verbose"])
     assert code == 1
     err = capsys.readouterr().err
     assert "[ask_uncertain]" in err
@@ -837,7 +837,7 @@ def test_scenario_uncertain_and_pending_earlier_record(tmp_path, monkeypatch, ca
     assert safety_hint in data["guidance"]["summary"]
 
     # Check human stderr for pending_earlier_record
-    code = main(["--db", str(db), "ask", "cx", "second question (text)", "--stream", "s1"])
+    code = main(["--db", str(db), "ask", "cx", "second question (text)", "--stream", "s1", "--verbose"])
     assert code == 1
     err = capsys.readouterr().err
     assert "[ask_blocked_uncertain]" in err
@@ -1001,7 +1001,7 @@ def test_scenario_refusal_and_cached_replay(tmp_path, monkeypatch, capsys):
     assert data["guidance"]["code"] in REGISTRY
 
     # Human mode
-    code = main(["--db", str(db), "ask", "cx", "check quota human", "--request-id", "req-refused-2"])
+    code = main(["--db", str(db), "ask", "cx", "check quota human", "--request-id", "req-refused-2", "--verbose"])
     assert code == 1
     err = capsys.readouterr().err
     assert "Task outcome: NOT_EXECUTED" in err
@@ -1383,7 +1383,7 @@ def test_oversized_prompt_guidance_preserves_sizes_and_recovery(tmp_path, monkey
 
     monkeypatch.setattr(ask_mod, "ask", fail)
     argv = ["--db", str(tmp_path / "core.db"), "ask", peer, "oversized"] + (["--writable"] if peer == "ag" else [])
-    assert main(argv + (["--json"] if json_output else [])) == 1
+    assert main(argv + (["--json"] if json_output else ["--verbose"])) == 1
     captured = capsys.readouterr()
     assert "[ask_prompt_too_large]" in captured.err
     assert f"prompt is {size} bytes" in captured.err and f"limit of {limit} bytes" in captured.err
@@ -1495,7 +1495,7 @@ def test_empty_response_cli_note(tmp_path, monkeypatch, capsys, status, response
         "empty_response": response == "", "task_effects": "unverified",
     })
     argv = ["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"]
-    assert main(argv + (["--json"] if json_output else [])) == 0
+    assert main(argv + (["--json"] if json_output else ["--verbose"])) == 0
     output = capsys.readouterr()
     assert output.err == ("note: empty response (see --json)\n" if response == "" and not json_output else "")
     if json_output:

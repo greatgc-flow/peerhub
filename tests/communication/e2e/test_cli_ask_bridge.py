@@ -152,7 +152,7 @@ def test_cli_usage_is_json_only(tmp_path, monkeypatch, capsys, json_output):
     real_ask = module.ask
     monkeypatch.setattr(module, "ask", lambda *a, **kw: real_ask(*a, **kw, runtime=rt))
     argv = ["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"]
-    assert cli.main(argv + (["--json"] if json_output else [])) == 0
+    assert cli.main(argv + (["--json"] if json_output else ["--verbose"])) == 0
     output = capsys.readouterr()
     if json_output:
         assert output.err == ""
@@ -205,7 +205,7 @@ def test_plain_reply_delivers_settled_text_when_preview_differs(monkeypatch, cap
                     **reply_evidence(terminal=True, answer_loss=False))
 
     monkeypatch.setattr(module, "ask", fake_ask)
-    assert cli.main(["--db", "unused.db", "ask", "cx", "hello"]) == 0
+    assert cli.main(["--db", "unused.db", "ask", "cx", "hello", "--verbose"]) == 0
     assert capsys.readouterr().out == ("openingclosing\n" if len(chunks) > 1 else "") + "opening\nclosing\n"
 
 
@@ -222,7 +222,7 @@ def test_suppressed_plain_reply_ends_line_before_session_trailer(monkeypatch, ca
                     **reply_evidence(terminal=True, answer_loss=True))
 
     monkeypatch.setattr(module, "ask", fake_ask)
-    assert cli.main(["--db", "unused.db", "ask", "cx", "hello"]) == 1
+    assert cli.main(["--db", "unused.db", "ask", "cx", "hello", "--verbose"]) == 1
     assert capsys.readouterr().out.splitlines() == ["partial text", "session: sess_1 fresh gen1 reason=no_prior"]
 
 

@@ -83,6 +83,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--receipt-only", action="store_true",
                             help="Print bounded status, review evidence and a stored reply locator as compact JSON")
     ask_parser.add_argument("--quiet", action="store_true", help="Print one ASK-RESULT line and the final reply (execution only)")
+    ask_parser.add_argument("--verbose", action="store_true", help="Show the reply and detailed execution notices")
     ask_parser.add_argument("--response-out", metavar="FILE", help="Write the final reply as UTF-8 and suppress its text on stdout")
     ask_parser.add_argument("--probe-quota", action="store_true", help="Bypass the cached quota gate for an explicit probe")
     ask_parser.add_argument("--json", action="store_true")
@@ -176,6 +177,8 @@ def report_ask_error(
     result: dict[str, Any] = {"status": "error", "response": None, "session": session, "stream_id": sid}
     facts = _outcome_facts(result, message, exception)
     if _compact(args):
+        if _summary(args) and facts["class"] == "failed":
+            facts["class"] = code
         _print_ask_result(args, result, facts, rc, hint)
         return
     if args.receipt_only:
@@ -258,7 +261,11 @@ def _provider_limit(detail_error: str | None) -> dict[str, Any] | None:
 
 
 def _compact(args: argparse.Namespace) -> bool:
-    return bool((args.quiet or args.response_out) and not (args.json or args.final_only))
+    return bool((args.quiet or args.response_out or _summary(args)) and not (args.json or args.final_only))
+
+
+def _summary(args: argparse.Namespace) -> bool:
+    return not (args.verbose or args.dry_run or args.json or args.final_only or args.receipt_only or args.quiet or args.response_out)
 
 
 def report_compact_missing_store(args: argparse.Namespace) -> bool:
@@ -303,6 +310,28 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
                       rc: int, hint: str | None = None, *, reply_chars: int = 0) -> None:
     from peerhub.core.text import clean_text
 
+    def value(raw: object) -> str:
+        cleaned = clean_text(raw)
+        return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
+
+    if _summary(args):
+        job = result.get("requested_record_id") or args.request_id or "-"
+        stream = result.get("stream_id")
+        position = result.get("response_position")
+        failure = facts["class"]
+        if failure == "failed":
+            error = result.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            failure = result.get("reason") or code or failure
+        detail = f"class={value(failure)}"
+        if rc == 0 and stream:
+            detail = f"reply={value(stream)}@{position}" if type(position) is int and position > 0 else f"stream={value(stream)}"
+        if facts["class"] == "quota":
+            detail += "".join(f" {key}={value(facts[key])}" for key in ("pool", "reset_in", "resets_at") if facts.get(key))
+        status = failure if failure == "response_output_failed" else result.get("status") or "error"
+        print(f"ASK-RESULT id={value(job)} status={value(status)} {detail}")
+        return
+
     changes: dict[str, Any] = result.get("workspace_changes") or {}
     breach: dict[str, Any] = result.get("scope_breach") or {}
     timing = getattr(args, "ask_started_at", None)
@@ -318,10 +347,6 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None,
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None, "next": hint}
-
-    def value(raw: object) -> str:
-        cleaned = clean_text(raw)
-        return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
 
@@ -485,7 +510,7 @@ def run_ask(args: argparse.Namespace) -> int:
 
     def notice(message: str, *, checkpoint: bool = False) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if not json_output and (not compact or checkpoint):
+        if not json_output and (not compact or (checkpoint and not _summary(args))):
             print(message, file=sys.stderr, flush=True)
 
     def show_output(text: str) -> None:
@@ -685,7 +710,7 @@ def run_ask(args: argparse.Namespace) -> int:
                 else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
                 else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
         _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0)
-        if output is None and settled_response:
+        if args.quiet and output is None and settled_response:
             print(settled_response, end="" if settled_response.endswith("\n") else "\n")
         sys.stdout.flush()
         return rc
