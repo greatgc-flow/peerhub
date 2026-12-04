@@ -42,10 +42,10 @@ def test_topic_points_to_the_wave_procedure():
     assert text.startswith("Size parallel work: policy, freshness, task fit, then PACE")
     assert "Negative PACE means behind even burn" in text
     steps = ["peerhub diag --plan", "workspace policy", "check freshness", "fit the task", "lowest 7D PACE",
-             "--max-parallel", "read the plan after each wave",
+             "--max-parallel", "Reread the plan only if a launch depends on a stale pool",
              "docs/batch.md#parallel-work-over-the-least-quota"]
     positions = [text.index(step) for step in steps]
-    assert positions == sorted(positions), "read quota, pick pools, split, run a wave, re-read, defer when none"
+    assert positions == sorted(positions), "read quota, pick pools, split, run a wave, reread when needed"
 
 
 def test_docs_match_the_pool_order_and_resource_thresholds():
@@ -53,7 +53,7 @@ def test_docs_match_the_pool_order_and_resource_thresholds():
     assert ("lowest 7D PACE first" if POOLS_USE_FIRST_ASCENDING else "highest 7D PACE first") in text
     assert "--max-parallel n" in text
     text = _batch_guide()
-    assert "watch G-5H after each wave" in text
+    assert "whether the next wave needs fresh G-5H evidence" in text
     for word in ("spend", "hold", "rest", "blocked", "stale"):
         assert word in text
     assert "short windows that can gate it" in text
@@ -117,7 +117,7 @@ def test_batch_guide_covers_inflight_spend_mid_wave_refusal_and_replay():
     assert "in-flight" in text and "margin" in text
     assert "refused" in text and "still run" in text and "same batch ID replays" in text
     after_wave = text.split("5. After each wave", 1)[1].split("6.", 1)[0]
-    assert "whose pools you used or whose freshness could change the next launch" in after_wave
+    assert "refresh only if the next launch depends on a stale pool" in after_wave
     assert "peerhub observation refresh --peers cx" in after_wave
     assert "Read `peerhub diag --plan` again" in after_wave
     assert text.index("5. After each wave") > text.index("--max-parallel n")
@@ -159,7 +159,8 @@ def test_guide_distinguishes_plan_reads_from_refreshes_and_points_to_recovery(ca
     guide = capsys.readouterr().out
     refresh = "Refresh only the stale pool that would change the decision"
     assert "AI: diag --plan | human, read once: monitor --snapshot | live watch with TTY probes: monitor" in guide
-    assert "Read the plan each turn and before launch" in guide and refresh in guide
+    assert "Read the plan once per session" in guide
+    assert "Refresh and reread only if a launch depends on a stale pool" in guide
     assert refresh in lesson_by_id("instruction-diet")[0]["fix"] and refresh in _text()
     assert "writes-and-uncertain" in guide and "diag running" in lesson_by_id("writes-and-uncertain")[0]["fix"]
 

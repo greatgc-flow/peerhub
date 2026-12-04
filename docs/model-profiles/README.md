@@ -115,7 +115,7 @@ structured probe evidence. Preserve dated evidence. Resolve the packaged values
 in a clean configuration without personal overlays. Check alias resolution and
 launch arguments against the independently approved effective matrix.
 
-Apply the [release tier rules](../release-workflow.md#2-tiers) to the cumulative
+Apply the [release checklist](../../CONTRIBUTING.md#releasing) to the cumulative
 diff and run the normal release gates. Updates to existing bindings can enter
 under the Tier 1 approved-data criterion. Preserve frozen owner rows and obtain
 an explicit owner decision superseding an incompatible dated decision before

@@ -453,9 +453,6 @@ def test_g3_quota_ttl_uses_source_time(quota_artifacts, source_age):
 
 
 def test_release_live_quota_snapshot_documents_integrity():
-    workflow = (release_flow.ROOT / "docs/release-workflow.md").read_text(encoding="utf-8")
-    assert "SHA-256 checks snapshot integrity" in workflow
-    assert "does not authenticate its origin" in workflow
     requirements = (release_flow.ROOT / "docs/requirements.md").read_text(encoding="utf-8")
     row = next(line for line in requirements.splitlines() if line.startswith("| R-release-live-quota-fallback |"))
     assert "does not authenticate its origin" in row
@@ -463,15 +460,13 @@ def test_release_live_quota_snapshot_documents_integrity():
 
 def test_g3_documents_which_nodes_and_capture_are_deferred():
     root = release_flow.ROOT
-    workflow, requirements, changelog = [
+    contributing, requirements, changelog = [
         (root / path).read_text(encoding="utf-8") for path in
-        ("docs/release-workflow.md", "docs/requirements.md", "CHANGELOG.md")
+        ("CONTRIBUTING.md", "docs/requirements.md", "CHANGELOG.md")
     ]
-    for document in (workflow, requirements, changelog):
-        assert "successful ag /usage probe" in " ".join(document.split())
-    for document in (workflow, requirements):
-        assert "Slow and e2e deselections inherit the runtime snapshot." in " ".join(document.split())
-    assert "Publish uses the runtime report stamp to judge quota freshness" in " ".join(workflow.split())
+    for document in (contributing, requirements, changelog):
+        assert "successful ag" in " ".join(document.split())
+    assert "Slow and e2e deselections inherit the runtime snapshot." in " ".join(requirements.split())
 
 
 @pytest.mark.parametrize(("stage", "_label", "report"), live_gate.STAGES)

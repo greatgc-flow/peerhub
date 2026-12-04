@@ -7,7 +7,7 @@ batch-shell-crlf: Shell batching on Windows (CRLF, last line)
 caller-ownership: Identify your session's running asks
 caller-timeout-claim-held: A cut-off reply usually means your tool timed out, not peerhub
 cc-allow-rules: cc and cx permissions, sandbox limits and long asks
-collaboration: Collaboration playbook: route by task class, sync before work, role files, cross-family review
+collaboration: Collaboration playbook: task classes, briefs and independent review
 discovery-commands: Discovery and inspection commands
 exit-codes: CLI exit codes and error output
 independent-peer-votes: Independent review votes
