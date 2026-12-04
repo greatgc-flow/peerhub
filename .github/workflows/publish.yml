@@ -107,9 +107,11 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       run-url: ${{ steps.candidate-ci.outputs.run-url }}
       receipt-sha256: ${{ steps.candidate-ci.outputs.receipt-sha256 }}
+      tested-sha: ${{ steps.candidate-ci.outputs.tested-sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -172,15 +174,18 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.candidate-ci.outputs.run-id }}
-          pattern: junit-g2-rc-matrix-*
+          artifact-ids: ${{ steps.candidate-ci.outputs.report-artifact-ids }}
+          pattern: ${{ !steps.candidate-ci.outputs.report-artifact-ids && 'junit-g2-rc-matrix-*' || '' }}
           path: ci-junit/
       - name: Verify all candidate CI reports and source catalog coverage
+        env:
+          TESTED_SHA: ${{ steps.candidate-ci.outputs.tested-sha }}
         run: |
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
           python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$GITHUB_SHA" --shard-plan "$GITHUB_WORKSPACE/ci/release-shard-plan.json" --required-cases "$GITHUB_WORKSPACE/ci/release-required-cases.txt" --candidate-state "$RUNNER_TEMP/candidate-state.json"
-          python -m tools.release_evidence --verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$GITHUB_SHA" --release-policy "$GITHUB_WORKSPACE/docs/m1_impl/release-policy.json" --source-catalog-root "$GITHUB_WORKSPACE"
+          python -m tools.release_evidence --verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$TESTED_SHA" --release-policy "$GITHUB_WORKSPACE/docs/m1_impl/release-policy.json" --source-catalog-root "$GITHUB_WORKSPACE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-ci-junit
@@ -192,6 +197,10 @@ jobs:
     needs: [verify, draft-release, candidate-ci]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -404,8 +413,9 @@ jobs:
       - name: Generate release evidence bundle
         env:
           CI_RUN_URL: ${{ needs.candidate-ci.outputs.run-url }}
+          CI_TESTED_SHA: ${{ needs.candidate-ci.outputs.tested-sha }}
         run: |
-          python -m tools.release_evidence --junit junit/g4.xml --dist dist --out evidence --commit "$(git rev-parse HEAD)" --candidate --policy-file docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json --release-policy docs/m1_impl/release-policy.json --ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL" --g4-matrix-dir junit
+          python -m tools.release_evidence --junit junit/g4.xml --dist dist --out evidence --commit "$(git rev-parse HEAD)" --candidate --policy-file docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json --release-policy docs/m1_impl/release-policy.json --ci-junit-dir ci-junit --ci-run-url "$CI_RUN_URL" --ci-tested-commit "$CI_TESTED_SHA" --g4-matrix-dir junit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: upload
         if: always()
@@ -421,6 +431,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       has-files: ${{ steps.pypi-plan.outputs.has-files }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
@@ -428,6 +439,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"

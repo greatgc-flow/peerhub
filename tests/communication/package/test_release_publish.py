@@ -286,7 +286,7 @@ def test_publish_preserves_gates_and_deduplicates_upload():
     assert re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", publish["uses"])
     assert "prepare-upload" in publish_job["needs"]
     prepare = wf["jobs"]["prepare-upload"]
-    assert prepare["permissions"] == {"contents": "read", "actions": "read"}
+    assert prepare["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     assert {"candidate-ci", "release-evidence"} <= set(prepare["needs"])
     assert download["if"] == publish["if"] == "needs.prepare-upload.outputs.has-files == 'true'"
     assert download["with"] == {"artifact-ids": "${{ needs.prepare-upload.outputs.artifact-id }}",

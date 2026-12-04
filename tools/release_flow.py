@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import quote
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError, parse
+from zipfile import BadZipFile, ZipFile
 
 import psutil
 from filelock import FileLock
@@ -27,7 +29,7 @@ from filelock import FileLock
 from tools.ci_platform import verify_required_cases, version_changed
 from tools import release_ci, release_classify, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
-from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, source_version
+from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, parse_source_version, source_version
 from tools.release_notes import release_notes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +46,7 @@ DRAFT_READ_SECONDS = 5
 FREEZE_NAME = "PEERHUB_RELEASE_FREEZE"
 PUBLISH_WORKFLOW = "publish.yml"
 PUBLISH_WAIT_SECONDS = 90 * 60
+CUT_PATHS = ("peerhub/_version.py", "docs/STATUS.md", "CHANGELOG.md")
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -79,12 +82,56 @@ class StalePreparationCI(FlowError):
     pass
 
 
+class UnpreparedCut(FlowError):
+    pass
+
+
+def preparation_files(files: dict[str, str], version: str, date: str) -> dict[str, str]:
+    version_path, status_path, changelog_path = CUT_PATHS
+    current = parse_source_version(files[version_path])
+    if tuple(map(int, current.split("."))) > tuple(map(int, version.split("."))):
+        raise FlowError(f"conflicting source version {current} for v{version}")
+    status = files[status_path]
+    headings = re.findall(r"^## Current source: v([0-9.]+)$", status, re.MULTILINE)
+    if len(headings) != 1 or headings[0] not in {current, version}:
+        raise FlowError(f"conflicting STATUS version for v{version}")
+    changelog = files[changelog_path]
+    sections = list(re.finditer(r"^## \[([^\]]+)\][^\n]*$", changelog, re.MULTILINE))
+    versions = [match[1] for match in sections]
+    if (not versions or versions[0] != "Unreleased" or versions.count("Unreleased") != 1
+            or versions.count(version) > 1 or (version in versions and versions[1] != version)):
+        raise FlowError(f"conflicting CHANGELOG sections for v{version}")
+    unreleased = changelog[sections[0].end():sections[1].start() if len(sections) > 1 else len(changelog)].strip()
+    if version in versions:
+        if unreleased:
+            start = sections[1].end()
+            end = sections[2].start() if len(sections) > 2 else len(changelog)
+            existing = changelog[start:end].strip()
+            body = "\n\n".join(part for part in (existing, unreleased) if part)
+            changelog = changelog[:sections[0].end()] + "\n\n" + changelog[sections[1].start():start] + "\n\n" + body
+            changelog += "\n\n" + files[changelog_path][end:] if end < len(files[changelog_path]) else "\n"
+        elif not release_notes(changelog, version).strip():
+            raise FlowError(f"empty release notes for v{version}")
+    elif not unreleased:
+        raise FlowError(f"no Unreleased changes to prepare for v{version}")
+    else:
+        tail = changelog[sections[1].start():] if len(sections) > 1 else ""
+        changelog = changelog[:sections[0].end()] + f"\n\n## [{version}] - {date}\n\n{unreleased}\n"
+        if tail:
+            changelog += "\n" + tail
+    version_text = re.sub(r"""^([ \t]*__version__\s*=\s*)(["'])([^"']+)(\2)""",
+                          lambda match: f"{match[1]}{match[2]}{version}{match[2]}",
+                          files[version_path], count=1, flags=re.MULTILINE)
+    if parse_source_version(version_text) != version:
+        raise FlowError("could not update the package version pin")
+    status = re.sub(r"^## Current source: v[0-9.]+$", f"## Current source: v{version}",
+                    status, count=1, flags=re.MULTILINE)
+    updated = {version_path: version_text, status_path: status, changelog_path: changelog}
+    return {path: data for path, data in updated.items() if data != files[path]}
+
+
 def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
-
-
-def preparation_checks(tier: int) -> tuple[str, str]:
-    return ("full-local-suite" if tier == 3 else "focused-tests", "pyright")
 
 
 def passed_local_check(proof: dict[str, Any], head: str, name: str) -> bool:
@@ -94,14 +141,11 @@ def passed_local_check(proof: dict[str, Any], head: str, name: str) -> bool:
             and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
 
 
-def verify_preparation(proof: dict[str, Any], head: str, *, tier: int,
-                       ci_verified: bool = False) -> None:
+def verify_preparation(proof: dict[str, Any], head: str) -> None:
     if proof.get("head") != head:
         raise FlowError("preparation head differs from the checked-out head")
-    names = ("cli-snapshot",) if ci_verified else (*preparation_checks(tier), "cli-snapshot")
-    for name in names:
-        if not passed_local_check(proof, head, name):
-            raise FlowError(f"missing successful head-bound preparation check {name}")
+    if not passed_local_check(proof, head, "cli-snapshot"):
+        raise FlowError("missing successful head-bound preparation check cli-snapshot")
 
 
 def timing_report(
@@ -155,6 +199,7 @@ class State:
     staged_asset_id: int | None = None
     dry_run_id: int | None = None
     timings: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    tree_source: release_receipt.TreeSource | None = None
 
 
 class ReleaseFlow:
@@ -341,17 +386,118 @@ class ReleaseFlow:
         if not release_receipt.is_commit_sha(self.head):
             raise FlowError(f"expected a full HEAD SHA, got {self.head!r}")
         self.check_checkout()
-        if (actual := source_version(self.root)) != self.version:
-            raise FlowError(f"peerhub/_version.py is {actual}. Expected {self.version}. "
-                            "Include the version bump, STATUS heading, changelog and NOW.md Updated/Released fields "
-                            "in the last feature PR for the release.")
-        self.notes()
         remote = self.git("remote", "get-url", "origin")
         match = re.fullmatch(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
                              r"([\w.-]+/[\w.-]+?)(?:\.git)?/?", remote)
         if not match:
             raise FlowError("origin must point to a GitHub repository")
         self.repo = match[1]
+        files = {path: (self.root / path).read_text(encoding="utf-8") for path in CUT_PATHS}
+        if preparation_files(files, self.version, datetime.now(timezone.utc).date().isoformat()):
+            raise UnpreparedCut(f"v{self.version} needs a release preparation PR")
+        self._sharded = (self.root / release_ci.SHARD_PLAN_REL).is_file()
+
+    def cut_files_at(self, commit: str) -> dict[str, str]:
+        return {path: self.checked(self.run(["git", "show", f"{commit}:{path}"], cwd=self.root)).decode("utf-8")
+                for path in CUT_PATHS}
+
+    def post_json(self, endpoint: str, payload: dict[str, Any]) -> Any:
+        path = self.state_path.parent / f"release-request-{uuid4().hex}.json"
+        self.write_atomic(path, release_receipt.canonical_json(payload))
+        try:
+            return self.api(endpoint, "--method", "POST", "--input", str(path))
+        finally:
+            path.unlink(missing_ok=True)
+
+    def verify_cut_commit(self, commit: str) -> None:
+        tested = self.cut_files_at(commit)
+        match = re.search(rf"^## \[{re.escape(self.version)}\] - (\d{{4}}-\d{{2}}-\d{{2}})$",
+                          tested["CHANGELOG.md"], re.MULTILINE)
+        if not match:
+            raise FlowError("preparation commit has no dated release section")
+        parents = self.git("rev-list", "--parents", "-n", "1", commit).split()
+        if len(parents) != 2 or parents[0] != commit:
+            raise FlowError("preparation must contain a single release commit")
+        base = parents[1]
+        release_ci.require_on_main(self.root, base)
+        files = self.cut_files_at(base)
+        expected = preparation_files(files, self.version, match[1])
+        changed = self.git("diff", "--no-renames", "--name-only", base, commit, "--").splitlines()
+        if not expected or set(changed) != expected.keys() or tested != files | expected:
+            raise FlowError("preparation commit contains conflicting edits")
+
+    def prepare_cut(self) -> None:
+        if self.state_path.is_file() or self.release() is not None:
+            raise FlowError("release preparation conflicts with existing release state or a GitHub release")
+        self.check_remote_tag()
+        branch = f"rel/{self.version}-prepare"
+        ref = f"refs/heads/{branch}"
+        title = f"chore(release): prepare {self.tag}"
+        owner = self.repo.split("/")[0]
+        pulls = self.api(f"pulls?state=all&base={BRANCH}&head={quote(f'{owner}:{branch}', safe='')}")
+        if len(pulls) > 1:
+            raise FlowError("multiple preparation PRs for this version")
+        pr = self.pr(pulls[0]["number"]) if pulls else None
+        if pr is not None and pr.get("merged") is True:
+            self.update_to_prepared_cut(pr)
+            return
+        if pr is not None and pr.get("state") != "open":
+            raise FlowError("the preparation PR was closed before merge")
+        rows = self.api(f"git/matching-refs/heads/{branch}")
+        refs = [row for row in rows if row["ref"] == ref]
+        date = datetime.now(timezone.utc).date().isoformat()
+        if refs:
+            head = refs[0]["object"]["sha"]
+            if not release_receipt.is_commit_sha(head) or (pr is not None and pr["head"]["sha"] != head):
+                raise FlowError("preparation branch moved")
+            self.git("fetch", "--no-tags", "origin", ref)
+            self.verify_cut_commit(head)
+        else:
+            if pr is not None:
+                raise FlowError("preparation PR has no source branch")
+            self.check_main()
+            base = self.head
+            self.classify_head([], None)
+            changes = preparation_files(self.cut_files_at(base), self.version, date)
+            if not changes:
+                raise FlowError("release preparation produced no changes")
+            tree = self.post_json("git/trees", {
+                "base_tree": self.git("rev-parse", f"{base}^{{tree}}"),
+                "tree": [{"path": path, "content": data, "type": "blob", "mode": "100644"}
+                         for path, data in changes.items()],
+            })
+            commit = self.post_json("git/commits", {"message": title, "tree": tree["sha"], "parents": [base]})
+            head = commit["sha"]
+            self.post_json("git/refs", {"ref": ref, "sha": head})
+        if pr is None:
+            pr = self.post_json("pulls", {"title": title, "head": branch, "base": BRANCH,
+                                         "body": f"Fold the release notes and set the source version for {self.tag}."})
+        number = positive_id(pr["number"], "preparation PR")
+        print(f"Waiting for preparation PR #{number} to merge.", flush=True)
+        pr = self.pr(number)
+        if pr["head"]["sha"] != head:
+            raise FlowError("preparation PR changed before auto-merge")
+        if not pr.get("merged") and not pr.get("auto_merge"):
+            self.checked(self.gh("pr", "merge", str(number), "--auto", "--squash", "--match-head-commit", head))
+        deadline = self.clock() + PUSH_ROUTE_WAIT_SECONDS
+        while not pr.get("merged"):
+            if pr["state"] != "open" or pr["head"]["sha"] != head:
+                raise FlowError("preparation PR changed or closed")
+            if self.clock() >= deadline:
+                raise FlowError(f"preparation PR #{number} is waiting for merge")
+            self.sleep(PUSH_ROUTE_POLL_SECONDS)
+            pr = self.pr(number)
+        self.update_to_prepared_cut(pr)
+
+    def update_to_prepared_cut(self, pr: dict[str, Any]) -> None:
+        merged = pr.get("merge_commit_sha")
+        if not release_receipt.is_commit_sha(merged):
+            raise FlowError("preparation PR has no merged commit")
+        self.check_checkout()
+        self.fetch_main()
+        release_ci.require_on_main(self.root, merged)
+        self.verify_cut_commit(merged)
+        self.git("merge", "--ff-only", merged)
 
     def intake(self) -> dict[str, Any]:
         if self.intake_path.is_file():
@@ -500,16 +646,21 @@ class ReleaseFlow:
         if main_only:
             run = self.wait_for_push_route(run_id, run)
         jobs = self.jobs(run_id, attempt)
-        required = self.required_jobs()
+        required = self.required_jobs() | release_ci.ORACLE_JOBS
         full = all(jobs.get(name) == "success" or (
             name.startswith("candidate-merge (")
             and jobs.get(name.replace("candidate-merge", "windows-merge", 1)) == "success"
         ) for name in required)
         reused = main_only and jobs.get("candidate-reuse") == jobs.get("ci-pass") == "success"
+        tree_reused = (
+            main_only and not (full or reused)
+            and all(jobs.get(name) == "success" for name in release_ci.ORACLE_JOBS | {"ci-pass", "compatibility-smoke"})
+            and release_ci.verify_push_tree_binding(self.repo, self.head, run_id, attempt, root=self.root)
+        )
         latest = self.ci_run(run_id, event=event, branch=branch)
         if latest["run_attempt"] != attempt:
             raise StalePreparationCI(f"preparation CI run {run_id} changed from attempt {attempt} to {latest['run_attempt']}")
-        if not (full or reused) or (latest["status"], latest["conclusion"]) != ("completed", "success"):
+        if not (full or reused or tree_reused) or (latest["status"], latest["conclusion"]) != ("completed", "success"):
             raise FlowError(f"need green full-suite and pyright CI on {self.head}")
         return {"head": self.head, "run_id": run_id, "attempt": attempt}
 
@@ -539,24 +690,24 @@ class ReleaseFlow:
                 self.invalidate_freeze(freeze, self.main_sha(), "UI merge")
         proof = {"head": self.head} if proof is None else dict(proof)
         # CI evidence comes from GitHub. Keep only supported preparation inputs.
-        proof = {name: proof[name] for name in ("head", "checks", "promotion_approval") if name in proof}
+        proof = {name: proof[name] for name in ("head", "promotion_approval") if name in proof}
         if proof.get("head") != self.head:
             raise FlowError("preparation head differs from the checked-out head")
         labels = [row["name"] for row in pr["labels"]]
         record = self.classify_head(labels, proof.get("promotion_approval"))
         if merged:
             proof["ci"] = self.preparation_ci()
-        elif not all(passed_local_check(proof, self.head, name) for name in preparation_checks(record["tier"])):
+        else:
             proof["ci"] = self.preparation_ci(main_only=False)
         # Post-merge preparation can verify the merged SHA even when GitHub clears the PR run association.
         pr_ci = self.check_pr(pr, merged=merged, require_ci=not merged)
         self.check_checkout()
         output = self.checked(self.run([sys.executable, "-m", "tools.cli_snapshot", "--check"], cwd=self.root))
         self.check_checkout()
-        proof = {**proof, "checks": {**proof.get("checks", {}), "cli-snapshot": {
+        proof = {**proof, "checks": {"cli-snapshot": {
             "head": self.head, "outcome": "passed", "sha256": sha256(output),
         }}}
-        verify_preparation(proof, self.head, tier=record["tier"], ci_verified="ci" in proof)
+        verify_preparation(proof, self.head)
         record.update(version=self.version, head=self.head, integration_base=self.first_parent(),
                       pr=number, proof=proof, path="post_merge" if merged else "pre_merge",
                       prepared_at=datetime.now(timezone.utc).isoformat(), schema_version=1)
@@ -581,18 +732,19 @@ class ReleaseFlow:
             raise FlowError("requested PR differs from the recorded release PR")
         proof = record["proof"]
         ci = proof.get("ci")
-        if ci is not None:
-            try:
-                self.preparation_ci(recorded=ci, main_only=record["path"] == "post_merge")
-            except StalePreparationCI:
-                if not auto:
-                    raise
+        if ci is None:
+            if auto:
                 return self.prepare(proof, record["pr"], merged_only=True, checked_out=True)
-        verify_preparation(proof, self.head, tier=record["tier"], ci_verified=ci is not None)
+            raise FlowError("preparation requires hosted CI evidence")
+        try:
+            self.preparation_ci(recorded=ci, main_only=record["path"] == "post_merge")
+        except StalePreparationCI:
+            if not auto:
+                raise
+            return self.prepare(proof, record["pr"], merged_only=True, checked_out=True)
+        verify_preparation(proof, self.head)
         pr = self.pr(record["pr"])
         if record["path"] == "post_merge":
-            if ci is None:
-                raise FlowError("merged preparation requires exact-SHA main CI")
             self.check_pr(pr, merged=True, require_ci=False)
         elif pr.get("state") == "open":
             self.check_pr(pr, merged=False)
@@ -846,6 +998,7 @@ class ReleaseFlow:
         changed = version_changed(f"{self.head}^", self.head, repo=self.root)
         if not changed and not self.sharded():
             return State(self.head, self.dispatch())
+        push_without_reports = False
         for poll in range(PUSH_DISCOVERY_POLLS):
             pushes = self.main_pushes()
             for row in pushes:
@@ -860,17 +1013,31 @@ class ReleaseFlow:
                     jobs = self.jobs(run_id, attempt, attempts=job_attempts)
                     if jobs.get("candidate-reuse") not in (None, "skipped"):
                         return self.adopt_reuse(run, jobs, job_attempts)
-                    if not changed or not any(
-                        jobs.get(name) not in (None, "skipped") for name in self.required_jobs() - {"ci-pass"}
-                    ):
-                        # Only version-changing pushes run the candidate route.
+                    if (run["conclusion"] == "success"
+                            and all(jobs.get(name) == "success" for name in release_ci.TREE_TARGET_JOBS)
+                            and jobs.get("candidate-inventory") in (None, "skipped")):
+                        selected = release_ci.select_tree_candidate(self.repo, self.head, run_id, attempt, root=self.root)
+                        if selected is not None:
+                            source, binding = selected
+                            return State(self.head, binding["source"]["run_id"],
+                                         initial_ci_attempt=binding["source"]["attempt"], tree_source=source)
+                        if changed:
+                            push_without_reports = release_ci.verify_push_tree_binding(
+                                self.repo, self.head, run_id, attempt, root=self.root,
+                            ) is not None
+                    if not any(jobs.get(name) not in (None, "skipped")
+                               for name in self.required_jobs() if name.startswith("candidate-merge (")):
+                        continue
+                    if (run["conclusion"] == "success" and self.sharded()
+                            and release_ci.matrix_report_artifacts(self.repo, run_id) is None):
+                        push_without_reports = True
                         continue
                 return State(self.head, run_id, initial_ci_attempt=attempt)
             if pushes:
                 break
             if poll + 1 < PUSH_DISCOVERY_POLLS:
                 self.sleep(POLL_SECONDS)
-        if changed and self.sharded():
+        if changed and self.sharded() and not push_without_reports:
             raise FlowError("no exact-SHA main candidate push was found")
         return self.dispatched_candidate()
 
@@ -897,6 +1064,13 @@ class ReleaseFlow:
         return latest
 
     def wait_for_ci(self, state: State) -> int:
+        if state.tree_source is not None:
+            reports = self.verify_tree_reports(state)
+            if state.report_sha256 and state.report_sha256 != reports:
+                raise FlowError("tree candidate report bytes changed since verification")
+            state.report_sha256 = reports
+            self.save_state(state)
+            return state.initial_ci_attempt
         waiting_for_retry = 0
         push_deadline = self.clock() + PUSH_ROUTE_WAIT_SECONDS
         while True:
@@ -960,6 +1134,10 @@ class ReleaseFlow:
             self.sleep(min(POLL_SECONDS, remaining))
 
     def state_ci_run(self, state: State) -> dict[str, Any]:
+        if state.tree_source is not None:
+            release_ci.revalidate_tree_candidate(self.repo, self.head, state.tree_source, state.ci_run_id,
+                                                 state.initial_ci_attempt, root=self.root)
+            return self.workflow_run(state.ci_run_id)
         return self.ci_run(state.ci_run_id, branch=state.candidate_branch)
 
     def record_ci_timing(self, state: State, row: dict[str, Any], attempt: int) -> None:
@@ -989,14 +1167,45 @@ class ReleaseFlow:
             if directory.resolve() == directory:
                 rmtree(directory)
 
-    def check_report_provenance(self, reports: list[Path], run_id: int, attempts: dict[str, int]) -> None:
+    def verify_tree_reports(self, state: State) -> dict[str, str]:
+        source = state.tree_source
+        if source is None or state.retry_requested:
+            raise FlowError("tree candidate must name an original CI attempt")
+        run_id, attempt = state.ci_run_id, state.initial_ci_attempt
+        attempts = release_ci.revalidate_tree_candidate(self.repo, self.head, source, run_id, attempt, root=self.root)
+        directory = self.state_path.parent.resolve() / f"tree-ci-{run_id}-{uuid4().hex}"
+        directory.mkdir(mode=0o750)
+        try:
+            reports = release_ci.matrix_junit_paths(directory)
+            for path in reports:
+                artifact_id = source["artifacts"][path.name]
+                raw = self.api_bytes(f"actions/artifacts/{artifact_id}/zip")
+                if sha256(raw) != source["artifact_digests"][path.name]:
+                    raise FlowError(f"tree candidate artifact {artifact_id} digest mismatch")
+                with ZipFile(io.BytesIO(raw)) as archive:
+                    if archive.namelist() != [path.name]:
+                        raise FlowError(f"unexpected contents of tree artifact {artifact_id}")
+                    path.parent.mkdir()
+                    path.write_bytes(archive.read(path.name))
+            errors = candidate_ci_errors(directory, source["tested"], self.root / RELEASE_POLICY_REL, repo_root=self.root)
+            if errors:
+                raise FlowError(f"CI run {run_id} has invalid tree evidence:\n" + "\n".join(errors))
+            self.check_report_provenance(reports, run_id, attempts, tested=source["tested"])
+            release_ci.revalidate_tree_candidate(self.repo, self.head, source, run_id, attempt, root=self.root)
+            return {path.name: file_digest(path) for path in reports}
+        finally:
+            rmtree(directory)
+
+    def check_report_provenance(
+        self, reports: list[Path], run_id: int, attempts: dict[str, int], *, tested: str | None = None,
+    ) -> None:
         for path in reports:
             cell = path.stem.removeprefix("g2-rc-matrix-")
             os_name, _, version = cell.rpartition("-py")
             attempt = attempts.get(f"candidate-merge ({os_name}, {version})")
             root = parse(path).getroot()
             suites = list(root.iter("testsuite"))
-            expected = {"shard.commit": self.head, "shard.run_id": str(run_id),
+            expected = {"shard.commit": tested or self.head, "shard.run_id": str(run_id),
                         "shard.attempt": str(attempt), "shard.cell": cell}
             if attempt is None or not suites:
                 raise FlowError(f"{path.name} is missing an effective candidate merge")
@@ -1107,26 +1316,33 @@ class ReleaseFlow:
 
     def publication_receipt(self, state: State) -> bytes:
         record = self.prepared()
-        run = self.state_ci_run(state)
         attempt = state.initial_ci_attempt + int(state.retry_requested)
-        job_attempts: dict[str, int] = {}
-        jobs = self.jobs(state.ci_run_id, attempt, attempts=job_attempts)
-        if (run["status"] != "completed" or run["conclusion"] != "success" or run["run_attempt"] != attempt
-                or any(jobs.get(name) != "success" for name in self.required_jobs())):
-            raise FlowError("recorded candidate attempt is no longer green")
-        reports = self.verify_ci_reports(state.ci_run_id, attempts=job_attempts)
+        base = record["integration_base"]
+        if state.tree_source is not None:
+            reports = self.verify_tree_reports(state)
+            self.check_push_record([{"id": state.tree_source["push_run_id"],
+                                     "run_attempt": state.tree_source["push_attempt"]}], base)
+        else:
+            run = self.state_ci_run(state)
+            job_attempts: dict[str, int] = {}
+            jobs = self.jobs(state.ci_run_id, attempt, attempts=job_attempts)
+            if (run["status"] != "completed" or run["conclusion"] != "success" or run["run_attempt"] != attempt
+                    or any(jobs.get(name) != "success" for name in self.required_jobs())):
+                raise FlowError("recorded candidate attempt is no longer green")
+            reports = self.verify_ci_reports(state.ci_run_id, attempts=job_attempts)
+            if state.candidate_path == "post_merge" and state.candidate_branch == BRANCH:
+                pushes = [run] if run["event"] == "push" else self.main_pushes()
+                self.check_push_record(pushes, base)
         if reports != state.report_sha256:
             raise FlowError("candidate report bytes changed since verification")
         candidate: release_receipt.CandidateRef = {"head": self.head, "run_id": state.ci_run_id,
                                                   "attempt": attempt, "path": state.candidate_path, "reports": reports}
-        base = record["integration_base"]
-        if state.candidate_path == "pre_merge":
+        if state.tree_source is not None:
+            candidate["tree_source"] = state.tree_source
+        elif state.candidate_path == "pre_merge":
             release_ci.verify_frozen_candidate(self.root, candidate, integration_base=base)
         elif state.candidate_branch != BRANCH:
             raise FlowError("post-merge candidate must come from main")
-        else:
-            pushes = [run] if run["event"] == "push" else self.main_pushes()
-            self.check_push_record(pushes, base)
         receipt: release_receipt.ReleaseReceipt = {
             "schema_version": 1, "version": self.version, "head": self.head, "integration_base": base,
             "tier": record["tier"], "classification": record["classification"],
@@ -1354,7 +1570,13 @@ class ReleaseFlow:
         self.wait_for_pypi(release_id, rerun_failed=False)
 
     def release_run(self, *, authorized: bool, number: int | None = None, explicit_ci: int | None = None) -> None:
-        self.checkout()
+        try:
+            self.checkout()
+        except UnpreparedCut:
+            if number is not None or explicit_ci is not None:
+                raise FlowError("prepare the release before selecting recovery evidence")
+            self.prepare_cut()
+            self.checkout()
         release_ci.require_on_main(self.root, self.head)
         state = self.resume_state() if self.state_path.is_file() else None
         draft = self.release(state.release_id if state else None)
@@ -1399,7 +1621,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     command.add_argument("--ci-run-id", type=int, help="select an exact-HEAD recovery CI run")
     prepare = commands.add_parser("prepare", parents=[common])
     prepare.add_argument("--pr", type=int, help="release PR number (inferred for a merged head)")
-    prepare.add_argument("--evidence", type=Path, help="head-bound local checks for open-PR preparation")
+    prepare.add_argument("--evidence", type=Path, help="head-bound profile promotion approval")
     publish = commands.add_parser("publish", parents=[common], help="continue the release from its current state")
     publish.add_argument("--publish", action="store_true", help="publish after the hosted dry run passes")
     commands.add_parser("freeze", parents=[common])
@@ -1432,7 +1654,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
             else:
                 flow.release_run(authorized=args.publish, number=getattr(args, "pr", None),
                                  explicit_ci=getattr(args, "ci_run_id", None))
-    except (KeyboardInterrupt, FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError,
+    except (KeyboardInterrupt, FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError, BadZipFile,
             subprocess.SubprocessError) as exc:
         message = "Release flow interrupted." if isinstance(exc, KeyboardInterrupt) else f"Release flow stopped: {exc}"
         print(message, file=sys.stderr)

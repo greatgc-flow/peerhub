@@ -39,7 +39,7 @@ class Fake:
         self.omit_release_graph = False
         self.hidden_id_reads = 0
         self.sleeps = []
-        self.jobs = {1: [job(name) for name in sorted(REQUIRED_JOBS)]}
+        self.jobs = {1: [job(name) for name in sorted(REQUIRED_JOBS | release_flow.release_ci.ORACLE_JOBS)]}
 
     def __call__(self, cmd, **kwargs):
         pytest.fail(f"unexpected command {cmd}")
@@ -144,7 +144,7 @@ def prepared_proof(head=SHA):
     return {
         "head": head,
         "checks": {name: {"head": head, "sha256": "c" * 64, "outcome": "passed"}
-                   for name in ("full-local-suite", "pyright", "cli-snapshot")},
+                   for name in ("cli-snapshot",)},
     }
 
 
@@ -163,16 +163,16 @@ def test_cli_capture_rejects_invalid_output():
 
 def test_prepare_binds_cli_and_checks():
     proof = prepared_proof()
-    release_flow.verify_preparation(proof, SHA, tier=3)
+    release_flow.verify_preparation(proof, SHA)
     snapshot = proof["checks"]["cli-snapshot"]
     for change in ({"head": OTHER_SHA}, {"outcome": "failed"}, {"sha256": ""}):
         checks = {**proof["checks"], "cli-snapshot": dict(snapshot, **change)}
         with pytest.raises(release_flow.FlowError, match="cli-snapshot"):
-            release_flow.verify_preparation(dict(proof, checks=checks), SHA, tier=3)
+            release_flow.verify_preparation(dict(proof, checks=checks), SHA)
     for name in proof["checks"]:
         checks = {key: value for key, value in proof["checks"].items() if key != name}
         with pytest.raises(release_flow.FlowError, match=name):
-            release_flow.verify_preparation(dict(proof, checks=checks), SHA, tier=3)
+            release_flow.verify_preparation(dict(proof, checks=checks), SHA)
 
 
 @pytest.mark.parametrize("matches", [0, 2])
@@ -299,7 +299,7 @@ def released_changelog_root(root: Path) -> Path:
 def test_prepare_reruns_on_merged_sha(monkeypatch, tmp_path):
     proof = prepared_proof()
     with pytest.raises(release_flow.FlowError, match="head"):
-        release_flow.verify_preparation(proof, OTHER_SHA, tier=3)
+        release_flow.verify_preparation(proof, OTHER_SHA)
     merged = prepared_proof(OTHER_SHA)
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.root = released_changelog_root(tmp_path)
@@ -373,6 +373,21 @@ def test_select_ci_dispatches_after_ordinary_sharded_push(monkeypatch, existing)
     monkeypatch.setattr(flow, "api", lambda *args: [{"workflow_runs": [unrelated, dispatch] if existing else [unrelated]}])
     monkeypatch.setattr(flow, "dispatch", lambda: pytest.fail("duplicate dispatch") if existing else dispatch["id"])
     assert flow.select_ci(None).ci_run_id == dispatch["id"]
+
+
+@pytest.mark.parametrize("has_reports", [True, False])
+def test_select_ci_uses_complete_main_matrix_before_dispatch(monkeypatch, has_reports):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo, flow._sharded = SHA, REPO, True
+    push = dict(id=RUN_ID, run_attempt=1, status="completed", conclusion="success")
+    monkeypatch.setattr(release_flow, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(flow, "main_pushes", lambda: [push])
+    monkeypatch.setattr(flow, "ci_run", lambda *args, **kwargs: push)
+    monkeypatch.setattr(flow, "jobs", lambda *args, **kwargs: dict.fromkeys(REQUIRED_JOBS, "success"))
+    monkeypatch.setattr(release_flow.release_ci, "matrix_report_artifacts",
+                        lambda *args: ({"report": 7}, {"report": "f" * 64}) if has_reports else None)
+    monkeypatch.setattr(flow, "dispatched_candidate", lambda: release_flow.State(SHA, RUN_ID + 1))
+    assert flow.select_ci(None).ci_run_id == (RUN_ID if has_reports else RUN_ID + 1)
 
 
 @pytest.mark.parametrize("recover", [True, False])
@@ -772,9 +787,98 @@ def test_preparation_waits_for_exact_main_ci(monkeypatch, first_status):
     rows = iter([first, green, green] if first_status != "completed" else [green, green])
     monkeypatch.setattr(flow, "main_pushes", lambda: [first])
     monkeypatch.setattr(flow, "api", lambda *args: next(rows))
-    monkeypatch.setattr(flow, "jobs", lambda run_id, attempt: dict.fromkeys(REQUIRED_JOBS, "success"))
+    monkeypatch.setattr(flow, "jobs", lambda run_id, attempt: dict.fromkeys(
+        REQUIRED_JOBS | release_flow.release_ci.ORACLE_JOBS, "success"))
     assert flow.preparation_ci() == {"head": SHA, "run_id": RUN_ID, "attempt": 1}
     assert sleeps == ([] if first_status == "completed" else [release_flow.PUSH_ROUTE_POLL_SECONDS])
+
+
+@pytest.mark.parametrize("missing", ["ci-pass", *sorted(release_flow.release_ci.ORACLE_JOBS)])
+def test_preparation_rejects_incomplete_hosted_coverage(monkeypatch, missing):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    green = dict(id=RUN_ID, run_attempt=1, status="completed", conclusion="success")
+    monkeypatch.setattr(flow, "main_pushes", lambda: [green])
+    monkeypatch.setattr(flow, "ci_run", lambda *args, **kwargs: green)
+    monkeypatch.setattr(flow, "jobs", lambda *args: dict.fromkeys(
+        (REQUIRED_JOBS | release_flow.release_ci.ORACLE_JOBS) - {missing}, "success"))
+    with pytest.raises(release_flow.FlowError, match="green full-suite and pyright CI"):
+        flow.preparation_ci()
+
+
+@pytest.mark.parametrize("has_reports", [True, False])
+def test_select_ci_adopts_exact_tree_reports_before_dispatch(monkeypatch, has_reports):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    push = dict(id=RUN_ID, run_attempt=1, status="completed", conclusion="success")
+    target_jobs = release_flow.release_ci.ORACLE_JOBS | {"plan", "ci-pass", "compatibility-smoke"}
+    monkeypatch.setattr(release_flow, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(flow, "_sharded", True)
+    monkeypatch.setattr(flow, "main_pushes", lambda: [push])
+    monkeypatch.setattr(flow, "ci_run", lambda *args, **kwargs: push)
+    monkeypatch.setattr(flow, "jobs", lambda *args, **kwargs: dict.fromkeys(target_jobs, "success"))
+    tree = {"tested": OTHER_SHA, "push_run_id": RUN_ID, "push_attempt": 1, "artifacts": {"report": 11},
+            "artifact_digests": {"report": "0" * 64}}
+    selection = (tree, {"source": {"run_id": RUN_ID + 1, "attempt": 2}}) if has_reports else None
+    monkeypatch.setattr(release_flow.release_ci, "select_tree_candidate", lambda *args, **kwargs: selection)
+    dispatched = []
+    monkeypatch.setattr(flow, "dispatched_candidate",
+                        lambda: dispatched.append(True) or release_flow.State(SHA, RUN_ID + 2))
+    state = flow.select_ci(None)
+    if has_reports:
+        assert (state.ci_run_id, state.initial_ci_attempt, state.tree_source) == (RUN_ID + 1, 2, tree)
+        assert not dispatched
+    else:
+        assert state.ci_run_id == RUN_ID + 2
+        assert dispatched == [True]
+
+
+def test_release_preparation_folds_notes_once_and_rejects_conflicting_versions():
+    paths = {
+        "peerhub/_version.py": '__version__ = "1.2.3"\n',
+        "docs/STATUS.md": "## Current source: v1.2.3\n\nHistorical v1.2.3.\n",
+        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n- Next.\n\n## [1.2.3] - 2026-12-01\n\n- Old.\n",
+    }
+    changes = release_flow.preparation_files(paths, "1.2.4", "2026-12-05")
+    assert changes == {
+        "peerhub/_version.py": '__version__ = "1.2.4"\n',
+        "docs/STATUS.md": "## Current source: v1.2.4\n\nHistorical v1.2.3.\n",
+        "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [1.2.4] - 2026-12-05\n\n- Next.\n\n"
+                        "## [1.2.3] - 2026-12-01\n\n- Old.\n",
+    }
+    assert release_flow.preparation_files(changes, "1.2.4", "2026-12-06") == {}
+    with pytest.raises(release_flow.FlowError, match="conflicting"):
+        release_flow.preparation_files({**changes, "docs/STATUS.md": "## Current source: v1.2.5\n"},
+                                       "1.2.4", "2026-12-05")
+
+
+def test_release_preparation_reuses_the_open_pr_after_interrupting(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    ref = f"refs/heads/rel/{VERSION}-prepare"
+    pr = {"number": 9, "head": {"sha": OTHER_SHA}, "state": "open", "merged": False, "auto_merge": None}
+    monkeypatch.setattr(Path, "is_file", lambda path: False)
+    monkeypatch.setattr(flow, "release", lambda: None)
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    monkeypatch.setattr(flow, "api", lambda endpoint: (
+        [pr] if endpoint.startswith("pulls?") else [{"ref": ref, "object": {"sha": OTHER_SHA}}]
+    ))
+    monkeypatch.setattr(flow, "post_json", lambda *args: pytest.fail("created a duplicate release PR or ref"))
+    verified, merged = [], []
+    monkeypatch.setattr(flow, "git", lambda *args: "")
+    monkeypatch.setattr(flow, "verify_cut_commit", verified.append)
+    monkeypatch.setattr(flow, "pr", lambda number: pr)
+    monkeypatch.setattr(flow, "update_to_prepared_cut", merged.append)
+
+    def gh(*args):
+        assert args == ("pr", "merge", "9", "--auto", "--squash", "--match-head-commit", OTHER_SHA)
+        pr.update(merged=True)
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    monkeypatch.setattr(flow, "gh", gh)
+    flow.prepare_cut()
+    assert verified == [OTHER_SHA]
+    assert merged == [pr]
 
 
 @pytest.mark.parametrize(("interrupt", "publish_first"), [

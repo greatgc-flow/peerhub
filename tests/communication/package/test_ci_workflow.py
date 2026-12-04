@@ -1,6 +1,7 @@
 """CI routing and sharding contracts and Windows inventory guard."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -31,7 +32,7 @@ def test_full_pr_requires_shard_union_and_retires_superseded_jobs():
         assert "needs.plan.outputs.windows_suite == 'full'" in jobs[job]["if"]
         assert job in jobs["ci-pass"]["needs"]
     assert jobs["candidate-merge"]["name"] == (
-        "${{ needs.plan.outputs.candidate == 'true' && 'candidate-merge' || 'windows-merge' }} "
+        "${{ (needs.plan.outputs.candidate == 'true' || github.event_name == 'push') && 'candidate-merge' || 'windows-merge' }} "
         "(${{ matrix.os }}, ${{ matrix.python-version }})"
     )
     verify = next(step for step in jobs["candidate-merge"]["steps"] if step.get("name") == "Verify shard union and merge JUnit")
@@ -41,6 +42,17 @@ def test_full_pr_requires_shard_union_and_retires_superseded_jobs():
     assert '--job-head "$EVENT_HEAD"' in verify["run"]
     assert jobs["candidate-shard"]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
     assert jobs["candidate-merge"]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+
+
+def test_pr_tree_receipt_checkout_has_merge_parents():
+    """write-pr-tree-receipt reads HEAD^1 and HEAD^2, which a depth-1 checkout lacks."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    for job in jobs.values():
+        steps = job.get("steps", [])
+        if any("write-pr-tree-receipt" in str(step.get("run", "")) for step in steps):
+            checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+            depth = checkout.get("with", {}).get("fetch-depth", 1)
+            assert depth == 0 or depth >= 2
 
 
 @pytest.mark.parametrize(("nodes", "error"), [
@@ -160,6 +172,20 @@ def test_docs_lane_runs_discovered_tests_after_installing_dependencies():
     assert not docs.get("continue-on-error")
 
 
+def test_docs_link_check_reports_broken_links_to_changed_anchors(monkeypatch, capsys):
+    from tools import check_doc_links
+
+    target = check_doc_links.ROOT / "docs" / "commands.md"
+    source = check_doc_links.ROOT / "README.md"
+    monkeypatch.setattr(check_doc_links, "content", lambda path: (
+        "[broken](docs/commands.md#missing)\n[unrelated](missing.md)\n" if path == source else ""
+    ))
+    assert check_doc_links.main(changed={target}) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "README.md:1: docs/commands.md#missing", "1 broken relative links",
+    ]
+
+
 def test_doc_tests_command_lists_repository_doc_checks(monkeypatch, capsys):
     monkeypatch.chdir(ROOT)
     assert ci_platform.main(["doc-tests"]) == 0
@@ -185,11 +211,105 @@ def test_doc_tests_discover_markdown_and_split_docs_paths(monkeypatch):
     assert ci_platform.doc_tests(ROOT) == ["tests/fixture_test.py", "tests/test_markdown.py"]
 
 
-def test_windows_suite_escalates_main_and_scheduled_runs(monkeypatch):
-    monkeypatch.setattr(ci_platform.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="README.md\0"))
-    assert ci_platform.windows_suite("push", "base", "head", ref="refs/heads/main", repo=ROOT) == "full"
+@pytest.mark.parametrize(("paths", "expected"), [
+    ("CHANGELOG.md\0docs/design/cycle.md\0", "docs"),
+    ("docs/design/renamed.md\0docs/lessons.md\0", "full"),
+    ("docs/model-profiles/removed.md\0", "full"),
+    ("docs/design/cycle.md\0peerhub/_version.py\0", "full"),
+    ("", "full"),
+])
+def test_windows_suite_routes_main_pushes_by_the_integration_diff(monkeypatch, paths, expected):
+    monkeypatch.setattr(ci_platform, "_green_main_push", lambda repo, commit: True)
+
+    def diff(root, *args):
+        assert args == ("diff", "--no-renames", "--name-only", "-z", "before", "after", "--")
+        return paths
+
+    monkeypatch.setattr(ci_platform, "git_output", diff)
+    assert ci_platform.windows_suite("push", "before", "after", ref="refs/heads/main", repo=ROOT) == expected
+    assert ci_platform.windows_suite("push", "before", "after", ref="refs/heads/feature", repo=ROOT) == "full"
+    assert ci_platform.windows_suite("push", "0" * 40, "after", ref="refs/heads/main", repo=ROOT) == "full"
     assert ci_platform.windows_suite("schedule", "base", "head", repo=ROOT) == "full"
     assert ci_platform.windows_suite("pull_request", "", "head", repo=ROOT) == "full"
+
+
+@pytest.mark.parametrize(("prior", "expected"), [
+    ("green", "docs"),
+    ("failed", "full"),
+    ("pending", "full"),
+    ("missing-run", "full"),
+    ("missing-check", "full"),
+    ("failed-check", "full"),
+    ("wrong-job-sha", "full"),
+    ("wrong-event", "full"),
+    ("superseded", "full"),
+    ("unavailable", "full"),
+])
+def test_prose_main_push_requires_green_ci_pass_for_before(monkeypatch, prior, expected):
+    repo, before, after = "o/r", "a" * 40, "b" * 40
+    run = dict(id=17, run_attempt=2, event="push", head_branch="main", head_sha=before,
+               path=".github/workflows/ci.yml", status="completed", conclusion="success",
+               repository={"full_name": repo}, head_repository={"full_name": repo})
+    job = dict(name="ci-pass", run_id=17, run_attempt=2, head_sha=before,
+               status="completed", conclusion="success")
+    if prior == "failed":
+        run["conclusion"] = "failure"
+    if prior == "pending":
+        run.update(status="in_progress", conclusion=None)
+    if prior == "failed-check":
+        job["conclusion"] = "failure"
+    if prior == "wrong-job-sha":
+        job["head_sha"] = after
+    if prior == "wrong-event":
+        run["event"] = "pull_request"
+
+    def rows(endpoint, key):
+        if key == "workflow_runs":
+            assert f"head_sha={before}" in endpoint
+            if prior == "unavailable":
+                raise subprocess.CalledProcessError(1, "gh")
+            if prior == "pending":
+                return [dict(run, id=16, status="completed", conclusion="success"), run]
+            return [] if prior == "missing-run" else [run]
+        assert endpoint == "repos/o/r/actions/runs/17/attempts/2/jobs"
+        return [] if prior == "missing-check" else [job]
+
+    def no_reuse(*args, **kwargs):
+        pytest.fail("prose push must use docs or run fresh full CI")
+
+    monkeypatch.setattr(ci_platform, "changed_paths", lambda *args: {"CHANGELOG.md"})
+    monkeypatch.setattr(ci_platform, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(ci_platform, "_find_reusable_candidate", no_reuse)
+    monkeypatch.setattr(release_ci, "find_pr_tree_binding", no_reuse)
+    monkeypatch.setattr(release_ci, "github_rows", rows)
+    monkeypatch.setattr(release_ci, "fetch_workflow_run",
+                        lambda *args: dict(run, run_attempt=3) if prior == "superseded" else run)
+    route = ci_platform.plan("push", ci_platform.MAIN_REF, before, after, False, repo=ROOT, repo_slug=repo,
+                             tree_binding_out=SimpleNamespace())
+    assert route["windows_suite"] == expected
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_main_push_reuses_only_a_verified_integration_tree(monkeypatch, matched):
+    before, head = "a" * 40, "b" * 40
+    binding = {"before": before, "target": head} if matched else None
+    saved = []
+    monkeypatch.setattr(ci_platform, "_find_reusable_candidate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ci_platform, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(ci_platform, "changed_paths", lambda *args: {"peerhub/_version.py"})
+    monkeypatch.setattr(ci_platform.release_ci, "find_pr_tree_binding", lambda *args, **kwargs: binding)
+    route = ci_platform.plan("push", "refs/heads/main", before, head, False, repo=ROOT, repo_slug="o/r",
+                             tree_binding_out=SimpleNamespace(write_bytes=saved.append))
+    assert route["tree_reuse"] == str(matched).lower()
+    assert route["windows_suite"] == ("skip" if matched else "full")
+    if matched:
+        assert json.loads(saved[0]) == binding
+        quick = {"compatibility-smoke": "success", "pytest-oracle-compat": "success"}
+        ci_platform.verify_ci_results("push", False, "skip", quick, tree_reuse=True)
+        with pytest.raises(ValueError, match="pytest-oracle-compat"):
+            ci_platform.verify_ci_results("push", False, "skip", {"compatibility-smoke": "success"}, tree_reuse=True)
+    else:
+        assert saved == []
 
 
 @pytest.mark.parametrize(("event", "dispatch", "bump", "candidate", "matrix", "suite"), [
@@ -254,8 +374,9 @@ def test_aggregate_ci_result_requires_expected_lanes_and_only_skips_for_full_mat
     for event in ("pull_request", "push"):
         with pytest.raises(ValueError, match="unexpected Windows skip"):
             ci_platform.verify_ci_results(event, False, "skip", quick)
-    with pytest.raises(ValueError, match="unexpected Windows docs"):
-        ci_platform.verify_ci_results("push", False, "docs", quick)
+    ci_platform.verify_ci_results("push", False, "docs", quick | {"windows-docs": "success"})
+    with pytest.raises(ValueError, match="windows-docs"):
+        ci_platform.verify_ci_results("push", False, "docs", quick | {"windows-docs": "failure"})
     for lane in quick | shards:
         for status in ("failure", "cancelled", "skipped"):
             with pytest.raises(ValueError, match=lane):
@@ -336,7 +457,7 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
         if checkout_refs:
             assert all(ref == "${{ github.sha }}" for ref in checkout_refs)
     candidate = jobs["candidate-ci"]
-    assert candidate["permissions"] == {"contents": "read", "actions": "read"}
+    assert candidate["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     checkout = candidate["steps"][0]
     assert checkout["with"]["fetch-depth"] == 0
     select = next(step for step in candidate["steps"] if step.get("id") == "candidate-ci")
@@ -350,11 +471,13 @@ def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
     assert download["with"] == {
         "github-token": "${{ github.token }}",
         "run-id": "${{ steps.candidate-ci.outputs.run-id }}",
-        "pattern": "junit-g2-rc-matrix-*",
+        "artifact-ids": "${{ steps.candidate-ci.outputs.report-artifact-ids }}",
+        "pattern": "${{ !steps.candidate-ci.outputs.report-artifact-ids && 'junit-g2-rc-matrix-*' || '' }}",
         "path": "ci-junit/",
     }
     verify = next(step for step in candidate["steps"] if "--verify-ci-junit \"$GITHUB_WORKSPACE/ci-junit\"" in step.get("run", ""))
-    assert '--commit "$GITHUB_SHA"' in verify["run"] and "--verify-source-catalog" in verify["run"]
+    assert '--commit "$GITHUB_SHA"' in verify["run"]
+    assert '--verify-source-catalog --commit "$TESTED_SHA"' in verify["run"]
     upload = next(step for step in candidate["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert upload["with"]["name"] == "candidate-ci-junit" and upload["with"]["path"] == "ci-junit/"
     assert candidate["steps"].index(select) < candidate["steps"].index(download) < candidate["steps"].index(verify) < candidate["steps"].index(upload)
@@ -418,10 +541,11 @@ def test_ci_dispatch_stamps_and_uploads_source_reports_for_every_candidate_cell(
     assert f'--out "{report}"' in verify["run"]
     stamp = next(step for step in steps if "--stamp-junit" in step.get("run", ""))
     candidate = "needs.plan.outputs.candidate == 'true'"
-    assert stamp["if"] == candidate
+    assert candidate in stamp["if"] and "github.event_name == 'push'" in stamp["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in stamp["if"]
     assert f'--stamp-junit "{report}" --gate G2 --commit "$(git rev-parse HEAD)"' in stamp["run"]
     upload = next(step for step in steps if step.get("with", {}).get("name") == f"junit-{name}")
-    assert upload["if"] == candidate
+    assert upload["if"] == stamp["if"]
     assert upload["with"]["path"] == report
     assert upload["with"]["if-no-files-found"] == "error"
     assert upload["with"]["overwrite"] is True

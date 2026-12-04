@@ -30,6 +30,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       candidate: ${{ steps.route.outputs.candidate }}
       full_matrix: ${{ steps.route.outputs.full_matrix }}
@@ -38,6 +39,7 @@ jobs:
       reuse: ${{ steps.route.outputs.reuse }}
       reuse_run_id: ${{ steps.route.outputs.reuse_run_id }}
       reuse_run_attempt: ${{ steps.route.outputs.reuse_run_attempt }}
+      tree_reuse: ${{ steps.route.outputs.tree_reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -73,8 +75,15 @@ jobs:
               } >> "$GITHUB_OUTPUT"
             fi
           else
-            python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+            python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" --tree-binding-out tree-binding.json >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.route.outputs.tree_reuse == 'true'
+        with:
+          name: tree-binding-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tree-binding.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Write run-bound push record
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -108,6 +117,10 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: python -m pip install -e ".[dev]"
+      - name: Check changed documentation links
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python -m tools.check_doc_links --range "$env:BASE_SHA" "$env:GITHUB_SHA"
       - name: Run Windows documentation tests
         run: |
           python -m tools.ci_platform doc-tests --out junit/doc-tests.args
@@ -279,8 +292,7 @@ jobs:
         run: python -m tools.ci_platform verify-junit junit/platform-inventory.xml --inventory ci/platform_sensitive_tests.txt
 
   candidate-merge:
-    # Only candidate runs supply the merge job names required for release evidence.
-    name: ${{ needs.plan.outputs.candidate == 'true' && 'candidate-merge' || 'windows-merge' }} (${{ matrix.os }}, ${{ matrix.python-version }})
+    name: ${{ (needs.plan.outputs.candidate == 'true' || github.event_name == 'push') && 'candidate-merge' || 'windows-merge' }} (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: [plan, candidate-shard, candidate-serial]
     if: (needs.plan.outputs.full_matrix == 'true' || needs.plan.outputs.windows_suite == 'full') && needs.candidate-shard.result == 'success' && needs.candidate-serial.result == 'success'
     runs-on: ${{ matrix.os }}
@@ -323,11 +335,11 @@ jobs:
           mapfile -t reports < <(find shard-junit -name '*.xml' | sort)
           python -m tools.ci_platform verify-and-merge-shards "${reports[@]}" --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --job-head "$EVENT_HEAD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --cell "${{ matrix.os }}-py${{ matrix.python-version }}" --serial-timing "false" --out "junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml"
       - name: Stamp candidate CI evidence
-        if: needs.plan.outputs.candidate == 'true'
+        if: needs.plan.outputs.candidate == 'true' || github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         shell: bash
         run: python -m tools.release_evidence --stamp-junit "junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml" --gate G2 --commit "$(git rev-parse HEAD)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: needs.plan.outputs.candidate == 'true'
+        if: needs.plan.outputs.candidate == 'true' || github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: junit-g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}
           path: junit/g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}.xml
@@ -366,6 +378,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 2
           ref: ${{ needs.plan.outputs.release_pr_light == 'true' && (github.event.pull_request.head.sha || github.sha) || github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -379,6 +392,7 @@ jobs:
           WINDOWS_SUITE: ${{ needs.plan.outputs.windows_suite }}
           RELEASE_PR_LIGHT: ${{ needs.plan.outputs.release_pr_light }}
           REUSE: ${{ needs.plan.outputs.reuse }}
+          TREE_REUSE: ${{ needs.plan.outputs.tree_reuse || 'false' }}
           WINDOWS_DOCS_RESULT: ${{ needs.windows-docs.result }}
           SMOKE_RESULT: ${{ needs.compatibility-smoke.result }}
           PYTEST_ORACLE_RESULT: ${{ needs.pytest-oracle-compat.result }}
@@ -397,6 +411,7 @@ jobs:
           --windows-suite "$WINDOWS_SUITE" \
           --release-pr-light "$RELEASE_PR_LIGHT" \
           --reuse "$REUSE" \
+          --tree-reuse "$TREE_REUSE" \
           --windows-docs-result "$WINDOWS_DOCS_RESULT" \
           --compatibility-smoke-result "$SMOKE_RESULT" \
           --pytest-oracle-compat-result "$PYTEST_ORACLE_RESULT" \
@@ -405,3 +420,18 @@ jobs:
           --candidate-serial-result "$CANDIDATE_SERIAL_RESULT" \
           --candidate-merge-result "$CANDIDATE_MERGE_RESULT" \
           --candidate-inventory-result "$CANDIDATE_INVENTORY_RESULT"
+      - name: Record the tested PR tree
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.plan.outputs.windows_suite == 'full'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python -m tools.ci_platform write-pr-tree-receipt --out tree-receipt.json --repository "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.plan.outputs.windows_suite == 'full'
+        with:
+          name: tree-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tree-receipt.json
+          if-no-files-found: error
+          retention-days: 7

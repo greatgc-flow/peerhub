@@ -30,6 +30,65 @@ def job(name: str, **fields):
     return {"name": name, "run_id": 42, "head_sha": SHA, "status": "completed", "conclusion": "success", **fields}
 
 
+@pytest.mark.parametrize("problem", [
+    None, "tree", "lanes", "controls", "fork", "wrong-pr", "rerun", "wrong-checkout",
+])
+def test_main_tree_evidence_binds_the_synthetic_pr_checkout(monkeypatch, problem):
+    before, tested, target, tree = (value * 40 for value in "bcde")
+    repository = {"full_name": REPO}
+    source = run()
+    source.update(event="pull_request", head_branch="feature", path=".github/workflows/ci.yml",
+                  pull_requests=[{"number": 9, "base": {"ref": "main"}}])
+    if problem == "fork":
+        source["head_repository"] = {"full_name": "fork/peerhub"}
+    if problem == "wrong-pr":
+        source["pull_requests"][0]["number"] = 8
+    pr = {"number": 9, "merge_commit_sha": target, "merged_at": "2026-12-05",
+          "base": {"repo": repository, "ref": "main"},
+          "head": {"repo": repository, "ref": "feature", "sha": SHA}}
+    lanes = {name.replace("candidate-merge (", "windows-merge (") for name in release_ci.REQUIRED_JOBS}
+    lanes |= release_ci.ORACLE_JOBS | {"compatibility-smoke", "plan"}
+    receipt = {"schema_version": 1, "repository": REPO, "pr": 9, "run_id": 42, "attempt": 1,
+               "head": SHA, "base": before, "tested": tested, "tree": tree, "lanes": sorted(lanes)}
+    if problem == "lanes":
+        receipt["lanes"].remove("candidate-inventory")
+    if problem == "tree":
+        receipt["tree"] = "f" * 40
+    artifact = {"id": 7, "digest": "sha256:" + "a" * 64}
+    monkeypatch.setattr(release_ci, "_git", lambda root, *args: (
+        (ROOT / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8") if args[0] == "show"
+        else before if args[-1].endswith("^1") else tree))
+    monkeypatch.setattr(release_ci, "protected_equal", lambda *args: problem != "controls")
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, key: {
+        "": [pr], "workflow_runs": [source], "jobs": [job(name) for name in lanes],
+    }[key])
+    monkeypatch.setattr(release_ci, "fetch_workflow_run",
+                        lambda *args: dict(source, run_attempt=2 if problem == "rerun" else 1))
+    monkeypatch.setattr(release_ci, "fetch_tree_receipt", lambda *args: (receipt, artifact))
+    monkeypatch.setattr(release_ci, "github_object", lambda *args: {
+        "sha": tested, "tree": {"sha": tree},
+        "parents": [{"sha": before}, {"sha": target if problem == "wrong-checkout" else SHA}],
+    })
+
+    binding = release_ci.find_pr_tree_binding(REPO, before, target, root=ROOT)
+    if problem is None:
+        assert binding == {"source": receipt, "artifact": artifact, "target": target, "before": before,
+                           "job_attempts": dict.fromkeys(lanes, 1)}
+    else:
+        assert binding is None
+
+
+def test_tree_candidate_revalidates_original_artifact_and_attempt(monkeypatch):
+    source = {"tested": SHA, "push_run_id": 41, "push_attempt": 1, "artifacts": {"r.xml": 7},
+              "artifact_digests": {"r.xml": "f" * 64}}
+    binding = {"source": {"run_id": 42, "attempt": 2}, "job_attempts": {"windows-merge (cell)": 1}}
+    monkeypatch.setattr(release_ci, "select_tree_candidate", lambda *args, **kwargs: (source, binding))
+    assert release_ci.revalidate_tree_candidate(REPO, SHA, source, 42, 2, root=ROOT) == {"candidate-merge (cell)": 1}
+    for claimed, attempt in ((source, 1), ({**source, "artifacts": {"r.xml": 8}}, 2)):
+        with pytest.raises(ValueError, match="source or artifacts changed"):
+            release_ci.revalidate_tree_candidate(REPO, SHA, claimed, 42, attempt, root=ROOT)
+
+
 @pytest.fixture
 def actions_api(monkeypatch):
     required = ["ci-pass", *sorted(release_ci.REQUIRED_JOBS - {"ci-pass"})]

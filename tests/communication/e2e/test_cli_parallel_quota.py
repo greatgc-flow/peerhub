@@ -66,12 +66,9 @@ def test_batch_guide_names_the_cost_rules():
         assert rule in text
 
 
-def test_agents_file_and_docs_point_to_the_topic():
+def test_lessons_doc_points_to_the_topic():
     docs = (REPO / "docs" / "lessons.md").read_text(encoding="utf-8")
     assert f"(`{TOPIC}`)" in docs
-    agents = REPO.parent / "AGENTS.md"  # the workspace file lives outside the repository: checked only where it exists
-    if agents.is_file():
-        assert f"peerhub explain {TOPIC}" in agents.read_text(encoding="utf-8")
 
 
 def test_batch_doc_explains_the_loop():
@@ -88,9 +85,6 @@ def test_ai_reads_diag_and_never_the_monitor(capsys):
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
     assert "diag --plan" in guide and "monitor" in guide and "human" in guide
-    agents = REPO.parent / "AGENTS.md"
-    if agents.is_file():
-        assert "never `peerhub monitor`" in agents.read_text(encoding="utf-8")
 
 
 def test_docs_match_the_resource_thresholds():

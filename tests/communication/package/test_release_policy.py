@@ -131,7 +131,7 @@ def test_tier_floor_uses_cumulative_diff_and_labels(monkeypatch: pytest.MonkeyPa
     for path in ("tools/release_flow.py", "peerhub/extensions/approval.py", "peerhub/core/store.py"):
         result = policy.classify([guide, edit(path, b"a", b"b")], [], main_health="green")
         assert result.tier == 3
-        assert "full-local-suite" in result.required_checks
+        assert {"focused-tests", "hosted-pyright"} <= set(result.required_checks)
         assert all("review" not in check for check in result.required_checks)
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from peerhub.cli.app import build_parser, main
 from peerhub.cli.lessons import lesson_by_id, load_lessons
 from peerhub.cli.guide import GUIDE_MAX_BYTES
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
+from tools import release_flow
 from tools.release_notes import release_notes
 
 pytestmark = [pytest.mark.unit]
@@ -303,12 +305,15 @@ def test_readme_upgrade_guidance():
     assert "PyPI index lag" in text
 
 
-def test_contributing_release_checklist_is_short_and_covers_candidate_gates():
+def test_contributing_release_commands_parse(monkeypatch):
     steps = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
-    assert len(steps.splitlines()) <= 40
-    steps = " ".join(steps.split())
-    assert "Docs-only work stops at merge. Skip the version bump, release and PyPI upload." in steps
-    assert "exact-SHA main CI" in steps and "checks the CLI snapshot" in steps
-    assert "python -m tools.release_flow run --version X.Y.Z" in steps
-    assert "Add `--publish` to authorize publication by release ID" in steps
-    assert "verifies the shipped artifacts" in steps
+    (command,) = re.findall(r"`python -m tools\.release_flow ([^`]+)`", steps)
+    (publish,) = re.findall(r"`(--publish)`", steps)
+    args = shlex.split(command.replace("X.Y.Z", "1.2.3"))
+    calls = []
+    monkeypatch.setattr(release_flow.ReleaseFlow, "lock", lambda self: nullcontext())
+    monkeypatch.setattr(release_flow.ReleaseFlow, "release_run",
+                        lambda self, *, authorized, **kwargs: calls.append((self.version, authorized)))
+    assert release_flow.main(args) == 0
+    assert release_flow.main([*args, publish]) == 0
+    assert calls == [("1.2.3", False), ("1.2.3", True)]

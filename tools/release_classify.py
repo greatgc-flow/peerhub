@@ -586,7 +586,7 @@ def classify(
     if tier == 0:
         checks = ("affected-tests", "pr-ci")
     else:
-        checks = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot",
+        checks = ("focused-tests", "hosted-pyright", "cli-snapshot",
                   "pr-ci", "candidate-matrix", "publish", "closeout")
     if health != "green":
         reasons += (f"main CI health is {health}",)

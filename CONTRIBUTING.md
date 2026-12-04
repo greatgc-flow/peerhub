@@ -18,13 +18,16 @@ with `python -m virtualenv <dir>`, activate it, then run
 `python -m pip install -e ".[dev]"` from this checkout.
 
 Before opening a pull request, run focused local tests for the changed paths
-and `python -m pyright` for code changes. Exact-SHA CI supplies full
-deterministic coverage for code.
+and `python -m pyright` for code changes. Run the full local suite when
+investigating a broader regression. Hosted CI supplies full deterministic
+coverage and Pyright evidence for release preparation.
 
-Code and requirements registry changes run the full deterministic suite, the
-reviewed platform-sensitive inventory and the serial latency checks on Windows
-with Python 3.14. Python 3.15 has an installed-package smoke check. Prose-only
-pull requests run the Windows documentation tests. CI discovers their pytest
+Code and requirements registry changes run the full deterministic Windows
+suite on Python 3.14 and 3.15, with the reviewed platform-sensitive inventory
+and serial latency checks on 3.14. Prose-only pull requests and main pushes
+whose preceding main push passed `ci-pass` run the Windows documentation tests,
+a Python 3.15 installed-package smoke check and the pytest compatibility checks.
+Other prose-only main pushes run the full checks. CI discovers the documentation pytest
 files with `python -m tools.ci_platform doc-tests` by scanning for Markdown
 references or references to the repository docs directory. Changes under
 `docs/model-profiles/` and to `docs/lessons.md` run the full suite.
@@ -190,12 +193,16 @@ hotfix is needed.
    Also require one independent review at PR time for release tooling, safety or
    data-loss paths. Resolve open SAFETY findings before merge. Independent review happens only at PR time.
    Docs-only work stops at merge. Skip the version bump, release and PyPI upload.
-2. **Prepare the cut.** Update `peerhub/_version.py`, `docs/STATUS.md`, the
-   version pin in `tests/communication/package/test_release_notes.py`, and the
-   release section of `CHANGELOG.md`. Merge the release PR.
-3. **Verify the release.** From clean, merged `main`, run
-   `python -m tools.release_flow run --version X.Y.Z`. It waits for green
-   exact-SHA main CI, checks the CLI snapshot (a passing
+   The `main-ci-pass` ruleset requires `ci-pass` and permits merges from
+   branches behind main as of 2026-12-05. Main push CI checks each integration
+   tree and can verify coverage from a same-tree PR run. A failed or pending
+   main push blocks release.
+2. **Prepare the cut.** From clean `main`, run
+   `python -m tools.release_flow run --version X.Y.Z`. It sets the package
+   version and STATUS heading and folds Unreleased in a protected release PR
+   when preparation is needed. The release-notes tests read the package version.
+3. **Verify the release.** The command waits for green exact-SHA main CI,
+   checks the CLI snapshot (a passing
    `python -m tools.cli_snapshot --check`), and stages the draft for a hosted
    dry run. Rerun the same command after interruptions.
 4. **Publish.** Add `--publish` to authorize publication by release ID and wait
