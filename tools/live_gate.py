@@ -43,6 +43,7 @@ class AllProviderQuotasExhausted(ValueError):
 
 
 def _latest_quota_rows(rows: list[dict[str, Any]], peer: str) -> dict[str | None, dict[str, Any]]:
+    from peerhub.core.peer_kinds import CLI_PEER_ALIASES
     from peerhub.extensions.observation_model import instant_us
 
     def order(row: dict[str, Any]) -> tuple[int, int]:
@@ -52,7 +53,8 @@ def _latest_quota_rows(rows: list[dict[str, Any]], peer: str) -> dict[str | None
             raise ValueError("quota row lacks capture ordering information")
         return instant_us(captured), seq
 
-    candidates = [row for row in rows if row.get("subject_ref") == peer and row.get("kind") == "quota"]
+    subjects = {peer, CLI_PEER_ALIASES.get(peer, peer)}
+    candidates = [row for row in rows if row.get("subject_ref") in subjects and row.get("kind") == "quota"]
     try:
         candidates.sort(key=order, reverse=True)
     except (ValueError, OverflowError):
@@ -81,7 +83,9 @@ def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
         for name in sorted(expected):
             ref = f"quota:{peer}:{name}"
             row = latest.get(ref)
-            if row is None:
+            # A newer alias observation can invalidate quota for the built-in peer.
+            # Only observations for the exact account used by G3 can authorize a deferral.
+            if row is None or row.get("subject_ref") != peer:
                 break
             try:
                 age = quota_number(row.get("age_seconds"))

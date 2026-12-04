@@ -142,12 +142,16 @@ ship, split or defer decision for each.
      candidate's quota collector. G3 defers every live node that spends the
      exhausted provider's quota, including its runtime canary, quota probe,
      and public ask parameter.
-     Slow and e2e deselections inherit the runtime snapshot. Observations must
-     remain fresh at the runtime `g3.xml` stamp, before any
-     exhausted pool resets. At least one provider canary and every other
+     Slow and e2e deselections inherit the runtime snapshot. Publish uses the
+     runtime report stamp to judge quota freshness and applies the candidate's
+     quota TTL from each observation time, before any exhausted pool resets.
+     Deferral verification requires all three reports. Start a fresh G3 run
+     after an incomplete run with deferrals. At least one provider canary and every other
      live test must pass. Run, resume, and publish verify the exact remaining
      node IDs in each stage. The head-bound `g3.xml` records every mapped pool,
      and publish recomputes the pool set from the candidate.
+     Update `G3_NODES` when a live node ID changes. A package test compares the
+     table with pytest collection for each G3 stage.
      SHA-256 checks snapshot integrity and does not authenticate its origin.
      Rerun each named deferred case after the reset printed by the flow.
      Record the trusted CI workflow, run and attempt and the source and live

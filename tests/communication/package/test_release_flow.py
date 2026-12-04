@@ -129,8 +129,11 @@ def test_g3_isolation_ignores_deferred_record(monkeypatch, custom_dir):
     assert "canary" in providers["cx"]
 
 
-@pytest.mark.parametrize("new_pools", [("G-7D",), ("A-7D",), ("G-7D", "3P-7D")])
-def test_g3_uses_latest_complete_store_capture(monkeypatch, new_pools):
+@pytest.mark.parametrize(("new_peer", "new_pools", "remaining"), [
+    ("ag", ("G-7D",), 0), ("ag", ("A-7D",), 0), ("ag", ("G-7D", "3P-7D"), 0),
+    ("agy", ("G-7D",), 0), ("agy", ("G-7D", "3P-7D"), 0.2),
+])
+def test_g3_uses_latest_complete_store_capture(monkeypatch, new_peer, new_pools, remaining):
     from peerhub.cli import store_select
     from peerhub.extensions import diag_quota, observation, quota_capture
     from peerhub.extensions.diag import ReadonlyDiag
@@ -145,12 +148,13 @@ def test_g3_uses_latest_complete_store_capture(monkeypatch, new_pools):
 
     pools = ("G-7D", "3P-7D")
     pending = pools
+    left = 0
 
     def poll(**_):
         # Two separate captures in the same second must stay separate.
         at = int(NOW.timestamp()) - 60
         return [SimpleNamespace(evidence=SimpleNamespace(
-            state=EvidenceState.MEASURED, value=SimpleNamespace(quota_pool_scope=pool, remaining_fraction=0,
+            state=EvidenceState.MEASURED, value=SimpleNamespace(quota_pool_scope=pool, remaining_fraction=left,
                                                     window_started_at=at - 100, resets_at=at + 900),
             evidence_ref="probe:ag:usage", source_tag="agy_cli_usage", observed_at=at, captured_at=at),
             extra={}) for pool in pending]
@@ -180,15 +184,16 @@ def test_g3_uses_latest_complete_store_capture(monkeypatch, new_pools):
             ":memory:", connection_factory=connect).render(["resource_pools", "observations"], NOW.timestamp()))
         monkeypatch.setattr(live_gate, "candidate_quota_pools", lambda _: {"ag": set(pools)})
 
-        def refresh():
-            return quota_capture.refresh_quota(__file__, ["ag"], pollers={"ag": poll}, version_checker=lambda _: None)
+        def refresh(peer):
+            return quota_capture.refresh_quota(__file__, [peer], pollers={"ag": poll}, version_checker=lambda _: None)
 
-        first = refresh()
+        first = refresh("ag")
         assert live_gate.read_live_quota(live_gate.ROOT, SHA) is not None
         pending = new_pools
-        second = refresh()
+        left = remaining
+        second = refresh(new_peer)
         latest = live_gate.read_live_quota(live_gate.ROOT, SHA)
-        assert (latest is not None) is (pending == pools)
+        assert (latest is not None) is (new_peer == "ag" and pending == pools)
         first_ids, second_ids = [
             {row["payload"]["quota_capture_id"] for row in report["observations"]} for report in (first, second)
         ]
@@ -310,7 +315,10 @@ def test_release_live_quota_snapshot_verification(monkeypatch):
     monkeypatch.setattr(Path, "is_file", lambda path: path == report)
     policy = release_flow.ROOT / RELEASE_POLICY_REL
     monkeypatch.setattr(release_evidence, "_now", lambda: NOW)
-    assert release_evidence.source_binding_errors([report], SHA, policy) == []
+    assert release_evidence.source_binding_errors([report], SHA, policy) == [
+        "g3-e2e.xml: missing stage report for quota deferral",
+        "g3-slow.xml: missing stage report for quota deferral",
+    ]
     with pytest.raises(ValueError, match="different HEAD"):
         release_evidence.live_quota_waivers(report, OTHER_SHA)
     cx = stamped.findall("testcase")[1]
@@ -430,6 +438,18 @@ def test_g3_documents_which_nodes_and_capture_are_deferred():
         assert "live node that spends the exhausted provider's quota" in " ".join(document.split())
     for document in (workflow, requirements):
         assert "Slow and e2e deselections inherit the runtime snapshot." in " ".join(document.split())
+    assert "Publish uses the runtime report stamp to judge quota freshness" in " ".join(workflow.split())
+
+
+@pytest.mark.parametrize(("stage", "_label", "report"), live_gate.STAGES)
+def test_g3_node_inventory_matches_pytest_collection(stage, _label, report):
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-o", "addopts=",
+         "-m", live_gate.STAGE_SELECTIONS[stage], "tests/communication/live"],
+        cwd=release_flow.ROOT, capture_output=True, text=True, check=True,
+    )
+    nodes = {line for line in collected.stdout.splitlines() if line.startswith("tests/communication/live/")}
+    assert nodes == release_evidence.g3_case_nodes(report, set(), selected=True)
 
 
 @pytest.fixture
@@ -487,13 +507,21 @@ def test_release_live_quota_cli_requires_checkpoint(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("entrypoint", ["resume", "publish"])
-@pytest.mark.parametrize("mode", ["full", "deferred", "stripped"])
+@pytest.mark.parametrize("mode", ["full", "deferred", "stripped", "ttl_measured", "ttl_disabled", "inside_ttl"])
 def test_g3_rejects_stripped_quota_waiver(monkeypatch, quota_artifacts, entrypoint, mode):
+    from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+
     bundle, files, junit = quota_artifacts
     reports = bundle / "junit"
     g3 = set(release_flow.JUNIT_NAMES)
     deferred = {"ag"} if mode != "full" else set()
-    snapshot = candidate_quota_snapshot() if deferred else None
+    snapshot = candidate_quota_snapshot(disabled=mode == "ttl_disabled") if deferred else None
+    if mode in ("ttl_measured", "ttl_disabled", "inside_ttl"):
+        age = QUOTA_TTL_SECONDS - int(mode == "inside_ttl")
+        snapshot["peers"]["ag"][0]["observed_at"] = NOW.timestamp() - age
+        snapshot["peers"]["ag"][0]["expires_at"] = NOW.timestamp() + 3600
+    error = ("exact stage node IDs" if mode == "stripped" else "candidate quota TTL"
+             if mode.startswith("ttl_") else None)
     for name in g3:
         path = reports / name
         junit(path, release_evidence.g3_case_nodes(name, deferred, selected=True))
@@ -517,8 +545,8 @@ def test_g3_rejects_stripped_quota_waiver(monkeypatch, quota_artifacts, entrypoi
         checkpoint = bundle / "checkpoint.json"
         hashes = g3_hashes | {JSON_NAME: live_gate.file_digest(evidence)}
         live_gate.write_checkpoint(checkpoint, SHA, hashes)
-        if mode == "stripped":
-            with pytest.raises(ValueError, match="exact stage node IDs"):
+        if error:
+            with pytest.raises(ValueError, match=error):
                 live_gate.checkpoint_evidence(checkpoint, reports, bundle, SHA, VERSION, policy)
         else:
             assert live_gate.checkpoint_evidence(checkpoint, reports, bundle, SHA, VERSION, policy) == hashes
@@ -551,8 +579,8 @@ def test_g3_rejects_stripped_quota_waiver(monkeypatch, quota_artifacts, entrypoi
         monkeypatch.setattr(release_evidence, "source_version", lambda: VERSION)
         monkeypatch.setattr(release_evidence, "decode_receipt", json.loads)
         errors = release_evidence.verify_publish_bundle(bundle, commit=SHA, verified_receipt=receipt_path)
-        if mode == "stripped":
-            assert any("g3.xml" in error and "exact stage node IDs" in error for error in errors)
+        if error:
+            assert any("g3.xml" in message and error in message for message in errors), errors
         else:
             assert errors == []
 
@@ -616,15 +644,23 @@ def test_release_live_quota_stage_wiring_and_resume(monkeypatch, quota_artifacts
     assert calls[0][1][pos + 1].endswith("::test_live_ag_001_agy_discovery_and_minimal_canary")
     assert any(arg.endswith("persists_measured_evidence[ag]") for arg in calls[1][1])
     assert json.loads(files[evidence])["providers"] == {"ag": {"discovery": {}}, "cx": {"canary": {"current": True}}}
-    report = files[out / "g3.xml"]
     assert release_evidence.live_quota_waivers(out / "g3.xml", SHA) == {"LIVE-AG-001"}
     args.resume = True
-    monkeypatch.setattr(live_gate, "read_live_quota", lambda *_: pytest.fail("reread quota for checkpointed G3"))
+    calls.clear()
+    with pytest.raises(ValueError, match="missing stage report for quota deferral"):
+        live_gate.run_stages(args, SHA)
+    assert calls == []
+    args.resume = False
     failed_slow = False
+    assert live_gate.run_stages(args, SHA) == 0
+    assert [name for name, _ in calls] == list(release_flow.JUNIT_NAMES)
+    assert all("--deselect" in cmd for _, cmd in calls)
+    args.resume = True
+    report = files[out / "g3.xml"]
+    monkeypatch.setattr(live_gate, "read_live_quota", lambda *_: pytest.fail("reread quota for checkpointed G3"))
     calls.clear()
     assert live_gate.run_stages(args, SHA) == 0
-    assert [name for name, _ in calls] == ["g3-slow.xml", "g3-e2e.xml"]
-    assert all("--deselect" in cmd for _, cmd in calls)
+    assert calls == []
     assert "retains quota deferral for" in capsys.readouterr().out
     assert files[out / "g3.xml"] == report
 

@@ -290,6 +290,8 @@ def _bound_props(path: Path) -> dict[str, str] | None:
 
 
 def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict | None:
+    from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+
     props = _bound_props(path) or {}
     if not QUOTA_PROPERTIES.intersection(props):
         return None
@@ -333,8 +335,11 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
             if not isinstance(capture_id, str) or not re.fullmatch(r"[0-9a-f]{32}", capture_id):
                 raise ValueError("live quota snapshot is missing a quota capture ID")
             captures.add(capture_id)
-            if not quota_number(pool.get("observed_at")) <= read_at <= stamped_at < quota_number(pool.get("expires_at")):
+            observed_at = quota_number(pool.get("observed_at"))
+            if not observed_at <= read_at <= stamped_at < quota_number(pool.get("expires_at")):
                 raise ValueError("live quota snapshot needs fresh observations at the report stamp")
+            if stamped_at - observed_at >= QUOTA_TTL_SECONDS:
+                raise ValueError("live quota observation exceeds the candidate quota TTL at the report stamp")
             if pool.get("state") == "disabled":
                 if (pool.get("remaining_fraction") is not None or pool.get("resets_at") is not None
                         or pool.get("provider_disabled") is not True):
@@ -428,7 +433,7 @@ def source_binding_errors(paths: list[Path], commit: str, policy: Path | None, *
         return errors
     runtime = next((path for path in paths if path.name == "g3.xml"), None)
     record = live_quota_record(runtime, commit, repo_root) if runtime is not None else None
-    return quota_stage_errors(paths, set(record["peers"]) if record else set())
+    return quota_stage_errors(paths, set(record["peers"]) if record else set(), require_all=record is not None)
 
 
 def junit_passed(path: Path, *, allow_skips: bool = False,
