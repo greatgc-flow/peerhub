@@ -13,7 +13,8 @@ ALLOWED: dict[str, set[str]] = {
     "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
             "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
-    "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
+    "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job",
+                 "instruction_evidence"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
     "bridge": {"bridge_claims", "bridge_delivery", "bridge_schema", "bridge_sessions", "catchup"},
@@ -58,6 +59,7 @@ ALLOWED: dict[str, set[str]] = {
     "quota_types": {"observation_model"},
     # M1 Diag
     "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},
+    "diag_instructions": {"accounts", "adapters", "instruction_evidence", "quota_probes"},
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "delivery_reads", "diag", "liveness"},
     "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
@@ -143,6 +145,8 @@ def test_cli_adapter_layers_import_only_their_dependencies():
     actual = edges(ROOT / "adapters", "peerhub.extensions.adapters")
     allowed = {
         "ag_transport": {"common", "process"},
+        "cc": {"cc_instructions", "common", "event_parser", "process", "telemetry"},
+        "cc_instructions": {"cc_instruction_hook", "common"},
         "cli_runtime": {"ag", "ag_transport", "cc", "common", "event_parser", "live_output", "process",
                         "profiles", "registry", "sanitize", "telemetry"},
         "event_parser": {"common", "process", "telemetry"},  # the provider decoder hook is a ProviderSpec method (R-adapter-boundary)
@@ -160,7 +164,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
-          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health", "quota_refusal"}
+          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}
     families = (
         {"a2a", "a2a_http", "a2a_journal"},

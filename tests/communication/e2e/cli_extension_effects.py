@@ -195,6 +195,44 @@ def diag_json(e):
     assert not e.run(db, "diag")[1].lstrip().startswith("{")
 
 
+def diag_instruction_effect(e, option):
+    from peerhub.extensions import accounts, diag_instructions as diag
+
+    db = e.fresh(False)
+    workspace = e.tmp.resolve()
+    args = ["diag", "--instructions"]
+    if option == "--workspace":
+        args += [option, str(workspace)]
+    provider = {"--cc-account": "cc", "--cx-account": "cx"}.get(option)
+    if provider is not None:
+        args += [option, "fixture-slot"]
+    roots = {"cc": "CLAUDE_CONFIG_DIR", "cx": "CODEX_HOME"}
+    ambient = {var: str(workspace / f"ambient-{peer}") for peer, var in roots.items()}
+    bound_root = workspace / "bound"
+
+    def evidence(peer, env):
+        path = Path(env[roots[peer]]) / "instructions.md"
+        return diag.Evidence(peer, "fixture", "exact", "complete", files=(diag.Source(path),))
+
+    with (patch.dict(os.environ, ambient),
+          patch.object(accounts, "get_binding", return_value=SimpleNamespace(provider=provider)) as lookup,
+          patch.object(accounts, "validate_launch", return_value=SimpleNamespace(root_realpath=bound_root)),
+          patch.object(diag, "_collect_cc_evidence", side_effect=lambda cwd, env: evidence("cc", env)),
+          patch.object(diag, "real_command", return_value=["fake-codex"]),
+          patch.object(diag, "cached_cx", side_effect=lambda command, settings, cwd, root, home, env: evidence("cx", env)),
+          patch.object(diag, "collect_ag", return_value=diag.Evidence("ag", diag.AG_METHOD, "unverified", "complete"))):
+        if option == "--instructions":
+            assert e.j(db, "diag", code=5)["status"] == "UNAVAILABLE"
+        report = e.j(db, *args)["instruction_files"]
+    assert report["cwd"] == str(workspace if option == "--workspace" else Path.cwd())
+    if provider is not None:
+        lookup.assert_called_once_with(str(db.resolve()), "fixture-slot")
+    paths = {row["peer"]: row["files"][0]["path"] for row in report["peers"] if row["files"]}
+    for peer, var in roots.items():
+        expected = bound_root if peer == provider else Path(ambient[var])
+        assert paths[peer] == str(expected / "instructions.md")
+
+
 def seed_running_caller(db):
     import time
     from contextlib import closing
@@ -915,6 +953,8 @@ EFFECT["ask --role-file"] = ask_role_file_effect
 EFFECT["batch run --receipt-only"] = batch_receipt_only_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
+for _option in ("--instructions", "--workspace", "--cc-account", "--cx-account"):
+    EFFECT[f"diag {_option}"] = lambda e, option=_option: diag_instruction_effect(e, option)
 EFFECT["diag --pick"] = diag_pick_effect
 EFFECT["diag --brief"] = diag_brief_effect
 EFFECT.update({f"diag {option}": (lambda e, option=option: diag_plan_filter_effect(e, option))

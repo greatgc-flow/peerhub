@@ -1,9 +1,11 @@
 """Claude Code CLI arguments and terminal output."""
 from __future__ import annotations
 
-from typing import Any, cast
+from pathlib import Path
+from typing import Any, Mapping, cast
 
-from peerhub.extensions.adapters.common import ProviderSpec, json_lines
+from peerhub.extensions.adapters.cc_instructions import prepare_capture
+from peerhub.extensions.adapters.common import InstructionCapture, ProviderSpec, json_lines
 from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.telemetry import cc_main_event
@@ -53,6 +55,11 @@ class CcSpec(ProviderSpec):
     ping_option_names = frozenset({"no_chrome"})
 
     background_cause = BACKGROUND_CAUSE
+
+    def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
+                                    options: frozenset[str], add_dirs: tuple[str, ...],
+                                    *, resumed: bool) -> InstructionCapture | None:
+        return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed)
 
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
