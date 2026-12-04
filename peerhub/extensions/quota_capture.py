@@ -427,6 +427,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
 
     for peer, kind, readings in targets:
         _check_cancelled(cancellation)
+        capture_id = uuid.uuid4().hex
         try:
             if isinstance(readings, Exception):
                 raise readings
@@ -448,7 +449,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                     if isinstance(raw_pools, list):
                         ag_unknown_pools.extend(str(p) for p in cast(list[object], raw_pools))
         except Exception as exc:
-            details = {"condition": "probe_failed", "error_type": type(exc).__name__}
+            details = {"condition": "probe_failed", "error_type": type(exc).__name__, "quota_capture_id": capture_id}
             if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
                 if busy:
                     report_load_delay(peer, details)
@@ -474,7 +475,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
             evidence = reading.evidence
             state = EvidenceState(evidence.state.value)
             measurement = evidence.value
-            payload: dict[str, Any] = {"evidence_ref": str(evidence.evidence_ref)}
+            payload: dict[str, Any] = {"evidence_ref": str(evidence.evidence_ref), "quota_capture_id": capture_id}
             pool_ref = None
             if measurement is not None and state == EvidenceState.MEASURED:
                 pool_ref = f"quota:{kind}:{measurement.quota_pool_scope}"
@@ -502,7 +503,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                     warnings.append(f"{peer}: {extra_data.get('reason', 'probe_warning')}: {extra_data['warning']}")
             pending_obs.append((
                 peer, pool_ref, evidence.source_tag, state, payload,
-                epoch_to_iso(evidence.observed_at or evidence.captured_at),
+                epoch_to_iso(evidence.captured_at if evidence.observed_at is None else evidence.observed_at),
                 epoch_to_iso(evidence.captured_at), "quota",
             ))
 

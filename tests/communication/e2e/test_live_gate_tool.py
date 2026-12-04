@@ -6,6 +6,7 @@ from pathlib import Path
 from shutil import rmtree
 from tempfile import gettempdir
 from uuid import uuid4
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -190,7 +191,11 @@ def test_checkpoint_reuses_only_verified_completed_live_stages(monkeypatch, caps
             if junit.name == fail_at:
                 junit.write_text('<testsuite><testcase name="failed"><failure/></testcase></testsuite>', encoding="utf-8")
                 return 1
-            junit.write_text('<testsuite><testcase name="passed"/></testsuite>', encoding="utf-8")
+            suite = ET.Element("testsuite")
+            for node in sorted(release_evidence.g3_case_nodes(junit.name, set(), selected=True)):
+                module, name = node.split("::")
+                ET.SubElement(suite, "testcase", classname=module.removesuffix(".py").replace("/", "."), name=name)
+            ET.ElementTree(suite).write(junit, encoding="utf-8")
             if junit.name == "g3.xml":
                 evidence.write_text('{"providers": {}}\n', encoding="utf-8")
             return 0

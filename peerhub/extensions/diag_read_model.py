@@ -482,11 +482,14 @@ def _plan_pool_facts(own: list[_PlanWindow], out: list[dict[str, object]],
                    family=FAMILIES.get(family, "?"), parent=parent)
 
 
-def plan_observations(report: DiagnosticReport) -> list[Obj]:
+def plan_observations(report: DiagnosticReport, *, current_only: bool = False) -> list[Obj]:
     data = section_data(report, "observations")
+    items = object_items(data.get("items"))
+    if current_only:
+        # Release decisions need explicit latest readings, including explicit ABSENT rows.
+        return [item for item in items if item.get("kind") == "quota"]
     # #504: a pool whose newest probe could not tell keeps its last conclusive reading as a candidate.
-    items = object_items(data.get("items")) + object_items(data.get("conclusive_priors"))
-    return quota_observations(items)
+    return quota_observations(items + object_items(data.get("conclusive_priors")))
 
 
 def _plan_gate_windows(own: list[_PlanWindow], consumers: Mapping[str, list[str]],
@@ -564,11 +567,12 @@ def _plan_advice(window: _PlanWindow, parent: QuotaRow | None, facts: PoolHealth
 
 
 def plan_pools(report: DiagnosticReport, *,
-                profiles_by_pool: Mapping[str, list[str]] | None = None) -> list[_PlanPool]:
+                profiles_by_pool: Mapping[str, list[str]] | None = None,
+                current_only: bool = False) -> list[_PlanPool]:
     from peerhub.extensions.observation_model import DISABLED_REASON
     from peerhub.extensions.pool_health import pool_health
 
-    items = plan_observations(report)
+    items = plan_observations(report, current_only=current_only)
     pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
     rows = _select_quota_rows(items, pools)
     consumers = _quota_consumers(rows, items, profiles_by_pool)

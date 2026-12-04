@@ -27,10 +27,12 @@ import psutil
 from filelock import FileLock
 
 from tools.ci_platform import verify_required_cases, version_changed
-from tools.live_gate import EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest
+from tools.live_gate import (
+    EVIDENCE_DIR, ROOT, STAGES, checkpoint_evidence, evidence_json_name, file_digest, quota_notice,
+)
 from tools import release_ci, release_classify, release_receipt
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
-from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, source_binding_errors, source_version
+from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, live_quota_record, source_binding_errors, source_version
 from tools.release_notes import release_notes
 
 JUNIT_NAMES = tuple(name for _, _, name in STAGES)
@@ -180,7 +182,7 @@ class State:
 
 class ReleaseFlow:
     def __init__(self, version: str, root: Path, runner: Runner, sleep: Callable[[float], None],
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, *, owner_ack_ag_exhausted: bool = False) -> None:
         self.version = version
         self.tag = f"v{version}"
         self.root = root
@@ -196,6 +198,7 @@ class ReleaseFlow:
         self.run = runner
         self.sleep = sleep
         self.clock = clock
+        self.owner_ack_ag_exhausted = owner_ack_ag_exhausted
         self.keep_lock = False
         self.live_process: LiveProcess | None = None  # registered the moment the gate is launched
         self.repo: str
@@ -1003,6 +1006,8 @@ class ReleaseFlow:
             signal.signal(signal.SIGINT, interrupt)
         try:
             args = [sys.executable, "-m", "tools.live_gate", "--yes", "--checkpoint", str(self.live_checkpoint)]
+            if self.owner_ack_ag_exhausted:
+                args.append("--owner-ack-ag-exhausted")
             if self.sharded():
                 args += ["--out", str(self.evidence_dir)]
             if resume:
@@ -1059,9 +1064,11 @@ class ReleaseFlow:
             raise FlowError(f"live gate exited {returncode}; see {self.live_log}")
         self.check_checkout()
         evidence = checkpoint_evidence(self.live_checkpoint, self.evidence_dir, self.live_json_dir,
-                                       self.head, self.version, self.root / RELEASE_POLICY_REL)
+                                       self.head, self.version, self.root / RELEASE_POLICY_REL, repo_root=self.root)
         if not set(JUNIT_NAMES) <= evidence.keys():
             raise FlowError("live gate did not complete all three stages")
+        if record := live_quota_record(self.evidence_dir / "g3.xml", self.head, self.root):
+            quota_notice(record)
         if self.evidence_dir != self.live_json_dir:
             for name in evidence:
                 if evidence_json_name(name, self.version):
@@ -1082,7 +1089,7 @@ class ReleaseFlow:
             if (actual := self.digest(name)) != hashes[name]:
                 raise FlowError(f"SHA-256 mismatch for {name}: expected {hashes[name]}, got {actual}")
         if errors := source_binding_errors([self.evidence_dir / name for name in JUNIT_NAMES],
-                                           self.head, self.root / RELEASE_POLICY_REL):
+                                           self.head, self.root / RELEASE_POLICY_REL, repo_root=self.root):
             raise FlowError("\n".join(errors))
         return names
 
@@ -1103,7 +1110,7 @@ class ReleaseFlow:
             raise FlowError(f"state has invalid live gate status or evidence: {state.live_status!r}")
         elif self.live_checkpoint.exists():
             checkpoint_evidence(self.live_checkpoint, self.evidence_dir, self.live_json_dir,
-                                self.head, self.version, self.root / RELEASE_POLICY_REL)
+                                self.head, self.version, self.root / RELEASE_POLICY_REL, repo_root=self.root)
         return state
 
     def validate(self, state: State, ci_first: bool, *, resume: bool = False) -> int:
@@ -1582,6 +1589,8 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     common.add_argument("--version", required=True, metavar="X.Y.Z")
     command = commands.add_parser("run", parents=[common])
     command.add_argument("--dry-run", action="store_true", help="print the plan without executing it")
+    command.add_argument("--owner-ack-ag-exhausted", action="store_true",
+                         help="attest that the ag quota capture applies to the exhausted ag login used by G3")
     command.add_argument("--ci-run-id", type=int, help="use an exact-HEAD main CI run, such as a recovery dispatch")
     mode = command.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse recorded CI and evidence and repair partial draft uploads")
@@ -1624,7 +1633,8 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
               "Use publish --dispatch-dry-run to start the hosted dry run.")
         print("6. After the hosted dry run and exact-SHA main push are green, use publish to flip the draft once by ID.")
         return 0
-    flow = ReleaseFlow(args.version, root, runner, sleep, clock)
+    flow = ReleaseFlow(args.version, root, runner, sleep, clock,
+                       owner_ack_ag_exhausted=args.command == "run" and args.owner_ack_ag_exhausted)
     try:
         with flow.lock():
             if args.command == "freeze":

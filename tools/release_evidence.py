@@ -1,9 +1,8 @@
 """M1/M2/M3 release evidence bundle (REL-007): commit/version, deterministic suite result, live canaries, package hashes and a
 requirement coverage summary, with SHA-256 checksums over every bundle file.
 
-Fail closed: `release_ready` is true only if EVERY catalog test on a blocking gate (any priority; everything but G6) has a PASSED
-result (failed/error/missing/skipped all block; a skip alone is never a pass).
-EVERY requirement is covered, all live canaries passed, at least one package exists, and every package version equals the source version.
+Fail closed: every blocking catalog test must pass, with a candidate-bound quota exception for an exhausted provider's G3 canary.
+Every requirement must be covered, at least one package must exist, and every package version must equal the source version.
 Soak (G6) is non-blocking and does not affect readiness.
 
 Usage: python -m tools.release_evidence --junit J.xml [--junit ...] --dist DIR --out OUTDIR [--commit SHA]   (exit 1 if not ready)
@@ -13,13 +12,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
 import sys
+import tomllib
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from tools.release_ci import CELLS, REPORT_NAMES, REQUIRED_RELEASE_ASSETS, matrix_junit_paths
 from tools.release_receipt import RECEIPT_NAME, decode_receipt
@@ -42,6 +44,98 @@ G4_MATRIX_PREFIX = "g4-matrix-"
 G4_MATRIX_MODULE = "tests.communication.package.test_rel_matrix"
 G4_MATRIX_SMOKES = ("test_rel_010_python_matrix_cell", "test_rel_011_os_matrix_cell_path_and_newline_smoke")
 REQUIRED_BINDING = ("source_revision", "stamped_at", "id", "gate")
+PROVIDER_CANARIES = {
+    "ag": ("LIVE-AG-001", "test_live_ag_001_agy_discovery_and_minimal_canary"),
+    "cc": ("LIVE-CC-001", "test_live_cc_001_claude_discovery_and_minimal_canary"),
+    "cx": ("LIVE-CX-001", "test_live_cx_001_codex_discovery_and_minimal_canary"),
+}
+QUOTA_PROPERTIES = {"live_quota_snapshot", "live_quota_sha256"}
+# The ag probe emits this source on measured or disabled pools only after a successful /usage exit.
+G3_QUOTA_SOURCE = "agy_cli_usage"
+LIVE_TEST_DIR = "tests/communication/live"
+G3_NODES = {
+    "g3.xml": (
+        "test_live_canary.py",
+        {**{case: peer for peer, (_, case) in PROVIDER_CANARIES.items()},
+         "test_live_004_capability_mismatch_is_reported_never_synthesized": None,
+         "test_live_005_observed_cli_version_is_timestamped_evidence": None,
+         "test_live_006_isolated_workspace_and_no_project_mutation": None},
+    ),
+    "g3-slow.xml": (
+        "test_quota_canary.py",
+        {f"test_live_007_provider_quota_live_persists_measured_evidence[{peer}]": peer for peer in PROVIDER_CANARIES},
+    ),
+    "g3-e2e.xml": (
+        "test_cli_canary.py",
+        {f"test_live_008_public_ask_live_returns_a_durable_response[{peer}]": peer for peer in PROVIDER_CANARIES},
+    ),
+}
+
+
+def candidate_quota_pools(repo_root: Path) -> dict[str, set[str]]:
+    """Resolve the release checkout's pinned profiles and model registry without owner overlays."""
+    # Hosted G5 runs with the standard library. Only the candidate's pinned layer is eligible here.
+    path = repo_root / "peerhub/config_data/model-defaults.toml"
+    layer = tomllib.loads(path.read_text(encoding="utf-8"))
+    profiles, registry = layer.get("profiles"), layer.get("exact_model_pools", {})
+    if layer.get("schema_version", 1) != 1 or not isinstance(profiles, dict) or not isinstance(registry, dict):
+        raise ValueError("invalid candidate quota profile tables")
+    mapped: dict[str, set[str]] = {}
+    incomplete: set[str] = set()
+    for name, entry in profiles.items():
+        peer = name.partition(".")[0]
+        if peer != "ag":
+            continue
+        if not isinstance(entry, dict):
+            raise ValueError("invalid candidate profile entry")
+        alias = entry.get("alias_of")
+        if alias is not None:
+            target = profiles.get(alias) if isinstance(alias, str) and alias.startswith(f"{peer}.") else None
+            if not isinstance(target, dict) or target.get("alias_of") is not None:
+                incomplete.add(peer)
+                continue
+            entry = target | entry
+        model = entry.get("model")
+        if entry.get("selection_mode") != "pinned" or not isinstance(model, str) or not model:
+            incomplete.add(peer)
+            continue
+        exact = registry.get(model)
+        refs = exact["pools"] if isinstance(exact, dict) and "pools" in exact else entry.get("pools")
+        if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) for ref in refs):
+            incomplete.add(peer)
+            continue
+        labels = {ref.removeprefix(f"quota:{peer}:") for ref in refs}
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", label) for label in labels):
+            incomplete.add(peer)
+            continue
+        mapped.setdefault(peer, set()).update(labels)
+    return {peer: pools for peer, pools in mapped.items() if peer not in incomplete}
+
+
+def g3_case_nodes(report: str, deferred: set[str], *, selected: bool) -> set[str]:
+    module, cases = G3_NODES[report]
+    return {f"{LIVE_TEST_DIR}/{module}::{name}" for name, peer in cases.items()
+            if (peer not in deferred) == selected}
+
+
+def g3_stage_error(path: Path, deferred: set[str]) -> str | None:
+    expected = g3_case_nodes(path.name, deferred, selected=True)
+    root = ET.parse(path).getroot()
+    cases = [f"{case.get('classname', '').replace('.', '/')}.py::{case.get('name', '')}"
+             for case in root.iter("testcase")]
+    missing, extra = sorted(expected - set(cases)), sorted(set(cases) - expected)
+    if missing or extra or len(cases) != len(set(cases)):
+        return (f"{path.name}: G3 requires exact stage node IDs "
+                f"(missing={missing}, unexpected={extra}, duplicates={len(cases) - len(set(cases))})")
+    if not junit_passed(path):
+        return f"{path.name}: all remaining live tests must pass"
+    return None
+
+
+def quota_number(value: object) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        raise ValueError("quota snapshot needs finite numeric readings and timestamps")
+    return float(value)
 
 
 def _sha(p: Path) -> str:
@@ -154,7 +248,7 @@ def _now() -> datetime:
 
 
 def stamp_junit(path: Path, *, commit: str, gate: str, repo_root: Path = ROOT, dist_dir: Path | None = None, policy_path: Path | None = None,
-                at: datetime | None = None) -> None:
+                at: datetime | None = None, quota_snapshot: dict[str, Any] | None = None) -> None:
     """Bind a JUnit file to the candidate inputs known where it was produced (<property name="candidate.*">) and record when."""
     if not re.fullmatch(r"G[0-9]", gate):
         raise ValueError(f"gate must look like G0..G9, not {gate!r}")
@@ -165,6 +259,9 @@ def stamp_junit(path: Path, *, commit: str, gate: str, repo_root: Path = ROOT, d
         props["package_sha256"] = ",".join(pkgs)
     fields = candidate_fields(commit=commit, package_sha256=pkgs)
     props["id"] = candidate_id(scoped_fields(fields, dist_dir is not None))
+    if quota_snapshot is not None:
+        snapshot = json.dumps(quota_snapshot, sort_keys=True, separators=(",", ":"))
+        props.update(live_quota_snapshot=snapshot, live_quota_sha256=hashlib.sha256(snapshot.encode()).hexdigest())
     tree = ET.parse(path)
     root = tree.getroot()
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
@@ -194,7 +291,105 @@ def _bound_props(path: Path) -> dict[str, str] | None:
     return seen[0]
 
 
-def assess_evidence(junit_paths: list[Path], cand: dict, ttl: int, skew: int, now: datetime) -> list[dict]:
+def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict | None:
+    from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+
+    props = _bound_props(path) or {}
+    if not QUOTA_PROPERTIES.intersection(props):
+        return None
+    snapshot = props.get("live_quota_snapshot", "")
+    if hashlib.sha256(snapshot.encode()).hexdigest() != props.get("live_quota_sha256"):
+        raise ValueError("live quota snapshot SHA-256 mismatch")
+    if path.name != "g3.xml":
+        raise ValueError("live quota snapshot belongs in g3.xml")
+    doc = json.loads(snapshot)
+    if not isinstance(doc, dict) or doc.get("head") != commit or props.get("source_revision") != commit:
+        raise ValueError("live quota snapshot is bound to a different HEAD")
+    peers = doc.get("peers")
+    if not isinstance(peers, dict) or peers.keys() != {"ag"}:
+        raise ValueError("live quota snapshot can defer only ag")
+    read_at = quota_number(doc.get("read_at"))
+    stamp = datetime.fromisoformat(props.get("stamped_at", ""))
+    if stamp.tzinfo is None:
+        raise ValueError("live quota snapshot needs a timezone-aware report stamp")
+    stamped_at = stamp.timestamp()
+    if read_at > stamped_at:
+        raise ValueError("live quota snapshot was read after the report was stamped")
+    mapped = doc.get("mapped_pools")
+    if not isinstance(mapped, dict) or mapped.keys() != peers.keys():
+        raise ValueError("live quota snapshot needs mapped pools for every deferred peer")
+    expected = candidate_quota_pools(repo_root)
+    for peer, pools in peers.items():
+        if not expected.get(peer) or mapped[peer] != sorted(expected[peer]):
+            raise ValueError("live quota snapshot differs from the candidate pool mapping")
+        if not isinstance(pools, list) or not pools:
+            raise ValueError("live quota snapshot needs a nonempty mapped pool list")
+        names: set[str] = set()
+        captures: set[str] = set()
+        exhausted = False
+        for pool in pools:
+            if not isinstance(pool, dict) or not isinstance(name := pool.get("pool"), str) or not name or name in names:
+                raise ValueError("live quota snapshot has invalid or duplicate pools")
+            names.add(name)
+            if pool.get("subject_ref") != peer or pool.get("resource_pool_ref") != f"quota:{peer}:{name}":
+                raise ValueError("live quota snapshot has a mismatched account or pool identity")
+            if pool.get("source") != G3_QUOTA_SOURCE:
+                raise ValueError("live quota snapshot needs observations from a successful ag /usage probe")
+            capture_id = pool.get("quota_capture_id")
+            if not isinstance(capture_id, str) or not re.fullmatch(r"[0-9a-f]{32}", capture_id):
+                raise ValueError("live quota snapshot is missing a quota capture ID")
+            captures.add(capture_id)
+            observed_at = quota_number(pool.get("source_observed_at"))
+            if not observed_at <= read_at <= stamped_at < quota_number(pool.get("expires_at")):
+                raise ValueError("live quota snapshot needs fresh observations at the report stamp")
+            if stamped_at - observed_at >= QUOTA_TTL_SECONDS:
+                raise ValueError("live quota observation exceeds the candidate quota TTL at the report stamp")
+            if pool.get("state") == "disabled":
+                if (pool.get("remaining_fraction") is not None or pool.get("resets_at") is not None
+                        or pool.get("provider_disabled") is not True):
+                    raise ValueError("live quota snapshot has quota or reset data for a disabled pool")
+                continue
+            if (pool.get("state") != "exhausted" or quota_number(pool.get("remaining_fraction")) != 0
+                    or stamped_at >= quota_number(pool.get("resets_at"))):
+                raise ValueError("live quota snapshot needs exhausted pools before reset at the report stamp")
+            exhausted = True
+        if len(captures) != 1:
+            raise ValueError("live quota snapshot needs one complete capture per deferred account")
+        if mapped[peer] != sorted(names) or not exhausted:
+            raise ValueError("live quota snapshot needs all mapped pools and at least one exhausted pool per deferred peer")
+        attestation = doc.get("owner_attestation")
+        if (not isinstance(attestation, dict) or attestation.get("owner_ack_ag_exhausted") is not True
+                or attestation.get("quota_capture_id") != next(iter(captures))):
+            raise ValueError("live quota snapshot needs owner attestation for the ag capture")
+        try:
+            attested_at = quota_number(attestation.get("attested_at"))
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("live quota owner attestation needs a finite timestamp") from exc
+        if not read_at <= attested_at <= stamped_at:
+            raise ValueError("live quota owner attestation timestamp must be between the quota read and report stamp")
+    if error := g3_stage_error(path, set(peers)):
+        raise ValueError(error)
+    return doc
+
+
+def live_quota_waivers(path: Path, commit: str, repo_root: Path = ROOT) -> set[str]:
+    record = live_quota_record(path, commit, repo_root)
+    return {PROVIDER_CANARIES[peer][0] for peer in record["peers"]} if record else set()
+
+
+def quota_stage_errors(paths: list[Path], deferred: set[str], *, require_all: bool = False) -> list[str]:
+    stages = [path for path in paths if path.name in G3_NODES]
+    names = {path.name for path in stages}
+    missing = G3_NODES.keys() - names
+    context = "quota deferral" if deferred else "G3"
+    errors = [f"{name}: missing stage report for {context}" for name in sorted(missing)] if require_all else []
+    if len(stages) != len(names):
+        errors.append(f"{context} requires one report per stage")
+    return errors + [error for path in stages if (error := g3_stage_error(path, deferred))]
+
+
+def assess_evidence(junit_paths: list[Path], cand: dict, ttl: int, skew: int, now: datetime,
+                    *, repo_root: Path = ROOT) -> list[dict]:
     """One verdict per JUnit file: accepted | stale | mismatched | unbound | missing, with the reason and scope (source|package).
     Only `accepted` is evidence. The expected id is recomputed here from the candidate inputs of THIS run."""
     out = []
@@ -234,15 +429,28 @@ def assess_evidence(junit_paths: list[Path], cand: dict, ttl: int, skew: int, no
             out.append({"file": p.name, "status": "future", "scope": scope,
                         "reason": f"stamped {int(-age)}s in the future, beyond max_clock_skew_seconds {skew}"})
             continue
+        if QUOTA_PROPERTIES.intersection(props):
+            try:
+                live_quota_record(p, cand["source_revision"], repo_root)
+            except (ValueError, OSError, OverflowError) as exc:
+                out.append({"file": p.name, "status": "mismatched", "scope": scope, "reason": str(exc)})
+                continue
         out.append({"file": p.name, "status": "accepted", "scope": scope, "reason": "current and bound to the candidate"})
     return out
 
 
-def source_binding_errors(paths: list[Path], commit: str, policy: Path | None) -> list[str]:
+def source_binding_errors(paths: list[Path], commit: str, policy: Path | None, *, repo_root: Path = ROOT,
+                          allow_g3_prefix: bool = False) -> list[str]:
     bindings = assess_evidence(paths, candidate_fields(commit=commit, package_sha256=[]),
-                               *load_release_policy(policy), _now())
-    return [f"{b['file']}: {b['status']} ({b['scope']}): {b['reason']}"
-            for b in bindings if b["status"] != "accepted" or b["scope"] != "source"]
+                               *load_release_policy(policy), _now(), repo_root=repo_root)
+    errors = [f"{b['file']}: {b['status']} ({b['scope']}): {b['reason']}"
+              for b in bindings if b["status"] != "accepted" or b["scope"] != "source"]
+    if errors:
+        return errors
+    runtime = next((path for path in paths if path.name == "g3.xml"), None)
+    record = live_quota_record(runtime, commit, repo_root) if runtime is not None else None
+    return quota_stage_errors(paths, set(record["peers"]) if record else set(),
+                              require_all=record is not None and not allow_g3_prefix)
 
 
 def junit_passed(path: Path, *, allow_skips: bool = False,
@@ -308,6 +516,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
     bindings: list[dict] = []
     holds: list[str] = []
     used_junit = [Path(p) for p in junit_paths]
+    deferred: set[str] = set()
     pol: dict = {}
     if candidate:
         pol_path = Path(policy_path) if policy_path else Path(repo_root) / POLICY_REL
@@ -315,11 +524,18 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         fields = candidate_fields(commit=commit, package_sha256=_package_shas(dist_dir))
         cid = candidate_id(fields)
         cand_block = {**fields, "candidate_id": cid}
-        bindings = assess_evidence(used_junit, fields, *load_release_policy(release_policy), now or _now())
+        bindings = assess_evidence(used_junit, fields, *load_release_policy(release_policy), now or _now(), repo_root=repo_root)
         action = str(pol.get("on_stale", "HOLD"))
         holds += [f"{action}: evidence {b['file']} is {b['status']}: {b['reason']}" for b in bindings if b["status"] != "accepted"]
         pkg_junit = [p for p, b in zip(used_junit, bindings) if b["status"] == "accepted" and b["scope"] == "package" and file_gate(p.name) == PACKAGE_GATE]
         live_junit = [p for p, b in zip(used_junit, bindings) if b["status"] == "accepted" and b["scope"] == "source" and file_gate(p.name) == "G3"]
+        deferred_peers: set[str] = set()
+        for report in live_junit:
+            if report.name == "g3.xml" and (record := live_quota_record(report, commit, repo_root)):
+                deferred_peers.update(record["peers"])
+        deferred = {PROVIDER_CANARIES[peer][0] for peer in deferred_peers}
+        if live_junit or workflow_ci_junit is not None:
+            holds.extend(f"HOLD: {error}" for error in quota_stage_errors(live_junit, deferred_peers, require_all=True))
         if workflow_ci_junit is not None:
             holds += [f"HOLD: {p.name} must be stamped at {scope} scope"
                       for p, b in zip(used_junit, bindings) if b["status"] == "accepted"
@@ -336,7 +552,6 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         outcomes.update(junit_outcomes(live_junit, live_ids))
         outcomes.update(junit_outcomes(pkg_junit, pkg_ids))
         holds.extend(f"HOLD: {error}" for error in _source_report_errors(ci_reports))
-        holds.extend(f"HOLD: {p.name} must contain passing tests" for p in live_junit if not junit_passed(p))
         holds.extend(f"HOLD: {p.name} must contain both passing G4 matrix smoke tests for its cell"
                      for p in pkg_junit if p.name.startswith(G4_MATRIX_PREFIX) and not _g4_cell_passed(p))
     else:
@@ -344,6 +559,16 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
     if candidate and workflow_ci_junit is None:  # package-gate tests must match the released package digests
         pkg_out = junit_outcomes(pkg_junit, ids, m23_ids)
         outcomes = {i: (pkg_out[i] if gates[i] == PACKAGE_GATE else outcomes[i]) for i in ids}
+        if deferred:
+            # Only accepted G3 reports can supply live coverage when the manifest grants a deferral.
+            outcomes.update(junit_outcomes(live_junit, live_ids))
+    for case in deferred:
+        if outcomes.get(case) == "missing":
+            outcomes[case] = "quota_deferred"
+
+    def satisfied(case: str) -> bool:
+        return outcomes[case] in ("passed", "quota_deferred")
+
     blockers: list[str] = list(holds)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         blockers.append(f"commit is not a full git sha: {commit!r}")
@@ -354,7 +579,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
              "missing": sum(outcomes[i] == "missing" for i in det), "junit_sha256": {Path(p).name: _sha(Path(p)) for p in junit_paths if Path(p).is_file()}}
     live = {i: outcomes[i] for i in live_ids}
     for i, st in live.items():
-        if st != "passed":
+        if not satisfied(i):
             blockers.append(f"live canary {i} is {st}")
     blocking = {i for i in ids if gates[i] != "G6"}
     unverified = {i: outcomes[i] for i in ids if i in blocking and i not in live_ids and outcomes[i] != "passed"}
@@ -363,7 +588,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
     uncovered, uncovered_p0 = [], []
     for r in reqs:
         linked = [t for t in r.get("tests") or [] if t in blocking]
-        if not r.get("tests") or not all(outcomes[t] == "passed" for t in linked):  # no linked tests at all = uncovered, never a crash
+        if not r.get("tests") or not all(satisfied(t) for t in linked):  # no linked tests at all = uncovered, never a crash
             uncovered.append(r["id"])
             if r["priority"] == "P0":
                 uncovered_p0.append(r["id"])
@@ -383,7 +608,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         valid = set(pol["normalized_states"]["valid"])
         for g in [g["id"] for g in json.loads((Path(repo_root) / GATES_REL).read_text(encoding="utf-8"))["gates"] if g.get("blocking")]:
             gids = [i for i in ids if gates[i] == g]
-            if gids and not all(outcomes[i] == "passed" and "PASS" in valid for i in gids):
+            if gids and not all(satisfied(i) and "PASS" in valid for i in gids):
                 blockers.append(f"HOLD: blocking gate {g} has no complete current PASS evidence bound to the candidate (every test of the gate must pass)")
     extra = {"candidate": cand_block, "evidence_bindings": bindings, "hold_reasons": [b for b in blockers if b.startswith(("HOLD", "REVERIFY"))]} if candidate else {}
     return {**extra, "schema_version": 1, "commit": commit, "version": version, "deterministic_suite": suite, "live_canaries": live, "unverified_blocking_tests": unverified,
@@ -468,10 +693,15 @@ def verify_publish_bundle(bundle: Path, *, commit: str, verified_receipt: Path) 
         if {name: hashes[name] for name in names} != recorded:
             return ["G5 report hashes differ from the verified receipt"]
     fields = candidate_fields(commit=commit, package_sha256=_package_shas(packages))
-    bindings = assess_evidence(paths, fields, *load_release_policy(ROOT / RELEASE_POLICY_REL), _now())
-    return [f"G5 report {entry['file']}: {entry['status']} ({entry['scope']}): {entry['reason']}"
-            for entry in bindings if entry["status"] != "accepted"
-            or entry["scope"] != ("package" if entry["file"] in g4 else "source")]
+    bindings = assess_evidence(paths, fields, *load_release_policy(ROOT / RELEASE_POLICY_REL), _now(),
+                               repo_root=ROOT)
+    errors = [f"G5 report {entry['file']}: {entry['status']} ({entry['scope']}): {entry['reason']}"
+              for entry in bindings if entry["status"] != "accepted"
+              or entry["scope"] != ("package" if entry["file"] in g4 else "source")]
+    if not errors:
+        errors.extend(source_binding_errors([path for path in paths if path.name in g3], commit,
+                                            ROOT / RELEASE_POLICY_REL, repo_root=ROOT))
+    return errors
 
 
 def main(argv: list[str] | None = None) -> int:

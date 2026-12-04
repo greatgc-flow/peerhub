@@ -82,7 +82,11 @@ def evidence_path() -> Path:
 
 def load_evidence(path: Path | None = None) -> dict:
     p = path or evidence_path()
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"schema": "peerhub-m1-live-evidence/1", "providers": {}}
+    doc = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"schema": "peerhub-m1-live-evidence/1", "providers": {}}
+    if (os.environ.get("PEERHUB_LIVE_EVIDENCE_DIR")
+            and "ag" in os.environ.get("PEERHUB_LIVE_DEFERRED_PROVIDERS", "").split(",")):
+        doc["providers"].get("ag", {}).pop("canary", None)
+    return doc
 
 
 def replace_with_retry(src: Path, dst: Path, attempts: int = 20, delay: float = 0.05) -> None:

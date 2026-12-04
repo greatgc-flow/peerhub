@@ -331,7 +331,14 @@ def test_publish_verifies_g5_packages(tmp_path, monkeypatch, change, message):
     reports = [tmp_path / name for name in sorted(g2 | g3 | g4)]
     for path in reports:
         gate = "G2" if path.name in g2 else "G3" if path.name in g3 else "G4"
-        path.write_bytes(b'<testsuite><testcase name="test_ok"/></testsuite>')
+        if gate == "G3":
+            suite = ET.Element("testsuite")
+            for node in sorted(ev.g3_case_nodes(path.name, set(), selected=True)):
+                module, name = node.split("::")
+                ET.SubElement(suite, "testcase", classname=module.removesuffix(".py").replace("/", "."), name=name)
+            ET.ElementTree(suite).write(path, encoding="utf-8")
+        else:
+            path.write_bytes(b'<testsuite><testcase name="test_ok"/></testsuite>')
         if change == "unstamped-report" and path.name == "g4.xml":
             continue
         now = ev._now()
@@ -348,7 +355,7 @@ def test_publish_verifies_g5_packages(tmp_path, monkeypatch, change, message):
     if change in ("different-g2", "different-g3", "manifest-hash"):
         name = sorted(g2)[0] if change == "different-g2" else "g3.xml"
         path = tmp_path / name
-        path.write_bytes(path.read_bytes().replace(b"test_ok", b"test_different"))
+        path.write_bytes(path.read_bytes() + b"\n")
         if change != "manifest-hash":
             hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     manifest["deterministic_suite"] = {"junit_sha256": hashes}

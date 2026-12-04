@@ -8,6 +8,7 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Limit G3 quota deferrals to exhausted ag pools from a successful ag /usage probe and require `--owner-ack-ag-exhausted`. Apply the quota TTL to source observation times and check exact G3 stage inventories during hosted dry runs.
 - Automate the CLI snapshot and pre-upload artifact checks. Move independent review for release tooling, safety and data-loss changes to PR time. Keep docs-only changes out of package releases.
 - Add `diag --plan --brief` for usable pool rows and a blocked-pool line.
 - Default ask and batch execution to one line per job with a stored reply locator or failure class. The ask summary includes observed `--expect-paths` breach counts. Use `--verbose` for the detailed text output.
@@ -28,6 +29,7 @@ they do not claim new validation or publication evidence.
 - Hosted verification runs inside the pinned verifier worktree and both publish jobs bind one staged receipt digest. The PyPI job reads contents explicitly. The bootstrap PR supports the 0.30.4 base planner, and the release CLI capture is host-independent.
 - `release_flow prepare` accepts one fresh writer-family session as the second review after a cross-family review when exactly the remaining eligible families are recorded unavailable (`family_fallback` with reason and evidence hash, `writer_sessions`).
 - Start opted-in Tier 3 G3 after local checks and the first independent review, and retire `--ci-first` for 0.30.5 and later (#562).
+- Defer every G3 live node that spends the exhausted provider's quota, including its runtime canary, quota probe, and public ask parameter. Require one complete capture with each candidate-mapped pool measured at zero or explicitly provider-disabled and at least one measured zero. Verify the remaining node IDs and report when to rerun deferred cases.
 - Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map. Gate reviewers name the violated invariant and pin each affected sibling with a negative test (#574).
 
 ### CI speed
