@@ -784,7 +784,7 @@ def test_0304_store_replays_exact_reply_without_provider(tmp_path, monkeypatch, 
             yield "terminal", {"response": answer}
 
     db = tmp_path / "legacy.db"
-    argv = ["--db", str(db), "ask", "cx", "review", "--stream", "s", "--request-id", "r"]
+    argv = ["--db", str(db), "ask", "cx", "--verbose", "review", "--stream", "s", "--request-id", "r"]
     legacy = LegacyRuntime()
     monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: legacy)
     if point is None:
@@ -1070,7 +1070,7 @@ def test_cli_app_ask_streaming_does_not_retain_chunks(tmp_path, monkeypatch, cap
     rt.script_deliver(("started", "exec-stream"), ("terminal", {"response": "done"}))
     real_ask = ask_mod.ask
     monkeypatch.setattr(ask_mod, "ask", lambda *a, **kw: real_ask(*a, **kw, runtime=rt))
-    assert cli.main(["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"]) == 0
+    assert cli.main(["--db", str(tmp_path / "core.db"), "ask", "cx", "--verbose", "hello"]) == 0
     captured = capsys.readouterr()
     assert "done" in captured.out
 
@@ -1249,7 +1249,7 @@ def test_cli_app_ask_prints_final_response_when_display_truncated(tmp_path, monk
         return real_ask(*args, **kwargs, runtime=rt)
 
     monkeypatch.setattr(ask_mod, "ask", fake_ask)
-    assert cli.main(["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"]) == 0
+    assert cli.main(["--db", str(tmp_path / "core.db"), "ask", "cx", "--verbose", "hello"]) == 0
     captured = capsys.readouterr()
     assert "WORKING..." in captured.out
     assert "FINAL ANSWER" in captured.out
@@ -1426,7 +1426,7 @@ def test_cli_app_ask_prints_final_answer_when_display_thread_slow(tmp_path, monk
 
     monkeypatch.setattr(ask_mod, "ask", fake_ask)
     try:
-        ret = cli.main(["--db", str(tmp_path / "core.db"), "ask", "cx", "hello"])
+        ret = cli.main(["--db", str(tmp_path / "core.db"), "ask", "cx", "--verbose", "hello"])
         assert ret == 0
         captured = capsys.readouterr()
         # cli.main itself must have printed the final answer because display_truncated is set,

@@ -2,7 +2,7 @@ usage: peerhub batch run [-h] [--prompt-file PATH] [--to PEER[:PROFILE]] [--clas
                          [--timeout-seconds TIMEOUT_SECONDS]
                          [--silence-timeout-seconds SILENCE_TIMEOUT_SECONDS] --batch-id BATCH_ID
                          --max-parallel MAX_PARALLEL [--dry-run] [--json] [--responses]
-                         [--receipt-only]
+                         [--verbose] [--receipt-only]
                          [manifest]
 
 positional arguments:
@@ -28,6 +28,7 @@ options:
   --dry-run             Validate the manifest and list the tasks without running them
   --json                Machine-readable JSON output
   --responses           Include each completed task's reply text in the report
+  --verbose             Show detailed execution notices and task results
   --receipt-only        Print bounded receipts for at most eight tasks as compact JSON
 
 Manifest example (task_id and peer required):

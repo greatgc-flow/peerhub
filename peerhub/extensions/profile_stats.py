@@ -529,7 +529,7 @@ def check_profiles(profiles: list[dict[str, Any]], stats: list[dict[str, Any]], 
     catalog_errors = {peer: failure for peer, (_, failure) in catalogs.items() if failure is not None}
     version_errors = {peer: failure for peer, (_, failure) in installed.items() if failure is not None}
     stale_local = {name for name, receipt in local.items() if receipt["status"] not in ("verified", "unknown")}
-    failed = missing or unverified or unsupported or invalid_fallbacks
+    failed = missing or unsupported or invalid_fallbacks
     partial = catalog_errors or version_errors or unknown_efforts or warnings or overdue or drift or stale_local
     return {"schema_version": "1.0", "status": "FAIL" if failed else "PARTIAL" if partial else "OK",
             "missing_models": missing, "measurement_overdue": overdue,

@@ -6,7 +6,8 @@ usage: peerhub ask [-h] [--query-file PATH] [--role-file PATH] [--stream STREAM_
                    [--allow-heavy] [--timeout-seconds TIMEOUT_SECONDS]
                    [--silence-timeout-seconds SILENCE_TIMEOUT_SECONDS]
                    [--max-output-bytes MAX_OUTPUT_BYTES] [--dry-run] [--final-only]
-                   [--receipt-only] [--quiet] [--response-out FILE] [--probe-quota] [--json]
+                   [--receipt-only] [--quiet] [--verbose] [--response-out FILE] [--probe-quota]
+                   [--json]
                    peer [prompt]
 
 Reuse the latest compatible retained session of this peer/stream; otherwise start fresh with
@@ -67,6 +68,7 @@ options:
   --receipt-only        Print bounded status, review evidence and a stored reply locator as
                         compact JSON
   --quiet               Print one ASK-RESULT line and the final reply (execution only)
+  --verbose             Show the reply and detailed execution notices
   --response-out FILE   Write the final reply as UTF-8 and suppress its text on stdout
   --probe-quota         Bypass the cached quota gate for an explicit probe
   --json                Machine-readable JSON output

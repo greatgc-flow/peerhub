@@ -16,7 +16,7 @@ from peerhub.cli.store_select import select_store
 from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.peer_kinds import TASK_CLASSES
-from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES
+from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES, format_left_percent
 from peerhub.core.text import clean_text
 
 if TYPE_CHECKING:
@@ -63,6 +63,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
                              help="Decision facts from stored observations, in pool group, then profile id order. "
                                   "Target to reset (%%/h) is JSON target_pct_per_hour. PACE(pp) is JSON pace_pt.")
     diag_parser.add_argument("--pick", action="store_true", help="With --plan, print one eligible profile, pool and reason")
+    diag_parser.add_argument("--brief", action="store_true", help="With --plan, print only usable and blocked pools")
     diag_parser.add_argument("--class", dest="plan_class", choices=TASK_CLASSES,
                              help=f"With --plan, show usable reply rates for this class at {PLAN_MIN_CLASS_SAMPLES} or more finished asks")
     diag_parser.add_argument("--peer", dest="plan_peers", action="append", metavar="PEER",
@@ -227,9 +228,6 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
 
 
 def render_plan_pick(data: dict[str, object]) -> str:
-    from peerhub.core.quota_policy import format_left_percent
-    from peerhub.core.text import clean_text
-
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     pools = cast(list[dict[str, Any]], data["pools"])
     by_ref: dict[str, list[dict[str, Any]]] = {}
@@ -253,6 +251,19 @@ def render_plan_pick(data: dict[str, object]) -> str:
     return f"PICK profile={clean_text(name)} pool={clean_text(ref)} reason=eligible left={format_left_percent(-left / 100)}{evidence}"
 
 
+def render_plan_brief(data: dict[str, object]) -> str:
+    lines: list[str] = []
+    blocked: list[str] = []
+    for row in cast(list[dict[str, Any]], data["pools"]):
+        label = f"{clean_text(row['peer'])} {clean_text(row['pool'])}"
+        if row["group"] == "eligible":
+            left = format_left_percent(row["effective_left_pct"] / 100)
+            lines.append(f"{label} LEFT {left} {row['action']}")
+        elif row["group"] == "blocked":
+            blocked.append(label)
+    return "\n".join([*lines[:4], "blocked: " + (", ".join(blocked) or "-")])
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.plan and args.action is not None:
         parser.error("--plan applies to diag without a subcommand")
@@ -262,6 +273,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("diag --class requires --plan")
     if args.pick and (not args.plan or args.json):
         parser.error("diag --pick requires --plan and text output")
+    if args.brief and (not args.plan or args.pick or args.json):
+        parser.error("diag --brief requires --plan and text output without --pick")
     from peerhub.cli.store_select import env_override_note, report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -314,14 +327,16 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             except (OSError, ValueError, sqlite3.Error, SchemaVersionError):
                 pass
         profile_facts = plan_profile_facts(catalog, stats)
-        load = None if args.pick else sample_load(args.db, pools_of_profile=pools_of_profile)
-        if args.json or args.pick:
+        load = None if args.pick or args.brief else sample_load(args.db, pools_of_profile=pools_of_profile)
+        if args.json or args.pick or args.brief:
             data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_kinds=profile_kinds,
                              profile_facts=profile_facts,
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
                              task_class=args.plan_class)
             if args.pick:
                 plan_output = render_plan_pick(data)
+            elif args.brief:
+                plan_output = render_plan_brief(data)
             else:
                 data["config_files"] = config_files
                 plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)

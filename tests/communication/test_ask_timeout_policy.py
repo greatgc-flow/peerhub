@@ -412,7 +412,7 @@ def test_timeout_event_text_and_blocked_cause(tmp_path, monkeypatch, capsys):
     runtime = OaRuntimeTarget(tmp_path, model="gpt-test", timeout_s=19)
     monkeypatch.setattr(runtime, "_call_with_key", lambda *_: Outcome("timeout"))
     monkeypatch.setattr("peerhub.extensions.ask.build_ask_target", lambda *args, **kwargs: runtime)
-    argv = ["--db", str(db), "ask", "oa", "Question", "--stream", "lane", "--request-id", "one"]
+    argv = ["--db", str(db), "ask", "oa", "Question", "--stream", "lane", "--request-id", "one", "--verbose"]
     assert main(argv) == 1
     line = "Timeout event: total, limit 19s, termination confirmed unknown"
     assert line in capsys.readouterr().err

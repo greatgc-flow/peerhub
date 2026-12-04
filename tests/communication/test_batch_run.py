@@ -509,7 +509,9 @@ def test_uncertain_is_never_retried(tmp_path):
 
 def test_huge_stdout_is_capped_without_deadlock(tmp_path):
     report = run(tmp_path, [task("h", mode="huge")], n=1)
-    assert status_of(report) == {"h": "UNCERTAIN"} and report["tasks"][0]["reason"] == "output_overflow"
+    # Windows runners may report the overflow kill as unconfirmed (#598); both stay UNCERTAIN without deadlock.
+    assert status_of(report) == {"h": "UNCERTAIN"}
+    assert report["tasks"][0]["reason"] in ("output_overflow", "kill_unconfirmed")
 
 
 def test_worker_timeout_is_killed_and_uncertain(tmp_path, monkeypatch):

@@ -180,7 +180,7 @@ def test_cli_reports_stream_heavy_with_the_renewal_path(monkeypatch, capsys) -> 
         raise StreamHeavyError("session s1 has 12/12 resumed turns")
 
     monkeypatch.setattr(ask_module, "ask", refuse)
-    assert main(["--db", "unused.db", "ask", "cx", "x", "--stream", "work"]) == 2
+    assert main(["--db", "unused.db", "ask", "cx", "x", "--stream", "work", "--verbose"]) == 2
     err = capsys.readouterr().err
     assert "[stream_heavy]" in err and "peerhub explain stream_heavy" in err
     assert main(["explain", "stream_heavy"]) == 0

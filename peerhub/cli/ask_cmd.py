@@ -83,6 +83,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--receipt-only", action="store_true",
                             help="Print bounded status, review evidence and a stored reply locator as compact JSON")
     ask_parser.add_argument("--quiet", action="store_true", help="Print one ASK-RESULT line and the final reply (execution only)")
+    ask_parser.add_argument("--verbose", action="store_true", help="Show the reply and detailed execution notices")
     ask_parser.add_argument("--response-out", metavar="FILE", help="Write the final reply as UTF-8 and suppress its text on stdout")
     ask_parser.add_argument("--probe-quota", action="store_true", help="Bypass the cached quota gate for an explicit probe")
     ask_parser.add_argument("--json", action="store_true")
@@ -175,7 +176,11 @@ def report_ask_error(
         hint = downstream.get("inspect_command", hint)
     result: dict[str, Any] = {"status": "error", "response": None, "session": session, "stream_id": sid}
     facts = _outcome_facts(result, message, exception)
-    if _compact(args):
+    if _summary(args):  # one result line; the error and its next step still reach stderr
+        if facts["class"] == "failed":
+            facts["class"] = code
+        _print_ask_result(args, result, facts, rc, hint)
+    elif _compact(args):
         _print_ask_result(args, result, facts, rc, hint)
         return
     if args.receipt_only:
@@ -193,7 +198,7 @@ def report_ask_error(
         payload["stderr"] = getattr(args, "ask_stderr", "")
         print(json.dumps(payload, ensure_ascii=True))
     error_line(guidance_code or code, message, hint)
-    if not (args.json or args.final_only or args.receipt_only):
+    if not (args.json or args.final_only or args.receipt_only or _summary(args)):
         if session is not None:
             print(_session_trailer(session))
 
@@ -258,14 +263,23 @@ def _provider_limit(detail_error: str | None) -> dict[str, Any] | None:
 
 
 def _compact(args: argparse.Namespace) -> bool:
+    """--quiet or --response-out: one result line and only the checkpoint notice, errors included."""
     return bool((args.quiet or args.response_out) and not (args.json or args.final_only))
 
 
+def _summary(args: argparse.Namespace) -> bool:
+    """The default caller output: one result line instead of the reply and success detail; errors, warnings and
+    recovery advice still print as in --verbose."""
+    return not (args.verbose or args.dry_run or args.json or args.final_only or args.receipt_only or args.quiet or args.response_out)
+
+
 def report_compact_missing_store(args: argparse.Namespace) -> bool:
-    if not _compact(args) or Path(args.db).is_file():
+    """Print the result line for a missing store; True when that is the whole report (the default mode also
+    prints the missing-store error)."""
+    if not (_compact(args) or _summary(args)) or Path(args.db).is_file():
         return False
     _print_ask_result(args, {}, {"class": "store_missing"}, 5, "peerhub explain store-missing")
-    return True
+    return _compact(args)
 
 
 def _outcome_facts(result: dict[str, Any], message: str | None,
@@ -303,8 +317,34 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
                       rc: int, hint: str | None = None, *, reply_chars: int = 0) -> None:
     from peerhub.core.text import clean_text
 
-    changes: dict[str, Any] = result.get("workspace_changes") or {}
+    def value(raw: object) -> str:
+        cleaned = clean_text(raw)
+        return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
+
     breach: dict[str, Any] = result.get("scope_breach") or {}
+    if _summary(args):
+        job = result.get("requested_record_id") or args.request_id or "-"
+        stream = result.get("stream_id")
+        position = result.get("response_position")
+        failure = facts["class"]
+        if failure == "failed":
+            error: object = result.get("error")
+            code: object = cast("dict[str, object]", error).get("code") if isinstance(error, dict) else None
+            reason: object = result.get("reason")
+            failure = str(reason or code or failure)
+        detail = f"class={value(failure)}"
+        if rc == 0 and stream:
+            detail = f"reply={value(stream)}@{position}" if type(position) is int and position > 0 else f"stream={value(stream)}"
+        if facts["class"] == "quota":
+            detail += "".join(f" {key}={value(facts[key])}" for key in ("pool", "reset_in", "resets_at") if facts.get(key))
+        count = breach.get("count")
+        if args.expect_paths and breach.get("status") == "observed" and type(count) is int and count > 0:
+            detail += f" breach={count}"
+        status = failure if failure == "response_output_failed" else result.get("status") or "error"
+        print(f"ASK-RESULT id={value(job)} status={value(status)} {detail}")
+        return
+
+    changes: dict[str, Any] = result.get("workspace_changes") or {}
     timing = getattr(args, "ask_started_at", None)
     uncertain = result.get("status") in ("uncertain", "blocked_uncertain") or result.get("processed_status") == "blocked_uncertain"
     state = "OK" if rc == 0 else "UNCERTAIN" if uncertain else "FAILED"
@@ -318,10 +358,6 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None,
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None, "next": hint}
-
-    def value(raw: object) -> str:
-        cleaned = clean_text(raw)
-        return cleaned if cleaned and all(c.isascii() and (c.isalnum() or c in "._:/-+?%~") for c in cleaned) else json.dumps(cleaned)
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
 
@@ -429,8 +465,9 @@ def read_ask_prompt(args: argparse.Namespace) -> str | None:
                           if isinstance(exc, OSError) else "not valid UTF-8")
                 message = f"cannot read --query-file {path}: {reason}"
                 hint = f"check the path {path} (or run peerhub ask --help)"
-                if _compact(args):
+                if _compact(args) or _summary(args):
                     _print_ask_result(args, {}, {"class": "invalid_arguments"}, INVALID_ARGUMENTS_EXIT, hint)
+                if _compact(args):
                     return None
                 if args.receipt_only:
                     print_bounded_receipt(args, {"status": "error"})
@@ -475,9 +512,10 @@ def run_ask(args: argparse.Namespace) -> int:
 
     query_files: list[str] = args.query_file or []
     compact = _compact(args)
+    summary = _summary(args)
     json_output = args.json and not args.final_only
-    text_output = not (args.json or args.final_only or args.receipt_only or compact)
-    terminal_notices = not args.dry_run and text_output and sys.stderr.isatty() and os.environ.get("PEERHUB_NO_RECEIPT") != "1"
+    text_output = not (args.json or args.final_only or args.receipt_only or compact or summary)
+    terminal_notices = not args.dry_run and (text_output or summary) and sys.stderr.isatty() and os.environ.get("PEERHUB_NO_RECEIPT") != "1"
     has_streamed = False
     output_has_newline = False
     streamed_digest = hashlib.sha256()
@@ -485,7 +523,7 @@ def run_ask(args: argparse.Namespace) -> int:
 
     def notice(message: str, *, checkpoint: bool = False) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if not json_output and (not compact or checkpoint):
+        if not json_output and (checkpoint if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
     def show_output(text: str) -> None:
@@ -560,8 +598,9 @@ def run_ask(args: argparse.Namespace) -> int:
                          checkpoint=True),
                      dry_run=bool(args.dry_run), **worker_options)
     except (DispatchConfigError, DispatchExcluded) as exc:
-        if compact:
+        if compact or summary:
             _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")
+        if compact:
             return exc.exit_code
         if args.receipt_only:
             print_bounded_receipt(args, {"status": "error"})
@@ -664,7 +703,7 @@ def run_ask(args: argparse.Namespace) -> int:
             result["reply_omission"] = REPLY_OMISSION[verification]
         elif text_output:
             notice("Historical reply is unverified.")
-    if is_success and display_response is None and (verification != "complete" or text_output or compact or output is not None or args.final_only):
+    if is_success and display_response is None and (verification != "complete" or text_output or compact or summary or output is not None or args.final_only):
         rc = 1
         facts = {"class": "response_output_failed"}
         result["response_output_error"] = "No complete reply is available for the requested record."
@@ -699,6 +738,8 @@ def run_ask(args: argparse.Namespace) -> int:
     elif args.json:
         result.update(facts, stderr=getattr(args, "ask_stderr", ""))
         print(json.dumps(result, indent=2, ensure_ascii=True))
+    elif summary:
+        _print_ask_result(args, result, facts, rc)
     elif display_response is not None:
         if display_response == "":
             print("note: empty response (see --json)", file=sys.stderr)
@@ -713,21 +754,22 @@ def run_ask(args: argparse.Namespace) -> int:
                 print()
             print(display_response, end="" if legacy_response is not None and display_response.endswith("\n") else "\n")
     changes: object = result.get("workspace_changes")
-    if text_output and os.environ.get("PEERHUB_NO_RECEIPT") != "1":
-        if "timeout_policy" in result:
+    advice = text_output or summary  # stderr the caller must act on, kept by the default one-line output
+    if advice and os.environ.get("PEERHUB_NO_RECEIPT") != "1":
+        if text_output and "timeout_policy" in result:
             print(format_timeout_policy(result["timeout_policy"]), file=sys.stderr)
         if event_line := format_timeout_event(result):
             print(event_line, file=sys.stderr)
     if text_output and (old := result.get("from_stream")) is not None:
         print(f"from_stream: {old}", file=sys.stderr)
     downstream: object = result.get("downstream")
-    if text_output and isinstance(downstream, dict):
+    if advice and isinstance(downstream, dict):
         facts = cast(dict[str, Any], downstream)
         if child := facts.get("suggested_stream"):
             print(f"downstream candidate: {child}", file=sys.stderr)
         if command := facts.get("inspect_command"):
             print(command, file=sys.stderr)
-    if not args.json and not args.final_only and isinstance(changes, dict):
+    if not (args.json or args.final_only or summary) and isinstance(changes, dict):
         if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
             print(changed, file=sys.stderr)  # #515
     if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
@@ -736,7 +778,7 @@ def run_ask(args: argparse.Namespace) -> int:
         print(f"Review resume cost: last turn used {cost['last_turn_input_tokens']} input tokens. "
               "Check stream health before resuming.", file=sys.stderr)
     breach: object = result.get("scope_breach")
-    if not args.json and not args.final_only and isinstance(breach, dict):
+    if not (args.json or args.final_only or summary) and isinstance(breach, dict):
         breach = cast(dict[str, Any], breach)
         if breach.get("count"):
             from peerhub.core.text import clean_text
@@ -744,7 +786,7 @@ def run_ask(args: argparse.Namespace) -> int:
             shown = ", ".join(clean_text(str(path)) for path in listed[:5]) + (f" +{len(listed) - 5}" if len(listed) > 5 else "")
             print(f"scope breach: {breach['count']} file{'s' if breach['count'] != 1 else ''} outside --expect-paths ({shown})",
                   file=sys.stderr)
-    if text_output and is_success and ag_denied:
+    if advice and is_success and ag_denied:
         print(f"denied: {', '.join(ag_denied)}", file=sys.stderr)
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")

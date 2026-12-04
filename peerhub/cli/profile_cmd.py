@@ -121,9 +121,8 @@ def run_profile(args: argparse.Namespace) -> int:
                         print(f"PARTIAL: {peer} CLI version unavailable ({why})")
                     for peer, version in findings["version_drift"].items():
                         unverified = [name for name in findings["unverified_version_drift"] if name.startswith(peer + ".")]
-                        status = "FAIL" if unverified else "PARTIAL"
                         detail = ": " + ", ".join(unverified) if unverified else ""
-                        print(f"{status}: {peer}: version_drift ({version['installed']} != {version['expected']}){detail}")
+                        print(f"WARN: {peer}: version_drift ({version['installed']} != {version['expected']}){detail}")
                     for name, detail in findings["unsupported_efforts"].items():
                         print(f"FAIL: {name}: unsupported_effort ({detail})")
                     if findings["unknown_efforts"]:
@@ -140,7 +139,7 @@ def run_profile(args: argparse.Namespace) -> int:
                     if findings["status"] == "OK":
                         print(f"OK: {len(profiles)} profiles checked; no binding, version or measurement findings.")
                 if findings["status"] == "FAIL":
-                    error_line("profile_check_failed", "Profile check found a binding or CLI version mismatch",
+                    error_line("profile_check_failed", "Profile check found a binding mismatch",
                                "peerhub explain profile_check_failed")
                     return 1
                 return 0

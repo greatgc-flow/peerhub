@@ -370,6 +370,23 @@ def test_cli_plan_table(plan_store, capsys):
     assert PLAN_BUDGET_COLUMN in out and "C-7D" in out and "spend" in out
 
 
+def test_cli_brief_plan_prints_usable_rows_and_one_blocked_line(monkeypatch, capsys):
+    from peerhub.extensions import diag_quota
+
+    report = _report(_item("cc", "C-7D", .9, span=7 * DAY, elapsed=3.5 * DAY),
+                     _item("cx", "X-7D", 0, span=7 * DAY, elapsed=4 * DAY),
+                     _item("ag", "G-7D", 0, span=7 * DAY, elapsed=4 * DAY))
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **kw: report)
+    monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
+    argv = ["--db", "unused.db", "diag", "--plan"]
+    assert main([*argv, "--brief"]) == 0
+    captured = capsys.readouterr()
+    row, blocked = captured.out.splitlines()
+    assert row == "cc C-7D LEFT 90% spend"
+    assert blocked.removeprefix("blocked: ").split(", ") == ["ag G-7D", "cx X-7D"]
+    assert captured.err == ""
+
+
 @pytest.mark.parametrize("status,error,code", [("PARTIAL", None, 4), ("FAILED", "SchemaVersionError: v99", 6)])
 def test_cli_plan_exit_codes(plan_store, capsys, monkeypatch, status, error, code):
     from peerhub.extensions.diag import ReadonlyDiag

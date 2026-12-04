@@ -1,4 +1,4 @@
-usage: peerhub diag [-h] [--json] [--plan] [--pick]
+usage: peerhub diag [-h] [--json] [--plan] [--pick] [--brief]
                     [--class {vote,review,lookup,plan,implement,other}] [--peer PEER]
                     [--observation-db PATH]
                     {health,quota,readiness,permissions,running,integrity} ...
@@ -23,6 +23,7 @@ options:
                         order. Target to reset (%/h) is JSON target_pct_per_hour. PACE(pp) is JSON
                         pace_pt.
   --pick                With --plan, print one eligible profile, pool and reason
+  --brief               With --plan, print only usable and blocked pools
   --class {vote,review,lookup,plan,implement,other}
                         With --plan, show usable reply rates for this class at 5 or more finished
                         asks
