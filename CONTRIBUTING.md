@@ -24,9 +24,10 @@ coverage and Pyright evidence for release preparation.
 
 Code and requirements registry changes run the full deterministic Windows
 suite on Python 3.14 and 3.15, with the reviewed platform-sensitive inventory
-and serial latency checks on 3.14. Prose-only pull requests and main pushes run the
-Windows documentation tests, a Python 3.15 installed-package smoke check and
-the pytest compatibility checks. CI discovers the documentation pytest
+and serial latency checks on 3.14. Prose-only pull requests and main pushes
+whose preceding main push passed `ci-pass` run the Windows documentation tests,
+a Python 3.15 installed-package smoke check and the pytest compatibility checks.
+Other prose-only main pushes run the full checks. CI discovers the documentation pytest
 files with `python -m tools.ci_platform doc-tests` by scanning for Markdown
 references or references to the repository docs directory. Changes under
 `docs/model-profiles/` and to `docs/lessons.md` run the full suite.

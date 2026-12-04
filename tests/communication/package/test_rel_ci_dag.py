@@ -396,11 +396,14 @@ def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_wi
     assert not scans[0].get("if") and not scans[0].get("continue-on-error")
     candidate = wf["jobs"]["candidate-ci"]["steps"]
     select = next(step for step in candidate if step.get("id") == "candidate-ci")
-    download = next(step for step in candidate if step.get("with", {}).get("pattern") == "junit-g2-rc-matrix-*")
+    download = next(step for step in candidate if {"artifact-ids", "run-id"} <= step.get("with", {}).keys())
     check = next(step for step in candidate if "--verify-ci-junit" in step.get("run", ""))
     assert 'tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha"' in select["run"]
     assert download["with"]["run-id"] == "${{ steps.candidate-ci.outputs.run-id }}"
-    assert '--verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$GITHUB_SHA"' in check["run"]
+    assert download["with"]["artifact-ids"] == "${{ steps.candidate-ci.outputs.report-artifact-ids }}"
+    assert download["with"]["pattern"] == "${{ !steps.candidate-ci.outputs.report-artifact-ids && 'junit-g2-rc-matrix-*' || '' }}"
+    assert '--verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$TESTED_SHA"' in check["run"]
+    assert check["env"]["TESTED_SHA"] == "${{ steps.candidate-ci.outputs.tested-sha }}"
     assert candidate.index(select) < candidate.index(download) < candidate.index(check)
     assert all(not step.get("if") and not step.get("continue-on-error") for step in (select, download, check))
     package = next(step["run"] for step in wf["jobs"]["build"]["steps"] if "--junitxml=junit/g4.xml" in step.get("run", ""))

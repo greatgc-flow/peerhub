@@ -208,6 +208,8 @@ def test_doc_tests_discover_markdown_and_split_docs_paths(monkeypatch):
     ("", "full"),
 ])
 def test_windows_suite_routes_main_pushes_by_the_integration_diff(monkeypatch, paths, expected):
+    monkeypatch.setattr(ci_platform, "_green_main_push", lambda repo, commit: True)
+
     def diff(root, *args):
         assert args == ("diff", "--no-renames", "--name-only", "-z", "before", "after", "--")
         return paths
@@ -220,6 +222,62 @@ def test_windows_suite_routes_main_pushes_by_the_integration_diff(monkeypatch, p
     assert ci_platform.windows_suite("pull_request", "", "head", repo=ROOT) == "full"
 
 
+@pytest.mark.parametrize(("prior", "expected"), [
+    ("green", "docs"),
+    ("failed", "full"),
+    ("pending", "full"),
+    ("missing-run", "full"),
+    ("missing-check", "full"),
+    ("failed-check", "full"),
+    ("wrong-job-sha", "full"),
+    ("wrong-event", "full"),
+    ("superseded", "full"),
+    ("unavailable", "full"),
+])
+def test_prose_main_push_requires_green_ci_pass_for_before(monkeypatch, prior, expected):
+    repo, before, after = "o/r", "a" * 40, "b" * 40
+    run = dict(id=17, run_attempt=2, event="push", head_branch="main", head_sha=before,
+               path=".github/workflows/ci.yml", status="completed", conclusion="success",
+               repository={"full_name": repo}, head_repository={"full_name": repo})
+    job = dict(name="ci-pass", run_id=17, run_attempt=2, head_sha=before,
+               status="completed", conclusion="success")
+    if prior == "failed":
+        run["conclusion"] = "failure"
+    if prior == "pending":
+        run.update(status="in_progress", conclusion=None)
+    if prior == "failed-check":
+        job["conclusion"] = "failure"
+    if prior == "wrong-job-sha":
+        job["head_sha"] = after
+    if prior == "wrong-event":
+        run["event"] = "pull_request"
+
+    def rows(endpoint, key):
+        if key == "workflow_runs":
+            assert f"head_sha={before}" in endpoint
+            if prior == "unavailable":
+                raise subprocess.CalledProcessError(1, "gh")
+            if prior == "pending":
+                return [dict(run, id=16, status="completed", conclusion="success"), run]
+            return [] if prior == "missing-run" else [run]
+        assert endpoint == "repos/o/r/actions/runs/17/attempts/2/jobs"
+        return [] if prior == "missing-check" else [job]
+
+    def no_reuse(*args, **kwargs):
+        pytest.fail("prose push must use docs or run fresh full CI")
+
+    monkeypatch.setattr(ci_platform, "changed_paths", lambda *args: {"CHANGELOG.md"})
+    monkeypatch.setattr(ci_platform, "version_changed", lambda *args, **kwargs: False)
+    monkeypatch.setattr(ci_platform, "_find_reusable_candidate", no_reuse)
+    monkeypatch.setattr(release_ci, "find_pr_tree_binding", no_reuse)
+    monkeypatch.setattr(release_ci, "github_rows", rows)
+    monkeypatch.setattr(release_ci, "fetch_workflow_run",
+                        lambda *args: dict(run, run_attempt=3) if prior == "superseded" else run)
+    route = ci_platform.plan("push", ci_platform.MAIN_REF, before, after, False, repo=ROOT, repo_slug=repo,
+                             tree_binding_out=SimpleNamespace())
+    assert route["windows_suite"] == expected
+
+
 @pytest.mark.parametrize("matched", [False, True])
 def test_main_push_reuses_only_a_verified_integration_tree(monkeypatch, matched):
     before, head = "a" * 40, "b" * 40
@@ -227,7 +285,7 @@ def test_main_push_reuses_only_a_verified_integration_tree(monkeypatch, matched)
     saved = []
     monkeypatch.setattr(ci_platform, "_find_reusable_candidate", lambda *args, **kwargs: None)
     monkeypatch.setattr(ci_platform, "version_changed", lambda *args, **kwargs: False)
-    monkeypatch.setattr(ci_platform, "windows_suite", lambda *args, **kwargs: "full")
+    monkeypatch.setattr(ci_platform, "changed_paths", lambda *args: {"peerhub/_version.py"})
     monkeypatch.setattr(ci_platform.release_ci, "find_pr_tree_binding", lambda *args, **kwargs: binding)
     route = ci_platform.plan("push", "refs/heads/main", before, head, False, repo=ROOT, repo_slug="o/r",
                              tree_binding_out=SimpleNamespace(write_bytes=saved.append))

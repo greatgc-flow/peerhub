@@ -118,17 +118,58 @@ def prose_suite(paths: set[str]) -> str:
     return "docs" if paths and all(prose_doc(path) for path in paths) else "full"
 
 
-def windows_suite(event: str, base: str, head: str, force_full: bool = False, *, ref: str = "", repo: Path | None = None) -> str:
+def _green_main_push(repo: str, commit: str) -> bool:
+    if not repo or not SHA_RE.fullmatch(commit):
+        return False
+    try:
+        endpoint = release_ci.candidate_runs_endpoint(commit)
+        runs = release_ci.github_rows(f"repos/{repo}/{endpoint}&event=push&branch=main", "workflow_runs")
+        run = max((row for row in runs if row.get("event") == "push"
+                   and release_ci.is_candidate_run(row, repo, commit)
+                   and row.get("path", "").partition("@")[0] == f".github/workflows/{release_ci.WORKFLOW}"),
+                  key=lambda row: row["id"], default=None)
+        if run is None or (run.get("status"), run.get("conclusion")) != ("completed", "success"):
+            return False
+        run_id, attempt = run["id"], run["run_attempt"]
+        if any(type(value) is not int or value < 1 for value in (run_id, attempt)):
+            return False
+        jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+        checks = [job for job in jobs if job.get("name") == "ci-pass"]
+        if len(checks) != 1:
+            return False
+        job = checks[0]
+        if (job.get("head_sha"), job.get("run_id"), job.get("run_attempt", attempt),
+            job.get("status"), job.get("conclusion")) != (commit, run_id, attempt, "completed", "success"):
+            return False
+        latest = release_ci.fetch_workflow_run(repo, run_id)
+        fields = ("id", "event", "head_sha", "head_branch", "run_attempt", "status", "conclusion")
+        return all(latest.get(field) == run[field] for field in fields)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _windows_route(
+    event: str, base: str, head: str, force_full: bool, *, ref: str, repo: Path, repo_slug: str,
+) -> tuple[str, bool]:
+    """Return the suite and whether an unverified prose base requires fresh full CI."""
     integrated = event == "push" and ref == MAIN_REF
     if force_full or not (event == "pull_request" or integrated) or not base or set(base) == {"0"}:
-        return "full"
-    root = repo or Path.cwd()
+        return "full", False
     try:
-        paths = changed_paths(root, base, head)
+        suite = prose_suite(changed_paths(repo, base, head))
     except (OSError, subprocess.SubprocessError, ValueError):
-        return "full"
+        return "full", False
+    if integrated and suite == "docs" and not _green_main_push(repo_slug, base):
+        return "full", True
+    return suite, False
 
-    return prose_suite(paths)
+
+def windows_suite(
+    event: str, base: str, head: str, force_full: bool = False, *, ref: str = "",
+    repo: Path | None = None, repo_slug: str = "",
+) -> str:
+    return _windows_route(event, base, head, force_full, ref=ref, repo=repo or Path.cwd(),
+                          repo_slug=repo_slug)[0]
 
 
 def changed_paths(root: Path, base: str, head: str) -> set[str]:
@@ -277,8 +318,11 @@ def plan(
     reuse_run_id = ""
     reuse_run_attempt = ""
     main_push = event == "push" and ref == MAIN_REF
-    push_suite = windows_suite(event, base, head, ref=ref, repo=repo) if main_push else None
-    if main_push and push_suite != "docs" and SHA_RE.fullmatch(head):
+    push_suite, unverified_docs_base = (
+        _windows_route(event, base, head, False, ref=ref, repo=repo, repo_slug=repo_slug)
+        if main_push else (None, False)
+    )
+    if main_push and not unverified_docs_base and push_suite != "docs" and SHA_RE.fullmatch(head):
         cand = (
             _find_reusable_candidate(repo_slug, head, root=repo, plan_path=shard_plan_path)
             if shard_plan_path is not None
@@ -299,11 +343,11 @@ def plan(
         suite = "skip"
     else:
         candidate = (event == "workflow_dispatch" and dispatch_matrix) or (
-            main_push and push_suite != "docs" and version_changed(base, head, repo=repo)
+            main_push and not unverified_docs_base and push_suite != "docs" and version_changed(base, head, repo=repo)
         )
         full_matrix = event == "schedule" or candidate
         suite = "skip" if full_matrix else (push_suite or windows_suite(event, base, head, ref=ref, repo=repo))
-        if tree_binding_out is not None and main_push and (suite == "full" or candidate):
+        if tree_binding_out is not None and main_push and not unverified_docs_base and (suite == "full" or candidate):
             try:
                 binding = release_ci.find_pr_tree_binding(repo_slug, base, head, root=repo)
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
@@ -860,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
     detect.add_argument("--head", default="HEAD")
     detect.add_argument("--force-full", action="store_true")
     detect.add_argument("--ref", default="")
+    detect.add_argument("--repo-slug", default=os.environ.get("GITHUB_REPOSITORY", ""))
 
     route = sub.add_parser("plan")
     route.add_argument("--event", required=True)
@@ -951,7 +996,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "detect-windows-suite":
-        print(f"windows_suite={windows_suite(args.event, args.base, args.head, args.force_full, ref=args.ref)}")
+        suite = windows_suite(args.event, args.base, args.head, args.force_full, ref=args.ref, repo_slug=args.repo_slug)
+        print(f"windows_suite={suite}")
         return 0
     try:
         if args.command == "plan":
