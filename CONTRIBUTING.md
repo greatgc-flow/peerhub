@@ -201,24 +201,15 @@ a fix needs a hotfix release.
    Require a passing `python -m tools.cli_snapshot --check` for CLI evidence.
    Read only the changed outputs in the golden snapshot diff. Independent
    review happens only at PR time.
-4. **Prepare the draft.** From a clean checkout of the candidate, run
-   `python -m tools.release_flow run --version X.Y.Z` with explicit quota
-   opt-in for the [live gate](#local-live-gate). The flow binds the sharded
-   Windows CI reports and live evidence to the candidate. Require green
-   candidate CI on the exact release SHA. Use `--resume` after an interruption
-   while the evidence is current. On a post-merge cut, gather evidence on the
-   resulting `main` SHA.
-   When ag quota is exhausted, pass `--owner-ack-ag-exhausted` on run or resume
-   to attest that the fresh successful ag `/usage` capture applies to the login
-   used by G3. Only ag live nodes may be deferred.
-   Rerun each named deferred case after the reset the flow prints
-   (R-release-live-quota-fallback).
+4. **Prepare the draft.** From clean, merged `main`, run
+   `python -m tools.release_flow run --version X.Y.Z --g3-opt-in`.
+   It requires green candidate CI on the exact release SHA. Use the printed command after an interruption. With exhausted ag quota,
+   `--owner-ack-ag-exhausted` attests that the fresh successful ag `/usage`
+   capture applies to the G3 login. Rerun the named cases after the reported reset.
 5. **Publish.** Verify the PyPI Trusted Publisher matches the repository,
-   `.github/workflows/publish.yml` and the `pypi` environment. Run
-   `python -m tools.release_flow publish --version X.Y.Z --stage-only`, then
-   repeat with `--dispatch-dry-run`. After the hosted dry run and exact-SHA
-   main push are green, run the command without either flag to publish by
-   release ID.
+   `.github/workflows/publish.yml` and the `pypi` environment. Start with
+   `python -m tools.release_flow publish --version X.Y.Z --stage-only` and
+   follow the printed commands to dispatch the hosted dry run and publish by ID.
 6. **Close.** Require the automated shipped-artifact checks in `publish.yml`
    to pass. To upgrade the maintainer venv, close `peerhub monitor` (it
    locks `peerhub.exe` on Windows), wait for asks in that venv to finish, then

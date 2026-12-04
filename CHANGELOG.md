@@ -12,6 +12,7 @@ they do not claim new validation or publication evidence.
 
 ### Release path
 
+- Make the release one command: green exact-SHA CI can stand in for local test and Pyright evidence, `run` prepares a merged head itself and finds its PR, `--g3-opt-in` opts in to the live gate, stale state gives one recovery message, and each stop prints the next command.
 - Limit G3 quota deferrals to exhausted ag pools from a successful ag /usage probe and require `--owner-ack-ag-exhausted`. Apply the quota TTL to source observation times and check exact G3 stage inventories during hosted dry runs.
 - Automate the CLI snapshot and pre-upload artifact checks. Move independent review for release tooling, safety and data-loss changes to PR time. Keep docs-only changes out of package releases.
 - Add a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`, #562). The combined release takes the Tier 3 bootstrap path with post-merge candidate CI.

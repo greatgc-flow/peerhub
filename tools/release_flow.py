@@ -76,23 +76,43 @@ class FlowError(Exception):
     pass
 
 
+class StaleRelease(FlowError):
+    pass
+
+
+class StalePreparationCI(FlowError):
+    pass
+
+
+class G3OptInRequired(FlowError):
+    pass
+
+
 def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def verify_preparation(proof: dict[str, Any], head: str, *, tier: int, g3: bool = False) -> None:
+def preparation_checks(tier: int) -> tuple[str, str]:
+    return ("full-local-suite" if tier == 3 else "focused-tests", "pyright")
+
+
+def passed_local_check(proof: dict[str, Any], head: str, name: str) -> bool:
+    result = proof.get("checks", {}).get(name, {})
+    digest = result.get("sha256")
+    return (result.get("head") == head and result.get("outcome") == "passed"
+            and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
+
+
+def verify_preparation(proof: dict[str, Any], head: str, *, tier: int, g3: bool = False,
+                       ci_verified: bool = False) -> None:
     if proof.get("head") != head:
         raise FlowError("preparation head differs from the checked-out head")
-    names = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot")
-    checks = proof.get("checks", {})
+    names = ("cli-snapshot",) if ci_verified else (*preparation_checks(tier), "cli-snapshot")
     for name in names:
-        result = checks.get(name, {})
-        if (result.get("head") != head or result.get("outcome") != "passed"
-                or not isinstance(result.get("sha256"), str)
-                or not re.fullmatch(r"[0-9a-f]{64}", result["sha256"])):
+        if not passed_local_check(proof, head, name):
             raise FlowError(f"missing successful head-bound preparation check {name}")
     if g3 and proof.get("g3_opt_in") is not True:
-        raise FlowError("G3 requires explicit quota opt-in")
+        raise G3OptInRequired("G3 requires explicit quota opt-in")
 
 
 def timing_report(
@@ -199,6 +219,7 @@ class ReleaseFlow:
         self.sleep = sleep
         self.clock = clock
         self.owner_ack_ag_exhausted = owner_ack_ag_exhausted
+        self.g3_opt_in = False
         self.keep_lock = False
         self.live_process: LiveProcess | None = None  # registered the moment the gate is launched
         self.repo: str
@@ -366,10 +387,14 @@ class ReleaseFlow:
         self.check_remote_tag()
         draft = self.release(release_id)
         if draft is not None:
+            if draft.get("draft") is True and draft.get("target_commitish") != self.head:
+                stale_id = positive_id(draft.get("id"), "stale draft")
+                raise StaleRelease(
+                    f"draft {self.tag} target {draft.get('target_commitish')!r} differs from HEAD {self.head}; "
+                    f"verify and remove stale GitHub draft ID {stale_id}, then run without --resume"
+                )
             if not resume or draft.get("draft") is not True:
                 raise FlowError(f"release {self.tag} already exists")
-            if draft.get("target_commitish") != self.head:
-                raise FlowError(f"draft {self.tag} target {draft.get('target_commitish')!r} differs from HEAD {self.head}")
         elif create_sent:
             raise FlowError(f"draft creation may have reached GitHub; check the GitHub releases page for {self.tag} "
                             f"(https://github.com/{self.repo}/releases). If no release exists, set \"create_sent\" "
@@ -403,6 +428,13 @@ class ReleaseFlow:
         if self.state_path.is_file():
             stored = json.loads(self.state_path.read_text(encoding="utf-8"))
             value = stored.get("release_id")
+            if stored.get("head") != self.head:
+                draft_id = f" (recorded ID {value})" if type(value) is int and value > 0 else ""
+                raise StaleRelease(
+                    f"state HEAD {stored.get('head')} differs from checkout HEAD {self.head}; "
+                    f"verify and remove any stale {self.tag} draft by ID{draft_id}, archive {self.state_path}, "
+                    "then run without --resume"
+                )
             if value is not None:
                 release_id = positive_id(value, "state release")
             create_sent = stored.get("create_sent", False)
@@ -452,6 +484,15 @@ class ReleaseFlow:
                 or any(pr[side]["repo"]["full_name"].casefold() != self.repo.casefold() for side in ("head", "base"))):
             raise FlowError("release PR must target main within the release repository")
         return pr
+
+    def merged_pr(self) -> int:
+        release_ci.require_on_main(self.root, self.head)
+        pages = self.api(f"commits/{self.head}/pulls", "--paginate", "--slurp")
+        numbers = {positive_id(pr.get("number"), "release PR") for page in pages for pr in page
+                   if pr.get("merge_commit_sha") == self.head and pr["base"]["ref"] == BRANCH}
+        if len(numbers) != 1:
+            raise FlowError(f"expected one PR merged as {self.head}; specify its number with prepare --pr")
+        return numbers.pop()
 
     def check_pr(self, pr: dict[str, Any], *, merged: bool, require_ci: bool = True) -> dict[str, Any] | None:
         if merged:
@@ -510,7 +551,41 @@ class ReleaseFlow:
             return None
         return {"pr": pr["number"], "head": tested, "run_id": run_id, "attempt": attempt}
 
-    def prepare(self, proof: dict[str, Any], number: int, *, g3_only: bool = False) -> dict[str, Any]:
+    def preparation_ci(self, *, recorded: dict[str, Any] | None = None) -> dict[str, Any]:
+        if recorded is None:
+            pages = self.api(candidate_runs_endpoint(self.head), "--paginate", "--slurp")
+            candidates = sorted(
+                (row for page in pages for row in page["workflow_runs"]
+                 if is_candidate_run(row, self.repo, self.head, version=self.version)
+                 and row.get("status") == "completed" and row.get("conclusion") == "success"),
+                key=lambda row: row["id"], reverse=True,
+            )
+        else:
+            if recorded.get("head") != self.head:
+                raise FlowError("preparation CI head differs from the checked-out head")
+            candidates = [{"id": recorded.get("run_id"), "run_attempt": recorded.get("attempt")}]
+        for candidate in candidates:
+            run_id = positive_id(candidate["id"], "preparation CI run")
+            attempt = positive_id(candidate["run_attempt"], "preparation CI attempt")
+            row = self.ci_run(run_id, branch=None)
+            green = (attempt, "completed", "success")
+            if (row["run_attempt"], row["status"], row["conclusion"]) == green:
+                jobs = self.jobs(run_id, attempt)
+                # Full ordinary pushes use the same shard union check under the windows-merge name.
+                if all(jobs.get(name) == "success" or (
+                    name.startswith("candidate-merge (")
+                    and jobs.get(name.replace("candidate-merge", "windows-merge", 1)) == "success"
+                ) for name in self.required_jobs()):
+                    row = self.ci_run(run_id, branch=None)
+                    if (row["run_attempt"], row["status"], row["conclusion"]) == green:
+                        return {"head": self.head, "run_id": run_id, "attempt": attempt}
+            if recorded is not None and row["run_attempt"] != attempt:
+                raise StalePreparationCI(f"preparation CI run {run_id} changed from attempt {attempt} to {row['run_attempt']}")
+        raise FlowError(f"need green full-suite and pyright CI on {self.head} "
+                        "or head-bound local results supplied to prepare --evidence")
+
+    def prepare(self, proof: dict[str, Any] | None = None, number: int | None = None, *,
+                g3_only: bool = False, g3_opt_in: bool = False) -> dict[str, Any]:
         self.checkout()
         changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
         try:
@@ -519,24 +594,36 @@ class ReleaseFlow:
             unreleased = ""
         if re.search(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\S", unreleased, re.MULTILINE):
             raise FlowError(f"move Unreleased changelog entries into the {self.version} section before preparation")
-        pr = self.pr(number)
-        merged = pr.get("merged") is True and pr.get("merge_commit_sha") == self.head
-        if merged:
+        inferred = number is None
+        if inferred:
+            number = self.merged_pr()
+        pr = self.pr(positive_id(number, "release PR"))
+        merged = inferred or (pr.get("merged") is True and pr.get("merge_commit_sha") == self.head)
+        if merged and not inferred:
             release_ci.require_on_main(self.root, self.head)
         if merged and self.freeze_path.is_file():
             freeze = json.loads(self.freeze_path.read_bytes())
             if freeze.get("head") != self.head and freeze.get("path") != "post_merge":
                 self.invalidate_freeze(freeze, self.main_sha(), "UI merge")
-        pr_ci = self.check_pr(pr, merged=merged, require_ci=not g3_only)
+        proof = {"head": self.head} if proof is None else dict(proof)
+        proof.pop("ci", None)  # CI evidence comes from GitHub.
+        if proof.get("head") != self.head:
+            raise FlowError("preparation head differs from the checked-out head")
+        if g3_opt_in:
+            proof["g3_opt_in"] = True
         labels = [row["name"] for row in pr["labels"]]
         record = self.classify_head(labels, proof.get("promotion_approval"))
+        if not all(passed_local_check(proof, self.head, name) for name in preparation_checks(record["tier"])):
+            proof["ci"] = self.preparation_ci()
+        # Post-merge preparation can verify the merged SHA even when GitHub clears the PR run association.
+        pr_ci = self.check_pr(pr, merged=merged, require_ci=not (g3_only or merged and "ci" in proof))
         self.check_checkout()
         output = self.checked(self.run([sys.executable, "-m", "tools.cli_snapshot", "--check"], cwd=self.root))
         self.check_checkout()
         proof = {**proof, "checks": {**proof.get("checks", {}), "cli-snapshot": {
             "head": self.head, "outcome": "passed", "sha256": sha256(output),
         }}}
-        verify_preparation(proof, self.head, tier=record["tier"], g3=g3_only)
+        verify_preparation(proof, self.head, tier=record["tier"], g3=g3_only, ci_verified="ci" in proof)
         record.update(version=self.version, head=self.head, integration_base=self.first_parent(),
                       pr=number, proof=proof, path="post_merge" if merged else "pre_merge",
                       prepared_at=datetime.now(timezone.utc).isoformat(), g3_only=g3_only)
@@ -551,18 +638,31 @@ class ReleaseFlow:
             raise FlowError("release head must have one parent")
         return parents[1]
 
-    def prepared(self, *, allow_g3_only: bool = False) -> dict[str, Any]:
+    def prepared(self, *, allow_g3_only: bool = False, auto_g3: bool | None = None) -> dict[str, Any]:
         record = self.read_variable(release_receipt.PREPARED_NAME).get(self.head)
+        if record is None and auto_g3 is not None:
+            self.check_main()
+            return self.prepare(g3_opt_in=auto_g3)
         if not record or record.get("head") != self.head or record.get("version") != self.version:
-            raise FlowError(f"run prepare again for head {self.head}")
+            raise FlowError(f"missing valid preparation for head {self.head}")
         preliminary = record.get("g3_only") is True
         if preliminary and not allow_g3_only:
             raise FlowError("finish PR CI, then rerun prepare for this head")
         proof = record["proof"]
-        verify_preparation(proof, self.head, tier=record["tier"], g3=preliminary)
+        ci = proof.get("ci")
+        if ci is not None:
+            try:
+                self.preparation_ci(recorded=ci)
+            except StalePreparationCI as exc:
+                if auto_g3 is not None:
+                    return self.prepare(proof, record["pr"], g3_only=preliminary, g3_opt_in=auto_g3)
+                raise StalePreparationCI(
+                    f"{exc}\nNext: python -m tools.release_flow prepare --version {self.version} --pr {record['pr']}"
+                ) from exc
+        verify_preparation(proof, self.head, tier=record["tier"], g3=preliminary, ci_verified=ci is not None)
         pr = self.pr(record["pr"])
         if record["path"] == "post_merge":
-            self.check_pr(pr, merged=True, require_ci=not preliminary)
+            self.check_pr(pr, merged=True, require_ci=not preliminary and ci is None)
         elif pr.get("state") == "open":
             self.check_pr(pr, merged=False, require_ci=not preliminary)
         elif pr["head"]["sha"] != self.head or pr.get("merged") is not True:
@@ -991,8 +1091,8 @@ class ReleaseFlow:
         self.check_checkout()
         if self.sharded():
             record = self.prepared(allow_g3_only=True)
-            if record["proof"].get("g3_opt_in") is not True:
-                raise FlowError("G3 requires explicit quota opt-in")
+            if not self.g3_opt_in and record["proof"].get("g3_opt_in") is not True:
+                raise G3OptInRequired("G3 requires explicit quota opt-in")
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         print(f"Running the live gate (spends provider quota). Log: {self.live_log}", flush=True)
         # Ctrl+C between Popen and the registration would leave the gate running with no owner: hold it until the
@@ -1591,13 +1691,15 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     command.add_argument("--dry-run", action="store_true", help="print the plan without executing it")
     command.add_argument("--owner-ack-ag-exhausted", action="store_true",
                          help="attest that the ag quota capture applies to the exhausted ag login used by G3")
+    command.add_argument("--g3-opt-in", action="store_true", help="opt in to the live gate and its quota use")
     command.add_argument("--ci-run-id", type=int, help="use an exact-HEAD main CI run, such as a recovery dispatch")
     mode = command.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="reuse recorded CI and evidence and repair partial draft uploads")
     mode.add_argument("--ci-first", action="store_true", help=argparse.SUPPRESS)
     prepare = commands.add_parser("prepare", parents=[common])
-    prepare.add_argument("--pr", required=True, type=int)
-    prepare.add_argument("--evidence", required=True, type=Path)
+    prepare.add_argument("--pr", type=int, help="release PR number (inferred for a merged head)")
+    prepare.add_argument("--evidence", type=Path, help="optional head-bound local check results")
+    prepare.add_argument("--g3-opt-in", action="store_true", help="record explicit opt-in to G3")
     prepare.add_argument("--g3-only", action="store_true", help="record prerequisites for opted-in G3 before PR CI")
     commands.add_parser("freeze", parents=[common])
     publish = commands.add_parser("publish", parents=[common])
@@ -1618,7 +1720,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     if args.command == "run" and args.dry_run:
         print(f"1. Fetch origin and verify a clean checkout for v{args.version}.")
         print("2. For the fast-forward path, use freeze and prepare on the exact PR head. "
-              "On the ordinary path, squash and run prepare again on the merged SHA.")
+              "On the ordinary path, squash and prepare automatically on the merged SHA.")
         if args.resume:
             print("3. Validate the recorded SHA, candidate CI attempt and completed live evidence hashes. "
                   "Wait for CI and finish any remaining live stages.")
@@ -1635,18 +1737,49 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
         return 0
     flow = ReleaseFlow(args.version, root, runner, sleep, clock,
                        owner_ack_ag_exhausted=args.command == "run" and args.owner_ack_ag_exhausted)
+    release_cmd = "python -m tools.release_flow"
+    version_arg = f"--version {args.version}"
+    run_cmd = f"{release_cmd} run {version_arg}"
+    publish_cmd = f"{release_cmd} publish {version_arg}"
+    g3_hint = "Add --g3-opt-in to spend live-gate quota."
+    supplied = sys.argv[1:] if argv is None else argv
+    next_cmd = f"{release_cmd} {subprocess.list2cmdline(supplied)}"
+    if args.command == "run":
+        flow.g3_opt_in = args.g3_opt_in or args.owner_ack_ag_exhausted
+        if flow.g3_opt_in:
+            run_cmd += " --owner-ack-ag-exhausted" if args.owner_ack_ag_exhausted else " --g3-opt-in"
     try:
         with flow.lock():
             if args.command == "freeze":
-                print(json.dumps(flow.freeze(), indent=2))
+                freeze = flow.freeze()
+                print(json.dumps(freeze, indent=2))
+                print(f"Next: {release_cmd} prepare {version_arg} --pr {freeze['pr']} "
+                      "--evidence evidence.json", file=sys.stderr)
+                print(g3_hint, file=sys.stderr)
                 return 0
             if args.command == "prepare":
-                flow.prepare(json.loads(args.evidence.read_bytes()), positive_id(args.pr, "release PR"), g3_only=args.g3_only)
+                proof = json.loads(args.evidence.read_bytes()) if args.evidence else None
+                record = flow.prepare(proof, args.pr, g3_only=args.g3_only, g3_opt_in=args.g3_opt_in)
+                print(f"Next: {run_cmd}")
+                if record["proof"].get("g3_opt_in") is not True:
+                    print(g3_hint)
                 return 0
             if args.command == "publish":
                 flow.checkout()
-                flow.publish(flow.resume_state(), stage_only=args.stage_only, dry_run_id=args.dry_run_id,
+                state = flow.resume_state()
+                if not args.stage_only and state.staged_asset_id is None:
+                    next_cmd = f"{publish_cmd} --stage-only"
+                elif not (args.stage_only or args.dispatch_dry_run or args.dry_run_id or state.dry_run_id):
+                    next_cmd = f"{publish_cmd} --dispatch-dry-run"
+                flow.publish(state, stage_only=args.stage_only, dry_run_id=args.dry_run_id,
                              dispatch_dry_run=args.dispatch_dry_run)
+                if args.stage_only:
+                    print(f"Next: {publish_cmd} --dispatch-dry-run")
+                elif args.dispatch_dry_run:
+                    print(f"Next: gh run watch {state.dry_run_id} --exit-status --repo {flow.repo}")
+                    print(f"After it passes: {publish_cmd}")
+                else:
+                    print(f"Next: gh run list --workflow {PUBLISH_WORKFLOW} --event release --repo {flow.repo}")
                 return 0
             if args.command == "timing":
                 flow.checkout()
@@ -1664,7 +1797,9 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
             draft = flow.preflight(args.resume, frozen=sharded)
             frozen_state = None
             if sharded:
-                preparation = flow.prepared(allow_g3_only=True)
+                preparation = flow.prepared(allow_g3_only=True, auto_g3=flow.g3_opt_in)
+                if not args.resume and not flow.g3_opt_in and preparation["proof"].get("g3_opt_in") is not True:
+                    raise G3OptInRequired("G3 requires explicit quota opt-in")
                 if preparation["path"] == "pre_merge":
                     if args.ci_run_id is not None:
                         raise FlowError("fast-forward uses the candidate dispatched on the frozen branch")
@@ -1686,6 +1821,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
                 state = frozen_state or flow.select_ci(args.ci_run_id)
                 flow.live_checkpoint.unlink(missing_ok=True)
                 flow.save_state(state)
+                next_cmd = f"{run_cmd} --resume"
                 print(f"Bound CI run {state.ci_run_id} to {state.head}.", flush=True)
                 attempt = flow.validate(state, args.ci_first)
             if sharded and state.candidate_path == "pre_merge" and flow.freeze_path.is_file():
@@ -1694,9 +1830,16 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     except (FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError,
             subprocess.SubprocessError) as exc:
         print(f"Release flow stopped: {exc}", file=sys.stderr)
+        if args.command == "run" and args.resume and isinstance(exc, StaleRelease):
+            next_cmd = run_cmd
+        if not isinstance(exc, StalePreparationCI):
+            print(f"Next: {next_cmd}", file=sys.stderr)
+        if isinstance(exc, G3OptInRequired):
+            print(g3_hint, file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("Release flow interrupted.", file=sys.stderr)
+        print(f"Next: {next_cmd}", file=sys.stderr)
         return 1
     return 0
 
