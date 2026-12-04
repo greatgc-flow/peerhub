@@ -107,17 +107,20 @@ def _check_fallback(proof: dict[str, Any], writer: str, families: set[str], fall
         if unavailable:
             raise FlowError("family_fallback is recorded without a fallback review")
         return
+    if writer not in RELEASE_REVIEW_FAMILIES or not families <= RELEASE_REVIEW_FAMILIES:
+        raise FlowError("a fallback proof may name only release review families")
     cross = families - {writer}
     missing = RELEASE_REVIEW_FAMILIES - {writer} - cross
     if not cross:
         raise FlowError("a fallback review needs a cross-family review first")
     if not missing or missing != unavailable:
         raise FlowError("family_fallback must name exactly the eligible families without a review")
-    session = fallback.get("session")
-    writer_sessions = proof.get("writer_sessions")
-    seat = fallback.get("seat")
-    if (not isinstance(seat, str) or not seat.strip() or not isinstance(session, str) or not session.strip()
-            or not isinstance(writer_sessions, list) or not writer_sessions or session in writer_sessions):
+    canonical = lambda value: value.strip().casefold() if isinstance(value, str) else ""  # noqa: E731
+    session = canonical(fallback.get("session"))
+    writers = proof.get("writer_sessions")
+    known = [canonical(item) for item in writers] if isinstance(writers, list) else []
+    if (not canonical(fallback.get("seat")) or not session or not known or not all(known)
+            or session in known):
         raise FlowError("a fallback review needs a seat and a fresh session distinct from writer_sessions")
 
 

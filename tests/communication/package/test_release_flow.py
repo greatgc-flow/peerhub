@@ -1562,6 +1562,11 @@ def test_writer_family_fallback_review_needs_recorded_unavailable_families():
         check(dict(ok, reviews=[first, dict(fallback, fallback=False)]))
     with pytest.raises(release_flow.FlowError, match="cross-family review first"):  # fallback-only G3 proof
         check(dict(ok, reviews=[fallback]), g3=True)
+    alias = dict(ok, reviews=[dict(first, family="cc"), fallback],
+                 family_fallback=dict(record, unavailable=["gemini", "openai"]))
+    for g3 in (False, True):  # an alias label cannot stand in for a cross-family review
+        with pytest.raises(release_flow.FlowError, match="only release review families"):
+            check(alias, g3=g3)
     for change, message in (
         ({"family_fallback": None}, "exactly the eligible families"),
         ({"family_fallback": dict(record, unavailable=["typo"])}, "exactly the eligible families"),
@@ -1572,6 +1577,11 @@ def test_writer_family_fallback_review_needs_recorded_unavailable_families():
         ({"reviews": [first, dict(fallback, session="sess_writer")]}, "fresh session"),
         ({"reviews": [first, {k: v for k, v in fallback.items() if k != "session"}]}, "fresh session"),
         ({"writer_sessions": []}, "fresh session"),
+        ({"writer_sessions": [None]}, "fresh session"),
+        ({"writer_sessions": ["sess_writer", " "]}, "fresh session"),
+        ({"reviews": [first, dict(fallback, session=" SESS_writer ")]}, "fresh session"),
+        ({"reviews": [dict(first, family="cc"), fallback]}, "only release review families"),
+        ({"writer_family": "cc"}, "fallback"),
         ({"reviews": [dict(fallback, seat="cc.effort"), fallback]}, "fallback"),
         ({"reviews": [first, dict(fallback, score=79)]}, "mean score"),
         ({"reviews": [first, dict(fallback, functional_defects=["failure"])]}, "functional defect"),
