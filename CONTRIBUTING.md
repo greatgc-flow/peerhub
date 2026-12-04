@@ -188,17 +188,19 @@ hotfix is needed.
 
 1. **Gate PRs before merge.** Routine code and docs PRs need CI only.
    Also require one independent review at PR time for release tooling, safety or
-   data-loss paths. Resolve open SAFETY findings before merge.
+   data-loss paths. Resolve open SAFETY findings before merge. Independent review happens only at PR time.
    Docs-only work stops at merge. Skip the version bump, release and PyPI upload.
 2. **Prepare the cut.** Update `peerhub/_version.py`, `docs/STATUS.md`, the
    version pin in `tests/communication/package/test_release_notes.py`, and the
    release section of `CHANGELOG.md`. Merge the release PR.
 3. **Verify the release.** From clean, merged `main`, run
    `python -m tools.release_flow run --version X.Y.Z`. It waits for green
-   exact-SHA main CI, checks the CLI snapshot, and stages the draft for a hosted
+   exact-SHA main CI, checks the CLI snapshot (a passing
+   `python -m tools.cli_snapshot --check`), and stages the draft for a hosted
    dry run. Rerun the same command after interruptions.
 4. **Publish.** Add `--publish` to authorize publication by release ID and wait
-   for the PyPI workflow. The workflow verifies the shipped artifacts.
+   for the PyPI workflow. The workflow verifies the shipped artifacts
+   (shipped-artifact checks).
    Follow the [handoff instructions](NOW.md).
 
 Optional provider tests run on demand with `python -m tools.live_gate --yes` and never block a release.
