@@ -78,6 +78,21 @@ def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _fallback_families(proof: dict[str, Any]) -> set[str]:
+    """Families recorded unavailable (quota out, no credential) with a reason and hashed evidence, or empty."""
+    record = proof.get("family_fallback")
+    if record is None:
+        return set()
+    names = record.get("unavailable") if isinstance(record, dict) else None
+    evidence = record.get("evidence_sha256") if isinstance(record, dict) else None
+    reason = record.get("reason") if isinstance(record, dict) else None
+    if (not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names)
+            or not isinstance(evidence, str) or not re.fullmatch(r"[0-9a-f]{64}", evidence)
+            or not isinstance(reason, str) or not reason.strip()):
+        raise FlowError("family_fallback needs unavailable families, a reason and evidence_sha256")
+    return {n.strip().casefold() for n in names}
+
+
 def verify_preparation(
     proof: dict[str, Any], head: str, baseline: str, approval: dict[str, Any], *, tier: int, g3: bool = False,
 ) -> None:
@@ -100,12 +115,25 @@ def verify_preparation(
     reviews = proof.get("reviews", [])
     if not writer or not 1 <= len(reviews) <= 2:
         raise FlowError("preparation requires independent reviews")
+    unavailable = _fallback_families(proof)
     families: set[str] = set()
     scores: list[int] = []
+    fallbacks = 0
     for review in reviews:
         family = review.get("family", "").strip().casefold()
         score = review.get("score")
-        if (review.get("head") != head or not family or family == writer or family in families
+        if review.get("fallback") is True:
+            # R-release-review-fallback: a fresh writer-family seat stands in only when every other family is
+            # recorded unavailable; at most one per proof.
+            seat = review.get("seat")
+            fallbacks += 1
+            if family != writer or not unavailable or fallbacks > 1 or not isinstance(seat, str) or not seat.strip():
+                raise FlowError("invalid writer-family fallback review")
+        elif family == writer:
+            raise FlowError("invalid head-bound independent review or unresolved functional defect")
+        if family in unavailable:
+            raise FlowError("a review comes from a family recorded as unavailable")
+        if (review.get("head") != head or not family or family in families
                 or type(score) is not int or not 0 <= score <= 100 or review.get("functional_defects") != []):
             raise FlowError("invalid head-bound independent review or unresolved functional defect")
         families.add(family)

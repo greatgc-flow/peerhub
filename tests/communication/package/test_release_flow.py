@@ -1545,6 +1545,37 @@ def test_prepare_binds_cli_reviews_and_g3():
             release_flow.verify_preparation(dict(proof, **{key: value}), SHA, OTHER_SHA,
                                             proof["cli_approval"], tier=3, g3=True)
 
+
+def test_writer_family_fallback_review_needs_recorded_unavailable_families():
+    """R-release-review-fallback."""
+    proof = prepared_proof()
+    proof["reviews"][0]["score"] = 80
+    fallback = {"head": SHA, "family": "Writer", "seat": "cc.deepthink", "score": 80, "functional_defects": [],
+                "fallback": True}
+    record = {"unavailable": ["third"], "reason": "third family quota out", "evidence_sha256": "f" * 64}
+    ok = dict(proof, reviews=[proof["reviews"][0], fallback], family_fallback=record)
+    release_flow.verify_preparation(ok, SHA, OTHER_SHA, proof["cli_approval"], tier=3)
+    with pytest.raises(release_flow.FlowError, match="independent review"):  # writer family without the flag
+        release_flow.verify_preparation(dict(ok, reviews=[proof["reviews"][0], dict(fallback, fallback=False)]),
+                                        SHA, OTHER_SHA, proof["cli_approval"], tier=3)
+    for change in (
+        {"family_fallback": None},
+        {"reviews": [proof["reviews"][0], dict(fallback, family="second")]},
+        {"reviews": [proof["reviews"][0], dict(fallback, seat=" ")]},
+        {"reviews": [dict(fallback, seat="cc.effort"), fallback]},
+        {"reviews": [dict(proof["reviews"][0], family="third"), fallback]},
+        {"reviews": [proof["reviews"][0], dict(fallback, score=79)]},
+        {"reviews": [proof["reviews"][0], dict(fallback, functional_defects=["failure"])]},
+    ):
+        with pytest.raises(release_flow.FlowError):
+            release_flow.verify_preparation(dict(ok, **change), SHA, OTHER_SHA, proof["cli_approval"], tier=3)
+    for bad in ({"unavailable": [], "reason": "x", "evidence_sha256": "f" * 64},
+                {"unavailable": ["third"], "reason": "", "evidence_sha256": "f" * 64},
+                {"unavailable": ["third"], "reason": "x", "evidence_sha256": "nothex"}, ["third"]):
+        with pytest.raises(release_flow.FlowError, match="family_fallback"):
+            release_flow.verify_preparation(dict(ok, family_fallback=bad), SHA, OTHER_SHA, proof["cli_approval"],
+                                            tier=3)
+
 def test_cli_capture_real_help_and_offline_views():
     from tools import release_cli_capture
 

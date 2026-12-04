@@ -55,7 +55,7 @@ by `diag --plan` PACE, and keep the lead's own pool (cc on this workspace) for w
 | Design | Alternatives compared, one decision with its reasons | `deepthink` plus one seat of another family | two objections on the same mechanism: a top-tier seat or a new approach |
 | Implementation | Exactly the briefed change, with its tests | `effort` (own worktree, `--expect-paths`); `standard` for a mechanical edit | repeated failure on the same step: `deepthink` |
 | Test | Regressions and edge cases found; the lead runs the full suite | `effort` | — |
-| Review | Independent defects found in the diff | the design stage's usual tier, another family; two seats of different families for a release | the usual tier is insufficient for a hard review: one top-tier seat |
+| Review | Independent defects found in the diff | the design stage's usual tier, another family; two seats of different families for a release (when every other family is out of quota or credentials, one fresh writer-family seat may stand in; record why in the proof) | the usual tier is insufficient for a hard review: one top-tier seat |
 
 Monitor view work is tracked in [#557](https://github.com/greatgc-flow/peerhub/issues/557) for 0.31.0.
 

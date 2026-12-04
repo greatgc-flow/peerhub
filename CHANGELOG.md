@@ -21,6 +21,7 @@ they do not claim new validation or publication evidence.
 - `release_flow prepare` records the open release PR's number, head SHA, green CI run ID and attempt, and requires that binding after merge when GitHub clears the run's pull request association. Cover merged preparation when the recorded CI attempt changes during `ci-pass` verification.
 - `release_flow run` waits for active exact-SHA main push CI before deciding whether to adopt candidate evidence or dispatch sharded candidate CI for an unchanged version.
 - Hosted verification runs inside the pinned verifier worktree and both publish jobs bind one staged receipt digest. The PyPI job reads contents explicitly. The bootstrap PR supports the 0.30.4 base planner, and the release CLI capture is host-independent.
+- `release_flow prepare` accepts one fresh writer-family seat as the second review when every other family is recorded unavailable (`family_fallback` with reason and evidence hash).
 - Start opted-in Tier 3 G3 after local checks and the first independent review, and retire `--ci-first` for 0.30.5 and later (#562).
 - Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map. Gate reviewers name the violated invariant and pin each affected sibling with a negative test (#574).
 
