@@ -8,6 +8,8 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+- Replay cancelled asks as cancelled without invoking later queued prompts, including during batch recovery (#579).
+
 ## [0.30.6] - unreleased
 
 - Bound unchanged-version CI selection to 30 seconds, pin the exact main push and reuse source attempts, and require complete routing evidence before adopting or dispatching candidate CI (#574).

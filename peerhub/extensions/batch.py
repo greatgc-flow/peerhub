@@ -402,7 +402,7 @@ def classify_worker(returncode: int | None, stdout: str | bytes, *, overflow: bo
     if status == "denied_empty":
         return "UNVERIFIED", "denied_empty"
     if result.get("certainty") == "NOT_STARTED":
-        return "FAILED", "not_started"
+        return "FAILED", "cancelled_before_invoke" if status == "cancelled" else "not_started"
     if status == _NOT_EXECUTED or result.get("task_outcome") == "NOT_EXECUTED":
         reason = result.get("reason")
         return "FAILED", f"{_NOT_EXECUTED}:{reason}" if isinstance(reason, str) and reason else _NOT_EXECUTED
@@ -797,7 +797,7 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
         status = result.get("status") if lifecycle_failure else result.get("ask_status", result.get("status"))
         if lifecycle_failure and status in ("delivered", "recovered_terminal", "COMPLETED"):
             status = "uncertain"
-        if status not in ("delivered", "recovered_terminal", "not_executed", "failed_not_started",
+        if status not in ("delivered", "recovered_terminal", "not_executed", "failed_not_started", "cancelled",
                           "uncertain", "blocked_uncertain", "pending_earlier_record", "denied_empty",
                           "incomplete", "truncated", "COMPLETED", "FAILED", "BLOCKED", "UNCERTAIN", "UNVERIFIED", "error"):
             status = "error"
