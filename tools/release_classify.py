@@ -584,7 +584,7 @@ def classify(
     pins = tuple(sorted({pin for entry in diff for pin in entry.pins}))
     health = main_health if main_health in ("green", "red") else "unknown"
     if tier == 0:
-        checks = ("pr-ci",)
+        checks = ("affected-tests", "pr-ci")
     else:
         checks = ("full-local-suite" if tier == 3 else "focused-tests", "pyright", "cli-snapshot",
                   "pr-ci", "candidate-matrix", "g3", "publish", "closeout")
