@@ -1,7 +1,7 @@
 # Now
 
 Read this first: current state and next steps. Recent flow is the top of CHANGELOG.md and `git log --oneline -10`.
-Update it in the same PR when the state or next steps change. Keep it under 30 lines.
+Update it only at release or session close. Keep it under 30 lines.
 
 Updated: 2026-12-03
 
@@ -16,7 +16,7 @@ Updated: 2026-12-03
 
 ## Next (ordered)
 
-1. Finish the Tier 3 post-merge cut for 0.30.5. Classify the cumulative diff against v0.30.4 and verify candidate evidence for the exact release SHA.
+1. Finish the 0.30.5 cut using the [release checklist](CONTRIBUTING.md#releasing).
 2. After 0.30.5, rehearse Spike B in the probe repository before the first production fast-path cut. Measure against the [release-path targets](docs/design/release-path-0.30.5.md). Resume #551 stage 2 and the low/medium/high effort grid when quota is available (owner ledger rows 23 and 27).
 3. [#557](https://github.com/greatgc-flow/peerhub/issues/557) Monitor view restructure (0.31.0): `docs/design/monitor-view-structure-0.30.md` (draft; review first), the deferred view items and the monitor items of #553/#544. Then [#552](https://github.com/greatgc-flow/peerhub/issues/552) busy-lane follow-ups (0.31.x; changelog fragments first).
 4. [#524](https://github.com/greatgc-flow/peerhub/issues/524) cx per-call context: needs a codex event that reports per-call usage; ag ships in 0.29.0.

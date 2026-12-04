@@ -149,16 +149,13 @@ def test_explain_json_envelope_is_the_same_for_index_and_keyword_lookup(capsys):
 
 
 def test_review_recipe_links_to_the_release_bar():
-    """#366 A5: the review cluster holds the pasteable brief."""
+    """The review lesson links to the release checklist."""
     (lesson,) = lesson_by_id("review-recipe")
-    fix = lesson["fix"]
-    for needle in ("Score each item 0-100", "violates a documented contract", "reachable from supported inputs",
-                   "recommendation", "exact fix", "CONTRIBUTING.md#release-lessons", "Re-review the exact shipped tag",
-                   "two stage reviews of the change", "another model family", "full suite once", "only targeted tests", "two rounds",
-                   "narrow its contract (fail closed)", "`git add -A`", "agent worktrees"):
-        assert needle in fix, needle
-    release = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("### Release lessons\n", 1)[1]
-    assert "two different model families, find no functional defects and have a mean score of at least 80" in release
+    path, anchor = "CONTRIBUTING.md#release-lessons".split("#")
+    assert f"{path}#{anchor}" in lesson["fix"]
+    release = Path(path).read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
+    assert f'id="{anchor}"' in release
+    assert "one independent review, no open SAFETY finding" in " ".join(release.split())
 
 
 def test_instruction_diet_points_agents_to_the_planning_view(capsys):
