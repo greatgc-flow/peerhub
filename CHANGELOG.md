@@ -8,16 +8,12 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-- Limit G3 quota deferrals to exhausted ag pools from a successful ag /usage probe and require `--owner-ack-ag-exhausted`. Apply the quota TTL to source observation times and check exact G3 stage inventories during hosted dry runs.
-- Automate the CLI snapshot and pre-upload artifact checks. Move independent review for release tooling, safety and data-loss changes to PR time. Keep docs-only changes out of package releases.
-- Add `diag --plan --brief` for usable pool rows and a blocked-pool line.
-- Default ask and batch execution to one line per job with a stored reply locator or failure class. The ask summary includes observed `--expect-paths` breach counts. Use `--verbose` for the detailed text output.
-- Report installed CLI version drift as a warning in `profile check` and exit successfully when drift is the only finding.
-
 ## [0.30.5] - 2026-12-03
 
 ### Release path
 
+- Limit G3 quota deferrals to exhausted ag pools from a successful ag /usage probe and require `--owner-ack-ag-exhausted`. Apply the quota TTL to source observation times and check exact G3 stage inventories during hosted dry runs.
+- Automate the CLI snapshot and pre-upload artifact checks. Move independent review for release tooling, safety and data-loss changes to PR time. Keep docs-only changes out of package releases.
 - Add a release tier classifier against the preceding published release and a canonical release receipt shared by local and hosted checks (`tools/release_classify.py`, `tools/release_receipt.py`, #562). The combined release takes the Tier 3 bootstrap path with post-merge candidate CI.
 - Hosted Publish verifies protected controls and the evidence path from pinned main, reads the prepared record through `env:`, verifies a staged receipt and deduplicates PyPI uploads. `release_flow` prepares, freezes, adopts, stages and flips once by release ID, and records timing.
 - Hosted Publish dry runs read draft metadata and assets in a job with no checkout, then verify a SHA-256-bound handoff in the read-only candidate and live-validation jobs.
@@ -44,6 +40,8 @@ they do not claim new validation or publication evidence.
 
 ### Token and context efficiency
 
+- Add `diag --plan --brief` for usable pool rows and a blocked-pool line.
+- Default ask and batch execution to one line per job with a stored reply locator or failure class. The ask summary includes observed `--expect-paths` breach counts. Use `--verbose` for the detailed text output.
 - Add the orchestrator self-check to the offline guide and setup, with packaged settings facts and version-aware lesson discovery (#574).
 - Add bounded ask and batch receipts with framed review evidence and exact stored reply locators (#574).
 - Surface measured last-turn input in stream health and warn before the next resume at 5 million input tokens (#574).
@@ -57,6 +55,7 @@ they do not claim new validation or publication evidence.
 
 ### Fixes
 
+- Report installed CLI version drift as a warning in `profile check` and exit successfully when drift is the only finding.
 - Commit cancellation acknowledgement and the stream offset together, and repair older cancellations left ahead of the offset.
 - Require the bound vendor session ID before accepting a native-resume reply as verified.
 - Preserve indexed replies when any required provenance table is missing from the source snapshot.
