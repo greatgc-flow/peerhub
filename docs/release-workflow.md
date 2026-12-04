@@ -134,11 +134,15 @@ ship, split or defer decision for each.
      Candidate CI and the remaining verification can continue during G3. Bind
      source and live evidence to the tested SHA.
      `release_flow run` reads stored quota before G3. The candidate's pinned
-     profiles determine the expected pools. Every pool must have its own
-     measured zero or an explicit provider-disabled reading for the exact
-     account and pool, with at least one measured zero. G3 defers that
-     provider's runtime canary, quota probe, and public ask parameter.
-     Observations must remain fresh at the G3 report stamp, before any
+     profiles determine the expected pools. The active account's newest capture
+     must cover every mapped pool, with each pool reporting its own measured
+     zero or an explicit provider-disabled reading and at least one measured
+     zero. Stores with older untagged readings need a fresh capture using the
+     candidate's quota collector. G3 defers every live node that spends the
+     exhausted provider's quota, including its runtime canary, quota probe,
+     and public ask parameter.
+     Slow and e2e deselections inherit the runtime snapshot. Observations must
+     remain fresh at the runtime `g3.xml` stamp, before any
      exhausted pool resets. At least one provider canary and every other
      live test must pass. Run, resume, and publish verify the exact remaining
      node IDs in each stage. The head-bound `g3.xml` records every mapped pool,

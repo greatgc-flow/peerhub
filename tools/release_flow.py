@@ -1077,8 +1077,6 @@ class ReleaseFlow:
             record = self.prepared(allow_g3_only=True)
             proof = record["proof"]
             verify_preparation(proof, self.head, record["base"], proof["cli_approval"], tier=record["tier"], g3=True)
-        if resume:
-            print("G3 resume rechecks quota deferrals against the checkpoint and candidate.", flush=True)
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         print(f"Running the live gate (spends provider quota). Log: {self.live_log}", flush=True)
         # Ctrl+C between Popen and the registration would leave the gate running with no owner: hold it until the

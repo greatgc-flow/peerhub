@@ -39,6 +39,27 @@ EVIDENCE_DIR = ROOT / ".peerhub" / "work" / "live-gate"  # the canaries write <d
 PROVIDER_CLIS = ("agy", "claude", "codex")
 
 
+def _latest_quota_rows(rows: list[dict[str, Any]], peer: str) -> dict[str | None, dict[str, Any]]:
+    from peerhub.extensions.observation_model import instant_us
+
+    def order(row: dict[str, Any]) -> tuple[int, int]:
+        captured = row.get("captured_at") or row.get("observed_at")
+        seq = row.get("capture_seq")
+        if not isinstance(captured, str) or type(seq) is not int:
+            raise ValueError("quota row lacks capture ordering information")
+        return instant_us(captured), seq
+
+    candidates = [row for row in rows if row.get("subject_ref") == peer and row.get("kind") == "quota"]
+    try:
+        candidates.sort(key=order, reverse=True)
+    except (ValueError, OverflowError):
+        return {}
+    latest: dict[str | None, dict[str, Any]] = {}
+    for row in candidates:
+        latest.setdefault(row.get("resource_pool_ref"), row)
+    return latest
+
+
 def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
                    rows: list[dict[str, Any]], *, unscoped_failures: dict[str, float] | None = None) -> dict[str, Any] | None:
     from peerhub.extensions.observation_model import DISABLED_REASON
@@ -46,23 +67,33 @@ def quota_snapshot(head: str, read_at: float, mapped: dict[str, set[str]],
 
     peers: dict[str, list[dict[str, Any]]] = {}
     for peer, expected in mapped.items():
+        latest = _latest_quota_rows(rows, peer)
+        newest = next(iter(latest.values()), {})
+        payload = newest.get("payload")
+        capture_id = payload.get("quota_capture_id") if isinstance(payload, dict) else None
+        if not isinstance(capture_id, str) or not re.fullmatch(r"[0-9a-f]{32}", capture_id):
+            continue
         failure_age = (unscoped_failures or {}).get(peer, float("inf"))
         pools: list[dict[str, Any]] = []
         for name in sorted(expected):
             ref = f"quota:{peer}:{name}"
-            readings = [row for row in rows if row.get("subject_ref") == peer and row.get("resource_pool_ref") == ref]
-            if len(readings) != 1:
+            row = latest.get(ref)
+            if row is None:
                 break
-            row, = readings
             try:
                 age = quota_number(row.get("age_seconds"))
                 ttl = quota_number(row.get("ttl_seconds"))
                 if not (0 <= age < ttl and age < failure_age):
                     break
                 payload = row["payload"]
+                if payload.get("quota_capture_id") != capture_id:
+                    break
                 evidence = {"pool": name, "subject_ref": peer, "resource_pool_ref": ref,
-                            "observed_at": read_at - age, "expires_at": read_at - age + ttl}
-                if row.get("state") == "ABSENT" and str(payload.get("reason", "")).startswith(DISABLED_REASON):
+                            "observed_at": read_at - age, "expires_at": read_at - age + ttl,
+                            "quota_capture_id": capture_id}
+                reason = payload.get("reason")
+                if (row.get("state") == "ABSENT" and isinstance(reason, str)
+                        and (reason == DISABLED_REASON or reason.startswith(f"{DISABLED_REASON}: "))):
                     pools.append({**evidence, "state": "disabled", "provider_disabled": True,
                                   "remaining_fraction": None, "resets_at": None})
                     continue
@@ -237,8 +268,6 @@ def run_stages(args: argparse.Namespace, commit: str) -> int:
     snapshot = None
     if "g3.xml" in hashes:
         snapshot = live_quota_record(args.out / "g3.xml", commit, ROOT)
-        if snapshot is None:
-            print("G3 resume reuses the runtime report without quota deferral.", flush=True)
     elif args.quota_fallback:
         snapshot = read_live_quota(ROOT, commit)
     if snapshot is not None:

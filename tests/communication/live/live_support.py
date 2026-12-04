@@ -83,9 +83,10 @@ def evidence_path() -> Path:
 def load_evidence(path: Path | None = None) -> dict:
     p = path or evidence_path()
     doc = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"schema": "peerhub-m1-live-evidence/1", "providers": {}}
-    for peer in os.environ.get("PEERHUB_LIVE_DEFERRED_PROVIDERS", "").split(","):
-        if peer:
-            doc["providers"].get(peer, {}).pop("canary", None)
+    if os.environ.get("PEERHUB_LIVE_EVIDENCE_DIR"):
+        for peer in os.environ.get("PEERHUB_LIVE_DEFERRED_PROVIDERS", "").split(","):
+            if peer:
+                doc["providers"].get(peer, {}).pop("canary", None)
     return doc
 
 

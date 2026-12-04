@@ -23,7 +23,7 @@ they do not claim new validation or publication evidence.
 - Hosted verification runs inside the pinned verifier worktree and both publish jobs bind one staged receipt digest. The PyPI job reads contents explicitly. The bootstrap PR supports the 0.30.4 base planner, and the release CLI capture is host-independent.
 - `release_flow prepare` accepts one fresh writer-family session as the second review after a cross-family review when exactly the remaining eligible families are recorded unavailable (`family_fallback` with reason and evidence hash, `writer_sessions`).
 - Start opted-in Tier 3 G3 after local checks and the first independent review, and retire `--ci-first` for 0.30.5 and later (#562).
-- Defer G3 provider cases only when every candidate-mapped pool has its own measured zero or explicit provider-disabled reading, with at least one measured zero. Verify the exact remaining stage node IDs and report when to rerun each deferred case.
+- Defer every G3 live node that spends the exhausted provider's quota, including its runtime canary, quota probe, and public ask parameter. Require one complete capture with each candidate-mapped pool measured at zero or explicitly provider-disabled and at least one measured zero. Verify the remaining node IDs and report when to rerun deferred cases.
 - Require reviewers to give a fix guide for each finding and improvement and end with a MECE improvement map. Gate reviewers name the violated invariant and pin each affected sibling with a negative test (#574).
 
 ### CI speed

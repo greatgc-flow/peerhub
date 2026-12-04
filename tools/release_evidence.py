@@ -321,6 +321,7 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
         if not isinstance(pools, list) or not pools:
             raise ValueError("live quota snapshot needs a nonempty mapped pool list")
         names: set[str] = set()
+        captures: set[str] = set()
         exhausted = False
         for pool in pools:
             if not isinstance(pool, dict) or not isinstance(name := pool.get("pool"), str) or not name or name in names:
@@ -328,6 +329,10 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
             names.add(name)
             if pool.get("subject_ref") != peer or pool.get("resource_pool_ref") != f"quota:{peer}:{name}":
                 raise ValueError("live quota snapshot has a mismatched account or pool identity")
+            capture_id = pool.get("quota_capture_id")
+            if not isinstance(capture_id, str) or not re.fullmatch(r"[0-9a-f]{32}", capture_id):
+                raise ValueError("live quota snapshot is missing a quota capture ID")
+            captures.add(capture_id)
             if not quota_number(pool.get("observed_at")) <= read_at <= stamped_at < quota_number(pool.get("expires_at")):
                 raise ValueError("live quota snapshot needs fresh observations at the report stamp")
             if pool.get("state") == "disabled":
@@ -339,6 +344,8 @@ def live_quota_record(path: Path, commit: str, repo_root: Path = ROOT) -> dict |
                     or stamped_at >= quota_number(pool.get("resets_at"))):
                 raise ValueError("live quota snapshot needs exhausted pools before reset at the report stamp")
             exhausted = True
+        if len(captures) != 1:
+            raise ValueError("live quota snapshot needs one complete capture per deferred account")
         if mapped[peer] != sorted(names) or not exhausted:
             raise ValueError("live quota snapshot needs all mapped pools and at least one exhausted pool per deferred peer")
     if error := g3_stage_error(path, set(peers)):
@@ -532,6 +539,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         pkg_out = junit_outcomes(pkg_junit, ids, m23_ids)
         outcomes = {i: (pkg_out[i] if gates[i] == PACKAGE_GATE else outcomes[i]) for i in ids}
         if deferred:
+            # Only accepted G3 reports can supply live coverage when the manifest grants a deferral.
             outcomes.update(junit_outcomes(live_junit, live_ids))
     for case in deferred:
         if outcomes.get(case) == "missing":

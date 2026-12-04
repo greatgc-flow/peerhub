@@ -4,10 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -95,10 +96,10 @@ def test_g3_requires_own_current_account_zero(defect):
     elif defect == "foreign_subject":
         rows[0]["subject_ref"] = "agy"
     elif defect == "newer_unknown":
-        rows.append(dict(rows[0], state="UNKNOWN", age_seconds=30, payload={}))
+        rows.append(dict(rows[0], state="UNKNOWN", age_seconds=30, capture_seq=2, payload={}))
     else:
         rows[0].update(state="ABSENT", provider_disabled=True, health={"state": "n/a"},
-                       payload={"reason": "disabled by provider"})
+                       payload={"reason": "disabled by provider", "quota_capture_id": "a" * 32})
     assert live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": {"G-7D"}}, rows) is None
 
 
@@ -111,7 +112,8 @@ def test_g3_defers_all_spending_nodes():
         assert len(args) == 2 and args[0] == "--deselect" and args[1].endswith(f"::{suffix}")
 
 
-def test_g3_isolation_ignores_deferred_record(monkeypatch):
+@pytest.mark.parametrize("custom_dir", [False, True])
+def test_g3_isolation_ignores_deferred_record(monkeypatch, custom_dir):
     from tests.communication.live import live_support
 
     path = SimpleNamespace(exists=lambda: True, read_text=lambda **_: json.dumps({"providers": {
@@ -119,16 +121,99 @@ def test_g3_isolation_ignores_deferred_record(monkeypatch):
         "cx": {"canary": {"project_tree_changed": []}},
     }}))
     monkeypatch.setenv("PEERHUB_LIVE_DEFERRED_PROVIDERS", "ag")
+    monkeypatch.delenv("PEERHUB_LIVE_EVIDENCE_DIR", raising=False)
+    if custom_dir:
+        monkeypatch.setenv("PEERHUB_LIVE_EVIDENCE_DIR", "gate-evidence")
     providers = live_support.load_evidence(path)["providers"]
-    assert providers["ag"] == {"discovery": {}}
+    assert ("canary" not in providers["ag"]) is custom_dir
     assert "canary" in providers["cx"]
 
 
+@pytest.mark.parametrize("new_pools", [("G-7D",), ("A-7D",), ("G-7D", "3P-7D")])
+def test_g3_uses_latest_complete_store_capture(monkeypatch, new_pools):
+    from peerhub.cli import store_select
+    from peerhub.extensions import diag_quota, observation, quota_capture
+    from peerhub.extensions.diag import ReadonlyDiag
+    from peerhub.extensions.observation_model import EvidenceState, effective_us
+
+    uri = "file:g3-capture-test?mode=memory&cache=shared"
+
+    def connect(_=""):
+        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    pools = ("G-7D", "3P-7D")
+    pending = pools
+
+    def poll(**_):
+        # Two separate captures in the same second must stay separate.
+        at = int(NOW.timestamp()) - 60
+        return [SimpleNamespace(evidence=SimpleNamespace(
+            state=EvidenceState.MEASURED, value=SimpleNamespace(quota_pool_scope=pool, remaining_fraction=0,
+                                                    window_started_at=at - 100, resets_at=at + 900),
+            evidence_ref="probe:ag:usage", source_tag="agy_cli_usage", observed_at=at, captured_at=at),
+            extra={}) for pool in pending]
+
+    with closing(connect()) as db:
+        db.executescript(observation._DDL)  # pyright: ignore[reportPrivateUsage]
+        for sql in observation._TRIGGERS:  # pyright: ignore[reportPrivateUsage]
+            db.execute(sql)
+
+        def persist(row):
+            db.execute(
+                "INSERT INTO observations (observation_id,subject_ref,resource_pool_ref,kind,source,state,"
+                "payload_json,observed_at,captured_at,effective_at_us) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (row.observation_id, row.subject_ref, row.resource_pool_ref, row.kind, row.source, row.state.value,
+                 json.dumps(row.payload), row.observed_at, row.captured_at, effective_us(row)),
+            )
+
+        def register(pool):
+            db.execute("INSERT INTO resource_pools SELECT ?, ?, ?, '{}' "
+                       "WHERE NOT EXISTS (SELECT 1 FROM resource_pools WHERE resource_pool_id = ?)",
+                       (pool.resource_pool_id, pool.provider, pool.kind, pool.resource_pool_id))
+
+        store = SimpleNamespace(read_tx=lambda: nullcontext(db), persist=persist, register_resource_pool=register)
+        monkeypatch.setattr(quota_capture, "ObservationStore", lambda *_, **__: store)
+        monkeypatch.setattr(store_select, "select_store", lambda *_, **__: SimpleNamespace(path=__file__))
+        monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda _: ReadonlyDiag(
+            ":memory:", connection_factory=connect).render(["resource_pools", "observations"], NOW.timestamp()))
+        monkeypatch.setattr(live_gate, "candidate_quota_pools", lambda _: {"ag": set(pools)})
+
+        def refresh():
+            return quota_capture.refresh_quota(__file__, ["ag"], pollers={"ag": poll}, version_checker=lambda _: None)
+
+        first = refresh()
+        assert live_gate.read_live_quota(live_gate.ROOT, SHA) is not None
+        pending = new_pools
+        second = refresh()
+        latest = live_gate.read_live_quota(live_gate.ROOT, SHA)
+        assert (latest is not None) is (pending == pools)
+        first_ids, second_ids = [
+            {row["payload"]["quota_capture_id"] for row in report["observations"]} for report in (first, second)
+        ]
+        assert len(first_ids) == len(second_ids) == 1 and first_ids != second_ids
+        if latest:
+            assert {pool["quota_capture_id"] for pool in latest["peers"]["ag"]} == second_ids
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_g3_selects_newest_pool_row(legacy):
+    latest = quota_pool("ag", "G-7D", capture_seq=2)
+    if legacy:
+        latest["payload"].pop("quota_capture_id")
+    prior = dict(latest, capture_seq=1, state="UNKNOWN")
+    snapshot = live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": {"G-7D"}}, [latest, prior])
+    assert (snapshot is not None) is (not legacy)
+
+
 def quota_pool(peer, pool, **overrides):
+    payload = overrides.pop("payload", {"remaining_fraction": 0, "resets_at": NOW.timestamp() + 900})
     return {"peer": peer, "pool": pool, "effective_left_pct": 0, "left_pct": 0, "stale": False,
             "age_seconds": 60, "ttl_seconds": 3600, "resets_in_seconds": 900,
             "subject_ref": peer, "resource_pool_ref": f"quota:{peer}:{pool}", "kind": "quota", "state": "MEASURED",
-            "payload": {"remaining_fraction": 0, "resets_at": NOW.timestamp() + 900},
+            "captured_at": (NOW - timedelta(seconds=60)).isoformat(), "capture_seq": 1,
+            "payload": {"quota_capture_id": "a" * 32, **payload},
             "health": {"state": "out", "effective_reset_in_seconds": 900}, **overrides}
 
 
@@ -136,7 +221,7 @@ def candidate_quota_snapshot(*, ttl=3600, disabled=False):
     mapped = release_evidence.candidate_quota_pools(release_flow.ROOT)["ag"]
     rows = [quota_pool("ag", pool, ttl_seconds=ttl) for pool in sorted(mapped)]
     if disabled:
-        rows[0].update(state="ABSENT", payload={"reason": "disabled by provider"})
+        rows[0].update(state="ABSENT", payload={"reason": "disabled by provider", "quota_capture_id": "a" * 32})
     return live_gate.quota_snapshot(SHA, NOW.timestamp(), {"ag": mapped}, rows)
 
 
@@ -147,7 +232,8 @@ def add_g3_junit_case(suite, node):
     return ET.SubElement(suite, "testcase", classname=module.removesuffix(".py").replace("/", "."), name=name)
 
 
-@pytest.mark.parametrize("change", ["fresh", "disabled", "omitted", "stale", "partial", "unknown", "failed_probe",
+@pytest.mark.parametrize("change", ["fresh", "disabled", "absent", "omitted", "ambiguous_disabled", "stale", "partial", "unknown",
+                                     "unknown_disabled", "failed_probe",
                                      "reset", "normal", "all"])
 def test_release_live_quota_fallback(change, capsys):
     """R-release-live-quota-fallback."""
@@ -157,15 +243,20 @@ def test_release_live_quota_fallback(change, capsys):
         rows[1]["state"] = "STALE"
     elif change == "partial":
         rows.pop()
-    elif change == "unknown":
+    elif change in ("unknown", "unknown_disabled"):
         rows[1]["state"] = "UNKNOWN"
+        if change == "unknown_disabled":
+            rows[1]["payload"] = {"quota_capture_id": "a" * 32, "reason": "disabled by provider"}
+    elif change == "absent":
+        rows[1].update(state="ABSENT", payload={"quota_capture_id": "a" * 32})
     elif change == "reset":
         rows[1]["payload"]["resets_at"] = NOW.timestamp()
     elif change == "normal":
         rows[1]["payload"]["remaining_fraction"] = 0.02
-    elif change in ("disabled", "omitted"):
+    elif change in ("disabled", "omitted", "ambiguous_disabled"):
         mapped["ag"].add("G-5H")
-        reason = "disabled by provider" if change == "disabled" else "not reported by provider"
+        reason = {"disabled": "disabled by provider: provider disabled this window",
+                  "omitted": "not reported by provider", "ambiguous_disabled": "disabled by provider?"}[change]
         rows.append(quota_pool("ag", "G-5H", state="ABSENT", payload={"reason": reason}))
     elif change == "all":
         rows.extend([quota_pool("cc", "C-7D"), quota_pool("cx", "X-7D")])
@@ -187,11 +278,13 @@ def test_release_live_quota_fallback(change, capsys):
     assert pools["G-7D"] == {
         "pool": "G-7D", "state": "exhausted", "remaining_fraction": 0, "observed_at": NOW.timestamp() - 60,
         "subject_ref": "ag", "resource_pool_ref": "quota:ag:G-7D",
+        "quota_capture_id": "a" * 32,
         "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": NOW.timestamp() + 900}
     if change == "disabled":
         assert pools["G-5H"] == {
             "pool": "G-5H", "state": "disabled", "remaining_fraction": None, "observed_at": NOW.timestamp() - 60,
             "subject_ref": "ag", "resource_pool_ref": "quota:ag:G-5H", "provider_disabled": True,
+            "quota_capture_id": "a" * 32,
             "expires_at": NOW.timestamp() - 60 + 3600, "resets_at": None}
     live_gate.quota_notice(snapshot)
     output = capsys.readouterr().out
@@ -237,7 +330,7 @@ def test_release_live_quota_snapshot_verification(monkeypatch):
 @pytest.mark.parametrize(("change", "message"), [
     ("stale", "fresh"), ("expired", "before reset"), ("all", "at least one provider"),
     ("g4.xml", "belongs in g3.xml"), ("g3-slow.xml", "belongs in g3.xml"),
-    ("missing_pool", "mapped pools"), ("invalid_disabled", "disabled"),
+    ("missing_pool", "mapped pools"), ("invalid_disabled", "disabled"), ("mixed_capture", "one complete capture"),
 ])
 def test_release_live_quota_rejects_invalid_snapshot(monkeypatch, change, message):
     snapshot = candidate_quota_snapshot(ttl=120, disabled=change == "invalid_disabled")
@@ -253,6 +346,8 @@ def test_release_live_quota_rejects_invalid_snapshot(monkeypatch, change, messag
         snapshot["peers"]["ag"].pop()
     elif change == "invalid_disabled":
         snapshot["peers"]["ag"][0]["remaining_fraction"] = 0.07
+    elif change == "mixed_capture":
+        snapshot["peers"]["ag"][0]["quota_capture_id"] = "b" * 32
     raw = json.dumps(snapshot)
     props = {"live_quota_snapshot": raw, "live_quota_sha256": hashlib.sha256(raw.encode()).hexdigest(),
              "source_revision": SHA, "stamped_at": stamped.isoformat()}
@@ -275,8 +370,8 @@ def test_release_live_quota_reads_current_subject(monkeypatch, sample):
     subject = {"alias": "agy", "registered": "custom-ag"}.get(sample.removesuffix("_failure"), "ag")
     observed_at = (NOW - timedelta(seconds=60)).isoformat()
     measured = {"kind": "quota", "subject_ref": subject, "resource_pool_ref": "quota:ag:G-7D",
-                "state": "MEASURED", "observed_at": observed_at, "age_seconds": 60, "ttl_seconds": 300,
-                "payload": {"remaining_fraction": 0, "resets_at": NOW.timestamp() + 900}}
+                "state": "MEASURED", "observed_at": observed_at, "capture_seq": 1, "age_seconds": 60, "ttl_seconds": 300,
+                "payload": {"quota_capture_id": "a" * 32, "remaining_fraction": 0, "resets_at": NOW.timestamp() + 900}}
     priors = [measured] if sample == "prior" else []
     items = [dict(measured, state="UNKNOWN", payload={})] if priors else [measured]
     if sample == "alias_zero_newer_unknown":
@@ -289,7 +384,7 @@ def test_release_live_quota_reads_current_subject(monkeypatch, sample):
         mapped.append("quota:ag:G-5H")
         reason = DISABLED_REASON if sample == "disabled" else NOT_REPORTED_REASON
         items.append(dict(measured, state="ABSENT", stored_state="ABSENT", resource_pool_ref=mapped[-1],
-                          payload={"reason": reason}))
+                          payload={"reason": reason, "quota_capture_id": "a" * 32}))
     report = DiagnosticReport("OK", NOW.timestamp(), {}, {
         "observations": Section("observations", "OK", {"items": items, "conclusive_priors": priors})})
     workspace = live_gate.ROOT
@@ -323,6 +418,18 @@ def test_release_live_quota_snapshot_documents_integrity():
     requirements = (release_flow.ROOT / "docs/requirements.md").read_text(encoding="utf-8")
     row = next(line for line in requirements.splitlines() if line.startswith("| R-release-live-quota-fallback |"))
     assert "does not authenticate its origin" in row
+
+
+def test_g3_documents_which_nodes_and_capture_are_deferred():
+    root = release_flow.ROOT
+    workflow, requirements, changelog = [
+        (root / path).read_text(encoding="utf-8") for path in
+        ("docs/release-workflow.md", "docs/requirements.md", "CHANGELOG.md")
+    ]
+    for document in (workflow, requirements, changelog):
+        assert "live node that spends the exhausted provider's quota" in " ".join(document.split())
+    for document in (workflow, requirements):
+        assert "Slow and e2e deselections inherit the runtime snapshot." in " ".join(document.split())
 
 
 @pytest.fixture
@@ -442,7 +549,7 @@ def test_release_live_quota_stage_wiring_and_resume(monkeypatch, quota_artifacts
     flow.start_live(resume=True)
     assert calls[-1][1][-1] == "--resume"
     assert "--quota-fallback" in calls[-1][1]
-    assert "resume rechecks quota deferrals" in capsys.readouterr().out
+    assert "resume rechecks quota deferrals" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("missing", [None, "slow", "e2e"])
