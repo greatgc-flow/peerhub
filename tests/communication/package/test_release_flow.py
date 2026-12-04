@@ -906,3 +906,30 @@ def test_release_lock_owner(tmp_path, monkeypatch, alive):
         with flow.lock():
             assert flow.lock_path.read_text(encoding="ascii").strip() != "1234"
         assert not flow.lock_path.exists()
+
+
+def test_write_variable_sends_large_values_as_a_request_file_and_prunes_old_records(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    sent = []
+
+    def request(path, *flags):
+        body = json.loads(Path(flags[flags.index("--input") + 1]).read_bytes())
+        sent.append((path, flags[:2], body))
+        return subprocess.CompletedProcess([], 0, b"", b"")
+
+    monkeypatch.setattr(flow, "api_request", request)
+    flow.repo = "owner/repo"
+    big = {"x" * 40: {"blob": "y" * 40_000}}
+    flow.write_variable("PEERHUB_RELEASE_PREPARED", big)
+    path, method, body = sent[-1]
+    assert path.endswith("/actions/variables/PEERHUB_RELEASE_PREPARED") and method == ("-X", "PATCH")
+    assert json.loads(body["value"]) == big
+    rows = {str(n) * 40: {"prepared_at": f"2026-12-0{n}"} for n in range(1, 8)}
+    written = {}
+    monkeypatch.setattr(flow, "read_variable", lambda name: dict(written or rows))
+    monkeypatch.setattr(flow, "write_variable", lambda name, value: written.update(value) or written.clear() or written.update(value))
+    from threading import Lock
+    monkeypatch.setattr(flow, "prepared_lock", lambda: Lock())
+    flow.update_prepared("a" * 40, {"version": VERSION, "prepared_at": "2026-12-09"})
+    assert "a" * 40 in written and len(written) <= release_flow.PREPARED_KEEP + 1
+    assert "1" * 40 not in written
