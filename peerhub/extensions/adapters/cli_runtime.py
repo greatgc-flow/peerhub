@@ -399,12 +399,23 @@ class CliRuntimeTarget:
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
-        proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
-                              env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
-                              silence_timeout_s=self._silence_timeout_s,
-                              on_stdout=None if stream else parser.feed,
-                              on_display=display_callback if self._on_output is not None else None)
+        capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
+                                                         self.add_dirs, resumed=requested_vendor_session is not None)
+        if capture is not None:
+            instrumented = [*argv[:len(base)], *capture.args, *argv[len(base):]]
+            try:
+                check_argv(instrumented)
+            except ValueError:
+                capture.close()
+                capture = None
+            else:
+                argv = instrumented
         try:
+            proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
+                                  env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
+                                  silence_timeout_s=self._silence_timeout_s,
+                                  on_stdout=None if stream else parser.feed,
+                                  on_display=display_callback if self._on_output is not None else None)
             # Publish only after spawn; serialize registration with external cancellation.
             with self._active_lock:
                 if external_session_id in self._active:
@@ -416,11 +427,20 @@ class CliRuntimeTarget:
                     raise
                 self._active[external_session_id] = proc
         except SpawnFailure as e:
+            if capture is not None:
+                capture.close()
             self._note("prespawn_failure")
             raise PrespawnError(san.clean(f"cannot spawn {self._spec.binary}: {e}", common.EXCERPT_CHARS)) from e
         except WorkerStartFailure as e:
+            if capture is not None:
+                capture.close()
+            assert proc is not None
             raise RuntimeTargetError(san.clean(f"{self.runtime_kind} {e}", common.EXCERPT_CHARS),
                                      termination_confirmed=proc.termination_confirmed) from e
+        except BaseException:
+            if capture is not None:
+                capture.close()
+            raise
         # ---- a process exists; only an explicit exec rejection proves the provider never started
         finished = False
         try:
@@ -456,11 +476,15 @@ class CliRuntimeTarget:
                 res = proc.wait()
             parser.close()
             finished = True
+            if capture is not None:
+                capture.finish(parser.parse_session_id())
         finally:
             proc.cancel_launch()
             if not finished:  # consumer stopped iterating (fenced/closed): never leave an orphan process
                 proc.abort()
                 self._note("aborted", pid=proc.pid, termination_confirmed=proc.termination_confirmed)
+                if capture is not None:
+                    capture.close()
             with self._active_lock:
                 if self._active.get(external_session_id) is proc:
                     del self._active[external_session_id]

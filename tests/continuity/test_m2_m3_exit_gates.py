@@ -79,6 +79,8 @@ M1_SCRIPT = PRELUDE + textwrap.dedent("""
     api = ask(db, "oa", "question", request_id="api", runtime=OfflineAPI(Path(db).parent, model="gpt-test"))
     # Diag reads it all back (the dashboard shows the per-peer ask history built from Observation evidence)
     import io, contextlib
+    from peerhub.extensions import diag_instructions
+    diag_instructions.real_command = lambda peer: None
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         codes.append(main(["--db", db, "diag"]))
@@ -250,7 +252,7 @@ def test_the_gate_module_lists_name_only_real_extension_modules_and_never_the_m1
           "monitor_read_model", "delivery_reads", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "monitor_queries",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_values",
-          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "stream_health", "bridge_recovery", "quota_refusal", "dispatch_policy"}
+          "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "bridge_recovery", "quota_refusal", "dispatch_policy"}
     assert not (m1 & set(M2_M3_MODULES))
     # every extension module is classified: nothing can quietly sit outside both the M1 set and the gated sets
     classified = m1 | set(M2_M3_MODULES) | {"direction"}

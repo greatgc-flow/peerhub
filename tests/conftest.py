@@ -56,6 +56,17 @@ def _no_real_peer_binaries_by_default(request: pytest.FixtureRequest, monkeypatc
 
 
 @pytest.fixture(autouse=True)
+def _fake_instruction_app_server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
+        return
+
+    def unavailable(*args: object) -> None:
+        raise OSError("No Codex app-server fixture configured")
+
+    monkeypatch.setattr("peerhub.extensions.diag_instructions._spawn_cx", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_env_db(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PEERHUB_DB", raising=False)
 

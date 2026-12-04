@@ -59,6 +59,10 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser = subparsers.add_parser("diag", help="Read-only, low-token diagnostics for AI agents (humans use `peerhub monitor`)")
     diag_parser.description = "Read-only, one-shot diagnostics for AI agents. Run `diag --plan` once per turn to size parallel work. Humans use `peerhub monitor`."
     diag_parser.add_argument("--json", action="store_true")
+    diag_parser.add_argument("--instructions", action="store_true", help="Show only startup instruction files, without a store")
+    diag_parser.add_argument("--workspace", type=Path, metavar="PATH", help="Working directory for instruction files (default: caller's cwd)")
+    diag_parser.add_argument("--cc-account", metavar="PEER", help="Use this account-bound Claude peer for instruction files")
+    diag_parser.add_argument("--cx-account", metavar="PEER", help="Use this account-bound Codex peer for instruction files")
     diag_parser.add_argument("--plan", action="store_true",
                              help="Decision facts from stored observations, in pool group, then profile id order. "
                                   "Target to reset (%%/h) is JSON target_pct_per_hour. PACE(pp) is JSON pace_pt.")
@@ -264,7 +268,17 @@ def render_plan_brief(data: dict[str, object]) -> str:
     return "\n".join([*lines[:4], "blocked: " + (", ".join(blocked) or "-")])
 
 
+def _instruction_section(args: argparse.Namespace) -> tuple[dict[str, object], str]:
+    from peerhub.extensions.diag_instructions import collect_instruction_report, format_instructions
+
+    report = collect_instruction_report(args.workspace or Path.cwd(), db=args.db,
+                                        cc_account=args.cc_account, cx_account=args.cx_account)
+    return {"instruction_files": report}, format_instructions(report) if not args.json else ""
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if (args.instructions or args.workspace is not None or args.cc_account or args.cx_account) and (args.action is not None or args.plan):
+        parser.error("instruction report options apply to the dashboard or diag --instructions")
     if args.plan and args.action is not None:
         parser.error("--plan applies to diag without a subcommand")
     if not args.plan and (args.plan_peers is not None or args.plan_obs_db is not None):
@@ -275,6 +289,10 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("diag --pick requires --plan and text output")
     if args.brief and (not args.plan or args.pick or args.json):
         parser.error("diag --brief requires --plan and text output without --pick")
+    if args.instructions:
+        instructions, formatted = _instruction_section(args)
+        emit(instructions, True) if args.json else print(formatted)
+        return 0
     from peerhub.cli.store_select import env_override_note, report_missing_store
     db_source = getattr(args, "db_source", None)
     is_explicit = db_source in ("explicit", "env")
@@ -356,13 +374,16 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
         rep = ReadonlyDiag(args.db).render(["peers", "streams", "resource_pools", "observations"], include_quota_samples=True)
         _, profiles_by_pool = _diagnostic_profiles()
+        instructions, formatted = _instruction_section(args)
         if args.json:
             data = dashboard_data(rep, profiles_by_pool=profiles_by_pool)
             data["store_selection"] = store
+            data.update(instructions)
             print(json.dumps(data, indent=2, ensure_ascii=True), flush=True)
         else:
             print(render_view(rep, width=FrameOutput.width(), store_path=store["path"],
                               store_source=store["source"], store_note=store_note, profiles_by_pool=profiles_by_pool), flush=True)
+            print(formatted, flush=True)
         return (5 if not Path(args.db).is_file() else 6 if rep.error and rep.error.startswith("SchemaVersionError")
                 else 0 if rep.status == "OK" else 4)
     if args.action == "permissions":  # static: reads the CLIs' settings files, no store, no provider

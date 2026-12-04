@@ -17,6 +17,8 @@ they do not claim new validation or publication evidence.
 - Reuse verified main or same-tree PR release reports before dispatching candidate CI.
 - Prepare the version, STATUS and changelog in a protected release PR from `release_flow run`.
 - Document strict-off integration and the required main push result for publishing.
+- Show startup instruction-file evidence and cross-peer differences in `diag`, with exact Codex paths, partial Claude hook evidence and unverified Antigravity candidates.
+- Preserve Claude's normal argument order around instruction hook settings and verify the instruction options against the CLI contract.
 
 ## [0.30.5] - 2026-12-03
 

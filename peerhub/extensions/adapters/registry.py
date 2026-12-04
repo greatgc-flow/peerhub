@@ -6,7 +6,9 @@ import sys
 from pathlib import Path
 
 from peerhub.extensions.adapters import ag, cc, common, cx
-SPECS: dict[str, common.ProviderSpec] = {s.kind: s for s in (cc.CcSpec(), cx.CxSpec(), ag.AgSpec())}
+CC_SPEC = cc.CcSpec()
+CX_SPEC = cx.CxSpec()
+SPECS: dict[str, common.ProviderSpec] = {s.kind: s for s in (CC_SPEC, CX_SPEC, ag.AgSpec())}
 
 
 def resolve_binary(spec: common.ProviderSpec) -> list[str] | None:

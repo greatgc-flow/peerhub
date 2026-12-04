@@ -1082,7 +1082,12 @@ def test_cc_cx_stdin_bytes_argv_and_metadata_are_unchanged(kit, monkeypatch, kin
     assert _drain(target, prompt)[-1][1]["response"] == "OK"
     assert bytes(written) == prompt.encode("utf-8")
     (launch,) = _lines(kit.launch_log)
-    assert launch["argv"] == SPECS[kind].argv(None, None, prompt, False, None, options=set(meta["launch_options"]))
+    argv = launch["argv"]
+    if kind == "cc":
+        assert argv[0] == "--settings"
+        assert Path(argv[1]).name == "settings.json"
+        argv = argv[2:]
+    assert argv == SPECS[kind].argv(None, None, prompt, False, None, options=set(meta["launch_options"]))
     assert kit.probes == []
 
 
