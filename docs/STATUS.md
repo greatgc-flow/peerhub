@@ -4,7 +4,7 @@
 
 Dates are UTC.
 
-## Current source: v0.30.5
+## Current source: v0.30.6
 
 From v0.30.5 each published release carries a receipt binding the candidate and its CI evidence. The release PR sets the heading above.
 
