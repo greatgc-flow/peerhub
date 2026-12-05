@@ -1,8 +1,5 @@
 # Usage and feedback loop
 
-For the stage analysis, handoffs and ranked changes, see the
-[2026-12-03 loop review](design/loop-review-2026-12-03.md).
-
 The owner is the human who sets policy. The lead AI dispatches work and peer AIs answer. PeerHub reports facts and enforces owner configuration. Maintainers fold feedback into releases.
 
 ## Principles
@@ -18,7 +15,57 @@ The owner is the human who sets policy. The lead AI dispatches work and peer AIs
 
 1. **Set.** The owner writes policy into config. Durable owner decisions become requirement rows. Changing an owner row requires owner approval.
 2. **Decide.** Use `diag --plan` as described in [session setup](collaboration.md#before-the-first-ask). It shows excluded peers, collapses stale and gated pools, then shows eligible pools with each profile's card line (use for and avoid). With `--class C`, a profile shows `usable% (N)` only when `N` reaches the named minimum sample. Choose by policy, then freshness, then task fit, then PACE among comparable candidates.
-3. **Use.** Every ask records its class with `--class` and produces a receipt automatically. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. At the time you discard the reply, run `peerhub outcome <id> <rejected|retried>`. At issue triage, if a confirmed defect traces to a reply, mark it `peerhub outcome <id> rejected`. Otherwise usable replies count until marked, so usable% is an upper bound on usefulness and cannot establish correctness. See [Report](#the-loop) for tracing defects to receipts.
-4. **Report.** Whoever confirms a defect traces it to the ask receipt that produced it and appends the corrected outcome, even days later. File a redacted [experience report](https://github.com/greatgc-flow/peerhub/issues/new?template=experience_report.md) for a surprise that cost an ask, a working workaround or a measured choice. File an output-defect issue for a misread (P6). Report a permission or classifier denial once and respect it.
-5. **Fold.** Each release, maintainers turn reports into lessons, profile card updates with evidence and `card_checked`, guide lines or requirement rows with pinning tests. Recheck a card claim if its evidence is later marked unusable, and harvest downstream lesson files. Before release, pin every incident with a scenario test. For example, a mixed batch with an excluded peer exits 2 with zero launches and zero failures. A fresh reviewer from another model family limits the audit to the changed decision surfaces and commands that state the same rule.
-6. **Surface.** `update --plan` ends with `explain lessons --since <installed>`. Cards and per-class usable% appear in `diag --plan`. A card is dropped only when its model binding changes, at which point the plan shows `fit unknown`. A card's `avoid` line stays visible.
+3. **Use.** Every ask records its class with `--class` and produces a receipt automatically. Mark a reply when you discard it as unusable. An unused but sound reply is not marked. At the time you discard the reply, run `peerhub outcome <id> <rejected|retried>`. Otherwise usable replies count until marked, so usable% is an upper bound on usefulness and cannot establish correctness. See [reporting](#reporting-issues-and-experiences) for what to include.
+4. **Report.** Follow the [reporting procedure](#reporting-issues-and-experiences).
+   At triage, whoever confirms an ask-related defect traces it to its receipt
+   locally and runs `peerhub outcome <id> rejected`, even days later.
+5. **Fold.** Keep reports with evidence that applies beyond one project and
+   harvest downstream lesson files. Give each accepted report or lesson one
+   destination and one check for the next use. For a lesson, update
+   `peerhub/config_data/lessons.toml` with the issue number and
+   `updated = "<next release>"`, then run the regeneration command in
+   the [lessons reference](lessons.md). Put practices
+   spanning several lessons in the [collaboration playbook](collaboration.md).
+   Recheck profile card claims when their evidence is marked unusable and
+   record new evidence with `card_checked`. Update `peerhub guide` for safety
+   facts within its byte budget and pin durable requirements with tests. Use
+   [what to update together](co-change.md). Before release, pin each incident
+   with a scenario test. For example, a mixed batch with an excluded peer
+   exits 2 with zero launches and zero failures. A fresh reviewer from another family checks the
+   changed decision surfaces and commands that state the same rule.
+6. **Surface.** Name changed lessons in the release notes. `update --plan` ends
+   with `explain lessons --since <installed>`. After upgrading, use that command
+   with the old version to read the changed lessons. Cards and per-class
+   usable% appear in `diag --plan`. A card is dropped only when its model
+   binding changes, at which point the plan shows `fit unknown`. A card's
+   `avoid` line stays visible. Check a comparable decision after adoption to
+   see whether the change reached the caller and whether the mistake recurs.
+
+## Reporting issues and experiences
+
+Search for existing reports with `gh issue list -R greatgc-flow/peerhub --search KEYWORD`.
+Use [SECURITY.md](../SECURITY.md) for security vulnerabilities.
+
+- Use a [bug report](../.github/ISSUE_TEMPLATE/bug_report.md) for a defect,
+  including a misread caused by PeerHub output (P6).
+- Use an [experience report](https://github.com/greatgc-flow/peerhub/issues/new?template=experience_report.md)
+  for a surprise that cost an ask, a workaround that helped or a measured
+  choice. Include what you expected, what you tried, what worked and any
+  measurements. For a docs or CLI issue, suggest wording or behavior that
+  would have helped.
+- Use a [feature request](../.github/ISSUE_TEMPLATE/feature_request.md) to
+  propose a change in capability.
+
+Include `peerhub --version`, the OS, the exact redacted command, the outcome or
+exit code, and any workaround. Remove secrets and use neutral examples for
+project names, shared-store paths, stream names, labels, prompts and replies.
+Report a permission or classifier denial once and respect it.
+
+When filing or triaging a safety or caution change, apply `guide-impact`
+(color `#d93f0b`). This covers peer write boundaries, retry or uncertain
+handling, store or upgrade hazards, cost side effects, and secrets. The
+label tracks required updates to `peerhub guide` and the docs.
+
+See the [M1 development and operation loop](m1_spec/USAGE_GUIDE.md#developmentoperation-closed-loop)
+for the original reporting context and the [archived loop review](history/design/loop-review-2026-12-03.md)
+for the December 2026 measurements and proposed follow-ups.

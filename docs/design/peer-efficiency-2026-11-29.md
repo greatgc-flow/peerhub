@@ -8,7 +8,7 @@ Status: **ACTIVE**. Slices A-C ship in 0.29.0; what was left is decided in [0.29
 
 This record carries the audit, the improvement plan, the release slices with their requirement rows and pinning tests,
 and the remaining work. The sync protocol and session health are designed in
-[sync before work](sync-before-work-2026-11-29.md). This record corrects that document's session cost signal (section
+[sync before work](../history/design/sync-before-work-2026-11-29.md). This record corrects that document's session cost signal (section
 3.4) and orders all the work.
 
 ## 1. Audit method

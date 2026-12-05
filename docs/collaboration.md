@@ -8,7 +8,9 @@ These practices are optional guidance. Adopt the ones whose cost you can see pay
 1. Read `peerhub guide` once, then check `peerhub diag permissions`. Fix any finding with [permissions](permissions.md)
    before a peer writes anything.
 2. Read `peerhub diag --plan` once per session. Read it again only when a launch decision depends on a stale pool.
-3. After an upgrade, `peerhub explain lessons --since <old version>` lists only the lessons that changed.
+3. Run [`peerhub diag --instructions`](commands.md#diagnostics-and-observation) to check the startup
+   instruction paths for your working directory.
+4. After an upgrade, `peerhub explain lessons --since <old version>` lists only the lessons that changed.
 
 ## Briefs that cost little
 
@@ -16,7 +18,8 @@ These practices are optional guidance. Adopt the ones whose cost you can see pay
   rules for one role (implementer, reviewer, integrator) in that role's own file, so a brief does not repeat them.
 - **Brief = role + task.** Keep the task's title, acceptance criteria, inputs and owned files in a task record. The
   brief names the role and the task id, and the peer loads its role file, the current state and a bounded slice of
-  the record itself (a few KB). Never paste history or ledgers into a brief.
+  the record itself (a few KB). Keep history and ledgers in the repository. PeerHub lanes find the role named
+  in the brief in [AGENTS.md](../AGENTS.md#lane-rules-every-ai-lane-reads-these-prompts-carry-only-the-task).
 - **Same task, same stream.** Follow-ups on one task resume its stream: a fresh session's orientation costs far more
   input than a follow-up. A new task, or an independent vote, gets a new stream.
 - **Packets for read-only reviewers.** A reviewer without tools (ag in plan mode, an API peer) gets the material
@@ -87,7 +90,17 @@ QUESTIONS[1]: <question>      (or QUESTIONS: NONE)
 NEED[1]: <missing context>    (or NEED: NONE)
 ```
 
-The lead checks the grant and clarifies the acceptance tests on the same stream.
+When the brief requests a sync, the peer returns only the SYNC block and waits.
+Before sending the work turn, the lead checks that SCOPE matches GRANT, each
+MUST-CITE claim has a source, the PROBE answer is correct, and DONE-WHEN is
+clear. Clarify once on the same stream if needed. If the brief still needs
+revision, rewrite it and start a fresh stream.
+
+In the November 2026 pilot (#525), sync and the existing readiness gate both
+passed all six tasks, and sync took more lead reading. Keep a gate that already
+works for your project. Sync remains an optional procedure. The
+[archived pilot protocol](history/design/sync-pilot.md) records how to compare
+the two on matched tasks.
 
 **Before resuming a lane**, read `peerhub diag health --stream ID`: `OK` resume; `DRIFTED` send what changed as a
 delta; `HEAVY` or `TAINTED` start fresh with a handoff. A resume of a HEAVY session is refused (`stream_heavy`) unless
@@ -198,6 +211,6 @@ brief asking the peer to do what the rule must forbid has to be denied.
 
 ## Share what you learn
 
-Follow the [usage and feedback loop](feedback-loop.md#the-loop) to report an experience or a misread and see how it
-reaches the next release. Include the version, what happened, what worked and any measurement. Keep project names,
-paths and prompts out of the report.
+Follow the [reporting procedure](feedback-loop.md#reporting-issues-and-experiences)
+to share an experience, a defect or a misread. The [feedback loop](feedback-loop.md#the-loop)
+shows how the report reaches the next release.
