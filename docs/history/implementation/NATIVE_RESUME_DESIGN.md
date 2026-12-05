@@ -1,6 +1,8 @@
 # Retained Native Resume (cc, cx, ag)
 
-Status: implemented (all three stages, 2026-10-10; design approved by ag/cx cross-critique, 2026-10-09). Motivation and measurements: `CONTEXT_EFFICIENCY.md`.
+> Historical 2026-10 design. For shipped selectors, inspection and replay, see the [retained-session contract](../../implementation/RETAINED_SESSIONS.md).
+
+Status: implemented (all three stages, 2026-10-10; design approved by ag/cx cross-critique, 2026-10-09). See the [motivation and measurements](CONTEXT_EFFICIENCY.md).
 PR1 is committed at `eec2cba4`; PR2 update, 2026-10-14 (uncommitted, deterministic validation pending): ordinary asks reuse the latest compatible retained session. Records stay authoritative, and fresh sessions receive bounded catch-up. Historical measurements in `CONTEXT_EFFICIENCY.md` found no ag token saving; this change makes no new savings claim.
 
 ## Surface
@@ -37,4 +39,4 @@ PR1 is committed at `eec2cba4`; PR2 update, 2026-10-14 (uncommitted, determinist
 PR2 persists accepted session snapshots on deliveries and durable terminal
 results, with exactly one STARTED call receipt and one terminal telemetry receipt.
 Monitoring counts use writer projections; incomplete old counts remain null.
-See [the retained registry contract](RETAINED_SESSIONS.md).
+See [the retained registry contract](../../implementation/RETAINED_SESSIONS.md).

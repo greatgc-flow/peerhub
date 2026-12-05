@@ -41,7 +41,8 @@ historical call receipts. No temporary second session store remains.
 
 New ask prompts persist normalized `session_selector` (`latest`, `fresh`, or
 `sess:<full-handle>`) with their full scoped identity. Python accepts only
-`fresh` and `session`; CLI exposes mutually exclusive `--fresh` / `--session`.
+`fresh=True` and `session="sess_0123456789abcdef"` as mutually exclusive
+selectors. The CLI exposes `--fresh` and `--session HANDLE`.
 PR3 also records adapter fingerprint and workspace lineage in prompt identity.
 Earlier prompts lacking these immutable proofs remain inspectable but cannot
 be replayed through `ask` (`legacy_selector_unsupported`); no proof is invented.
@@ -99,9 +100,12 @@ session: sess_0000000000000001 resumed gen1
 session: sess_0000000000000002 fresh gen2 fallback reason=binding_change
 ```
 
-Context occupancy and quota snapshots remain unknown in PR2. Billing `usage`
-stays separate and is never converted into occupancy. Ask does not probe quota.
-`peerhub session list/show` now provide read-only inspection. List defaults to
+Billing `usage` stays separate from context occupancy. The
+[monitor context guide](../monitor.md#the-detail-sections---expand) describes
+provider-specific context evidence.
+`peerhub session list` and `peerhub session show` provide read-only inspection.
+They include the stored context estimate and age when available. JSON returns
+`ctx_est_pct`, `ctx_est_tokens` and `ctx_age_seconds`, with null for unknown values. List defaults to
 20 rows and uses keyset pagination bound to database identity, workspace
 generation, filters, ordering, and first-page row high-water. Both commands
 expose PeerHub handles and redacted state only; vendor and external session IDs
@@ -109,7 +113,7 @@ are never included. The CLI opens an existing database in read-only mode and
 does not initialize bridge tables. Grouped monitoring uses a shared read-only
 snapshot with bounded session, usage, context, runtime, and coverage projections;
 unsupported context occupancy remains unknown. See
-[monitoring](../../README.md#everyday-commands) for current commands.
+[monitoring](../monitor.md#commands-and-output) for current commands.
 Writer implementations: [registry](../../peerhub/extensions/bridge_registry.py),
 [receipts](../../peerhub/extensions/session_receipts.py),
 [delivery projections](../../peerhub/extensions/delivery_projections.py),

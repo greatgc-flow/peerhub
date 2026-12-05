@@ -1,5 +1,7 @@
 # Token and context efficiency in the monitor
 
+> Historical plan and evidence. See the [monitor guide](../../monitor.md#compact-and-expand) for shipped occupancy and inspection. Pending work is in the [monitor view draft](../../design/monitor-view-structure-0.30.md#7-pending-efficiency-work).
+
 **Owner ledger 79 · design for review · 2026-12-03.** Show last-call context and recent growth on LEADS. At a safe work boundary, show one conditional comparison if the evidence supports it. Actor inspection explains coverage, accounting and the comparison for leads and peer sessions.
 
 ## Evidence and scope

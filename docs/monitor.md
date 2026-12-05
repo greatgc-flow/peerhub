@@ -1,8 +1,8 @@
 # Reading the PeerHub monitor
 
-`peerhub monitor` is the human screen. AI agents read `peerhub diag --plan` once per turn (pool groups, profile cards and the load line, targeting about 2 KB).
+`peerhub monitor` is the human screen. AI agents use `peerhub diag --plan` for pool groups, profile cards and load as part of [session setup](collaboration.md#before-the-first-ask).
 
-`peerhub diag --plan --json` reports the same difference as `exhaust_margin_seconds`, using the effective reset for a parent-limited pool. Both that field and `exhaust_before_reset` are `null` when there is no forecast to compare with the reset. The plan text marks early exhaustion with `!early`.
+For script output and effective quota gates, see the [diagnostics reference](commands.md#diagnostics-and-observation).
 
 This page is the target of the `Guide` link at the top right of `peerhub monitor` on supported terminals and of the
 `Guide:` line in snapshots and terminal frames without a Guide link, including redirected rich output. For quick offline help, use `peerhub explain monitor-states`. The alert codes `a1` through `a6` also open that lesson.
@@ -25,11 +25,11 @@ evidence. Automatic collection rechecks quota under the lock before probing.
 
 ## Commands and output
 
-- `monitor --help` describes the groups and lists the default peers for watch refresh. The monitor selects nine by default. Repeat `--group GROUP` to select individual groups or use `--group all`.
+- `monitor --help` describes the groups and lists the default peers for watch refresh. The default groups are overview, activity, peers, execution, sessions, usage, context, capacity and coverage. Repeat `--group GROUP`, including runtime or store, or use `--group all`.
 - `monitor --snapshot` renders one read-only frame. Use `monitor --snapshot --expand --group sessions --group execution` for the retained-session and execution tables. `monitor --no-probe --interval-seconds 60` watches committed evidence. Pass the global `--db PATH` before `monitor` to choose another store.
 - Without `--cycles`, a terminal watches until interrupted and redirected output runs one cycle. Explicit `--cycles 0` watches everywhere until interrupted. Positive values bound the watch.
 - `--json` emits schema 2.0: one object for a snapshot, or one `initial` frame plus a `complete` frame per watch cycle (NDJSON).
-- `--view plain` uses an ASCII frame. `--view rich` uses terminal glyphs and colour when available. See [CLI help](commands.md#guide-and-explain) and the [probe contract](implementation/OBSERVATION_PROBES.md).
+- `--view plain` uses an ASCII frame. Free-text fields retain characters the output encoding can display. Request and reply text is cleaned of known secrets. Use `PEERHUB_MONITOR_TEXT=off` to hide it. `--view rich` uses terminal glyphs and colour when available. See [CLI help](commands.md#guide-and-explain) and the [probe contract](implementation/OBSERVATION_PROBES.md).
 
 ## The top lines
 
@@ -181,6 +181,12 @@ both counts when measured.
 - The bar gives way when its minimum width no longer fits beside the left data and FAMILY labels. Data columns give way in order of AGE,
   FAMILY, EXH/RESET and MARGIN. STATE, LEFT and PACE stay.
 
+For executable LEFT examples, see
+[the formatter checks](../tests/communication/diag/test_monitor_visuals.py).
+A zero displays as `0%`, a tiny positive reserve as `<0.01%`, an exact tenth
+as `0.1%` and a whole percentage as `97%`. Display rounding leaves ordering,
+gating and numeric JSON unchanged.
+
 ## RECENT
 
 `RECENT n (k running)` lists finished asks by end time. Compact shows up to `RECENT_CAP` rows. Bounded `--expand`
@@ -238,6 +244,27 @@ Continuous terminal watch reads activity every `min(5 s, --interval-seconds)` us
 Activity rows, alerts, source status and the verdict update together, including when an activity alert clears.
 Full reads and quota probes keep their existing schedules. Scripted cycles still use `--interval-seconds`.
 
+### Recover an interrupted ask
+
+1. Use the same store as the interrupted caller. Check `peerhub diag running`
+   and `peerhub diag health --stream STREAM`. If a provider is still running
+   or its identity cannot be verified, leave its claim in place. An overdue
+   lease alone cannot prove the process has stopped.
+2. The [stored total deadline](config-hierarchy.md#ask-timeouts) can trigger
+   cleanup after caller exit. Use `peerhub monitor repair` to reconcile a
+   stranded local claim when the detached reaper has not settled it. Recheck
+   stream health and read the durable result or blocker. An expired deadline
+   leaves possible provider effects uncertain and holds the offset.
+3. A committed reply replays with the identical request ID and inputs. For
+   uncertain execution, inspect the affected workspace and review
+   [the recovery guidance](guidance-reference.md#ask_uncertain). If health
+   offers a `monitor abandon` preview, inspect its recorded changes and
+   queued prompts before deciding whether to apply it. After the old
+   invocation is confirmed stopped and its effects are reconciled, use a
+   new stream and a new request ID for follow-up work. Include any needed
+   committed context in the new prompt. Follow health's downstream hint
+   when it offers one.
+
 ## ALERTS
 
 In JSON the alerts are the top-level `alerts` list whatever `--group` selects (alerts about asks need the `activity` group).
@@ -265,10 +292,12 @@ outcome while the lease remains active. The result may have been lost. Older lea
 use that identity as their caller evidence. A live orphan keeps its `a2` alert even after another ask takes over the
 claim. Other hosts retain their lease-based behavior.
 
-The next `peerhub ask` start, `peerhub batch run`, or explicit `peerhub monitor repair` releases the dead ask's lease and
-records `processes_dead` as uncertain abandonment. When the wrapper died before invocation, the same recovery can
-expire its claim without changing delivery certainty. The existing replay and reconciliation rules still apply.
-Monitor snapshots and diagnostics only report the evidence.
+Recovery can run at the next `peerhub ask` start, `peerhub batch run`, or
+explicit `peerhub monitor repair`. Verified cleanup permits claim expiry.
+When exit is the only evidence after possible invocation, recovery records
+`processes_dead` and keeps the result uncertain. A pre-invocation wrapper
+exit can expire the claim with delivery certainty intact. Monitor snapshots
+and diagnostics only report the evidence.
 
 After the alerts, `--expand` lists every source that was not read completely (`source quota: stale`, then a `hint:`).
 `OK?` / `ATTN n?` on line 1 means such a source exists.
@@ -285,6 +314,26 @@ asks, model, title. `ctx 11%` is a share of the model's maximum input, `ctx 106k
 unknown; `!` after the percentage marks 80% or more. Both layouts show the capped percentage when a context count is too large to render. The rich view draws a five-cell meter
 (`■■□□□`, ASCII `##...`). `PEERHUB_MONITOR_TEXT=off` hides names, titles and prompts. Historical lead-session measurements used Claude Code 2.1.323 and 2.1.325 on Windows 11. See the [packaged CLI version observations](../peerhub/config_data/model-defaults.toml).
 
+Line 1 counts distinct caller leads with open asks. The LEADS header counts
+display entries and discovered sessions, including sessions with unconfirmed
+liveness. Read warnings such as `partial (1 unreadable, 2 not read)` appear in
+the section header and leave the verdict alone. Expanded rows include process
+identity, start time, working folder and recent conversation excerpts when
+available. In JSON, see `groups.activity.data.leads[]` for caller entries and
+their nullable `session` objects. The sibling `leads_read` reports `read`,
+`partial` or `error` with the `unreadable` and `not_read` counts. A caller
+entry needs a session ID to join to a discovered Claude session.
+
+`PEERHUB_LEAD_DIRS` accepts additional Claude folders separated by the system's
+path separator (semicolon on Windows, colon on POSIX). The scan follows
+neither links nor junctions inside those registered folders. It reads at most
+eight folders, the newest 64 session files per folder, 16 KB per session file,
+2,000 project folders per folder and the last 256 KB of a transcript. Exceeding
+a bound can yield a partial read. On Windows, liveness requires the recorded
+machine and process creation time to match. On Linux and macOS, liveness is
+unverified. Claude's private file formats and session updates can leave cells
+unknown or aged. Use the displayed age when checking context after `/clear`.
+
 ## The detail sections (`--expand`)
 
 | Section | What it shows |
@@ -296,8 +345,8 @@ unknown; `!` after the percentage marks 80% or more. Both layouts show the cappe
 | USAGE | per peer: provider-reported tokens, sessions with and without usage, cache share; then the three heaviest sessions by provider input. |
 | CONTEXT | context occupancy; an estimate for `cc` asks says `est` and its age, and is not a live measurement. |
 
-The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. The footer
-reports `Coverage: complete` or `Coverage: partial` when scope evidence is available.
+The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when the read was capped. PEERS says
+`showing N of M peers` when capped. The footer reports `Coverage: complete` or `Coverage: partial` when scope evidence is available.
 
 QUOTA groups pools by peer. The first pool for each peer in the POOLS `use first` order sets the peer group's rank.
 Within each peer group, families follow that same order and children stay under their parents.
@@ -305,6 +354,10 @@ Within each peer group, families follow that same order and children stay under 
 ### Accounts
 
 `--expand` and JSON `capacity.accounts` report the plan, login state and login-token expiry. Logged-out, expired and within-48-hour tokens raise a line-1 alert. The observation is aged after six hours. `?` means unknown and `n/a` means unavailable for that login type. Agy reports access to `/credits` with plan `n/a`. An expiry omitted by the provider leaves login state separate. The refresh stores no account names, IDs or tokens.
+
+For example, `cc login ok | plan pro | login token expiry 2026-11-26 | auth claude.ai | age 30s [MEASURED]`.
+A failed probe keeps the last good reading with a probe-error note. See the
+[probe contract](implementation/OBSERVATION_PROBES.md) for account collection.
 
 A fresh account plan can fill in a quota note via `display_plan` and `plan_source: "account"` without replacing the stored reason. A newer ABSENT quota observation for the same login can report a changed plan via `plan_changed: true` and `plan_source: "quota"`. Account re-probes wait until the reading is at least five minutes old.
 
@@ -328,8 +381,15 @@ reset forecasts, accounts and reset credits. Add `--group activity` for active a
 LEADS and SESSIONS show context occupancy where the input count and model window
 are known. The five-cell meter uses `#.` in ASCII. LEADS shows signed growth
 per call when the latest comparable transcript calls support it. SESSIONS shows
-the number of retained uses. A Claude Code receipt provides an occupancy
-estimate. Antigravity may report the last call's input with an unknown window.
+the number of retained uses. A Claude Code receipt estimates occupancy from the last main-chain assistant
+message's token counts and the reported model window. Expanded SESSIONS,
+CONTEXT and PEERS label it with the estimate and age, for example
+`2% est, 3m ago`. For cc, RECENT reads the newest session estimate for the
+ask's stream through the activity group, even when the SESSIONS sample
+omits that session.
+Antigravity may report the last call's input with an unknown window. Read
+the [retained session contract](implementation/RETAINED_SESSIONS.md) for
+the session inspection fields.
 
 Copy an `inspect` ref from a LEADS or CONTEXT row in `monitor --expand` and run
 `peerhub monitor inspect-efficiency REF` on the same store. Add `--json` for
@@ -358,7 +418,8 @@ A continuous VT watch uses the full alternate screen and updates the clock and c
 The monitor rewrites changed rows at fixed screen positions with auto-wrap disabled. It repaints the full frame
 when the row count changes and every 60 frames. On exit it restores the normal screen and prints the final frame there.
 
-Finite watches use the normal screen. Bounded normal-screen frames reserve `LIVE_ROW_MARGIN` rows.
+Clock and countdown redraws leave PACE and the forecast anchored to the
+measurement. Finite watches use the normal screen. Bounded normal-screen frames reserve `LIVE_ROW_MARGIN` rows.
 A terminal without VT (or `TERM=dumb`) appends each frame. A pipe receives one completed frame per cycle.
 
 ## The Guide link
