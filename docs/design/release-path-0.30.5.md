@@ -1,10 +1,11 @@
 # 0.30.5 and 0.30.6 plan: release path, EDGE follow-ups, profile data
 
-This design records the original release-path proposal. The [current release workflow](../release-workflow.md) supersedes its release procedure.
+This design records the original release-path proposal. Use the [current release workflow](../release-workflow.md) for a cut. The Spike B rehearsal and timing targets below remain open as tracked in [NOW](../../NOW.md).
 
 Status: accepted 2026-12-03 (cx.astra and ag.neon plans merged; cx.astra review 80/100, every defect folded in below).
-Supersedes the cut line and lane table of [`release-path-0.30.4-tdd.md`](release-path-0.30.4-tdd.md); that file keeps
-the lane contracts (lines 95-132) as amended in "Design corrections". Issues: #551, #561, #562, #563, #564.
+Supersedes the cut line and lane table of the [0.30.4 TDD plan](../history/design/release-path-0.30.4-tdd.md),
+whose [lane contracts](../history/design/release-path-0.30.4-tdd.md#interfaces-and-integration)
+are amended in "Design corrections" below. Issues: #551, #561, #562, #563, #564.
 
 ## Cut line
 

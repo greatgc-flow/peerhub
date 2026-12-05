@@ -15,6 +15,7 @@
 
 ## Historical records
 
+- **Historical** — The [0.30.4 release plan](../history/design/release-path-0.30.4-tdd.md) and [December development-cycle audit](../history/design/dev-cycle-2026-12-05.md) record the design and measurements behind the [release workflow](../release-workflow.md).
 - **Historical** — The [sync design](../history/design/sync-before-work-2026-11-29.md) and [pilot protocol](../history/design/sync-pilot.md) record the comparison with an existing readiness gate. The [collaboration playbook](../collaboration.md#sync-before-work) gives the current procedure.
 - **Historical** — The [0.29.2 feedback and monitor plan](../history/design/loop-and-monitor-0.29.2.md) and [December loop review](../history/design/loop-review-2026-12-03.md) record shipped changes, measurements and proposals. See the [feedback guide](../feedback-loop.md) and [monitor guide](../monitor.md) for current procedures.
 - **Historical** — Release plans for [0.24.0](../history/design/plan-0.24.0-2026-11-08.md), [0.24.1](../history/design/plan-0.24.1-2026-11-08.md), [0.24.4](../history/design/plan-0.24.4-2026-11-09.md), [0.24.5–0.24.6](../history/design/plan-0.24.5-2026-11-10.md), [0.25.0](../history/design/plan-0.25.0-2026-11-20.md), and [0.26.0](../history/design/plan-0.26.0-2026-11-21.md).

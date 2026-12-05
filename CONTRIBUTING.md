@@ -155,11 +155,9 @@ updates, release notes and catching up after upgrades.
 
 ## Rules from incidents
 
-- **LIVE gate fixtures must match provider output.** The unreleased 0.15.1 candidate's LIVE-007 cc
-  failure exposed mocked quota fixtures that omitted Claude's real IANA zone
-  names, such as `Asia/Seoul`. Include real provider output shapes in mocked
-  fixtures and cover missing timezone databases on Windows before release.
-  0.15.2 contains the 0.15.1 work; 0.15.1 was never tagged or published.
+- **LIVE gate fixtures must match provider output.** Include real provider
+  output shapes such as IANA zone names in mocked quota fixtures and cover
+  missing timezone databases on Windows. See the [0.15.2 release notes](CHANGELOG.md#0152---2026-10-12).
 - **Test emitted bytes.** Check actual CLI output, wire messages and built
   distributions; internal values alone do not prove what users receive.
 - **Claims need measured validation.** Bind capability, accuracy and release
@@ -183,20 +181,15 @@ hotfix is needed.
    data-loss paths. Resolve open SAFETY findings before merge. Independent review happens only at PR time.
    Docs-only work stops at merge. Skip the version bump, release and PyPI upload.
    The `main-ci-pass` ruleset requires `ci-pass` and permits merges from
-   branches behind main as of 2026-12-05. Main push CI checks each integration
-   tree and can verify coverage from a same-tree PR run. A failed or pending
-   main push blocks release.
+   branches behind main. The release gate requires green CI on the exact main SHA.
 2. **Prepare the cut.** From clean `main`, run
-   `python -m tools.release_flow run --version X.Y.Z`. It sets the package
-   version and STATUS heading, then folds `changelog.d/*.md` into the version section and deletes them in a protected release PR
-   when preparation is needed. The release-notes tests read the package version.
+   `python -m tools.release_flow run --version X.Y.Z`. Keep Unreleased empty
+   and follow the [release notes recipe](docs/release-workflow.md#prepare-the-release-notes)
+   for filename order and the preparation PR boundary.
 3. **Verify the release.** The command waits for green exact-SHA main CI,
    checks the CLI snapshot (a passing
-   `python -m tools.cli_snapshot --check`), and stages the draft for a hosted
-   dry run. Rerun the same command after interruptions.
-4. **Publish.** Add `--publish` to authorize publication by release ID and wait
-   for the PyPI workflow. The workflow verifies the shipped artifacts
-   (shipped-artifact checks).
+   `python -m tools.cli_snapshot --check`), and stages the hosted dry run.
+4. **Publish.** Add `--publish` to authorize publication after the dry run passes.
    Follow the [handoff instructions](NOW.md).
 
 See the [release workflow](docs/release-workflow.md) for recovery details.

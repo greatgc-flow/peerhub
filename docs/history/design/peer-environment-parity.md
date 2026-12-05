@@ -1,10 +1,12 @@
 # Which instruction files did each peer load?
 
+> Historical design for the instruction-file diagnostic. See [current diagnostic commands](../../commands.md#diagnostics-and-observation).
+
 ## Decision · 2026-12-05
 
 Add an advisory **Instruction files** section to `peerhub diag` for the selected working directory (default: caller’s cwd). Report startup sources for cc and cx when the CLI identifies them. For ag, list files present in documented discovery locations under a separate candidate heading. PeerHub observes the environment. Rule files remain under their owners’ control.
 
-Peer environments are unified by default. The owner defines named exceptions and ceilings, the lead selects them per task, and ask and monitor identify effective options. Git writes remain lead-only. A diagnostic difference or evidence gap has no effect on dispatch. [Existing launch options](../adapters/cli-options.md)
+Peer environments are unified by default. The owner defines named exceptions and ceilings, the lead selects them per task, and ask and monitor identify effective options. Git writes remain lead-only. A diagnostic difference or evidence gap has no effect on dispatch. [Existing launch options](../../adapters/cli-options.md)
 
 ## Reading the report
 
