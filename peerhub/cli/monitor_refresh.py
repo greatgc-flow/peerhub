@@ -49,33 +49,11 @@ def refresh_with_profile_pools(db_path: str | Path, peers: Sequence[str], **opti
         cc_pools=configured_pools(db_path, peers, "cc"), ag_pools=configured_pools(db_path, peers, "ag"), **options)
 
 
-def quota_expired(item: dict[str, Any]) -> bool:
-    from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS
-
-    age = item.get("age_seconds")
-    return age is None or age > QUOTA_MAX_AGE_SECONDS
-
-
 def _recent_quota_peers(db_path: str | Path, max_age: float) -> set[str]:
     from peerhub.extensions.diag_quota import quota_items
 
     return {item["subject_ref"] for item in quota_items(db_path)
             if item["subject_ref"] is not None and item["age_seconds"] is not None and item["age_seconds"] <= max_age}
-
-
-def try_quota_refresh(db_path: str | Path, peers: Sequence[str]) -> None:
-    """A failed collection leaves quota unknown; ask delivery still has its own result."""
-    try:
-        from peerhub.extensions import quota_capture
-
-        with quota_capture.quota_refresh_lock(db_path) as acquired:
-            if acquired:
-                recent = _recent_quota_peers(db_path, QUOTA_REFRESH_COOLDOWN_SECONDS)
-                due = [peer for peer in peers if peer not in recent]
-                if due:
-                    refresh_with_profile_pools(db_path, due)
-    except Exception:
-        pass
 
 
 def monitor_auto_probe(args: argparse.Namespace) -> bool:
