@@ -1,5 +1,7 @@
-"""Monitor group choices for parser registration with or without extensions."""
+"""Monitor vocabulary shared with or without extensions: parser group choices and the lead context mark."""
 from __future__ import annotations
+
+LEAD_CONTEXT_MARK_PCT = 80  # a lead session at this share of its model's maximum input is marked `!` and, when alive, first
 
 GROUP_DESCRIPTIONS = {
     "overview": "Snapshot status and alerts",

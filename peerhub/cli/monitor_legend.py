@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
+from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
 
 POOLS_HEADING = "POOLS"
 QUOTA_NA = "n/a"
@@ -27,7 +28,8 @@ MONITOR_LEGEND = (
     POOL_STATE_LEGEND,
     "TIME: the header time is the snapshot time (when the store was read), not the time quota was measured",
     "LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity"
-    " | ctx = context of the model's maximum input (! 80% or more; 106k = window unknown; ? unknown) | running asks | model | title",
+    f" | ctx = context of the model's maximum input (! {LEAD_CONTEXT_MARK_PCT}% or more; "
+    "106k = window unknown; ? unknown) | running asks | model | title",
     "CTX est: estimated context of a cc session at the end of its last ask (percent of the model's maximum input, with"
     " its age); not a live measurement",
 )

@@ -16,6 +16,7 @@ from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS, FRAME_SECTION_ORDER
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION
+from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
 from tests.communication.diag.test_monitor_activity_view import NOW, activity_data, ask, pool
 from tests.communication.diag.test_monitor_leads_view import lead, sess
 from tests.communication.diag.test_monitor_plain_golden import blocks, empty_payload, full_payload, quiet_payload
@@ -412,7 +413,6 @@ def test_running_rows_start_with_their_state_glyph_and_word():
 
 @pytest.mark.parametrize("over,cell,colour", [
     ({"context_pct": 46}, "ctx ■■□□□ 46%", None), ({"context_pct": 0}, "ctx □□□□□ 0%", None),
-    ({"context_pct": 79}, "ctx ■■■■□ 79%", None), ({"context_pct": 80}, "ctx ■■■■□ 80%!", "bad"),
     ({"context_pct": 100}, "ctx ■■■■■ 100%!", "bad"),
     ({"context_pct": None, "context_window": None}, "ctx ───── 106k", "dim"),
     ({"context_pct": None, "context_window": None, "context_tokens": None}, "ctx ───── ?", "dim"),
@@ -426,6 +426,17 @@ def test_the_context_meter_has_five_cells_and_is_defined_for_every_ctx_form(over
     assert span(line, meter) == (monitor_layout.RICH_SGR[colour] if colour else None)
     ascii_cell = cell.replace("■", "#").replace("□", ".").replace("─", "-")
     assert f"  {ascii_cell}  " in row_of(rich(payload, unicode=False, color=False), "docs-site")
+
+
+@pytest.mark.parametrize("offset,mark,colour", [(-1, "", None), (0, "!", "bad")])
+def test_context_meter_marks_and_colours_at_lead_threshold(offset, mark, colour):
+    pct = LEAD_CONTEXT_MARK_PCT + offset
+    payload = quiet_payload()
+    payload["groups"]["activity"]["data"]["leads"] = [lead("docs-site", session=sess(context_pct=pct))]
+    line = row_of(rich(payload), "docs-site")
+    match = re.search(rf"ctx ([■□]{{5}}) {pct}%{mark}  ", strip(line))
+    assert match is not None
+    assert span(line, match[1]) == (monitor_layout.RICH_SGR[colour] if colour else None)
 
 
 def test_the_meter_goes_before_a_leads_column_drops(monkeypatch):

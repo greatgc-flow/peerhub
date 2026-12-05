@@ -71,7 +71,7 @@ def test_leads_come_after_recent_and_running_with_the_column_order(frame):
 
 
 @pytest.mark.parametrize(("over", "cell"), [
-    ({"context_pct": 11}, "ctx #.... 11%"), ({"context_pct": 83}, "ctx ####. 83%!"), ({"context_pct": 80}, "ctx ####. 80%!"),
+    ({"context_pct": 11}, "ctx #.... 11%"), ({"context_pct": 83}, "ctx ####. 83%!"),
     ({"context_pct": None, "context_window": None}, "ctx 106k"),
     ({"context_pct": None, "context_window": None, "context_tokens": None}, "ctx ?"),
 ])
@@ -449,13 +449,14 @@ def test_the_view_marks_leads_at_the_read_model_threshold(frame):
     with_leads(frame, [lead("below", session=sess(context_pct=threshold - 1)),
                        lead("at", session=sess(context_pct=threshold))])
     _, below, at = leads_block(screen(frame))
-    assert f"ctx ####. {threshold - 1}% " in below
-    assert f"ctx ####. {threshold}%!" in at
+    assert re.search(rf"ctx [#.]+ {threshold - 1}% ", below)
+    assert re.search(rf"ctx [#.]+ {threshold}%!", at)
 
 
 def test_the_legend_names_the_leads_columns():
     legend = " ".join(MONITOR_LEGEND)
     assert "LEADS" in legend and "?busy" in legend and "ctx" in legend and "106k" in legend
+    assert f"! {LEAD_CONTEXT_MARK_PCT}% or more" in legend
 
 
 # 17. JSON and the end-to-end text rule ------------------------------------------------------------------------------

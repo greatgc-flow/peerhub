@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import re
+import tomllib
 import zlib
 from collections.abc import Callable, Mapping
+from functools import cache
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +18,20 @@ from peerhub.extensions.caller import host_id, local_workspace_file
 GUIDE_TEXT = "Guide"  # the link at the right end of line 2
 GUIDE_DOC = "docs/monitor.md"
 STATE_WORDS_ANCHOR = "state-words"
-_GUIDE_BLOB = "https://github.com/greatgc-flow/peerhub/blob/"
-GUIDE_MAIN_URL = f"{_GUIDE_BLOB}main/{GUIDE_DOC}"
+
+
+@cache
+def _repository_url() -> str:
+    try:
+        urls = metadata.metadata("peerhub").get_all("Project-URL") or []
+    except metadata.PackageNotFoundError:
+        urls = []
+    for entry in urls:
+        label, _, url = entry.partition(",")
+        if label.strip() == "Repository" and url.strip():
+            return url.strip().rstrip("/")
+    with (Path(__file__).resolve().parents[2] / "pyproject.toml").open("rb") as project:
+        return str(tomllib.load(project)["project"]["urls"]["Repository"]).rstrip("/")
 
 
 def _guide_override(env: Mapping[str, str]) -> str | None:
@@ -32,7 +47,7 @@ def guide_released(version: str | None) -> str | None:
         version = __version__
     if any(marker in version.lower() for marker in ("dev", "+", "local")):
         return None
-    return f"{_GUIDE_BLOB}v{version}/{GUIDE_DOC}"
+    return f"{_repository_url()}/blob/v{version}/{GUIDE_DOC}"
 
 
 def guide_link_url(env: Mapping[str, str], version: str | None = None) -> str | None:
@@ -45,7 +60,7 @@ def guide_link_url(env: Mapping[str, str], version: str | None = None) -> str | 
 
 def guide_text_url(env: Mapping[str, str], version: str | None = None) -> str:
     """The URL of the plain `Guide:` line: the tag of this version, the main branch for a build without a tag."""
-    return _guide_override(env) or guide_released(version) or GUIDE_MAIN_URL
+    return _guide_override(env) or guide_released(version) or f"{_repository_url()}/blob/main/{GUIDE_DOC}"
 
 
 def monitor_links_enabled(env: Mapping[str, str]) -> bool:

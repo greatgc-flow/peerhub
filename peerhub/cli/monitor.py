@@ -182,7 +182,7 @@ def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
     text_encoding = sys.stdout.encoding or None
     from peerhub.cli.store_select import DEFAULT_DB_PATH, env_override_note, select_store
     selection = payload.get("store_selection", {})
-    store_path = Path(str(selection.get("path") or ".peerhub/core.db")).resolve()
+    store_path = Path(str(selection.get("path") or DEFAULT_DB_PATH)).resolve()
     workspace = store_path.parent.parent if store_path.parent.name == ".peerhub" else store_path.parent
     profile_urls: dict[str, str] = {}
     try:
