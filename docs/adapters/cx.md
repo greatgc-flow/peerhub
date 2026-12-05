@@ -67,7 +67,8 @@ creates every temporary directory, also the one named by `--basetemp`, with an
 owner-only ACL that the restricted token cannot enter (measured 2026-11-14 on
 Python 3.15). cx runs the other targeted tests and reports `tmp_path` tests as
 NOT RUN; the moderator runs those tests outside the restricted session. Never
-add shims or temporary folders to the repository.
+add shims or temporary folders to the repository. For writable canaries use
+an ordinary workspace directory with inherited permissions.
 
 `git clone` fails in this sandbox (exit 128, Git `sh.exe`: `CreateFileMapping ... access denied`, also from a Python `subprocess`; observed with peerhub 0.30.1 on Windows 11 and Git for Windows, #547). The same command works outside the sandbox, including `--no-hardlinks` and `--shared`. A check that needs a fresh Git-backed clone, an installer drill or a hook therefore stays UNKNOWN in cx until it runs where the clone works.
 

@@ -15,7 +15,13 @@ bundle restores fence old CoreStore instances from reads and writes using
 `workspace.generation`; changes to the bundle rollback marker `restore.epoch`
 also fence old instances. A stale instance raises `StoreReplacedError`.
 
+Monitor and diagnostics exit 5 before probing when the selected database is
+missing. Initialize it explicitly with
+`peerhub --db <path> peer register --peer <id> --name <name>`.
 `observation refresh` also needs an explicit `--db` or `PEERHUB_DB` to bootstrap a missing store.
+
+Keep developer scratch, such as live-gate reports, under `.peerhub/work/`.
+The top of `.peerhub/` holds the store and its `restore.epoch` metadata.
 
 Repeat the same `--db PATH` on every command in a recipe to keep `PEERHUB_DB` from redirecting a later step.
 

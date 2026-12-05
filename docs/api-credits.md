@@ -21,7 +21,9 @@ See [API peer canaries](../CONTRIBUTING.md#local-live-gate) for live validation.
 
 ## Reading the balance
 
-PeerHub does not query providers for the remaining credit. Read it by hand:
+These asks spend API credits outside the subscription pools tracked by
+`diag readiness`, `observation refresh` and the accounts view. Check the
+remaining credit in the provider's console.
 
 | Provider | Where | Why PeerHub cannot |
 | --- | --- | --- |
@@ -38,15 +40,18 @@ show the billing observations for each API peer. Each peer view shows up to
 five recent observations per kind and indicates truncation. The time, source,
 units and account scope describe each fact independently of any grant.
 `MEASURED` evidence ages to `STALE` after 24 hours. Staleness leaves the
-original evidence intact.
+original evidence intact. See the [billing design record](history/design/billing-observations-2026-11-25.md)
+for the original storage and recovery decisions.
 
 - API replies provide token usage. A timeout, uncertain execution, missing or
   partial usage, or an unverified account scope leaves an unreconciled
   observation. The delivery reference is a digest of the Bridge delivery ID.
   Any reported counters are retained. A proven pre-inference failure produces
   no billing usage fact.
-- `oa` and `ga` fingerprint the exact key used for the call with HMAC-SHA256.
-  Each database uses a random key in the private file `.<db-name>.billing/key`
+- `oa` and `ga` fingerprint the exact key used for the call with a
+  provider-qualified HMAC-SHA256. The Bridge binds that scope before invoking
+  the provider and recovery uses the saved binding. Each database uses a
+  random key in the private file `.<db-name>.billing/key`
   beside it. Keep that directory private and preserve it with the database
   when moving or restoring the store. The key stays outside database dumps and
   CLI output. Credential rotation creates a new scope, and a replay keeps the
@@ -94,7 +99,7 @@ PeerHub ends such an ask `not_executed` with the reason `quota_exhausted` and ke
 
 - **Reported**: a chat subscription (Claude Ultra, ChatGPT Pro) shows an API credit entry in its billing page, but a monthly grant did not arrive for the maintainer at the time of writing (Claude: "Processing" with a date; OpenAI: only a small one-time grant). **Vendor**: the Claude support article on monthly API credits says the credit is claimed by linking an organization in the claude.ai billing settings, and that it does not cover interactive Claude Code.
 - **Reported**: a Google Cloud free trial, a developer program grant and the AI Studio prepay balance are three separate ledgers; the free trial did not apply to the Gemini Developer API on the maintainer's screen.
-- **Measured**: with an unusable `OPENAI_API_KEY` or `GEMINI_API_KEY` in the environment, the Codex and agy CLIs (logged in with accounts) still answered normally. This does not tell whether those CLIs ignore the keys or fall back to their account login.
+- **Measured**: with an unusable `OPENAI_API_KEY` or `GEMINI_API_KEY` in the environment, the Codex and agy CLIs (codex-cli 0.169.0 and agy 1.5.9, logged in with accounts) still answered normally. This does not tell whether those CLIs ignore the keys or fall back to their account login.
 
 ## Not used by PeerHub
 
@@ -104,8 +109,9 @@ PeerHub ends such an ask `not_executed` with the reason `quota_exhausted` and ke
 
 The adapter implementation is [api.py](../peerhub/extensions/adapters/api.py).
 
-- One ask is one API call, never retried. No tools, no files, no workspace
-  access (the workspace must exist but is not read), no session.
+- One ask sends one API call without automatic retry. Inline any file content
+  the peer needs, for example with `--query-file`. These peers have no tools
+  or sessions. If you pass `-w`, the workspace must exist.
 - One ask per Stream: any other record on the Stream (another ask in any state,
   or a record put there some other way, which would be delivered first as one
   more API call) refuses the ask before anything is stored or sent
@@ -115,7 +121,10 @@ The adapter implementation is [api.py](../peerhub/extensions/adapters/api.py).
   author; another author with that request-id is refused. The default Stream is
   `peer:<peer>:<request-id>` (other peers: `peer:<peer>:chat`), so an ask
   without `--stream` gets its own Stream; the text output prints it as a
-  `stream:` line before the `session:` line.
+  `stream:` line before the `session:` line. JSON reports it as `stream_id`.
+- Find profiles with `peerhub profile list` and read a card with
+  `peerhub explain <profile>`. Register a custom peer with
+  `peer register --peer <id> --adapter <ca|oa|ga>`.
 - Also refused with `request_rejected` (exit 2): `--writable`, `--effort`, no
   `--profile` and no `--model`, and a model that does not match
   `^claude-[a-z0-9.-]{1,64}$` (`ca`), `^gpt-[a-z0-9.-]{1,64}$` (`oa`) or
@@ -133,6 +142,12 @@ The adapter implementation is [api.py](../peerhub/extensions/adapters/api.py).
   ask is interrupted after the result was stored but before it was
   acknowledged, the same request finishes that settlement and returns the saved
   status with `partial_response`, without calling the provider again.
+- A missing `ant` executable, missing or unusable `OPENAI_API_KEY` or
+  `GEMINI_API_KEY`, or missing `ant` login ends as `failed_not_started`.
+  For a missing key, the message says `set OPENAI_API_KEY (peerhub explain setup)`
+  or `set GEMINI_API_KEY (peerhub explain setup)`. Fix the prerequisite and
+  repeat the same request ID. For uncertain execution, follow
+  [uncertain ask recovery](guidance-reference.md#ask_uncertain).
 - Credits used up: `not_executed` with `reason: quota_exhausted` and no reset
   time. For `ca` and `oa`, an HTTP 400, 401, 403, 404, 413 or 429 answer with
   an error object: `failed_not_started` (no inference); `ga` has its own table
@@ -206,7 +221,9 @@ with `{"contents": [{"role": "user", "parts": [{"text": <prompt>}]}],
 `GEMINI_API_KEY` in the `x-goog-api-key` header only, never in the URL. The
 host is fixed. The model is one path segment of the URL, and the model pattern
 keeps `/`, `:`, `?`, `#`, `%`, whitespace and uppercase out of it. Thinking
-counts against `maxOutputTokens`, which is why the limit is 32,000.
+counts against `maxOutputTokens`, which is why the limit is 32,000. In a live
+call with a 20-token limit, thinking consumed the entire budget and the reply
+was truncated with no text.
 
 At HTTP 200 only the shape and the finish reason decide, in this order:
 

@@ -61,3 +61,11 @@ credential files. Prompts and responses still persist in the selected store.
 Quota collection and monitor probing continue to cover only builtin default
 accounts. Bound-peer quota is not observed; do not infer that default-account
 quota applies to a bound peer. No automatic account failover is provided.
+
+## Check the default login
+
+Run the vendor CLI from the environment that launches PeerHub so it uses the
+same PATH and configuration directory. `--version` confirms the tool is
+installed. For login evidence for `cc`, `cx` and `ag`, see
+[ACCOUNTS in `peerhub monitor --expand`](monitor.md#accounts). The ag row shows
+endpoint access. Sign in using the vendor CLI when its login needs attention.
