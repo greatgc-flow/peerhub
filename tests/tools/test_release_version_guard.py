@@ -7,9 +7,11 @@ import re
 from pathlib import Path
 
 import pytest
+from packaging.version import VERSION_PATTERN
 
 REPO = Path(__file__).resolve().parents[2]
 SEMVER = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", re.ASCII)
+PEP440 = re.compile(VERSION_PATTERN, re.IGNORECASE | re.VERBOSE)
 FLOW = "tools.release_flow"
 NOTES = "tools.release_notes"
 CLI_MODULES = {FLOW, NOTES, "tools.release_ci"}
@@ -22,9 +24,16 @@ EXCEPTIONS = {
         "These M1 changes belong to this historical changelog section.",
     ("tests/communication/package/test_ci_local.py", "test_release_run_retires_ci_first_option", "0.30.5"):
         "The synthetic argv is rejected by argparse before the checkout is used.",
+    ("tests/communication/package/test_release_flow.py", "test_merged_cut_keeps_fragments_added_after_preparation", "1.2.4"):
+        "The fixed target belongs to mocked Git trees containing synthetic versions and fragments.",
+    ("tests/communication/package/test_release_flow.py", "test_release_checkout_requires_preparation_when_only_fragments_are_pending", "1.2.4"):
+        "The target differs from the version in the mocked Git tree to exercise the preparation error.",
+    ("tests/communication/package/test_release_flow.py", "test_prepare_cut_deletes_fragments_in_the_release_tree", "1.2.4"):
+        "The target bumps the synthetic Git tree used to check fragment deletion.",
 }
 
 type Value = str | int | Path | tuple[Value, ...] | None
+type ExceptionKey = tuple[str, str, str]
 
 
 def argument(call: ast.Call, position: int | None, name: str) -> ast.expr | None:
@@ -41,6 +50,23 @@ def cli_version(argv: tuple[Value, ...]) -> Value:
     return None
 
 
+def module_version(argv: tuple[Value, ...]) -> Value:
+    index = 1
+    while index < len(argv):
+        option = argv[index]
+        if option == "-m" and index + 1 < len(argv):
+            module, args = argv[index + 1], argv[index + 2:]
+            if module in CLI_MODULES:
+                return cli_version(args)
+            if module == "tools.ci_local" and args[:2] == ("test", "--"):
+                return module_version(args[2:])
+            break
+        if not isinstance(option, str) or not option.startswith("-") or option.startswith("-c") or option in {"-", "--"}:
+            break
+        index += 2 if option in {"-X", "-W", "--check-hash-based-pycs"} else 1
+    return None
+
+
 class VersionCalls(ast.NodeVisitor):
     """Resolve simple bindings within each scope without importing scanned modules."""
 
@@ -50,8 +76,11 @@ class VersionCalls(ast.NodeVisitor):
         self.bindings: dict[str, Value] = {"__file__": filename}
         self.case = ""
         self.violations: list[str] = []
+        self.exempted: set[ExceptionKey] = set()
 
     def symbol(self, name: str) -> Path | str:
+        if name == "os.curdir":
+            return "."
         return self.repo if name in ROOT_SYMBOLS else name
 
     def value(self, node: ast.expr | None) -> Value:
@@ -59,6 +88,18 @@ class VersionCalls(ast.NodeVisitor):
             return node.value
         if isinstance(node, ast.Name):
             return self.bindings.get(node.id)
+        if isinstance(node, ast.JoinedStr):
+            parts = [self.value(part) for part in node.values]
+            return "".join(parts) if all(isinstance(part, str) for part in parts) else None
+        if isinstance(node, ast.FormattedValue):
+            value = self.value(node.value)
+            spec = "" if node.format_spec is None else self.value(node.format_spec)
+            if isinstance(value, (str, int, Path)) and isinstance(spec, str):
+                convert = {97: ascii, 114: repr, 115: str}.get(node.conversion)
+                try:
+                    return format(convert(value) if convert else value, spec)
+                except (TypeError, ValueError):
+                    return None
         if isinstance(node, (ast.List, ast.Tuple)):
             items: list[Value] = []
             for item in node.elts:
@@ -80,13 +121,20 @@ class VersionCalls(ast.NodeVisitor):
             base, index = self.value(node.value.value), self.value(node.slice)
             if isinstance(base, Path) and isinstance(index, int) and 0 <= index < len(base.parents):
                 return base.parents[index]
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        if isinstance(node, ast.BinOp):
             base, child = self.value(node.left), self.value(node.right)
-            if isinstance(base, Path) and isinstance(child, str):
+            if isinstance(node.op, ast.Div) and isinstance(base, Path) and isinstance(child, str):
                 return base / child
+            if isinstance(node.op, ast.Add):
+                if isinstance(base, tuple) and isinstance(child, tuple):
+                    return base + child
+                if isinstance(base, str) and isinstance(child, str):
+                    return base + child
         if isinstance(node, ast.Call):
             if self.value(node.func) == "pathlib.Path.cwd":
                 return self.repo
+            if self.value(node.func) == "os.getcwd":
+                return str(self.repo)
             if self.value(node.func) == "pathlib.Path" and node.args:
                 part = self.value(node.args[0])
                 if isinstance(part, (Path, str)) and len(node.args) == 1:
@@ -106,7 +154,9 @@ class VersionCalls(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
-            self.bindings[alias.asname or alias.name] = self.symbol(f"{node.module}.{alias.name}")
+            self.bindings[alias.asname or alias.name] = (
+                None if node.level else self.symbol(f"{node.module}.{alias.name}")
+            )
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.generic_visit(node)
@@ -136,10 +186,7 @@ class VersionCalls(ast.NodeVisitor):
         if node is None:
             return default
         root = self.value(node)
-        if root == Path("."):
-            # These mocked flow tests use "." as a stand-in and do not exercise release files there.
-            return self.filename != "tests/communication/package/test_release_flow.py"
-        return root == self.repo
+        return isinstance(root, (Path, str)) and self.repo / root == self.repo
 
     def visit_Call(self, node: ast.Call) -> None:
         name = self.value(node.func)
@@ -155,10 +202,13 @@ class VersionCalls(ast.NodeVisitor):
                 version = cli_version(argv)
         elif name in SUBPROCESS_CALLS and self.checkout(argument(node, None, "cwd"), default=True):
             argv = self.value(argument(node, 0, "args"))
-            if isinstance(argv, tuple) and len(argv) >= 3 and argv[1] == "-m" and argv[2] in CLI_MODULES:
-                version = cli_version(argv[3:])
-        if isinstance(version, str) and SEMVER.fullmatch(version):
-            if (self.filename, self.case, version) not in EXCEPTIONS:
+            if isinstance(argv, tuple):
+                version = module_version(argv)
+        if isinstance(version, str) and (SEMVER.fullmatch(version) or PEP440.fullmatch(version)):
+            key = (self.filename, self.case, version)
+            if key in EXCEPTIONS:
+                self.exempted.add(key)
+            else:
                 self.violations.append(f"{self.filename}:{node.lineno}: use the checkout version instead of {version!r}")
         self.generic_visit(node)
 
@@ -179,6 +229,14 @@ def test_release_calls_use_the_checkout_version() -> None:
     assert not violations, "\n".join(violations)
 
 
+@pytest.mark.parametrize("key", EXCEPTIONS)
+def test_exception_matches_a_call_site(key: ExceptionKey) -> None:
+    path = REPO / key[0]
+    visitor = VersionCalls(path, REPO)
+    visitor.visit(ast.parse(path.read_text(encoding="utf-8"), filename=key[0]))
+    assert key in visitor.exempted, EXCEPTIONS[key]
+
+
 @pytest.mark.parametrize(("code", "rejected"), [
     ('flow.ReleaseFlow("0.30.5", CHECKOUT, flow.run, lambda _: None)', True),
     ('repo = ROOT\nv = "1.2.3"\nflow.ReleaseFlow(root=repo, version=v, runner=runner, sleep=sleep)', True),
@@ -194,10 +252,19 @@ def test_release_calls_use_the_checkout_version() -> None:
     ('run([python, "-m", "tools.release_notes", "--version", "1.2.3"], cwd=tmp_path)', False),
     ('text = (ROOT / "CHANGELOG.md").read_text()\nrelease_notes(text, "1.2.3")', True),
     ('release_notes("## [1.2.3]", "1.2.3")', False),
+    ('flow.ReleaseFlow("1.2.3rc1", ".", runner, sleep)', True),
+    ('flow.ReleaseFlow("1.2.3a1", os.curdir, runner, sleep)', True),
+    ('flow.ReleaseFlow("1.2.3b1", os.getcwd(), runner, sleep)', True),
+    ('flow.ReleaseFlow("1.2.3.dev1", Path("."), runner, sleep)', True),
+    ('v = "1.2.3.post1"\nrun([py, "-u", "-I", "-X", "utf8", "-m", "tools.release_notes"] + [f"--version={v}"])', True),
+    ('run([py, "-m", "tools.ci_local", "test", "--", py, "-u", "-m", "tools.release_notes", "--version=1.2.3+foo"])', True),
+    ('run([py, "fixture.py", "-m", "tools.release_notes", "--version=1.2.3"])', False),
+    ('run([py, "-cpass", "-m", "tools.release_notes", "--version=1.2.3"])', False),
 ])
 def test_scanner_distinguishes_checkout_calls_from_fixtures(code: str, rejected: bool) -> None:
     filename = REPO / "tests/tools/example.py"
     setup = (
+        "import os\n"
         "from pathlib import Path\n"
         "from subprocess import run\n"
         "from peerhub import __version__\n"
