@@ -34,8 +34,6 @@ from tools.release_receipt import (
     verify_receipt,
 )
 
-CELLS = [("windows-latest", version) for version in ("3.14", "3.15")]
-REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 REPORT_PATTERN = "junit-g2-rc-matrix-*"
 WORKFLOW = "ci.yml"
 ORACLE_JOBS = {f"pytest-oracle-compat ({version})" for version in ("8.4.2", "9.1.1")}
@@ -281,7 +279,10 @@ def required_jobs(plan: dict[str, Any] | Path) -> set[str]:
     return jobs
 
 
-REQUIRED_JOBS = required_jobs(Path(__file__).resolve().parents[1] / SHARD_PLAN_REL)
+_CHECKOUT_PLAN = json.loads((Path(__file__).resolve().parents[1] / SHARD_PLAN_REL).read_text(encoding="utf-8"))
+REQUIRED_JOBS = required_jobs(_CHECKOUT_PLAN)
+CELLS = [(cell["os"], cell["python"]) for cell in _CHECKOUT_PLAN["cells"]]
+REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 
 
 def push_record_artifact_name(commit: str, run_id: int | str, attempt: int | str) -> str:
