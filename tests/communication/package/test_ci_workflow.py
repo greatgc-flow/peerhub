@@ -71,13 +71,13 @@ def test_pr_shard_union_rejects_missing_and_duplicate_nodes(monkeypatch, capsys,
         ET.SubElement(ET.SubElement(case, "properties"), "property", name="node_id", value=f"tests/a.py::{name}")
     monkeypatch.setattr(ci_platform.ET, "parse", lambda _path: ET.ElementTree(suite))
     monkeypatch.setattr(ci_platform, "collect_node_ids", lambda *_a, **_kw: ["tests/a.py::test_a", "tests/a.py::test_b"])
-    monkeypatch.setattr(release_ci, "github_rows", lambda *_a: [{
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: [] if "/attempts/2/" in endpoint else [{
         "name": "candidate-shard (windows-latest, 3.14, 1)", "head_sha": pr_head,
         "run_id": int(run_id), "run_attempt": 1, "status": "completed", "conclusion": "success",
     }])
     assert ci_platform.main([
         "verify-and-merge-shards", "shard-1.xml", "--repo", "o/r", "--commit", merge_sha,
-        "--job-head", pr_head, "--run-id", run_id, "--attempt", "1", "--cell", cell, "--out", "unused.xml",
+        "--job-head", pr_head, "--run-id", run_id, "--attempt", "2", "--cell", cell, "--out", "unused.xml",
     ]) == 1
     assert error in capsys.readouterr().err
 
@@ -913,18 +913,11 @@ def test_docs_step_uses_pytest_args_file():
 
 
 def test_reuse_selection_uses_shard_plan_jobs(monkeypatch):
-    import json
-
     base_sha = "1" * 40
     head_sha = "2" * 40
     repo_slug = "greatgc-flow/peerhub"
-    plan_data = json.loads((ROOT / "ci/release-shard-plan.json").read_text(encoding="utf-8"))
-    shard_jobs = [str(plan_data["inventory"]), str(plan_data["aggregate"])]
-    for cell in plan_data["cells"]:
-        shard_jobs.extend(str(j) for j in cell.get("shards", []))
-        shard_jobs.extend(str(j) for j in cell.get("serial", []))
-        if cell.get("merge"):
-            shard_jobs.append(str(cell["merge"]))
+    shard_jobs = release_ci.required_jobs(ROOT / release_ci.SHARD_PLAN_REL)
+    last_shard = sorted(name for name in shard_jobs if name.startswith("candidate-shard ("))[-1]
 
     monkeypatch.setattr(
         ci_platform,
@@ -934,11 +927,12 @@ def test_reuse_selection_uses_shard_plan_jobs(monkeypatch):
     monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: True)
 
     runs_endpoint = f"repos/{repo_slug}/actions/workflows/ci.yml/runs?head_sha={head_sha}"
-    jobs_endpoint = f"repos/{repo_slug}/actions/runs/888/attempts/1/jobs"
+    jobs_root = f"repos/{repo_slug}/actions/runs/888/attempts"
+    rerun_endpoint = f"{jobs_root}/2/jobs"
     api_rows = {
         runs_endpoint: [{
             "id": 888,
-            "run_attempt": 1,
+            "run_attempt": 2,
             "status": "completed",
             "conclusion": "success",
             "head_sha": head_sha,
@@ -947,9 +941,12 @@ def test_reuse_selection_uses_shard_plan_jobs(monkeypatch):
             "repository": {"full_name": repo_slug},
             "head_repository": {"full_name": repo_slug},
         }],
-        jobs_endpoint: [
+        f"{jobs_root}/1/jobs": [
             {"name": name, "run_id": 888, "head_sha": head_sha, "status": "completed", "conclusion": "success"}
-            for name in shard_jobs
+            for name in sorted(shard_jobs - {last_shard})
+        ],
+        rerun_endpoint: [
+            {"name": last_shard, "run_id": 888, "head_sha": head_sha, "status": "completed", "conclusion": "success"}
         ],
     }
     monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: api_rows[endpoint])
@@ -958,12 +955,10 @@ def test_reuse_selection_uses_shard_plan_jobs(monkeypatch):
     res = ci_platform.plan("push", "refs/heads/main", base_sha, head_sha, False, repo=ROOT, repo_slug=repo_slug)
     assert res["reuse"] == "true"
     assert res["reuse_run_id"] == "888"
-    assert res["reuse_run_attempt"] == "1"
+    assert res["reuse_run_attempt"] == "2"
 
     # A run missing one shard is not selectable.
-    api_rows[jobs_endpoint] = [
-        job for job in api_rows[jobs_endpoint] if job["name"] != "candidate-shard (windows-latest, 3.15, 8)"
-    ]
+    api_rows[rerun_endpoint] = []
     res_missing = ci_platform.plan("push", "refs/heads/main", base_sha, head_sha, False, repo=ROOT, repo_slug=repo_slug)
     assert res_missing["reuse"] == "false"
     assert res_missing["reuse_run_id"] == ""
@@ -1140,13 +1135,7 @@ def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, mon
     commit = "2" * 40
     base = "1" * 40
     repo_slug = "greatgc-flow/peerhub"
-    plan_data = json.loads((ROOT / "ci/release-shard-plan.json").read_text(encoding="utf-8"))
-    all_jobs: list[str] = [str(plan_data["inventory"]), str(plan_data["aggregate"])]
-    for cell in plan_data["cells"]:
-        all_jobs.extend(str(j) for j in cell.get("shards", []))
-        all_jobs.extend(str(j) for j in cell.get("serial", []))
-        if cell.get("merge"):
-            all_jobs.append(str(cell["merge"]))
+    all_jobs = release_ci.required_jobs(ROOT / release_ci.SHARD_PLAN_REL)
 
     attempt1_jobs = [
         {

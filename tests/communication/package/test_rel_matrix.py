@@ -5,6 +5,7 @@ Each environment collects and executes only its own declared cell."""
 import json
 import platform
 import re
+import subprocess
 import sys
 
 import pytest
@@ -14,6 +15,7 @@ from packaging.version import Version
 
 from tests.communication.harness import pkg_env
 from tests.communication.harness.pkg_env import REPO
+from tools import release_ci
 
 pytestmark = [pytest.mark.package, pytest.mark.release, pytest.mark.matrix, pytest.mark.timeout(900)]
 
@@ -239,7 +241,8 @@ def test_rel_011_os_matrix_cell_path_and_newline_smoke(py, os_, installed, tmp_p
 
 
 def test_sharded_candidate_cells_match_declared_matrix():
-    plan = json.loads((REPO / "ci/release-shard-plan.json").read_text(encoding="utf-8"))
+    plan_path = REPO / release_ci.SHARD_PLAN_REL
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
     plan_cells = {(str(c["python"]), c["os"]) for c in plan["cells"]}
     classified, _, _ = _declared_pythons()
     declared_cells = {(py, os_) for py in classified for os_ in _declared_oses()}
@@ -248,4 +251,38 @@ def test_sharded_candidate_cells_match_declared_matrix():
     shard_matrix = wf["jobs"]["candidate-shard"]["strategy"]["matrix"]
     wf_cells = {(str(py), os_) for py in shard_matrix["python-version"] for os_ in shard_matrix["os"]}
     assert wf_cells == declared_cells
+
+
+def test_shard_matrix_matches_candidate_job_selection():
+    wf, _ = _ci()
+    plan_job = wf["jobs"]["plan"]
+    step = next(step for step in plan_job["steps"] if step.get("id") == "shards")
+    path = step["env"]["SHARD_PLAN"]
+    assert path == release_ci.SHARD_PLAN_REL
+    command, script = step["run"].split("\n", 1)
+    assert command == """python -I - "$SHARD_PLAN" >> "$GITHUB_OUTPUT" <<'PY'"""
+    assert script.endswith("\nPY\n")
+    result = subprocess.run(
+        [sys.executable, "-I", "-", path], input=script.removesuffix("PY\n"), cwd=REPO,
+        text=True, capture_output=True, check=True, timeout=10,
+    )
+    outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    assert outputs["path"] == path
+    assert plan_job["outputs"]["shard_indices"] == "${{ steps.shards.outputs.indices }}"
+    assert plan_job["outputs"]["shard_plan"] == "${{ steps.shards.outputs.path }}"
+    shard = wf["jobs"]["candidate-shard"]
+    assert shard["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.plan.outputs.shard_indices) }}"
+    run = next(step for step in shard["steps"] if step.get("name") == "Run shard tests")
+    assert run["env"]["PEERHUB_SHARD_PLAN"] == "${{ needs.plan.outputs.shard_plan }}"
+    assert run["env"]["PEERHUB_SHARD_INDEX"] == "${{ matrix.shard }}"
+    indices = json.loads(outputs["indices"])
+    assert len(indices) == len(set(indices))
+    names = {
+        shard["name"].replace("${{ matrix.os }}", os_name).replace("${{ matrix.python-version }}", py)
+        .replace("${{ matrix.shard }}", str(index))
+        for py, os_name in _ci_matrix()
+        for index in indices
+    }
+    required = release_ci.required_jobs(REPO / path)
+    assert names == {name for name in required if name.startswith("candidate-shard (")}
 

@@ -247,12 +247,27 @@ def verify_frozen_candidate(root: Path, ref: CandidateRef, *, integration_base: 
     verify_protected_paths(root, integration_base, ref["head"])
 
 
+def shard_indices(plan: dict[str, Any]) -> range:
+    count = plan.get("shard_count")
+    if type(count) is not int or count < 1:
+        raise ValueError("invalid shard_count")
+    return range(1, count + 1)
+
+
+def shard_job_name(os_name: str, python: str, index: int | str) -> str:
+    return f"candidate-shard ({os_name}, {python}, {index})"
+
+
 def required_jobs(plan: dict[str, Any] | Path) -> set[str]:
     """Expand the CI job names required for candidate evidence."""
     data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
     jobs: set[str] = {str(data["inventory"]), str(data["aggregate"])}
+    indices = shard_indices(data) if data.get("schema_version") == 2 else None
     for cell in data.get("cells", []):
-        jobs.update(str(j) for j in cell.get("shards", []))
+        if indices is None:
+            jobs.update(str(j) for j in cell.get("shards", []))
+        else:
+            jobs.update(shard_job_name(cell["os"], cell["python"], index) for index in indices)
         jobs.update(str(j) for j in cell.get("serial", []))
         if cell.get("merge"):
             jobs.add(str(cell["merge"]))
@@ -1141,7 +1156,9 @@ def main() -> None:
     parser.add_argument("--commit")
     parser.add_argument("--require-on-main", action="store_true",
                         help="Require the commit on the first-parent history of origin/main before selecting CI")
-    parser.add_argument("--shard-plan", type=Path, default=None)
+    plan_source = parser.add_mutually_exclusive_group()
+    plan_source.add_argument("--shard-plan", type=Path, default=None)
+    plan_source.add_argument("--candidate-root", type=Path, help="candidate checkout supplying the shard plan")
     parser.add_argument("--version", default=None)
     parser.add_argument("--expected-before", default=None)
     parser.add_argument("--plan-pypi-upload", type=Path, default=None)
@@ -1165,6 +1182,7 @@ def main() -> None:
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--tier", type=int, default=None)
     args = parser.parse_args()
+    shard_plan = args.candidate_root / SHARD_PLAN_REL if args.candidate_root is not None else args.shard_plan
     source: TreeSource | None = None
     try:
         if args.plan_pypi_upload is not None:
@@ -1186,7 +1204,7 @@ def main() -> None:
                 receipt=state["receipt"],
                 job_attempts=state["job_attempts"],
                 required_cases=args.required_cases,
-                plan=args.shard_plan,
+                plan=shard_plan,
             )
             return
         if args.verify_receipt_digest is not None:
@@ -1255,7 +1273,7 @@ def main() -> None:
                 release_id=args.release_id,
                 head=args.commit,
                 root=Path.cwd(),
-                plan=args.shard_plan,
+                plan=shard_plan,
                 version=args.version,
                 prepared_raw=os.environ.get(PREPARED_NAME, ""),
                 draft_snapshot=draft_snapshot,
@@ -1267,7 +1285,7 @@ def main() -> None:
             receipt_sha256 = str(selected["receipt_sha256"])
             source = selected["receipt"]["candidate"].get("tree_source")
         else:
-            run_id = find_candidate_run(args.repo, args.commit, plan=args.shard_plan, version=args.version,
+            run_id = find_candidate_run(args.repo, args.commit, plan=shard_plan, version=args.version,
                                         expected_before=args.expected_before)
             receipt_sha256 = None
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:

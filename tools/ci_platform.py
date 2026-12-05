@@ -27,7 +27,7 @@ CHECK_LANES = (
     *SHARD_LANES,
 )
 DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
-DEFAULT_SHARD_PLAN = Path("ci/release-shard-plan.json")
+DEFAULT_SHARD_PLAN = Path(release_ci.SHARD_PLAN_REL)
 REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / release_ci.REQUIRED_CASES_REL
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ALLOWED_SKIPS: dict[str, str] = {
@@ -494,10 +494,12 @@ def verify_reuse(
 
 def load_shard_plan(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
-        raise ValueError(f"{path}: expected schema_version 1")
-    if not isinstance(data.get("shard_count"), int) or data["shard_count"] < 1:
-        raise ValueError(f"{path}: invalid shard_count")
+    if not isinstance(data, dict) or data.get("schema_version") not in (1, 2):
+        raise ValueError(f"{path}: expected schema_version 1 or 2")
+    try:
+        release_ci.shard_indices(data)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
     return data
 
 
@@ -727,7 +729,7 @@ def _effective_shard_attempts(
         if path.name == "monitor-timing.xml":
             job_name = f"candidate-serial ({os_name}, {py_ver})"
         elif m := re.fullmatch(r"shard-(\d+)\.xml", path.name):
-            job_name = f"candidate-shard ({os_name}, {py_ver}, {m.group(1)})"
+            job_name = release_ci.shard_job_name(os_name, py_ver, m.group(1))
         else:
             raise ValueError(f"unrecognized shard report filename {path.name}")
         entry = latest.get(job_name)
