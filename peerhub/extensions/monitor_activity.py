@@ -12,6 +12,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, cast
 
+from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.liveness import ORPHAN_RUNNING, PROCESSES_DEAD, ask_alive, ask_process_state
 from peerhub.extensions.monitor_queries import (
@@ -403,7 +404,6 @@ def _activity_data(rows: list[sqlite3.Row], now: float, *, gen_reason: str | Non
 
 
 LeadReader = Callable[..., tuple[list[dict[str, Any]], dict[str, Any]]]
-LEAD_CONTEXT_MARK_PCT = 80  # a lead session at this share of its model's maximum input is marked `!` and, when alive, first
 _LEAD_READ_ERROR = {"state": "error", "unreadable": 0, "not_read": 0}
 
 

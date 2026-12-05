@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from peerhub.core.quota_policy import LOW_QUOTA_FRACTION, PLAN_REST_PACE_PT, PLAN_SPEND_PACE_PT
-from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
+from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
 
 POOLS_HEADING = "POOLS"
 QUOTA_NA = "n/a"
