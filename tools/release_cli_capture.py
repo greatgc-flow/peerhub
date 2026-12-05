@@ -126,6 +126,8 @@ for topic in sorted(lesson['id'] for lesson in load_lessons()):
 print(json.dumps(outputs))
 """
 # The older-checkout script is self-contained and its exact bytes identify fixture v2.
+# FIXTURE_DIGEST covers CAPTURE only. The same-checkout script runs verifier code, so the verifier commit binds it;
+# test_release_flow pins byte-for-byte output parity between the two scripts.
 CAPTURE = _CAPTURE_SETUP + _LEGACY_NORMALIZE + _CAPTURE_CLI + _LEGACY_HELP_PATHS + _CAPTURE_OUTPUT
 _SAME_CHECKOUT_CAPTURE = (
     _CAPTURE_SETUP
