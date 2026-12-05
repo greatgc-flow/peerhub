@@ -243,16 +243,6 @@ def session_id(value: object) -> str | None:
     return value if isinstance(value, str) and _SESSION_ID_RE.fullmatch(value) else None
 
 
-def consistent_session_id(events: list[dict[str, Any]], key: str, candidate: object) -> str | None:
-    selected = session_id(candidate)
-    if selected is None:
-        return None
-    for event in events:
-        if key in event and session_id(event[key]) != selected:
-            return None
-    return selected
-
-
 def usage_fields(usage: object, fields: Mapping[str, str]) -> dict[str, int] | None:
     if not isinstance(usage, dict):
         return None
