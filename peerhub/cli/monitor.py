@@ -76,7 +76,7 @@ def register_monitor_parser(subparsers: Any) -> None:
                         "whatever the groups; ask alerts need the activity group.")
     p.add_argument("--snapshot", action="store_true", help="Render one read-only grouped snapshot without refreshing providers")
     layout = p.add_mutually_exclusive_group()
-    layout.add_argument("--compact", action="store_true", help="Render the compact dashboard (default)")
+    layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
     layout.add_argument("--expand", action="store_true", help="Render detailed grouped sections with bars, pace and forecasts, including quota notes")
     actions = p.add_subparsers(dest="monitor_action")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
@@ -170,7 +170,7 @@ def _monitor_exclusions(fingerprints: tuple[tuple[str, str, int, int], ...]) -> 
 
 
 def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
-                        height: int | None, color: bool, expand: bool = False,
+                        height: int | None, color: bool, expand: bool = False, adaptive: bool = False,
                         links: bool = False,
                         nearest_store: str | None = None) -> str:
     from peerhub.cli.monitor_links import file_link_url, monitor_links_enabled
@@ -208,7 +208,7 @@ def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
                                 color=color, unicode=unicode_ok, width=width,
                                 height=None if height is None else height + FRAME_TRAILING_ROWS,
                                 expand=expand, text_encoding=text_encoding,
-                                links=links, tty=sys.stdout.isatty())
+                                links=links, adaptive=adaptive)
 
 
 def _read_failed(payload: dict[str, Any]) -> bool:
@@ -272,6 +272,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     color = effective_view == "rich" and use_color(output.live, os.environ)
     links = color and output.vt
     expand = bool(getattr(args, "expand", False))
+    adaptive = sys.stdout.isatty() and not (expand or getattr(args, "compact", False) or args.json)
     last_payload: dict[str, Any] | None = None
     last_frame_monotonic = 0.0
 
@@ -306,6 +307,14 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             return 6
         return 0
 
+    def write_frame(payload: dict[str, Any]) -> None:
+        bounded = output.live or adaptive
+        width, height = output.geometry() if bounded else (output.width(), 24)
+        output.write(_render_human_frame(payload, view=effective_view, width=width,
+                                         height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
+                                         color=color, expand=expand, adaptive=adaptive, links=links,
+                                         nearest_store=get_nearest_store()))
+
     def emit(cycle: int, phase: str, refresh: dict[str, Any]) -> int:
         payload = read_frame()
         if output.live and refresh.get("status") not in (None, "NOT_STARTED"):
@@ -319,12 +328,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             print(json.dumps({"schema_version": "2.0", "cycle": cycle, "phase": phase, "refresh": refresh,
                               "snapshot": payload}, ensure_ascii=True, separators=(",", ":")), flush=True)
         else:
-            width, height = output.geometry() if output.live else (output.width(), 24)
-            output.write(_render_human_frame(payload, view=effective_view, width=width,
-                                             height=_live_rows(height, alternate=output.alt_screen) if output.live else None,
-                                             color=color,
-                                             expand=expand, links=links,
-                                             nearest_store=get_nearest_store()))
+            write_frame(payload)
         return read_code(payload)
 
     def redraw(state: str | None = None, *, live_refresh: dict[str, Any] | None = None) -> None:
@@ -337,12 +341,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         display["display_elapsed_seconds"] = max(0.0, monotonic() - last_frame_monotonic)
         if live_refresh is not None:
             display["_live_refresh"] = live_refresh
-        width, height = output.geometry()
-        output.write(_render_human_frame(display, view=effective_view, width=width,
-                                         height=_live_rows(height, alternate=output.alt_screen) if output.live else None,
-                                         color=color,
-                                         expand=expand, links=links,
-                                         nearest_store=get_nearest_store()))
+        write_frame(display)
 
     def watch_live() -> int:
         nonlocal last_payload
@@ -494,6 +493,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     from peerhub.core.schema_version import SchemaVersionError
     from peerhub.core.store import storage_errors
     expand = bool(getattr(args, "expand", False))
+    adaptive = sys.stdout.isatty() and not (expand or getattr(args, "compact", False) or args.json)
     try:
         with storage_errors():
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
@@ -505,7 +505,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
         if args.json:
             print(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
         else:
-            _print_grouped_snapshot(payload, args.view, expand=expand)
+            _print_grouped_snapshot(payload, args.view, expand=expand, adaptive=adaptive)
         error_line("schema_version_error", "Unsupported database schema", "peerhub guide")
         return 6
     payload["selected_groups"] = selected
@@ -515,7 +515,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     if args.json:
         print(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
     else:
-        _print_grouped_snapshot(payload, args.view, expand=expand)
+        _print_grouped_snapshot(payload, args.view, expand=expand, adaptive=adaptive)
     if _read_failed(payload) or payload["status"] == "FAILED":
         error_line("diag_unavailable", "Monitor evidence could not be read", "peerhub diag health")
         return 4
@@ -530,7 +530,7 @@ def _live_rows(height: int, *, alternate: bool = False) -> int:
     return max(0, height if alternate else height - LIVE_ROW_MARGIN)
 
 
-def _print_grouped_snapshot(payload: dict[str, Any], view: str, expand: bool = False) -> None:
+def _print_grouped_snapshot(payload: dict[str, Any], view: str, expand: bool = False, *, adaptive: bool = False) -> None:
     """Render a human dashboard from one schema 2.0 snapshot."""
     from peerhub._console import FrameOutput, use_color
     tty = sys.stdout.isatty()
@@ -539,11 +539,11 @@ def _print_grouped_snapshot(payload: dict[str, Any], view: str, expand: bool = F
         effective_view = ("rich" if output.vt else "plain") if view == "auto" else view
         color = effective_view == "rich" and use_color(output.vt, os.environ)
         links = color and output.vt
-        bounded = tty and (expand or output.vt)
+        bounded = tty and (adaptive or expand or output.vt)
         width, height = output.geometry() if bounded else (output.width(), 24)
         effective_height = _live_rows(height) if bounded else None
         frame = _render_human_frame(payload, view=effective_view, width=width,
-                                    height=effective_height, color=color, expand=expand,
+                                    height=effective_height, color=color, expand=expand, adaptive=adaptive,
                                     links=links)
         sys.stdout.write(frame)
         sys.stdout.flush()

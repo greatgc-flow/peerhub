@@ -12,7 +12,7 @@ from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, decorate_verdict, verdict_line
-from peerhub.cli.monitor_format import ordered_pools, pool_gap, pool_heading
+from peerhub.cli.monitor_format import ordered_pools, pool_gap, pool_heading, pool_key
 from peerhub.cli.monitor_layout import (
     FILE_HYPERLINK,
     FRAME_TRAILING_ROWS,
@@ -24,6 +24,7 @@ from peerhub.cli.monitor_layout import (
     dict_items,
     fit_bytes,
     fit_fields,
+    fit_frame_line,
     fit_live_quota_title,
     fit_live_title,
     fit_text,
@@ -93,6 +94,9 @@ class CompactFrame:
     leads_total: int = 0
     recent: list[str] | None = None  # [RECENT header, *rows]; None when there is no ended ask
     recent_short: list[str] | None = None  # --expand: the rows of `recent` (entries of two lines) as one line each
+    usable: list[str] = field(default_factory=list[str])
+    problem_start: int = 0
+    priority_pools: int = 0
     running_hint: str = ""
     pool_facts: list[str] = field(default_factory=lambda: list[str]())
     pool_gap: list[str] = field(default_factory=lambda: list[str]())
@@ -137,15 +141,12 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
     """Yield the fitted frame, then shrink and drop each section from the bottom up."""
 
     def fit(line: str, columns: int = width) -> str:
-        return fit_text(line if unicode else ascii_text(line.replace(" · ", " | ").replace("·", "|"), keep), columns, unicode,
-                    painted=True, indent=True)
-
-    def fitted(lines: list[str] | None, columns: int) -> list[str] | None:
-        return None if lines is None else [fit(line, columns) for line in lines]
+        return fit_frame_line(line, columns, unicode, keep)
 
     verdict = fit(frame.verdict)
     header = [fit(line) for line in frame.header]
-    parts = {key: fitted(getattr(frame, key), (pool_width or width) if key == "pools" else width)
+    parts = {key: [fit(line, (pool_width or width) if key == "pools" else width)
+                   for line in cast(list[str] | None, getattr(frame, key)) or []]
              for key in FRAME_SECTION_ORDER}
     pool_gap = [fit(line) for line in frame.pool_gap]
     pool_facts = [[fit(part) for part in wrap_text(line, width)] for line in frame.pool_facts]
@@ -162,7 +163,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
 
     def section(key: str) -> list[str]:
         lines = parts[key]
-        if lines is None:
+        if not lines:
             return []
         rows = row_count(key, lines)
         hidden = totals.get(key, 0) - rows
@@ -180,7 +181,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
 
     def pop_rows(key: str, floor: int) -> bool:
         lines = parts[key]
-        if lines is None or (rows := row_count(key, lines)) <= floor:
+        if not lines or (rows := row_count(key, lines)) <= floor:
             return False
         total = totals.get(key, 0)
         created = total - rows <= 0 < total  # this removal makes the overflow line
@@ -222,7 +223,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
                 header.pop()
                 yield assemble()
         if rows:
-            parts[key] = None
+            rows.clear()
             yield assemble()
     if header:
         header.pop()
@@ -250,10 +251,12 @@ class FrameFacts:
 
 def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color: bool, unicode: bool, width: int,
                 height: int | None, keep: str | None, expand: bool, pool_width: int,
-                detail_groups: Sequence[str], quota_refresh_peers: Sequence[str]) -> CompactFrame:
+                quota_refresh_peers: Sequence[str],
+                pool_priority: dict[tuple[str, str], int] | None = None) -> CompactFrame:
     """Build the priority sections before height fitting."""
     rich = view == "rich"  # P21: the rich look; `unicode` picks its glyphs and `paint` adds the colour
     paint = color and rich and "NO_COLOR" not in os.environ
+    adaptive = pool_priority is not None
     focused = rich and not expand
     sep = f" {RICH_GLYPHS[unicode]['sep']} " if rich else " | "
     groups = facts.groups
@@ -318,9 +321,9 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color:
             header.append(fit_text(sep.join(billing), width, unicode))
     if expand and payload.get("_store_note"):
         header.extend(wrap_text(str(payload["_store_note"]), width))
-    if (selected_ids & {"capacity", "peers"} or "_quota_age_readings" in payload) and (notice := quota_stale_line(age, age_readings, elapsed=elapsed)):
-        header.extend(wrap_text(notice, width))
     quota_selected = bool(selected_ids & {"capacity", "peers"})
+    if (quota_selected or "_quota_age_readings" in payload) and (notice := quota_stale_line(age, age_readings, elapsed=elapsed)):
+        header.extend(wrap_text(notice, width))
     if quota_selected or not expand:
         header.extend(part for note in cast(list[str], payload.get("_quota_probe_notes", []))
                       for part in wrap_text(note, width))
@@ -335,6 +338,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color:
         header.extend(location_lines(f"DB: {clean_text(store['path'])}", width, payload.get("_db_url")))
     if payload.get("_store_note") and not expand:  # #338: --db overrides a PEERHUB_DB that points elsewhere
         header.extend(wrap_text(str(payload["_store_note"]), width))
+    problem_start = len(header)
     header.extend(fit_text(f"Warning: {warning}", width, unicode)
                   for warning in _safe_refresh_warning_labels(payload.get("refresh_warnings")))
     refresh_peers = set(quota_refresh_peers)
@@ -369,7 +373,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color:
                                     stamp[-6:] if read_at is not None and stamp.endswith("Z") else "", width, paint)
     else:
         verdict = verdict_line(payload, width, unicode, keep)
-    frame = CompactFrame(verdict=verdict, header=header)
+    frame = CompactFrame(verdict=verdict, header=header, problem_start=problem_start)
     frame.alerts = alert_section(payload, width, unicode, keep, rich=rich, paint=paint, expand=expand)
     activity = as_dict(as_dict(groups.get("activity")).get("data"))
     if any(row.get("_ask_id") for row in ask_split(activity)[0]):
@@ -383,12 +387,12 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color:
     activity = activity_sections(payload, groups, now=None if read_at is None else now + elapsed,
                                  width=width, unicode=unicode, keep=keep, rich=rich, paint=paint,
                                  expand=expand, bounded=height is not None, selected="activity" in selected_ids,
-                                 detail_selected="activity" in detail_groups, elapsed=elapsed)
+                                 elapsed=elapsed, adaptive=adaptive)
     frame.running, frame.running_total = activity.running, activity.running_total
     frame.leads, frame.leads_total = activity.leads, activity.leads_total
     frame.recent, frame.recent_short = activity.recent, activity.recent_short
     usable = payload.get("_usable_rows")
-    if frame.recent and isinstance(usable, list) and usable:
+    if (frame.recent or adaptive) and isinstance(usable, list) and usable:
         usable_rows = cast(list[dict[str, Any]], usable)
         if expand and height is None:  # room for every profile, wrapped at profile boundaries
             found = usable_lines(usable_rows, width=max(1, width - 1), unicode=unicode, hours=RELIABILITY_WINDOW_HOURS)
@@ -397,7 +401,10 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color:
             found = [line] if line else []
         painted = [paint_role(line, "dim") if paint else line for line in found]
         # right under the heading: when the frame trims RECENT, older rows go first
-        frame.recent = [frame.recent[0], *painted, *frame.recent[1:]]
+        if adaptive:
+            frame.usable = painted
+        elif frame.recent:
+            frame.recent = [frame.recent[0], *painted, *frame.recent[1:]]
         if frame.recent_short:
             frame.recent_short = [*painted, *frame.recent_short]
     if "capacity" in selected_ids:
@@ -410,9 +417,14 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color:
                 for credit in dict_items(capacity.get("reset_credits"))
             )
         profile_urls = as_dict(payload.get("_profile_urls"))
-        if ordered_pools(rows, pending=True):
+        ordered = ordered_pools(rows, pending=True, priority=pool_priority)
+        if ordered:
+            if pool_priority is not None:
+                # Admit a critical child together with the rows that precede it in its tree.
+                frame.priority_pools = max((i for i, (row, _) in enumerate(ordered, 1)
+                                            if pool_priority.get(pool_key(row), 3) < 3), default=0)
             frame.pool_gap = pool_gap(rows, width, unicode)
-            frame.legend_yields_to_activity = focused and (frame.running_total > 0 or bool(frame.alerts))
+            frame.legend_yields_to_activity = not adaptive and focused and (frame.running_total > 0 or bool(frame.alerts))
             if frame.legend_yields_to_activity:
                 guide = COMPACT_QUOTA_GUIDE if cell_width(COMPACT_QUOTA_GUIDE) <= width else "--expand details"
                 if unicode:
@@ -421,7 +433,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color:
             else:
                 frame.pool_legend = wrap_text(POOL_LEGEND, width)
             frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes, notes, frame.pool_row_steps = pool_section(
-                rows, pool_width, unicode, keep, rich=rich, paint=paint, expand=expand,
+                ordered, rows, pool_width, unicode, keep, rich=rich, paint=paint, expand=expand or adaptive,
                 guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
             if not notes:  # fixed text yields its place with the static columns (POOL_WIDTH_PRIORITY)
                 frame.pool_gap, frame.pool_legend = [], []

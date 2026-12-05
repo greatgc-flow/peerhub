@@ -58,7 +58,7 @@ POOLS_CAP = 8
 POOLS_USE_FIRST_HINT = "use first"
 
 
-def _account_failed(item: dict[str, Any]) -> bool:
+def account_failed(item: dict[str, Any]) -> bool:
     return item.get("stored_state") in {"ERROR", "UNAVAILABLE", "UNKNOWN"}
 
 
@@ -73,22 +73,20 @@ def _account_login(item: dict[str, Any]) -> str:
     return "ok" if login is True else "out" if login is False else "?"
 
 
-def _account_rows(accounts: list[dict[str, Any]], elapsed: float, sep: str = " | ", wrap: int | None = None) -> list[str]:
+def account_rows(accounts: list[dict[str, Any]], elapsed: float, sep: str = " | ", wrap: int | None = None) -> list[list[str]]:
     """Expanded ACCOUNTS rows (--expand only since #374): the stored fields of JSON capacity.accounts, labels spelled out.
     `sep` joins the fields of a row; with `wrap` (the rich --expand frame) a row wider than that carries whole fields
     to the next line."""
-    rows = ["ACCOUNTS (plan is display data; the expiry is the login token's, not billing)"]
-    if wrap is not None:
-        rows = wrap_text(rows[0], wrap)
+    rows: list[list[str]] = []
 
     def add(fields: list[str]) -> None:
-        rows.extend([sep.join(fields)] if wrap is None else pack_fields(fields, wrap, sep))
+        rows.append([sep.join(fields)] if wrap is None else pack_fields(fields, wrap, sep))
 
     for item in accounts:
         peer = clean_text(item.get("peer_id") or "?")
         age = finite_number(item.get("age_seconds"))
         tail = f"age {compact_age(age + elapsed if age is not None else None)} [{clean_text(item.get('state') or 'UNKNOWN')}]"
-        if _account_failed(item):
+        if account_failed(item):
             add([f"{peer} account ?", f"probe error: {clean_text(item.get('probe_error') or 'unknown')}", tail])
             continue
         parts = [f"{peer} login {_account_login(item)}", f"plan {_account_plan(item)}"]
@@ -120,12 +118,12 @@ def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool,
     return heading_rule(head, width, unicode, paint, accent="spend") if rich else head
 
 
-def pool_section(rows: list[dict[str, Any]], width: int, unicode: bool, keep: str | None = None, *,
+def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str, Any]],
+                 width: int, unicode: bool, keep: str | None = None, *,
                   rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
                  profile_urls: Mapping[str, Any] | None = None
                  ) -> tuple[list[str], int, int, list[int], bool, dict[int, tuple[str, str, float | None, str]]]:
     """Render reported pools and reset placeholders."""
-    ordered = ordered_pools(rows, pending=True)
     head = pool_heading(len(ordered))
     shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
     entries: list[PoolEntry] = []
@@ -495,5 +493,8 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         rows.extend(wrap_text(f"{peer_label(credit)} reset credits: {shown}{bar}soonest {expiry} [{state}]{date}", max(1, width - 1)))
     account_items = dict_items(data.get("accounts"))
     if account_items:
-        rows.extend(_account_rows(account_items, elapsed_seconds, bar, max(1, width) if rich else None))
+        label = "ACCOUNTS (plan is display data; the expiry is the login token's, not billing)"
+        rows.extend(wrap_text(label, max(1, width)) if rich else [label])
+        rows.extend(line for entry in account_rows(account_items, elapsed_seconds, bar, max(1, width) if rich else None)
+                    for line in entry)
     return rows, table_size

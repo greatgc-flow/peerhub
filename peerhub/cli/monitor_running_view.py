@@ -155,13 +155,14 @@ def _ask_rows(row: dict[str, Any], width: int, unicode: bool = True, keep: str |
 
 
 def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str | None = None, *,
-                    rich: bool = False, paint: bool = False, links: bool = False) -> tuple[list[str], int]:
+                    rich: bool = False, paint: bool = False, links: bool = False,
+                    adaptive: bool = False) -> tuple[list[str], int]:
     """Render the RUNNING header and capped table, and return the total before the cap."""
     glyphs = RICH_GLYPHS[unicode]
 
     running = ask_split(data)[0]
     head, total = running_head(data, running, unicode, keep)
-    shown = running[:RUNNING_CAP]
+    shown = sorted(running, key=lambda row: str(row.get("_ask_id") or "")) if adaptive else running[:RUNNING_CAP]
     flags = [_flag(row) for row in shown]
     flagged = any(flags)
     first = 1 if flagged else 0

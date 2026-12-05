@@ -192,7 +192,7 @@ def _activity_notes(data: dict[str, Any], width: int, sep: str = " | ") -> list[
 
 
 def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool, keep: str | None = None, *,
-                   rich: bool = False, paint: bool = False) -> tuple[list[str] | None, int]:
+                   rich: bool = False, paint: bool = False, adaptive: bool = False) -> tuple[list[str] | None, int]:
     """LEADS (header and at most LEADS_CAP rows of the leads with a session or a running ask, the total before the cap),
     or None when there is no such lead and the lead sessions were read completely. The rich view (P21) draws the head
     as a rule and the context as a meter, unless the meter would cost a column."""
@@ -201,11 +201,12 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
     header = _leads_header(data, leads)
     if not leads and as_dict(data.get("leads_read")).get("state") not in {"partial", "error"}:
         return None, 0
-    table = [_lead_cells(lead, now, unicode, keep) for lead in leads[:LEADS_CAP]]
+    shown = leads if adaptive else leads[:LEADS_CAP]
+    table = [_lead_cells(lead, now, unicode, keep) for lead in shown]
     titled = any(row[-1] for row in table)
     table = [row if titled else row[:-1] for row in table]
     columns = (*_LEAD_COLUMNS, _LEAD_TITLE) if titled else _LEAD_COLUMNS
-    items = [as_dict(lead.get("session")) for lead in leads[:LEADS_CAP]]
+    items = [as_dict(lead.get("session")) for lead in shown]
     pcts = [_lead_context(item)[0] for item in items]
     metered = [[*row[:3], _ctx_meter(row[3], pct, unicode) if pct is not None or rich else row[3], *row[4:]]
                for row, pct in zip(table, pcts)]
