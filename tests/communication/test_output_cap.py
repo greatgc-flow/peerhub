@@ -1470,6 +1470,35 @@ def test_cx_oversized_gap_requires_later_answer_and_completion(chunk_size, suffi
         assert parser.answer_loss is True
 
 
+def _cx_item(event: str, item: str) -> str:
+    return f'{{"type":"item.{event}","item":{{"id":"item_9",{item}}}}}\n'
+
+
+_CX_BIG_TOOL = '"type":"command_execution","command":"pytest","aggregated_output":' + json.dumps("x" * 262_144)
+
+
+@pytest.mark.parametrize("chunk_size", [4096, 262_144, 1_000_000])
+@pytest.mark.parametrize("gap,loss", [
+    (_cx_item("started", '"type":"command_execution","command":"pytest"') + _cx_item("completed", _CX_BIG_TOOL), False),
+    (_cx_item("completed", '"type":"web_search","id":"ws_1","query":"q","action":{"type":"open_page"}'), False),
+    (_cx_item("completed", '"type":"agent_message","text":' + json.dumps("x" * 262_144)), True),
+    (_cx_item("completed", '"type":"command_execution","type":"agent_message","text":"lost"'), True),
+    (_cx_item("completed", '"thread_id":"t","type":"web_search","id":"ws_1"'), True),
+])
+def test_cx_classified_tool_gap_keeps_reply_proof(chunk_size, gap, loss):
+    """#642: an oversized or key-repeating tool item cannot hide an answer fragment."""
+    parser = IncrementalEventParser("cx")
+    data = ('{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n'
+            '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"first"}}\n'
+            + gap + '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"last"}}\n'
+            '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n').encode()
+    for start in range(0, len(data), chunk_size):
+        parser.feed(data[start:start + chunk_size])
+    parser.close()
+    assert parser.parse() == "first\nlast"
+    assert parser.answer_loss is loss
+
+
 _CC_INIT = '{"type":"system","subtype":"init","session_id":"s1"}'
 _CC_RESULT_OK = '{"type":"result","is_error":false,"subtype":"success","result":"answer","session_id":"s1"}'
 _CC_RESULT_ERR = '{"type":"result","is_error":true,"subtype":"success","result":"answer","session_id":"s1"}'

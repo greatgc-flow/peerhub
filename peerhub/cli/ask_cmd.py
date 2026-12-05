@@ -332,7 +332,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             code: object = cast("dict[str, object]", error).get("code") if isinstance(error, dict) else None
             reason: object = result.get("reason")
             failure = str(reason or code or failure)
-        detail = f"class={value(failure)}"
+        detail = f"class={value(failure)}" + (f" cause={value(facts['cause'])}" if facts.get("cause") else "")
         if rc == 0 and stream:
             detail = f"reply={value(stream)}@{position}" if type(position) is int and position > 0 else f"stream={value(stream)}"
         if facts["class"] == "quota":
@@ -348,7 +348,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
     timing = getattr(args, "ask_started_at", None)
     uncertain = result.get("status") in ("uncertain", "blocked_uncertain") or result.get("processed_status") == "blocked_uncertain"
     state = "OK" if rc == 0 else "UNCERTAIN" if uncertain else "FAILED"
-    fields: dict[str, object] = {"rc": rc, "class": facts.get("class"), "reset_in": facts.get("reset_in"),
+    fields: dict[str, object] = {"rc": rc, "class": facts.get("class"), "cause": facts.get("cause"), "reset_in": facts.get("reset_in"),
               "resets_at": facts.get("resets_at"), "pool": facts.get("pool"), "held_by": facts.get("held_by"),
               "state": state, "ask": result.get("requested_record_id"), "peer": args.peer,
               "profile": getattr(args, "receipt_profile", args.profile), "stream": result.get("stream_id"),
@@ -392,7 +392,7 @@ def _print_final_result(result: dict[str, Any]) -> None:
         "requested_record_id": result.get("requested_record_id"),
         "session": cast("dict[str, Any]", session).get("handle") if isinstance(session, dict) else None,
     }
-    payload.update({key: result[key] for key in ("reply_verification", "reply_omission") if key in result})
+    payload.update({key: result[key] for key in ("reply_verification", "reply_omission", "response_output_cause") if key in result})
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
 
@@ -705,8 +705,9 @@ def run_ask(args: argparse.Namespace) -> int:
             notice("Historical reply is unverified.")
     if is_success and display_response is None and (verification != "complete" or text_output or compact or summary or output is not None or args.final_only):
         rc = 1
-        facts = {"class": "response_output_failed"}
-        result["response_output_error"] = "No complete reply is available for the requested record."
+        cause = "reply_unattributed" if not attributed else "reply_missing" if verification == "complete" else f"reply_{verification}"
+        facts = {"class": "response_output_failed", "cause": cause}
+        result.update(response_output_cause=cause, response_output_error="No complete reply is available for the requested record.")
         notice(result.get("reply_omission", result["response_output_error"]))
     if output is not None and settled_response is not None:
         try:
@@ -714,8 +715,8 @@ def run_ask(args: argparse.Namespace) -> int:
             result["response_out"] = str(output)
         except (OSError, UnicodeError) as exc:
             rc = 1
-            facts = {"class": "response_output_failed"}
-            result["response_output_error"] = str(exc)
+            facts = {"class": "response_output_failed", "cause": "write_error"}
+            result.update(response_output_cause="write_error", response_output_error=str(exc))
             cause = exc.strerror if isinstance(exc, OSError) else None
             notice(f"Cannot write response file {output}: {cause or type(exc).__name__}")
     if compact:

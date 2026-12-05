@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from hashlib import sha256
 from collections import deque
 from typing import Any, cast
@@ -15,6 +16,46 @@ MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
 _CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
                             "collab_tool_call", "dynamic_tool_call"})
+_CX_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
+_HEAD_BYTES = 512
+# cx serializes an item event's type and item type before its payload. A discarded or key-repeating
+# event that names a tool item cannot hide an answer fragment, so it is a classified gap (#642).
+_CX_TOOL_HEAD = re.compile(rb'\s*\{"type":"(item\.(?:started|updated|completed))","item":\{(?:"id":"[^"\\]{0,256}",)?'
+                           rb'"type":"([a-z_]{1,64})"[,}]')
+
+
+def _cx_tool_head(head: bytes) -> dict[str, Any] | None:
+    match = _CX_TOOL_HEAD.match(head)
+    item_type = match.group(2).decode() if match else None
+    return {"type": match.group(1).decode(), "item": {"type": item_type}} if match and item_type in _CX_TOOL_ITEMS else None
+
+
+class _Pairs(list[tuple[str, Any]]):
+    """A JSON object with every key reading kept in order."""
+
+
+def _readings(pairs: _Pairs, key: str) -> list[Any]:
+    return [value for name, value in pairs if name == key]
+
+
+def _cx_tool_event(line: str) -> dict[str, Any] | None:
+    """Classify a key-repeating line only when every reading names the same tool item event."""
+    try:
+        top: object = json.loads(line, object_pairs_hook=_Pairs)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(top, _Pairs) or {name for name, _ in top} != {"type", "item"}:
+        return None
+    events, items = _readings(top, "type"), _readings(top, "item")
+    if len(items) != 1 or not isinstance(item := items[0], _Pairs) or {name for name, _ in item} & {"thread_id", "turn_id"}:
+        return None
+    kinds = _readings(item, "type")
+    event, kind = events[0], kinds[0] if kinds else None
+    if any(value != event for value in events) or any(value != kind for value in kinds):
+        return None
+    if not (isinstance(event, str) and event in _CX_ITEM_EVENTS and isinstance(kind, str) and kind in _CX_TOOL_ITEMS):
+        return None
+    return {"type": event, "item": {"type": kind}}
 
 
 class IncrementalEventParser:
@@ -175,8 +216,16 @@ class IncrementalEventParser:
             else:
                 self._cx_final_evicted = True
 
-    def _note_oversized(self) -> None:
+    def _line_head(self, part: bytes) -> bytes:
+        head = bytes(self.pending[:_HEAD_BYTES])
+        return head + part[:_HEAD_BYTES - len(head)]
+
+    def _note_oversized(self, head: bytes = b"") -> None:
         self.oversized_count += 1
+        if self.kind == "cx" and (tool := _cx_tool_head(head)) is not None:
+            self.pending.clear()
+            self._handle_event(tool)
+            return
         if self.kind == "cx":
             # An intact suffix can recover diagnostic text, but cannot repair a gap
             # in the selected multi-fragment answer.
@@ -276,7 +325,7 @@ class IncrementalEventParser:
                     self.pending.clear()
                     continue
                 if len(self.pending) + len(part) > MAX_EVENT_BYTES:
-                    self._note_oversized()
+                    self._note_oversized(self._line_head(part))
                     continue
                 self.pending.extend(part)
                 line = bytes(self.pending)
@@ -289,7 +338,7 @@ class IncrementalEventParser:
                     continue
                 if len(self.pending) + len(part) > MAX_EVENT_BYTES:
                     self.line_oversized = True
-                    self._note_oversized()
+                    self._note_oversized(self._line_head(part))
                 else:
                     self.pending.extend(part)
 
@@ -327,7 +376,10 @@ class IncrementalEventParser:
             return
         try:
             v: object = json.loads(line, object_pairs_hook=unique_json_object)
-        except ValueError:
+        except ValueError as exc:
+            if self.kind == "cx" and getattr(exc, "msg", None) == "duplicate_json_key" and (tool := _cx_tool_event(line)):
+                self._handle_event(tool)
+                return
             self.refusal_evidence_incomplete = True
             self._answer_gap = True
             return

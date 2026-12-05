@@ -223,13 +223,32 @@ def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, c
     if "--json" in flags:
         payload = json.loads(out)
         assert payload["class"] == "response_output_failed" and "response_out" not in payload
+        assert payload["cause"] == payload["response_output_cause"] == "reply_unattributed"
     elif "--final-only" in flags:
         payload = json.loads(out)
         assert payload["status"] == "response_output_failed" and payload["response"] is None
+        assert payload["response_output_cause"] == "reply_unattributed"
     elif not flags:
-        assert out.splitlines() == ["ASK-RESULT id=later status=response_output_failed class=response_output_failed"]
+        assert out.splitlines() == [
+            "ASK-RESULT id=later status=response_output_failed class=response_output_failed cause=reply_unattributed"]
     else:
-        assert "class=response_output_failed" in out and "unattributed body" not in out and "out=" not in out
+        assert "class=response_output_failed cause=reply_unattributed" in out
+        assert "unattributed body" not in out and "out=" not in out
+
+
+@pytest.mark.parametrize("evidence,cause", [
+    ({"reply_complete": False, "reply_completeness_version": 4}, "reply_incomplete"),
+    ({}, "reply_unverified"),
+])
+def test_unproven_reply_names_its_cause(evidence, cause, tmp_path, monkeypatch, capsys):
+    """#642: a missing or unverified reply is distinguishable from a write error."""
+    out = tmp_path / "reply.txt"
+    stored = dict(status="delivered", certainty="TERMINAL", record_id="ask", requested_record_id="ask",
+                  response="peer reply", **evidence)
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: stored.copy())
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--response-out", str(out)]) == 1
+    assert f"class=response_output_failed cause={cause} " in capsys.readouterr().out
+    assert not out.exists()
 
 
 def test_reply_file_replace_failure_preserves_previous_file(tmp_path, monkeypatch, capsys):
@@ -246,6 +265,7 @@ def test_reply_file_replace_failure_preserves_previous_file(tmp_path, monkeypatc
     assert main(["--db", "unused.db", "ask", "cx", "brief", "--json", "--response-out", str(out)]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["class"] == "response_output_failed" and "response_out" not in payload
+    assert payload["cause"] == payload["response_output_cause"] == "write_error"
     assert out.read_bytes() == b"previous reply" and list(tmp_path.iterdir()) == [out]
 
 
