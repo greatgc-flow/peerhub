@@ -446,6 +446,7 @@ def test_oracle_job_names_match_release_selection():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     job_id = "pytest-oracle-compat"
     oracle = jobs[job_id]
+    assert set(oracle["strategy"]["matrix"]) == {"pytest-version"}
     versions = oracle["strategy"]["matrix"]["pytest-version"]
     assert "name" not in oracle  # Actions uses the job ID and matrix values for the API names.
     assert {f"{job_id} ({version})" for version in versions} == release_ci.ORACLE_JOBS

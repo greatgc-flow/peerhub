@@ -282,6 +282,8 @@ def required_jobs(plan: dict[str, Any] | Path) -> set[str]:
 _CHECKOUT_PLAN = json.loads((Path(__file__).resolve().parents[1] / SHARD_PLAN_REL).read_text(encoding="utf-8"))
 REQUIRED_JOBS = required_jobs(_CHECKOUT_PLAN)
 CELLS = [(cell["os"], cell["python"]) for cell in _CHECKOUT_PLAN["cells"]]
+if not CELLS or len(set(CELLS)) != len(CELLS):
+    raise ValueError("shard plan: cells must be non-empty and unique")
 REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 
 
