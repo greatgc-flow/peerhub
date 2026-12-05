@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tools.ci_platform import load_shard_plan, pack_shards
+from tools.release_ci import shard_indices
 
 
 @pytest.hookimpl(trylast=True)
@@ -18,7 +19,7 @@ def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.It
     if not plan_raw:
         raise pytest.UsageError("PEERHUB_SHARD_PLAN must be set when PEERHUB_SHARD_INDEX is set")
     plan_data = load_shard_plan(Path(plan_raw))
-    shard_count = int(plan_data["shard_count"])
+    shard_count = len(shard_indices(plan_data))
     count_raw = os.environ.get("PEERHUB_SHARD_COUNT")
     if count_raw and int(count_raw) != shard_count:
         raise pytest.UsageError(f"PEERHUB_SHARD_COUNT {count_raw} != plan shard_count {shard_count}")

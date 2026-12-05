@@ -41,6 +41,7 @@ BRANCH = "main"
 DISPATCH = "workflow_dispatch"
 PROTECTED_MANIFEST_REL = "ci/release-protected-paths.json"
 SHARD_PLAN_REL = "ci/release-shard-plan.json"
+GITHUB_MATRIX_JOB_LIMIT = 256
 REQUIRED_CASES_REL = "ci/release-required-cases.txt"
 PUSH_RECORD_ARTIFACT = "push-record"
 PUSH_RECORD_FILE = "push-record.json"
@@ -255,6 +256,12 @@ def shard_indices(plan: dict[str, Any]) -> range:
     count = plan.get("shard_count")
     if type(count) is not int or count < 1:
         raise ValueError("invalid shard_count")
+    cell_count = max(1, len(plan.get("cells", [])))
+    if count * cell_count > GITHUB_MATRIX_JOB_LIMIT:
+        raise ValueError(
+            f"shard_count {count} across {cell_count} matrix cells exceeds "
+            f"GitHub's {GITHUB_MATRIX_JOB_LIMIT}-job matrix limit"
+        )
     return range(1, count + 1)
 
 
@@ -1259,6 +1266,8 @@ def main() -> None:
             return
         if not args.repo or not args.commit:
             raise ValueError("--repo and --commit are required")
+        if shard_plan is None:
+            raise ValueError("Candidate CI selection requires --shard-plan or --candidate-root")
         if args.require_on_main:
             require_on_main(Path.cwd(), args.commit)
         if args.release_id is not None:
