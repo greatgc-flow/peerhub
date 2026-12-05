@@ -118,6 +118,11 @@ class A2ATaskRequest:
     input_parameters: dict[str, Any]
 
 
+def request_binding(request: A2ATaskRequest) -> str:
+    """Encode the request identity used by both dispatch and journal replay."""
+    return json.dumps(dataclasses.asdict(request), sort_keys=True, allow_nan=False)
+
+
 @dataclasses.dataclass(frozen=True)
 class A2ATaskResponse:
     task_id: str
@@ -404,7 +409,7 @@ class A2AAdapter:
     def _dispatch_task(self, request: A2ATaskRequest) -> A2ATaskResponse:
         if not request.task_id or not request.action:
             raise A2AStateTransitionError("Task identity/action must not be empty")
-        binding = json.dumps(dataclasses.asdict(request), sort_keys=True, allow_nan=False)
+        binding = request_binding(request)
         if request.task_id in self._abandoned:
             raise A2AStateTransitionError("This task id was abandoned (a late send may still exist remotely); use a new task id")
         if request.task_id in self._uncertain:

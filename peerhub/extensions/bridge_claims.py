@@ -23,6 +23,11 @@ from peerhub.core.connection import cap_busy_timeout, storage_timeout, storage_w
 from peerhub.core.store import UnknownReferenceError, storage_errors
 
 
+def serialize_terminal_result(result: dict[str, Any]) -> str:
+    """Encode terminal result text for the bridge's durable tables."""
+    return json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 class ClaimHeldError(RuntimeError):
     """Another owner holds an unexpired claim."""
 
@@ -284,8 +289,7 @@ class ClaimStore:
             self._check(conn, token)
             try:
                 conn.execute("INSERT INTO bridge_finalizations VALUES (?,?,?,?)",
-                             (token.stream_id, token.peer_id, token.generation,
-                              json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False)))
+                             (token.stream_id, token.peer_id, token.generation, serialize_terminal_result(result)))
             except sqlite3.IntegrityError as e:
                 raise ClaimFinalizedError(f"claim generation {token.generation} already finalized") from e
 

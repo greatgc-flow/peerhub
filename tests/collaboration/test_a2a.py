@@ -25,6 +25,7 @@ from peerhub.extensions.a2a import (
     A2ACardValidationError,
     A2AStateTransitionError,
 )
+from peerhub.extensions.a2a_journal import request_binding
 
 
 @pytest.fixture
@@ -38,6 +39,19 @@ def sample_card() -> AgentCard:
         version="1.0.0",
         metadata={"declared_uptime": "99.9%"},
     )
+
+
+def test_request_binding_matches_legacy_journal_text(sample_card: AgentCard) -> None:
+    adapter = A2AAdapter(LoopbackA2ATransport())
+    adapter.register_agent_card(sample_card)
+    request = A2ATaskRequest("task-1", sample_card.agent_id, "review", {"z": 1, "a": "café"})
+    assert request_binding(request) == (
+        r'{"action": "review", "input_parameters": {"a": "caf\u00e9", "z": 1}, '
+        '"target_agent_id": "remote://partner-agent-1", "task_id": "task-1"}'
+    )
+    first = adapter.dispatch_task(request)
+    reordered = A2ATaskRequest(request.task_id, request.target_agent_id, request.action, {"a": "café", "z": 1})
+    assert adapter.dispatch_task(reordered) == first
 
 
 def test_a2a_001_invariant_identity_quarantine(sample_card: AgentCard) -> None:

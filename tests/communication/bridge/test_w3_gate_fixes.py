@@ -117,6 +117,20 @@ def _two_scopes(h):
     return tok_s, tok_s2, delivery_rows(h)[0][0]
 
 
+def test_terminal_result_text_is_identical_in_both_bridge_tables(bridge_h):
+    record, = bseed(bridge_h)
+    token = bridge_h.acquire_claim("b", "s", "bridge-1")
+    delivery_id = bridge_h.bridge.begin_attempt(token, record)
+    bridge_h.bridge.transition(token, delivery_id, ST, "started")
+    result = {"z": [1, True], "response": "café"}
+    expected = r'{"response":"caf\u00e9","z":[1,true]}'
+
+    bridge_h.cs.finalize_terminal(token, result)
+    assert bridge_h.finalize_terminal(token, result, delivery_id=delivery_id).outcome == "first"
+    assert sql(bridge_h, "SELECT result_json FROM bridge_finalizations") == [(expected,)]
+    assert sql(bridge_h, "SELECT result_json FROM bridge_deliveries") == [(expected,)]
+
+
 @pytest.mark.catalog_id("CERT-001")
 def test_cert_001_foreign_scope_token_cannot_mutate_another_delivery(bridge_h):
     tok_s, tok_s2, did = _two_scopes(bridge_h)
