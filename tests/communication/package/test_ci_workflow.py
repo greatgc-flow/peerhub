@@ -724,6 +724,11 @@ def test_light_pr_checks_freeze_and_exact_head(monkeypatch):
         assert "github.event.pull_request.head.sha" in ref_expr
         assert "github.sha" in ref_expr
 
+    guard = next(step for step in wf["jobs"]["pytest-oracle-compat"]["steps"]
+                 if "tests/tools/test_release_version_guard.py" in step.get("run", ""))
+    assert guard["if"] == "needs.plan.outputs.release_pr_light == 'true'"
+    assert "python -m pytest" in guard["run"]
+
     base_sha = "1" * 40
     head_sha = "2" * 40
     freeze = json.dumps({
