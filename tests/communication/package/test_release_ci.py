@@ -377,6 +377,7 @@ def test_hosted_rejects_wrong_ancestry_or_controls(release_repo: Path):
 
 def test_selection_requires_effective_jobs(actions_api):
     plan = {
+        "schema_version": 1,
         "cells": [
             {
                 "os": "windows-latest",

@@ -121,6 +121,12 @@ def test_candidate_job_selection_expands_each_shard_index():
     }
     with pytest.raises(ValueError, match="invalid shard_count"):
         release_ci.required_jobs({**plan, "shard_count": 0})
+    for schema in (None, 3):
+        with pytest.raises(ValueError, match="schema_version 1 or 2"):
+            release_ci.required_jobs({**plan, "schema_version": schema})
+    stale = {**plan, "cells": [{**plan["cells"][0], "shards": ["candidate-shard (runner, 3.x, 1)"]}]}
+    with pytest.raises(ValueError, match="derive shards from shard_count"):
+        release_ci.required_jobs(stale)
 
 
 @pytest.mark.parametrize(("xml", "error"), [

@@ -728,6 +728,7 @@ def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
     (repo / "ci/release-protected-paths.json").write_text(json.dumps(manifest), encoding="utf-8")
     (repo / "ci/release-shard-plan.json").write_text(
         json.dumps({
+            "schema_version": 1,
             "cells": [
                 {"os": "windows-latest", "python": "3.14", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.14)"},
                 {"os": "windows-latest", "python": "3.15", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.15)"},

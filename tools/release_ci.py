@@ -262,8 +262,13 @@ def required_jobs(plan: dict[str, Any] | Path) -> set[str]:
     """Expand the CI job names required for candidate evidence."""
     data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
     jobs: set[str] = {str(data["inventory"]), str(data["aggregate"])}
-    indices = shard_indices(data) if data.get("schema_version") == 2 else None
+    schema = data.get("schema_version")
+    if schema not in (1, 2):
+        raise ValueError("shard plan: expected schema_version 1 or 2")
+    indices = shard_indices(data) if schema == 2 else None
     for cell in data.get("cells", []):
+        if indices is not None and "shards" in cell:
+            raise ValueError("shard plan: schema 2 cells derive shards from shard_count")
         if indices is None:
             jobs.update(str(j) for j in cell.get("shards", []))
         else:
