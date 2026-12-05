@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, cast
 
+from peerhub.core.connection import enable_wal
 from peerhub.core.models import Record
 from peerhub.core.store import CoreStore
 
@@ -88,7 +89,7 @@ class MemoryStore:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
+            enable_wal(conn)
             conn.execute("""CREATE TABLE IF NOT EXISTS memory_items (
                 memory_id TEXT PRIMARY KEY, key TEXT NOT NULL, content TEXT NOT NULL,
                 source_ref TEXT NOT NULL, memory_type TEXT NOT NULL, state TEXT NOT NULL,

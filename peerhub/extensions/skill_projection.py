@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Iterable, cast
 
+from peerhub.core.connection import enable_wal
 from peerhub.core.models import Record
 from peerhub.extensions.skill_models import (
     CapabilityItem, CapabilityNotFoundError, SkillItem, SkillNotFoundError, VolatileFactRejectedError,
@@ -15,7 +16,7 @@ from peerhub.extensions.sqlite_tx import sqlite_tx
 
 def initialize(db_path: Path) -> None:
     with sqlite_tx(db_path) as conn:
-        conn.execute("PRAGMA journal_mode = WAL;")
+        enable_wal(conn)
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("""
         CREATE TABLE IF NOT EXISTS ext_skills (
