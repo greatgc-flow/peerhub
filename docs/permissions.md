@@ -12,9 +12,14 @@ records later measurements.
 | Peer | Read-only ask (default) | `--writable` ask | Enforced by |
 |---|---|---|---|
 | `cc` | headless `-p` without `acceptEdits`: edits and tools without an allow rule are denied; tools your rules already allow still run | `--permission-mode acceptEdits` | Claude Code permission rules |
-| `cx` | `-s read-only` (resume: `-c sandbox_mode="read-only"`), no network | `-s workspace-write` | the Codex sandbox |
+| `cx` | `-s read-only` (resume: `-c sandbox_mode="read-only"`), no network | `-s workspace-write` (resume: `-c sandbox_mode="workspace-write"`) | the Codex sandbox |
 | `ag` | `--mode plan`: answers and reads; edits and modifying commands wait for an approval a headless run never gives (#512) | `--mode accept-edits` | agy's mode and `permissions` rules, not an OS sandbox |
 | `ca`, `oa`, `ga` | text only: no tools, files or shell | not available | the API |
+
+Fresh and resumed ag asks use the same mode selection. A write request in the
+brief or `--class implement` leaves that choice to the caller. In cx, writable
+mode is part of the session binding. Changing it starts a fresh generation
+when using automatic session selection. See the [cx resume invocation](adapters/cx.md#verify-and-troubleshoot).
 
 Every cc run gets the foreground reminder (#545). PeerHub disables background tasks, auto memory, configured
 MCP connectors and slash commands in cc asks. It disables apps, plugins, browser use, computer use, image generation

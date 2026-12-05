@@ -110,6 +110,22 @@ When running PeerHub in workspaces or database locations containing non-ASCII ch
    peerhub diag health
    ```
 
+## Windows launchers and encoding
+
+Paths with spaces, parentheses or shell metacharacters can expose quoting
+problems in vendor launchers. For recorded path hazards, see the
+[archival ledger](history/ledger-2026-10-17.md) and retrieve the review with
+`git show 465bfe98de7d6931864da4991e45cc1993e342e6:docs/history/reviews/mece-audit-2026-09-20-cross-repo.md`.
+Node.js-based tools need a usable runtime and launcher layout. Portable
+installations can resolve differently. PeerHub leaves installation and repair
+to the vendor tools. See the [CLI observations](history/compatibility/peer-cli-observations.md).
+
+Console and pipe encodings can affect non-ASCII output. See the
+[recorded encoding failure](history/m1_impl/wave7_report.md) and the
+[Unicode checks above](#non-ascii-and-unicode-paths). Report the exact command,
+environment, `peerhub --version` and `peerhub diag --json` for launcher or
+encoding failures.
+
 ## Upgrades and executable locks
 
 Follow the [upgrade procedure](../README.md#upgrade). If Windows reports WinError 32, check which processes use the target venv. Filter by executable path.
@@ -118,7 +134,11 @@ Follow the [upgrade procedure](../README.md#upgrade). If Windows reports WinErro
 Get-CimInstance Win32_Process -Filter "Name='peerhub.exe'" | Where-Object { $_.ExecutablePath -like '<venv>\Scripts\*' }
 ```
 
-Wait for those processes to exit before replacing the executable. If pip uses a stale cached wheel, retry with `--no-cache-dir`.
+Wait for those processes and active asks to exit. An ask can hold a dependency
+such as `pydantic_core` open and leave an in-place upgrade half-installed.
+If PeerHub raises `ModuleNotFoundError` after an upgrade, reinstall it and
+check the result records before re-sending an ask. If pip uses a stale cached
+wheel, retry with `--no-cache-dir`.
 
 ## Background Services & Unverified Recipes
 

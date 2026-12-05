@@ -25,10 +25,10 @@ plan-mode edit denials until the vendor names are known (#504/#516).
 Fresh and resumed asks stay in plan mode unless the caller passes
 `--writable`. A write request in the brief and `--class implement` leave
 this choice to the caller. A prose refusal is a delivered reply. See the
-[adapter guide](../adapters/ag.md#empty-responses-and-denied-tools) for
+[adapter guide](../../adapters/ag.md#empty-responses-and-denied-tools) for
 writable direct asks, command rules and Windows syntax.
 
 Fake-agy tests exercise both transports, JSON and text receipts, replay,
 malformed labels, empty-reply guidance and read-only implementation asks.
-[The requirements registry](../requirements.md) pins the tests under
+[The requirements registry](../../requirements.md) pins the tests under
 `R-ag-denied-action-receipt` and `R-ag-read-only-plan-mode`.

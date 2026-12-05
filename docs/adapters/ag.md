@@ -109,7 +109,13 @@ scratch directory; edit approval does not establish workspace trust.
 In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in
 `denied_actions` and in one text receipt line, including on replay. A non-empty
-reply stays delivered. An empty reply with denials is `denied_empty`.
+reply stays delivered with exit 0. A refusal written as reply text also counts
+as delivered. An empty reply with denials is `denied_empty` with exit 1, which
+batch reports as `UNVERIFIED`. Tool names are deduplicated in first-seen order.
+Malformed names appear as `<other>`. For a command denial, check
+`workspace_changes` and `scope_breach` because edits may already have landed.
+See the [shipped worker receipt record](../history/design/ag-workers-0.30.4.md)
+for the normalization contract and test references.
 The names were read on both transports in the agy 1.5.9 measurement ([packaged observations of CLI versions](../../peerhub/config_data/model-defaults.toml)): the top-level
 `denied_actions` of the argv transport and `result.denied_actions` of the
 terminal event on the stdin stream transport (#371).

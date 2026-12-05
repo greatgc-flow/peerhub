@@ -44,6 +44,16 @@ Observed versions and help output are evidence, not self-updating policy. Review
 adapter behavior and live results before manually adding a compatible version or
 changing a packaged model default.
 
+### Startup errors
+
+A missing executable ends the ask as `failed_not_started`. Put the tool on
+the PATH of the process that runs PeerHub. For `cc` the message is
+`claude executable not found: install it and sign in (peerhub explain setup)`.
+The `cx` and `ca` messages name `codex` and `ant` respectively. For `ag`,
+the missing executable is reported after `cannot determine agy stdin support:`.
+See [installation](../../README.md#what-each-peer-needs) and
+[login checks](../accounts.md#check-the-default-login).
+
 ## External limitations
 
 Vendor authentication, networking, quota telemetry, model retirement, and
@@ -51,16 +61,13 @@ provider-side defaults can change independently of PeerHub.
 PeerHub preserves these boundaries, emits actionable diagnostics, and does not
 silently bypass external security controls.
 
-Windows paths with spaces, parentheses, or shell metacharacters can interact
-with vendor launchers. Node.js based installations need a usable runtime and
-launcher layout; PeerHub's resolver does not install or repair those tools.
-Windows console/pipe encodings can also affect non-ASCII rendering. Report the
-exact command, environment, `peerhub --version`, and `peerhub diag --json` when
-these boundaries cause trouble.
+For Windows path, launcher and console issues, see
+[Windows operations](../windows.md#windows-launchers-and-encoding).
 
 ## Sandbox and event limits
 
-`ask --writable` maps to cc `--permission-mode acceptEdits`, cx `-s workspace-write` and ag `--mode accept-edits`. Codex defaults to `-s read-only`; resume uses `-c sandbox_mode=...` and a mode change requires a compatible new binding. Without `--writable`, ag runs in agy's plan mode (`--mode plan`, #512): it reads and answers, and waits for approval before edits and modifying commands. That is a provider policy, not a sandbox (#140). Host policy can impose further restrictions. See each adapter above for invocation details and [Windows operations](../windows.md) for host-specific workarounds.
+See [peer tool permissions](../permissions.md#what-peerhub-passes) for the mode
+PeerHub selects on each CLI and the rules that enforce it.
 
 | Peer | Limits | Knobs / next action |
 | --- | --- | --- |
