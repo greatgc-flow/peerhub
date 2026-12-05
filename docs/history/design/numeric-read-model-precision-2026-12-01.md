@@ -1,5 +1,7 @@
 # Numeric precision in read models (2026-12-01)
 
+> Historical precision decision. See [monitor LEFT and its executable examples](../../monitor.md#pools) and the [diagnostics reference](../../commands.md#diagnostics-and-observation) for current behavior.
+
 ## Decision
 
 Provider and database measurements are authoritative. Keep native numeric types and the precision of the observed values in AI-facing JSON. Perform only necessary unit conversions and computations in read models. Do not apply formatting round trips before ordering, gating, comparison or serialization. A source that reports whole percentages remains whole; no invented precision.

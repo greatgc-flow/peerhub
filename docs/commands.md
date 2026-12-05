@@ -40,10 +40,10 @@ peerhub ask <peer> --query-file NOW.md --query-file task.md --writable --stream 
 ```
 
 - **Profiles.** Use a qualified `--profile PEER.NAME` to choose a [configured profile](config-hierarchy.md#model-profiles). `--model` and `--effort` override the binding. See [batch planning](batch.md) for choosing a tier and [API peers](api-credits.md) for provider-specific constraints.
-- **Streams and retries.** Choose a dedicated `--stream` for each new task and target one peer per stream. CLI peers default to `peer:<id>:chat`; API peers default to `peer:<id>:<request-id>`. Use a new `--request-id` for each new ask and reuse it for retries of the same ask. A changed prompt, binding or session selector can conflict. An uncertain execution blocks the stream pending reconciliation.
+- **Streams and retries.** Choose a dedicated `--stream` for each new task and target one peer per stream. CLI peers default to `peer:<id>:chat`; API peers default to `peer:<id>:<request-id>`. Use a new `--request-id` for each new ask and reuse it for retries of the same ask. A changed prompt, binding or session selector can conflict. An uncertain execution blocks the stream pending reconciliation. A settled Codex ask can replay across packaged model or effort changes for the same profile and execution scope.
 - **Sessions.** CLI peers reuse the latest compatible retained session for the peer and stream or start fresh with bounded catch-up. Use `--fresh` to force a new generation with catch-up, or `--session HANDLE` to select exactly one retained session. See the [retained session contract](implementation/RETAINED_SESSIONS.md) for compatibility, replay and receipts.
 - **Execution.** `--workspace` (or `-w`) sets the provider's working directory. `--writable` is off by default. A read-only `ag` ask runs in agy's plan mode (#512). Repeat `--add-dir DIR` for additional existing workspace roots on cc, ag or writable cx asks. On cx resume the adapter passes writable-roots config. The prompt record lists the roots as `add_dirs` and the session binding includes them (#517). A writable native ask reports `workspace_changes` in JSON (`status`, `count`, `files` with `path` and `change`, `head_changed`, `partial`, `summary`) and a `changed:` line on stderr: the Git differences observed in its workspace, not their author; a replay with the same request ID reports `unavailable` (#515). Every cc, cx and ag delivery process gets `PEERHUB_PEER` (its CLI kind) and `PEERHUB_STREAM`, so project hooks can tell it from the owner's session; version, help, transport and quota probes do not (#514). CLI ask JSON carries the selected `launch_options` when delivery evidence exists. See [adapter limits](adapters/peer-cli-reference.md#sandbox-and-event-limits). See [guidance](guidance-reference.md#ask_uncertain) before retrying after a timeout. `--max-output-bytes` defaults to 1,000,000. `--author-peer` sets the recorded prompt author.
-- **Waiting.** An ask waits for the peer to finish and prints one line with the job ID, status, and stored reply locator (`STREAM@POSITION`) or failure class. Use `--verbose` for the reply text and session line. The [timeout policy](config-hierarchy.md#ask-timeouts) sets total and silence limits by task class. Override them with `--timeout-seconds` or `--silence-timeout-seconds` (positive seconds or `off`). The receipt shows `timeout_policy`, and `timeout_event` records the trigger and termination evidence when available. After losing the caller, check `diag running` in the same store, then repeat the identical request after settlement.
+- **Waiting.** An ask waits for the peer to finish and prints one line with the job ID, status, and stored reply locator (`STREAM@POSITION`) or failure class. Use `--verbose` for the reply text and session line. The [timeout policy](config-hierarchy.md#ask-timeouts) sets total and silence limits by task class. Override them with `--timeout-seconds` or `--silence-timeout-seconds` (positive seconds or `off`). The receipt shows `timeout_policy`, and `timeout_event` records the trigger and termination evidence when available. After losing the caller, follow the [interrupted ask procedure](monitor.md#recover-an-interrupted-ask).
 - **Downstream streams.** For a blocked or tainted stream whose invocation has stopped, `diag health --stream OLD` shows an unused `OLD~N` with `N` starting at 2. Use `ask PEER PROMPT --downstream-of OLD --stream OLD~N --fresh --request-id NEW_ID` to start an independent stream and record its predecessor. For a dash-leading stream, use `--downstream-of=-OLD` or `--stream=-OLD~N`. A live or unverified invocation sends the caller to `diag running`.
 - **Receipt.** `ask --verbose` prints a receipt to stderr on a terminal unless `PEERHUB_NO_RECEIPT=1`. Use `--json` for fields such as `requested_record_id`, `session` and `error`. Follow the [marking rule](feedback-loop.md#the-loop). The receipt's `mark if unusable:` part and `outcome_command` in `--json` give the command `peerhub outcome <id> <rejected|retried>`. Explicit `accepted` marks are also recorded. `--class C` (vote, review, lookup, plan, implement, other) records the kind of work so `profile stats --class C` compares like with like. A resume of a session at or above its resumed-turn budget (`[stream_budget] resumed_turns`, default 12) is refused before any provider call with `stream_heavy`; start fresh with a handoff, or pass `--allow-heavy` (recorded). When a provider refuses for quota with a relative reset (`Resets in 50m`), the ask records a zero-remaining reading of the profile's shortest covering pool; until the reset or a newer probe reading, an ask to a profile on that pool is refused before any provider call with `quota_blocked` (exit 2; pick another pool from `diag --plan`). A new ask on a stream whose earlier turn is uncertain returns `pending_earlier_record` (`processed_status: blocked_uncertain`, `prompt_stored: false`) and stores no prompt. The turn that reaches the budget reports `stream_budget` in JSON and a notice with `--verbose`. With `--writable`, `--expect-paths GLOB` (repeatable, shell-style, `*` also crosses `/`) checks changed files outside the globs, including both ends of a rename. Observed breaches appear as `breach=N` in the summary, a notice with `--verbose`, or `scope_breach` in JSON. A replay reports `unavailable` in JSON.
 - **Final result.** Add `--final-only` to print one compact JSON object when the ask finishes, with `response`, `status`, `requested_record_id` and the `session` handle. Unavailable values are null. This mode skips live reply output and the terminal receipt. Warnings and recovery hints still go to stderr. It takes precedence over `--json` and requires an executing ask.
@@ -81,7 +81,40 @@ Use `--observation-db PATH` with `diag --plan` or `diag quota` to read observati
 
 `diag --plan --brief` shows peer, pool, effective LEFT and action for up to four usable pools, followed by a single blocked-pool line.
 
-Use `diag --plan --json` for scripts. Each pool includes its identity, its own left percentage (`left_pct`), effective left percentage (`effective_left_pct`), `PACE(pp)` (`pace_pt`), `BUDGET%/h` (`target_pct_per_hour`), effective `action`, limiting pool (`binding`), reason, its own reset and the effective reset after parent limits. JSON preserves numeric precision. `health` reports the pool's own state (after any scoped weekly parent cap) and `action` reports the effective gated action. When known, `remaining_step` and `effective_remaining_step` give the respective reporting steps as fractions (0.01 for whole percents). Plan text shows effective LEFT with up to two decimals and no trailing zeros, lists pools whose displayed LEFT has a reporting step, and uses `—` (`?` in ASCII) for an unknown value. The top-level `load` includes lease-active asks and current machine resources. A window with unknown remaining quota keeps its own refresh status and contributes no weekly gate. A window the plan omits stays `n/a` after it ages. A provider-disabled window is `n/a` until its TTL. A probe that could not tell (UNKNOWN or ERROR) keeps the pool's last conclusive reading in the plan (#504).
+Use `diag --plan --json` for scripts. JSON preserves numeric precision.
+Each pool reports its own `left_pct`, `pace_pt`, `target_pct_per_hour` and
+`resets_in_seconds`. A scoped weekly parent can cap quota and shorten the
+effective reset. `limited_by` identifies that parent when it limits the pool.
+`effective_left_pct` reports the resulting reserve, and `health` reflects
+the pool's state after any scoped weekly cap. `remaining_step` and
+`effective_remaining_step` report the respective source steps when known
+(as fractions, for example 0.01 for whole percentages).
+
+The plan's `action` reflects the most restrictive applicable window for the
+same profile and account, from `spend` through `hold`, `rest` and `blocked`.
+`binding` identifies the pool driving that action, which may be the row's
+own pool. A fresh shared zero can gate another configured pool on the same
+account even when another reporter supplied the reading. An exhausted gate reports
+`gate: <pool> out`. A stale, reset, unknown or absent window keeps its own
+reason and contributes no gate to another window. An omitted window stays
+`n/a` after it ages. A provider-disabled window stays `n/a` until its TTL.
+An UNKNOWN or ERROR probe keeps the last conclusive reading (#504).
+
+Plan text uses [the shared LEFT format](monitor.md#pools) and lists each
+displayed pool with a reporting step. The displayed target to reset (%/h)
+uses effective reserve and time to reset. `exhaust_margin_seconds` uses the
+effective reset for a parent-limited pool. It and `exhaust_before_reset` are
+null when the plan has no forecast. Plan text marks early exhaustion with
+`!early`. The top-level `load` includes lease-active asks and machine resources.
+
+The bare diagnostic dashboard shows a threat summary, pool usage, reset
+countdown, conditional forecasts and freshness, followed by credits, latest
+asks and probe health. Positive PACE means faster than even. Forecasts require
+at least five percentage points of use. Windows of at least one day also
+require 20% elapsed or 25 percentage points of use. Shorter windows require
+10% elapsed. Projected reset use of at least 105% is a threat. Below those
+gates the dashboard says “not enough data”. Forecasts with inferred anchors
+remain conditional.
 
 Bare `diag --json` preserves the observation payload's reporting step and relative reset when supplied. Text diagnostics label an elapsed exhaustion estimate `past est.`.
 
