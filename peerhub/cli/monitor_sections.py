@@ -149,6 +149,7 @@ class SectionStyle:
     rich: bool
     guide_url: str | None
     profile_urls: Mapping[str, Any] | None
+    adaptive: bool = False
 
     @property
     def dot(self) -> str:
@@ -422,7 +423,9 @@ def _sessions_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     rows: list[str] = []
     sessions = dict_items(data.get("items"))
     if sessions:
-        if expand:  # a summary per peer, then the three most-used sessions; the full list stays in --json
+        if style.adaptive:
+            shown_sessions = sorted(sessions, key=lambda item: (peer_label(item), str(item.get("handle") or "")))
+        elif expand:  # a summary per peer, then the three most-used sessions; the full list stays in --json
             for peer in sorted({peer_label(item) for item in sessions}):
                 mine = [item for item in sessions if peer_label(item) == peer]
                 resumed = sum((finite_number(item.get("generation")) or 0) > 1 for item in mine)
@@ -454,6 +457,8 @@ def _sessions_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
                     usage_text += f"{sep}cache {cached / inputs * 100:.0f}%"
                 fields.insert(2, usage_text)
             field_rows.append(fields)
+        if style.adaptive:
+            return [sep.join(field for field in fields if field) for fields in field_rows]
         # One field set for the whole table: drop trailing fields whole (peer+state and handle always stay).
         shown = visible_fields(field_rows, sep, width - 2, keep=2)
         rows.extend(sep.join(field for field in fields[:shown] if field) for fields in field_rows)
@@ -631,13 +636,13 @@ def group_lines(group_id: str, group: dict[str, Any], *, width: int, unicode: bo
                 elapsed_seconds: float = 0.0, read_at: float | None = None,
                 expand: bool = False, color: bool = False, bounded: bool = False,
                 keep: str | None = None, rich: bool = False, guide_url: str | None = None,
-                profile_urls: Mapping[str, Any] | None = None) -> tuple[list[str], int]:
+                profile_urls: Mapping[str, Any] | None = None, adaptive: bool = False) -> tuple[list[str], int]:
     """Render a section's rows and return the length of the QUOTA table prefix."""
     data = as_dict(group.get("data"))
     if group.get("data") is None:
         return ["data unavailable"], 0
     style = SectionStyle(width, unicode, elapsed_seconds, read_at, expand, color, bounded, keep, rich, guide_url,
-                         profile_urls)
+                         profile_urls, adaptive)
     builder = _SECTION_ROWS.get(group_id)
     result = builder(data, style) if builder else _fallback_rows(data)
     rows, table_size = result if isinstance(result, tuple) else (result, 0)

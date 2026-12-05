@@ -33,6 +33,7 @@ CONTEXTUAL_DEFAULTS = {
     ("ask", "--stream"): None,  # stream depends on peer and request ID
     ("ask", "-w"): None,  # the current directory
     ("ask", "--writable"): False,  # read-only without the flag
+    ("monitor", "--compact"): False,  # compact is the default only for pipes; TTY defaults to the adaptive view
     ("diag health", "--stream"): None,  # inspect the store instead
     ("diag health", "--observation-db"): None,  # inherit --db
     ("diag quota", "--observation-db"): None,  # inherit --db

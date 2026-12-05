@@ -39,7 +39,7 @@ options:
                         `alerts` list (id, ask) whatever the groups; ask alerts need the activity
                         group.
   --snapshot            Render one read-only grouped snapshot without refreshing providers
-  --compact             Render the compact dashboard (default)
+  --compact             Show fewer details (default for pipes)
   --expand              Render detailed grouped sections with bars, pace and forecasts, including
                         quota notes
 

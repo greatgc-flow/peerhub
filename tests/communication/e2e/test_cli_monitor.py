@@ -366,14 +366,16 @@ def test_bare_monitor_default_tty_uses_grouped_sections(tmp_path, monkeypatch):
     output = TTY()
     monkeypatch.setattr("sys.stdout", output)
     monkeypatch.setattr("peerhub._console.enable_vt", lambda: True)
+    monkeypatch.setattr("peerhub._console.FrameOutput.geometry", staticmethod(lambda: (100, 40)))
     monkeypatch.setattr(monitor, "sleep", lambda seconds: None)
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota",
                         lambda *a, **kw: {"status": "OK", "observations": [], "warnings": []})
     db = _db(tmp_path)
     assert main(["--db", str(db), "monitor", "--view", "rich", "--cycles", "1"]) in (0, 4)
     rendered = output.getvalue()
-    assert "RUNNING 0" in rendered and "POOLS " in rendered  # #374: the compact sections; the footer is --expand only
-    assert "SESSIONS [" not in rendered and "EXECUTION [" not in rendered
+    assert "RUNNING 0" in rendered and "POOLS 0" in rendered
+    assert "SESSIONS [" in rendered and "EXECUTION [" in rendered
+    assert "QUOTA [" not in rendered
     assert '"groups"' not in rendered
 
 
@@ -741,8 +743,8 @@ def test_posix_pty_snapshot_obeys_physical_viewport(tmp_path):
     rendered = output.decode("utf-8", errors="replace")
     lines = rendered.rstrip("\r\n").splitlines()
     assert len(lines) <= 7
-    # #374 H2: the compact frame has no "+N rows hidden" line; it keeps line 1 and the section headers (with totals)
-    assert re.match(r"^(OK|ATTN)", lines[0]) and "rows hidden" not in rendered
+    assert re.match(r"^(OK|ATTN)", lines[0])
+    assert re.fullmatch(r"\+\d+ hidden.*\(--expand\)", lines[-1])
     assert all(cell_width(line) < 40 for line in lines)
     assert "COLUMNS" not in rendered
     assert "\x1b" not in rendered
@@ -1042,7 +1044,7 @@ def test_monitor_compact_and_expand_are_mutually_exclusive(capsys):
 
 
 @pytest.mark.parametrize("mode", ["--snapshot", "--cycles"])
-def test_monitor_explicit_compact_matches_default(tmp_path, monkeypatch, capsys, mode):
+def test_monitor_explicit_compact_matches_redirected_default(tmp_path, monkeypatch, capsys, mode):
     from tests.communication.diag.test_monitor_plain_golden import full_payload
 
     db = _db(tmp_path)

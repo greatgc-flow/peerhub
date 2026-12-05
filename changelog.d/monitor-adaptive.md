@@ -1,0 +1,1 @@
+- Fit the default terminal monitor by decision value, keeping running ask IDs visible and counting hidden entries (#557).

@@ -63,6 +63,12 @@ def fit_text(text: str, width: int, unicode: bool, painted: bool = False, *, ind
     return result + mark
 
 
+def fit_frame_line(line: str, width: int, unicode: bool, keep: str | None) -> str:
+    if not unicode:
+        line = ascii_text(line.replace(" · ", " | ").replace("·", "|"), keep)
+    return fit_text(line, width, unicode, painted=True, indent=True)
+
+
 def fit_fields(text: str, width: int, unicode: bool, painted: bool = False, *, inline_note: bool = True,
                 indent: bool = False) -> str:
     """Drop trailing fields whole; mark a cut if the omission note cannot fit."""
@@ -528,18 +534,26 @@ def rich_section(label: str, rows: Sequence[str], width: int, unicode: bool, pai
     rows from the second cell. A head keeps the leading fields that fit on its line; the others are the section's first
     row, so a narrow terminal loses none. A row wider than the line wraps, with its next lines further in (colour
     never decides that: a painted row that has to wrap is wrapped as text)."""
+    head, entries = rich_section_entries(label, rows, width, unicode, paint)
+    return [*head, *(line for entry in entries for line in entry)]
+
+
+def rich_section_entries(label: str, rows: Sequence[str], width: int, unicode: bool, paint: bool
+                         ) -> tuple[list[str], list[list[str]]]:
     sep = f" {RICH_GLYPHS[unicode]['sep']} "
     fields = label.split(" | ")
     shown = len(fields)
     while shown > 1 and cell_width(" | ".join(fields[:shown])) > width - 3:
         shown -= 1
-    lines = [heading_rule(" | ".join(fields[:shown]), width, unicode, paint)]
-    for row in [*pack_fields(fields[shown:], max(1, width - 1), sep), *rows]:
+    head = [heading_rule(" | ".join(fields[:shown]), width, unicode, paint),
+            *(" " + line for line in pack_fields(fields[shown:], max(1, width - 1), sep))]
+    entries: list[list[str]] = []
+    for row in rows:
         if cell_width(row) <= width - 1:
-            lines.append(" " + row)
+            entries.append([" " + row])
             continue
         text = ANSI_ESCAPE.sub("", row)
         indent = len(text) - len(text.lstrip(" "))
         parts = wrap_text(text, max(1, width - 3 - indent))
-        lines.extend(" " * (indent + (1 if index == 0 else 3)) + part for index, part in enumerate(parts))
-    return lines
+        entries.append([" " * (indent + (1 if index == 0 else 3)) + part for index, part in enumerate(parts)])
+    return head, entries
