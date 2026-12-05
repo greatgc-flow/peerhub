@@ -15,12 +15,12 @@ from unittest.mock import Mock
 
 import pytest
 
+from peerhub._version import __version__ as VERSION
 from tests.communication.harness.pkg_env import add_required_release_cases
 from tools import release_flow
 from tools.release_ci import REQUIRED_JOBS, candidate_runs_endpoint
 
 pytestmark = [pytest.mark.package, pytest.mark.release]
-VERSION = "0.30.4"
 TAG = f"v{VERSION}"
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
