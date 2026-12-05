@@ -8,6 +8,26 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.6] - 2026-12-05
+
+- Keep releases bound to their verified main SHA as main advances, and archive stale state when no release exists (#610).
+- Treat G3 live provider checks as observational and remove them from publish dependencies and required evidence (#606).
+- Require green `ci-pass` on the preceding main push before running docs-only CI on main (#612).
+- Verify Publish's artifact-ID download and pattern fallback in the release DAG test (#612).
+- Use focused local tests and hosted full-suite and Pyright evidence for release preparation.
+- Verify documented release commands and remove quota guidance tests' dependency on parent workspace instructions.
+- Route prose-only main pushes through documentation checks with changed-link validation and the required `ci-pass` result.
+- Bind full PR runs to the tested commit and tree so a matching main integration can verify the original lanes.
+- Reuse verified main or same-tree PR release reports before dispatching candidate CI.
+- Prepare the version, STATUS and changelog in a protected release PR from `release_flow run`.
+- Document strict-off integration and the required main push result for publishing.
+- Show startup instruction-file evidence and cross-peer differences in `diag`, with exact Codex paths, partial Claude hook evidence and unverified Antigravity candidates.
+- Preserve Claude's normal argument order around instruction hook settings and verify the instruction options against the CLI contract.
+- Collect pending changelog entries in per-PR fragments and fold them into the release notes during release preparation.
+- Keep candidate CI dispatch pinned when main advances, and preserve stale release state when archiving into an occupied path.
+- Validate the draft and reject mismatched Publish workflows before the hosted dry run checks out the release commit.
+- Derive the P0 live-gate exemption from the gate phase and clarify its observational role in the audit.
+
 ## [0.30.5] - 2026-12-03
 
 ### Release path
