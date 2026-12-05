@@ -3,7 +3,6 @@ fresh venv, runs commands with a scrubbed environment. Test-side only."""
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +11,8 @@ import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+
+from tools.release_evidence import source_version as read_source_version
 
 REPO = Path(__file__).resolve().parents[3]
 _DROP_ENV = {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONSTARTUP", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE"}
@@ -103,10 +104,7 @@ def pyproject() -> dict:
 
 
 def source_version() -> str:
-    """Parsed as plain text exactly like .github/workflows/publish.yml does (independent of importing the package)."""
-    m = re.search(r"""__version__\s*=\s*["']([^"']+)["']""", (REPO / "peerhub/_version.py").read_text(encoding="utf-8"))
-    assert m
-    return m.group(1)
+    return read_source_version(REPO)
 
 
 def wheel_names(wheel: Path) -> list[str]:

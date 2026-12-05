@@ -30,7 +30,7 @@ from tools.ci_platform import verify_candidate_report, version_changed
 from tools import release_ci, release_classify, release_receipt
 from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
-from tools.release_evidence import RELEASE_POLICY_REL, candidate_ci_errors, parse_source_version, source_version
+from tools.release_evidence import RELEASE_POLICY_REL, VERSION_FILE, candidate_ci_errors, parse_source_version, source_version
 from tools.release_notes import release_notes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +47,7 @@ DRAFT_READ_SECONDS = 5
 FREEZE_NAME = "PEERHUB_RELEASE_FREEZE"
 PUBLISH_WORKFLOW = "publish.yml"
 PUBLISH_WAIT_SECONDS = 90 * 60
-CUT_PATHS = ("peerhub/_version.py", "docs/STATUS.md", "CHANGELOG.md")
+CUT_PATHS = (VERSION_FILE, "docs/STATUS.md", "CHANGELOG.md")
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {

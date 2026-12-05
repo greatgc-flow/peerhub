@@ -325,10 +325,12 @@ def test_main_push_reuses_only_a_verified_integration_tree(monkeypatch, matched)
 def test_plan_routes_only_version_bumps_and_explicit_dispatches_to_candidate_ci(
     monkeypatch, event, dispatch, bump, candidate, matrix, suite,
 ):
-    def git(_, *args):
+    def git(root, *args):
+        assert root == ROOT
         if args[0] == "diff":
             return "peerhub/_version.py\0"
-        version = "1.2.4" if bump and args[-1].startswith("head:") else "1.2.3"
+        assert args in {("show", "head:peerhub/_version.py"), ("show", "base:peerhub/_version.py")}
+        version = "1.2.4" if bump and args[-1] == "head:peerhub/_version.py" else "1.2.3"
         return f'# {args[-1]}\n__version__ = "{version}"\n'
 
     monkeypatch.setattr(ci_platform, "git_output", git)

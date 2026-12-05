@@ -707,12 +707,22 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
 def test_publish_selects_candidate_with_candidate_plan_and_version():
     """The hosted selector reads the shard plan and version from the verified candidate tree, so a frozen-branch
     candidate with shard jobs is selectable and unsharded job lists are never assumed."""
-    from pathlib import Path
-    workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/publish.yml").read_text(encoding="utf-8")
-    step = workflow[workflow.index("id: candidate-ci"):workflow.index("Download candidate CI reports")]
-    assert "peerhub/_version.py" in step and step.index("peerhub/_version.py") < step.index('cd "$RUNNER_TEMP/verifier"')
-    assert '--candidate-root "$GITHUB_WORKSPACE" --version "$candidate_version"' in step
-    assert '--candidate-root "$GITHUB_WORKSPACE"' in workflow[workflow.index("--verify-ci-reports"):]
+    jobs = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))["jobs"]
+    for job, option in (("candidate-ci", "--candidate-out"), ("staged-verification", "--verify-draft-id")):
+        lines = next(step["run"].splitlines() for step in jobs[job]["steps"] if option in step.get("run", ""))
+        read_version = (
+            "candidate_version=\"$(python -c 'import sys; from pathlib import Path; "
+            "from tools.release_evidence import source_version; print(source_version(Path(sys.argv[1])))' "
+            '"$GITHUB_WORKSPACE")"'
+        )
+        select = next(line for line in lines if option in line)
+        assert lines.index('PYTHONPATH="$RUNNER_TEMP/verifier"') < lines.index('cd "$RUNNER_TEMP/verifier"')
+        assert lines.index('cd "$RUNNER_TEMP/verifier"') < lines.index(read_version) < lines.index(select)
+        assert '--version "$candidate_version"' in select
+        if job == "candidate-ci":
+            assert '--candidate-root "$GITHUB_WORKSPACE"' in select
+    verify = next(step["run"] for step in jobs["candidate-ci"]["steps"] if "--verify-ci-reports" in step.get("run", ""))
+    assert '--candidate-root "$GITHUB_WORKSPACE"' in verify
 
 
 def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:

@@ -173,12 +173,12 @@ jobs:
             echo "::error::Candidate checkout differs from the expected SHA"
             exit 1
           }
-          candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" peerhub/_version.py)"
           main_sha="$(git rev-parse "refs/remotes/origin/main^{commit}")"
           git worktree add --detach "$RUNNER_TEMP/verifier" "$main_sha"
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
+          candidate_version="$(python -c 'import sys; from pathlib import Path; from tools.release_evidence import source_version; print(source_version(Path(sys.argv[1])))' "$GITHUB_WORKSPACE")"
           draft_args=()
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             draft_args=(--draft-snapshot "$RUNNER_TEMP/draft-release/draft-release.tar" --draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256")
@@ -265,12 +265,12 @@ jobs:
             echo "::error::Candidate checkout differs from the expected SHA"
             exit 1
           }
-          candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" "$GITHUB_WORKSPACE/peerhub/_version.py")"
           main_sha="$(git rev-parse "refs/remotes/origin/main^{commit}")"
           git worktree add --detach "$RUNNER_TEMP/verifier" "$main_sha"
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
+          candidate_version="$(python -c 'import sys; from pathlib import Path; from tools.release_evidence import source_version; print(source_version(Path(sys.argv[1])))' "$GITHUB_WORKSPACE")"
           draft_args=()
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             draft_args=(--draft-snapshot "$RUNNER_TEMP/draft-release/draft-release.tar" --draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256")
