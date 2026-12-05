@@ -93,13 +93,11 @@ def _head_version(head: str, *, repo: Path) -> str:
 
 
 def version_changed(base: str, head: str, *, repo: Path) -> bool:
-    from tools.release_evidence import VERSION_FILE, parse_source_version
-
     if not base or set(base) == {"0"}:
         return True
-    current = parse_source_version(git_output(repo, "show", f"{head}:{VERSION_FILE}"))
+    current = _head_version(head, repo=repo)
     try:
-        previous = parse_source_version(git_output(repo, "show", f"{base}:{VERSION_FILE}"))
+        previous = _head_version(base, repo=repo)
     except (ValueError, subprocess.CalledProcessError):
         return True  # a new or rewritten branch can lack the previous version
     return previous != current

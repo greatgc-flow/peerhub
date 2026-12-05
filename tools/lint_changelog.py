@@ -60,15 +60,13 @@ def get_changelog_versions(changelog_path: Path) -> list[str]:
 
 
 def lint_changelog_tags(repo_root: Path | None = None) -> list[str]:
+    from tools.release_evidence import source_version
+
     root = repo_root or Path(__file__).resolve().parents[1]
     changelog = root / "CHANGELOG.md"
     versions = get_changelog_versions(changelog)
     tags = get_git_tags(root)
-    source = (root / "peerhub" / "_version.py").read_text(encoding="utf-8")
-    match = re.search(r'^__version__\s*=\s*[\"\']([^\"\']+)[\"\']', source, re.MULTILINE)
-    if match is None:
-        raise ValueError("Cannot read current source version from peerhub/_version.py")
-    current_version = match.group(1)
+    current_version = source_version(root)
 
     missing: list[str] = []
     for ver in versions:

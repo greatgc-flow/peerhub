@@ -15,8 +15,10 @@ from uuid import uuid4
 import pytest
 import yaml
 
+from tests.communication.harness import pkg_env
 from tests.communication.harness.pkg_env import REPO
 from tests.communication.package.test_rel_007_evidence_bundle import M23_CATALOG, all_ids, junit
+from tools import lint_changelog
 from tools import release_evidence as ev
 
 pytestmark = [pytest.mark.package, pytest.mark.evidence]
@@ -55,6 +57,36 @@ def make_dist(path, payload=b"wheel-bytes"):
     (path / f"peerhub-{version}-py3-none-any.whl").write_bytes(payload)
     (path / f"peerhub-{version}.tar.gz").write_bytes(payload + b"-sdist")
     return path
+
+
+def test_source_version_readers_use_the_explicit_checkout(monkeypatch):
+    candidate = REPO / "candidate"
+    files = {
+        candidate / "peerhub/_version.py": "other = 0\r\n__version__ = '1.2.3'\r\nraise RuntimeError()\r\n",
+        REPO / "peerhub/_version.py": '__version__ = "1.2.4"\n',
+        candidate / "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n## [1.2.2]\n",
+    }
+
+    def read_text(path, *, encoding):
+        assert encoding == "utf-8"
+        return files[path]
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(pkg_env, "REPO", candidate)
+    monkeypatch.setattr(lint_changelog, "get_git_tags", lambda _: set())
+    assert ev.source_version() == "1.2.4"
+    assert ev.source_version(candidate) == pkg_env.source_version() == "1.2.3"
+    assert lint_changelog.lint_changelog_tags(candidate) == ["1.2.2"]
+
+
+@pytest.mark.parametrize("source", [
+    '"""Example:\n__version__ = "1.2.3"\n"""\n',
+    '__version__ = "1.2.3" + suffix\n',
+    '__version__ = "1.2.3"\ninvalid(\n',
+])
+def test_source_version_requires_a_literal_assignment(source):
+    with pytest.raises(ValueError, match="cannot parse peerhub/_version.py"):
+        ev.parse_source_version(source)
 
 
 def test_synthetic_dist_uses_the_checkout_version_at_build_time(tmp_path, monkeypatch):

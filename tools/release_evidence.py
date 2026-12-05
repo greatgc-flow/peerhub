@@ -10,6 +10,7 @@ Usage: python -m tools.release_evidence --junit J.xml [--junit ...] --dist DIR -
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import re
@@ -53,10 +54,21 @@ def source_version(root: Path = ROOT) -> str:
 
 
 def parse_source_version(source: str) -> str:
-    m = re.search(r"""^[ \t]*__version__\s*=\s*["']([^"']+)["']""", source, re.MULTILINE)
-    if not m:
-        raise ValueError("cannot parse peerhub/_version.py")
-    return m.group(1)
+    """Read the version assignment as data without importing the candidate package."""
+    try:
+        tree = ast.parse(source, filename=VERSION_FILE)
+    except SyntaxError as exc:
+        raise ValueError(f"cannot parse {VERSION_FILE}") from exc
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id == "__version__":
+            value = node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value:
+                return value.value
+            break
+    raise ValueError(f"cannot parse {VERSION_FILE}")
 
 
 # Accepted machine-readable skip reasons. Other skips are recorded as ordinary skips.
