@@ -30,4 +30,4 @@ See the [requirements](requirements.m2.json), [test catalog](test-catalog.m2.jso
 
 ## Catalog traceability
 
-For both milestones, test-catalog entries own the `requirements` links. Requirement entries declare `required_dimensions` and omit `tests`; `tools/traceability.py` derives the reverse index and rejects reintroduced duplicate fields. The M1 meta check and M2/M3 validator share the same required-dimension union check. Run `python tools/traceability.py --upto 9` to check links, dimensions, and real test identifiers without executing tests.
+For M2 and [M3](../index.md#m3-extension-contracts), test-catalog entries own the `requirements` links. Requirement entries declare `required_dimensions` and omit `tests`. The [traceability tool](../../tools/traceability.py) derives the reverse index and rejects reintroduced duplicate fields. The M1 meta check and M2/M3 validator share the same required-dimension union check. Run `python tools/traceability.py --upto 9` to check links, dimensions, and real test identifiers without executing tests.
