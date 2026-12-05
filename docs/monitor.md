@@ -361,9 +361,12 @@ A failed probe keeps the last good reading with a probe-error note. See the
 
 A fresh account plan can fill in a quota note via `display_plan` and `plan_source: "account"` without replacing the stored reason. A newer ABSENT quota observation for the same login can report a changed plan via `plan_changed: true` and `plan_source: "quota"`. Account re-probes wait until the reading is at least five minutes old.
 
-## Compact and expand
+## Terminal layout and detail levels
 
-- **Compact** (the default) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`. The header is followed by POOLS,
+- The default terminal view fits the screen by priority. At-risk pools and running ask IDs claim space first,
+  followed by usable profiles and recent outcomes, execution and account problems, detail, and legends.
+  `+N hidden` counts omitted entries by section. Use `--expand` for more detail. Stale pool ages appear in LEFT.
+- **`--compact`** (also the default for pipes) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`. The header is followed by POOLS,
   ALERTS, RUNNING, RECENT and LEADS. POOLS and RUNNING use `POOLS_CAP` and `RUNNING_CAP`. In the rich view,
   the quota heading and remaining percentages are emphasized. With active work or alerts, a short quota guide
   leaves more space for live rows. If the viewport shrinks further, the guide gives way first. The verdict keeps
@@ -403,11 +406,11 @@ ALERTS and RUNNING take priority over RECENT when space is limited.
 
 - **Width.** POOLS and QUOTA share one width priority (`POOL_WIDTH_PRIORITY` in `peerhub/cli/monitor_format.py`): the
   bar is the last column to go, and the more static a fact, the earlier it goes. A narrowing terminal drops FAMILY (and
-  its `use first` hint), AGE (QUOTA only), the legend and `gap vs` lines, MARGIN, EXH/RESET, PACE, STATE and LEFT in
+  its `use first` hint), AGE (adaptive POOLS and expanded QUOTA), the legend and `gap vs` lines, MARGIN, EXH/RESET, PACE, STATE and LEFT in
   that order, until the pool name and the bar remain. The bar reaches 24 cells before FAMILY takes any width, and the
   width a dropped column leaves goes to the bar (up to 40 cells). QUOTA's `Columns omitted:` lists the drops in that
   order. Line 2 drops status fields from the right and reserves room for the `Guide` link when enabled.
-- **Height.** Short frames shrink and drop sections from the bottom up in both layouts. Expanded RECENT switches to
+- **Height.** The following rules apply to `--compact` and `--expand`. Short frames shrink and drop sections from the bottom up in both layouts. Expanded RECENT switches to
   single-line rows before giving up rows. POOLS keeps its heading, a row and the weekly gap together when space allows.
   The title and verdict have the highest priority.
 - **Never cut.** A row that does not fit is shortened with `…` (ASCII `~`) or loses whole fields; a link is never cut.

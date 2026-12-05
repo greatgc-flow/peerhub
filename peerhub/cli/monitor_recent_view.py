@@ -44,10 +44,12 @@ _REPLY_COLUMN = Column("reply", elastic_floor=12, kind="text", max_width=ACTIVIT
 _RECENT_COLOURS = {"ok": "ok", "unsure": "warn", "overdue": "warn"}  # every other ended state is bad
 
 
-def _recent_ended(data: dict[str, Any], groups: dict[str, Any]) -> list[dict[str, Any]]:
+def _recent_ended(data: dict[str, Any], groups: dict[str, Any], *, adaptive: bool = False) -> list[dict[str, Any]]:
     """Finished asks in end order, with live session facts only on the latest ask of each scope."""
     running, ended, _ = ask_split(data)
-    ended.sort(key=lambda row: (finite_number(row.get("ended_at")) is None, -(finite_number(row.get("ended_at")) or 0.0)))
+    ended.sort(key=lambda row: (finite_number(row.get("ended_at")) is None,
+                                -(finite_number(row.get("ended_at")) or 0.0),
+                                str(row.get("_ask_id") or "") if adaptive else ""))
     newest: dict[tuple[str, str], dict[str, Any]] = {}
     for row in sorted([*running, *ended], key=lambda row: finite_number(row.get("started_at")) or 0, reverse=True):
         if row.get("stream"):
@@ -301,14 +303,15 @@ def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool,
 
 
 def compact_recent(data: dict[str, Any], groups: dict[str, Any], width: int, unicode: bool, keep: str | None, *,
-                   rich: bool = False, paint: bool = False, links: bool = False) -> list[str] | None:
+                   rich: bool = False, paint: bool = False, links: bool = False, adaptive: bool = False) -> list[str] | None:
     """Render the RECENT header and capped table when the sample has finished asks."""
-    ended = _recent_ended(data, groups)
+    ended = _recent_ended(data, groups, adaptive=adaptive)
     if not ended:
         return None
     head = _recent_head(data, ended)
     return [heading_rule(head, width, unicode, paint) if rich else head,
-            *_recent_compact(ended, width, unicode, keep, rich=rich, paint=paint, links=links)]
+            *_recent_compact(ended, width, unicode, keep, rich=rich, paint=paint, links=links,
+                             limit=len(ended) if adaptive else None)]
 
 
 def expanded_recent(data: dict[str, Any], groups: dict[str, Any], width: int, unicode: bool, keep: str | None, *,

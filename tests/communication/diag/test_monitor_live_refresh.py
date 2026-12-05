@@ -554,6 +554,8 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
     })
     monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
     monkeypatch.setattr(_console.FrameOutput, "width", staticmethod(lambda: 100))
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (100, 8)))
+    monkeypatch.delenv("PEERHUB_DB", raising=False)
     monkeypatch.setattr("sys.stdout.isatty", lambda: mode == "finite")
     monkeypatch.setattr(_console, "enable_vt", lambda: False)
     monkeypatch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
@@ -564,7 +566,7 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
     args.db, args.db_source = db, "explicit"
     assert monitor.run_monitor(args, parser) == 0
 
-    # Pinned from main with a fixed read time and store selection. M7 keeps the plain Guide in snapshots and watches.
+    # Redirected frames keep the fixed read time, store selection and plain Guide.
     frame = (
         b"OK? (alerts not read)\n"
         b"PeerHub Monitor 2027-01-15 08:00Z | DB:explicit | quota age ?\n"
@@ -578,10 +580,16 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
         b'"store_selection":{"path":"README.md","source":"explicit"}}'
     )
     terminal_frame = frame + f"{monitor_links.GUIDE_TEXT}: {GOLDEN_GUIDE_URL}\n".encode("utf-8")
+    adaptive_frame = (
+        b"OK? (alerts not read)\n"
+        b"PeerHub Monitor 2027-01-15 08:00Z | DB:explicit | quota age ?\n"
+        b"POOLS 0\nno quota evidence\nnext: peerhub observation refresh\n"
+        b"+2 hidden: 1 notice, legends (--expand)\n"
+    )
     expected = {
         "snapshot": terminal_frame,
         "redirected": terminal_frame + b"\n",
-        "finite": (terminal_frame + b"\n") * 2,
+        "finite": (adaptive_frame + b"\n") * 2,
         "json": b'{"schema_version":"2.0","cycle":0,"phase":"initial","refresh":{"status":"NOT_STARTED"},"snapshot":'
                 + snapshot + b'}\n{"schema_version":"2.0","cycle":0,"phase":"complete","refresh":{"skipped":true},"snapshot":'
                 + snapshot + b"}\n",
