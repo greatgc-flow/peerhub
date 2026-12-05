@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generator, Iterable, Mapping, cast
 
-from peerhub.core.connection import storage_timeout, storage_wait
+from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_SECONDS, storage_timeout, storage_wait
 from peerhub.core.models import Record, iso_timestamp, json_digest
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.core.store import CasMismatchError
@@ -237,7 +237,8 @@ def _reap_dead_asks(db_path: str | Path, binding: tuple[str, str, str, str, int]
     candidates = BridgeLedger.dead_ask_candidates(rows, now)
     if not candidates and not deadlines:
         return 0, False
-    with storage_wait(), closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=storage_timeout(30))) as conn, conn:
+    with storage_wait(), closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True,
+                                               timeout=storage_timeout(SQLITE_BUSY_TIMEOUT_SECONDS))) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
         if generation.read_text(encoding="utf-8") != workspace_generation:

@@ -33,6 +33,14 @@ def bridge(db_path):
     return Bridge(store, ClaimStore(db_path, lambda: "workspace"))
 
 
+def test_core_and_observation_use_the_store_contention_timeout(db_path):
+    store = CoreStore(db_path)
+    observations = ObservationStore(db_path)
+    with closing(store.connect()) as core, closing(observations._connect()) as observation:
+        assert core.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
+        assert observation.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
+
+
 def _insert_deliveries(conn, rows):
     conn.executemany(
         "INSERT INTO bridge_deliveries(delivery_id, seq, stream_id, peer_id, record_id, record_position,"

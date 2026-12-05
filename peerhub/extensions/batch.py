@@ -36,7 +36,7 @@ from peerhub._reply_completeness import unresolved_reply_lifecycle
 
 DEFAULT_TIMEOUT_S = packaged_total_seconds()
 _creation_time = creation_ticks  # Compatibility for callers of the former local helper.
-RESOURCE_POLL_SECONDS = 3.0
+RESOURCE_POLL_SECONDS = load_limits.RESOURCE_POLL_SECONDS
 RESOURCE_SAMPLE_MAX_AGE_SECONDS = 1.0
 STDOUT_CAP = 4 * 1024 * 1024
 STDERR_CAP = 64 * 1024

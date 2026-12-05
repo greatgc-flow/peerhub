@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import time
 from dataclasses import dataclass
 from typing import Callable
 
+from .connection import SQLITE_BUSY_TIMEOUT_MS, SQLITE_BUSY_TIMEOUT_SECONDS, enable_wal as enable_wal
 from .schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 
 _BASELINE = """
@@ -171,26 +171,6 @@ CURRENT_VERSION: int = MIGRATION_REGISTRY[-1].version
 assert CURRENT_VERSION == SUPPORTED_SCHEMA_VERSION, "bump schema_version.SUPPORTED_SCHEMA_VERSION together with MIGRATIONS"
 
 
-def enable_wal(conn: sqlite3.Connection, *, wait_seconds: float = 30.0, _sleep: Callable[[float], None] = time.sleep,
-               _clock: Callable[[], float] = time.monotonic) -> None:
-    """Switch the database to WAL, waiting out concurrent first-time creators.
-
-    Converting a fresh database to WAL needs an exclusive lock, and SQLite may report "database is locked" for it at once
-    instead of invoking the busy handler. Several processes opening a new store together (concurrent importers) hit that
-    race, so retry ONLY that error until the deadline; every other error propagates immediately."""
-    deadline = _clock() + wait_seconds
-    delay = 0.02
-    while True:
-        try:
-            conn.execute("PRAGMA journal_mode = WAL;")
-            return
-        except sqlite3.OperationalError as exc:
-            if "locked" not in str(exc).lower() or _clock() >= deadline:
-                raise
-            _sleep(delay)
-            delay = min(delay * 2, 0.25)
-
-
 def rollback_quietly(conn: sqlite3.Connection) -> None:
     """ROLLBACK only if a transaction is still open: SQLite auto-rolls back on some errors (e.g. SQLITE_FULL), and a second
     ROLLBACK raising 'cannot rollback' must never mask the real failure."""
@@ -219,11 +199,11 @@ def run_migrations(db_path: str | os.PathLike[str], migrations: list[MigrationSt
     """
     steps = sorted(get_migration_registry() if migrations is None else migrations, key=lambda m: m.version)
     latest = steps[-1].version
-    conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+    conn = sqlite3.connect(str(db_path), timeout=SQLITE_BUSY_TIMEOUT_SECONDS, isolation_level=None)
     try:
         if trace is not None:
             conn.set_trace_callback(trace)
-        conn.execute("PRAGMA busy_timeout = 30000;")
+        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")
 
         def check(v: int) -> None:
             if v > latest:

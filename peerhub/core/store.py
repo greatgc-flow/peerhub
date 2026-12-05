@@ -123,7 +123,8 @@ STREAM_MUTATION_KEYS = frozenset({"state", "members", "title", "metadata"})
 
 class CoreStore:
     def __init__(self, db_path: str | Path, fault_hook: Callable[[str], None] | None = None, *,
-                 busy_timeout_ms: int = 30000, conn_init: Callable[[sqlite3.Connection], None] | None = None,
+                 busy_timeout_ms: int = connection.SQLITE_BUSY_TIMEOUT_MS,
+                 conn_init: Callable[[sqlite3.Connection], None] | None = None,
                  quick_check_max_bytes: int = DEFAULT_QUICK_CHECK_MAX_BYTES,
                  readonly: bool = False, light_preflight: bool = False) -> None:
         """Test seams: `fault_hook(point)` (CrashInjector points: append.begin, append.before_commit, append.after_commit,

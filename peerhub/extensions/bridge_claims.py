@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator
 
 from peerhub.core.migrations import rollback_quietly
-from peerhub.core.connection import cap_busy_timeout, storage_timeout, storage_wait
+from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_SECONDS, cap_busy_timeout, storage_timeout, storage_wait
 from peerhub.core.store import UnknownReferenceError, storage_errors
 
 
@@ -86,7 +86,6 @@ CREATE TABLE IF NOT EXISTS bridge_claim_callers (
 _DDL_LIVE_CLAIMS = ("CREATE INDEX IF NOT EXISTS idx_bc_workspace_expiry "
                     "ON bridge_claims(workspace_generation,expires_at)")
 _SCHEMA_OBJECTS = {"bridge_claims", "bridge_finalizations", "bridge_claim_callers", "idx_bc_workspace_expiry"}
-_BUSY_TIMEOUT_SECONDS = 30.0
 
 
 _FINALIZATION_TRIGGERS: dict[str, str] = {
@@ -106,7 +105,8 @@ def read_snapshot(db_path: str | os.PathLike[str]) -> Generator[sqlite3.Connecti
             conn = None
             try:
                 try:
-                    conn = sqlite3.connect(f"{uri}?mode={mode}", uri=True, timeout=storage_timeout(_BUSY_TIMEOUT_SECONDS), isolation_level=None)
+                    conn = sqlite3.connect(f"{uri}?mode={mode}", uri=True,
+                                           timeout=storage_timeout(SQLITE_BUSY_TIMEOUT_SECONDS), isolation_level=None)
                     conn.row_factory = sqlite3.Row
                     conn.execute("PRAGMA query_only = ON")
                     conn.execute("BEGIN")
@@ -164,18 +164,18 @@ class ClaimStore:
 
     @contextmanager
     def _tx(self):
-        with storage_wait(), closing(sqlite3.connect(self.db_path, timeout=storage_timeout(_BUSY_TIMEOUT_SECONDS),
+        with storage_wait(), closing(sqlite3.connect(self.db_path, timeout=storage_timeout(SQLITE_BUSY_TIMEOUT_SECONDS),
                                                     isolation_level=None)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA recursive_triggers = ON;")  # INSERT OR REPLACE must fire the immutability triggers
-            cap_busy_timeout(conn, _BUSY_TIMEOUT_SECONDS)
+            cap_busy_timeout(conn, SQLITE_BUSY_TIMEOUT_SECONDS)
             conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
             except BaseException:
                 rollback_quietly(conn)
                 raise
-            cap_busy_timeout(conn, _BUSY_TIMEOUT_SECONDS)
+            cap_busy_timeout(conn, SQLITE_BUSY_TIMEOUT_SECONDS)
             conn.execute("COMMIT")
 
     def workspace_generation(self) -> str:
