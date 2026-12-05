@@ -272,6 +272,30 @@ def test_cli_capture_real_help_and_offline_views():
     assert output == release_cli_capture.capture_checkout(release_flow.ROOT)
 
 
+def test_cli_capture_matches_older_checkout_without_shared_tools(monkeypatch):
+    from tools import release_cli_capture, release_receipt
+
+    checkout = release_cli_capture.ROOT
+    current = release_cli_capture.capture_checkout(checkout)
+    run_child = subprocess.run
+
+    def run_without_shared_tools(command, **kwargs):
+        command = command.copy()
+        script = command.index("-c") + 1
+        command[script] = (
+            "import sys; sys.modules['tools.cli_snapshot'] = None; "
+            "sys.modules['tools.command_inventory'] = None;\n" + command[script]
+        )
+        return run_child(command, **kwargs)
+
+    monkeypatch.setattr(release_cli_capture, "ROOT", checkout / "verifier")
+    monkeypatch.setattr(release_cli_capture.subprocess, "run", run_without_shared_tools)
+    older = release_cli_capture.capture_checkout(checkout)
+    assert release_receipt.canonical_json(current) == release_receipt.canonical_json(older)
+    # Fixture v2's digest identifies the historical embedded script byte for byte.
+    assert release_cli_capture.FIXTURE_DIGEST == "4ea18c7cf64373bf792a91a6bdada8b1dd55d5f775b61bfbaf142ddffaa0b30c"
+
+
 def test_cli_capture_is_host_independent(monkeypatch, tmp_path):
     from tools import release_cli_capture, release_receipt
 

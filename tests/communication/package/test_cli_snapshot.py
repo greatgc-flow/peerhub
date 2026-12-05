@@ -1,6 +1,8 @@
+import argparse
+import json
 from pathlib import Path
 
-from tools import cli_snapshot
+from tools import cli_snapshot, command_inventory
 
 
 def test_normalize_removes_volatile_fields():
@@ -16,6 +18,28 @@ def test_normalize_removes_volatile_fields():
         "Built <DATE> with <VERSION>, elapsed: <TIME>\n"
         "Exit code 7, timeout 20s\n"
     )
+
+
+def test_normalize_paths_keeps_release_path_spellings_distinct_from_snapshot():
+    root = Path.cwd() / "workspace é"
+    child = root / "state" / "core.db"
+    output = "\n".join((str(child), child.as_uri(), json.dumps(str(child))))
+    release_rule = cli_snapshot.path_pattern(root, serialized=True)
+    label = "<ROOT>/state/core.db"
+    assert cli_snapshot.normalize_paths(output, [(release_rule, "<ROOT>")]) == (
+        f'{label}\n{label}\n"{label}"'
+    )
+    assert cli_snapshot.normalize(child.as_uri(), {root: "<ROOT>"}) == child.as_uri() + "\n"
+
+
+def test_help_paths_include_nested_group_and_leaf_aliases():
+    parser = argparse.ArgumentParser()
+    group = parser.add_subparsers().add_parser("group", aliases=["g"])
+    group.add_subparsers().add_parser("leaf", aliases=["l"])
+
+    assert list(command_inventory.help_paths(parser)) == [
+        (), ("group",), ("group", "leaf"), ("group", "l"), ("g",), ("g", "leaf"), ("g", "l"),
+    ]
 
 
 def test_check_matches_committed_snapshot(capsys):
