@@ -7,6 +7,7 @@ Updated: 2026-12-05
 
 ## State
 
+- [Released v0.30.6](https://github.com/greatgc-flow/peerhub/releases/tag/v0.30.6): releases bound to their verified main SHA (#610, #616), observational live checks outside publish (#606), tree-bound CI reuse and same-tree PR evidence (#612, #624), protected release-prep PR with changelog fragments, and per-peer instruction-file evidence in `diag` (#609). See the [changelog](CHANGELOG.md#0306---2026-12-05).
 - [Released v0.30.5](https://github.com/greatgc-flow/peerhub/releases/tag/v0.30.5): one-command idempotent `release_flow run` without the live gate, plus the Tier 3 release-path bootstrap, eight Windows shards with candidate reuse, staged publish, bounded receipts and context warnings, runtime fixes, and profile defaults `2026-12-03.1` with eight promoted PONGs. See the [combined changelog](CHANGELOG.md#0305---2026-12-03).
 - [Released v0.30.4](https://github.com/greatgc-flow/peerhub/releases/tag/v0.30.4): per-class timeout policy with receipts and downstream stream names (#536; orphan deadline deferred), ag denials on delivered replies (#537), upward config discovery (#533), publish only from first-parent `main`. Release-path design and TDD plan with step 0 probes in #562 (fast-forward PASS; six shards about 8.5 min, so eight proposed).
 - [Released v0.30.3](https://github.com/greatgc-flow/peerhub/releases/tag/v0.30.3): named CLI launch options (8 live probes PASS), the profile path (structured `model_ping` evidence with pending-quota #554, overlay `profile_refresh` plan/apply/rollback, generated binding tables), quota-only monitor reads and Windows-only Python 3.14/3.15 support (#542 split; #541 tracks restoration), draft lookup by release ID (#556), the release workflow doc and the loop review (`docs/design/loop-review-2026-12-03.md`).
@@ -16,7 +17,7 @@ Updated: 2026-12-05
 
 ## Next (ordered)
 
-1. Since 0.30.5 (unreleased): per-peer instruction files in `diag` (#609), tree-bound CI reuse and auto version fold (#612), pinned-SHA release (#616), changelog fragments in `changelog.d/`. Follow-ups: #617; ag instruction measurement after quota recovery (#605).
+1. [#623](https://github.com/greatgc-flow/peerhub/issues/623) MECE docs and sources, no hardcoding: docs audit done (six docs-only slices); code audit pending. Follow-ups: #620 release items; ag instruction measurement after quota recovery (#605).
 2. After 0.30.5, rehearse Spike B in the probe repository before the first production fast-path cut. Measure against the [release-path targets](docs/design/release-path-0.30.5.md). Resume #551 stage 2 and the low/medium/high effort grid when quota is available (owner ledger rows 23 and 27).
 3. [#557](https://github.com/greatgc-flow/peerhub/issues/557) Monitor view restructure (0.31.0): `docs/design/monitor-view-structure-0.30.md` (draft; review first), the deferred view items and the monitor items of #553/#544. Then [#552](https://github.com/greatgc-flow/peerhub/issues/552) busy-lane follow-ups (0.31.x; changelog fragments first).
 4. [#524](https://github.com/greatgc-flow/peerhub/issues/524) cx per-call context: needs a codex event that reports per-call usage; ag ships in 0.29.0.
