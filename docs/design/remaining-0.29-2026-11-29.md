@@ -47,7 +47,7 @@ several things goes to its nearest blocker, in the order B1, B2, B3.
 
 Cut, not deferred (they do not pay for themselves now):
 
-- a `COLD` verdict: it needs per-peer cache lifetimes ([cache TTL backlog](backlog-cache-ttl-2026-11-20.md));
+- a `COLD` verdict: it needs per-peer cache lifetimes ([cache TTL backlog](../STATUS.md#deferred-backlog-start-triggers));
 - a `diag --plan` line counting unhealthy streams: `diag --plan` is read every turn, and a scan of all streams costs
   more than the line saves; `diag health --stream` answers it for the stream at hand;
 - the cost-weighted resume rule (H2): with per-call context only for ag, the turn budget stays the one guard;
