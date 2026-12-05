@@ -18,7 +18,7 @@ from peerhub.extensions.adapters.profiles import (
     profile_pool_mapping, validate_profile_layer,
 )
 from tools.lint_changelog import is_fragment_path
-from tools.release_receipt import canonical_json, diff_digest, is_commit_sha
+from tools.release_receipt import VERSION_FILE, canonical_json, diff_digest, is_commit_sha
 from tools.render_model_profiles import _blocks, _replace_block
 
 _DEFAULTS = b"peerhub/config_data/model-defaults.toml"
@@ -28,7 +28,8 @@ _LESSONS = b"peerhub/config_data/lessons.toml"
 _LESSONS_VIEW = b"docs/lessons.md"
 _BINDING_FIXTURE = b"tests/communication/adapters/test_model_profiles_manifest.py"
 _REQUIREMENTS = "docs/requirements.md"
-_BOOKKEEPING = {b"peerhub/_version.py", b"CHANGELOG.md", b"NOW.md", b"docs/STATUS.md"}
+_VERSION_PATH = VERSION_FILE.encode("utf-8")
+_BOOKKEEPING = {_VERSION_PATH, b"CHANGELOG.md", b"NOW.md", b"docs/STATUS.md"}
 _CONTROLS = (b".github/", b"ci/", b"tools/ci_", b"tools/release_", b"docs/m1_impl/", b"docs/m1_spec/")
 _RELEASE_TOOLS = {b"tools/cli_snapshot.py", b"tools/lint_changelog.py",
                   b"tools/traceability.py", b"tools/verify_release_artifacts.py"}
@@ -398,7 +399,7 @@ def _unsafe_mode(entry: DiffEntry) -> bool:
 def _bookkeeping(entry: DiffEntry) -> bool:
     if _unsafe_mode(entry):
         return False
-    if entry.path != b"peerhub/_version.py":
+    if entry.path != _VERSION_PATH:
         return entry.path in _BOOKKEEPING or is_fragment_path(entry.path.decode("utf-8", errors="surrogateescape"))
     if entry.old_content is None or entry.new_content is None:
         return False

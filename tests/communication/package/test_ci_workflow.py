@@ -15,6 +15,7 @@ from tests.communication.diag import test_diag_monitor_read_model, test_monitor_
 from tests.communication.harness.pkg_env import add_required_release_cases
 from tests.conftest import pytest_collection_modifyitems
 from tools import ci_platform, release_ci
+from tools.release_evidence import VERSION_FILE
 
 pytestmark = [pytest.mark.package, pytest.mark.ci]
 ROOT = Path(__file__).resolve().parents[3]
@@ -329,8 +330,9 @@ def test_plan_routes_only_version_bumps_and_explicit_dispatches_to_candidate_ci(
         assert root == ROOT
         if args[0] == "diff":
             return "peerhub/_version.py\0"
-        assert args in {("show", "head:peerhub/_version.py"), ("show", "base:peerhub/_version.py")}
-        version = "1.2.4" if bump and args[-1] == "head:peerhub/_version.py" else "1.2.3"
+        assert args[:2] == ("show", "--end-of-options")
+        assert args[-1] in {f"head^{{commit}}:{VERSION_FILE}", f"base^{{commit}}:{VERSION_FILE}"}
+        version = "1.2.4" if bump and args[-1].startswith("head^") else "1.2.3"
         return f'# {args[-1]}\n__version__ = "{version}"\n'
 
     monkeypatch.setattr(ci_platform, "git_output", git)
@@ -343,7 +345,7 @@ def test_plan_routes_only_version_bumps_and_explicit_dispatches_to_candidate_ci(
 
 def test_plan_uses_candidate_matrix_when_main_push_base_is_unavailable(monkeypatch):
     def git(_, *args):
-        if args[-1].startswith("expired:"):
+        if args[-1].startswith("expired^"):
             raise subprocess.CalledProcessError(128, "git show")
         return '__version__ = "1.2.3"\n'
 
@@ -352,6 +354,12 @@ def test_plan_uses_candidate_matrix_when_main_push_base_is_unavailable(monkeypat
     assert {k: res[k] for k in ("candidate", "full_matrix", "windows_suite")} == {
         "candidate": "true", "full_matrix": "true", "windows_suite": "skip",
     }
+
+
+def test_version_lookup_requires_a_commit():
+    assert not ci_platform.version_changed("HEAD", "HEAD", repo=ROOT)
+    with pytest.raises(subprocess.CalledProcessError):
+        ci_platform.version_changed("HEAD", "HEAD^{tree}", repo=ROOT)
 
 
 def test_platform_marker_inventory_is_exact_and_fails_closed(monkeypatch, tmp_path):

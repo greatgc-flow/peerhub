@@ -939,6 +939,28 @@ def test_merged_cut_keeps_fragments_added_after_preparation(monkeypatch):
         flow.verify_cut_commit("merged", source="pr")
 
 
+def test_release_transports_preserve_runner_contracts(monkeypatch):
+    root = Path(".")
+    raw = "café\r\n\0\n".encode("utf-8")
+
+    def runner(cmd, *, cwd, timeout=None):
+        assert cwd == root
+        if cmd[0] == "gh":
+            assert cmd == ["gh", "api", "--hostname", "github.com", "--method", "GET", f"repos/{REPO}/releases"]
+            assert timeout == 60
+            return subprocess.CompletedProcess(cmd, 0, b"[]")
+        assert cmd[:3] == ["git", "show", "--end-of-options"]
+        assert cmd[3] in {f"{SHA}^{{commit}}:{path}" for path in release_flow.CUT_PATHS}
+        assert timeout is None
+        return subprocess.CompletedProcess(cmd, 0, raw)
+
+    flow = release_flow.ReleaseFlow(VERSION, root, runner, lambda _: None)
+    flow.repo = REPO
+    monkeypatch.setattr(flow, "git", lambda *_: "")
+    assert flow.api("releases", "--method", "GET") == []
+    assert flow.cut_files_at(SHA) == dict.fromkeys(release_flow.CUT_PATHS, raw.decode("utf-8"))
+
+
 def test_cut_files_at_reads_git_tree_with_or_without_fragments(tmp_path):
     def git(*args):
         return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, check=True, timeout=30).stdout
