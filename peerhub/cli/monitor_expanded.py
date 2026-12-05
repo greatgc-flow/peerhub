@@ -1,15 +1,14 @@
-"""Assemble and fit expanded monitor frames."""
+"""Prepare detail sections and fit them to the monitor viewport."""
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 from peerhub.core.text import clean_text
-from peerhub.core.scalars import finite_converted_number as finite_number
-from peerhub.cli.monitor_activity_view import plain_activity, rich_activity
 from peerhub.cli.monitor_alert_view import group_error
-from peerhub.cli.monitor_compact import build_compact_frame, frame_line_ladder
+from peerhub.cli.monitor_compact import CompactFrame, FrameFacts
 from peerhub.cli.monitor_layout import (
     FRAME_TRAILING_ROWS,
     RICH_GLYPHS,
@@ -26,7 +25,7 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, MONITOR_LEGEND
 from peerhub.cli.monitor_links import link_profiles
-from peerhub.cli.monitor_quota_view import display_peer_quotas, frame_consumers, frame_pools, quota_refresh_facts
+from peerhub.cli.monitor_quota_view import display_peer_quotas, quota_refresh_facts
 from peerhub.cli.monitor_running_view import ask_split, running_total
 from peerhub.cli.monitor_sections import group_label, group_lines
 
@@ -47,11 +46,16 @@ def _group_has_uncertain_measurement(value: object, *, depth: int) -> bool:
     return False
 
 
-def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color: bool = False,
-                         unicode: bool = True, width: int = 100, height: int | None = None,
-                         expand: bool = False, keep: str | None = None) -> str:
-    """The --expand frame (`_expanded_frame`): the compact frame's top and the detail sections, rich or plain."""
-    groups = as_dict(payload.get("groups"))
+@dataclass(frozen=True)
+class DetailSections:
+    selected: list[str]
+    groups: dict[str, Any]
+    footer: str
+    quota_refresh_peers: list[str]
+
+
+def detail_sections(payload: dict[str, Any], facts: FrameFacts) -> DetailSections:
+    groups = facts.groups
     selected_raw = payload.get("selected_groups")
     selected = ([str(g) for g in cast(Sequence[Any], selected_raw)]
                 if isinstance(selected_raw, Sequence) and not isinstance(selected_raw, str) else list(groups))
@@ -70,12 +74,9 @@ def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color:
     footer = "Coverage: " + (scope_note or ("partial" if coverage_partial else "complete"))
     cap = as_dict(groups.get("capacity"))
     data = as_dict(cap.get("data"))
-    read_at = finite_number(payload.get("read_at"))
-    elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0.0
-    observations, _, rows = frame_pools(payload, frame_consumers(payload))
-    pool_rows = {(str(row["peer"]), str(row["pool_ref"])): row for row in rows}
+    pool_rows = {(str(row["peer"]), str(row["pool_ref"])): row for row in facts.pools}
     quota_facts = quota_refresh_facts(dict_items(data.get("observations")) if "capacity" in selected else [],
-                                      pool_rows, elapsed_seconds=elapsed, read_at=read_at)
+                                      pool_rows, elapsed_seconds=facts.elapsed, read_at=facts.read_at)
     display_groups = {**groups, "capacity": {**cap, "data": {**data, "_pool_rows": pool_rows,
                                                            "_quota_refresh_facts": quota_facts}}}
     activity = as_dict(groups.get("activity"))
@@ -89,64 +90,45 @@ def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color:
     if isinstance(peers_group.get("data"), Mapping):
         peers_data = as_dict(peers_group.get("data"))
         display_groups["peers"] = {**peers_group, "data": {**peers_data,
-            "peers": display_peer_quotas(payload, dict_items(peers_data.get("peers")), observations, pool_rows)}}
-    display = {**payload, "selected_groups": selected, "groups": display_groups}
+            "peers": display_peer_quotas(payload, dict_items(peers_data.get("peers")), facts.observations, pool_rows)}}
     report = as_dict(as_dict(as_dict(groups.get("peers")).get("data")).get("facts_report"))
     # Every facts_report reason is a drift reason ("ag: unknown_pool", "cc: version_drift").
     drift_peers = sorted({str(reason).split(":")[0] for reason in cast(list[object], report.get("reasons") or [])})
     if drift_peers:
         footer += "; DRIFT:" + ",".join(drift_peers)
-    return _expanded_frame(payload, display, footer, view=view, color=color, unicode=unicode, width=width,
-                           height=height, expand=expand, keep=keep, quota_refresh_peers=quota_facts.peers)
+    return DetailSections(selected, display_groups, footer, quota_facts.peers)
 
 
 _PROFILE_DETAIL_GROUPS = {"peers", "execution", "sessions", "usage", "runtime"}
 
 
-def _expanded_frame(payload: dict[str, Any], display: dict[str, Any], footer: str, *,
-                    view: str, color: bool, unicode: bool, width: int, height: int | None, expand: bool,
-                    keep: str | None, quota_refresh_peers: list[str]) -> str:
-    """Build the header and priority sections first, then fit the expanded details."""
+def fit_details(frame: CompactFrame, ladder: Iterator[list[str]], payload: dict[str, Any],
+                facts: FrameFacts, details: DetailSections, *, view: str, color: bool, unicode: bool,
+                target: int, height: int | None, keep: str | None, expand: bool) -> list[str]:
+    """Keep the shared priority sections ahead of the appended details."""
     rich = view == "rich"
-    target = max(0, width - 1)
-    if target <= 0 or (height is not None and height <= FRAME_TRAILING_ROWS):
-        return ""
     paint = color and rich and "NO_COLOR" not in os.environ
     sep = f" {RICH_GLYPHS[unicode]['sep']} " if rich else " | "
-    frame = build_compact_frame(payload, view=view, color=color, unicode=unicode, width=target, height=height, keep=keep,
-                               expand=True, quota_refresh_peers=quota_refresh_peers)
-
-    lines: list[str] = []
-    groups = as_dict(display.get("groups"))
-    selected = cast(list[str], display.get("selected_groups") or [])
-    read_at = finite_number(payload.get("read_at"))
-    elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0.0
-    now = None if read_at is None else read_at + elapsed
-    if "activity" in selected:
-        if rich:
-            frame.running, frame.leads = rich_activity(as_dict(groups.get("activity")), payload, now, target, unicode, paint, keep)
-        else:
-            frame.running, frame.leads = plain_activity(as_dict(groups.get("activity")), payload, now, target, unicode, keep)
-    frame.pools_total = 0  # the expanded frame's final hidden-row hint counts the trim
-    ladder = frame_line_ladder(frame, target, unicode, keep)
     top = next(ladder)
+    lines: list[str] = []
+    selected = details.selected
     detail_groups = [gid for gid in FRAME_DETAIL_ORDER if gid in selected]
     detail_groups.extend(gid for gid in selected if gid != "activity" and gid not in FRAME_DETAIL_ORDER)
     profile_urls = as_dict(payload.get("_profile_urls"))
     for group_id in detail_groups:
-        group = as_dict(groups.get(group_id))
+        group = as_dict(details.groups.get(group_id))
         status = clean_text(group.get("status") or "UNKNOWN").upper()
         if group_id == "capacity":  # a group that was not read has no data: it says so, as every other group does
-            read = as_dict(as_dict(payload.get("groups")).get("capacity"))
+            read = as_dict(facts.groups.get("capacity"))
             group = read if read.get("data") is None else group
         group_width = max(1, target - 1) if rich and group_id != "capacity" else target
         rows, _ = group_lines(group_id, group, width=group_width, unicode=unicode,
-                                elapsed_seconds=elapsed, read_at=read_at, expand=expand, color=paint, keep=keep, rich=rich,
+                                elapsed_seconds=facts.elapsed, read_at=facts.read_at, expand=expand, color=paint, keep=keep, rich=rich,
                                 bounded=height is not None and not rich, guide_url=payload.get("_state_doc_url"),
                                 profile_urls=profile_urls)
         if status in {"ERROR", "FAILED"}:
             rows.insert(0, group_error(payload, group_id))
-        label = group_label(group_id, group, status, read_at, elapsed)
+        label = group_label(group_id, group, status, facts.read_at, facts.elapsed)
         if rich:
             section = rich_section(label, rows, target, unicode, paint)
         else:
@@ -164,17 +146,17 @@ def _expanded_frame(payload: dict[str, Any], display: dict[str, Any], footer: st
         return fit_text(line, target, unicode, painted=True, indent=True)
 
     rest = [fit(line) for line in lines]  # the top was fitted by its owner
-    footer = fit(footer)
+    footer = fit(details.footer)
     if height is None:
         explanations = [text.replace(" | ", sep) for text in MONITOR_LEGEND] if rich else MONITOR_LEGEND
         legend = [fit(part) for text in explanations for part in wrap_text(text, max(1, target))]
-        return "\n".join([*top, *rest, *legend, footer]) + "\n"
+        return [*top, *rest, *legend, footer]
     limit = height - FRAME_TRAILING_ROWS
 
     every = [*top, *rest]
     total = len(every)
     if total + 1 <= limit:
-        return "\n".join([*every, footer]) + "\n"
+        return [*every, footer]
 
     def hint(kept: int, *, single_line: bool = False) -> list[str]:
         return [fit(line) for line in hidden_lines(total - kept, 0, target, unicode, expand=True,
@@ -186,18 +168,29 @@ def _expanded_frame(payload: dict[str, Any], display: dict[str, Any], footer: st
                 continue  # never keep a detail heading without a row
             hidden = hint(kept)
             if kept + len(hidden) + len(tail) <= limit:
-                return "\n".join([*every[:kept], *hidden, *tail]) + "\n"
+                return [*every[:kept], *hidden, *tail]
 
     # Details have given way. Keep the verdict, title and final pool row with its gap ahead of the hint.
     protected = 2 + (frame.pools_header_lines + 1 + len(frame.pool_gap) if frame.pools else 0)
     if len(top) <= limit <= protected:
-        return "\n".join(top) + "\n"
+        return top
     for head in ladder:
         kept = len(head)
         if kept == limit and limit <= protected:
-            return "\n".join(head) + "\n"
+            return head
         if kept < limit:
             hidden = hint(kept, single_line=limit - kept == 1)
             tail = [footer] if kept + len(hidden) < limit else []
-            return "\n".join([*head, *hidden, *tail]) + "\n"
-    return top[0] + "\n"
+            return [*head, *hidden, *tail]
+    return top[:1]
+
+
+def render_expanded_frame(payload: dict[str, Any], *, view: str = "rich", color: bool = False,
+                          unicode: bool = True, width: int = 100, height: int | None = None,
+                          expand: bool = False, keep: str | None = None) -> str:
+    """Render a prepared payload directly, as used by the detail-section tests."""
+    from peerhub.cli.monitor_view import render_frame
+
+    lines = render_frame(payload, view=view, color=color, unicode=unicode, width=width,
+                         height=height, expand=True, keep=keep, section_details=expand)
+    return "\n".join(lines) + "\n" if lines else ""

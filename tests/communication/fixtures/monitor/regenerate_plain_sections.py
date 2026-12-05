@@ -5,9 +5,12 @@ import json
 import os
 import sys
 
+from pytest import MonkeyPatch
+
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_view import render_grouped_frame
 from tests.communication.diag import test_monitor_expand_rich as expanded
+from tests.communication.diag import test_monitor_frame_golden as frames
 from tests.communication.diag import test_monitor_plain_golden as compact
 
 
@@ -45,6 +48,13 @@ def main() -> None:
             output = json.dumps(fixtures, indent=1, ensure_ascii=False) + "\n"
             module.GOLDEN.write_bytes(output.replace("\n", newline).encode("utf-8"))
         print(f"{module.GOLDEN.name}: {changed} POOLS blocks changed")
+
+    if "--all" in sys.argv[1:]:
+        with MonkeyPatch.context() as patch:
+            snapshots = {f"{output}-{detail}": frames.snapshot(patch, output, detail)
+                         for output in frames.OUTPUTS for detail in ("compact", "expand")}
+        frames.GOLDEN.write_bytes((json.dumps(snapshots, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
+        print(f"{frames.GOLDEN.name}: refreshed {len(snapshots)} CLI snapshots")
 
 
 if __name__ == "__main__":

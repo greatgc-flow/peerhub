@@ -1,7 +1,8 @@
 """Pool table layout and notes for the grouped monitor."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from peerhub._console import ANSI_ESCAPE
@@ -9,13 +10,14 @@ from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_layout import (
     RICH_GLYPHS,
-    RICH_SGR,
     RULE_PREFIX_WIDTH,
     cell_text,
+    claim_widths,
     compact_age,
     wrap_text,
     fit_text,
-    paint_text,
+    paint_role,
+    pad_cell,
     cell_width,
 )
 from peerhub.cli.monitor_legend import NO_VALUE_STATES, POOLS_HEADING, POOL_MARGIN_COLUMN, QUOTA_NA
@@ -149,11 +151,11 @@ def quota_layout(rows: list[dict[str, Any]], unicode: bool, *,
     return result
 
 
-def _placeholder_line(line: str, suffix: str, width: int, code: str | None) -> list[str]:
+def _placeholder_line(line: str, suffix: str, width: int, role: str | None) -> list[str]:
     """Keep the reset placeholder note when columns are dropped."""
     if cell_width(line + " " + suffix) <= width:
-        return [line + " " + paint_text(suffix, code)]
-    return [line, *(paint_text(part, code) for part in wrap_text(suffix, width))]
+        return [line + " " + paint_role(suffix, role)]
+    return [line, *(paint_role(part, role) for part in wrap_text(suffix, width))]
 
 
 def na_plan(item: dict[str, Any], reason: str) -> str:
@@ -268,7 +270,6 @@ def limit_pool_rows(ordered: list[tuple[dict[str, Any], int]], cap: int) -> list
     return [ordered[i] for i in sorted((preferred + deferred)[:cap])]
 
 
-_POOL_COLUMNS = ("STATE", "BAR", "LEFT", "PACE(pp)", POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY", "AGE")
 _POOL_MARGIN_WIDTH = 8
 _POOL_COLUMN_GAP = "  "
 POOL_NOTE_INDENT = "       "  # under the pool name of a child row ("    └─ ")
@@ -327,23 +328,48 @@ def _pool_left_value_width(cell: str) -> int:
     return cell_width(cell.partition(" ")[0].removesuffix("!"))
 
 
+@dataclass(frozen=True)
+class PoolCells:
+    health: PoolHealth
+    age: float | None
+    unicode: bool
+    glyph: bool
+    guide_url: str | None
+
+
+def _pool_state(cell: PoolCells) -> str:
+    state = cell.health["state"]
+    glyphs = RICH_GLYPHS[cell.unicode]
+    label = link_pool_state(cell.guide_url, state) if cell.guide_url else state
+    return f"{glyphs.get(state, glyphs['aged'])} {label}" if cell.glyph else label
+
+
+@dataclass(frozen=True)
+class PoolColumn:
+    name: str
+    formatter: Callable[[PoolCells], str] | None = None
+    width: int | None = None
+    right: bool = False
+
+
+_POOL_SPECS = (
+    PoolColumn("STATE", _pool_state),
+    PoolColumn("BAR"),
+    PoolColumn("LEFT", lambda c: format_pool_left(c.health, c.age, unicode=c.unicode)),
+    PoolColumn("PACE(pp)", lambda c: format_pool_pace(c.health["pace_pt"], unicode=c.unicode)
+               + ("!" if c.health["pace_band"] == "rest" else "")),
+    PoolColumn(POOL_MARGIN_COLUMN, lambda c: format_exhaust_margin(c.health["exhaust_margin_seconds"], unicode=c.unicode),
+               width=_POOL_MARGIN_WIDTH),
+    PoolColumn("EXH/RESET", lambda c: format_exhaust_reset(c.health, unicode=c.unicode)),
+    PoolColumn("FAMILY"),
+    PoolColumn("AGE", lambda c: missing_pool_fact(c.unicode) if c.age is None else compact_age(c.age), right=True),
+)
+_POOL_COLUMNS = tuple(spec.name for spec in _POOL_SPECS)
+
+
 def _pool_cells(row: dict[str, Any], unicode: bool, glyph: bool, guide_url: str | None = None) -> dict[str, str]:
-    facts: PoolHealth = row["health"]
-    state = facts["state"]
-    glyphs = RICH_GLYPHS[unicode]
-    age = finite_number(row["age_seconds"])
-    state_text = link_pool_state(guide_url, state) if guide_url else state
-    cells: tuple[str, ...] = (
-        f"{glyphs.get(state, glyphs['aged'])} {state_text}" if glyph else state_text,
-        "",
-        format_pool_left(facts, age, unicode=unicode),
-        format_pool_pace(facts["pace_pt"], unicode=unicode) + ("!" if facts["pace_band"] == "rest" else ""),
-        format_exhaust_margin(facts["exhaust_margin_seconds"], unicode=unicode),
-        format_exhaust_reset(facts, unicode=unicode),
-        "",
-        missing_pool_fact(unicode) if age is None else compact_age(age),
-    )
-    return dict(zip(_POOL_COLUMNS, cells))
+    values = PoolCells(row["health"], finite_number(row["age_seconds"]), unicode, glyph, guide_url)
+    return {spec.name: spec.formatter(values) if spec.formatter else "" for spec in _POOL_SPECS}
 
 
 _BAR_FILL = set("█▬#=") | set(EIGHTHS) | {"▏", ":"}
@@ -357,7 +383,7 @@ def _paint_bar(text: str, colour: str) -> str:
     start = 0
     for index in range(1, len(text) + 1):
         if index == len(text) or roles[index] != roles[start]:
-            out.append(paint_text(text[start:index], RICH_SGR[roles[start]]))
+            out.append(paint_role(text[start:index], roles[start]))
             start = index
     return "".join(out)
 
@@ -368,7 +394,7 @@ def _paint_pool_cell(column: str, text: str, row: dict[str, Any], *, highlight_l
     if column == "LEFT" and highlight_left and "%" in text:
         amount, gap, age = text.partition(" ")
         colour = "dim" if facts["stale"] else {"out": "out", "low": "warn"}.get(reserve or "", "title")
-        return paint_text(amount, RICH_SGR[colour]) + gap + paint_text(age, RICH_SGR["dim"] if gap else None)
+        return paint_role(amount, colour) + gap + paint_role(age, "dim" if gap else None)
     if column == "STATE":
         colour = "bad" if row["reading"].get("state") == "ERROR" else _STATE_COLOURS.get(facts["state"], "dim")
     elif column == "BAR":
@@ -378,14 +404,14 @@ def _paint_pool_cell(column: str, text: str, row: dict[str, Any], *, highlight_l
     elif column in {POOL_MARGIN_COLUMN, "EXH/RESET"} and facts["exhaust_before_reset"]:
         colour = "warn"
     elif column == "LEFT" and reserve == "low":
-        return text.replace("!", paint_text("!", RICH_SGR["warn"]), 1)
+        return text.replace("!", paint_role("!", "warn"), 1)
     elif column == "LEFT" and reserve == "out":
         colour = "out"
     elif column == "FAMILY":
         colour = "dim"
     else:
         return text
-    return paint_text(text, RICH_SGR[colour])
+    return paint_role(text, colour)
 
 
 def pool_heading(pool_count: int) -> str:
@@ -412,8 +438,8 @@ def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: 
     width = max(1, width)
     active = [row for row in all_rows if row["state"] != QUOTA_NA]
     common = [_pool_cells(row, unicode, rich) for row in active]
-    sizes = {name: max([cell_width(name), *(cell_width(cells[name]) for cells in common)]) for name in _POOL_COLUMNS}
-    sizes[POOL_MARGIN_COLUMN] = _POOL_MARGIN_WIDTH
+    sizes = {spec.name: spec.width or max([cell_width(spec.name), *(cell_width(cells[spec.name]) for cells in common)])
+             for spec in _POOL_SPECS}
     left_cells = [cells["LEFT"] for cells in common]
     left_width = max([cell_width("LEFT"), *map(_pool_left_value_width, left_cells)])
     sizes["LEFT"] = left_width + max((cell_width(cell) - _pool_left_value_width(cell) for cell in left_cells), default=0)
@@ -440,7 +466,8 @@ def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: 
         family_full = max(family_full, cell_width(f"{family}; {dependency}" if dependency else family))
     sizes["FAMILY"] = family_labels  # the label alone; FAMILY_NAMES grows it
     shown, notes = _claim_pool_widths(sizes, width - name_width, family_full)
-    columns = [column for column in _POOL_COLUMNS if column in shown and (details or column != "AGE")]
+    specs = [spec for spec in _POOL_SPECS if spec.name in shown and (details or spec.name != "AGE")]
+    columns = [spec.name for spec in specs]
     family_shown = "FAMILY" in columns
     if "FAMILY" in shown and "BAR" in shown:  # FAMILY's elastic names may fit fewer cells than it claimed: the bar takes them
         fitted = max([cell_width("FAMILY"), *(cell_width(_family_with_note(row, sizes["FAMILY"], unicode, keep))
@@ -450,20 +477,18 @@ def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: 
 
     def line(name: str, cells: dict[str, str], row: dict[str, Any] | None = None) -> str:
         name = fit_text(name, name_width, unicode, indent=True)
-        fields = [name + " " * max(0, name_width - cell_width(name))]
-        for column in columns:
+        fields = [pad_cell(name, name_width)]
+        for spec in specs:
+            column = spec.name
             value = cells.get(column, "")
-            padding = max(0, sizes[column] - cell_width(value))
             ink = _paint_pool_cell(column, value, row, highlight_left=highlight_left) if paint and row and value else value
-            leading = padding if column == "AGE" else 0
-            if column == "LEFT":
-                leading = max(0, left_width - _pool_left_value_width(value))
-            fields.append(" " * leading + ink + " " * (padding - leading))
+            leading = max(0, left_width - _pool_left_value_width(value)) if column == "LEFT" else None
+            fields.append(pad_cell(value, sizes[column], right=spec.right, leading=leading, ink=ink))
         return _POOL_COLUMN_GAP.join(fields).rstrip()
 
     header = line(head, {name: name if name != "BAR" else "" for name in columns})
     headers = [header] if cell_width(header) <= width else wrap_text(header, width)
-    dim = RICH_SGR["dim"] if paint else None
+    dim = "dim" if paint else None
     rendered: list[list[str]] = []
     for name, row, child, marker in entries:
         cells = _pool_cells(row, unicode, rich, guide_url) if row else {}
@@ -487,7 +512,7 @@ def pool_table(entries: list[PoolEntry], all_rows: list[dict[str, Any]], width: 
         lines = [text, *continuations]
         # A note that does not fit the row goes below it, indented like a child row so it reads as that pool's note.
         if dependency:
-            lines.extend(paint_text(POOL_NOTE_INDENT + part, dim)
+            lines.extend(paint_role(POOL_NOTE_INDENT + part, dim)
                          for part in wrap_text(dependency, max(1, width - len(POOL_NOTE_INDENT))))
         if marker:
             lines[-1:] = _placeholder_line(lines[-1], marker, width, dim)
@@ -502,35 +527,32 @@ def _claim_pool_widths(sizes: dict[str, int], room: int, family_full: int) -> tu
     shown columns and whether the legend and gap lines keep their claim. A claim that does not fit stops the walk, and
     the width it leaves goes to the bar (the highest priority) up to its largest stage."""
     gap = len(_POOL_COLUMN_GAP)
-    shown: set[str] = set()
-    bar = 0
-    notes = False
-
-    def free() -> int:
-        return room - sum(sizes[name] + gap for name in shown) - gap - bar
-
+    claims: list[int] = []
+    stage = 0
     for name, cells in POOL_WIDTH_PRIORITY:
         if name == "BAR":
-            if bar < cells and (add := min(cells - bar, free())) < cells - bar:
-                bar += max(0, add)
-                break
-            bar = max(bar, cells)
+            claims.append(cells - stage)
+            stage = cells
         elif name == POOL_NOTES:
-            notes = True
+            claims.append(0)
         elif name == FAMILY_NAMES:
-            if (add := min(family_full - sizes["FAMILY"], free())) < family_full - sizes["FAMILY"]:
-                sizes["FAMILY"] += max(0, add)
-                break
-            sizes["FAMILY"] = max(sizes["FAMILY"], family_full)
-        elif sizes[name] + gap > free():
-            break
+            claims.append(family_full - sizes["FAMILY"])
         else:
-            shown.add(name)
-    bar += max(0, min(BAR_MAX_CELLS - bar, free()))
+            claims.append(sizes[name] + gap)
+    funded, free = claim_widths(room - gap, claims)  # reserve BAR's column separator
+    shown = {name for name, _ in POOL_WIDTH_PRIORITY[:funded]}
+    bar = max((cells for name, cells in POOL_WIDTH_PRIORITY[:funded] if name == "BAR"), default=0)
+    if FAMILY_NAMES in shown:
+        sizes["FAMILY"] = family_full
+    elif funded < len(claims) and POOL_WIDTH_PRIORITY[funded][0] == FAMILY_NAMES:
+        added = max(0, free)
+        sizes["FAMILY"] += added
+        free -= added
+    bar += max(0, min(BAR_MAX_CELLS - bar, free))
     if bar:
         shown.add("BAR")
         sizes["BAR"] = bar
-    return shown, notes
+    return shown - {POOL_NOTES, FAMILY_NAMES}, POOL_NOTES in shown
 
 
 def pool_gap(rows: list[dict[str, Any]], width: int, unicode: bool) -> list[str]:

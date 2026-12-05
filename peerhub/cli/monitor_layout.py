@@ -4,9 +4,10 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from peerhub._console import ANSI_ESCAPE
 from peerhub.cli.quota_format import BAR_GLYPHS, format_duration as format_duration
@@ -180,11 +181,25 @@ def hidden_lines(rows: int, groups: int, width: int, unicode: bool, *, expand: b
 
 
 def visible_fields(rows: Sequence[Sequence[str]], sep: str, width: int, keep: int) -> int:
-    """How many leading fields every row shows whole: drop trailing fields until all rows fit (never below `keep`)."""
+    """How many leading fields every row shows whole."""
     count = max((len(row) for row in rows), default=0)
-    while count > keep and any(cell_width(sep.join(field for field in row[:count] if field)) > width for row in rows):
-        count -= 1
-    return count
+    if count <= keep:
+        return count
+
+    def required(columns: int) -> int:
+        return max(cell_width(sep.join(field for field in row[:columns] if field)) for row in rows)
+
+    used = required(keep)
+
+    def widths() -> Iterable[int]:
+        previous = used
+        for columns in range(keep + 1, count + 1):
+            current = required(columns)
+            yield current - previous
+            previous = current
+
+    shown, _ = claim_widths(width - used, widths())
+    return keep + shown
 
 
 def omitted_rows(names: Sequence[str], width: int) -> list[str]:
@@ -207,6 +222,11 @@ def paint_text(text: str, code: str | None) -> str:
     return f"\x1b[{code}m{text}\x1b[0m" if code else text
 
 
+def paint_role(text: str, role: str | None, *, pill: bool = False) -> str:
+    palette = PILL_SGR if pill else RICH_SGR
+    return paint_text(text, palette[role] if role else None)
+
+
 def title_rule(title: str, rest: str, width: int, unicode: bool, paint: bool, *, accent: str = "title") -> str:
     """A section head drawn as a rule (P21): `── POOLS 9 ── STATE ──────── LEFT  RESET ───`. The head's content
     stays: the title, then `rest` as it is, with the line drawn through the gap after the title (three cells or
@@ -215,12 +235,12 @@ def title_rule(title: str, rest: str, width: int, unicode: bool, paint: bool, *,
     dash = RICH_GLYPHS[unicode]["rule"]
 
     def line(count: int) -> str:
-        return paint_text(dash * count, RICH_SGR["dim"]) if paint else dash * count
+        return paint_role(dash * count, "dim") if paint else dash * count
 
     room = width - RULE_PREFIX_WIDTH - cell_width(title + rest)
     rest = re.sub("^ {3,}| {5,}", lambda gap: f" {line(len(gap[0]) - 2)} ", rest)
     tail = f" {line(room - 1)}" if room >= RULE_MIN_TAIL_WIDTH else ""
-    return f"{line(RULE_PREFIX_WIDTH - 1)} {paint_text(title, RICH_SGR[accent]) if paint else title}{rest}{tail}"
+    return f"{line(RULE_PREFIX_WIDTH - 1)} {paint_role(title, accent) if paint else title}{rest}{tail}"
 
 
 def section_rule(label: str, width: int, unicode: bool) -> str:
@@ -388,38 +408,79 @@ def fit_bytes(text: str, budget: int, unicode: bool) -> str:
     return "".join(kept) + mark
 
 
-def table_columns(rows: list[list[str]], width: int, elastic: int | None, floor: int = 12) -> tuple[int, list[int]]:
+def claim_widths(room: int, widths: Iterable[int]) -> tuple[int, int]:
+    """Claim widths in priority order and return the count and unclaimed room."""
+    count = 0
+    for width in widths:
+        if width > room:
+            break
+        room -= width
+        count += 1
+    return count, room
+
+
+@dataclass(frozen=True)
+class Column:
+    name: str
+    right: bool = False
+    elastic_floor: int | None = None
+    kind: Literal["ready", "text", "age"] = "ready"
+    max_width: int | None = None
+    missing: str = "-"
+    priority: int = 0
+
+    def format(self, value: object, unicode: bool, keep: str | None) -> str:
+        text = _CELL_FORMATTERS[self.kind](value, unicode, keep, self.missing)
+        return short_text(text, self.max_width, unicode) if self.max_width is not None else text
+
+
+_CELL_FORMATTERS: dict[str, Callable[[object, bool, str | None, str], str]] = {
+    "ready": lambda value, _unicode, _keep, _missing: str(value),
+    "text": lambda value, unicode, keep, missing: cell_text(value, unicode, missing, keep),
+    "age": lambda value, _unicode, _keep, missing: compact_age(seconds)
+    if (seconds := finite_number(value)) is not None else missing,
+}
+
+
+def table_columns(rows: list[list[str]], width: int, columns: Sequence[Column]) -> tuple[int, list[int]]:
     """How many leading columns a table shows, and their sizes: whole columns drop from the right, and the elastic
     column (text) shrinks first, down to `floor` cells."""
     natural = [max(cell_width(row[i]) for row in rows) for i in range(len(rows[0]))] if rows else []
+    if not natural:
+        return 0, []
     sizes = list(natural)
-    shown = len(natural)
-    while shown > 1:
-        fixed = sum(natural[i] for i in range(shown) if i != elastic) + 2 * (shown - 1)
-        if elastic is not None and elastic < shown:
-            if width - fixed >= min(floor, natural[elastic]):
-                sizes[elastic] = min(natural[elastic], width - fixed)
-                break
-        elif fixed <= width:
-            break
-        shown -= 1
+    for index, (column, size) in enumerate(zip(columns, natural)):
+        if column.elastic_floor is not None:
+            sizes[index] = min(size, column.elastic_floor)
+    shown, room = claim_widths(width - sizes[0], [size + 2 for size in sizes[1:]])
+    shown += 1  # the leading identity is always shown
+    for index, column in enumerate(columns[:shown]):
+        if column.elastic_floor is not None:
+            sizes[index] = natural[index] if shown == 1 else min(natural[index], sizes[index] + room)
     return shown, sizes
 
 
-def fit_table(rows: list[list[str]], width: int, unicode: bool, *, right: Sequence[int] = (), elastic: int | None = None,
-           floor: int = 12, paint: Callable[[int, int, str], str] | None = None) -> list[str]:
+def pad_cell(text: str, size: int, *, right: bool = False, leading: int | None = None,
+             ink: str | None = None) -> str:
+    padding = max(0, size - cell_width(text))
+    before = padding if right else (leading or 0)
+    return " " * before + (text if ink is None else ink) + " " * (padding - before)
+
+
+def fit_table(rows: list[list[str]], width: int, unicode: bool, columns: Sequence[Column], *,
+              paint: Callable[[int, int, str], str] | None = None) -> list[str]:
     """One column set for all rows (see `table_columns`). `paint(row, column, cell)` colours a cell after it was fitted, so
     colour never changes a width (P21 C4)."""
-    shown, sizes = table_columns(rows, width, elastic, floor)
+    shown, sizes = table_columns(rows, width, columns)
     lines: list[str] = []
     for index, row in enumerate(rows):
         cells: list[str] = []
-        for i in range(shown):
-            text = fit_text(row[i], sizes[i], unicode) if i == elastic and cell_width(row[i]) > sizes[i] else row[i]
-            pad = " " * max(0, sizes[i] - cell_width(text))
-            if paint is not None and text:
-                text = paint(index, i, text)
-            cells.append(pad + text if i in right else text + pad)
+        for i, column in enumerate(columns[:shown]):
+            text = row[i]
+            if column.elastic_floor is not None and cell_width(text) > sizes[i]:
+                text = fit_text(text, sizes[i], unicode)
+            ink = paint(index, i, text) if paint is not None and text else None
+            cells.append(pad_cell(text, sizes[i], right=column.right, ink=ink))
         lines.append("  ".join(cells).rstrip())
     return lines
 
@@ -433,17 +494,17 @@ def heading_rule(head: str, width: int, unicode: bool, paint: bool, *, accent: s
     match = re.match(r"\S+ \S+", head)
     title = match[0] if match else head
     sep = f" {RICH_GLYPHS[unicode]['sep']} "
-    rest = head[len(title):].replace(" | ", paint_text(sep, RICH_SGR["dim"]) if paint else sep)
+    rest = head[len(title):].replace(" | ", paint_role(sep, "dim") if paint else sep)
     if ruled:
         return title_rule(title, rest, width, unicode, paint, accent=accent)
-    return (paint_text(title, RICH_SGR[accent]) if paint else title) + rest
+    return (paint_role(title, accent) if paint else title) + rest
 
 
 def column_painter(column: int, colours: Sequence[str | None]) -> Callable[[int, int, str], str]:
     """Paints one column of a table: each row's cell in that row's colour."""
     def paint(index: int, col: int, text: str) -> str:
         colour = colours[index] if col == column else None
-        return paint_text(text, RICH_SGR[colour]) if colour else text
+        return paint_role(text, colour) if colour else text
     return paint
 
 

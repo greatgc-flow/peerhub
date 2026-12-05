@@ -7,9 +7,9 @@ from typing import Any
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
 from peerhub.cli.monitor_layout import (
+    Column,
     LEAD_LABEL_COLS,
     RICH_GLYPHS,
-    RICH_SGR,
     as_dict,
     cell_text,
     compact_age,
@@ -18,10 +18,9 @@ from peerhub.cli.monitor_layout import (
     format_count,
     heading_rule,
     pack_fields,
-    paint_text,
+    paint_role,
     rich_entry,
     rich_section,
-    short_text,
     table_columns,
     timestamp_text,
     wrap_text,
@@ -31,6 +30,12 @@ from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
 
 
 LEADS_CAP = 3
+_LEAD_LABEL = Column("lead", kind="text", max_width=LEAD_LABEL_COLS, missing="?")
+_LEAD_MODEL = Column("model", kind="text", max_width=16)
+_LEAD_COLUMNS = (_LEAD_LABEL, Column("state"), Column("age", right=True), Column("context"),
+                 Column("running"), _LEAD_MODEL)
+_LEAD_TITLE = Column("title", elastic_floor=12, kind="text", missing="")
+_LEAD_GROWTH = Column("growth")
 METER_CELLS = 5  # the context meter of a LEADS row
 
 
@@ -87,7 +92,7 @@ def _growth_cell(item: dict[str, Any]) -> str:
 
 def _lead_cells(lead: dict[str, Any], now: float, unicode: bool, keep: str | None) -> list[str]:
     """label, state with the flag, age of the last activity, ctx, running asks, model, title (empty when unknown)."""
-    label = short_text(cell_text(lead.get("label"), unicode, "?", keep), LEAD_LABEL_COLS, unicode)
+    label = _LEAD_LABEL.format(lead.get("label"), unicode, keep)
     run = f"{format_count(lead.get('running'))} run"
     item = as_dict(lead.get("session"))
     if not item:
@@ -98,7 +103,7 @@ def _lead_cells(lead: dict[str, Any], now: float, unicode: bool, keep: str | Non
     model = re.sub(r"^claude-", "", clean_text(item.get("model") or ""))
     pct, tokens, _, _ = _lead_context(item)
     return [label, state, "-" if active is None else compact_age(now - active), context_cell(pct, tokens, unicode), run,
-            short_text(cell_text(model or None, unicode, "-", keep), 16, unicode), cell_text(item.get("title"), unicode, "", keep)]
+            _LEAD_MODEL.format(model or None, unicode, keep), _LEAD_TITLE.format(item.get("title"), unicode, keep)]
 
 
 def _ctx_meter(cell: str, pct: float | None, unicode: bool) -> str:
@@ -159,14 +164,14 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
         second.append(f"inspect {ref}")
     third = [*([f"name {txt(item['name'])}"] if item.get("name") else []), f"cwd {txt(item.get('cwd'))}"]
     packed = [pack_fields(part, width, sep) for part in (first, second, third)]
-    code = (None if not (meter and paint) else RICH_SGR["dim"] if pct is None
-            else RICH_SGR["bad"] if pct >= LEAD_CONTEXT_MARK_PCT else None)
-    if code:  # painted after packing, so the colour never changes a width; a meter cut off its `ctx` stays plain
+    role = (None if not (meter and paint) else "dim" if pct is None
+            else "bad" if pct >= LEAD_CONTEXT_MARK_PCT else None)
+    if role:  # a meter cut off its `ctx` stays plain
         cells = ctx.split(" ")[1]
         for index, line in enumerate(packed[1]):
             at = line.find(f"ctx {cells} ")
             if at >= 0:
-                packed[1][index] = line[:at + 4] + paint_text(cells, code) + line[at + 4 + len(cells):]
+                packed[1][index] = line[:at + 4] + paint_role(cells, role) + line[at + 4 + len(cells):]
                 break
     rows = [line for part in packed for line in part]
     for label, key in (("title", "title"), ("prompt", "prompt_line"), ("said", "said_line")):
@@ -199,19 +204,19 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
     table = [_lead_cells(lead, now, unicode, keep) for lead in leads[:LEADS_CAP]]
     titled = any(row[-1] for row in table)
     table = [row if titled else row[:-1] for row in table]
-    elastic = 6 if titled else None
+    columns = (*_LEAD_COLUMNS, _LEAD_TITLE) if titled else _LEAD_COLUMNS
     items = [as_dict(lead.get("session")) for lead in leads[:LEADS_CAP]]
     pcts = [_lead_context(item)[0] for item in items]
     metered = [[*row[:3], _ctx_meter(row[3], pct, unicode) if pct is not None or rich else row[3], *row[4:]]
                for row, pct in zip(table, pcts)]
-    meters = table_columns(metered, width - 1, elastic)[0] >= table_columns(table, width - 1, elastic)[0]
+    meters = table_columns(metered, width - 1, columns)[0] >= table_columns(table, width - 1, columns)[0]
     chosen = metered if meters else table
     growth = [_growth_cell(item) for item in items]
     if any(growth):
         extended = [[*row[:5], rate, *row[5:]] for row, rate in zip(chosen, growth)]
-        extended_elastic = 7 if titled else None
-        if table_columns(extended, width - 1, extended_elastic)[0] == len(extended[0]):
-            chosen, elastic = extended, extended_elastic
+        extended_columns = (*columns[:5], _LEAD_GROWTH, *columns[5:])
+        if table_columns(extended, width - 1, extended_columns)[0] == len(extended_columns):
+            chosen, columns = extended, extended_columns
 
     def painter(index: int, col: int, text: str) -> str:
         if col != 3 or not text.startswith("ctx "):
@@ -219,10 +224,10 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
         pct = pcts[index]
         if pct is None:  # no value: the meter is structure
             meter, _, value = text[4:].partition(" ")
-            return f"ctx {paint_text(meter, RICH_SGR['dim'])} {value}"
-        return f"ctx {paint_text(text[4:], RICH_SGR['bad'])}" if pct >= LEAD_CONTEXT_MARK_PCT else text
+            return f"ctx {paint_role(meter, 'dim')} {value}"
+        return f"ctx {paint_role(text[4:], 'bad')}" if pct >= LEAD_CONTEXT_MARK_PCT else text
 
-    rows = fit_table(chosen, width - 1, unicode, right=(2,), elastic=elastic,
+    rows = fit_table(chosen, width - 1, unicode, columns,
                   paint=painter if meters and paint else None)
     return [heading_rule(header, width, unicode, paint) if rich else header, *(" " + line for line in rows)], len(leads)
 
