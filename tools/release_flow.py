@@ -26,7 +26,7 @@ from zipfile import BadZipFile, ZipFile
 import psutil
 from filelock import FileLock
 
-from tools.ci_platform import verify_required_cases, version_changed
+from tools.ci_platform import verify_candidate_report, version_changed
 from tools import release_ci, release_classify, release_receipt
 from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
@@ -1256,19 +1256,13 @@ class ReleaseFlow:
             os_name, _, version = cell.rpartition("-py")
             attempt = attempts.get(f"candidate-merge ({os_name}, {version})")
             root = parse(path).getroot()
-            suites = list(root.iter("testsuite"))
-            expected = {"shard.commit": tested or self.head, "shard.run_id": str(run_id),
-                        "shard.attempt": str(attempt), "shard.cell": cell}
-            if attempt is None or not suites:
-                raise FlowError(f"{path.name} is missing an effective candidate merge")
-            for suite in suites:
-                props = {prop.get("name"): prop.get("value") for prop in suite.findall("properties/property")}
-                if any(props.get(key) != value for key, value in expected.items()):
-                    raise FlowError(f"{path.name} report differs from its effective run, attempt or cell")
             try:
-                verify_required_cases(root, self.root / release_ci.REQUIRED_CASES_REL)
+                verify_candidate_report(
+                    root, path, tested=tested or self.head, run_id=run_id, attempt=attempt,
+                    cell=cell, required_cases=self.root / release_ci.REQUIRED_CASES_REL,
+                )
             except ValueError as exc:
-                raise FlowError(f"{path.name}: {exc}") from exc
+                raise FlowError(str(exc)) from exc
 
     def resume_state(self, *, allow_stale: bool = False) -> State:
         stored = json.loads(self.state_path.read_bytes())

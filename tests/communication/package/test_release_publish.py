@@ -816,6 +816,71 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
             flow.verify_ci_reports(run_id, attempts=attempts)
 
 
+@pytest.mark.parametrize("defect", ["unmapped", "wrong-sha", "wrong-attempt", "wrong-cell"])
+def test_hosted_candidate_requires_provenance_in_every_cell_and_suite(tmp_path, defect):
+    head, tested, run_id = "a" * 40, "b" * 40, 42
+    plan = json.loads((REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8"))
+    attempts = {cell["merge"]: attempt for attempt, cell in enumerate(plan["cells"], start=1)}
+    reports = _write_matrix_reports(tmp_path, head=tested, run_id=run_id, attempts=attempts)
+    receipt = {"candidate": {"reports": reports, "run_id": run_id, "tree_source": {"tested": tested}}}
+
+    def verify():
+        release_ci.verify_ci_reports(tmp_path, head=head, receipt=receipt, job_attempts=attempts,
+                                     plan=plan, required_cases=ci_platform.REQUIRED_RELEASE_CASES)
+
+    verify()
+    if defect == "unmapped":
+        plan["cells"].pop()
+        error = "missing effective candidate merge"
+    else:
+        path = release_ci.matrix_junit_paths(tmp_path)[-1]
+        suite = ET.parse(path).getroot()
+        report = ET.Element("testsuites")
+        report.append(suite)
+        second = ET.SubElement(report, "testsuite")
+        properties = ET.fromstring(ET.tostring(suite.find("properties")))
+        second.append(properties)
+        field, wrong = {"wrong-sha": ("commit", head), "wrong-attempt": ("attempt", "1"),
+                        "wrong-cell": ("cell", "other-py3.15")}[defect]
+        properties.find(f"property[@name='shard.{field}']").set("value", wrong)
+        ET.ElementTree(report).write(path, encoding="utf-8")
+        reports[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        error = rf"shard\.{field}"
+    with pytest.raises(ValueError, match=error):
+        verify()
+
+
+@pytest.mark.parametrize(("field", "wrong"), [
+    ("commit", "a" * 40), ("attempt", "2"), ("cell", "windows-latest-py3.15"),
+])
+def test_local_candidate_binds_every_suite_to_the_effective_merge(monkeypatch, field, wrong):
+    head, tested, run_id = "a" * 40, "b" * 40, 42
+    flow = release_flow.ReleaseFlow(__version__, REPO, release_flow.run, lambda _: None)
+    flow.head = head
+    path = release_ci.matrix_junit_paths(REPO)[0]
+    cell = "windows-latest-py3.14"
+    lane = "candidate-merge (windows-latest, 3.14)"
+    suite = ET.fromstring(f"""<testsuite><properties>
+        <property name="shard.commit" value="{tested}" />
+        <property name="shard.run_id" value="{run_id}" />
+        <property name="shard.attempt" value="1" />
+        <property name="shard.cell" value="{cell}" />
+        </properties></testsuite>""")
+    second = ET.fromstring(ET.tostring(suite))
+    ET.SubElement(second.find("properties"), "property", {"name": "other", "value": "different"})
+    add_required_release_cases(suite)
+    report = ET.Element("testsuites")
+    report.extend([suite, second])
+    monkeypatch.setattr(release_flow, "parse", lambda _: ET.ElementTree(report))
+
+    flow.check_report_provenance([path], run_id, {lane: 1}, tested=tested)
+    with pytest.raises(release_flow.FlowError, match="missing effective candidate merge"):
+        flow.check_report_provenance([path], run_id, {}, tested=tested)
+    second.find(f"properties/property[@name='shard.{field}']").set("value", wrong)
+    with pytest.raises(release_flow.FlowError, match=rf"shard\.{field}"):
+        flow.check_report_provenance([path], run_id, {lane: 1}, tested=tested)
+
+
 @pytest.mark.parametrize("omit_case", [None, "xfail"])
 def test_hosted_rel005_uses_the_candidate_manifest(tmp_path, monkeypatch, capsys, omit_case):
     workflow = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8"))

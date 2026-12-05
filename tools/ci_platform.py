@@ -476,24 +476,16 @@ def verify_reuse(
             raise ValueError(f"{xml_path}: candidate source_revision mismatch")
         expected_cell = f"{os_name}-py{version}"
         expected_attempt = merge_attempts.get(expected_cell)
-        if expected_attempt is None:
-            raise ValueError(f"{xml_path}: missing effective merge attempt for {expected_cell}")
-        expected_shard_props = {
-            "shard.commit": commit,
-            "shard.run_id": str(run_id),
-            "shard.attempt": expected_attempt,
-            "shard.cell": expected_cell,
-        }
-        for key, val in expected_shard_props.items():
-            if props.get(key) != val:
-                raise ValueError(f"{xml_path}: provenance mismatch for {key}: {props.get(key)!r} != {val!r}")
         cases = list(xml_root.iter("testcase"))
         if not cases:
             raise ValueError(f"{xml_path}: JUnit report contains no test cases")
         for case in cases:
             if case.find("failure") is not None or case.find("error") is not None:
                 raise ValueError(f"{xml_path}: testcase {_testcase_node_id(case)} failed or errored")
-        verify_required_cases(xml_root, root / release_ci.REQUIRED_CASES_REL)
+        verify_candidate_report(
+            xml_root, xml_path, tested=commit, run_id=run_id, attempt=expected_attempt,
+            cell=expected_cell, required_cases=root / release_ci.REQUIRED_CASES_REL,
+        )
     policy_path = root / release_evidence.RELEASE_POLICY_REL
     errors = release_evidence.candidate_ci_errors(junit_dir, commit, policy_path, repo_root=root)
     if errors:
@@ -644,12 +636,7 @@ def stamp_shard_junit(
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
     if not suites:
         raise ValueError(f"{junit_path}: no testsuite element")
-    bindings = {
-        "shard.commit": commit,
-        "shard.run_id": run_id,
-        "shard.attempt": attempt,
-        "shard.cell": cell,
-    }
+    bindings = _shard_bindings(commit, run_id, attempt, cell)
     for suite in suites:
         holder = suite.find("properties")
         if holder is None:
@@ -660,6 +647,15 @@ def stamp_shard_junit(
                 holder.remove(old)
             ET.SubElement(holder, "property", {"name": key, "value": value})
     tree.write(junit_path, encoding="utf-8", xml_declaration=True)
+
+
+def _shard_bindings(commit: str, run_id: str, attempt: str, cell: str) -> dict[str, str]:
+    return {
+        "shard.commit": commit,
+        "shard.run_id": run_id,
+        "shard.attempt": attempt,
+        "shard.cell": cell,
+    }
 
 
 def _suite_properties(root: ET.Element) -> dict[str, str]:
@@ -762,6 +758,35 @@ def verify_required_cases(report: ET.Element, manifest: Path = REQUIRED_RELEASE_
         raise ValueError(f"missing passing required release cases: {missing}")
 
 
+def verify_candidate_report(
+    report: ET.Element,
+    path: Path,
+    *,
+    tested: str,
+    run_id: int | str,
+    attempt: int | str | None,
+    cell: str,
+    required_cases: Path,
+) -> None:
+    """Check every suite against the expected merge and require the pinned release cases."""
+    if attempt is None:
+        raise ValueError(f"{path.name}: missing effective candidate merge for {cell}")
+    suites = list(report.iter("testsuite"))
+    if not suites:
+        raise ValueError(f"{path.name}: JUnit contains no testsuite element")
+    expected = _shard_bindings(tested, str(run_id), str(attempt), cell)
+    for suite in suites:
+        props = {prop.get("name"): prop.get("value") for prop in suite.findall("properties/property")}
+        for key, value in expected.items():
+            if props.get(key) != value:
+                raise ValueError(f"{path.name} report differs from its effective run, attempt or cell: "
+                                 f"{key} {props.get(key)!r} != {value!r}")
+    try:
+        verify_required_cases(report, required_cases)
+    except ValueError as exc:
+        raise ValueError(f"{path.name}: {exc}") from exc
+
+
 def verify_and_merge_shards(
     report_paths: Sequence[Path],
     expected_ids: Sequence[str],
@@ -783,12 +808,7 @@ def verify_and_merge_shards(
         if effective_attempts is not None and path.name not in effective_attempts:
             raise ValueError(f"{path}: missing effective attempt for {path.name}")
         expected_attempt = effective_attempts[path.name] if effective_attempts is not None else attempt
-        expected_props = {
-            "shard.commit": commit,
-            "shard.run_id": run_id,
-            "shard.attempt": expected_attempt,
-            "shard.cell": cell,
-        }
+        expected_props = _shard_bindings(commit, run_id, expected_attempt, cell)
         root = ET.parse(path).getroot()
         props = _suite_properties(root)
         for key, val in expected_props.items():

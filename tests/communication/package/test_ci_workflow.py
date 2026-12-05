@@ -1009,7 +1009,8 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
 
     def write_report(cell: str, *, include_candidate_rev: bool = True, run_id: str = "777",
-                     attempt: str = "2", shard_cell: str | None = None, failed: bool = False) -> None:
+                     attempt: str = "2", shard_cell: str | None = None, failed: bool = False,
+                     second_suite: bool = False) -> None:
         name = f"g2-rc-matrix-{cell}"
         path = tmp_path / f"junit-{name}" / f"{name}.xml"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1030,6 +1031,11 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
         if failed:
             ET.SubElement(tc, "failure", {"message": "boom"})
         add_required_release_cases(suite)
+        if second_suite:
+            extra = ET.SubElement(root, "testsuite")
+            extra_props = ET.fromstring(ET.tostring(props))
+            extra.append(extra_props)
+            ET.SubElement(extra_props, "property", {"name": "other", "value": "different"})
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
     # Partial (only 3.14, missing 3.15).
@@ -1045,6 +1051,14 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
     # Wrong attempt.
     write_report("windows-latest-py3.15", attempt="1")
     with pytest.raises(ValueError, match="attempt"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    write_report("windows-latest-py3.15", shard_cell="windows-latest-py3.14")
+    with pytest.raises(ValueError, match=r"shard\.cell"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    write_report("windows-latest-py3.15", second_suite=True)
+    with pytest.raises(ValueError, match="properties disagree across testsuites"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
     # Failing test.
