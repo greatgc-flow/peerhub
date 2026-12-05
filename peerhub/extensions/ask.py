@@ -100,10 +100,29 @@ def _request_record(conn: sqlite3.Connection, stream: str, author: str, key: str
                         (stream, author, key)).fetchone()
 
 
+def _cancel_record_id(conn: sqlite3.Connection, delivery: sqlite3.Row) -> str | None:
+    if (not delivery["acked"] or delivery["certainty"] != NOT_STARTED
+            or delivery["result_json"] is not None or delivery["result_digest"] is not None):
+        return None
+    rows = conn.execute("SELECT detail FROM bridge_evidence WHERE delivery_id=? AND stream_id=? AND peer_id=? "
+                        "AND kind='cancelled_before_invoke' ORDER BY seq DESC",
+                        (delivery["delivery_id"], delivery["stream_id"], delivery["peer_id"]))
+    with closing(rows):
+        for (detail,) in rows:
+            evidence = _evidence_detail(detail)
+            cancel_id = evidence.get("cancel_record_id")
+            if evidence.get("record_id") == delivery["record_id"] and isinstance(cancel_id, str) and cancel_id:
+                return cancel_id
+    return None
+
+
 def _settled_delivery(conn: sqlite3.Connection, stream: str, peer: str, record: str) -> sqlite3.Row | None:
-    return conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
-                        "AND acked=1 AND result_json IS NOT NULL ORDER BY attempt DESC LIMIT 1",
-                        (stream, peer, record)).fetchone()
+    rows = conn.execute("SELECT * FROM bridge_deliveries WHERE stream_id=? AND peer_id=? AND record_id=? "
+                        "AND acked=1 AND (result_json IS NOT NULL OR certainty=?) ORDER BY attempt DESC",
+                        (stream, peer, record, NOT_STARTED))
+    with closing(rows):
+        return next((delivery for delivery in rows
+                     if delivery["result_json"] is not None or _cancel_record_id(conn, delivery) is not None), None)
 
 
 def read_replay_counts(db: Path, requests: Iterable[tuple[str, str, str]]) -> dict[str, int] | None:
@@ -156,6 +175,13 @@ def _mark_reply_verification(result: dict[str, Any]) -> None:
 
 def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_id: str | None = None,
                           kind: str | None = None) -> dict[str, Any]:
+    if delivery["result_json"] is None and (cancel_id := _cancel_record_id(conn, delivery)) is not None:
+        result = asdict(CycleResult("cancelled", delivery["record_id"], delivery["delivery_id"], NOT_STARTED,
+                                    session_generation=delivery["session_generation"], detail={"cancel_record_id": cancel_id}))
+        result.update(reason="cancelled_before_invoke", response=None)
+        result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
+        _set_ask_error(result)
+        return result
     stored = json.loads(delivery["result_json"])
     refused = stored.get("task_outcome") == "NOT_EXECUTED"
     incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
@@ -207,7 +233,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
 
 def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: str,
                         task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None) -> dict[str, Any] | None:
-    """Recover a committed batch reply after the worker died before sending its receipt."""
+    """Recover a committed batch disposition after the worker died before sending its receipt."""
     with closing(open_ask_snapshot(db)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")
@@ -230,7 +256,9 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
             return None
         registered = conn.execute("SELECT adapter_ref FROM peers WHERE peer_id=?", (peer,)).fetchone()
         result = _read_delivery_result(conn, settled, peer, peer_kind(registered[0] if registered else None, peer))
-        if settled["certainty"] != "TERMINAL" and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started"):
+        if (settled["certainty"] != "TERMINAL"
+                and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started")
+                and (result["status"], result.get("reason")) != ("cancelled", "cancelled_before_invoke")):
             return None
         return {**result, "requested_record_id": row["record_id"], "stream_id": stream, "request_id": request, "peer_id": peer}
 
@@ -959,13 +987,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             return failure
         finish_storage_admission()
         ev = bridge.execution_evidence(rec.record_id, peer_id)
-        # A closure may have committed between the read-only idempotency check and acquiring this claim.
-        if any(BridgeLedger.operator_closed(d) for d in ev["deliveries"]):
-            with closing(open_ask_snapshot(db)) as conn:
+        # Cancellation or closure can commit between the read-only replay check and acquiring this claim.
+        operator_closed = any(BridgeLedger.operator_closed(d) for d in ev["deliveries"])
+        if operator_closed or any(d["acked"] and d["certainty"] == NOT_STARTED and d["result_json"] is None
+                                  for d in ev["deliveries"]):
+            with read_snapshot(db) as conn:
                 closed = _settled_delivery(conn, sid, peer_id, rec.record_id)
-                assert closed is not None
-                return {**_read_delivery_result(conn, closed, peer_id, kind), "request_id": rid, "stream_id": sid,
-                        "peer_id": peer_id, "requested_record_id": rec.record_id, **lineage_receipt}
+                assert closed is not None or not operator_closed
+                if closed is not None:
+                    disposition = _read_delivery_result(conn, closed, peer_id, kind)
+                    if operator_closed or disposition["status"] == "cancelled":
+                        return {**disposition, "request_id": rid, "stream_id": sid, "peer_id": peer_id,
+                                "requested_record_id": rec.record_id, **lineage_receipt}
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
                         and bridge.delivery_details(d["delivery_id"]).get("task_outcome") == "NOT_EXECUTED"), None)
