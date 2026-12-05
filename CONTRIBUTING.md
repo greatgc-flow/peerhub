@@ -127,16 +127,9 @@ Before a pull request, check [what to update together](docs/co-change.md); `test
 
 ## Reporting issues and requesting features
 
-Use the GitHub bug-report or feature-request templates when applicable. They
-collect the reproduction and environment details needed to work on an issue.
-Search for existing reports with `gh issue list -R greatgc-flow/peerhub --search KEYWORD`.
-Include `peerhub --version`, the OS, the exact command, the outcome or exit code,
-and any workaround. Remove secrets and replace shared-store paths, stream
-names, labels and prompt or reply text with neutral examples.
-Include lessons/feedback from using the docs or CLI: what was confusing, what
-you tried, and the wording or behavior that would have helped. See the
-[development/operation closed loop](docs/m1_spec/USAGE_GUIDE.md#developmentoperation-closed-loop).
-When filing or triaging an issue that alters a safety or caution fact (peer write boundaries, retry/uncertain handling, store/upgrade hazards, cost side effects, secrets), apply the `guide-impact` label (color `#d93f0b`, "Alters safety or caution facts that must be reflected in peerhub guide and docs") to track required updates to `peerhub guide` and documentation.
+Use the [reporting procedure](docs/feedback-loop.md#reporting-issues-and-experiences)
+for bug reports, feature requests and experience reports. See
+[SECURITY.md](SECURITY.md) for security vulnerabilities.
 
 ## Decisions and lessons
 
@@ -157,13 +150,8 @@ When filing or triaging an issue that alters a safety or caution fact (peer writ
 
 ### Experience feedback loop
 
-Experience from AIs using PeerHub comes back into the shipped guidance (#518):
-
-1. **Report.** An AI or a person files an [experience report](.github/ISSUE_TEMPLATE/experience_report.md) with the version, what happened, what worked and any measurement. A bug report is for a defect.
-2. **Triage.** Keep reports that carry evidence and apply beyond one project. Strip project names, paths and prompts.
-3. **Fold in.** Add or change a lesson in `peerhub/config_data/lessons.toml` with the report's issue number and `updated = "<next release>"`, then regenerate `docs/lessons.md`. A practice that spans several lessons goes to [the collaboration playbook](docs/collaboration.md). A safety fact also updates `peerhub guide`, within its byte budget. Follow [what to update together](docs/co-change.md).
-4. **Ship.** The release notes name the lessons that changed.
-5. **Catch up.** After an upgrade, an AI runs `peerhub explain lessons --since <old version>` and reads only those lessons, then files new reports from what it finds.
+The [feedback loop](docs/feedback-loop.md#the-loop) covers triage, lesson
+updates, release notes and catching up after upgrades.
 
 ## Rules from incidents
 

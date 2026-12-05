@@ -1,5 +1,7 @@
 # Feedback loop review — 2026-12-03
 
+This record preserves the December 3 review. See the [feedback guide](../../feedback-loop.md)
+for the current procedure.
 The loop has five stages. Verification after adoption closes the final stage:
 check a comparable later decision to see whether the change reached the next
 caller and prevented a repeat.

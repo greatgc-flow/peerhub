@@ -10,5 +10,6 @@ You edit and test in your own worktree. The lead stages, commits, merges and upd
   change in your report. Do not rewrite a test pinned there unless the task changes that requirement, and list any
   pinned test you edited.
 - Record user-facing changes in one new `changelog.d/<short-slug>.md` file per PR, using `- ` bullet lines.
-- If the brief asks for a sync first, answer only the SYNC block (docs/collaboration.md#sync-before-work) and wait.
-- Report: files changed, tests run with results, tests NOT RUN and why, pinned tests edited, open questions.
+- Follow the [sync procedure](../collaboration.md#sync-before-work) when the brief requests it.
+- Follow [peer output](../collaboration.md#peer-output) for the handoff. Include files changed,
+  test results, tests NOT RUN and why, pinned tests edited, and open questions.

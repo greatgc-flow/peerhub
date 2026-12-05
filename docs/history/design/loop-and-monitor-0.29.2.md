@@ -33,7 +33,7 @@ A1. `peerhub guide` (cap 1,600 bytes, unchanged):
 - `Batch:` keeps the load and quota facts and drops the manifest-first example (a manifest only for different prompts or
   repository access).
 - One line: "Results: profile stats OK% counts usable replies; mark only a reply you did not use (receipt `mark if unusable:`)."
-- Make room by trimming the `Models:` model list. See the [current top-tier guidance](../batch.md#choosing-profiles-and-concurrency-manual).
+- Make room by trimming the `Models:` model list. See the [current top-tier guidance](../../batch.md#choosing-profiles-and-concurrency-manual).
 
 A2. A currency test: every `peerhub ...` command shown in `guide` must parse with the current CLI parser (no unknown
 subcommand or option). This catches the next drift mechanically, at no runtime cost.
@@ -152,7 +152,7 @@ B7. `peerhub diag --plan` (the AI view) gains one bounded line after the load li
 profile with asks in the window; at most the profiles that fit about 200 bytes, most used first). It lets the
 orchestrating AI pick the seat with the best cost per usable reply without reading `profile stats`.
 
-The view restructure for frequent monitor changes is designed separately: [monitor view structure (0.30.0)](monitor-view-structure-0.30.md).
+The view restructure for frequent monitor changes is designed separately: [monitor view structure (0.30.0)](../../design/monitor-view-structure-0.30.md).
 
 Progress (resume here after a session break):
 
