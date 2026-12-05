@@ -13,18 +13,18 @@ from peerhub.extensions.runtime_contract import unique_json_object
 
 MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
-_CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
-                            "collab_tool_call", "dynamic_tool_call"})
+CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
+                           "collab_tool_call", "dynamic_tool_call"})
 _CX_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
-MAX_CLASSIFIED_EVENT_BYTES = 8 * 1024 * 1024  # a longer discarded cx record stays an unclassified gap
+MAX_CLASSIFIED_EVENT_BYTES = 8 * 1024 * 1024  # a longer discarded record stays an unclassified gap
 
 
 class _Pairs(list[tuple[str, Any]]):
     """A JSON object with every key reading kept in order."""
 
 
-def _cx_tool_event(line: bytes) -> dict[str, Any] | None:
-    """Name the tool item event a whole cx record holds, or None when any reading could hide a reply (#642)."""
+def _tool_event(line: bytes, tool_items: frozenset[str]) -> dict[str, Any] | None:
+    """Name the tool item event a whole record holds, or None when any reading could hide a reply (#642)."""
     try:
         top: object = json.loads(line.decode("utf-8"), object_pairs_hook=_Pairs)
     except (ValueError, RecursionError):
@@ -35,7 +35,7 @@ def _cx_tool_event(line: bytes) -> dict[str, Any] | None:
     event, item = fields["type"], fields["item"]
     kinds = [value for key, value in item if key == "type"] if isinstance(item, _Pairs) else []
     if not (isinstance(event, str) and event in _CX_ITEM_EVENTS and kinds
-            and all(isinstance(kind, str) and kind in _CX_TOOL_ITEMS for kind in kinds)
+            and all(isinstance(kind, str) and kind in tool_items for kind in kinds)
             and not any(key in ("thread_id", "turn_id") for key, _ in cast(_Pairs, item))):
         return None
     return {"type": event, "item": {"type": kinds[0]}}
@@ -57,8 +57,9 @@ class IncrementalEventParser:
         self.pending = bytearray()
         self.line_oversized = False
         self.oversized_count = 0
-        self._cx_discarded: bytearray | None = None
-        self._cx_unclassified_oversized = 0
+        self._tool_items = spec.tool_item_types if spec is not None else frozenset[str]()
+        self._discarded: bytearray | None = None
+        self._classified_oversized = 0  # discarded records that name only a tool item
         self.truncated = False
         self.parser_failed = False
         self._answer_gap = False
@@ -203,33 +204,33 @@ class IncrementalEventParser:
 
     def _begin_oversized(self, part: bytes) -> None:
         self.oversized_count += 1
-        if self.kind == "cx":  # decide at the end of the record whether it names only a tool item
-            self._cx_discarded = bytearray(self.pending)
+        if self._tool_items:  # decide at the end of the record whether it names only a tool item
+            self._discarded = bytearray(self.pending)
             self.pending.clear()
             self._keep_discarded(part)
         else:
             self._note_oversized()
 
     def _keep_discarded(self, part: bytes) -> None:
-        held = self._cx_discarded
+        held = self._discarded
         if held is not None and len(held) + len(part) <= MAX_CLASSIFIED_EVENT_BYTES:
             held.extend(part)
         else:
-            self._cx_discarded = None
+            self._discarded = None
 
     def _end_oversized(self, part: bytes) -> None:
-        if self.kind == "cx":
+        if self._tool_items:
             self._keep_discarded(part)
-            held, self._cx_discarded = self._cx_discarded, None
-            tool = _cx_tool_event(bytes(held)) if held is not None else None
+            held, self._discarded = self._discarded, None
+            tool = _tool_event(bytes(held), self._tool_items) if held is not None else None
             if tool is None:
                 self._note_oversized()
             else:
+                self._classified_oversized += 1
                 self._handle_event(tool)
 
     def _note_oversized(self) -> None:
         if self.kind == "cx":
-            self._cx_unclassified_oversized += 1
             # An intact suffix can recover diagnostic text, but cannot repair a gap
             # in the selected multi-fragment answer.
             self._answer_gap = True
@@ -340,7 +341,7 @@ class IncrementalEventParser:
                 part = chunk[start:]
                 start = n
                 if self.line_oversized:
-                    if self.kind == "cx":
+                    if self._tool_items:
                         self._keep_discarded(part)
                     continue
                 if len(self.pending) + len(part) > MAX_EVENT_BYTES:
@@ -363,8 +364,8 @@ class IncrementalEventParser:
             return
         if self.line_oversized:
             self.pending.clear()
-            if self.kind == "cx":  # an unterminated record stays unclassified
-                self._cx_discarded = None
+            if self._tool_items:  # an unterminated record stays unclassified
+                self._discarded = None
                 self._note_oversized()
             return
         if self.pending:
@@ -387,7 +388,8 @@ class IncrementalEventParser:
         try:
             v: object = json.loads(line, object_pairs_hook=unique_json_object)
         except ValueError as exc:
-            if self.kind == "cx" and getattr(exc, "msg", None) == "duplicate_json_key" and (tool := _cx_tool_event(line_bytes)):
+            if (self._tool_items and getattr(exc, "msg", None) == "duplicate_json_key"
+                    and (tool := _tool_event(line_bytes, self._tool_items))):
                 self._handle_event(tool)
                 return
             self.refusal_evidence_incomplete = True
@@ -516,7 +518,7 @@ class IncrementalEventParser:
                 elif item_type not in ("agent_message", "reasoning", "error"):
                     # Unknown future items cannot establish absence of execution.
                     self.has_tool_calls = True
-                    if item_type not in _CX_TOOL_ITEMS:
+                    if item_type not in CX_TOOL_ITEMS:
                         self._answer_gap = True
                 elif item_type == "agent_message":
                     self._cx_reply_item(cast(dict[str, Any], item), ev_type == "item.completed")
@@ -668,9 +670,7 @@ class IncrementalEventParser:
     def _oversized_blocks_metadata(self) -> bool:
         if self.kind == "cc":
             return self._cc_oversized_unresolved
-        if self.kind == "cx":  # a classified tool record carries no session or usage field
-            return self._cx_unclassified_oversized > 0
-        return self.oversized_count > 0
+        return self.oversized_count > self._classified_oversized  # a tool record carries no session or usage field
 
     def parse_usage(self) -> dict[str, int] | None:
         if self.parser_failed or self._oversized_blocks_metadata() or self.turn_attribution_lost:

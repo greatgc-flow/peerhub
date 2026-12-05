@@ -1519,8 +1519,13 @@ def test_cx_tool_record_over_classification_cap_is_a_gap(chunk_size, monkeypatch
     _check_cx_gap(chunk_size, _cx_item(_CX_TOOL + "," + _CX_PAD.replace("aggregated", "more")), True)
 
 
-def _check_cx_gap(chunk_size: int, gap: str, loss: bool) -> None:
-    parser = IncrementalEventParser("cx")
+def test_cx_tool_record_without_spec_fact_is_a_gap():
+    _check_cx_gap(1_000_000, _cx_item(_CX_TOOL), True, spec=False)
+
+
+def _check_cx_gap(chunk_size: int, gap: str, loss: bool, *, spec: bool = True) -> None:
+    from peerhub.extensions.adapters.registry import CX_SPEC
+    parser = IncrementalEventParser("cx", spec=CX_SPEC if spec else None)
     data = ('{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n'
             '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"first"}}\n'
             + gap + '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"last"}}\n'

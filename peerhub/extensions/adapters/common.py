@@ -136,6 +136,7 @@ class ProviderSpec:
     option_turn_env: Mapping[str, Mapping[str, str]] = {}
     ping_option_names: frozenset[str] = frozenset()
     nonpersistent_option: str | None = None
+    tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     add_dir_needs_write = False
 
     def launch_prefix(self, workspace: str | Path | None = None, *, options: frozenset[str] | None = None) -> list[str]:
