@@ -76,3 +76,26 @@ rest that day) agreed:
   hidden counts and the width and height limits.
 - **Order**: build the shared renderer inside the 0.30 restructure with today's output pinned by the goldens; switch the
   default to the adaptive view in a separate change, so the routing experience is reviewed on its own.
+
+## 7. Pending efficiency work
+
+Carry the shipped context meter and `monitor inspect-efficiency` through the
+shared renderer. Keep stable alert IDs and open-by-ID, one refresh hint and
+the current LEFT examples. Preserve the default JSON schema 2.0 and its
+existing `all` membership. Review an opt-in efficiency JSON surface with
+the #557 schema work.
+
+Keep the receipt sample time, session last-seen time, binding model and
+last-used model distinct. Compare recorded resumes with the effective
+workspace resume limit when both are known. Per-ask token cost requires
+a known fresh baseline or a supported cumulative delta on a resumed call.
+Keep unknown evidence visible. Codex per-call context still depends on #524.
+
+The renderer and schema work also track duplicate pool tables, ag family
+nesting, compact RECENT input and failure links, anonymous CONTEXT summaries,
+model labels and JSON size. The owner scoped efficiency work to occupancy,
+growth, turns, per-ask usage and their quota impact. Any future attribution
+depends on explicit task adjudication linked to its attempts. Unresolved
+shared costs stay unallocated. Price and TTL forecasts, remaining-call
+estimates, strategy advice and the harness aggregate feed remain deferred.
+See the [December 5 owner decisions](../history/design/monitor-efficiency-2026-12-03.md#owner-decisions-2026-12-05).

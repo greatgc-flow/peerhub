@@ -724,6 +724,15 @@ def test_light_pr_checks_freeze_and_exact_head(monkeypatch):
         assert "github.event.pull_request.head.sha" in ref_expr
         assert "github.sha" in ref_expr
 
+    oracle_steps = wf["jobs"]["pytest-oracle-compat"]["steps"]
+    guard = next(step for step in oracle_steps
+                 if "tests/tools/test_release_version_guard.py" in step.get("run", ""))
+    assert guard["if"] == "needs.plan.outputs.release_pr_light == 'true'"
+    assert guard.get("continue-on-error", False) is False
+    assert "tools.ci_local test -- python -u -m pytest" in guard["run"]
+    oracle = next(step for step in oracle_steps if "test_rel005_oracle.py" in step.get("run", ""))
+    assert oracle_steps.index(guard) < oracle_steps.index(oracle)
+
     base_sha = "1" * 40
     head_sha = "2" * 40
     freeze = json.dumps({
@@ -1009,7 +1018,8 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
 
     def write_report(cell: str, *, include_candidate_rev: bool = True, run_id: str = "777",
-                     attempt: str = "2", shard_cell: str | None = None, failed: bool = False) -> None:
+                     attempt: str = "2", shard_cell: str | None = None, failed: bool = False,
+                     second_suite: bool = False) -> None:
         name = f"g2-rc-matrix-{cell}"
         path = tmp_path / f"junit-{name}" / f"{name}.xml"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1030,6 +1040,11 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
         if failed:
             ET.SubElement(tc, "failure", {"message": "boom"})
         add_required_release_cases(suite)
+        if second_suite:
+            extra = ET.SubElement(root, "testsuite")
+            extra_props = ET.fromstring(ET.tostring(props))
+            extra.append(extra_props)
+            ET.SubElement(extra_props, "property", {"name": "other", "value": "different"})
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
     # Partial (only 3.14, missing 3.15).
@@ -1045,6 +1060,14 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
     # Wrong attempt.
     write_report("windows-latest-py3.15", attempt="1")
     with pytest.raises(ValueError, match="attempt"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    write_report("windows-latest-py3.15", shard_cell="windows-latest-py3.14")
+    with pytest.raises(ValueError, match=r"shard\.cell"):
+        ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
+
+    write_report("windows-latest-py3.15", second_suite=True)
+    with pytest.raises(ValueError, match="properties disagree across testsuites"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
     # Failing test.

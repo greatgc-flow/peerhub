@@ -12,7 +12,7 @@ the lane contracts (lines 95-132) as amended in "Design corrections". Issues: #5
 |---|---|---|
 | 0.30.5 (Tier 3) | Lanes A-D (release path, #562); #561 items 1-5 and 7 and the `test_rel_ci_dag` temp flake; #564 items 1-5 and the tracked-only checklist scan | ordinary PR; post-merge candidate with legacy parity; staged receipt and hosted dry run before the flip |
 | 0.30.6 (Tier 1 data) | Lane G: cc expectation 2.1.334 -> 2.1.335, defaults revision, the eight 2026-12-03 PONG records | first production use of the fast path |
-| Deferred | #563 orphaned-ask deadline: its own runtime release, design round first | - |
+| 0.30.5 (shipped) | #563 orphaned-ask deadline. See [current timeout policy](../config-hierarchy.md#ask-timeouts). | [Release notes](../../CHANGELOG.md#0305---2026-12-03) |
 | Deferred | #561 item 6 (noncooperating manual editor race): known limit, noted by lane E | - |
 | Deferred | #551 stage 2 and the effort grid: after 0.30.6, with quota | - |
 | Deferred | Removal of the legacy `full-matrix` job: the first cut after 0.30.5 that touches `ci.yml` | - |

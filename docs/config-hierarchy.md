@@ -83,6 +83,23 @@ Batch preserves the resolved values and their sources between parent and child
 through the internal, scoped `PEERHUB_BATCH_TIMEOUT_POLICY` environment value.
 The worker consumes it at entry, and provider environments omit it.
 
+The total deadline of a launched native CLI ask (including `ca`) is
+saved with the launch reservation and survives caller exit (#563).
+The detached reaper or a later repair can enforce the deadline after
+verifying the workspace generation, claim and recorded process tree.
+On Windows the launch gate assigns the provider to a private Job Object.
+An enclosing job that denies breakaway can still control the reaper's
+lifetime. On POSIX the provider runs in its own session, which must be
+verified before signalling. An unverifiable tree keeps its claim.
+
+The deadline decision is recorded before signalling. Claim expiry follows
+verified cleanup. A recorded deadline decision followed by confirmed cleanup
+produces a total `runtime_timeout`. The evidence marks signal attribution
+unknown if signalling could not be confirmed. Exit evidence without a
+deadline decision produces `processes_dead`.
+The ask remains uncertain and its stream offset stays held. See the
+[interrupted ask procedure](monitor.md#recover-an-interrupted-ask).
+
 ### Dispatch exclusions
 
 The owner can exclude built-in adapter kinds with this setting in `models.toml`. Replace the placeholder with

@@ -1,5 +1,7 @@
 # Quota observation and view consistency
 
+> Historical decision. The [diagnostics reference](../../commands.md#diagnostics-and-observation) describes current quota and action fields.
+
 Provider pollers normalize usage to a remaining fraction. The observation
 store keeps that fraction at full precision. Observation JSON exposes the
 stored fraction, and `diag --plan --json` converts it to percentage points.
@@ -19,4 +21,4 @@ Validate fractional, tiny positive and zero reserves through refresh text,
 SQLite, plan JSON and Monitor. Check the scoped parent cap, stale readings and
 reset expiry with provider-free tests. When changing layout, compare compact
 and expanded output in rich and plain views at narrow and wide widths.
-See the [requirements and pinning tests](../requirements.md).
+See the [requirements and pinning tests](../../requirements.md).

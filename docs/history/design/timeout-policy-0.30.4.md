@@ -1,5 +1,7 @@
 # Timeout policy and downstream streams for 0.30.4
 
+> Historical design and implementation record. See [ask timeout policy](../../config-hierarchy.md#ask-timeouts) and [interrupted ask recovery](../../monitor.md#recover-an-interrupted-ask) for current operations.
+
 #536 from 0.30.3 (`d05ee2d6`). PeerHub reports facts. The caller decides.
 
 ## Current inventory
