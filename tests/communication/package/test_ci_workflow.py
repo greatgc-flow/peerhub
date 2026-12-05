@@ -729,7 +729,7 @@ def test_light_pr_checks_freeze_and_exact_head(monkeypatch):
                  if "tests/tools/test_release_version_guard.py" in step.get("run", ""))
     assert guard["if"] == "needs.plan.outputs.release_pr_light == 'true'"
     assert guard.get("continue-on-error", False) is False
-    assert "python -m pytest" in guard["run"]
+    assert "tools.ci_local test -- python -u -m pytest" in guard["run"]
     oracle = next(step for step in oracle_steps if "test_rel005_oracle.py" in step.get("run", ""))
     assert oracle_steps.index(guard) < oracle_steps.index(oracle)
 
