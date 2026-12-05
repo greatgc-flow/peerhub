@@ -1,6 +1,7 @@
 """Incremental provider event parsing for bounded stdout capture."""
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from hashlib import sha256
@@ -16,46 +17,165 @@ MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
 _CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
                             "collab_tool_call", "dynamic_tool_call"})
-_CX_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
-_HEAD_BYTES = 512
-# cx serializes an item event's type and item type before its payload. A discarded or key-repeating
-# event that names a tool item cannot hide an answer fragment, so it is a classified gap (#642).
-_CX_TOOL_HEAD = re.compile(rb'\s*\{"type":"(item\.(?:started|updated|completed))","item":\{(?:"id":"[^"\\]{0,256}",)?'
-                           rb'"type":"([a-z_]{1,64})"[,}]')
+_CX_ITEM_EVENTS = (b"item.started", b"item.updated", b"item.completed")
+_STRING_STOP = re.compile(rb'["\\]')
+_SCALAR = re.compile(rb"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null")
+_SCALAR_BYTES = frozenset(b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.+-")
+_SCAN_CAP = 64  # longest key or selector the scan keeps
+_SCAN_DEPTH = 64
+_BAD = b"\x00"  # a selector reading that is not plain text
 
 
-def _cx_tool_head(head: bytes) -> dict[str, Any] | None:
-    match = _CX_TOOL_HEAD.match(head)
-    item_type = match.group(2).decode() if match else None
-    return {"type": match.group(1).decode(), "item": {"type": item_type}} if match and item_type in _CX_TOOL_ITEMS else None
+class _CxLineScan:
+    """Read the keys of one cx record that the parser cannot keep, without keeping its body (#642).
 
+    A record qualifies as a tool item event only if it is one valid UTF-8 JSON object, and every top-level
+    and item-level reading agrees. That means type and item only at the top, no scope field in the item,
+    and plain unescaped keys and selectors. Anything else stays an unclassified gap.
+    """
 
-class _Pairs(list[tuple[str, Any]]):
-    """A JSON object with every key reading kept in order."""
+    def __init__(self) -> None:
+        self.ok, self.done, self.started = True, False, False
+        self.frames: list[list[Any]] = []  # [is_object, role, state, key]
+        self.in_string = self.escape = self.escaped = self.is_key = False
+        self.capture: str | None = None
+        self.buf, self.scalar = bytearray(), bytearray()
+        self.keys: dict[str, list[bytes | None]] = {"top": [], "item": []}
+        self.types: dict[str, list[bytes]] = {"top": [], "item": []}
+        self.items: list[bool] = []
+        self.utf8 = codecs.getincrementaldecoder("utf-8")()
 
+    def feed(self, data: bytes) -> None:
+        try:
+            self.utf8.decode(data)
+        except UnicodeDecodeError:
+            self.ok = False
+        i, n = 0, len(data)
+        while i < n and self.ok:
+            if self.in_string:
+                if self.escape:
+                    self.escape, i = False, i + 1
+                    continue
+                match = _STRING_STOP.search(data, i)
+                j = match.start() if match else n
+                if self.capture is not None and len(self.buf) <= _SCAN_CAP:
+                    self.buf += data[i:min(j, i + _SCAN_CAP + 1)]
+                if match is None:
+                    break
+                if data[j] == 0x5C:
+                    self.escaped = self.escape = True
+                else:
+                    self.in_string = False
+                    self._end_string()
+                i = j + 1
+                continue
+            byte = data[i]
+            i += 1
+            if byte in _SCALAR_BYTES:
+                if not self.scalar:
+                    self._begin_value(b"0")
+                self.scalar.append(byte)
+                self.ok = self.ok and len(self.scalar) <= _SCAN_CAP
+                continue
+            if self.scalar:
+                self._end_scalar()
+            if byte in b" \t\r\n" or not self.ok:
+                continue
+            self._structural(byte)
 
-def _readings(pairs: _Pairs, key: str) -> list[Any]:
-    return [value for name, value in pairs if name == key]
+    def _structural(self, byte: int) -> None:
+        frame = self.frames[-1] if self.frames else None
+        if byte == 0x22:  # a key or a string value starts
+            if frame is not None and frame[0] and frame[2] in ("open", "key"):
+                frame[2], self.is_key = "colon", True
+                self.capture = frame[1]
+            else:
+                self._begin_value(b'"')
+                self.is_key = False
+            self.in_string, self.escaped = True, False
+            self.buf.clear()
+        elif byte in b"{[":
+            self._begin_value(bytes([byte]))
+            role = "top" if frame is None else "item" if frame[1] == "top" and frame[3] == b"item" and byte == 0x7B else None
+            if role == "item":
+                self.items[-1] = True
+            self.frames.append([byte == 0x7B, role, "open", None])
+            self.ok = self.ok and len(self.frames) <= _SCAN_DEPTH
+        elif byte in b"}]" and frame is not None and frame[0] == (byte == 0x7D) and frame[2] in ("open", "next"):
+            self.frames.pop()
+            self._value_done()
+        elif byte == 0x3A and frame is not None and frame[2] == "colon":
+            frame[2] = "value"
+        elif byte == 0x2C and frame is not None and frame[2] == "next":
+            frame[2] = "key" if frame[0] else "value"
+        else:
+            self.ok = False
 
+    def _begin_value(self, kind: bytes) -> None:
+        frame = self.frames[-1] if self.frames else None
+        self.capture = None
+        if frame is None:  # the record is exactly one object
+            self.ok = self.ok and not self.started and kind == b"{"
+            self.started = True
+            return
+        if frame[2] not in (("value",) if frame[0] else ("open", "value")):
+            self.ok = False
+            return
+        role, key = frame[1], frame[3]
+        if role is not None and key == b"type":
+            if kind == b'"':
+                self.capture = role
+            else:
+                self.types[role].append(_BAD)
+        if role == "top" and key == b"item":
+            self.items.append(False)  # replaced when the value is an object
 
-def _cx_tool_event(line: str) -> dict[str, Any] | None:
-    """Classify a key-repeating line only when every reading names the same tool item event."""
-    try:
-        top: object = json.loads(line, object_pairs_hook=_Pairs)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(top, _Pairs) or {name for name, _ in top} != {"type", "item"}:
-        return None
-    events, items = _readings(top, "type"), _readings(top, "item")
-    if len(items) != 1 or not isinstance(item := items[0], _Pairs) or {name for name, _ in item} & {"thread_id", "turn_id"}:
-        return None
-    kinds = _readings(item, "type")
-    event, kind = events[0], kinds[0] if kinds else None
-    if any(value != event for value in events) or any(value != kind for value in kinds):
-        return None
-    if not (isinstance(event, str) and event in _CX_ITEM_EVENTS and isinstance(kind, str) and kind in _CX_TOOL_ITEMS):
-        return None
-    return {"type": event, "item": {"type": kind}}
+    def _end_string(self) -> None:
+        frame, text = self.frames[-1], bytes(self.buf)
+        plain = not self.escaped and len(text) <= _SCAN_CAP
+        if self.is_key:
+            frame[3] = text if plain else None
+            if frame[1] is not None:
+                self.ok = self.ok and not self.escaped
+                self.keys[frame[1]].append(frame[3])
+        elif self.capture is not None:
+            self.types[self.capture].append(text if plain else _BAD)
+        self.capture = None
+        if not self.is_key:
+            self._value_done()
+
+    def _end_scalar(self) -> None:
+        self.ok = self.ok and _SCALAR.fullmatch(self.scalar) is not None
+        self.scalar.clear()
+        self._value_done()
+
+    def _value_done(self) -> None:
+        if not self.frames:
+            self.done = True
+            return
+        self.frames[-1][2] = "next"
+
+    def event(self) -> dict[str, Any] | None:
+        """Return the tool item event the whole record names, or None when any reading is ambiguous."""
+        if self.scalar:
+            self._end_scalar()
+        try:
+            self.utf8.decode(b"", final=True)
+        except UnicodeDecodeError:
+            return None
+        if not (self.ok and self.done and not self.in_string and not self.frames):
+            return None
+        events, kinds = self.types["top"], self.types["item"]
+        if set(self.keys["top"]) != {b"type", b"item"} or self.items != [True]:
+            return None
+        if {b"thread_id", b"turn_id"} & set(self.keys["item"]) or not kinds:
+            return None
+        if any(value != events[0] for value in events) or any(value != kinds[0] for value in kinds):
+            return None
+        kind = kinds[0].decode("ascii", "replace")
+        if events[0] not in _CX_ITEM_EVENTS or kind not in _CX_TOOL_ITEMS:
+            return None
+        return {"type": events[0].decode(), "item": {"type": kind}}
 
 
 class IncrementalEventParser:
@@ -74,6 +194,8 @@ class IncrementalEventParser:
         self.pending = bytearray()
         self.line_oversized = False
         self.oversized_count = 0
+        self._cx_line_scan: _CxLineScan | None = None
+        self._cx_unclassified_oversized = 0
         self.truncated = False
         self.parser_failed = False
         self._answer_gap = False
@@ -216,17 +338,29 @@ class IncrementalEventParser:
             else:
                 self._cx_final_evicted = True
 
-    def _line_head(self, part: bytes) -> bytes:
-        head = bytes(self.pending[:_HEAD_BYTES])
-        return head + part[:_HEAD_BYTES - len(head)]
-
-    def _note_oversized(self, head: bytes = b"") -> None:
+    def _begin_oversized(self, part: bytes) -> None:
         self.oversized_count += 1
-        if self.kind == "cx" and (tool := _cx_tool_head(head)) is not None:
+        if self.kind == "cx":  # decide at the end of the record whether it names only a tool item
+            self._cx_line_scan = _CxLineScan()
+            self._cx_line_scan.feed(bytes(self.pending))
+            self._cx_line_scan.feed(part)
             self.pending.clear()
-            self._handle_event(tool)
-            return
+        else:
+            self._note_oversized()
+
+    def _end_oversized(self, part: bytes) -> None:
+        scan, self._cx_line_scan = self._cx_line_scan, None
+        if scan is not None:
+            scan.feed(part)
+            tool = scan.event()
+            if tool is None:
+                self._note_oversized()
+            else:
+                self._handle_event(tool)
+
+    def _note_oversized(self) -> None:
         if self.kind == "cx":
+            self._cx_unclassified_oversized += 1
             # An intact suffix can recover diagnostic text, but cannot repair a gap
             # in the selected multi-fragment answer.
             self._answer_gap = True
@@ -323,9 +457,11 @@ class IncrementalEventParser:
                 if self.line_oversized:
                     self.line_oversized = False
                     self.pending.clear()
+                    self._end_oversized(part)
                     continue
                 if len(self.pending) + len(part) > MAX_EVENT_BYTES:
-                    self._note_oversized(self._line_head(part))
+                    self._begin_oversized(part)
+                    self._end_oversized(b"")
                     continue
                 self.pending.extend(part)
                 line = bytes(self.pending)
@@ -335,10 +471,12 @@ class IncrementalEventParser:
                 part = chunk[start:]
                 start = n
                 if self.line_oversized:
+                    if self._cx_line_scan is not None:
+                        self._cx_line_scan.feed(part)
                     continue
                 if len(self.pending) + len(part) > MAX_EVENT_BYTES:
                     self.line_oversized = True
-                    self._note_oversized(self._line_head(part))
+                    self._begin_oversized(part)
                 else:
                     self.pending.extend(part)
 
@@ -356,6 +494,9 @@ class IncrementalEventParser:
             return
         if self.line_oversized:
             self.pending.clear()
+            if self._cx_line_scan is not None:  # an unterminated record stays unclassified
+                self._cx_line_scan = None
+                self._note_oversized()
             return
         if self.pending:
             line = bytes(self.pending)
@@ -377,9 +518,12 @@ class IncrementalEventParser:
         try:
             v: object = json.loads(line, object_pairs_hook=unique_json_object)
         except ValueError as exc:
-            if self.kind == "cx" and getattr(exc, "msg", None) == "duplicate_json_key" and (tool := _cx_tool_event(line)):
-                self._handle_event(tool)
-                return
+            if self.kind == "cx" and getattr(exc, "msg", None) == "duplicate_json_key":
+                scan = _CxLineScan()
+                scan.feed(line_bytes)
+                if (tool := scan.event()) is not None:
+                    self._handle_event(tool)
+                    return
             self.refusal_evidence_incomplete = True
             self._answer_gap = True
             return
@@ -658,6 +802,8 @@ class IncrementalEventParser:
     def _oversized_blocks_metadata(self) -> bool:
         if self.kind == "cc":
             return self._cc_oversized_unresolved
+        if self.kind == "cx":  # a classified tool record carries no session or usage field
+            return self._cx_unclassified_oversized > 0
         return self.oversized_count > 0
 
     def parse_usage(self) -> dict[str, int] | None:

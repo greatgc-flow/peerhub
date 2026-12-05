@@ -719,6 +719,8 @@ def run_ask(args: argparse.Namespace) -> int:
             result.update(response_output_cause="write_error", response_output_error=str(exc))
             cause = exc.strerror if isinstance(exc, OSError) else None
             notice(f"Cannot write response file {output}: {cause or type(exc).__name__}")
+    if text_output and facts["class"] == "response_output_failed":
+        print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
     if compact:
         hint = ("retry with the same request ID and a writable --response-out path"
                 if facts["class"] == "response_output_failed" and settled_response is not None

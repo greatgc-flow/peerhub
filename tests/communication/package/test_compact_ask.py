@@ -236,18 +236,44 @@ def test_success_without_requested_reply_is_output_failure(flags, monkeypatch, c
         assert "unattributed body" not in out and "out=" not in out
 
 
-@pytest.mark.parametrize("evidence,cause", [
-    ({"reply_complete": False, "reply_completeness_version": 4}, "reply_incomplete"),
-    ({}, "reply_unverified"),
-])
-def test_unproven_reply_names_its_cause(evidence, cause, tmp_path, monkeypatch, capsys):
-    """#642: a missing or unverified reply is distinguishable from a write error."""
+_CAUSE_RESULTS = {
+    "reply_unattributed": {"record_id": "earlier"},
+    "reply_incomplete": {"reply_complete": False},
+    "reply_unverified": {"reply_completeness_version": 3},
+    "reply_missing": {"response": None},
+    "write_error": {},
+}
+
+
+@pytest.mark.parametrize("mode", ["default", "verbose", "compact", "json", "final-only"])
+@pytest.mark.parametrize("cause", list(_CAUSE_RESULTS))
+def test_response_output_failure_names_its_cause(cause, mode, tmp_path, monkeypatch, capsys):
+    """#642: every output mode distinguishes a missing or unproven reply from a write error."""
     out = tmp_path / "reply.txt"
     stored = dict(status="delivered", certainty="TERMINAL", record_id="ask", requested_record_id="ask",
-                  response="peer reply", **evidence)
+                  response="peer reply", **COMPLETE)
+    stored.update(_CAUSE_RESULTS[cause])
     monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: stored.copy())
-    assert main(["--db", "unused.db", "ask", "cx", "brief", "--response-out", str(out)]) == 1
-    assert f"class=response_output_failed cause={cause} " in capsys.readouterr().out
+    file_out = mode in ("compact", "json") or cause == "write_error"
+    if file_out and mode in ("default", "verbose"):
+        mode = "compact"  # --response-out selects compact text output
+    flags = {"default": [], "verbose": ["--verbose"], "compact": [], "json": ["--json"], "final-only": ["--final-only"]}[mode]
+    flags += ["--response-out", str(out)] if file_out else []
+
+    def refused_replace(*args):
+        raise PermissionError("destination is locked")
+
+    monkeypatch.setattr(Path, "replace", refused_replace)
+    assert main(["--db", "unused.db", "ask", "cx", "brief", *flags]) == 1
+    captured = capsys.readouterr()
+    if mode == "json":
+        payload = json.loads(captured.out)
+        assert payload["class"] == "response_output_failed" and payload["cause"] == cause
+    elif mode == "final-only":
+        assert json.loads(captured.out)["response_output_cause"] == cause
+    else:
+        stream = captured.err if mode == "verbose" else captured.out
+        assert f"class=response_output_failed cause={cause}" in stream
     assert not out.exists()
 
 
