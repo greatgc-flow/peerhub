@@ -183,16 +183,32 @@ def test_require_on_main_rejects_missing_origin_main(release_repo: Path):
         release_ci.require_on_main(release_repo, candidate)
 
 
+@pytest.mark.parametrize("release_options", [[], ["--release-id", "42"]])
+def test_candidate_selection_cli_requires_explicit_shard_plan(monkeypatch, capsys, release_options):
+    def unexpected_selection(*args, **kwargs):
+        pytest.fail("Candidate selection ran without an explicit shard plan")
+
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    monkeypatch.setattr(sys, "argv", ["release_ci", "--repo", REPO, "--commit", SHA, *release_options])
+    monkeypatch.setattr(release_ci, "find_candidate_run", unexpected_selection)
+    monkeypatch.setattr(release_ci, "select_receipt_candidate", unexpected_selection)
+    with pytest.raises(SystemExit, match="^1$"):
+        release_ci.main()
+    assert "requires --shard-plan or --candidate-root" in capsys.readouterr().err
+
+
 def test_require_on_main_cli_checks_before_selecting_ci(monkeypatch, capsys):
     def reject(root: Path, head: str) -> None:
         assert root == Path.cwd()
         assert head == SHA
         raise ValueError("Candidate is outside first-parent main")
 
-    def unexpected_selection(*args):
+    def unexpected_selection(*args, **kwargs):
         pytest.fail("Candidate CI selection ran before the ancestry check")
 
-    monkeypatch.setattr(sys, "argv", ["release_ci", "--repo", REPO, "--commit", SHA, "--require-on-main"])
+    monkeypatch.setattr(sys, "argv", [
+        "release_ci", "--repo", REPO, "--commit", SHA, "--require-on-main", "--candidate-root", str(ROOT),
+    ])
     monkeypatch.setattr(release_ci, "require_on_main", reject, raising=False)
     monkeypatch.setattr(release_ci, "find_candidate_run", unexpected_selection)
     with pytest.raises(SystemExit) as exc:

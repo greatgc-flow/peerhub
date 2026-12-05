@@ -67,22 +67,15 @@ def make_dist(path, payload=b"wheel-bytes"):
     return path
 
 
-def test_source_version_readers_use_the_explicit_checkout(monkeypatch):
-    candidate = REPO / "candidate"
-    files = {
-        candidate / "peerhub/_version.py": "other = 0\r\n__version__ = '1.2.3'\r\nraise RuntimeError()\r\n",
-        REPO / "peerhub/_version.py": '__version__ = "1.2.4"\n',
-        candidate / "CHANGELOG.md": "## [Unreleased]\n\n## [1.2.3]\n\n## [1.2.2]\n",
-    }
-
-    def read_text(path, *, encoding):
-        assert encoding == "utf-8"
-        return files[path]
-
-    monkeypatch.setattr(Path, "read_text", read_text)
+def test_source_version_readers_use_the_explicit_checkout(tmp_path, monkeypatch):
+    candidate = tmp_path / "candidate"
+    version_file = candidate / ev.VERSION_FILE
+    version_file.parent.mkdir(parents=True)
+    version_file.write_text("other = 0\n__version__ = '1.2.3'\nraise RuntimeError()\n", encoding="utf-8")
+    (candidate / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [1.2.3]\n\n## [1.2.2]\n", encoding="utf-8")
     monkeypatch.setattr(pkg_env, "REPO", candidate)
     monkeypatch.setattr(lint_changelog, "get_git_tags", lambda _: set())
-    assert ev.source_version() == "1.2.4"
+    assert ev.source_version() == ev.source_version(REPO)
     assert ev.source_version(candidate) == pkg_env.source_version() == "1.2.3"
     assert lint_changelog.lint_changelog_tags(candidate) == ["1.2.2"]
 

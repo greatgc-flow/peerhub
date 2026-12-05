@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import ci_platform, release_ci
+from tools import ci_platform, ci_shard_plugin, release_ci
 
 pytestmark = [pytest.mark.package, pytest.mark.ci]
 ROOT = Path(__file__).resolve().parents[3]
@@ -109,6 +109,22 @@ def test_shard_plan_is_deterministic():
     # tie_b goes to shard 1 (load 2.0 < 5.0); new_case (default_weight) goes to shard 1 (load 4.0 < 5.0).
     assert first[0] == ["tests/a.py::test_heavy"]
     assert first[1] == ["tests/a.py::test_tie_a", "tests/b.py::test_tie_b", "tests/c.py::test_new_case"]
+
+
+def test_shard_count_respects_github_matrix_limit():
+    plan = {"shard_count": 128, "cells": [{"python": "3.14"}, {"python": "3.15"}]}
+    assert release_ci.shard_indices(plan) == range(1, 129)
+    with pytest.raises(ValueError, match="129 across 2 matrix cells exceeds GitHub's 256-job matrix limit"):
+        release_ci.shard_indices({**plan, "shard_count": 129})
+
+
+@pytest.mark.parametrize("count", [True, "8"])
+def test_shard_plugin_rejects_non_integer_plan_count(monkeypatch, request, count):
+    monkeypatch.setenv("PEERHUB_SHARD_INDEX", "1")
+    monkeypatch.setenv("PEERHUB_SHARD_PLAN", "plan.json")
+    monkeypatch.setattr(ci_shard_plugin, "load_shard_plan", lambda _: {"shard_count": count})
+    with pytest.raises(ValueError, match="invalid shard_count"):
+        ci_shard_plugin.pytest_collection_modifyitems(request.session, [])
 
 
 def test_candidate_job_selection_expands_each_shard_index():

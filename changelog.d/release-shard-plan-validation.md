@@ -1,0 +1,1 @@
+- Enforce GitHub's 256-job shard matrix limit and require an explicit candidate shard plan for release CI selection.
