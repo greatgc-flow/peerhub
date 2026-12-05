@@ -248,7 +248,31 @@ def test_guide_urls() -> None:
     assert monitor_links.guide_link_url({"PEERHUB_GUIDE_URL": "javascript:alert(1)"}, version="0.24.30") == f"{base}v0.24.30/docs/monitor.md"
 
 
-def test_the_released_version_builds_the_tag_url(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("installed_metadata", [True, False], ids=["installed", "checkout"])
+def test_guide_uses_repository_metadata(monkeypatch: pytest.MonkeyPatch, installed_metadata: bool) -> None:
+    from email.message import EmailMessage
+    from importlib import metadata
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    repository = "https://github.com/example/mirror" if installed_metadata else project["urls"]["Repository"]
+    headers = EmailMessage()
+    headers["Project-URL"] = "Homepage, https://example.test/"
+    headers["Project-URL"] = f"Repository, {repository}/"
+
+    def read_metadata(name: str) -> EmailMessage:
+        assert name == project["name"]
+        if not installed_metadata:
+            raise metadata.PackageNotFoundError(name)
+        return headers
+
+    monkeypatch.setattr(metadata, "metadata", read_metadata)
+    monkeypatch.setattr(monitor_links, "_repository_url", monitor_links._repository_url.__wrapped__)
+    assert monitor_links.guide_link_url({}, version="1.2.3") == f"{repository}/blob/v1.2.3/docs/monitor.md"
+    assert monitor_links.guide_text_url({}, version="1.2.3.dev0") == f"{repository}/blob/main/docs/monitor.md"
+
+
+def test_the_released_version_builds_the_tag_url() -> None:
     from peerhub._version import __version__
 
     expected = monitor_links.guide_link_url({}, version=__version__)

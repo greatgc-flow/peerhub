@@ -13,11 +13,9 @@ from peerhub.cli.monitor_compact import (
 from peerhub.cli.monitor_expanded import render_expanded_frame
 from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, as_dict, cell_width
 from peerhub.cli.monitor_links import (
-    GUIDE_MAIN_URL,
     GUIDE_TEXT,
     file_link_url,
     guide_link_url,
-    guide_released,
     guide_text_url,
     monitor_links_enabled,
     osc_link,
@@ -39,7 +37,7 @@ def render_grouped_frame(payload: dict[str, Any], *, view: str = "rich", color: 
     store = as_dict(payload.get("store_selection"))
     payload = {**with_retained_quota(display_retired_windows(payload)),
                "_guide_url": guide_url,
-               "_state_doc_url": (guide_released(None) or GUIDE_MAIN_URL) if enabled else None,
+               "_state_doc_url": guide_text_url({}) if enabled else None,
                "_db_url": file_link_url(store.get("path")) if enabled else None,
                "_profile_urls": payload.get("_profile_urls") if enabled else None,
                "_file_links": enabled and os.environ.get("PEERHUB_MONITOR_TEXT", "").strip().lower() != "off"}

@@ -129,6 +129,20 @@ def test_header_quota_state_links_to_its_documented_vocabulary(expand: bool) -> 
     assert f'id="{anchor}"' in MONITOR_DOC.read_text(encoding="utf-8")
 
 
+def test_human_monitor_uses_store_selection_default_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.cli import store_select
+
+    default = Path("workspace") / ".peerhub" / "test.db"
+    monkeypatch.setattr(store_select, "DEFAULT_DB_PATH", str(default))
+    monkeypatch.setattr(monitor, "_profile_fingerprints", lambda _: ())
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *_: [])
+    monkeypatch.setattr(monitor, "_monitor_exclusions", lambda _: "")
+    monkeypatch.setattr(monitor_view, "render_grouped_frame", lambda payload, **_: payload["_usable_rows"])
+    monkeypatch.setattr(monitor, "_usable_rows", str)
+    result = monitor._render_human_frame({}, view="plain", width=100, height=None, color=False, nearest_store="")
+    assert result == str(default.resolve())
+
+
 def test_every_pool_state_link_targets_an_anchor_in_the_monitor_doc() -> None:
     pool, state = "G-7D", "ok"
     display = frame(reading("ag", pool, .5, 0))

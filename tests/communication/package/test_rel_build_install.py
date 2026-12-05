@@ -83,6 +83,17 @@ def test_rel_002_fresh_environment_install_and_import_cli_smoke(installed, outsi
     assert bad.returncode != 0 and "ModuleNotFoundError" in bad.stderr
 
 
+def test_installed_monitor_guide_matches_wheel_repository_metadata(dist, installed, outside):
+    repository = pkg_env.pyproject()["project"]["urls"]["Repository"]
+    wmeta = pkg_env.wheel_text(dist.wheel, ".dist-info/METADATA")
+    assert f"Repository, {repository}" in _meta(wmeta, "Project-URL")
+    probe = installed.run(["-I", "-c", "from peerhub.cli.monitor_links import guide_text_url; "
+                           "print(guide_text_url({})); print(guide_text_url({}, version='1.2.3.dev0'))"], cwd=outside)
+    assert probe.returncode == 0, probe.stderr
+    assert probe.stdout.splitlines() == [f"{repository}/blob/v{pkg_env.source_version()}/docs/monitor.md",
+                                        f"{repository}/blob/main/docs/monitor.md"]
+
+
 def test_rel_002_installed_ask_emits_final_session_contract(installed, outside):
     script = textwrap.dedent("""
         import io, json, sys
