@@ -83,6 +83,8 @@ def test_source_version_readers_use_the_explicit_checkout(monkeypatch):
     '"""Example:\n__version__ = "1.2.3"\n"""\n',
     '__version__ = "1.2.3" + suffix\n',
     '__version__ = "1.2.3"\ninvalid(\n',
+    '__version__ = "1.2.3"\n__version__ = "1.2.4"\n',
+    'x = __version__ = "1.2.3"\n',
 ])
 def test_source_version_requires_a_literal_assignment(source):
     with pytest.raises(ValueError, match="cannot parse peerhub/_version.py"):
