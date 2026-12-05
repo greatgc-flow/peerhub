@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -10,14 +10,13 @@ from typing import Any, cast
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
-from peerhub.cli.monitor_activity_view import compact_activity
+from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, decorate_verdict, verdict_line
 from peerhub.cli.monitor_format import ordered_pools, pool_gap, pool_heading
 from peerhub.cli.monitor_layout import (
     FILE_HYPERLINK,
     FRAME_TRAILING_ROWS,
     RICH_GLYPHS,
-    RICH_SGR,
     as_dict,
     ascii_text,
     cell_width,
@@ -30,10 +29,9 @@ from peerhub.cli.monitor_layout import (
     fit_text,
     heading_rule,
     overflow,
-    paint_text,
+    paint_role,
     wrap_text,
 )
-from peerhub.cli.monitor_leads_view import compact_leads
 from peerhub.cli.monitor_legend import FRAME_SECTION_ORDER, POOL_LEGEND
 from peerhub.cli.monitor_links import GUIDE_TEXT, location_lines, osc_link
 from peerhub.cli.monitor_quota_view import (
@@ -43,7 +41,6 @@ from peerhub.cli.monitor_quota_view import (
     with_quota_verdict,
     selected_quota_readings,
 )
-from peerhub.cli.monitor_recent_view import expanded_recent
 from peerhub.cli.profile_stats import usable_line, usable_lines
 from peerhub.cli.quota_format import early_restart_lines, format_reset_credits, left_step_legend
 from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
@@ -112,21 +109,27 @@ class CompactFrame:
 def fit_compact_frame(frame: CompactFrame, *, width: int, height: int | None, unicode: bool,
                       max_lines: int = COMPACT_MAX_LINES, max_bytes: int = COMPACT_MAX_BYTES,
                       keep: str | None = None, pool_width: int | None = None) -> str:
-    """Fit the shared section order to the width, line and byte budgets."""
+    """Fit a built frame to the compact budgets."""
+    ladder = frame_line_ladder(frame, width, unicode, keep, pool_width=pool_width)
+    lines = fit_compact(ladder, frame.verdict, width=width, height=height, unicode=unicode,
+                        max_lines=max_lines, max_bytes=max_bytes)
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def fit_compact(ladder: Iterator[list[str]], verdict: str, *, width: int, height: int | None, unicode: bool,
+                max_lines: int = COMPACT_MAX_LINES, max_bytes: int = COMPACT_MAX_BYTES) -> list[str]:
     limit = max_lines if height is None else min(max_lines, height - FRAME_TRAILING_ROWS)
     if limit <= 0 or width <= 0:
-        return ""
-
-    verdict = frame.verdict
-    for lines in frame_line_ladder(frame, width, unicode, keep, pool_width=pool_width):
+        return []
+    for lines in ladder:
         verdict = lines[0]
         if len(lines) <= limit:
             if sum(len(line.encode("utf-8")) + 1 for line in lines) <= max_bytes:
-                return "\n".join(lines) + "\n"
+                return lines
             lines = [FILE_HYPERLINK.sub(r"\1", line) for line in lines]
             if sum(len(line.encode("utf-8")) + 1 for line in lines) <= max_bytes:
-                return "\n".join(lines) + "\n"
-    return fit_bytes(verdict, max_bytes - 1, unicode) + "\n"
+                return lines
+    return [fit_bytes(verdict, max_bytes - 1, unicode)]
 
 
 def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str | None,
@@ -226,31 +229,40 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
         yield assemble()
 
 
-def render_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bool,
-                          width: int, height: int | None, keep: str | None = None) -> str:
-    pool_width = max(1, width - 1)  # leave the terminal's autowrap column unused
-    width = min(COMPACT_WIDTH - 1, pool_width)
-    frame = build_compact_frame(payload, view=view, color=color, unicode=unicode, width=width, height=height, keep=keep,
-                           pool_width=pool_width)
-    return fit_compact_frame(frame, width=width, height=height, unicode=unicode, keep=keep, pool_width=pool_width)
+@dataclass(frozen=True)
+class FrameFacts:
+    groups: dict[str, Any]
+    read_at: float | None
+    elapsed: float
+    consumers: dict[str, list[str]]
+    observations: list[dict[str, Any]]
+    quota: list[dict[str, Any]]
+    pools: list[dict[str, Any]]
+
+    @classmethod
+    def read(cls, payload: dict[str, Any]) -> FrameFacts:
+        consumers = frame_consumers(payload)
+        observations, quota, pools = frame_pools(payload, consumers)
+        return cls(as_dict(payload.get("groups")), finite_number(payload.get("read_at")),
+                   finite_number(payload.get("display_elapsed_seconds")) or 0.0,
+                   consumers, observations, quota, pools)
 
 
-def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bool, width: int,
-                   height: int | None, keep: str | None = None, expand: bool = False,
-                   pool_width: int | None = None, quota_refresh_peers: list[str] | None = None) -> CompactFrame:
-    """Build the sections shared by both layouts before height fitting."""
+def build_frame(payload: dict[str, Any], facts: FrameFacts, *, view: str, color: bool, unicode: bool, width: int,
+                height: int | None, keep: str | None, expand: bool, pool_width: int,
+                detail_groups: Sequence[str], quota_refresh_peers: Sequence[str]) -> CompactFrame:
+    """Build the priority sections before height fitting."""
     rich = view == "rich"  # P21: the rich look; `unicode` picks its glyphs and `paint` adds the colour
     paint = color and rich and "NO_COLOR" not in os.environ
     focused = rich and not expand
     sep = f" {RICH_GLYPHS[unicode]['sep']} " if rich else " | "
-    groups = as_dict(payload.get("groups"))
+    groups = facts.groups
     selected = payload.get("selected_groups")
     selected_ids = set(cast(list[str], selected)) if isinstance(selected, list) else set(groups)
-    read_at = finite_number(payload.get("read_at"))
+    read_at = facts.read_at
     now = read_at if read_at is not None else 0
-    elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0
-    consumers = frame_consumers(payload)
-    observations, quota, rows = frame_pools(payload, consumers)
+    elapsed = facts.elapsed
+    consumers, observations, quota, rows = facts.consumers, facts.observations, facts.quota, facts.pools
     payload = with_quota_verdict(payload, rows)
     store = as_dict(payload.get("store_selection"))
     source = clean_text(store.get("source") or "unknown")
@@ -292,9 +304,9 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
     # Fields dropped from line 2 are disclosed on a line of their own, so a narrow terminal keeps the timestamp.
     brand = "PeerHub Monitor"
     before, name, after = title.partition(brand)
-    header = ([paint_text(before, RICH_SGR["dim"] if before else None)
-               + paint_text(name, RICH_SGR["title"] if name else None)
-               + paint_text(after, RICH_SGR["dim"] if after else None)] if paint else [title])
+    header = ([paint_role(before, "dim" if before else None)
+               + paint_role(name, "title" if name else None)
+               + paint_role(after, "dim" if after else None)] if paint else [title])
     if expand and store.get("path"):
         header.extend(location_lines(f"DB:{source} ({clean_text(store['path'])})", width, payload.get("_db_url")))
     if policy := payload.get("_dispatch_policy"):
@@ -325,7 +337,7 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
         header.extend(wrap_text(str(payload["_store_note"]), width))
     header.extend(fit_text(f"Warning: {warning}", width, unicode)
                   for warning in _safe_refresh_warning_labels(payload.get("refresh_warnings")))
-    refresh_peers = set(quota_refresh_peers or [])
+    refresh_peers = set(quota_refresh_peers)
     if quota_selected:  # #328: a peer's newest quota probe failed before it named a pool
         if expand:
             refresh_peers.update(cast(list[str], payload.get("_quota_probe_refresh_peers", [])))
@@ -368,24 +380,22 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
             unchanged = clean_text(path) == path and (unicode or (path.isascii() and ascii_text(command, keep) == command))
             frame.running_hint = (command if path and unchanged and cell_width(command) <= width
                                   else "peerhub --db PATH monitor open ID")
-    links = bool(payload.get("_file_links"))
-    if "activity" in selected_ids and not expand:
-        frame.running, frame.running_total, frame.recent = compact_activity(groups, width, unicode, keep,
-                                                                               rich=rich, paint=paint, links=links)
-        frame.leads, frame.leads_total = compact_leads(groups, now + elapsed, width, unicode, keep, rich=rich, paint=paint)
-    elif "activity" in selected_ids and isinstance(as_dict(groups.get("activity")).get("data"), Mapping):
-        data = as_dict(as_dict(groups.get("activity")).get("data"))
-        frame.recent, frame.recent_short = expanded_recent(data, groups, width, unicode, keep, bounded=height is not None,
-                                                           rich=rich, paint=paint, links=links)
+    activity = activity_sections(payload, groups, now=None if read_at is None else now + elapsed,
+                                 width=width, unicode=unicode, keep=keep, rich=rich, paint=paint,
+                                 expand=expand, bounded=height is not None, selected="activity" in selected_ids,
+                                 detail_selected="activity" in detail_groups, elapsed=elapsed)
+    frame.running, frame.running_total = activity.running, activity.running_total
+    frame.leads, frame.leads_total = activity.leads, activity.leads_total
+    frame.recent, frame.recent_short = activity.recent, activity.recent_short
     usable = payload.get("_usable_rows")
     if frame.recent and isinstance(usable, list) and usable:
-        facts = cast(list[dict[str, Any]], usable)
+        usable_rows = cast(list[dict[str, Any]], usable)
         if expand and height is None:  # room for every profile, wrapped at profile boundaries
-            found = usable_lines(facts, width=max(1, width - 1), unicode=unicode, hours=RELIABILITY_WINDOW_HOURS)
+            found = usable_lines(usable_rows, width=max(1, width - 1), unicode=unicode, hours=RELIABILITY_WINDOW_HOURS)
         else:
-            line = usable_line(facts, width=max(1, width - 1), unicode=unicode, hours=RELIABILITY_WINDOW_HOURS)
+            line = usable_line(usable_rows, width=max(1, width - 1), unicode=unicode, hours=RELIABILITY_WINDOW_HOURS)
             found = [line] if line else []
-        painted = [paint_text(line, RICH_SGR["dim"]) if paint else line for line in found]
+        painted = [paint_role(line, "dim") if paint else line for line in found]
         # right under the heading: when the frame trims RECENT, older rows go first
         frame.recent = [frame.recent[0], *painted, *frame.recent[1:]]
         if frame.recent_short:
@@ -407,11 +417,11 @@ def build_compact_frame(payload: dict[str, Any], *, view: str, color: bool, unic
                 guide = COMPACT_QUOTA_GUIDE if cell_width(COMPACT_QUOTA_GUIDE) <= width else "--expand details"
                 if unicode:
                     guide = guide.replace(" | ", sep)
-                frame.pool_legend = [paint_text(guide, RICH_SGR["dim"]) if paint else guide]
+                frame.pool_legend = [paint_role(guide, "dim") if paint else guide]
             else:
                 frame.pool_legend = wrap_text(POOL_LEGEND, width)
             frame.pools, frame.pools_total, frame.pools_header_lines, frame.pool_row_sizes, notes, frame.pool_row_steps = pool_section(
-                rows, pool_width or width, unicode, keep, rich=rich, paint=paint, expand=expand,
+                rows, pool_width, unicode, keep, rich=rich, paint=paint, expand=expand,
                 guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
             if not notes:  # fixed text yields its place with the static columns (POOL_WIDTH_PRIORITY)
                 frame.pool_gap, frame.pool_legend = [], []

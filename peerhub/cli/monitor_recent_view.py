@@ -7,21 +7,20 @@ from typing import Any
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.core.text import clean_text
 from peerhub.cli.monitor_layout import (
+    Column,
     ACTIVITY_SNIPPET_COLS,
     LEAD_LABEL_COLS,
     RICH_GLYPHS,
-    RICH_SGR,
     as_dict,
     cell_text,
+    claim_widths,
     cell_width,
     column_painter,
-    compact_age,
     dict_items,
     fit_table,
     fit_text,
     heading_rule,
-    paint_text,
-    short_text,
+    paint_role,
     timestamp_text,
     wrap_text,
 )
@@ -35,7 +34,13 @@ from peerhub.extensions.monitor_queries import TEXT_NEWEST_ROWS
 RECENT_CAP = 5
 RECENT_EXPAND = 8
 NAME_CAP = 24
-_RECENT_DROPS = (("cache",), ("lead",), ("mode", "uses"), ("ctx",))  # the order narrow widths drop columns in
+_RECENT_COLUMNS = (
+    Column("state", kind="text"), Column("age", right=True, kind="age", missing="?"),
+    Column("profile", kind="text"), Column("lead", kind="text", max_width=LEAD_LABEL_COLS, priority=3),
+    Column("name", kind="text", max_width=NAME_CAP), Column("mode", priority=2), Column("uses", priority=2),
+    Column("ctx", priority=1), Column("cache", priority=4),
+)
+_REPLY_COLUMN = Column("reply", elastic_floor=12, kind="text", max_width=ACTIVITY_SNIPPET_COLS)
 _RECENT_COLOURS = {"ok": "ok", "unsure": "warn", "overdue": "warn"}  # every other ended state is bad
 
 
@@ -144,9 +149,6 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
     The rich view puts a state dot before the state when that costs no column."""
     glyphs = RICH_GLYPHS[unicode]
 
-    def cell(value: object) -> str:
-        return cell_text(value, unicode, "-", keep)
-
     shown = ended[:limit or RECENT_CAP]
     table: list[dict[str, str]] = []
     for row in shown:
@@ -155,36 +157,37 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
         ctx = f"{tokens}/{pct}%" if tokens and pct is not None else tokens or (f"{pct}%" if pct is not None else "-")
         if facts["ctx_estimate"]:
             ctx += f" {CONTEXT_ESTIMATE_LABEL}"
-        table.append({
-            "state": cell(row.get("state")),
-            "age": compact_age(finite_number(row.get("age_s"))) if row.get("ended_exact") else "?",
-            "profile": cell(row.get("profile") or row.get("peer")),
-            "lead": short_text(cell(as_dict(row.get("lead")).get("label")), LEAD_LABEL_COLS, unicode),
-            "name": short_text(cell(row.get("name")), NAME_CAP, unicode),
+        values = {
+            "state": row.get("state"),
+            "age": row.get("age_s") if row.get("ended_exact") else None,
+            "profile": row.get("profile") or row.get("peer"),
+            "lead": as_dict(row.get("lead")).get("label"),
+            "name": row.get("name"),
             "mode": facts["mode"] or "-", "uses": "-" if facts["uses"] is None else f"u{facts['uses']}",
-            "ctx": ctx, "cache": "-" if facts["cache_pct"] is None else f"c{facts['cache_pct']}%"})
-    replies = [(short_text(cell(_recent_text(row)), ACTIVITY_SNIPPET_COLS, unicode), bool(row.get("reply_line"))) for row in shown]
-    order = ["state", "age", "profile", "lead", "name", "mode", "uses", "ctx", "cache"]
+            "ctx": ctx, "cache": "-" if facts["cache_pct"] is None else f"c{facts['cache_pct']}%"}
+        table.append({column.name: column.format(values[column.name], unicode, keep) for column in _RECENT_COLUMNS})
+    replies = [(_REPLY_COLUMN.format(_recent_text(row), unicode, keep), bool(row.get("reply_line"))) for row in shown]
     floor = min(24, max(cell_width(text) + (2 if quoted else 0) for text, quoted in replies))  # what the reply is given first
 
-    def room(columns: list[str], dot: int) -> int:
-        fixed = sum(max(cell_width(cells[name]) for cells in table) + (dot if name == "state" else 0) + 2 for name in columns)
-        return width - 1 - fixed
+    def cost(columns: list[str]) -> int:
+        return sum(max(cell_width(cells[name]) for cells in table) + 2 for name in columns)
+
+    required = [column.name for column in _RECENT_COLUMNS if column.priority == 0]
+    priorities = sorted({column.priority for column in _RECENT_COLUMNS if column.priority})
+    claims = [cost([column.name for column in _RECENT_COLUMNS if column.priority == priority]) for priority in priorities]
+    budget = width - 1
 
     def select(dot: int) -> list[str]:
-        gone: set[str] = set()
-        for step in range(len(_RECENT_DROPS) + 1):
-            columns = [name for name in order if name not in gone]
-            if room(columns, dot) >= floor or step == len(_RECENT_DROPS):
-                return columns
-            gone.update(_RECENT_DROPS[step])
-        return order  # pragma: no cover - the loop always returns
+        shown, _ = claim_widths(budget - cost(required) - dot - floor, claims)
+        visible = {0, *priorities[:shown]}
+        return [column.name for column in _RECENT_COLUMNS if column.priority in visible]
 
     columns = select(0)
     dotted = rich and len(select(2)) >= len(columns)
     if dotted:
         columns = select(2)
-    left = room(columns, 2 if dotted else 0)
+    available = budget - (2 if dotted else 0)
+    left = available - cost(columns)
     need = min(10, max(cell_width(text) + (2 if quoted else 0) for text, quoted in replies))
     for name in ("name", "profile"):  # nothing is left to drop: the name, then the profile, give up cells to the reply
         if left >= need:
@@ -194,7 +197,7 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
         if cap < widest:
             for fields in table:
                 fields[name] = fit_text(fields[name], cap, unicode)
-            left = room(columns, 2 if dotted else 0)
+            left = available - cost(columns)
     left = max(1, left)
     cells: list[list[str]] = []
     for fields, (text, quoted) in zip(table, replies):
@@ -207,7 +210,8 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
     painter = column_painter(0, colours) if dotted and paint else None
     if links:
         painter = query_painter(shown, columns.index("name"), painter)
-    return [" " + line for line in fit_table(cells, width - 1, unicode, right=(1,), elastic=len(columns), paint=painter)]
+    specs = (*(column for column in _RECENT_COLUMNS if column.name in columns), _REPLY_COLUMN)
+    return [" " + line for line in fit_table(cells, width - 1, unicode, specs, paint=painter)]
 
 
 def _duration(seconds: object) -> str:
@@ -287,7 +291,7 @@ def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool,
         first, *details = _recent_entry(row, inner, unicode, keep, f" {glyphs['sep']} " if rich else " | ", links=links)
         mark = glyphs["dot"] if rich else ""
         if mark and paint:
-            mark = paint_text(mark, RICH_SGR[_RECENT_COLOURS.get(str(row.get("state")), "bad")])
+            mark = paint_role(mark, _RECENT_COLOURS.get(str(row.get("state")), "bad"))
         lines.extend([" " + (f"{mark} " if mark else "") + first, *("   " + detail for detail in details)])
     asks = [row["_ask_id"] for row in ended if row.get("_ask_id")]
     if asks:  # the syntax once below the list; each entry keeps its ask ID

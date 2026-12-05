@@ -21,7 +21,6 @@ from peerhub.cli.monitor_format import (
     quota_layout,
 )
 from peerhub.cli.monitor_layout import (
-    RICH_SGR,
     RULE_MIN_TAIL_WIDTH,
     RULE_PREFIX_WIDTH,
     as_dict,
@@ -32,7 +31,7 @@ from peerhub.cli.monitor_layout import (
     heading_rule,
     omitted_rows,
     pack_fields,
-    paint_text,
+    paint_role,
     peer_label,
     utc_text,
     wrap_text,
@@ -478,8 +477,8 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
                 rows.extend(rendered_entry)
 
         table_size = len(rows)
-        dim = RICH_SGR["dim"] if color else None
-        rows.extend(paint_text(part, dim) for note in facts.notes for part in wrap_text(note, max(1, width - 1)))
+        dim = "dim" if color else None
+        rows.extend(paint_role(part, dim) for note in facts.notes for part in wrap_text(note, max(1, width - 1)))
         rows.extend(omitted_rows(omitted, width - 1))
     else:
         rows.append("Quota capacity: no observations")

@@ -8,8 +8,6 @@ from typing import Any, cast
 from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_layout import (
-    PILL_SGR,
-    RICH_SGR,
     as_dict,
     ascii_text,
     cell_text,
@@ -19,7 +17,7 @@ from peerhub.cli.monitor_layout import (
     fit_text,
     format_count,
     heading_rule,
-    paint_text,
+    paint_role,
     rich_section,
     section_rule,
 )
@@ -158,9 +156,9 @@ def decorate_verdict(verdict: str, sep: str, clock: str, width: int, paint: bool
     timed = bool(clock) and gap >= 2
     if not paint:
         return verdict + (" " * (gap + (2 if head else 0)) + clock if timed else "")
-    dim = RICH_SGR["dim"]
-    pill = paint_text(f" {head} ", PILL_SGR["ATTN" if head.startswith("ATTN") else head]) if head else ""
-    return pill + verdict[len(head):].replace(sep, paint_text(sep, dim)) + (" " * gap + paint_text(clock, dim) if timed else "")
+    dim = "dim"
+    pill = paint_role(f" {head} ", "ATTN" if head.startswith("ATTN") else head, pill=True) if head else ""
+    return pill + verdict[len(head):].replace(sep, paint_role(sep, dim)) + (" " * gap + paint_role(clock, dim) if timed else "")
 
 
 def _alert_row(alert: dict[str, Any], unicode: bool = True, keep: str | None = None, sep: str = " | ") -> str:

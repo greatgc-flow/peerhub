@@ -6,9 +6,9 @@ from typing import Any, cast
 
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_layout import (
+    Column,
     ACTIVITY_SNIPPET_COLS,
     RICH_GLYPHS,
-    RICH_SGR,
     as_dict,
     cell_text,
     column_painter,
@@ -18,10 +18,9 @@ from peerhub.cli.monitor_layout import (
     format_count,
     heading_rule,
     pack_fields,
-    paint_text,
+    paint_role,
     rich_entry,
     rich_section,
-    short_text,
     table_columns,
     timestamp_text,
     wrap_text,
@@ -32,6 +31,13 @@ from peerhub.extensions.liveness import ORPHAN_RUNNING
 
 
 RUNNING_CAP = 5
+_RUNNING_FLAG = Column("flag")
+_RUNNING_COLUMNS = (
+    Column("ask"), Column("elapsed", right=True, kind="age", missing="?"),
+    Column("profile", kind="text"), Column("lead", kind="text"),
+    Column("prompt", elastic_floor=12, kind="text", max_width=ACTIVITY_SNIPPET_COLS),
+    Column("name", kind="text"),
+)
 _RUN_MARKS = {"": ("run", "", "ok"), "!gone": ("gone", " gone", "bad"), "!overdue": ("", "! overdue", "warn"),
               "!orphan": ("gone", " orphan", "bad"), "?": ("", "?", "warn")}  # glyph, word, colour
 
@@ -153,29 +159,31 @@ def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str |
     """Render the RUNNING header and capped table, and return the total before the cap."""
     glyphs = RICH_GLYPHS[unicode]
 
-    def cell(value: object) -> str:  # text cells keep what the plain view's encoding can show (A5)
-        return cell_text(value, unicode, "-", keep)
-
     running = ask_split(data)[0]
     head, total = running_head(data, running, unicode, keep)
     shown = running[:RUNNING_CAP]
     flags = [_flag(row) for row in shown]
     flagged = any(flags)
-    table = [[*([flag] if flagged else []), _short_id(row), compact_age(finite_number(row.get("elapsed_s"))),
-              cell(row.get("profile") or row.get("peer")), cell(as_dict(row.get("lead")).get("label")),
-              short_text(cell(row.get("ask_line")), ACTIVITY_SNIPPET_COLS, unicode), cell(row.get("name"))]
-             for row, flag in zip(shown, flags)]
     first = 1 if flagged else 0
+    columns = (_RUNNING_FLAG, *_RUNNING_COLUMNS) if flagged else _RUNNING_COLUMNS
+    values = [(_short_id(row), row.get("elapsed_s"), row.get("profile") or row.get("peer"),
+               as_dict(row.get("lead")).get("label"), row.get("ask_line"), row.get("name")) for row in shown]
+    table = [[column.format(value, unicode, keep)
+              for column, value in zip(columns, (flag, *row) if flagged else row)]
+             for flag, row in zip(flags, values)]
     painter = None
     if rich and table:
         marks = [_RUN_MARKS[flag] for flag in flags]
         marked = [[glyphs.get(glyph, "") + word, *row[first:]] for (glyph, word, _), row in zip(marks, table)]
-        if table_columns(marked, width - 1, 5)[0] - 1 >= table_columns(table, width - 1, first + 4)[0] - first:
+        marked_columns = (_RUNNING_FLAG, *_RUNNING_COLUMNS)
+        if (table_columns(marked, width - 1, marked_columns)[0] - 1
+                >= table_columns(table, width - 1, columns)[0] - first):
             table, first = marked, 1
+            columns = marked_columns
             painter = column_painter(0, [colour for _, _, colour in marks]) if paint else None
     if links:
         painter = query_painter(shown, first + 4, painter)
-    rows = [" " + line for line in fit_table(table, width - 1, unicode, right=(first + 1,), elastic=first + 4, paint=painter)]
+    rows = [" " + line for line in fit_table(table, width - 1, unicode, columns, paint=painter)]
     return [heading_rule(head, width, unicode, paint) if rich else head, *rows], total
 
 
@@ -187,7 +195,7 @@ def rich_running(data: dict[str, Any], width: int, unicode: bool, paint: bool, k
     inner = max(1, width - 3)  # an entry's text starts in the fourth cell: the indent, the mark and a space
 
     def marked(glyph: str, colour: str, lines: list[str]) -> list[str]:
-        return rich_entry(paint_text(glyph, RICH_SGR[colour]) if paint else glyph, lines)
+        return rich_entry(paint_role(glyph, colour) if paint else glyph, lines)
 
     running, _, _ = ask_split(data)
     rows: list[str] = []
