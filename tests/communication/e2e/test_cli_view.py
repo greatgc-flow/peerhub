@@ -33,6 +33,14 @@ def test_helpers():
     assert use_color(False, {}) is False
 
 
+def test_quota_duration_imports_use_the_shared_formatters():
+    from peerhub.core import quota_policy, text
+
+    assert quota_policy.format_duration is text.format_duration
+    assert quota_policy.human_duration is text.human_duration
+    assert quota_policy.format_duration(90_061, extra_unit=True) == "1d01h01m"
+
+
 def test_untrusted_peer_pool_and_reason_cannot_emit_terminal_controls():
     from peerhub.core.text import strip_controls
     from peerhub.cli.view import _activity_lines, _credit_lines, _quota_table

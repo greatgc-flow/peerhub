@@ -12,6 +12,7 @@ CLI_PEERS = ("cc", "cx", "ag")  # provider-ok: display order of the load line (t
 MIN_FREE_RAM_GB = 6
 CPU_BUSY_WARN_PCT = 80
 CPU_SAMPLE_SECONDS = 0.25
+RESOURCE_POLL_SECONDS = 3.0
 BUSY_PROBE_TIMEOUT_FACTOR = 2.0
 LOAD_WARNING_MESSAGES = {
     "free_ram": "free RAM {free:.1f} GB is below minimum {minimum} GB",

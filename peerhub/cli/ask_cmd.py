@@ -404,7 +404,7 @@ def print_bounded_receipt(args: argparse.Namespace, result: dict[str, Any]) -> N
 
 
 ASK_RESOURCE_WAIT_SECONDS = ASK_ADMISSION_SECONDS
-ASK_RESOURCE_POLL_SECONDS = 3.0
+ASK_RESOURCE_POLL_SECONDS = load_limits.RESOURCE_POLL_SECONDS
 
 
 def _wait_for_ask_resources(

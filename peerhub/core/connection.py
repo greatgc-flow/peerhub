@@ -15,9 +15,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 
-from .migrations import enable_wal
+# Contention default for the durable store and its writers.
+SQLITE_BUSY_TIMEOUT_MS = 30_000
+SQLITE_BUSY_TIMEOUT_SECONDS = SQLITE_BUSY_TIMEOUT_MS / 1000
 
 _storage_seconds: ContextVar[float | None] = ContextVar("storage_seconds", default=None)
 _storage_started: ContextVar[float | None] = ContextVar("storage_started", default=None)
@@ -74,6 +76,26 @@ def _sqlite3_module():
     if store_mod is not None and hasattr(store_mod, "sqlite3"):
         return store_mod.sqlite3
     return sqlite3
+
+
+def enable_wal(conn: sqlite3.Connection, *, wait_seconds: float = 30.0, _sleep: Callable[[float], None] = time.sleep,
+               _clock: Callable[[], float] = time.monotonic) -> None:
+    """Switch the database to WAL, waiting out concurrent first-time creators.
+
+    Converting a fresh database to WAL needs an exclusive lock, and SQLite may report "database is locked" for it at once
+    instead of invoking the busy handler. Several processes opening a new store together (concurrent importers) hit that
+    race, so retry ONLY that error until the deadline; every other error propagates immediately."""
+    deadline = _clock() + wait_seconds
+    delay = 0.02
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or _clock() >= deadline:
+                raise
+            _sleep(delay)
+            delay = min(delay * 2, 0.25)
 
 
 def create_connection(

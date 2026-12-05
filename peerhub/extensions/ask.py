@@ -34,7 +34,9 @@ from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
                                             read_snapshot)
 from peerhub.core.models import Peer, Stream, json_digest, utc_now_iso
-from peerhub.core.connection import finish_storage_admission, storage_timeout, storage_wait, storage_wait_budget
+from peerhub.core.connection import (
+    SQLITE_BUSY_TIMEOUT_SECONDS, finish_storage_admission, storage_timeout, storage_wait, storage_wait_budget,
+)
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import one_line_cause
@@ -485,7 +487,7 @@ def _record_workspace_head(db: Path, sid: str, peer_id: str, delivery_id: object
     if head is None:
         return
     try:
-        with storage_wait(), closing(sqlite3.connect(db, timeout=storage_timeout(30))) as conn, conn:
+        with storage_wait(), closing(sqlite3.connect(db, timeout=storage_timeout(SQLITE_BUSY_TIMEOUT_SECONDS))) as conn, conn:
             BridgeLedger._evidence(conn, sid, peer_id, "workspace_head", cast(str, delivery_id), head=head["head"])  # pyright: ignore[reportPrivateUsage]
     except sqlite3.Error:
         pass

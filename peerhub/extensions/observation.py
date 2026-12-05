@@ -21,6 +21,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, cast
 
+from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_MS, SQLITE_BUSY_TIMEOUT_SECONDS
 from peerhub.core.migrations import rollback_quietly
 from .observation_model import (
     EvidenceState,
@@ -149,13 +150,13 @@ class ObservationStore:
     # ------------------------------------------------------------------ plumbing
     def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
         target = Path(self.db_path).resolve().as_uri() + "?mode=rw" if self.require_existing else self.db_path
-        conn = sqlite3.connect(target, timeout=30.0, uri=self.require_existing)
+        conn = sqlite3.connect(target, timeout=SQLITE_BUSY_TIMEOUT_SECONDS, uri=self.require_existing)
         conn.row_factory = sqlite3.Row
         conn.isolation_level = None
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA recursive_triggers = ON;")
-        conn.execute("PRAGMA busy_timeout = 30000;")
+        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")
         if read_only:
             conn.execute("PRAGMA query_only = ON;")  # reads can never write (freshness is derived, not persisted)
             conn.set_authorizer(read_only_authorizer())  # installed last: statement-level deny of everything but reads
