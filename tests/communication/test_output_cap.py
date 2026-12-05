@@ -1470,6 +1470,75 @@ def test_cx_oversized_gap_requires_later_answer_and_completion(chunk_size, suffi
         assert parser.answer_loss is True
 
 
+def _cx_item(item: str, top: str = "", event: str = "completed") -> str:
+    return f'{{"type":"item.{event}","item":{{"id":"item_9",{item}}}{top}}}\n'
+
+
+_CX_PAD = '"aggregated_output":' + json.dumps("x" * 262_144)
+_CX_TOOL = '"type":"command_execution",' + _CX_PAD
+# Invalid escape, incomplete unicode escape, raw control byte and missing colon.
+_CX_MALFORMED = ['"out":"\\q"', '"out":"\\u12"', '"out":"a\x01b"', '"out" "x"']
+
+
+@pytest.mark.parametrize("chunk_size", [7, 4096, 1_000_000])
+@pytest.mark.parametrize("gap,loss", [
+    # Oversized records that name only a tool item, checked through their last byte.
+    (_cx_item('"type":"command_execution"', event="started") + _cx_item(_CX_TOOL), False),
+    (_cx_item('"type":"command_execution","out":' + json.dumps('a"\\}]{[\u00e9' * 40_000)), False),
+    ('{"item":{' + _CX_TOOL + '},"type":"item.completed"}\n', False),
+    # Later readings or scope fields that change the meaning defeat proof.
+    (_cx_item(_CX_TOOL + ',"type":"agent_message","text":"lost"'), True),
+    (_cx_item(_CX_TOOL, top=',"type":"turn.completed"'), True),
+    (_cx_item(_CX_TOOL, top=',"item":{"type":"agent_message","text":"lost"}'), True),
+    (_cx_item(_CX_TOOL, top=',"thread_id":"other"'), True),
+    (_cx_item(_CX_TOOL + ',"turn_id":"other"'), True),
+    (_cx_item(_CX_TOOL + ',"\\u0074ype":"agent_message"'), True),
+    (_cx_item('"type":"agent_message","text":' + json.dumps("x" * 262_144)), True),
+    # Truncated or malformed suffixes stay unclassified.
+    ('{"type":"item.completed","item":{"id":"item_9",' + _CX_TOOL[:-2] + "\n", True),
+    (_cx_item(_CX_TOOL)[:-2] + "\n", True),
+    (_cx_item(_CX_TOOL)[:-1] + "x\n", True),
+    (_cx_item(_CX_TOOL + ',"n":tru'), True),
+    *[(_cx_item(_CX_TOOL + "," + bad), True) for bad in _CX_MALFORMED],
+    *[(_cx_item('"type":"web_search","id":"ws_1",' + bad), True) for bad in _CX_MALFORMED],
+    # Under the cap, a key-repeating record is classified the same way.
+    (_cx_item('"type":"web_search","id":"ws_1","query":"q","action":{"type":"open_page"}'), False),
+    (_cx_item('"type":"command_execution","type":"agent_message","text":"lost"'), True),
+    (_cx_item('"thread_id":"t","type":"web_search","id":"ws_1"'), True),
+])
+def test_cx_classified_tool_gap_keeps_reply_proof(chunk_size, gap, loss):
+    """#642: an oversized or key-repeating record keeps proof only when the whole record names a tool item."""
+    _check_cx_gap(chunk_size, gap, loss)
+
+
+@pytest.mark.parametrize("chunk_size", [4096, 1_000_000])
+def test_cx_tool_record_over_classification_cap_is_a_gap(chunk_size, monkeypatch):
+    from peerhub.extensions.adapters import event_parser
+    monkeypatch.setattr(event_parser, "MAX_CLASSIFIED_EVENT_BYTES", 300_000)
+    _check_cx_gap(chunk_size, _cx_item(_CX_TOOL), False)
+    _check_cx_gap(chunk_size, _cx_item(_CX_TOOL + "," + _CX_PAD.replace("aggregated", "more")), True)
+
+
+def test_cx_tool_record_without_spec_fact_is_a_gap():
+    _check_cx_gap(1_000_000, _cx_item(_CX_TOOL), True, spec=False)
+
+
+def _check_cx_gap(chunk_size: int, gap: str, loss: bool, *, spec: bool = True) -> None:
+    from peerhub.extensions.adapters.registry import CX_SPEC
+    parser = IncrementalEventParser("cx", spec=CX_SPEC if spec else None)
+    data = ('{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n'
+            '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"first"}}\n'
+            + gap + '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"last"}}\n'
+            '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n').encode()
+    for start in range(0, len(data), chunk_size):
+        parser.feed(data[start:start + chunk_size])
+    parser.close()
+    assert parser.parse() == "first\nlast"
+    assert parser.answer_loss is loss
+    # Only an unclassified record hides the session a resumed ask must confirm.
+    assert parser.parse_session_id() == (None if loss and parser.oversized_count else "t")
+
+
 _CC_INIT = '{"type":"system","subtype":"init","session_id":"s1"}'
 _CC_RESULT_OK = '{"type":"result","is_error":false,"subtype":"success","result":"answer","session_id":"s1"}'
 _CC_RESULT_ERR = '{"type":"result","is_error":true,"subtype":"success","result":"answer","session_id":"s1"}'

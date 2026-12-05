@@ -6,7 +6,7 @@ import re
 from typing import Any, cast
 
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
-from peerhub.extensions.adapters.event_parser import parse_event_reply, parse_provider_events
+from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
 from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
@@ -28,6 +28,7 @@ class CxSpec(ProviderSpec):
     launch_args = ("-c", "check_for_update_on_startup=false")
     option_launch_args = {"disable_analytics": ("-c", "analytics.enabled=false")}
     nonpersistent_option = "ephemeral"
+    tool_item_types = CX_TOOL_ITEMS
     option_turn_args = {
         "disable_workspace_network": ("-c", "sandbox_workspace_write.network_access=false"),
         nonpersistent_option: ("--ephemeral",),
