@@ -954,8 +954,12 @@ class ReleaseFlow:
 
     def dispatch(self) -> int:
         self.fetch_main()
-        self.check_main()
-        return self.dispatch_workflow(WORKFLOW, BRANCH, "full_matrix=true")
+        release_ci.require_on_main(self.root, self.head)
+        branch = release_ci.pinned_ci_branch(self.head)
+        ref = f"refs/heads/{branch}"
+        # Dispatch requires a named ref. Create it without allowing an existing ref to move.
+        self.git("push", f"--force-with-lease={ref}:", "origin", f"{self.head}:{ref}")
+        return self.dispatch_workflow(WORKFLOW, branch, "full_matrix=true")
 
     def dispatched_candidate(self) -> State:
         # A dispatch can succeed before the run ID reaches the local state file.
@@ -963,13 +967,18 @@ class ReleaseFlow:
         pages = self.api(endpoint, "--paginate", "--slurp")
         matches = [row for page in pages for row in page["workflow_runs"]
                    if row.get("display_title") == "Release candidate CI"
-                   and row.get("event") == DISPATCH and row.get("head_branch") == BRANCH
+                   and row.get("event") == DISPATCH and release_ci.is_post_merge_branch(row.get("head_branch"), self.head)
                    and is_candidate_run(row, self.repo, self.head)]
-        run_id = self.dispatch() if not matches else positive_id(
-            max(matches, key=lambda row: row["id"])["id"], "existing candidate CI",
-        )
-        run = self.ci_run(run_id, event=DISPATCH)
-        return State(self.head, run_id, initial_ci_attempt=positive_id(run["run_attempt"], "candidate CI attempt"))
+        if matches:
+            selected = max(matches, key=lambda row: row["id"])
+            run_id = positive_id(selected["id"], "existing candidate CI")
+            branch = selected["head_branch"]
+        else:
+            run_id = self.dispatch()
+            branch = release_ci.pinned_ci_branch(self.head)
+        run = self.ci_run(run_id, event=DISPATCH, branch=branch)
+        return State(self.head, run_id, candidate_branch=branch,
+                     initial_ci_attempt=positive_id(run["run_attempt"], "candidate CI attempt"))
 
     def main_pushes(self, head: str | None = None) -> list[dict[str, Any]]:
         sha = head or self.head
@@ -1001,6 +1010,8 @@ class ReleaseFlow:
         if (row["run_attempt"] != source_attempt or row["status"] != "completed"
                 or row["conclusion"] != "success"):
             raise FlowError("candidate reuse source attempt is no longer current and green")
+        if release_ci.is_post_merge_branch(row["head_branch"], self.head):
+            return State(self.head, source_id, initial_ci_attempt=source_attempt, candidate_branch=row["head_branch"])
         source: release_ci.CandidateRef = {"head": self.head, "run_id": source_id, "attempt": source_attempt,
                                           "path": "pre_merge", "reports": {}}
         release_ci.verify_frozen_candidate(self.root, source, integration_base=base)
@@ -1031,10 +1042,14 @@ class ReleaseFlow:
 
     def select_ci(self, explicit_run: int | None) -> State:
         if explicit_run is not None:
-            return State(self.head, explicit_run, initial_ci_attempt=self.ci_run(explicit_run)["run_attempt"])
+            run = self.ci_run(explicit_run, branch=None)
+            branch = run["head_branch"]
+            if not release_ci.is_post_merge_branch(branch, self.head):
+                raise FlowError(f"CI run {explicit_run} must be a post-merge candidate")
+            return State(self.head, explicit_run, initial_ci_attempt=run["run_attempt"], candidate_branch=branch)
         changed = version_changed(f"{self.head}^", self.head, repo=self.root)
         if not changed and not self.sharded():
-            return State(self.head, self.dispatch())
+            return self.dispatched_candidate()
         push_without_reports = False
         for poll in range(PUSH_DISCOVERY_POLLS):
             pushes = self.main_pushes()
@@ -1397,7 +1412,7 @@ class ReleaseFlow:
                     or any(jobs.get(name) != "success" for name in self.required_jobs())):
                 raise FlowError("recorded candidate attempt is no longer green")
             reports = self.verify_ci_reports(state.ci_run_id, attempts=job_attempts)
-            if state.candidate_path == "post_merge" and state.candidate_branch == BRANCH:
+            if state.candidate_path == "post_merge" and release_ci.is_post_merge_branch(state.candidate_branch, self.head):
                 pushes = [run] if run["event"] == "push" else self.main_pushes()
                 self.check_push_record(pushes, base)
         if reports != state.report_sha256:
@@ -1408,8 +1423,8 @@ class ReleaseFlow:
             candidate["tree_source"] = state.tree_source
         elif state.candidate_path == "pre_merge":
             release_ci.verify_frozen_candidate(self.root, candidate, integration_base=base)
-        elif state.candidate_branch != BRANCH:
-            raise FlowError("post-merge candidate must come from main")
+        elif not release_ci.is_post_merge_branch(state.candidate_branch, self.head):
+            raise FlowError("post-merge candidate must come from main or its pinned CI branch")
         receipt: release_receipt.ReleaseReceipt = {
             "schema_version": 1, "version": self.version, "head": self.head, "integration_base": base,
             "tier": record["tier"], "classification": record["classification"],

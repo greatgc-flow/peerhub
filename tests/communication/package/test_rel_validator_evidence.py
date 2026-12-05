@@ -4,8 +4,10 @@ The validator is always run on a COPY of the spec package under pytest's temp ro
 tracked file must not be touched by tests."""
 import hashlib
 import json
+import runpy
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -79,6 +81,19 @@ def test_rel_004_validator_rejects_g3_as_publish_evidence(pkg_copy):
     path.write_text(json.dumps(config), encoding="utf-8")
     result = validate(pkg_copy)
     assert result.returncode == 1 and "G3 cannot be a publish or invariant dependency" in result.stdout
+
+
+def test_rel_004_validator_bases_p0_exemption_on_live_phase(monkeypatch, capsys):
+    path = SPEC / "08_LIFECYCLE/release-gates.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    next(gate for gate in config["gates"] if gate["id"] == "G3")["phase"] = "soak"
+    read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda p, *a, **kw: json.dumps(config) if p == path else read_text(p, *a, **kw))
+    monkeypatch.setattr(Path, "write_text", lambda p, *a, **kw: None)
+    with pytest.raises(SystemExit, match="^1$"):
+        runpy.run_path(str(SPEC / "tools/validate_package.py"))
+    assert any(line.startswith("ERROR: P0 test maps to non-blocking gate: ") and line.endswith(" -> G3")
+               for line in capsys.readouterr().out.splitlines())
 
 
 # ----------------------------------------------------------------------------------------------------- REL-013

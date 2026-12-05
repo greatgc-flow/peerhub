@@ -96,6 +96,28 @@ def test_rel_006_publish_job_cannot_run_when_staged_receipt_verification_fails()
     assert wf["jobs"]["staged-verification"].get("continue-on-error") is not True  # a failed receipt verification must not count as success
 
 
+def test_verify_waits_for_draft_validation_on_dispatch_and_runs_on_release():
+    wf = _wf("publish.yml")
+    assert _needs(wf["jobs"]["verify"]) == ["draft-release"]
+    assert runs(wf, "verify", {}, event="workflow_dispatch")
+    for result in ("failure", "cancelled", "skipped"):
+        assert not runs(wf, "verify", {"draft-release": result}, event="workflow_dispatch")
+    assert runs(wf, "verify", {}, event="release")
+
+
+def test_draft_validation_requires_the_dispatched_workflow_blob_to_match_the_candidate():
+    wf = _wf("publish.yml")
+    fetch = next(step for step in wf["jobs"]["draft-release"]["steps"] if step.get("id") == "fetch")
+    assert fetch["if"] == "github.event_name == 'workflow_dispatch'"
+    script = fetch["run"]
+    assert 'workflow_path=".github/workflows/publish.yml"' in script
+    assert 'contents/$workflow_path?ref=$GITHUB_WORKFLOW_SHA' in script
+    assert 'contents/$workflow_path?ref=$RELEASE_SHA' in script
+    assert 'test -n "$workflow_blob" && test "$workflow_blob" = "$candidate_blob" || {' in script
+    assert "publish.yml differs" in script
+    assert not fetch.get("continue-on-error")
+
+
 def test_rel_006_missing_staged_verification_blocks_publish():
     wf = _wf("publish.yml")
     gone = copy.deepcopy(wf)
@@ -322,7 +344,6 @@ def test_rel_006_every_blocking_gate_in_release_gates_json_maps_to_a_job_in_publ
         assert not _bypass(wf["jobs"][job]), f"{job}: continue-on-error/always() bypass"
     assert not _bypass(wf["jobs"]["publish"])
     assert closure(wf, "publish") == {"verify", "draft-release", "candidate-ci", "staged-verification", "build", "matrix", "release-evidence", "prepare-upload"}
-    assert _needs(wf["jobs"]["verify"]) == []
     assert set(_needs(wf["jobs"]["staged-verification"])) == {"verify", "draft-release", "candidate-ci"}
     assert set(_needs(wf["jobs"]["build"])) == {"verify", "candidate-ci"}
     assert {"matrix", "verify"} <= set(_needs(wf["jobs"]["publish"]))
@@ -392,7 +413,6 @@ def test_rel_006_verify_reuses_source_catalog_evidence_and_scans_traceability_wi
     wf = _wf("publish.yml")
     assert set(wf["jobs"]) == {"verify", "draft-release", "candidate-ci", "staged-verification", "build", "matrix", "release-evidence", "prepare-upload", "publish"}
     verify = wf["jobs"]["verify"]
-    assert _needs(verify) == []
     scans = [step for step in verify["steps"] if "run" in step]
     assert [step["run"] for step in scans] == ["python -m tools.traceability"]
     assert not scans[0].get("if") and not scans[0].get("continue-on-error")

@@ -1,0 +1,3 @@
+- Keep candidate CI dispatch pinned when main advances, and preserve stale release state when archiving into an occupied path.
+- Validate the draft and reject mismatched Publish workflows before the hosted dry run checks out the release commit.
+- Derive the P0 live-gate exemption from the gate phase and clarify its observational role in the audit.

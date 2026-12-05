@@ -332,8 +332,8 @@
     },
     {
       "path": "07_AUDIT/CURRENT_REPO_FINDINGS.md",
-      "bytes": 1537,
-      "sha256": "667bb48f703d050396f59182758e4c2b48db1246b7f76f460a01255eabf1a408"
+      "bytes": 1574,
+      "sha256": "f7ad35dc6ee0bffc2d5f99cfcbcff7cc0d7cc082a08e192bd2989662c470e212"
     },
     {
       "path": "07_AUDIT/FINAL_CROSSCHECK_R9.md",
@@ -657,8 +657,8 @@
     },
     {
       "path": "tools/validate_package.py",
-      "bytes": 36537,
-      "sha256": "24186ffac67ddccb29b5d4c5f97aac0ffdb1a520406c8ceae4d66aafb968077e"
+      "bytes": 36542,
+      "sha256": "24bc7bf1e13cd1119fb184c571afce0c2481bf6a874b03b770a88f7febafe3c3"
     },
     {
       "path": "tools/validate_unified_conformance.py",

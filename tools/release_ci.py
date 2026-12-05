@@ -97,6 +97,14 @@ def candidate_runs_endpoint(commit: str) -> str:
     return f"actions/workflows/{WORKFLOW}/runs?head_sha={commit}"
 
 
+def pinned_ci_branch(commit: str) -> str:
+    return f"rel/ci-{commit}"
+
+
+def is_post_merge_branch(branch: object, commit: str) -> bool:
+    return branch in (BRANCH, pinned_ci_branch(commit))
+
+
 def is_candidate_run(run: dict[str, Any], repo: str, commit: str, *, version: str | None = None) -> bool:
     if run.get("head_sha") != commit:
         return False
@@ -108,7 +116,7 @@ def is_candidate_run(run: dict[str, Any], repo: str, commit: str, *, version: st
     if event == "push":
         return branch == BRANCH
     if event == DISPATCH:
-        if branch == BRANCH:
+        if is_post_merge_branch(branch, commit):
             return True
         return (bool(version)
                 and isinstance(branch, str)
@@ -541,7 +549,7 @@ def find_reusable_candidate(
         if expected_before is not None and run.get("event") == DISPATCH:
             if not _has_matching_push_record(repo, runs, head, expected_before):
                 continue
-        path = "post_merge" if run.get("event") == "push" and run.get("head_branch") == BRANCH else "pre_merge"
+        path = "post_merge" if is_post_merge_branch(run.get("head_branch"), head) else "pre_merge"
         return {"head": head, "run_id": int(run["id"]), "attempt": int(run["run_attempt"]), "path": path, "reports": {}}
     return None
 
@@ -926,12 +934,12 @@ def select_receipt_candidate(
     if event == "push" and branch == BRANCH:
         if cand["path"] != "post_merge":
             raise ValueError(f"Push candidate run {run_id} cannot claim path {cand['path']!r}")
-    elif event == DISPATCH and branch == BRANCH:
+    elif event == DISPATCH and is_post_merge_branch(branch, head):
         if cand["path"] != "post_merge":
-            raise ValueError(f"Main dispatch candidate run {run_id} cannot claim path {cand['path']!r}")
+            raise ValueError(f"Post-merge dispatch candidate run {run_id} cannot claim path {cand['path']!r}")
         runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
         if not _has_matching_push_record(repo, runs, head, integration_base):
-            raise ValueError("Main dispatch candidate is missing a matching R17 push record for the candidate first parent")
+            raise ValueError("Post-merge dispatch candidate is missing a matching R17 push record for the candidate first parent")
     elif event == DISPATCH:
         if cand["path"] != "pre_merge":
             raise ValueError(f"Frozen-branch dispatch candidate run {run_id} cannot claim path {cand['path']!r}")

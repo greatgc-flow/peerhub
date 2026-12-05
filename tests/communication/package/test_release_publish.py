@@ -1017,7 +1017,8 @@ def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Pat
                                      plan=plan_path, required_cases=ci_platform.REQUIRED_RELEASE_CASES)
 
 
-def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("pinned_dispatch", [False, True])
+def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch, pinned_dispatch):
     repo, base, head = _seed_release_repo(tmp_path)
     plan_path = repo / "ci/release-shard-plan.json"
     req = release_ci.required_jobs(plan_path)
@@ -1048,12 +1049,12 @@ def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch):
     # 1. Main dispatch without matching push record -> rejected!
     dispatch_main = {
         "id": 42, "run_attempt": 1, "status": "completed", "conclusion": "success",
-        "head_sha": head, "event": "workflow_dispatch", "head_branch": "main",
+        "head_sha": head, "event": "workflow_dispatch", "head_branch": f"rel/ci-{head}" if pinned_dispatch else "main",
         "path": ".github/workflows/ci.yml",
         "head_repository": {"full_name": "greatgc-flow/peerhub"},
         "repository": {"full_name": "greatgc-flow/peerhub"},
     }
-    push_run = {**dispatch_main, "id": 51, "event": "push"}
+    push_run = {**dispatch_main, "id": 51, "event": "push", "head_branch": "main"}
     monkeypatch.setattr(release_ci, "fetch_workflow_run", lambda r, rid: dispatch_main)
     monkeypatch.setattr(
         release_ci, "github_rows",
