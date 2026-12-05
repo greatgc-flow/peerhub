@@ -322,9 +322,9 @@ if life_dir.exists():
     if "G3" in publish_anc | gate_ancestors("G7") or "G3" in gate_by.get("G5",{}).get("evidence",[]):
         errors.append("G3 cannot be a publish or invariant dependency or required publish evidence")
     if test_dir.exists():
-        blocking_gates={x['id'] for x in gate_rows if x.get('blocking')}
+        p0_gates={x['id'] for x in gate_rows if x.get('blocking') or x.get('phase')=='live'}
         for x in gate_entries:
-            if x.get('priority')=='P0' and x.get('primary_gate') not in blocking_gates | {"G3"}:
+            if x.get('priority')=='P0' and x.get('primary_gate') not in p0_gates:
                 errors.append(f"P0 test maps to non-blocking gate: {x.get('test_id')} -> {x.get('primary_gate')}")
 
     signal_rows=signals.get("signals",[])

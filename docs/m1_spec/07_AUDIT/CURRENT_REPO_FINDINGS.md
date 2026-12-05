@@ -5,7 +5,8 @@ Current `greatgc-flow/peerhub` main: `4a6994e7f73933a30c5d4e8ee538cd7d736f06ce` 
 ## Current-head assurance
 - CI run `37210765163`: SUCCESS.
 - release-gate run `37210767689`: SUCCESS.
-- G0/G1/G2, G3 live validation, G4 package, G7 invariant, release-evidence: all SUCCESS.
+- G0/G1/G2, G4 package, G7 invariant, and release-evidence all succeeded.
+- G3 live validation is optional and observational.
 - publish job in that run was SKIPPED because it was not a new publication event.
 
 Therefore M1 implementation can be `VERIFIED` for this exact current-head scope. Distribution remains a separate axis.

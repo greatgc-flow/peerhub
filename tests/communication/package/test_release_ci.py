@@ -119,8 +119,9 @@ def test_successful_main_push_can_supply_candidate_reports(actions_api):
     assert release_ci.find_candidate_run(REPO, SHA) == 42
 
 
-def test_non_main_dispatch_cannot_supply_candidate_reports(actions_api):
-    actions_api[RUNS] = [run(head_branch="other")]
+@pytest.mark.parametrize("branch", ["other", f"rel/ci-{'b' * 40}"])
+def test_non_main_dispatch_cannot_supply_candidate_reports(actions_api, branch):
+    actions_api[RUNS] = [run(head_branch=branch)]
     with pytest.raises(ValueError, match="No successful ci.yml candidate run"):
         release_ci.find_candidate_run(REPO, SHA)
 
@@ -433,9 +434,10 @@ def test_selection_requires_effective_jobs(actions_api):
     assert selected["path"] == "post_merge"
 
 
-def test_r17_dispatch_needs_matching_push_record(actions_api, monkeypatch):
+@pytest.mark.parametrize("branch", ["main", f"rel/ci-{SHA}"])
+def test_r17_dispatch_needs_matching_push_record(actions_api, monkeypatch, branch):
     parent = "b" * 40
-    dispatch_run = run(id=50, event="workflow_dispatch", head_branch="main")
+    dispatch_run = run(id=50, event="workflow_dispatch", head_branch=branch)
     push_run = run(id=51, run_attempt=1, event="push", head_branch="main")
     actions_api[RUNS] = [dispatch_run, push_run]
     actions_api[f"repos/{REPO}/actions/runs/50/attempts/1/jobs"] = [
@@ -458,7 +460,8 @@ def test_r17_dispatch_needs_matching_push_record(actions_api, monkeypatch):
 
     # Matching push record -> accepted.
     monkeypatch.setattr(release_ci, "fetch_push_record", lambda repo, run_id, attempt, **_kw: push_record if run_id == 51 else None)
-    assert release_ci.find_candidate_run(REPO, SHA, expected_before=parent) == 50
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, expected_before=parent)
+    assert selected is not None and (selected["run_id"], selected["path"]) == (50, "post_merge")
 
     # Wrong `before` -> holds.
     bad_before = {**push_record, "before": "c" * 40}

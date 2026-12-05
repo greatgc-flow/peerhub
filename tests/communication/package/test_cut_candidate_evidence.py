@@ -313,9 +313,9 @@ def workflow_problems(wf):
     """Structural contract of publish.yml for candidate evidence; returns human-readable problems (empty = ok)."""
     bad = []
     verify = wf["jobs"].get("verify")
-    if (verify is None or verify.get("needs") or verify.get("continue-on-error")
+    if (verify is None or verify.get("needs") != ["draft-release"] or verify.get("continue-on-error")
             or [st["run"] for st in verify["steps"] if "run" in st] != ["python -m tools.traceability"]):
-        bad.append("verify must run the standalone traceability scan and fail closed")
+        bad.append("verify must wait for draft-release, run the traceability scan and fail closed")
     ev_run = next((st["run"] for st in wf["jobs"]["release-evidence"]["steps"] if "release_evidence" in st.get("run", "")), "")
     for need in ("--candidate", f"--policy-file {ev.POLICY_REL}", "--release-policy docs/m1_impl/release-policy.json"):
         if need not in ev_run:

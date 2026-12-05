@@ -35,7 +35,6 @@ def test_soak_is_g6_non_blocking_and_publish_does_not_depend_on_it():
     assert gates["G2"]["blocking"] is True
     assert "soak" not in (WF / "publish.yml").read_text(encoding="utf-8").lower()
     publish = load("publish.yml")["jobs"]
-    assert "verify" in publish and not publish["verify"].get("needs")
     assert set(publish["publish"]["needs"]) == {
         "verify", "candidate-ci", "staged-verification", "build", "matrix", "release-evidence", "prepare-upload",
     }

@@ -63,6 +63,13 @@ jobs:
             echo "::error::Release ID, tag, draft state, or target commit differs from the dispatch"
             exit 1
           }
+          workflow_path=".github/workflows/publish.yml"
+          workflow_blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflow_path?ref=$GITHUB_WORKFLOW_SHA" --jq '.sha')" &&
+          candidate_blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflow_path?ref=$RELEASE_SHA" --jq '.sha')" &&
+          test -n "$workflow_blob" && test "$workflow_blob" = "$candidate_blob" || {
+            echo "::error::publish.yml differs or could not be read for workflow commit $GITHUB_WORKFLOW_SHA and release commit $RELEASE_SHA. Prepare a cut with the current publish.yml."
+            exit 1
+          }
           updated_at="$(jq -er '.updated_at | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))' <<< "$snapshot")"
           jq --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
             '. + {run_id: $run_id, run_attempt: $run_attempt}' <<< "$snapshot" > "$snapshot_dir/release.json"
@@ -96,6 +103,7 @@ jobs:
           if-no-files-found: error
 
   verify:
+    needs: [draft-release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

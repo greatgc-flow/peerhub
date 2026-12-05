@@ -208,7 +208,8 @@ def test_dispatch_retries_only_http_404(monkeypatch, failure, expected_sleeps):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), runner, sleeps.append)
     flow.head, flow.repo = SHA, REPO
     monkeypatch.setattr(flow, "fetch_main", lambda: None)
-    monkeypatch.setattr(flow, "check_main", lambda: None)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *_: None)
+    monkeypatch.setattr(flow, "git", lambda *_: "")
     dispatches = []
     monkeypatch.setattr(flow, "dispatch_workflow", lambda *args: dispatches.append(args) or RUN_ID)
     if failure == "Not Found (HTTP 404)":
@@ -218,6 +219,46 @@ def test_dispatch_retries_only_http_404(monkeypatch, failure, expected_sleeps):
             flow.ci_run(flow.dispatch(), event="workflow_dispatch")
     assert len(dispatches) == 1 and len(reads) == expected_sleeps + 1
     assert sleeps == [release_flow.POLL_SECONDS] * expected_sleeps
+
+
+@pytest.mark.parametrize("on_main", [True, False])
+def test_dispatch_pins_candidate_after_main_advances(monkeypatch, on_main):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    monkeypatch.setattr(flow, "fetch_main", Mock())
+    monkeypatch.setattr(flow, "main_sha", lambda: OTHER_SHA)
+    git = Mock()
+    monkeypatch.setattr(flow, "git", git)
+    branch = f"rel/ci-{SHA}"
+    ref = f"refs/heads/{branch}"
+    dispatch = Mock(return_value=RUN_ID)
+    monkeypatch.setattr(flow, "dispatch_workflow", dispatch)
+    repo = {"full_name": REPO}
+    row = dict(id=RUN_ID, run_attempt=1, head_sha=SHA, head_branch=branch, event="workflow_dispatch",
+               path=".github/workflows/ci.yml", repository=repo, head_repository=repo)
+    monkeypatch.setattr(flow, "workflow_run", lambda *_args, **_kwargs: row)
+    dispatched = dict(row, display_title="Release candidate CI")
+    monkeypatch.setattr(flow, "api", Mock(side_effect=[[{"workflow_runs": []}], [{"workflow_runs": [dispatched]}]]))
+
+    def require_on_main(root, head):
+        flow.fetch_main.assert_called_once()
+        assert (root, head) == (flow.root, SHA)
+        if not on_main:
+            raise ValueError("Candidate is not on the first-parent history of origin/main")
+
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", require_on_main)
+    if on_main:
+        state = flow.dispatched_candidate()
+        assert state == release_flow.State(SHA, RUN_ID, candidate_branch=branch)
+        assert flow.state_ci_run(state) == row
+        assert flow.dispatched_candidate() == state  # Recover the dispatched run without pushing again.
+        git.assert_called_once_with("push", f"--force-with-lease={ref}:", "origin", f"{SHA}:{ref}")
+        dispatch.assert_called_once_with("ci.yml", branch, "full_matrix=true")
+    else:
+        with pytest.raises(ValueError, match="not on the first-parent history"):
+            flow.dispatched_candidate()
+        git.assert_not_called()
+        dispatch.assert_not_called()
 
 
 def test_cli_capture_real_help_and_offline_views():
@@ -360,7 +401,8 @@ def test_select_ci_dispatches_after_ordinary_sharded_push(monkeypatch, existing)
     monkeypatch.setattr(release_flow, "version_changed", lambda *a, **k: False)
     push = {"id": RUN_ID, "run_attempt": 1, "status": "completed", "conclusion": "success"}
     repository = {"full_name": REPO}
-    dispatch = dict(push, id=RUN_ID + 1, event="workflow_dispatch", head_branch="main", head_sha=SHA,
+    branch = "main" if existing else f"rel/ci-{SHA}"
+    dispatch = dict(push, id=RUN_ID + 1, event="workflow_dispatch", head_branch=branch, head_sha=SHA,
                     repository=repository, head_repository=repository, display_title="Release candidate CI")
     monkeypatch.setattr(flow, "main_pushes", lambda: [push])
     monkeypatch.setattr(flow, "ci_run", lambda run_id, **kwargs: {RUN_ID: push, RUN_ID + 1: dispatch}[run_id])
@@ -443,7 +485,7 @@ def test_select_ci_waits_for_active_main_push(monkeypatch, capsys, outcome):
         if endpoint == f"{candidate_runs_endpoint(SHA)}&event=workflow_dispatch":
             return [{"workflow_runs": []}]
         if outcome == "ordinary" and endpoint == f"actions/runs/{RUN_ID + 1}":
-            return dict(push, id=RUN_ID + 1, run_attempt=1, event="workflow_dispatch")
+            return dict(push, id=RUN_ID + 1, run_attempt=1, event="workflow_dispatch", head_branch=f"rel/ci-{SHA}")
         assert endpoint == f"actions/runs/{RUN_ID}"
         reads.append(elapsed)
         if not elapsed:
@@ -1023,6 +1065,36 @@ def test_release_preparation_reuses_the_open_pr_after_interrupting(monkeypatch):
     flow.prepare_cut()
     assert verified == [OTHER_SHA]
     assert merged == [pr]
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_prepare_cut_archives_stale_state_before_resuming_pr(monkeypatch, collision):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    flow.state_path = Mock()
+    flow.state_path.is_file.return_value = True
+    flow.state_path.read_bytes.return_value = json.dumps(asdict(release_flow.State(OTHER_SHA, RUN_ID))).encode()
+    standard, fallback = Mock(), Mock()
+    standard.exists.return_value = collision
+    flow.state_path.with_suffix.side_effect = {f".{OTHER_SHA}.old": standard, f".{OTHER_SHA}.unique.old": fallback}.__getitem__
+    monkeypatch.setattr(release_flow, "uuid4", lambda: SimpleNamespace(hex="unique"))
+    ancestry = Mock()
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", ancestry)
+    monkeypatch.setattr(flow, "release", lambda _: None)
+    monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
+    pr = {"number": 9, "merged": True}
+    monkeypatch.setattr(flow, "api", lambda _: [pr])
+    monkeypatch.setattr(flow, "pr", lambda _: pr)
+
+    def resume(row):
+        flow.state_path.rename.assert_called_once_with(fallback if collision else standard)
+        assert row == pr
+
+    update = Mock(side_effect=resume)
+    monkeypatch.setattr(flow, "update_to_prepared_cut", update)
+    flow.prepare_cut()
+    update.assert_called_once_with(pr)
+    ancestry.assert_called_once_with(flow.root, OTHER_SHA)
 
 
 @pytest.mark.parametrize(("interrupt", "publish_first"), [
