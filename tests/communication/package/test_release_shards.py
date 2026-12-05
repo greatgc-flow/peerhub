@@ -118,12 +118,20 @@ def test_shard_count_respects_github_matrix_limit():
         release_ci.shard_indices({**plan, "shard_count": 129})
 
 
+@pytest.mark.parametrize("cells", [{}, {"cells": []}])
+def test_schema_two_shard_plan_requires_cells(cells):
+    with pytest.raises(ValueError, match="cells must be a non-empty list"):
+        release_ci.shard_indices({"schema_version": 2, "shard_count": 1, **cells})
+
+
 @pytest.mark.parametrize("count", [True, "8"])
 def test_shard_plugin_rejects_non_integer_plan_count(monkeypatch, request, count):
     monkeypatch.setenv("PEERHUB_SHARD_INDEX", "1")
     monkeypatch.setenv("PEERHUB_SHARD_PLAN", "plan.json")
-    monkeypatch.setattr(ci_shard_plugin, "load_shard_plan", lambda _: {"shard_count": count})
-    with pytest.raises(ValueError, match="invalid shard_count"):
+    monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: json.dumps({
+        "schema_version": 1, "shard_count": count,
+    }))
+    with pytest.raises(pytest.UsageError, match=r"plan\.json: invalid shard_count"):
         ci_shard_plugin.pytest_collection_modifyitems(request.session, [])
 
 

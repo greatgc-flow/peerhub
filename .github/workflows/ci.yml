@@ -89,12 +89,13 @@ jobs:
           import sys
           from pathlib import Path
 
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.release_ci import shard_indices
+
           path = Path(sys.argv[1])
-          count = json.loads(path.read_text(encoding="utf-8"))["shard_count"]
-          if type(count) is not int or count < 1:
-              raise SystemExit(f"{path}: invalid shard_count")
+          indices = shard_indices(json.loads(path.read_text(encoding="utf-8")))
           print(f"path={path.as_posix()}")
-          print(f"indices={json.dumps(list(range(1, count + 1)))}")
+          print(f"indices={json.dumps(list(indices))}")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.route.outputs.tree_reuse == 'true'

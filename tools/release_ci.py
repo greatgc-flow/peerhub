@@ -256,7 +256,10 @@ def shard_indices(plan: dict[str, Any]) -> range:
     count = plan.get("shard_count")
     if type(count) is not int or count < 1:
         raise ValueError("invalid shard_count")
-    cell_count = max(1, len(plan.get("cells", [])))
+    cells = plan.get("cells", [])
+    if plan.get("schema_version") == 2 and (not isinstance(cells, list) or not cells):
+        raise ValueError("shard plan: cells must be a non-empty list")
+    cell_count = max(1, len(cells))
     if count * cell_count > GITHUB_MATRIX_JOB_LIMIT:
         raise ValueError(
             f"shard_count {count} across {cell_count} matrix cells exceeds "
