@@ -966,7 +966,7 @@ def verify_ci_reports(
     plan: dict[str, Any] | Path | None = None,
 ) -> None:
     """Verify downloaded candidate CI JUnit reports match receipt digests and effective merge attempts."""
-    from tools.ci_platform import verify_required_cases
+    from tools.ci_platform import verify_candidate_report, verify_required_cases
 
     reports = matrix_junit_paths(ci_dir)
     actual_digests: dict[str, str] = {}
@@ -977,35 +977,23 @@ def verify_ci_reports(
     expected_reports = receipt["candidate"]["reports"]
     if actual_digests != expected_reports:
         raise ValueError("Candidate CI report digests differ from staged receipt")
-    report_roots = {path: ET.parse(path).getroot() for path in reports}
-    for root in report_roots.values():
-        verify_required_cases(root, required_cases)
     if plan is None:
+        for path in reports:
+            verify_required_cases(ET.parse(path).getroot(), required_cases)
         return
     plan_data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
     merge_cells = {f"{cell['os']}-py{cell['python']}": str(cell["merge"])
                    for cell in plan_data.get("cells", []) if cell.get("merge")}
-    run_id = str(receipt["candidate"]["run_id"])
+    run_id = receipt["candidate"]["run_id"]
     tested = receipt["candidate"].get("tree_source", {}).get("tested", head)
     for path in reports:
         cell = path.stem.removeprefix("g2-rc-matrix-")
         merge_job = merge_cells.get(cell)
-        if merge_job is None:
-            continue
-        attempt = job_attempts.get(merge_job)
-        suites = list(report_roots[path].iter("testsuite"))
-        if attempt is None or not suites:
-            raise ValueError(f"{path.name} is missing an effective candidate merge")
-        expected_props = {
-            "shard.commit": tested,
-            "shard.run_id": run_id,
-            "shard.attempt": str(attempt),
-            "shard.cell": cell,
-        }
-        for suite in suites:
-            props = {prop.get("name"): prop.get("value") for prop in suite.findall("properties/property")}
-            if any(props.get(key) != value for key, value in expected_props.items()):
-                raise ValueError(f"{path.name} provenance differs from receipt run {run_id} attempt {attempt}")
+        attempt = job_attempts.get(merge_job) if merge_job is not None else None
+        verify_candidate_report(
+            ET.parse(path).getroot(), path, tested=tested, run_id=run_id, attempt=attempt,
+            cell=cell, required_cases=required_cases,
+        )
 
 
 def _release_binding(release: dict[str, Any], assets: dict[str, int]) -> dict[str, Any]:

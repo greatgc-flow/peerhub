@@ -112,6 +112,23 @@ def test_shard_plan_is_deterministic():
     assert first[1] == ["tests/a.py::test_tie_a", "tests/b.py::test_tie_b", "tests/c.py::test_new_case"]
 
 
+@pytest.mark.parametrize(("xml", "error"), [
+    ("<testsuites/>", "no testsuite element"),
+    ("<testsuite><properties>"
+     '<property name="shard.commit" value="abc"/>'
+     '<property name="shard.run_id" value="42"/>'
+     '<property name="shard.attempt" value="2"/>'
+     '<property name="shard.cell" value="cell"/>'
+     "</properties></testsuite>", "missing passing required release cases"),
+])
+def test_candidate_report_rejects_empty_evidence(xml: str, error: str):
+    with pytest.raises(ValueError, match=error):
+        ci_platform.verify_candidate_report(
+            ET.fromstring(xml), Path("candidate.xml"), tested="abc", run_id=42, attempt=2,
+            cell="cell", required_cases=ci_platform.REQUIRED_RELEASE_CASES,
+        )
+
+
 def test_shard_union_detects_dropped_and_duplicate_ids(tmp_path: Path):
     expected = [
         "tests/mod.py::test_one[a]",
