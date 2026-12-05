@@ -208,7 +208,7 @@ def test_publish_workflow_requires_first_parent_main():
     assert steps.index(checkout) < steps.index(select)
     assert not candidate.get("continue-on-error")
     assert not select.get("if") and not select.get("continue-on-error")
-    assert 'python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" "${draft_args[@]}" >> "$GITHUB_OUTPUT"' in select["run"].splitlines()
+    assert 'python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --candidate-root "$GITHUB_WORKSPACE" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" "${draft_args[@]}" >> "$GITHUB_OUTPUT"' in select["run"].splitlines()
     assert "candidate-ci" in jobs["publish"]["needs"]
 
 
@@ -377,6 +377,7 @@ def test_hosted_rejects_wrong_ancestry_or_controls(release_repo: Path):
 
 def test_selection_requires_effective_jobs(actions_api):
     plan = {
+        "schema_version": 1,
         "cells": [
             {
                 "os": "windows-latest",

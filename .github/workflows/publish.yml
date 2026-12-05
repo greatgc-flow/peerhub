@@ -174,7 +174,6 @@ jobs:
             exit 1
           }
           candidate_version="$(python -c "import ast,sys; t=ast.parse(open(sys.argv[1],encoding='utf-8').read()); print(next(n.value.value for n in t.body if isinstance(n,ast.Assign) and n.targets[0].id=='__version__'))" peerhub/_version.py)"
-          shard_plan="$GITHUB_WORKSPACE/ci/release-shard-plan.json"
           main_sha="$(git rev-parse "refs/remotes/origin/main^{commit}")"
           git worktree add --detach "$RUNNER_TEMP/verifier" "$main_sha"
           PYTHONPATH="$RUNNER_TEMP/verifier"
@@ -184,7 +183,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             draft_args=(--draft-snapshot "$RUNNER_TEMP/draft-release/draft-release.tar" --draft-snapshot-sha256 "$DRAFT_SNAPSHOT_SHA256")
           fi
-          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --shard-plan "$shard_plan" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" "${draft_args[@]}" >> "$GITHUB_OUTPUT"
+          python -m tools.release_ci --repo "$GITHUB_REPOSITORY" --commit "$candidate_sha" --require-on-main --candidate-root "$GITHUB_WORKSPACE" --version "$candidate_version" --release-id "$RELEASE_ID" --candidate-out "$RUNNER_TEMP/candidate-state.json" "${draft_args[@]}" >> "$GITHUB_OUTPUT"
       - name: Download candidate CI reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -200,7 +199,7 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/verifier"
           export PYTHONPATH
           cd "$RUNNER_TEMP/verifier"
-          python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$CANDIDATE_SHA" --shard-plan "$GITHUB_WORKSPACE/ci/release-shard-plan.json" --required-cases "$GITHUB_WORKSPACE/ci/release-required-cases.txt" --candidate-state "$RUNNER_TEMP/candidate-state.json"
+          python -m tools.release_ci --verify-ci-reports "$GITHUB_WORKSPACE/ci-junit" --commit "$CANDIDATE_SHA" --candidate-root "$GITHUB_WORKSPACE" --required-cases "$GITHUB_WORKSPACE/ci/release-required-cases.txt" --candidate-state "$RUNNER_TEMP/candidate-state.json"
           python -m tools.release_evidence --verify-ci-junit "$GITHUB_WORKSPACE/ci-junit" --verify-source-catalog --commit "$TESTED_SHA" --release-policy "$GITHUB_WORKSPACE/docs/m1_impl/release-policy.json" --source-catalog-root "$GITHUB_WORKSPACE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

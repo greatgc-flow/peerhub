@@ -710,9 +710,9 @@ def test_publish_selects_candidate_with_candidate_plan_and_version():
     from pathlib import Path
     workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     step = workflow[workflow.index("id: candidate-ci"):workflow.index("Download candidate CI reports")]
-    assert 'shard_plan="$GITHUB_WORKSPACE/ci/release-shard-plan.json"' in step
     assert "peerhub/_version.py" in step and step.index("peerhub/_version.py") < step.index('cd "$RUNNER_TEMP/verifier"')
-    assert '--shard-plan "$shard_plan" --version "$candidate_version"' in step
+    assert '--candidate-root "$GITHUB_WORKSPACE" --version "$candidate_version"' in step
+    assert '--candidate-root "$GITHUB_WORKSPACE"' in workflow[workflow.index("--verify-ci-reports"):]
 
 
 def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
@@ -728,6 +728,7 @@ def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
     (repo / "ci/release-protected-paths.json").write_text(json.dumps(manifest), encoding="utf-8")
     (repo / "ci/release-shard-plan.json").write_text(
         json.dumps({
+            "schema_version": 1,
             "cells": [
                 {"os": "windows-latest", "python": "3.14", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.14)"},
                 {"os": "windows-latest", "python": "3.15", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.15)"},

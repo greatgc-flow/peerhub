@@ -1,21 +1,11 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "shard_count": 8,
   "default_weight": 0.434,
   "cells": [
     {
       "os": "windows-latest",
       "python": "3.14",
-      "shards": [
-        "candidate-shard (windows-latest, 3.14, 1)",
-        "candidate-shard (windows-latest, 3.14, 2)",
-        "candidate-shard (windows-latest, 3.14, 3)",
-        "candidate-shard (windows-latest, 3.14, 4)",
-        "candidate-shard (windows-latest, 3.14, 5)",
-        "candidate-shard (windows-latest, 3.14, 6)",
-        "candidate-shard (windows-latest, 3.14, 7)",
-        "candidate-shard (windows-latest, 3.14, 8)"
-      ],
       "serial": [
         "candidate-serial (windows-latest, 3.14)"
       ],
@@ -24,16 +14,6 @@
     {
       "os": "windows-latest",
       "python": "3.15",
-      "shards": [
-        "candidate-shard (windows-latest, 3.15, 1)",
-        "candidate-shard (windows-latest, 3.15, 2)",
-        "candidate-shard (windows-latest, 3.15, 3)",
-        "candidate-shard (windows-latest, 3.15, 4)",
-        "candidate-shard (windows-latest, 3.15, 5)",
-        "candidate-shard (windows-latest, 3.15, 6)",
-        "candidate-shard (windows-latest, 3.15, 7)",
-        "candidate-shard (windows-latest, 3.15, 8)"
-      ],
       "serial": [],
       "merge": "candidate-merge (windows-latest, 3.15)"
     }

@@ -40,6 +40,8 @@ jobs:
       reuse_run_id: ${{ steps.route.outputs.reuse_run_id }}
       reuse_run_attempt: ${{ steps.route.outputs.reuse_run_attempt }}
       tree_reuse: ${{ steps.route.outputs.tree_reuse }}
+      shard_plan: ${{ steps.shards.outputs.path }}
+      shard_indices: ${{ steps.shards.outputs.indices }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -77,6 +79,23 @@ jobs:
           else
             python -m tools.ci_platform plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$EVENT_HEAD" --dispatch-matrix "$DISPATCH_MATRIX" --repo-slug "$GITHUB_REPOSITORY" --tree-binding-out tree-binding.json >> "$GITHUB_OUTPUT"
           fi
+      - name: Read the checkout's shard topology
+        id: shards
+        env:
+          SHARD_PLAN: ci/release-shard-plan.json
+        run: |
+          python -I - "$SHARD_PLAN" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          count = json.loads(path.read_text(encoding="utf-8"))["shard_count"]
+          if type(count) is not int or count < 1:
+              raise SystemExit(f"{path}: invalid shard_count")
+          print(f"path={path.as_posix()}")
+          print(f"indices={json.dumps(list(range(1, count + 1)))}")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.route.outputs.tree_reuse == 'true'
         with:
@@ -200,7 +219,7 @@ jobs:
       matrix:
         os: [windows-latest]
         python-version: ["3.14", "3.15"]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.plan.outputs.shard_indices) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -216,9 +235,8 @@ jobs:
       - name: Run shard tests
         env:
           PEERHUB_CI_SERIAL_TIMING: ${{ matrix.python-version == '3.14' && '1' || '0' }}
-          PEERHUB_SHARD_PLAN: ci/release-shard-plan.json
+          PEERHUB_SHARD_PLAN: ${{ needs.plan.outputs.shard_plan }}
           PEERHUB_SHARD_INDEX: ${{ matrix.shard }}
-          PEERHUB_SHARD_COUNT: "8"
         run: python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -p tools.ci_shard_plugin --durations=25 --junitxml="junit/shard-${{ matrix.shard }}.xml"
       - name: Stamp shard provenance
         shell: bash

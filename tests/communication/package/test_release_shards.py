@@ -1,4 +1,4 @@
-"""Deterministic 8-shard packing and union verification contracts."""
+"""Deterministic shard packing and union verification contracts."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import ci_platform
+from tools import ci_platform, release_ci
 
 pytestmark = [pytest.mark.package, pytest.mark.ci]
 ROOT = Path(__file__).resolve().parents[3]
@@ -89,9 +89,8 @@ def test_required_release_cases_survive_candidate_addopts(
 
 
 def test_shard_plan_is_deterministic():
-    plan_path = ROOT / "ci/release-shard-plan.json"
+    plan_path = ROOT / release_ci.SHARD_PLAN_REL
     plan = ci_platform.load_shard_plan(plan_path)
-    assert plan["shard_count"] == 8
     assert isinstance(plan["default_weight"], (int, float)) and plan["default_weight"] > 0
     assert isinstance(plan["weights"], dict) and plan["weights"]
 
@@ -110,6 +109,24 @@ def test_shard_plan_is_deterministic():
     # tie_b goes to shard 1 (load 2.0 < 5.0); new_case (default_weight) goes to shard 1 (load 4.0 < 5.0).
     assert first[0] == ["tests/a.py::test_heavy"]
     assert first[1] == ["tests/a.py::test_tie_a", "tests/b.py::test_tie_b", "tests/c.py::test_new_case"]
+
+
+def test_candidate_job_selection_expands_each_shard_index():
+    plan = {
+        "schema_version": 2, "shard_count": 2, "inventory": "inventory", "aggregate": "aggregate",
+        "cells": [{"os": "runner", "python": "3.x", "merge": "merge"}],
+    }
+    assert release_ci.required_jobs(plan) == {
+        "inventory", "aggregate", "merge", "candidate-shard (runner, 3.x, 1)", "candidate-shard (runner, 3.x, 2)",
+    }
+    with pytest.raises(ValueError, match="invalid shard_count"):
+        release_ci.required_jobs({**plan, "shard_count": 0})
+    for schema in (None, 3):
+        with pytest.raises(ValueError, match="schema_version 1 or 2"):
+            release_ci.required_jobs({**plan, "schema_version": schema})
+    stale = {**plan, "cells": [{**plan["cells"][0], "shards": ["candidate-shard (runner, 3.x, 1)"]}]}
+    with pytest.raises(ValueError, match="derive shards from shard_count"):
+        release_ci.required_jobs(stale)
 
 
 @pytest.mark.parametrize(("xml", "error"), [
@@ -209,7 +226,7 @@ def test_shard_weights_from_junit_is_deterministic(tmp_path: Path, monkeypatch: 
         json.dumps(
             {
                 "schema_version": 1,
-                "shard_count": 8,
+                "shard_count": 2,
                 "default_weight": 0.1,
                 "weights": {"stale": 9.9},
                 "weights_source": "old",
