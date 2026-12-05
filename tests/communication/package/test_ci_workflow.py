@@ -1183,3 +1183,39 @@ def test_publish_verifies_release_artifacts_before_upload():
     runs = [str(step.get("run", "")) for step in jobs["prepare-upload"]["steps"]]
     assert any("python -m tools.verify_release_artifacts" in run and "--tag" in run for run in runs)
     assert "prepare-upload" in jobs["publish"]["needs"]
+
+
+def test_pr_tree_receipt_records_the_tested_parent_when_the_event_base_is_stale(tmp_path):
+    """A reopened PR's event base.sha can predate the merge ref; record the tested parent instead of failing."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "ci@example.invalid")
+    git("config", "user.name", "ci")
+    plan = tmp_path / release_ci.SHARD_PLAN_REL
+    plan.parent.mkdir(parents=True)
+    plan.write_bytes((ROOT / release_ci.SHARD_PLAN_REL).read_bytes())
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    stale_base = git("rev-parse", "HEAD")
+    git("switch", "-qc", "pr")
+    (tmp_path / "pr.txt").write_text("pr", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "pr")
+    head = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    (tmp_path / "main.txt").write_text("main", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "advance")
+    parent = git("rev-parse", "HEAD")
+    git("merge", "-q", "--no-ff", "-m", "merge", head)
+    out = tmp_path / "receipt.json"
+    ci_platform.write_pr_tree_receipt(out, root=tmp_path, repository="o/r", pr=1, run_id=2, attempt=1,
+                                      head=head, base=stale_base)
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert (record["base"], record["head"]) == (parent, head)
+    with pytest.raises(ValueError, match="does not match"):
+        ci_platform.write_pr_tree_receipt(out, root=tmp_path, repository="o/r", pr=1, run_id=2, attempt=1,
+                                          head=stale_base, base=stale_base)

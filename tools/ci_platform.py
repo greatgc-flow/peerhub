@@ -376,10 +376,13 @@ def write_pr_tree_receipt(
     out: Path, *, root: Path, repository: str, pr: int, run_id: int, attempt: int, head: str, base: str,
 ) -> None:
     tested, parent, pr_head, tree = git_output(root, "rev-parse", "HEAD", "HEAD^1", "HEAD^2", "HEAD^{tree}").splitlines()
-    if (parent, pr_head) != (base, head) or pr < 1 or run_id < 1 or attempt < 1:
+    # The event's base.sha can predate the merge ref (for example after a reopen while main advanced);
+    # record the parent that was actually tested. Consumers re-check [base, head] against the commit.
+    del base
+    if pr_head != head or pr < 1 or run_id < 1 or attempt < 1:
         raise ValueError("checked-out PR merge commit does not match the workflow event")
     record = {"schema_version": 1, "repository": repository, "pr": pr, "run_id": run_id,
-              "attempt": attempt, "head": head, "base": base, "tested": tested, "tree": tree,
+              "attempt": attempt, "head": head, "base": parent, "tested": tested, "tree": tree,
               "lanes": sorted(release_ci.pr_tree_jobs(root / release_ci.SHARD_PLAN_REL))}
     out.write_bytes(release_ci.canonical_json(record))
 
