@@ -680,6 +680,76 @@ def test_batch_recovery_keeps_disposition_after_callback(tmp_path, kind):
     assert recovered is not None and recovered["status"] == first["status"] and recovered["response"] is None
 
 
+@pytest.mark.parametrize("cancellation", ["committed", "legacy-ack-only", "during-replay"])
+def test_cancelled_ask_replay_leaves_later_prompt_queued(tmp_path, monkeypatch, cancellation):
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.ask import ask, read_batch_terminal, read_replay_counts
+    from peerhub.extensions.bridge import Bridge
+    from peerhub.extensions.bridge_claims import ClaimStore
+    from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX, CycleResult
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget()
+    batch_id, task_id = "audit", "cancelled-task"
+    stream, request = batch.derive_ids(batch_id, task_id)
+    cancel_id = "cancel-fixture"
+
+    def prepare_attempt(bridge, token, target):
+        record, = bridge.store.read_records(stream)
+        delivery = bridge.begin_attempt(token, record)
+        if cancellation == "legacy-ack-only":
+            bridge._note(token, delivery, "cancelled_before_invoke", record_id=record.record_id,
+                         cancel_record_id=cancel_id)
+            with bridge.claims.fenced(token) as conn:
+                conn.execute("UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=?", (delivery,))
+        elif cancellation == "committed":
+            bridge._cancel_attempt(token, record, delivery, cancel_id)
+        status = "paused" if cancellation == "during-replay" else "cancelled"
+        return CycleResult(status, record.record_id, delivery, "NOT_STARTED")
+
+    def ask_a(**options):
+        return ask(db, "cx", "Prompt A", stream_id=stream, request_id=request, runtime=runtime, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Bridge, "run_cycle", prepare_attempt)
+        first = ask_a()
+    store = CoreStore(db)
+    first_prompt, = store.read_records(stream)
+    queued = store.append_record(stream_id=stream, author_peer_id=first_prompt.author_peer_id, kind="prompt",
+                                 body="Prompt B", targets=["cx"], metadata=first_prompt.metadata,
+                                 idempotency_key=ASK_KEY_PREFIX + "b", created_at=first_prompt.created_at)
+
+    def commit_cancellation(_):
+        claims = ClaimStore(db, generation=lambda: (db.parent / "workspace.generation").read_text(encoding="utf-8"))
+        bridge = Bridge(store, claims)
+        token = claims.acquire("cx", stream, bridge.owner_id, 30)
+        try:
+            bridge._cancel_attempt(token, first_prompt, first["delivery_id"], cancel_id)
+        finally:
+            claims.release(token)
+
+    replay = ask_a(before_claim=commit_cancellation if cancellation == "during-replay" else None)
+    assert not runtime.calls, replay
+    assert (replay["status"], replay["certainty"], replay["record_id"], replay["delivery_id"]) == (
+        "cancelled", "NOT_STARTED", first_prompt.record_id, first["delivery_id"])
+    assert replay["detail"]["cancel_record_id"] == cancel_id
+    assert read_replay_counts(db, [(stream, "cx", request)]) == {"settled": 1, "uncertain": 0}
+
+    recovered = read_batch_terminal(db, "cx", stream, request, "Prompt A", None,
+                                    runtime.binding(), runtime.fingerprint(), writable=False)
+    assert recovered is not None and recovered["status"] == "cancelled"
+    assert recovered["requested_record_id"] == first_prompt.record_id
+    assert batch.classify_worker(1, json.dumps(recovered)) == ("FAILED", "cancelled_before_invoke")
+    receipt, = json.loads(batch.format_receipt([recovered], batch_id=batch_id))["rows"]
+    assert receipt["status"] == "cancelled" and receipt["response_record_id"] is None
+
+    expected_offset = 0 if cancellation == "legacy-ack-only" else first_prompt.position
+    assert store.get_offset("cx", stream).read_through_position == expected_offset < queued.position
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT 1 FROM bridge_deliveries WHERE record_id=?", (queued.record_id,)).fetchone() is None
+
+
 @pytest.mark.parametrize("reader", ["record", "mcp-tool", "mcp-resource", "catch-up", "fresh", "chain", "allocated", "search"])
 def test_unlinked_record_is_omitted_by_reply_readers(bridge_h, tmp_path, capsys, reader):
     from peerhub.cli.app import main
