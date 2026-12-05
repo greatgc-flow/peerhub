@@ -212,17 +212,13 @@ def _git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _make_receipt(root: Path, *, base: str, head: str, integration_base: str, tier: int = 3,
+def _fixture_diff_digest(root: Path, base: str, head: str) -> str:
+    return release_receipt.diff_digest(release_classify.read_diff(root, base, head))
+
+
+def _make_receipt(*, base: str, head: str, integration_base: str, diff_digest: str, tier: int = 3,
                   labels: list[str] | None = None) -> bytes:
-    labels_sorted = sorted(set(labels or []), key=lambda s: s.encode("utf-8"))
-    diff_digest = release_ci.compute_diff_digest(root, base, head)
-    classification = {
-        "base": base,
-        "head": head,
-        "diff_digest": diff_digest,
-        "labels": labels_sorted,
-    }
-    classification_digest = release_ci.compute_classification_digest(classification)
+    classification = release_receipt.classification_inputs(base, head, diff_digest, labels or [])
     payload = {
         "schema_version": 1,
         "version": "0.30.5",
@@ -230,7 +226,7 @@ def _make_receipt(root: Path, *, base: str, head: str, integration_base: str, ti
         "integration_base": integration_base,
         "tier": tier,
         "classification": classification,
-        "classification_digest": classification_digest,
+        "classification_digest": release_receipt.classification_digest(classification),
         "preparation": {"name": "PEERHUB_RELEASE_PREPARED", "sha256": "1" * 64},
         "candidate": {
             "head": head,
@@ -340,8 +336,7 @@ def test_publish_verifies_g5_packages(tmp_path, monkeypatch, change, message):
             now -= timedelta(days=365)
         ev.stamp_junit(path, commit=commit, gate=gate, dist_dir=dist if gate == "G4" else None, at=now)
     hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in reports}
-    monkeypatch.setattr(release_ci, "compute_diff_digest", lambda *a: "d" * 64)
-    receipt = json.loads(_make_receipt(tmp_path, base="b" * 40, head=commit, integration_base="b" * 40))
+    receipt = json.loads(_make_receipt(base="b" * 40, head=commit, integration_base="b" * 40, diff_digest="d" * 64))
     receipt["candidate"]["reports"] = {name: hashes[name] for name in g2}
     receipt_path = tmp_path / "verified-receipt.json"
     receipt_path.write_bytes(release_receipt.canonical_json(receipt))
@@ -394,7 +389,7 @@ def test_publish_receipt_verification_and_upload_deduplication(tmp_path: Path):
 
     prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": []}}
     prep_raw = json.dumps({head: prep_entry})
-    good_raw = _make_receipt(repo, base=base, head=head, integration_base=base)
+    good_raw = _make_receipt(base=base, head=head, integration_base=base, diff_digest=_fixture_diff_digest(repo, base, head))
     good_obj = json.loads(good_raw)
     good_obj["preparation"] = {"name": "PEERHUB_RELEASE_PREPARED", "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()}
     good_raw = release_receipt.canonical_json(good_obj)
@@ -474,7 +469,9 @@ def test_dry_run_verifies_staged_draft(tmp_path: Path, monkeypatch):
 
     prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": []}}
     prep_raw = json.dumps({head: prep_entry})
-    receipt_obj = json.loads(_make_receipt(repo, base=base, head=head, integration_base=base))
+    receipt_obj = json.loads(_make_receipt(
+        base=base, head=head, integration_base=base, diff_digest=_fixture_diff_digest(repo, base, head),
+    ))
     receipt_obj["preparation"] = {"name": "PEERHUB_RELEASE_PREPARED", "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()}
     receipt_bytes = release_receipt.canonical_json(receipt_obj)
 
@@ -547,16 +544,6 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
     local_inputs = release_receipt.classification_inputs(base, head, local_diff_digest, unsorted_labels)
     local_class_digest = release_receipt.classification_digest(local_inputs)
 
-    hosted_diff_digest = release_ci.compute_diff_digest(repo, base, head)
-    hosted_class_digest = release_ci.compute_classification_digest({
-        "base": base,
-        "head": head,
-        "diff_digest": hosted_diff_digest,
-        "labels": unsorted_labels,
-    })
-    assert hosted_diff_digest == local_diff_digest
-    assert hosted_class_digest == local_class_digest
-
     prep_entry = {"head": head, "version": "0.30.5", "classification": {"labels": unsorted_labels}}
     prep_raw = json.dumps({head: prep_entry})
     cand_ref: release_receipt.CandidateRef = {
@@ -589,7 +576,7 @@ def test_hosted_and_local_receipt_digests_agree(tmp_path: Path):
         expected_candidate=cand_ref,
         prepared_raw=prep_raw,
     )
-    assert verified["classification_digest"] == local_class_digest
+    assert verified == receipt_obj
 
     # Non-canonical JSON must be rejected by the hosted verifier just as decode_receipt rejects it.
     non_canonical = json.dumps(receipt_obj, indent=2).encode("utf-8")
@@ -630,7 +617,7 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
     _git(repo, "commit", "-m", "v0.30.5")
     head = _git(repo, "rev-parse", "HEAD")
 
-    diff_digest = release_ci.compute_diff_digest(repo, base, head)
+    diff_digest = _fixture_diff_digest(repo, base, head)
     classification = {"base": base, "head": head, "diff_digest": diff_digest, "labels": []}
     prepared_entry = {"head": head, "version": "0.30.5", "tier": 3, "base": base, "classification": classification}
     prep_sha = hashlib.sha256(release_receipt.canonical_json(prepared_entry)).hexdigest()
@@ -641,7 +628,7 @@ def test_publish_reads_prepared_record_from_env(tmp_path: Path, monkeypatch):
         "integration_base": base,
         "tier": 3,
         "classification": classification,
-        "classification_digest": release_ci.compute_classification_digest(classification),
+        "classification_digest": release_receipt.classification_digest(classification),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": prep_sha},
         "candidate": {
             "head": head,
@@ -936,7 +923,7 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
     prep_entry = {
         "head": head,
         "version": "0.30.5",
-        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+        "classification": {"base": base, "head": head, "diff_digest": _fixture_diff_digest(repo, base, head), "labels": []},
     }
     prep_raw = json.dumps({head: prep_entry})
     receipt_obj: release_receipt.ReleaseReceipt = {
@@ -946,7 +933,7 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
         "integration_base": base,
         "tier": 3,
         "classification": prep_entry["classification"],
-        "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+        "classification_digest": release_receipt.classification_digest(prep_entry["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
         "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": reports},
     }
@@ -1019,14 +1006,14 @@ def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Pat
     prep_entry = {
         "head": real_head,
         "version": "0.30.5",
-        "classification": {"base": base, "head": real_head, "diff_digest": release_ci.compute_diff_digest(repo, base, real_head), "labels": ["risk:full"]},
+        "classification": {"base": base, "head": real_head, "diff_digest": _fixture_diff_digest(repo, base, real_head), "labels": ["risk:full"]},
     }
     prep_raw = json.dumps({real_head: prep_entry})
 
     def make_receipt_bytes(*, rec_base: str = base, rec_parent: str = real_parent, rec_labels: list[str] | None = None,
                            rec_reports: dict[str, str] | None = None) -> bytes:
         labels = ["risk:full"] if rec_labels is None else rec_labels
-        cls = {"base": rec_base, "head": real_head, "diff_digest": release_ci.compute_diff_digest(repo, rec_base, real_head), "labels": sorted(labels)}
+        cls = {"base": rec_base, "head": real_head, "diff_digest": _fixture_diff_digest(repo, rec_base, real_head), "labels": sorted(labels)}
         obj: release_receipt.ReleaseReceipt = {
             "schema_version": 1,
             "version": "0.30.5",
@@ -1034,7 +1021,7 @@ def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Pat
             "integration_base": rec_parent,
             "tier": 3,
             "classification": cls,
-            "classification_digest": release_ci.compute_classification_digest(cls),
+            "classification_digest": release_receipt.classification_digest(cls),
             "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
             "candidate": {"head": real_head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": rec_reports or reports},
         }
@@ -1102,7 +1089,7 @@ def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch, pi
     prep_entry = {
         "head": head,
         "version": "0.30.5",
-        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+        "classification": {"base": base, "head": head, "diff_digest": _fixture_diff_digest(repo, base, head), "labels": []},
     }
     prep_raw = json.dumps({head: prep_entry})
     reports = {"g2-rc-matrix-windows-latest-py3.14.xml": "d" * 64}
@@ -1111,7 +1098,7 @@ def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch, pi
         obj: release_receipt.ReleaseReceipt = {
             "schema_version": 1, "version": "0.30.5", "head": head, "integration_base": base, "tier": 3,
             "classification": prep_entry["classification"],
-            "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+            "classification_digest": release_receipt.classification_digest(prep_entry["classification"]),
             "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
             "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": cand_path, "reports": reports},
         }
@@ -1162,13 +1149,13 @@ def test_hosted_selection_enforces_evidence_path(tmp_path: Path, monkeypatch, pi
     _git(repo, "update-ref", "refs/remotes/origin/main", base)
     prep_entry_bad = {
         "head": bad_frozen_head, "version": "0.30.5",
-        "classification": {"base": base, "head": bad_frozen_head, "diff_digest": release_ci.compute_diff_digest(repo, base, bad_frozen_head), "labels": []},
+        "classification": {"base": base, "head": bad_frozen_head, "diff_digest": _fixture_diff_digest(repo, base, bad_frozen_head), "labels": []},
     }
     prep_raw_bad = json.dumps({bad_frozen_head: prep_entry_bad})
     current_receipt = release_receipt.encode_receipt({
         "schema_version": 1, "version": "0.30.5", "head": bad_frozen_head, "integration_base": base, "tier": 3,
         "classification": prep_entry_bad["classification"],
-        "classification_digest": release_ci.compute_classification_digest(prep_entry_bad["classification"]),
+        "classification_digest": release_receipt.classification_digest(prep_entry_bad["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry_bad)).hexdigest()},
         "candidate": {"head": bad_frozen_head, "run_id": 42, "attempt": 1, "path": "pre_merge", "reports": reports},
     })
@@ -1204,13 +1191,13 @@ def test_staged_verification_runs_pinned_verifier_with_floor(tmp_path: Path, mon
 
     prep_entry = {
         "head": head, "version": "0.30.5",
-        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+        "classification": {"base": base, "head": head, "diff_digest": _fixture_diff_digest(repo, base, head), "labels": []},
     }
     prep_raw = json.dumps({head: prep_entry})
     receipt_bytes = release_receipt.encode_receipt({
         "schema_version": 1, "version": "0.30.5", "head": head, "integration_base": base, "tier": 1,
         "classification": prep_entry["classification"],
-        "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+        "classification_digest": release_receipt.classification_digest(prep_entry["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
         "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": {"g2.xml": "d" * 64}},
     })
@@ -1307,8 +1294,7 @@ def test_hosted_verification_runs_inside_the_verifier_worktree():
 ])
 def test_upload_authorization_rechecks_release_binding(tmp_path, monkeypatch, capsys, change, message):
     repo, head, base = "owner/repo", "a" * 40, "b" * 40
-    monkeypatch.setattr(release_ci, "compute_diff_digest", lambda *a: "d" * 64)
-    raw = _make_receipt(tmp_path, base=base, head=head, integration_base=base)
+    raw = _make_receipt(base=base, head=head, integration_base=base, diff_digest="d" * 64)
     assets = {release_ci.RECEIPT_ASSET_NAME: raw}
     ids = {name: i for i, name in enumerate(assets, start=1)}
     release = dict(id=777, tag_name="v0.30.5", draft=False, target_commitish=head,
@@ -1439,13 +1425,13 @@ def test_jobs_verify_one_receipt_digest(tmp_path: Path, monkeypatch):
 
     prep_entry = {
         "head": head, "version": "0.30.5",
-        "classification": {"base": base, "head": head, "diff_digest": release_ci.compute_diff_digest(repo, base, head), "labels": []},
+        "classification": {"base": base, "head": head, "diff_digest": _fixture_diff_digest(repo, base, head), "labels": []},
     }
     prep_raw = json.dumps({head: prep_entry})
     receipt_bytes = release_receipt.encode_receipt({
         "schema_version": 1, "version": "0.30.5", "head": head, "integration_base": base, "tier": 3,
         "classification": prep_entry["classification"],
-        "classification_digest": release_ci.compute_classification_digest(prep_entry["classification"]),
+        "classification_digest": release_receipt.classification_digest(prep_entry["classification"]),
         "preparation": {"name": release_receipt.PREPARED_NAME, "sha256": hashlib.sha256(release_receipt.canonical_json(prep_entry)).hexdigest()},
         "candidate": {"head": head, "run_id": 42, "attempt": 1, "path": "post_merge", "reports": {"g2.xml": "d" * 64}},
     })

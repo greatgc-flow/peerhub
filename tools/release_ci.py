@@ -27,8 +27,6 @@ from tools.release_receipt import (
     ReleaseReceipt,
     TreeSource,
     canonical_json,
-    classification_digest,
-    classification_inputs,
     decode_receipt,
     diff_digest,
     is_commit_sha,
@@ -598,22 +596,6 @@ def find_candidate_run(
         return ref["run_id"]
     raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all required shard jobs; "
                      "dispatch with full_matrix=true on the candidate ref")
-
-
-def compute_diff_digest(root: Path, base: str, head: str) -> str:
-    """Compute SHA-256 over NUL-delimited changed tree entries using lane A's encoding."""
-    from tools.release_classify import read_diff
-
-    return diff_digest(read_diff(root, base, head))
-
-
-def compute_classification_digest(classification: dict[str, Any]) -> str:
-    return classification_digest(classification_inputs(
-        classification["base"],
-        classification["head"],
-        classification["diff_digest"],
-        classification["labels"],
-    ))
 
 
 def verify_classification_floor(
