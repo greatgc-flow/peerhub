@@ -11,9 +11,10 @@ from peerhub.cli.monitor_compact import (
     FrameFacts,
     build_frame,
     fit_compact,
+    frame_bytes,
     frame_line_ladder,
 )
-from peerhub.cli.monitor_expanded import detail_sections, fit_adaptive, fit_details
+from peerhub.cli.monitor_expanded import detail_sections, fit_with_details
 from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, as_dict, cell_width
 from peerhub.cli.monitor_links import (
     GUIDE_TEXT,
@@ -35,26 +36,27 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     # Keep the terminal's autowrap column free. Only the compact header and activity have a width cap.
     compact = not (expand or adaptive)
     pool_width = max(int(compact), width - 1)
-    target = min(COMPACT_WIDTH - 1, pool_width) if compact else pool_width
+    target = frame_columns(width, compact)
     if not target or (height is not None and height <= FRAME_TRAILING_ROWS):
         return []
     facts = FrameFacts.read(payload)
     details = detail_sections(payload, facts) if expand or adaptive else None
     if adaptive and pool_priority is None:
         pool_priority = _pool_priority(facts)
-    frame = build_frame(payload, facts, view=view, color=color, unicode=unicode, width=target,
+    rich = view == "rich"
+    paint = color and rich and "NO_COLOR" not in os.environ
+    frame = build_frame(payload, facts, rich=rich, paint=paint, unicode=unicode, width=target,
                         height=height, keep=keep, expand=expand, pool_width=pool_width,
                         quota_refresh_peers=details.quota_refresh_peers if details else (), pool_priority=pool_priority)
-    if adaptive and details:
-        return fit_adaptive(frame, payload, facts, details, view=view, color=color, unicode=unicode,
-                            target=target, height=height, keep=keep)
     if details:
-        frame.pools_total = 0  # the expanded hidden-row hint counts the trim
+        return fit_with_details(frame, payload, facts, details, rich=rich, paint=paint, unicode=unicode,
+                                target=target, height=height, keep=keep, expand=section_details, adaptive=adaptive)
     ladder = frame_line_ladder(frame, target, unicode, keep, pool_width=pool_width)
-    if details:
-        return fit_details(frame, ladder, payload, facts, details, view=view, color=color, unicode=unicode,
-                           target=target, height=height, keep=keep, expand=section_details)
     return fit_compact(ladder, frame.verdict, width=target, height=height, unicode=unicode)
+
+
+def frame_columns(width: int, compact: bool) -> int:
+    return max(1, min(COMPACT_WIDTH, width) - 1) if compact else max(0, width - 1)
 
 
 def _pool_priority(facts: FrameFacts) -> dict[tuple[str, str], int]:
@@ -86,12 +88,12 @@ def render_grouped_frame(payload: dict[str, Any], *, view: str = "rich", color: 
                "_file_links": enabled and os.environ.get("PEERHUB_MONITOR_TEXT", "").strip().lower() != "off"}
     lines = render_frame(payload, view=view, color=color, unicode=unicode, width=width, height=height,
                          expand=expand, keep=text_encoding, adaptive=adaptive, pool_priority=priority)
-    columns = max(0, width - 1) if expand or adaptive else max(1, min(COMPACT_WIDTH, width) - 1)
+    columns = frame_columns(width, not (expand or adaptive))
     room = height is None or len(lines) < height - FRAME_TRAILING_ROWS
     if lines and room and not (guide_url and any(osc_link(guide_url, GUIDE_TEXT) in line for line in lines)):
         guide = f"{GUIDE_TEXT}: {guide_text_url(os.environ)}"
         if not (expand or adaptive):
-            room = len(lines) < COMPACT_MAX_LINES and sum(len(line.encode("utf-8")) + 1 for line in lines) + len(guide.encode("utf-8")) < COMPACT_MAX_BYTES
+            room = len(lines) < COMPACT_MAX_LINES and frame_bytes([*lines, guide]) <= COMPACT_MAX_BYTES
         if room and cell_width(guide) <= columns:
             lines.append(guide)
     return "\n".join(lines) + "\n" if lines else ""

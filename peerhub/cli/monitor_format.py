@@ -124,31 +124,32 @@ def quota_layout(rows: list[dict[str, Any]], unicode: bool, *,
         for siblings in children.values():
             siblings.sort(key=lambda row: (-parse_window(str(row["pool"]))[0], str(row["pool"])))
 
-        first_peer_row = True
-
-        def visit(row: dict[str, Any], prefix: str, continuation: str) -> None:
-            nonlocal first_peer_row
-            result.append({**row, "display_pool": prefix + (qualifiers[id(row)] or str(row["pool"])), "display_child": bool(prefix),
-                           "display_peer": peer if first_peer_row else ""})
-            first_peer_row = False
-            siblings = children.get(id(row), [])
-            for i, child in enumerate(siblings):
-                last = i == len(siblings) - 1
-                branch = ("└─ " if last else "├─ ") if unicode else ("`- " if last else "|- ")
-                stem = "   " if last else "│  " if unicode else "|  "
-                visit(child, continuation + branch, continuation + stem)
-
-        def tree_rank(row: dict[str, Any]) -> int:
-            # A family sorts by its best-ranked member, which can be a child.
-            return min([rank(row), *(tree_rank(child) for child in children.get(id(row), []))])
-
-        def root_order(row: dict[str, Any]) -> tuple[int, str, int, str]:
-            name = str(row["pool"])
-            return tree_rank(row), pool_family(name), parse_window(name)[0], name
-
-        for row in sorted((row for row in active if id(row) not in parents), key=root_order):
-            visit(row, "", "")
+        roots = [row for row in active if id(row) not in parents]
+        trees = [pool_tree(root, children) for root in roots]
+        trees.sort(key=lambda tree: (min(rank(row) for row, _ in tree), *pool_order(peer, str(tree[0][0]["pool"]))[1:]))
+        ordered = [entry for tree in trees for entry in tree]
+        for i, (row, depth) in enumerate(ordered):
+            label = qualifiers[id(row)] or str(row["pool"])
+            result.append({**row, "display_pool": pool_tree_prefix(ordered, i, unicode) + label,
+                           "display_child": bool(depth), "display_peer": peer if i == 0 else ""})
     return result
+
+
+def pool_tree(row: dict[str, Any], children: dict[int, list[dict[str, Any]]], depth: int = 0
+              ) -> list[tuple[dict[str, Any], int]]:
+    return [(row, depth), *(entry for child in children.get(id(row), ()) for entry in pool_tree(child, children, depth + 1))]
+
+
+def pool_tree_prefix(rows: list[tuple[dict[str, Any], int]], index: int, unicode: bool) -> str:
+    depth = rows[index][1]
+    prefix: list[str] = []
+    for level in range(1, depth + 1):
+        sibling = next((d == level for _, d in rows[index + 1:] if d <= level), False)
+        if level == depth:
+            prefix.append(("├─ " if sibling else "└─ ") if unicode else ("|- " if sibling else "`- "))
+        else:
+            prefix.append(("│  " if unicode else "|  ") if sibling else "   ")
+    return "".join(prefix)
 
 
 def _placeholder_line(line: str, suffix: str, width: int, role: str | None) -> list[str]:
@@ -243,12 +244,9 @@ def ordered_pools(rows: list[dict[str, Any]], *, pending: bool = False,
             return 1, 0, peer, name
         return 0, pace if POOLS_USE_FIRST_ASCENDING else -pace, peer, name
 
-    def tree(row: dict[str, Any], depth: int) -> list[tuple[dict[str, Any], int]]:
-        return [(row, depth), *(entry for child in listed.get(id(row), ()) for entry in tree(child, depth + 1))]
-
     if priority is None:
         tops.sort(key=use_first)
-    groups = [tree(top, 0) for top in tops]
+    groups = [pool_tree(top, listed) for top in tops]
     if priority is not None:
         def group_key(group: list[tuple[dict[str, Any], int]]) -> tuple[int, tuple[str, str]]:
             return min((priority.get(key, 3), key) for key in (pool_key(row) for row, _ in group))

@@ -17,6 +17,7 @@ from peerhub.cli.monitor_layout import (
     fit_text,
     format_count,
     heading_rule,
+    view_separator,
     paint_role,
     rich_section,
     section_rule,
@@ -26,9 +27,15 @@ from peerhub.cli.monitor_links import STATE_WORDS_ANCHOR, osc_link
 from peerhub.cli.quota_format import format_left_percent
 
 
-_ALERT_SOURCES = (("activity", "asks"), ("capacity", "quota"), ("accounts", "accounts"), ("facts", "facts"))
-_SOURCE_PHRASES = {"not_selected": "not read", "error": "read failed", "truncated": "partial", "stale": "stale",
-                   "unknown": "unknown"}  # unknown (#376 P14): no 7-day pool the provider reports has a number
+_ALERT_SOURCES = {"activity": "asks", "capacity": "quota", "accounts": "accounts", "facts": "facts"}
+_SOURCE_PHRASES = {
+    "not_selected": ("not read", "not selected"),
+    "error": ("read failed", "read failed"),
+    "truncated": ("partial", "partial (sample cut)"),
+    "stale": ("stale", "stale"),
+    "unknown": ("unknown", "unknown (no 7-day pool has a number)"),
+}
+_SOURCE_DEFAULT = ("not read", "not read")
 
 
 def frame_alerts(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -48,25 +55,19 @@ def _alert_text(alert: dict[str, Any]) -> str:
     return text if age is None else f"{text} {compact_age(age)}"
 
 
-_SOURCE_REASONS = {"not_selected": "not selected", "error": "read failed", "truncated": "partial (sample cut)",
-                   "stale": "stale", "unknown": "unknown (no 7-day pool has a number)"}
-
-
 def unread_sources(payload: dict[str, Any]) -> list[str]:
-    """`source <id>: <reason>` for every alert source that was not read completely (for --expand).
-    A frame without `alert_sources` (a schema error, a hand-made payload) says so, as line 1 does."""
-    raw: object = payload.get("alert_sources")
-    if not isinstance(raw, Mapping):
+    """Expanded disclosure of every alert source that was not read completely."""
+    if not isinstance(raw := payload.get("alert_sources"), Mapping):
         return ["source alerts: not read"]
     sources = as_dict(cast(object, raw))
-    given = as_dict(sources.get("reasons"))  # the read model's own reason per source, when it has one (lane B fix 5)
-
-    def reason(key: str) -> str:
-        text = given.get(key)
-        return clean_text(text) if isinstance(text, str) and text.strip() else \
-            _SOURCE_REASONS.get(str(sources.get(key)), "not read")
-
-    rows = [f"source {key}: {reason(key)}" for key, _ in _ALERT_SOURCES if sources.get(key) != "read"]
+    given = as_dict(sources.get("reasons"))
+    rows: list[str] = []
+    for key in _ALERT_SOURCES:
+        status = sources.get(key)
+        if status != "read":
+            text = given.get(key)
+            reason = clean_text(text) if isinstance(text, str) and text.strip() else _SOURCE_PHRASES.get(str(status), _SOURCE_DEFAULT)[1]
+            rows.append(f"source {key}: {reason}")
     return rows
 
 
@@ -77,14 +78,11 @@ def _unread(payload: dict[str, Any]) -> str | None:
         return "alerts not read"
     sources = as_dict(cast(object, raw))
     phrases: dict[str, list[str]] = {}
-    for key, label in _ALERT_SOURCES:
+    for key, label in _ALERT_SOURCES.items():
         status = sources.get(key)
         if status != "read":
-            phrases.setdefault(_SOURCE_PHRASES.get(str(status), "not read"), []).append(label)
-    if not phrases:
-        return None
-    parts = [f"{', '.join(labels)} {phrase}" for phrase, labels in phrases.items()]
-    return "; ".join(parts)
+            phrases.setdefault(_SOURCE_PHRASES.get(str(status), _SOURCE_DEFAULT)[0], []).append(label)
+    return "; ".join(f"{', '.join(labels)} {phrase}" for phrase, labels in phrases.items()) or None
 
 
 def verdict_line(payload: dict[str, Any], width: int, unicode: bool, keep: str | None = None,
@@ -201,7 +199,7 @@ def alert_section(payload: dict[str, Any], width: int, unicode: bool, keep: str 
         return None
     data = {"alerts": alerts, "unread": unread}
     head = alert_label(data)
-    sep = " · " if rich and unicode else " | "
+    sep = view_separator(unicode, rich)
     rows = [row for row in alert_rows(data, unicode, keep, sep) if not row.startswith("Coverage:")] or ["No data"]
     if rich and expand:
         return rich_section(head, rows, width, unicode, paint)

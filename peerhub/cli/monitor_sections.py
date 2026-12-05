@@ -20,6 +20,7 @@ from peerhub.cli.monitor_layout import (
     omitted_rows,
     peer_label,
     visible_fields,
+    view_separator,
     wrap_text,
 )
 from peerhub.cli.monitor_legend import CONTEXT_ESTIMATE_LABEL, FRAME_DETAIL_ORDER, FRAME_SECTIONS
@@ -41,7 +42,7 @@ def _sample_note(gid: str, data: dict[str, Any]) -> str:
     return f"sample {format_count(read)}" + (f"/{format_count(total)}" if total is not None and total >= (read or 0) else "")
 
 
-def group_label(gid: str, group: dict[str, Any], status: str, read_at: float | None, elapsed: float) -> str:
+def group_label(gid: str, group: dict[str, Any], status: str) -> str:
     if gid == "capacity":
         return quota_label(status, group)
     if gid == "alerts":
@@ -65,15 +66,6 @@ def _prompt_input(inputs: float | None, cached: float | None, excludes_cache: bo
 T = TypeVar("T")
 
 
-def _cached_tokens(normalized: dict[str, Any], reported: dict[str, Any]) -> float | None:
-    """Cache reads: cx and ag report `cached_input_tokens`, cc `cache_read_input_tokens`."""
-    for key in ("cached_input_tokens", "cache_read_input_tokens"):
-        value = normalized.get(key, reported.get(key))
-        if value is not None:
-            return finite_number(value)
-    return None
-
-
 def top_three(ranked: list[T], peer: Callable[[T], str], equal: Callable[[T, T], bool]) -> list[T]:
     """The first three of an already ranked list; among equal ranks, a peer not yet picked goes first."""
     pool, picked = list(ranked), list[T]()
@@ -86,12 +78,20 @@ def top_three(ranked: list[T], peer: Callable[[T], str], equal: Callable[[T, T],
     return picked
 
 
-def _usage_values(telemetry: dict[str, Any], excludes_cache: bool = False) -> tuple[float | None, float | None, float | None]:
+def _token_values(telemetry: dict[str, Any]) -> tuple[object, float | None, float | None, float | None]:
     normalized, reported = as_dict(telemetry.get("normalized")), as_dict(telemetry.get("reported"))
-    tokens = finite_number(normalized.get("provider_total_tokens", reported.get("total_tokens")))
+    tokens = normalized.get("provider_total_tokens", reported.get("total_tokens"))
+    inputs = finite_number(normalized.get("provider_input_tokens", reported.get("input_tokens")))
     outputs = finite_number(normalized.get("output_tokens", reported.get("output_tokens")))
-    cached = _cached_tokens(normalized, reported)
-    reported_inputs = finite_number(normalized.get("provider_input_tokens", reported.get("input_tokens")))
+    # cx and ag report cached_input_tokens, cc cache_read_input_tokens.
+    cache_read = next((value for key in ("cached_input_tokens", "cache_read_input_tokens")
+                       if (value := normalized.get(key, reported.get(key))) is not None), None)
+    return tokens, inputs, outputs, finite_number(cache_read)
+
+
+def _usage_values(telemetry: dict[str, Any], excludes_cache: bool) -> tuple[float | None, float | None, float | None]:
+    total, reported_inputs, outputs, cached = _token_values(telemetry)
+    tokens = finite_number(total)
     if tokens is None and reported_inputs is not None and outputs is not None and reported_inputs >= 0 and outputs >= 0:
         tokens = reported_inputs + outputs
     inputs = _prompt_input(reported_inputs, cached, excludes_cache)
@@ -100,27 +100,21 @@ def _usage_values(telemetry: dict[str, Any], excludes_cache: bool = False) -> tu
     return tokens if tokens is not None and tokens >= 0 else None, inputs, cached
 
 
-def _estimate(context: dict[str, Any], now: float | None) -> str | None:
-    """An estimated context (#376 P2) as text: `2% est, 3m ago`. The read model's ESTIMATED state is the cc adapter's
-    reading at the end of an ask, so it always carries the word and its age (`age ?` without a time) and is never shown
-    as measured. None for every other state or an invalid percent."""
+def _estimated_context(context: dict[str, Any], now: float | None, *, meter: bool = False,
+                       unicode: bool = True) -> str | None:
     percent = finite_number(context.get("percent"))
     if context.get("state") != "ESTIMATED" or percent is None or not 0 <= percent <= 100:
         return None
+    occupancy = context_cell(percent, None, unicode, meter=True) if meter else f"{int(percent)}%"
     age = context_estimate_age(finite_number(context.get("observed_at")), now)
-    return f"{int(percent)}% {CONTEXT_ESTIMATE_LABEL}, " + (
-        "age ?" if age is None else f"{compact_age(age)} ago")
+    freshness = "age ?" if age is None else f"{compact_age(age)} ago"
+    return f"{occupancy} {CONTEXT_ESTIMATE_LABEL}, {freshness}"
 
 
 def _session_context(context: dict[str, Any], now: float | None, unicode: bool) -> str:
-    percent = finite_number(context.get("percent"))
-    estimate = _estimate(context, now)
-    if estimate and percent is not None:
-        age_label = estimate.split(" ", 1)[1]
-        return f"{context_cell(percent, None, unicode, meter=True)} {age_label}"
     if context.get("state") == "MEASURED":
-        return context_cell(percent, context.get("last_input_tokens"), unicode, meter=True)
-    return "ctx ?"
+        return context_cell(finite_number(context.get("percent")), context.get("last_input_tokens"), unicode, meter=True)
+    return _estimated_context(context, now, meter=True, unicode=unicode) or "ctx ?"
 
 
 def billing_summary(peer: dict[str, Any]) -> str | None:
@@ -152,32 +146,23 @@ class SectionStyle:
     adaptive: bool = False
 
     @property
-    def dot(self) -> str:
-        return "·" if self.unicode else "|"
-
-    @property
     def sep(self) -> str:
-        return f" {self.dot} "
+        return view_separator(self.unicode)
 
     @property
     def bar(self) -> str:
-        return self.sep if self.rich else " | "
+        return view_separator(self.unicode, self.rich)
 
     @property
     def now(self) -> float | None:
         return None if self.read_at is None else self.read_at + self.elapsed_seconds
 
 
-def _overview_rows(data: dict[str, Any], _style: SectionStyle) -> list[str]:
-    rows: list[str] = []
-    peers = dict_items(data.get("peers"))
-    if peers:
-        names = [f"{peer_label(item)} ({clean_text(item.get('display_name') or item.get('adapter_ref') or 'peer')})"
-                 for item in peers]
-        rows.append(f"Peers: {', '.join(names)}")
-    else:
-        rows.append(f"Peers: {format_count(data.get('sample_size'))} registered")
-    return rows
+def _field_table(fields: list[list[str]], names: Sequence[str], sep: str, width: int, *, keep: int) -> list[str]:
+    shown = visible_fields(fields, sep, width, keep)
+    rows = [sep.join(field for field in row[:shown] if field) for row in fields]
+    omitted = [name for i, name in enumerate(names) if i >= shown and any(row[i] for row in fields)]
+    return rows + omitted_rows(omitted, width)
 
 
 def _peers_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
@@ -191,138 +176,82 @@ def _peers_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
         item for item in dict_items(data.get("peers"))
         if item.get("provider_kind", True) is not None or item.get("session") is not None or session_sample_truncated
     ]
+    narrow = width < 48
     narrow_peers: list[list[str]] = []
     if not peer_items:
         rows.append("No peer evidence")
     for item in peer_items:
         pid = clean_text(item.get("peer_id") or "?")
         has_provider = item.get("provider_kind", True) is not None
-        q_obj = as_dict(item.get("quota")) if isinstance(item.get("quota"), Mapping) else None
-        p_obj = as_dict(item.get("profile")) if isinstance(item.get("profile"), Mapping) else None
-        s_obj = as_dict(item.get("session")) if isinstance(item.get("session"), Mapping) else None
-        c_obj = as_dict(item.get("context")) if isinstance(item.get("context"), Mapping) else None
+        quota, profile, session, context = (as_dict(item.get(key)) for key in ("quota", "profile", "session", "context"))
 
-        if q_obj is None:
-            q_wide = "unknown"
-            q_narr = "unk"
-        else:
-            q_state = clean_text(q_obj.get("state") or "").upper()
-            q_pool = clean_text(q_obj.get("pool_ref") or "")
-            if ":" in q_pool:
-                q_pool = q_pool.split(":")[-1]
-            q_rem = finite_number(q_obj.get("remaining_fraction"))
-            if q_rem is None:
-                q_pct = finite_number(q_obj.get("percent"))
-                q_rem = q_pct / 100 if q_pct is not None else None
-            q_age = finite_number(q_obj.get("age_seconds"))
-
-            q_scope = clean_text(q_obj.get("scope") or "")
-
-            if q_pool == "not_reported":  # every configured pool omitted by the provider: unknown, never 100% free
-                q_wide = "? (not reported)"
-                q_narr = "? not reported"
-            elif q_state == "INCOMPLETE" or q_pool == "incomplete":
-                q_wide = "incomplete"
-                q_narr = "incomplete"
+        unknown = "unk" if narrow else "unknown"
+        quota_text = billing_summary(item)
+        if quota_text is None:
+            q_state = clean_text(quota.get("state") or "").upper()
+            pool = clean_text(quota.get("pool_ref") or "").rsplit(":", 1)[-1]
+            left = finite_number(quota.get("remaining_fraction"))
+            if left is None and (percent := finite_number(quota.get("percent"))) is not None:
+                left = percent / 100
+            if pool == "not_reported":
+                quota_text = "? not reported" if narrow else "? (not reported)"
+            elif q_state == "INCOMPLETE" or pool == "incomplete":
+                quota_text = "incomplete"
             elif q_state == "STALE":
-                q_wide = "STALE"
-                q_narr = "STALE"
-            elif q_state != "MEASURED" or q_rem is None or not 0 <= q_rem <= 1:
-                q_wide = "unknown"
-                q_narr = "unk"
+                quota_text = "STALE"
+            elif q_state != "MEASURED" or left is None or not 0 <= left <= 1:
+                quota_text = unknown
             else:
-                age_val = max(0.0, (q_age or 0.0) + elapsed_seconds)
-                age_str = f" ({int(age_val // 60)}m ago)" if q_age is not None and age_val >= 60 else ""
-                if q_scope in ("unmapped", "account-wide"):
-                    pool_label = f"{q_pool} unmapped" if q_pool else "unmapped"
-                else:
-                    pool_label = q_pool
-                pool_str = f" ({pool_label})" if pool_label else ""
-                q_wide = f"{format_left_percent(q_rem)}{pool_str}{age_str}"
-                q_narr = f"{format_left_percent(q_rem)}{pool_str}"
+                if clean_text(quota.get("scope") or "") in {"unmapped", "account-wide"}:
+                    pool = f"{pool} unmapped".lstrip()
+                quota_text = format_left_percent(left) + (f" ({pool})" if pool else "")
+                age = finite_number(quota.get("age_seconds"))
+                if not narrow and age is not None and (age := age + elapsed_seconds) >= 60:
+                    quota_text += f" ({int(age // 60)}m ago)"
+            quota_text = ("quota " if narrow else "quota: ") + quota_text
 
-        if p_obj is None:
-            p_wide = "unknown [unknown]"
-            p_narr = "unk [unk]"
+        if isinstance(item.get("profile"), Mapping):
+            name = clean_text(profile.get("name") or "")
+            if not name:
+                name = clean_text(profile.get("profile") or "unknown")
+                if model := clean_text(profile.get("model") or ""):
+                    name += f"/{model}"
+            layer = clean_text(profile.get("source") or profile.get("config_layer") or "unknown")
+            layer = ({"workspace": "ws", "global": "glob", "packaged": "pkg default"}.get(layer, layer[:4])
+                     if narrow else "packaged default" if layer == "packaged" else layer)
+            profile_text = f"{name} [{layer}]"
         else:
-            p_name = clean_text(p_obj.get("name") or "")
-            if not p_name:
-                prof = clean_text(p_obj.get("profile") or "unknown")
-                mod = clean_text(p_obj.get("model") or "")
-                p_name = f"{prof}/{mod}" if mod else prof
-            layer = clean_text(p_obj.get("source") or p_obj.get("config_layer") or "unknown")
-            layer_map = {"workspace": "ws", "global": "glob", "packaged": "pkg default"}
-            p_wide = f"{p_name} [packaged default]" if layer == "packaged" else f"{p_name} [{layer}]"
-            p_narr = f"{p_name} [{layer_map.get(layer, layer[:4])}]"
+            profile_text = "unk [unk]" if narrow else "unknown [unknown]"
 
-        if s_obj is None and item.get("session") is None:
-            if session_sample_truncated:
-                s_wide = "sample truncated"
-                s_narr = "sample truncated"
-            else:
-                s_wide = "none"
-                s_narr = "none"
-        elif s_obj is None:
-            s_wide = "unknown"
-            s_narr = "unk"
-        else:
-            mode = clean_text(s_obj.get("execution_mode") or s_obj.get("mode") or "").lower()
-            gen = s_obj.get("generation")
-            if mode in ("reuse", "reused"):
-                mode_label = "reused"
-            elif mode == "fresh":
-                mode_label = "fresh"
-            else:
-                mode_label = "unknown"
-            if mode_label == "unknown" and gen is None:
-                s_wide = "unknown"
-                s_narr = "unk"
-            else:
-                gen_part = f"gen {format_count(gen)}" if gen is not None else "gen unknown"
-                s_wide = f"{mode_label} {gen_part}"
-                s_narr = s_wide
+        session_text = unknown
+        if item.get("session") is None:
+            session_text = "sample truncated" if session_sample_truncated else "none"
+        elif isinstance(item.get("session"), Mapping):
+            mode = clean_text(session.get("execution_mode") or session.get("mode") or "").lower()
+            mode = {"reuse": "reused", "reused": "reused", "fresh": "fresh"}.get(mode, "unknown")
+            generation = session.get("generation")
+            if generation is not None or mode != "unknown":
+                gen = format_count(generation) if generation is not None else "unknown"
+                session_text = f"{mode} gen {gen}"
 
-        if c_obj is None:
-            c_wide = "unknown"
-            c_narr = "unk"
-        else:
-            c_state = clean_text(c_obj.get("state") or "").upper()
-            c_pct = finite_number(c_obj.get("percent"))
-            c_tok = c_obj.get("tokens") or c_obj.get("occupancy_tokens")
-            if isinstance(c_tok, (int, float)) and c_tok >= 1000:
-                tok_str = f"{int(c_tok) // 1000}k"
-            elif c_tok is not None:
-                tok_str = clean_text(c_tok)
-            else:
-                tok_str = ""
+        context_text = _estimated_context(context, now)
+        percent = finite_number(context.get("percent"))
+        if clean_text(context.get("state") or "").upper() == "MEASURED" and percent is not None:
+            tokens = context.get("tokens") or context.get("occupancy_tokens")
+            count = (f"{int(tokens) // 1000}k" if isinstance(tokens, (int, float)) and tokens >= 1000
+                     else clean_text(tokens) if tokens is not None else "")
+            context_text = f"{count} ({percent:.0f}%)" if count else f"{percent:.0f}%"
 
-            if c_state == "MEASURED" and c_pct is not None:
-                pct_str = f"({c_pct:.0f}%)" if tok_str else f"{c_pct:.0f}%"
-                c_wide = f"{tok_str} {pct_str}".strip()
-                c_narr = f"{tok_str} {pct_str}".strip()
-            else:  # an estimate (#376 P2) says so and gives its age; anything else is unknown
-                estimate = _estimate(c_obj, now)
-                c_wide, c_narr = estimate or "unknown", estimate or "unk"
-
-        if (summary := billing_summary(item)) is not None:
-            wide_quota = narrow_quota = summary
-        else:
-            wide_quota, narrow_quota = f"quota: {q_wide}", f"quota {q_narr}"
-        if width < 48:
-            heading, profile = (f"{pid}: {narrow_quota}", p_narr) if has_provider else (pid, "")
-            narrow_peers.append([heading, profile, s_narr, f"ctx: {c_narr}" if c_narr != "unk" else ""])
+        if narrow:
+            heading, profile = (f"{pid}: {quota_text}", profile_text) if has_provider else (pid, "")
+            narrow_peers.append([heading, profile, session_text, f"ctx: {context_text}" if context_text else ""])
         else:
             if has_provider:
-                rows.append(f"{pid:<3} {wide_quota} -> {p_wide}")
+                rows.append(f"{pid:<3} {quota_text} -> {profile_text}")
             prefix = f"{pid} " if bounded or not has_provider else "    "
-            rows.append(f"{prefix}-> latest session: {s_wide}{' -> context: ' + c_wide if c_wide != 'unknown' else ''}")
+            rows.append(f"{prefix}-> latest session: {session_text}{' -> context: ' + context_text if context_text else ''}")
 
-    if narrow_peers:  # one field set for all peers: drop trailing fields whole, never cut one with `~`
-        shown = visible_fields(narrow_peers, bar, width - 2, keep=1)
-        rows.extend(bar.join(field for field in fields[:shown] if field) for fields in narrow_peers)
-        if shown < 4:
-            rows.extend(omitted_rows([name for name, i in (("profile", 1), ("session", 2), ("ctx", 3))
-                                       if i >= shown and any(fields[i] for fields in narrow_peers)], width - 2))
+    rows.extend(_field_table(narrow_peers, ("peer", "profile", "session", "ctx"), bar, width - 2, keep=1))
 
     if bounded:
         rows = [row for row in rows if "-> latest session:" not in row] + [
@@ -331,69 +260,49 @@ def _peers_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
         total = finite_number(data.get("peers_total"))
         rows.append(f"showing {len(peer_items)} of {format_count(total)} peers" if total is not None
                     else f"showing {len(peer_items)} peers; more are not shown")
-    defaults_rev: object = data.get("defaults_revision")
-    observed_at: object = data.get("observed_at")
-
-    # One label per date (#394): the packaged defaults revision and its date here; "version check" is the facts report's.
-    rev_str = f"profile defaults rev {clean_text(defaults_rev)}" if defaults_rev else "profile defaults rev unknown"
-    if observed_at:
-        obs_clean = clean_text(observed_at)
-        age_str = "age unknown"
+    revision = clean_text(data["defaults_revision"]) if data.get("defaults_revision") else "unknown"
+    observed = "date unknown"
+    if data.get("observed_at"):
+        stamp = clean_text(data["observed_at"])
+        age = "age unknown"
         if read_at is not None:
             try:
-                read_date = datetime.fromtimestamp(read_at, timezone.utc).date()
-                obs_date = date.fromisoformat(obs_clean)
-                days = (read_date - obs_date).days
-                age_str = "future" if days < 0 else f"{days}d ago"
+                days = (datetime.fromtimestamp(read_at, timezone.utc).date() - date.fromisoformat(stamp)).days
+                age = "future" if days < 0 else f"{days}d ago"
             except (ValueError, OSError, OverflowError):
                 pass
-        obs_str = f"({obs_clean}, {age_str})"
-    else:
-        obs_str = "(date unknown)"
-
-    footer = (
-        f"Model facts: {rev_str} {obs_str}{sep}"
-        f"sources: codex debug models{bar}agy models{bar}claude: known ids"
-    )
-    # The rich --expand frame wraps a long line (nothing is cut); the plain view fits it to one line.
-    rows.extend(wrap_text(footer, max(1, width)) if rich else [fit_text(footer, max(0, width - 1), unicode)])
-
-    facts_rep: object = data.get("facts_report")
-    if isinstance(facts_rep, dict):
-        rep_dict = cast(dict[str, Any], facts_rep)
-        status = clean_text(rep_dict.get("status") or "")
-        reasons_raw = rep_dict.get("reasons")
-        reasons = [str(r) for r in cast(list[object], reasons_raw)] if isinstance(reasons_raw, list) else []
+        observed = f"{stamp}, {age}"
+    facts = [f"Model facts: profile defaults rev {revision} ({observed}){sep}"
+             f"sources: codex debug models{bar}agy models{bar}claude: known ids"]
+    if isinstance(raw_report := data.get("facts_report"), dict):
+        report = cast(dict[str, Any], raw_report)
+        status = clean_text(report.get("status") or "")
+        fact = f"Facts: {status or 'unknown'}"
+        checked = str(report.get("checked_at") or "")
         if status == "needs_recheck":
-            raw_unk: object = rep_dict.get("unknown_pools")
-            unk_pools: list[str] = [str(p) for p in cast(list[object], raw_unk)] if isinstance(raw_unk, list) else []
-            display_reasons: list[str] = []
-            for r in reasons:
-                if r == "ag: unknown_pool" and unk_pools:
-                    display_reasons.append(f"ag: unknown_pool: {', '.join(unk_pools)}")
-                else:
-                    display_reasons.append(r)
-            reason_str = f" ({', '.join(display_reasons)})" if display_reasons else ""
-            chk_date = clean_text(str(rep_dict.get("checked_at") or "")[:10])
-            facts_line = (f"Facts: needs_recheck{reason_str} - refresh-model-profiles"
-                          + (f" (version check {chk_date})" if chk_date else ""))
-        elif status == "ok":
-            chk_date = str(rep_dict.get("checked_at") or "")
-            chk_date_str = f" (version check {chk_date[:10]})" if chk_date else ""
-            facts_line = f"Facts: ok{chk_date_str}"
-        elif status == "unverified":
-            facts_line = "Facts: unverified"
-        else:
-            facts_line = f"Facts: {status}" if status else "Facts: unknown"
-        rows.extend(wrap_text(facts_line, max(1, width)) if rich
-                    else [fit_text(facts_line, max(0, width - 1), unicode)])
+            pools = report.get("unknown_pools")
+            reasons = report.get("reasons")
+            if isinstance(reasons, list) and reasons:
+                labels = [str(reason) for reason in cast(list[object], reasons)]
+                if isinstance(pools, list) and pools:
+                    unknown = ", ".join(map(str, cast(list[object], pools)))
+                    labels = [f"{reason}: {unknown}" if reason == "ag: unknown_pool" else reason for reason in labels]
+                fact += f" ({', '.join(labels)})"
+            fact += " - refresh-model-profiles"
+            checked = clean_text(checked[:10])
+        if status in {"ok", "needs_recheck"} and checked:
+            fact += f" (version check {checked[:10]})"
+        facts.append(fact)
+    for fact in facts:
+        rows.extend(wrap_text(fact, max(1, width)) if rich else [fit_text(fact, width - 1, unicode)])
     return rows
 
 
 def _execution_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     width, sep = style.width, style.sep
-    rows: list[str] = []
     scopes = dict_items(data.get("scopes"))
+    if not scopes:
+        return ["No delivery evidence"]
     totals = {key: 0 for key in ("not_started", "may_have_started", "started", "terminal")}
     latency_ns = latency_count = 0
     for scope in scopes:
@@ -402,18 +311,15 @@ def _execution_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
         latency = as_dict(scope.get("latency_30d"))
         latency_ns += int(finite_number(latency.get("sum_ns")) or 0)
         latency_count += int(finite_number(latency.get("count")) or 0)
-    if scopes:
-        sampled = bool(data.get("truncated"))  # #394: the counts of a sample are not the store's totals
-        scope = f"{sum(totals.values())} deliveries across {len(scopes)} scopes" + (", sample only" if sampled else "")
-        counts = ", ".join(f"{key.replace('_', ' ')} {format_count(value)}" for key, value in totals.items())
-        rows.extend(wrap_text(f"Delivery certainty ({scope}): {counts}", max(1, width - 1)))
-        if sampled and data.get("_running_asks") is not None:  # the leases, which the sample does not decide
-            rows.append(f"Running asks now: {format_count(data['_running_asks'])} (leases, not sampled)")
-        avg = latency_ns / latency_count / 1_000_000_000 if latency_count else None
-        rows.append(f"Measured delivery latency: {avg:.2f}s avg{sep}{latency_count} samples" if avg is not None
-                    else "Measured delivery latency: unknown")
-    else:
-        rows.append("No delivery evidence")
+    sampled = bool(data.get("truncated"))  # #394: the counts of a sample are not the store's totals
+    scope = f"{sum(totals.values())} deliveries across {len(scopes)} scopes" + (", sample only" if sampled else "")
+    counts = ", ".join(f"{key.replace('_', ' ')} {format_count(value)}" for key, value in totals.items())
+    rows = wrap_text(f"Delivery certainty ({scope}): {counts}", max(1, width - 1))
+    if sampled and data.get("_running_asks") is not None:  # the leases, which the sample does not decide
+        rows.append(f"Running asks now: {format_count(data['_running_asks'])} (leases, not sampled)")
+    avg = latency_ns / latency_count / 1_000_000_000 if latency_count else None
+    rows.append(f"Measured delivery latency: {avg:.2f}s avg{sep}{latency_count} samples" if avg is not None
+                else "Measured delivery latency: unknown")
     return rows
 
 
@@ -422,58 +328,51 @@ def _sessions_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     now, expand, bounded = style.now, style.expand, style.bounded
     rows: list[str] = []
     sessions = dict_items(data.get("items"))
-    if sessions:
-        if style.adaptive:
-            shown_sessions = sorted(sessions, key=lambda item: (peer_label(item), str(item.get("handle") or "")))
-        elif expand:  # a summary per peer, then the three most-used sessions; the full list stays in --json
-            for peer in sorted({peer_label(item) for item in sessions}):
-                mine = [item for item in sessions if peer_label(item) == peer]
-                resumed = sum((finite_number(item.get("generation")) or 0) > 1 for item in mine)
-                rows.append(f"{peer}: {len(mine)} sampled{sep}{resumed} resumed (gen > 1)")
-            shown_sessions = top_three(
-                sorted(sessions, key=lambda item: (-(finite_number(item.get("uses")) or 0), clean_text(item.get("handle") or ""))),
-                peer_label, lambda a, b: (finite_number(a.get("uses")) or 0) == (finite_number(b.get("uses")) or 0))
-        else:
-            shown_sessions = sessions[:2]
-        field_rows: list[list[str]] = []
-        for session in shown_sessions:
-            binding = as_dict(session.get("configured_binding"))
-            profile = clean_text(binding.get("profile") or "profile unknown")
-            model = clean_text(binding.get("model") or "model unknown")
-            effort = clean_text(binding.get("effort") or "effort unknown")
-            resume = "resumable" if session.get("resumable") else "not resumable"
-            handle = clean_text(session.get("handle") or "") if expand else ""
-            uses = f"turns {format_count(session.get('uses'))}" if expand else ""
-            context = as_dict(as_dict(session.get("telemetry")).get("context"))
-            context_text = _session_context(context, now, unicode) if expand else ""
-            fields = [f"{peer_label(session)} {clean_text(session.get('state') or 'UNKNOWN')}", handle,
-                      context_text, f"gen {format_count(session.get('generation'))}",
-                      uses, f"{profile} / {model} ({effort})", resume]
-            if bounded and expand:
-                tokens, inputs, cached = _usage_values(as_dict(as_dict(session.get("telemetry")).get("usage")),
-                                                       _input_excludes_cache(session))
-                usage_text = f"tok {format_count(tokens)}"
-                if inputs is not None and cached is not None:
-                    usage_text += f"{sep}cache {cached / inputs * 100:.0f}%"
-                fields.insert(2, usage_text)
-            field_rows.append(fields)
-        if style.adaptive:
-            return [sep.join(field for field in fields if field) for fields in field_rows]
-        # One field set for the whole table: drop trailing fields whole (peer+state and handle always stay).
-        shown = visible_fields(field_rows, sep, width - 2, keep=2)
-        rows.extend(sep.join(field for field in fields[:shown] if field) for fields in field_rows)
-        names = ["peer", "handle", "ctx", "gen", "turns", "profile", "resumable"]
-        if bounded and expand:
-            names.insert(2, "usage")
-        if shown < len(names):
-            rows.extend(omitted_rows([name for i, name in enumerate(names) if i >= shown
-                                       and any(fields[i] for fields in field_rows)], width - 2))
-        if not expand and len(sessions) > 2:
-            rows.append(f"+{len(sessions) - 2} sessions not shown")
-        elif expand and len(sessions) > 3:
-            rows.append(f"+{len(sessions) - 3} sessions in --json")
+    if not sessions:
+        return [f"Retained sessions: {format_count(data.get('sample_size', 0))}"]
+    if style.adaptive:
+        shown_sessions = sorted(sessions, key=lambda item: (peer_label(item), str(item.get("handle") or "")))
+    elif expand:  # a summary per peer, then the three most-used sessions; the full list stays in --json
+        for peer in sorted({peer_label(item) for item in sessions}):
+            mine = [item for item in sessions if peer_label(item) == peer]
+            resumed = sum((finite_number(item.get("generation")) or 0) > 1 for item in mine)
+            rows.append(f"{peer}: {len(mine)} sampled{sep}{resumed} resumed (gen > 1)")
+        shown_sessions = top_three(
+            sorted(sessions, key=lambda item: (-(finite_number(item.get("uses")) or 0), clean_text(item.get("handle") or ""))),
+            peer_label, lambda a, b: (finite_number(a.get("uses")) or 0) == (finite_number(b.get("uses")) or 0))
     else:
-        rows.append(f"Retained sessions: {format_count(data.get('sample_size', 0))}")
+        shown_sessions = sessions[:2]
+    field_rows: list[list[str]] = []
+    for session in shown_sessions:
+        binding = as_dict(session.get("configured_binding"))
+        profile = clean_text(binding.get("profile") or "profile unknown")
+        model = clean_text(binding.get("model") or "model unknown")
+        effort = clean_text(binding.get("effort") or "effort unknown")
+        resume = "resumable" if session.get("resumable") else "not resumable"
+        handle = clean_text(session.get("handle") or "") if expand else ""
+        uses = f"turns {format_count(session.get('uses'))}" if expand else ""
+        context = as_dict(as_dict(session.get("telemetry")).get("context"))
+        context_text = _session_context(context, now, unicode) if expand else ""
+        fields = [f"{peer_label(session)} {clean_text(session.get('state') or 'UNKNOWN')}", handle,
+                  context_text, f"gen {format_count(session.get('generation'))}",
+                  uses, f"{profile} / {model} ({effort})", resume]
+        if bounded and expand:
+            tokens, inputs, cached = _usage_values(as_dict(as_dict(session.get("telemetry")).get("usage")),
+                                                   _input_excludes_cache(session))
+            usage_text = f"tok {format_count(tokens)}"
+            if inputs is not None and cached is not None:
+                usage_text += f"{sep}cache {cached / inputs * 100:.0f}%"
+            fields.insert(2, usage_text)
+        field_rows.append(fields)
+    if style.adaptive:
+        return [sep.join(field for field in fields if field) for fields in field_rows]
+    names = ["peer", "handle", "ctx", "gen", "turns", "profile", "resumable"]
+    if bounded and expand:
+        names.insert(2, "usage")
+    rows.extend(_field_table(field_rows, names, sep, width - 2, keep=2))
+    cap, tail = (3, "in --json") if expand else (2, "not shown")
+    if len(sessions) > cap:
+        rows.append(f"+{len(sessions) - cap} sessions {tail}")
     return rows
 
 
@@ -505,15 +404,8 @@ def _usage_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
                                              f" input {format_count(inputs)}", *([share.removeprefix(sep)] if share else [])],
                                             max(1, width - 1), sep))
     elif sessions:  # compact, unbounded: the first two sessions
-        limit = min(2, len(sessions))
-        for session in sessions[:limit]:
-            telemetry = as_dict(session.get("telemetry"))
-            normalized = as_dict(telemetry.get("normalized"))
-            reported = as_dict(telemetry.get("reported"))
-            tokens = normalized.get("provider_total_tokens", reported.get("total_tokens"))
-            in_tok = finite_number(normalized.get("provider_input_tokens", reported.get("input_tokens")))
-            out_tok = finite_number(normalized.get("output_tokens", reported.get("output_tokens")))
-            cached_tok = _cached_tokens(normalized, reported)
+        for session in sessions[:2]:
+            tokens, in_tok, out_tok, cached_tok = _token_values(as_dict(session.get("telemetry")))
             if tokens is None and in_tok is not None and out_tok is not None and in_tok >= 0 and out_tok >= 0:
                 tokens = int(in_tok + out_tok)
             in_tok = _prompt_input(in_tok, cached_tok, _input_excludes_cache(session))
@@ -521,7 +413,7 @@ def _usage_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
             if cached_tok is not None and in_tok is not None and in_tok > 0 and 0 <= cached_tok <= in_tok:
                 cache_part = f"{sep}cache {cached_tok / in_tok * 100:.0f}%"
             rows.append(f"{peer_label(session)} provider-reported tokens: {format_count(tokens)}{cache_part}")
-        if not expand and len(sessions) > 2:
+        if len(sessions) > 2:
             rows.append(f"+{len(sessions) - 2} sessions not shown")
     else:
         rows.append("Provider-reported usage: unknown")
@@ -538,14 +430,12 @@ def _context_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     rows: list[str] = []
     sessions = dict_items(data.get("sessions"))
     if sessions:
-        limit = len(sessions) if expand else min(2, len(sessions))
-        for session in sessions[:limit]:
+        for session in sessions if expand else sessions[:2]:
             context = as_dict(session.get("context"))
             percent = finite_number(context.get("percent"))
             state = clean_text(context.get("state") or "UNKNOWN").upper()
-            estimate = _estimate(context, now)
-            if estimate and percent is not None:  # #376 P2: an estimate with its age and its numbers, never MEASURED
-                rows.append(f"{peer_label(session)} {_session_context(context, now, unicode)}{sep}"
+            if estimate := _estimated_context(context, now, meter=True, unicode=unicode):
+                rows.append(f"{peer_label(session)} {estimate}{sep}"
                             f"{format_count(context.get('occupancy_tokens'))} of {format_count(context.get('window_tokens'))} tokens")
             elif state == "MEASURED" and context.get("last_input_tokens") is not None:
                 age = context_estimate_age(finite_number(context.get("observed_at")), now)
@@ -571,46 +461,29 @@ def _context_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
 
 
 def _capacity_rows(data: dict[str, Any], style: SectionStyle) -> tuple[list[str], int]:
-    width, unicode, bar = style.width, style.unicode, style.bar
-    color, keep, rich = style.color, style.keep, style.rich
-    guide_url, profile_urls, read_at = style.guide_url, style.profile_urls, style.read_at
-    elapsed_seconds = style.elapsed_seconds
-    return quota_rows(data, width=width, unicode=unicode, elapsed_seconds=elapsed_seconds,
-                                  read_at=read_at, color=color, keep=keep, rich=rich, bar=bar,
-                                  guide_url=guide_url, profile_urls=profile_urls)
+    return quota_rows(data, width=style.width, unicode=style.unicode, elapsed_seconds=style.elapsed_seconds,
+                      read_at=style.read_at, color=style.color, keep=style.keep, rich=style.rich, bar=style.bar,
+                      guide_url=style.guide_url, profile_urls=style.profile_urls)
 
 
 def _runtime_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
     sep, expand = style.sep, style.expand
     rows: list[str] = []
     sessions = dict_items(data.get("sessions"))
-    if sessions:
-        limit = len(sessions) if expand else min(2, len(sessions))
-        for session in sessions[:limit]:
-            binding = as_dict(session.get("configured_binding"))
-            current = as_dict(session.get("current_profile"))
-            rows.append(f"{peer_label(session)} profile {clean_text(binding.get('profile') or 'unknown')}{sep}current {clean_text(current.get('source') or 'unknown')} / {clean_text(current.get('status') or 'UNKNOWN')}")
-        if not expand and len(sessions) > 2:
-            rows.append(f"+{len(sessions) - 2} runtime sessions not shown")
-    else:
-        rows.append("Runtime profile provenance: no sessions")
-    return rows
-
-
-def _coverage_rows(data: dict[str, Any], _style: SectionStyle) -> list[str]:
-    rows: list[str] = []
-    scopes = dict_items(data.get("scopes"))
-    complete = sum(1 for scope in scopes if scope.get("delivery_complete") is True
-                   and as_dict(scope.get("usage_coverage")).get("complete") is True)
-    rows.append(f"Scopes complete: {complete}/{len(scopes)}" if scopes else "No scope evidence")
+    if not sessions:
+        return ["Runtime profile provenance: no sessions"]
+    for session in sessions if expand else sessions[:2]:
+        binding = as_dict(session.get("configured_binding"))
+        current = as_dict(session.get("current_profile"))
+        rows.append(f"{peer_label(session)} profile {clean_text(binding.get('profile') or 'unknown')}{sep}"
+                    f"current {clean_text(current.get('source') or 'unknown')} / {clean_text(current.get('status') or 'UNKNOWN')}")
+    if not expand and len(sessions) > 2:
+        rows.append(f"+{len(sessions) - 2} runtime sessions not shown")
     return rows
 
 
 def _store_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
-    sep = style.sep
-    rows: list[str] = []
-    rows.append(f"Schema {format_count(data.get('schema_version'))}{sep}database {format_size(data.get('database_size_bytes'))}")
-    return rows
+    return [f"Schema {format_count(data.get('schema_version'))}{style.sep}database {format_size(data.get('database_size_bytes'))}"]
 
 
 def _alerts_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
@@ -618,7 +491,6 @@ def _alerts_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
 
 
 _SECTION_ROWS: dict[str, Callable[[dict[str, Any], SectionStyle], list[str] | tuple[list[str], int]]] = {
-    "overview": _overview_rows,
     "peers": _peers_rows,
     "execution": _execution_rows,
     "sessions": _sessions_rows,
@@ -626,7 +498,6 @@ _SECTION_ROWS: dict[str, Callable[[dict[str, Any], SectionStyle], list[str] | tu
     "context": _context_rows,
     "capacity": _capacity_rows,
     "runtime": _runtime_rows,
-    "coverage": _coverage_rows,
     "store": _store_rows,
     "alerts": _alerts_rows,
 }

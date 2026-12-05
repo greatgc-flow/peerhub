@@ -14,9 +14,11 @@ from peerhub.cli.monitor_layout import (
     cell_text,
     compact_age,
     dict_items,
+    group_data,
     fit_table,
     format_count,
     heading_rule,
+    view_separator,
     pack_fields,
     paint_role,
     rich_entry,
@@ -196,7 +198,7 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
     """LEADS (header and at most LEADS_CAP rows of the leads with a session or a running ask, the total before the cap),
     or None when there is no such lead and the lead sessions were read completely. The rich view (P21) draws the head
     as a rule and the context as a meter, unless the meter would cost a column."""
-    data = as_dict(as_dict(groups.get("activity")).get("data"))
+    data = group_data(groups, "activity")
     leads = [lead for lead in dict_items(data.get("leads")) if lead.get("session") or (finite_number(lead.get("running")) or 0) > 0]
     header = _leads_header(data, leads)
     if not leads and as_dict(data.get("leads_read")).get("state") not in {"partial", "error"}:
@@ -233,24 +235,24 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
     return [heading_rule(header, width, unicode, paint) if rich else header, *(" " + line for line in rows)], len(leads)
 
 
-def rich_leads(data: dict[str, Any], now: float | None, width: int, unicode: bool, paint: bool,
-               keep: str | None) -> list[str]:
-    """Render every lead with its session details, context meter, and activity sample notes."""
-    sep = f" {RICH_GLYPHS[unicode]['sep']} "
+def expanded_leads(data: dict[str, Any], now: float | None, width: int, unicode: bool, keep: str | None, *,
+                   rich: bool, paint: bool) -> list[str]:
+    sep = view_separator(unicode, rich)
     leads = dict_items(data.get("leads"))
     rows: list[str] = []
-    for lead in leads:  # a lead has no mark: its label starts the entry
-        rows.extend(rich_entry("", _lead_rows(lead, now, max(1, width - 3), unicode, keep, sep=sep, meter=True,
-                                               paint=paint)))
-    rows.extend(_activity_notes(data, max(1, width - 1), sep))
-    return rich_section(_leads_header(data, leads), rows, width, unicode, paint)
+    for lead in leads:
+        entry = _lead_rows(lead, now, max(1, width - 3) if rich else width, unicode, keep,
+                           sep=sep, meter=rich, paint=paint)
+        rows.extend(rich_entry("", entry) if rich else entry)
+    rows.extend(_activity_notes(data, max(1, width - 1) if rich else width, sep))
+    head = _leads_header(data, leads)
+    return rich_section(head, rows, width, unicode, paint) if rich else [head, *rows]
+
+
+def rich_leads(data: dict[str, Any], now: float | None, width: int, unicode: bool, paint: bool,
+               keep: str | None) -> list[str]:
+    return expanded_leads(data, now, width, unicode, keep, rich=True, paint=paint)
 
 
 def plain_leads(data: dict[str, Any], now: float | None, width: int, unicode: bool, keep: str | None) -> list[str]:
-    """Render every lead with its session details and activity sample notes in plain text."""
-    leads = dict_items(data.get("leads"))
-    lead_rows = [_leads_header(data, leads)]
-    for lead in leads:
-        lead_rows.extend(_lead_rows(lead, now, width, unicode, keep))
-    lead_rows.extend(_activity_notes(data, width))
-    return lead_rows
+    return expanded_leads(data, now, width, unicode, keep, rich=False, paint=False)

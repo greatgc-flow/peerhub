@@ -17,7 +17,9 @@ from peerhub.cli.monitor_format import (
     ordered_pools,
     pool_heading,
     pool_order,
+    pool_key,
     pool_table,
+    pool_tree_prefix,
     quota_layout,
 )
 from peerhub.cli.monitor_layout import (
@@ -29,6 +31,7 @@ from peerhub.cli.monitor_layout import (
     compact_age,
     dict_items,
     heading_rule,
+    group_data,
     omitted_rows,
     pack_fields,
     paint_role,
@@ -68,11 +71,6 @@ def _account_plan(item: dict[str, Any]) -> str:
     return clean_text(item.get("plan")) if status == "reported" and item.get("plan") else "n/a" if status == "n/a" else "?"
 
 
-def _account_login(item: dict[str, Any]) -> str:
-    login = item.get("logged_in")
-    return "ok" if login is True else "out" if login is False else "?"
-
-
 def account_rows(accounts: list[dict[str, Any]], elapsed: float, sep: str = " | ", wrap: int | None = None) -> list[list[str]]:
     """Expanded ACCOUNTS rows (--expand only since #374): the stored fields of JSON capacity.accounts, labels spelled out.
     `sep` joins the fields of a row; with `wrap` (the rich --expand frame) a row wider than that carries whole fields
@@ -89,7 +87,9 @@ def account_rows(accounts: list[dict[str, Any]], elapsed: float, sep: str = " | 
         if account_failed(item):
             add([f"{peer} account ?", f"probe error: {clean_text(item.get('probe_error') or 'unknown')}", tail])
             continue
-        parts = [f"{peer} login {_account_login(item)}", f"plan {_account_plan(item)}"]
+        login = item.get("logged_in")
+        login_label = "ok" if login is True else "out" if login is False else "?"
+        parts = [f"{peer} login {login_label}", f"plan {_account_plan(item)}"]
         if item.get("plan_changed"):
             parts.append("plan changed")
         expires = finite_number(item.get("login_token_expires_at"))
@@ -122,7 +122,7 @@ def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str,
                  width: int, unicode: bool, keep: str | None = None, *,
                   rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
                  profile_urls: Mapping[str, Any] | None = None
-                 ) -> tuple[list[str], int, int, list[int], bool, dict[int, tuple[str, str, float | None, str]]]:
+                 ) -> tuple[list[str], list[list[str]], bool, dict[int, tuple[str, str, float | None, str]]]:
     """Render reported pools and reset placeholders."""
     head = pool_heading(len(ordered))
     shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
@@ -131,13 +131,7 @@ def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str,
     for index, (row, depth) in enumerate(shown):
         peer = cell_text(row["peer"], unicode, "-", keep)
         pool = cell_text(qualifiers[index] or row["pool"], unicode, "-", keep)  # two accounts of one peer and pool show their qualifier
-        prefix = ""
-        for level in range(1, depth + 1):
-            sibling = next((d == level for _, d in shown[index + 1:] if d <= level), False)
-            if level == depth:
-                prefix += ("├─ " if sibling else "└─ ") if unicode else ("|- " if sibling else "`- ")
-            else:
-                prefix += ("│  " if unicode else "|  ") if sibling else "   "
+        prefix = pool_tree_prefix(shown, index, unicode)
         name = f"{' ' * cell_width(peer)} {prefix}{pool}" if depth else f"{peer} {pool}"
         if is_reset_pending(row):
             note = RESET_PENDING_NOTE if unicode else RESET_PENDING_NOTE.replace(" · ", " | ")
@@ -146,7 +140,6 @@ def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str,
             entries.append((" " + name, row, depth > 0, ""))
     table = pool_table(entries, rows, width - 1, unicode, keep, rich=rich, paint=paint, head=head,
                        guide_url=guide_url, profile_urls=profile_urls, highlight_left=True)
-    lines = [line for entry in table.rows for line in entry]
     headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family),
                 *table.headers[1:]]
     # Every shown row, so the legend can tell which peer a repeated pool name belongs to; the step only where displayed.
@@ -155,7 +148,7 @@ def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str,
     for index, ((_, row, _, _), (source, _)) in enumerate(zip(entries, shown)):
         step = row["remaining_step"] if shows_steps and row and has_pool_value(row) else None
         steps[index] = (str(source["peer"]), str(source["pool"]), step, qualifiers[index])
-    return [*headings, *lines], len(ordered), len(headings), [len(entry) for entry in table.rows], table.notes, steps
+    return headings, table.rows, table.notes, steps
 
 
 def frame_consumers(payload: dict[str, Any]) -> dict[str, list[str]]:
@@ -199,12 +192,11 @@ def frame_pools(payload: dict[str, Any], consumers: dict[str, list[str]]
                  ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """(the frame's observations, its quota pools, their rows): each pool as it is at the time of this redraw (the read
     time plus the display's elapsed time). The human observations are used when the payload has them."""
-    read_at = finite_number(payload.get("read_at"))
-    elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0
-    observations = (dict_items(payload.get("_human_observations")) if "_human_observations" in payload else
-                    dict_items(as_dict(as_dict(as_dict(payload.get("groups")).get("capacity")).get("data")).get("observations")))
+    data = group_data(as_dict(payload.get("groups")), "capacity")
+    observations = dict_items(payload.get("_human_observations", data.get("observations")))
     quota = [item for item in observations if item.get("kind", "quota") == "quota" and item.get("pool_ref")]
-    now = read_at if read_at is not None else 0
+    now = finite_number(payload.get("read_at")) or 0
+    elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0
     readings = [_pool_source(item, now, elapsed, consumers) for item in quota]
     rows = [_compact_pool(row) for row in project_pool_rows(readings, now + elapsed, exclude_unavailable=True)]
     rows.sort(key=lambda row: pool_order(str(row["peer"]), str(row["pool"])))
@@ -452,7 +444,7 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         if not isinstance(facts, QuotaRefreshFacts):
             facts = quota_refresh_facts(observations, pool_rows, elapsed_seconds=elapsed_seconds, read_at=read_at)
         available = facts.rows
-        position = {(str(row["peer"]), str(row["pool_ref"])): index
+        position = {pool_key(row): index
                     for index, (row, _) in enumerate(ordered_pools(available))}
         layout = quota_layout(available, unicode, order=position)
         entries = [
@@ -465,10 +457,10 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         if entries:
             table = pool_table(entries, table_rows, width - 1, unicode, keep, rich=rich, paint=color, details=True,
                                guide_url=guide_url, profile_urls=profile_urls)
-            rendered, omitted = table.rows, table.omitted
+            omitted = table.omitted
             rows.extend(table.headers)
             previous_peer = ""
-            for row, rendered_entry in zip(layout, rendered):
+            for row, rendered_entry in zip(layout, table.rows):
                 if previous_peer and previous_peer != row["peer"] and not rich:
                     rows.append("")
                 previous_peer = row["peer"]
@@ -479,8 +471,8 @@ def quota_rows(data: dict[str, Any], *, width: int, unicode: bool, elapsed_secon
         rows.extend(paint_role(part, dim) for note in facts.notes for part in wrap_text(note, max(1, width - 1)))
         rows.extend(omitted_rows(omitted, width - 1))
     else:
-        rows.append("Quota capacity: no observations")
-        table_size = len(rows)
+        rows = ["Quota capacity: no observations"]
+        table_size = 1
     for credit in dict_items(data.get("reset_credits")):
         count = available_credit_count(credit.get("available_count"))
         expires = finite_number(credit.get("nearest_expires_at")) if count else None
