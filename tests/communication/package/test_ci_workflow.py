@@ -26,6 +26,31 @@ SERIAL_TIMING_RUN = (
 )
 
 
+def test_candidate_shard_matrix_matches_plan_cells():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    matrix = jobs["candidate-shard"]["strategy"]["matrix"]
+    plan = ci_platform.load_shard_plan(ROOT / release_ci.SHARD_PLAN_REL)
+    assert [(cell["os"], cell["python"]) for cell in plan["cells"]] == [
+        (os_name, version) for os_name in matrix["os"] for version in matrix["python-version"]
+    ]
+
+
+def test_workflow_shard_topology_rejects_over_limit_plan(monkeypatch, capsys):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    step = next(step for step in jobs["plan"]["steps"] if step.get("id") == "shards")
+    _, script = step["run"].split("\n", 1)
+    path = Path(step["env"]["SHARD_PLAN"])
+    plan = ci_platform.load_shard_plan(ROOT / path)
+    plan["shard_count"] = release_ci.GITHUB_MATRIX_JOB_LIMIT // len(plan["cells"]) + 1
+    monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: json.dumps(plan))
+    monkeypatch.setattr(sys, "argv", ["-", str(path)])
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    with pytest.raises(ValueError, match="exceeds GitHub's 256-job matrix limit"):
+        exec(script.removesuffix("PY\n"), {})
+    assert capsys.readouterr().out == ""
+
+
 def test_full_pr_requires_shard_union_and_retires_superseded_jobs():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     assert {"full-matrix", "windows-platform"}.isdisjoint(jobs)
