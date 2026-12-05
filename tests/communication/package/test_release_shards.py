@@ -558,6 +558,13 @@ def test_merge_accepts_shards_from_their_effective_attempts(tmp_path: Path):
     ]
     assert attempts == ["2", "2"]
 
+    with pytest.raises(ValueError, match=r"missing=.*test_a"):
+        ci_platform.verify_and_merge_shards(
+            [s2], ["tests/mod.py::test_a", "tests/mod.py::test_b"],
+            commit="a" * 40, run_id="1001", attempt="2", cell="windows-latest-py3.14",
+            effective_attempts={"shard-1.xml": "1", "shard-2.xml": "2"},
+        )
+
     with pytest.raises(ValueError, match="attempt|provenance"):
         ci_platform.verify_and_merge_shards(
             [s1, s2],

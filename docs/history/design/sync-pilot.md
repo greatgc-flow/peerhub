@@ -1,10 +1,9 @@
 # Sync pilot: compare sync with your readiness gate
 
-This guide is for a project that already gates peer work with its own readiness check (an exam, a checklist or a
-graded restatement) and wants to know whether the [sync turn](collaboration.md#sync-before-work) does better. The
-result decides whether PeerHub builds `ask --sync` ([sync design](design/sync-before-work-2026-11-29.md), sections 8
-and 9; issue #525). The first pilot (2026-11-30) found no gain, so sync is guidance only; rerun this guide if your
-project differs (no gate, writing tasks).
+This protocol records how #525 compared a project's readiness gate with the
+[sync turn](../../collaboration.md#sync-before-work). The November 30, 2026
+pilot found no gain over the existing gate. See the [sync design](sync-before-work-2026-11-29.md)
+for the results and decision on `ask --sync`.
 
 ## Where and when
 

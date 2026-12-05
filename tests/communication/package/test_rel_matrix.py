@@ -247,10 +247,18 @@ def test_sharded_candidate_cells_match_declared_matrix():
     classified, _, _ = _declared_pythons()
     declared_cells = {(py, os_) for py in classified for os_ in _declared_oses()}
     assert plan_cells == declared_cells
-    wf = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    shard_matrix = wf["jobs"]["candidate-shard"]["strategy"]["matrix"]
-    wf_cells = {(str(py), os_) for py in shard_matrix["python-version"] for os_ in shard_matrix["os"]}
-    assert wf_cells == declared_cells
+
+
+@pytest.mark.parametrize(("workflow", "job"), [
+    ("ci", "candidate-shard"), ("ci", "candidate-merge"), ("publish", "matrix"),
+])
+def test_release_workflow_cells_match_protected_plan(workflow, job):
+    wf = yaml.safe_load((REPO / f".github/workflows/{workflow}.yml").read_text(encoding="utf-8"))
+    matrix = wf["jobs"][job]["strategy"]["matrix"]
+    assert not matrix.get("exclude") and not matrix.get("include")
+    cells = [(os_name, py) for os_name in matrix["os"] for py in matrix["python-version"]]
+    assert len(cells) == len(set(cells))
+    assert set(cells) == set(release_ci.CELLS)
 
 
 def test_shard_matrix_matches_candidate_job_selection():

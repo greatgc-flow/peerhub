@@ -17,7 +17,8 @@ SHA = "a" * 40
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={SHA}"
 JOBS = f"repos/{REPO}/actions/runs/42/attempts"
-CELLS = [("windows-latest", "3.14"), ("windows-latest", "3.15")]
+PLAN = json.loads((ROOT / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8"))
+CELLS = [(cell["os"], cell["python"]) for cell in PLAN["cells"]]
 
 
 def run(**fields):
@@ -243,14 +244,20 @@ def test_ordinary_sharded_run_cannot_supply_candidate_reports(actions_api, event
 def test_failed_only_rerun_uses_latest_result_per_job(actions_api):
     actions_api[RUNS] = [run(run_attempt=2)]
     first_attempt = actions_api[f"{JOBS}/1/jobs"]
-    cell = first_attempt[-1]["name"]
-    first_attempt[-1]["conclusion"] = "failure"
+    merge_job = next(row for row in first_attempt if row["name"].startswith("candidate-merge ("))
+    merge_job["conclusion"] = "failure"
     first_attempt[0]["conclusion"] = "failure"
-    actions_api[f"{JOBS}/2/jobs"] = [job(cell), job("ci-pass")]
+    rerun = [job(merge_job["name"]), job("ci-pass")]
+    actions_api[f"{JOBS}/2/jobs"] = rerun
     assert release_ci.find_candidate_run(REPO, SHA) == 42
 
-    first_attempt[-1]["conclusion"] = "success"
-    actions_api[f"{JOBS}/2/jobs"][0]["conclusion"] = "skipped"
+    merge_job["conclusion"] = "success"
+    rerun[0]["conclusion"] = "skipped"
+    with pytest.raises(ValueError, match="No successful ci.yml candidate run"):
+        release_ci.find_candidate_run(REPO, SHA)
+
+    first_attempt.remove(merge_job)
+    rerun.pop(0)
     with pytest.raises(ValueError, match="No successful ci.yml candidate run"):
         release_ci.find_candidate_run(REPO, SHA)
 

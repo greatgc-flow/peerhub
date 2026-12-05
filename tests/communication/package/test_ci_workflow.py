@@ -61,7 +61,8 @@ def test_pr_tree_receipt_checkout_has_merge_parents():
 ])
 def test_pr_shard_union_rejects_missing_and_duplicate_nodes(monkeypatch, capsys, nodes, error):
     merge_sha, pr_head = "a" * 40, "b" * 40
-    cell, run_id = "windows-latest-py3.14", "42"
+    os_name, py = release_ci.CELLS[0]
+    cell, run_id = f"{os_name}-py{py}", "42"
     suite = ET.Element("testsuite")
     properties = ET.SubElement(suite, "properties")
     for key, value in {"commit": merge_sha, "cell": cell, "run_id": run_id, "attempt": "1"}.items():
@@ -72,7 +73,7 @@ def test_pr_shard_union_rejects_missing_and_duplicate_nodes(monkeypatch, capsys,
     monkeypatch.setattr(ci_platform.ET, "parse", lambda _path: ET.ElementTree(suite))
     monkeypatch.setattr(ci_platform, "collect_node_ids", lambda *_a, **_kw: ["tests/a.py::test_a", "tests/a.py::test_b"])
     monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: [] if "/attempts/2/" in endpoint else [{
-        "name": "candidate-shard (windows-latest, 3.14, 1)", "head_sha": pr_head,
+        "name": release_ci.shard_job_name(os_name, py, 1), "head_sha": pr_head,
         "run_id": int(run_id), "run_attempt": 1, "status": "completed", "conclusion": "success",
     }])
     assert ci_platform.main([
@@ -324,10 +325,12 @@ def test_main_push_reuses_only_a_verified_integration_tree(monkeypatch, matched)
 def test_plan_routes_only_version_bumps_and_explicit_dispatches_to_candidate_ci(
     monkeypatch, event, dispatch, bump, candidate, matrix, suite,
 ):
-    def git(_, *args):
+    def git(root, *args):
+        assert root == ROOT
         if args[0] == "diff":
             return "peerhub/_version.py\0"
-        version = "1.2.4" if bump and args[-1].startswith("head:") else "1.2.3"
+        assert args in {("show", "head:peerhub/_version.py"), ("show", "base:peerhub/_version.py")}
+        version = "1.2.4" if bump and args[-1] == "head:peerhub/_version.py" else "1.2.3"
         return f'# {args[-1]}\n__version__ = "{version}"\n'
 
     monkeypatch.setattr(ci_platform, "git_output", git)
@@ -439,6 +442,16 @@ def test_soak_pins_pyproject_config():
     runs = [step.get("run", "") for job in wf["jobs"].values() for step in job["steps"]]
     pytest_runs = [run for run in runs if "-m pytest" in run]
     assert pytest_runs and all("-m pytest -c pyproject.toml" in run for run in pytest_runs)
+
+
+def test_oracle_job_names_match_release_selection():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    job_id = "pytest-oracle-compat"
+    oracle = jobs[job_id]
+    assert set(oracle["strategy"]["matrix"]) == {"pytest-version"}
+    versions = oracle["strategy"]["matrix"]["pytest-version"]
+    assert "name" not in oracle  # Actions uses the job ID and matrix values for the API names.
+    assert {f"{job_id} ({version})" for version in versions} == release_ci.ORACLE_JOBS
 
 
 def test_release_workflow_requires_exact_candidate_ci_before_live_validation():
@@ -998,6 +1011,8 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
 
     commit = "2" * 40
     base = "1" * 40
+    cells = [f"{os_name}-py{py}" for os_name, py in release_ci.CELLS]
+    last_cell = cells[-1]
     monkeypatch.setattr(ci_platform, "_protected_equal", lambda _r, _b, _h: True)
     monkeypatch.setattr(
         ci_platform,
@@ -1008,7 +1023,7 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
     monkeypatch.setattr(
         ci_platform,
         "_effective_merge_attempts",
-        lambda *_a, **_k: {"windows-latest-py3.14": "2", "windows-latest-py3.15": "2"},
+        lambda *_a, **_k: dict.fromkeys(cells, "2"),
     )
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
 
@@ -1042,41 +1057,41 @@ def test_reuse_rejects_unstamped_partial_or_failing_reports(tmp_path: Path, monk
             ET.SubElement(extra_props, "property", {"name": "other", "value": "different"})
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
-    # Partial (only 3.14, missing 3.15).
-    write_report("windows-latest-py3.14")
-    with pytest.raises(ValueError):
+    for cell in cells[:-1]:
+        write_report(cell)
+    with pytest.raises(ValueError, match="missing candidate JUnit artifact"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
     # Unstamped candidate.source_revision.
-    write_report("windows-latest-py3.15", include_candidate_rev=False)
+    write_report(last_cell, include_candidate_rev=False)
     with pytest.raises(ValueError, match="source_revision"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
     # Wrong attempt.
-    write_report("windows-latest-py3.15", attempt="1")
+    write_report(last_cell, attempt="1")
     with pytest.raises(ValueError, match="attempt"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
-    write_report("windows-latest-py3.15", shard_cell="windows-latest-py3.14")
+    write_report(last_cell, shard_cell=cells[0])
     with pytest.raises(ValueError, match=r"shard\.cell"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
-    write_report("windows-latest-py3.15", second_suite=True)
+    write_report(last_cell, second_suite=True)
     with pytest.raises(ValueError, match="properties disagree across testsuites"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
     # Failing test.
-    write_report("windows-latest-py3.15", failed=True)
+    write_report(last_cell, failed=True)
     with pytest.raises(ValueError, match="fail|error"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
-    # Valid both cells, but candidate_ci_errors reports an error.
-    write_report("windows-latest-py3.15")
+    # All cells are valid, but candidate_ci_errors reports an error.
+    write_report(last_cell)
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: ["blocking source test X is missing"])
     with pytest.raises(ValueError, match="blocking source test X"):
         ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
-    # Valid both cells and no candidate_ci_errors passes.
+    # All cells are valid and candidate_ci_errors reports no errors.
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
     ci_platform.verify_reuse(repo="o/r", commit=commit, base=base, run_id=777, attempt=2, junit_dir=tmp_path, root=ROOT)
 
@@ -1129,13 +1144,14 @@ def test_candidate_pytest_invocations_pin_pyproject_config(monkeypatch: pytest.M
 
 
 def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import json
     from tools import release_evidence
 
     commit = "2" * 40
     base = "1" * 40
     repo_slug = "greatgc-flow/peerhub"
-    all_jobs = release_ci.required_jobs(ROOT / release_ci.SHARD_PLAN_REL)
+    plan = ci_platform.load_shard_plan(ROOT / release_ci.SHARD_PLAN_REL)
+    all_jobs = release_ci.required_jobs(plan)
+    rerun_job = plan["cells"][-1]["merge"]
 
     attempt1_jobs = [
         {
@@ -1143,12 +1159,12 @@ def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, mon
             "run_id": 777,
             "head_sha": commit,
             "status": "completed",
-            "conclusion": "failure" if name == "candidate-merge (windows-latest, 3.15)" else "success",
+            "conclusion": "failure" if name == rerun_job else "success",
         }
         for name in all_jobs
     ]
     attempt2_jobs = [
-        {"name": "candidate-merge (windows-latest, 3.15)", "run_id": 777, "head_sha": commit, "status": "completed", "conclusion": "success"},
+        {"name": rerun_job, "run_id": 777, "head_sha": commit, "status": "completed", "conclusion": "success"},
     ]
     api_rows = {
         f"repos/{repo_slug}/actions/runs/777/attempts/1/jobs": attempt1_jobs,
@@ -1165,7 +1181,9 @@ def test_reuse_accepts_reports_from_effective_merge_attempts(tmp_path: Path, mon
     monkeypatch.setattr(ci_platform, "_head_version", lambda _h, repo: "0.30.6")
     monkeypatch.setattr(release_evidence, "candidate_ci_errors", lambda *_a, **_k: [])
 
-    for cell, eff_attempt in (("windows-latest-py3.14", "1"), ("windows-latest-py3.15", "2")):
+    for entry in plan["cells"]:
+        cell = f"{entry['os']}-py{entry['python']}"
+        eff_attempt = "2" if entry["merge"] == rerun_job else "1"
         name = f"g2-rc-matrix-{cell}"
         path = tmp_path / f"junit-{name}" / f"{name}.xml"
         path.parent.mkdir(parents=True, exist_ok=True)

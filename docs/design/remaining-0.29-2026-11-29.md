@@ -1,7 +1,7 @@
 # 0.29.0 remaining work: inventory, decisions and detailed design
 
 Status: **ACTIVE** for 0.29.0. It closes the queue left by [peer efficiency](peer-efficiency-2026-11-29.md) and
-[sync before work](sync-before-work-2026-11-29.md) for this release. Requirement rows go to `docs/requirements.md`
+[sync before work](../history/design/sync-before-work-2026-11-29.md) for this release. Requirement rows go to `docs/requirements.md`
 with their pinning tests, written first (TDD).
 
 The maintainer asked on 2026-11-29: 「미완 사항들 다각도로 MECE하게 TDD직전까지 분석 설계 상세화 및 문서화 후 TDD진행 및

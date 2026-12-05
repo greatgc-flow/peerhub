@@ -1,6 +1,6 @@
 # Sync before work and session health
 
-Status: **P0 shipped in 0.29.0; P1 built in 0.29.0** ([remaining work](remaining-0.29-2026-11-29.md): health verdict,
+Status: **P0 shipped in 0.29.0; P1 built in 0.29.0** ([remaining work](../../design/remaining-0.29-2026-11-29.md): health verdict,
 HEAVY guard, `--expect-paths`). **P2 is not built:** the matched pilot (section 9, #525, 2026-11-30) showed no gain over
 the benchmark gate. The maintainer asked for it on 2026-11-29:
 
@@ -209,7 +209,7 @@ overlap.
 - resume ≈ the session history at the cached price (or the full price once the cache has expired), plus the new turn;
 - fresh ≈ the pack and handoff at the full price, plus the new turn.
 
-Resume while it is cheaper. **Correction:** the history must be measured as per-call context (the input of the last model call), not as a per-ask prompt total, which multiplies the context by the number of model calls (#502). PeerHub does not record per-call context yet; see [peer efficiency](peer-efficiency-2026-11-29.md#34-l4-session-health-correction-to-the-sync-design). Until it does, the existing resumed-turn budget stays the guard.
+Resume while it is cheaper. **Correction:** the history must be measured as per-call context (the input of the last model call), not as a per-ask prompt total, which multiplies the context by the number of model calls (#502). PeerHub does not record per-call context yet; see [peer efficiency](../../design/peer-efficiency-2026-11-29.md#34-l4-session-health-correction-to-the-sync-design). Until it does, the existing resumed-turn budget stays the guard.
 
 **What PeerHub would add, from data it already holds:**
 
@@ -318,7 +318,7 @@ write in either arm. Sync is not better, so P2 is not built; sync stays guidance
    lifetimes differ.
 2. Should a project be able to make `DRIFTED` blocking for T3 work?
 3. Where should the ACCEPT record live: the prompt metadata or a small new table?
-4. Should the cache lifetime per peer come from measurement or from documentation? The [cache TTL measurement plan](../history/design/backlog-cache-ttl-2026-11-20.md)
+4. Should the cache lifetime per peer come from measurement or from documentation? The [cache TTL measurement plan](backlog-cache-ttl-2026-11-20.md)
    already tracks this.
 
 ## 11. Review record
@@ -342,7 +342,7 @@ cx also asked for a matched comparison with the benchmark gate, counting all cos
 Both said to drop the T3 second-family SYNC re-read and to stop T1 from restating. All of these are folded into
 sections 4, 5, 8 and 9.
 
-Round 2 (2026-11-29, with the [remaining-work record](remaining-0.29-2026-11-29.md)): cx.astra 79, the former Argon seat 84, mean
+Round 2 (2026-11-29, with the [remaining-work record](../../design/remaining-0.29-2026-11-29.md)): cx.astra 79, the former Argon seat 84, mean
 81.5. Both endorse section 8's order (P1 guards now, P2 after the pilot). Folded in: the resolve view shows every
 claim, a changed T3 source voids the ACCEPT, no file list from free-text PLAN, and the cut items in section 5.
 

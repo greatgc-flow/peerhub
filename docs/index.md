@@ -20,7 +20,6 @@
 - [Adapter reference](adapters/peer-cli-reference.md) covers execution and sandbox behavior.
 - [Collaboration playbook](collaboration.md) collects proven multi-AI practices (readiness gate, role briefs, cross-family review) and how to share what you learn.
 - [Usage and feedback loop](feedback-loop.md) covers policy, dispatch decisions, outcome marks and how feedback reaches a release.
-- [Sync pilot](sync-pilot.md) compares the sync turn with a project's own readiness gate; its result decides whether `ask --sync` is built.
 - [Peer tool permissions](permissions.md) lists what PeerHub passes per peer, where each CLI keeps its rules, a safe baseline and a check.
 - [API peers](api-credits.md) covers credentials, billing, and provider-specific outcomes.
 
@@ -33,8 +32,11 @@
 - [Development status](STATUS.md) records the source version and deferred work.
 - [Changelog](../CHANGELOG.md) records changes by release.
 - [Database migrations](migrations.md) covers CoreStore schema upgrades.
-- The [frozen M1 spec](m1_spec/USAGE_GUIDE.md) records Core and Bridge invariants, the M1 test catalog, and release-gate inputs.
-- [M2 extension contracts](m2/README.md) cover work tracking, skills, artifacts, adapters, and MCP.
+
+### M1 and M2 contracts
+
+- The [frozen M1 spec](m1_spec/USAGE_GUIDE.md) records Core and Bridge invariants, the M1 test catalog, and release-gate inputs. The [M1 implementation release policy](m1_impl/release-policy.json) is machine-readable.
+- [M2 extension contracts and catalogs](m2/README.md) cover the extension host, artifacts, work tracking, skills, MCP, backup and recovery, and evaluation.
 
 ### M3 extension contracts
 
@@ -45,6 +47,16 @@
 - [Orchestration](m3/M3_4_ORCHESTRATION_CONTRACT.md)
 - [Approval](m3/M3_5_APPROVAL_CONTRACT.md)
 - [Remote runtime port](m3/M3_6_RUNTIME_PORT_CONTRACT.md)
+
+See the [M3 requirements](m3/requirements.m3.json), [test catalog](m3/test-catalog.m3.json), [state machines](m3/STATE_MACHINES.m3.json), and [exception catalog](m3/EXCEPTION_CATALOG.m3.json). The [catalog traceability procedure](m2/README.md#catalog-traceability) covers both M2 and M3.
+
+## Verification evidence
+
+- [M1 implementation waves](history/m1_impl/waves.json) map catalog tests to implementation waves. The [archived matrix evidence](history/m1_impl/matrix_evidence/) applies to the revisions identified in each record.
+- The [generated command inventory](implementation/command_inventory.json) records CLI commands, aliases, and options from the parser.
+- The [model profile live-check table](model-profiles/README.md#current-live-check) links packaged probe evidence and dated observations.
+- [Benchmark records](benchmarks/) hold performance and model comparisons. The [benchmark suite](benchmarks/suite-v1/README.md) documents how to run and grade its fixtures.
+- [Archived release evidence](implementation/live_evidence/) holds canary receipts through 0.24.12. Later receipts accompany the [GitHub releases](https://github.com/greatgc-flow/peerhub/releases).
 
 ## Background
 
@@ -58,5 +70,3 @@
 - [Lesson observations](history/observations.md) record the dated measurements behind operational guidance.
 - [Archived M1 skill examples](history/m1_spec/05_SKILLS/) preserve the original skill catalog examples.
 - [Design audits and shipped monitor designs](history/design/) record release and design provenance.
-- [Benchmarks](benchmarks/) hold performance and model comparisons.
-- [Archived release evidence](implementation/live_evidence/) holds canary receipts through 0.24.12. Later receipts accompany the [GitHub releases](https://github.com/greatgc-flow/peerhub/releases).
