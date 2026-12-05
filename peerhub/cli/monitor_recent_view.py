@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from peerhub.core.scalars import finite_converted_number as finite_number
-from peerhub.core.text import clean_text
+from peerhub.core.text import clean_text, format_duration
 from peerhub.cli.monitor_layout import (
     Column,
     ACTIVITY_SNIPPET_COLS,
@@ -17,9 +17,11 @@ from peerhub.cli.monitor_layout import (
     cell_width,
     column_painter,
     dict_items,
+    group_data,
     fit_table,
     fit_text,
     heading_rule,
+    view_separator,
     paint_role,
     timestamp_text,
     wrap_text,
@@ -56,7 +58,7 @@ def _recent_ended(data: dict[str, Any], groups: dict[str, Any], *, adaptive: boo
             newest.setdefault((str(row["stream"]), str(row.get("peer"))), row)
 
     samples: dict[tuple[str, str], dict[str, Any]] = {}
-    for item in dict_items(as_dict(as_dict(groups.get("sessions")).get("data")).get("items")):
+    for item in dict_items(group_data(groups, "sessions").get("items")):
         key = (str(item.get("stream_id")), str(item.get("peer_id")))
         if key not in samples or (finite_number(item.get("generation")) or 0) > (finite_number(samples[key].get("generation")) or 0):
             samples[key] = item
@@ -169,10 +171,11 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
             "ctx": ctx, "cache": "-" if facts["cache_pct"] is None else f"c{facts['cache_pct']}%"}
         table.append({column.name: column.format(values[column.name], unicode, keep) for column in _RECENT_COLUMNS})
     replies = [(_REPLY_COLUMN.format(_recent_text(row), unicode, keep), bool(row.get("reply_line"))) for row in shown]
-    floor = min(24, max(cell_width(text) + (2 if quoted else 0) for text, quoted in replies))  # what the reply is given first
+    reply_width = max(cell_width(text) + 2 * quoted for text, quoted in replies)
+    widths = {column.name: max(cell_width(cells[column.name]) for cells in table) for column in _RECENT_COLUMNS}
 
     def cost(columns: list[str]) -> int:
-        return sum(max(cell_width(cells[name]) for cells in table) + 2 for name in columns)
+        return sum(widths[name] + 2 for name in columns)
 
     required = [column.name for column in _RECENT_COLUMNS if column.priority == 0]
     priorities = sorted({column.priority for column in _RECENT_COLUMNS if column.priority})
@@ -180,25 +183,26 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
     budget = width - 1
 
     def select(dot: int) -> list[str]:
-        shown, _ = claim_widths(budget - cost(required) - dot - floor, claims)
+        shown, _ = claim_widths(budget - cost(required) - dot - min(24, reply_width), claims)
         visible = {0, *priorities[:shown]}
         return [column.name for column in _RECENT_COLUMNS if column.priority in visible]
 
     columns = select(0)
-    dotted = rich and len(select(2)) >= len(columns)
+    marked = select(2) if rich else []
+    dotted = len(marked) >= len(columns)
     if dotted:
-        columns = select(2)
+        columns = marked
     available = budget - (2 if dotted else 0)
     left = available - cost(columns)
-    need = min(10, max(cell_width(text) + (2 if quoted else 0) for text, quoted in replies))
+    need = min(10, reply_width)
     for name in ("name", "profile"):  # nothing is left to drop: the name, then the profile, give up cells to the reply
         if left >= need:
             break
-        widest = max(cell_width(fields[name]) for fields in table)
-        cap = max(8, widest - (need - left))
-        if cap < widest:
+        cap = max(8, widths[name] - (need - left))
+        if cap < widths[name]:
             for fields in table:
                 fields[name] = fit_text(fields[name], cap, unicode)
+            widths[name] = max(cell_width(fields[name]) for fields in table)
             left = available - cost(columns)
     left = max(1, left)
     cells: list[list[str]] = []
@@ -222,13 +226,7 @@ def _duration(seconds: object) -> str:
     if number is None or number < 0:
         return "?"
     total = int(number)
-    if total < 60:
-        return f"{total}s"
-    if total < 3600:
-        return f"{total // 60}m{total % 60:02d}s"
-    if total < 86400:
-        return f"{total // 3600}h{total % 3600 // 60:02d}m"
-    return f"{total // 86400}d{total % 86400 // 3600:02d}h"
+    return f"{total}s" if total < 60 else format_duration(total, extra_unit=total < 3600)
 
 
 def _recent_entry(row: dict[str, Any], width: int, unicode: bool, keep: str | None, sep: str = " | ", *,
@@ -290,7 +288,7 @@ def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool,
     lines: list[str] = []
     for row in ended:
         inner = max(1, width - 3)
-        first, *details = _recent_entry(row, inner, unicode, keep, f" {glyphs['sep']} " if rich else " | ", links=links)
+        first, *details = _recent_entry(row, inner, unicode, keep, view_separator(unicode, rich), links=links)
         mark = glyphs["dot"] if rich else ""
         if mark and paint:
             mark = paint_role(mark, _RECENT_COLOURS.get(str(row.get("state")), "bad"))

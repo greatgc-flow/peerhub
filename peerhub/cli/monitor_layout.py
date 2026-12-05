@@ -27,6 +27,11 @@ def as_dict(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value) if isinstance(value, Mapping) else {}
 
 
+
+def group_data(groups: dict[str, Any], key: str) -> dict[str, Any]:
+    return as_dict(as_dict(groups.get(key)).get("data"))
+
+
 def dict_items(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return []
@@ -55,12 +60,15 @@ def fit_text(text: str, width: int, unicode: bool, painted: bool = False, *, ind
     mark = "…" if unicode else "~"
     if width == 1:
         return mark
-    result = ""
-    for char in text:
-        if cell_width(result + char + mark) > width:
-            break
-        result += char
-    return result + mark
+    return text[:_prefix_length(text, width - 1, cell_width)] + mark
+
+
+def _prefix_length(text: str, room: int, measure: Callable[[str], int]) -> int:
+    for index, char in enumerate(text):
+        room -= measure(char)
+        if room < 0:
+            return index
+    return len(text)
 
 
 def fit_frame_line(line: str, width: int, unicode: bool, keep: str | None) -> str:
@@ -91,11 +99,14 @@ def fit_fields(text: str, width: int, unicode: bool, painted: bool = False, *, i
 
 
 def fit_live_title(refresh_state: str, next_refresh: float | None, stamp: str,
-                    details: Sequence[str], width: int, unicode: bool, *, inline_note: bool = True) -> tuple[str, bool]:
+                    details: Sequence[str], width: int, unicode: bool) -> tuple[str, bool]:
     """Keep live progress together, then timestamp, before provenance and age."""
     progress = [refresh_state] if refresh_state else []
     if next_refresh is not None:
         progress.append(f"refresh in {max(0, math.ceil(next_refresh))}s")
+    if not progress:
+        title = " | ".join([f"PeerHub Monitor {stamp}", *details])
+        return fit_fields(title, width, unicode, inline_note=False), cell_width(title) > width
     essential = "PeerHub Monitor " + "; ".join(progress)
     if cell_width(essential) > width:
         essential = "Monitor " + "; ".join(progress)
@@ -104,11 +115,8 @@ def fit_live_title(refresh_state: str, next_refresh: float | None, stamp: str,
             if cell_width(essential) > width:
                 return fit_text("refresh pending", width, unicode), True
     title = " | ".join(field for field in [essential, stamp, *details] if field)
-    dropped = cell_width(title) > width
-    if dropped and inline_note and cell_width(essential + " | fields hidden") > width:
-        # The caller discloses the cut separately when the live fields fill the line.
-        return fit_text(essential, width, unicode), True
-    return fit_fields(title, width, unicode, inline_note=inline_note), dropped
+    return fit_fields(title, width, unicode, inline_note=False), cell_width(title) > width
+
 
 
 QUOTA_HEARTBEAT_ASCII = "|/-\\"
@@ -156,34 +164,19 @@ def fit_live_quota_title(status: Mapping[str, Any], state: str, stamp: str, sour
     return fit_fields(title, width, unicode, inline_note=False), cell_width(title) > width
 
 
-def hidden_lines(rows: int, groups: int, width: int, unicode: bool, *, expand: bool,
-                  quota: bool = False, single_line: bool = False) -> list[str]:
+def hidden_lines(rows: int, width: int, unicode: bool, *, single_line: bool) -> list[str]:
     sep = " · " if unicode else " | "
     detail = f"+{rows} rows hidden"
-    group_note = f" ({groups} {'group' if groups == 1 else 'groups'})" if groups else ""
-    if expand:
-        command = "peerhub monitor --snapshot --group all --expand | more"
-        hint = "all rows: " + command
-        if cell_width(detail + sep + hint) <= width:
-            if cell_width(detail + group_note + sep + hint) <= width:
-                detail += group_note
-            return [detail + sep + hint]
-        if single_line and cell_width(detail + sep + command) <= width:
-            return [detail + sep + command]
-        if not single_line and cell_width(command) <= width:
-            return [fit_text(detail + group_note + "; all rows:", width, unicode), command]
-        short = detail + sep + "--expand | more"
-        if cell_width(short) <= width:
-            return [short]
-        return [fit_text(f"+{rows} --expand | more", width, unicode)]
-    hint = ("peerhub monitor --snapshot --group capacity --expand" if quota else
-            "peerhub monitor --snapshot --group all --expand")
-    if cell_width(detail + group_note + sep + hint) <= width:
-        detail += group_note
-    elif cell_width(detail + sep + hint) > width:
-        detail += group_note
-        hint = "--expand"
-    return [f"+{rows} --expand" if width < 32 else fit_fields(detail + sep + hint, width, unicode)]
+    command = "peerhub monitor --snapshot --group all --expand | more"
+    hint = f"{detail}{sep}all rows: {command}"
+    if cell_width(hint) <= width:
+        return [hint]
+    if single_line and cell_width(detail + sep + command) <= width:
+        return [detail + sep + command]
+    if not single_line and cell_width(command) <= width:
+        return [fit_text(detail + "; all rows:", width, unicode), command]
+    short = detail + sep + "--expand | more"
+    return [short if cell_width(short) <= width else fit_text(f"+{rows} --expand | more", width, unicode)]
 
 
 def visible_fields(rows: Sequence[Sequence[str]], sep: str, width: int, keep: int) -> int:
@@ -195,17 +188,10 @@ def visible_fields(rows: Sequence[Sequence[str]], sep: str, width: int, keep: in
     def required(columns: int) -> int:
         return max(cell_width(sep.join(field for field in row[:columns] if field)) for row in rows)
 
-    used = required(keep)
-
-    def widths() -> Iterable[int]:
-        previous = used
-        for columns in range(keep + 1, count + 1):
-            current = required(columns)
-            yield current - previous
-            previous = current
-
-    shown, _ = claim_widths(width - used, widths())
-    return keep + shown
+    for columns in range(keep + 1, count + 1):
+        if required(columns) > width:
+            return columns - 1
+    return count
 
 
 def omitted_rows(names: Sequence[str], width: int) -> list[str]:
@@ -224,13 +210,9 @@ def omitted_rows(names: Sequence[str], width: int) -> list[str]:
     return [row if cell_width(row) <= width else row[:max(1, width - 1)] + "~" for row in (*rows, note)]
 
 
-def paint_text(text: str, code: str | None) -> str:
-    return f"\x1b[{code}m{text}\x1b[0m" if code else text
-
-
 def paint_role(text: str, role: str | None, *, pill: bool = False) -> str:
     palette = PILL_SGR if pill else RICH_SGR
-    return paint_text(text, palette[role] if role else None)
+    return f"\x1b[{palette[role]}m{text}\x1b[0m" if role else text
 
 
 def title_rule(title: str, rest: str, width: int, unicode: bool, paint: bool, *, accent: str = "title") -> str:
@@ -276,46 +258,39 @@ def peer_label(item: dict[str, Any]) -> str:
     return fit_text(clean_text(item.get("peer_id") or "?"), 20, False)
 
 
-def pack_fields(fields: Sequence[str], width: int, sep: str = " | ") -> list[str]:
-    """Whole fields joined by `sep` and carried to the next line; only a field wider than a line wraps by words."""
+def _pack(items: Iterable[str], width: int, sep: str, split: Callable[[str, int], list[str]]) -> list[str]:
     lines: list[str] = []
     line = ""
-    for item in fields:
+    for item in items:
         if line and cell_width(line + sep + item) <= width:
             line += sep + item
             continue
         if line:
             lines.append(line)
-        parts = [item] if cell_width(item) <= width else wrap_text(item, width)
+        parts = [item] if cell_width(item) <= width else split(item, width)
         lines.extend(parts[:-1])
         line = parts[-1] if parts else ""
     return lines + ([line] if line else [])
 
 
+def pack_fields(fields: Sequence[str], width: int, sep: str = " | ") -> list[str]:
+    """Pack whole fields, wrapping only a field wider than a line."""
+    return _pack(fields, width, sep, wrap_text)
+
+
+def _word_chunks(word: str, width: int) -> list[str]:
+    chunks: list[str] = []
+    while cell_width(word) > width and word:
+        stop = _prefix_length(word, width, cell_width)
+        chunks.append(word[:stop] if stop else "?")
+        word = word[max(1, stop):]
+    return [*chunks, word.strip()]
+
+
 def wrap_text(text: str, width: int) -> list[str]:
     """Wrap prose and paths without ellipsizing measurements or counter values."""
-    lines: list[str] = []
-    line = ""
-    for word in re.findall(r"details: --expand|\S+", clean_text(text)):
-        if line and cell_width(line + " " + word) > width:
-            lines.append(line)
-            line = ""
-        while cell_width(word) > width:
-            chunk = ""
-            for char in word:
-                if cell_width(chunk + char) > width:
-                    break
-                chunk += char
-            if not chunk:
-                chunk = "?"
-                word = word[1:]
-            else:
-                word = word[len(chunk):]
-            lines.append(chunk)
-        line = f"{line} {word}".strip()
-    if line:
-        lines.append(line)
-    return lines
+    words = re.findall(r"details: --expand|\S+", clean_text(text))
+    return _pack(words, width, " ", _word_chunks)
 
 
 def compact_age(seconds: float | None) -> str:
@@ -353,6 +328,10 @@ RICH_GLYPHS = {
             "off": ".", "ok": "*", "fast": "^", "low": "v", "out": "x", "blocked": "x", "aged": "o", "run": ">",
             "gone": "x", "dot": "*", "up": "^", "down": "v"},
 }
+
+
+def view_separator(unicode: bool, rich: bool = True) -> str:
+    return f" {RICH_GLYPHS[unicode]['sep']} " if rich else " | "
 
 
 def ascii_text(text: str, keep: str | None = None) -> str:
@@ -403,15 +382,9 @@ def fit_bytes(text: str, budget: int, unicode: bool) -> str:
     room = budget - len(mark.encode("utf-8"))
     if room < 0:
         return ""
-    kept: list[str] = []
-    used = 0
-    for char in ANSI_ESCAPE.sub("", text):
-        size = len(char.encode("utf-8"))
-        if used + size > room:
-            break
-        kept.append(char)
-        used += size
-    return "".join(kept) + mark
+    visible = ANSI_ESCAPE.sub("", text)
+    end = _prefix_length(visible, room, lambda char: len(char.encode("utf-8")))
+    return visible[:end] + mark
 
 
 def claim_widths(room: int, widths: Iterable[int]) -> tuple[int, int]:
@@ -499,7 +472,7 @@ def heading_rule(head: str, width: int, unicode: bool, paint: bool, *, accent: s
     head = fit_text(head, width, unicode)
     match = re.match(r"\S+ \S+", head)
     title = match[0] if match else head
-    sep = f" {RICH_GLYPHS[unicode]['sep']} "
+    sep = view_separator(unicode)
     rest = head[len(title):].replace(" | ", paint_role(sep, "dim") if paint else sep)
     if ruled:
         return title_rule(title, rest, width, unicode, paint, accent=accent)
@@ -540,7 +513,7 @@ def rich_section(label: str, rows: Sequence[str], width: int, unicode: bool, pai
 
 def rich_section_entries(label: str, rows: Sequence[str], width: int, unicode: bool, paint: bool
                          ) -> tuple[list[str], list[list[str]]]:
-    sep = f" {RICH_GLYPHS[unicode]['sep']} "
+    sep = view_separator(unicode)
     fields = label.split(" | ")
     shown = len(fields)
     while shown > 1 and cell_width(" | ".join(fields[:shown])) > width - 3:

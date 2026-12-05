@@ -7,10 +7,10 @@ from typing import Any
 
 from peerhub.cli.monitor_alert_view import group_error
 from peerhub.cli.monitor_layout import as_dict, heading_rule, rich_section
-from peerhub.cli.monitor_leads_view import compact_leads, plain_leads, rich_leads
+from peerhub.cli.monitor_leads_view import compact_leads, expanded_leads
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_recent_view import compact_recent, expanded_recent
-from peerhub.cli.monitor_running_view import compact_running, plain_running, rich_running
+from peerhub.cli.monitor_running_view import compact_running, expanded_running
 from peerhub.core.text import clean_text
 
 
@@ -55,6 +55,6 @@ def activity_sections(payload: dict[str, Any], groups: dict[str, Any], *, now: f
     else:
         activity.recent, activity.recent_short = expanded_recent(
             data, groups, width, unicode, keep, bounded=bounded, rich=rich, paint=paint, links=links)
-        activity.running = rich_running(data, width, unicode, paint, keep, links=links) if rich else plain_running(data, width, unicode, keep)
-        activity.leads = rich_leads(data, now, width, unicode, paint, keep) if rich else plain_leads(data, now, width, unicode, keep)
+        activity.running = expanded_running(data, width, unicode, keep, rich=rich, paint=paint, links=links)
+        activity.leads = expanded_leads(data, now, width, unicode, keep, rich=rich, paint=paint)
     return activity

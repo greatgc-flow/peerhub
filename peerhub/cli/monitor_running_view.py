@@ -17,6 +17,7 @@ from peerhub.cli.monitor_layout import (
     fit_table,
     format_count,
     heading_rule,
+    view_separator,
     pack_fields,
     paint_role,
     rich_entry,
@@ -25,7 +26,7 @@ from peerhub.cli.monitor_layout import (
     timestamp_text,
     wrap_text,
 )
-from peerhub.cli.monitor_legend import FRAME_SECTIONS, SUPERSEDED_MARK
+from peerhub.cli.monitor_legend import FRAME_SECTIONS
 from peerhub.cli.monitor_links import link_query, query_painter
 from peerhub.extensions.liveness import ORPHAN_RUNNING
 
@@ -89,36 +90,21 @@ def _ask_fields(row: dict[str, Any], unicode: bool = True, keep: str | None = No
     def txt(value: object, empty: str = "?") -> str:
         return cell_text(value, unicode, empty, keep)
 
-    state = txt(row.get("state"))
-    open_row = _is_open(row)
-    fields: list[str] = []
-    if open_row:
-        fields.append(f"ID {_short_id(row)}")
-        flag = _flag(row)
-        left = finite_number(row.get("lease_left_s"))
-        reason = (f"lease expired {compact_age(-left)} ago" if flag == "!overdue" and left is not None and left < 0
-                  else "lease expired" if flag == "!overdue" else "caller process gone" if flag == "!gone"
-                  else "provider process still alive" if flag == "!orphan"
-                  else txt(row.get("alive_reason"), "liveness unknown") if flag == "?" else "caller alive")
-        if not flag and left is not None and left > 0:
-            reason = sep.join(("lease active", "caller alive", "provider liveness unknown"))
-        fields.append(f"flag {flag or 'none'} ({reason})")
-    fields.append(f"state {state}" + (f" {SUPERSEDED_MARK}" if row.get("superseded") else ""))
-    if open_row:
-        left = finite_number(row.get("lease_left_s"))
-        fields += [f"elapsed {compact_age(finite_number(row.get('elapsed_s')))}", f"started {timestamp_text(row.get('started_at'))}",
-                   "lease ?" if left is None else f"lease left {compact_age(left)}" if left >= 0
-                   else f"lease expired {compact_age(-left)} ago"]
-        if "_lease_age_s" in row:
-            age = finite_number(row["_lease_age_s"])
-            fields.append("lease confirmed -" if age is None else f"lease confirmed {compact_age(age)} ago")
-    else:
-        exact = row.get("ended_exact")
-        ended = timestamp_text(row.get("ended_at")) + ("" if row.get("ended_at") is None
-                                               else " (exact)" if exact else " (latest possible)")
-        fields += [f"age {compact_age(finite_number(row.get('age_s'))) if exact else '?'}",
-                   f"elapsed {compact_age(finite_number(row.get('elapsed_s')))}", f"started {timestamp_text(row.get('started_at'))}",
-                   f"ended {ended}"]
+    flag = _flag(row)
+    left = finite_number(row.get("lease_left_s"))
+    reason = (f"lease expired {compact_age(-left)} ago" if flag == "!overdue" and left is not None and left < 0
+              else "lease expired" if flag == "!overdue" else "caller process gone" if flag == "!gone"
+              else "provider process still alive" if flag == "!orphan"
+              else txt(row.get("alive_reason"), "liveness unknown") if flag == "?" else "caller alive")
+    if not flag and left is not None and left > 0:
+        reason = sep.join(("lease active", "caller alive", "provider liveness unknown"))
+    fields = [f"ID {_short_id(row)}", f"flag {flag or 'none'} ({reason})", f"state {txt(row.get('state'))}",
+              f"elapsed {compact_age(finite_number(row.get('elapsed_s')))}", f"started {timestamp_text(row.get('started_at'))}",
+              "lease ?" if left is None else f"lease left {compact_age(left)}" if left >= 0
+              else f"lease expired {compact_age(-left)} ago"]
+    if "_lease_age_s" in row:
+        age = finite_number(row["_lease_age_s"])
+        fields.append("lease confirmed -" if age is None else f"lease confirmed {compact_age(age)} ago")
     lead = as_dict(row.get("lead"))
     tokens = as_dict(row.get("tokens"))
     fields += [f"profile {txt(row.get('profile'))}", f"peer {txt(row.get('peer'))}",
@@ -136,22 +122,12 @@ def _ask_fields(row: dict[str, Any], unicode: bool = True, keep: str | None = No
 
 def _ask_lines(row: dict[str, Any], fields_width: int, text_width: int, unicode: bool = True, keep: str | None = None,
                sep: str = " | ", *, links: bool = False) -> list[str]:
-    """One ask without a mark: its fields packed to `fields_width`, then its reply (an ended ask) and its ask text
-    wrapped to `text_width`."""
     lines = pack_fields(_ask_fields(row, unicode, keep, sep), max(1, fields_width), sep)
-    texts = [] if _is_open(row) else [("reply", row.get("reply_line_long"))]
-    for label, text in [*texts, ("ask", row.get("ask_line_long"))]:
-        wrapped = wrap_text(f"{label}: {cell_text(text, unicode, '-', keep)}", max(1, text_width))
-        if links and label == "ask" and wrapped[0].startswith("ask:"):
-            wrapped[0] = link_query(row, "ask") + wrapped[0][3:]
-        lines.extend(wrapped)
-    return lines
-
-
-def _ask_rows(row: dict[str, Any], width: int, unicode: bool = True, keep: str | None = None) -> list[str]:
-    lines = _ask_lines(row, width - 2, width, unicode, keep)
-    lines[0] = "- " + lines[0]  # marks where each ask starts; continuation lines carry no mark
-    return lines
+    text = cell_text(row.get("ask_line_long"), unicode, "-", keep)
+    wrapped = wrap_text(f"ask: {text}", max(1, text_width))
+    if links and wrapped[0].startswith("ask:"):
+        wrapped[0] = link_query(row, "ask") + wrapped[0][3:]
+    return lines + wrapped
 
 
 def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str | None = None, *,
@@ -188,29 +164,21 @@ def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str |
     return [heading_rule(head, width, unicode, paint) if rich else head, *rows], total
 
 
-def rich_running(data: dict[str, Any], width: int, unicode: bool, paint: bool, keep: str | None,
-                 *, links: bool = False) -> list[str]:
-    """Render every running ask with its state glyph and wrapped detail."""
+def expanded_running(data: dict[str, Any], width: int, unicode: bool, keep: str | None, *,
+                     rich: bool, paint: bool, links: bool) -> list[str]:
     glyphs = RICH_GLYPHS[unicode]
-    sep = f" {glyphs['sep']} "
-    inner = max(1, width - 3)  # an entry's text starts in the fourth cell: the indent, the mark and a space
-
-    def marked(glyph: str, colour: str, lines: list[str]) -> list[str]:
-        return rich_entry(paint_role(glyph, colour) if paint else glyph, lines)
-
+    sep = view_separator(unicode, rich)
+    inner = max(1, width - 3)
     running, _, _ = ask_split(data)
+    head, _ = running_head(data, running, unicode, keep)
     rows: list[str] = []
     for row in running:
-        glyph, word, colour = _RUN_MARKS[_flag(row)]
-        rows.extend(marked(glyphs.get(glyph) or word.strip()[:1], colour,
-                           _ask_lines(row, inner, inner, unicode, keep, sep, links=links)))
-    return rich_section(running_head(data, running, unicode, keep)[0], rows, width, unicode, paint)
-
-
-def plain_running(data: dict[str, Any], width: int, unicode: bool, keep: str | None) -> list[str]:
-    """Render every running ask in plain detail, marking the start of each entry."""
-    running = ask_split(data)[0]
-    rows = [running_head(data, running, unicode, keep)[0]]
-    for row in running:
-        rows.extend(_ask_rows(row, width, unicode, keep))
-    return rows
+        if rich:
+            glyph, word, colour = _RUN_MARKS[_flag(row)]
+            mark = glyphs.get(glyph) or word.strip()[:1]
+            entry = _ask_lines(row, inner, inner, unicode, keep, sep, links=links)
+            rows.extend(rich_entry(paint_role(mark, colour) if paint else mark, entry))
+        else:
+            first, *rest = _ask_lines(row, width - 2, width, unicode, keep)
+            rows.extend(["- " + first, *rest])
+    return rich_section(head, rows, width, unicode, paint) if rich else [head, *rows]
