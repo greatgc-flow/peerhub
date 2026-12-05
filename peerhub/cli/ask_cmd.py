@@ -703,7 +703,7 @@ def run_ask(args: argparse.Namespace) -> int:
             result["reply_omission"] = REPLY_OMISSION[verification]
         elif text_output:
             notice("Historical reply is unverified.")
-    if is_success and display_response is None and (verification != "complete" or text_output or compact or summary or output is not None or args.final_only):
+    if is_success and display_response is None and (verification != "complete" or attributed or text_output or compact or summary or output is not None or args.final_only):
         rc = 1
         cause = "reply_unattributed" if not attributed else "reply_missing" if verification == "complete" else f"reply_{verification}"
         facts = {"class": "response_output_failed", "cause": cause}

@@ -1476,6 +1476,8 @@ def _cx_item(item: str, top: str = "", event: str = "completed") -> str:
 
 _CX_PAD = '"aggregated_output":' + json.dumps("x" * 262_144)
 _CX_TOOL = '"type":"command_execution",' + _CX_PAD
+# Invalid escape, incomplete unicode escape, raw control byte and missing colon.
+_CX_MALFORMED = ['"out":"\\q"', '"out":"\\u12"', '"out":"a\x01b"', '"out" "x"']
 
 
 @pytest.mark.parametrize("chunk_size", [7, 4096, 1_000_000])
@@ -1497,6 +1499,8 @@ _CX_TOOL = '"type":"command_execution",' + _CX_PAD
     (_cx_item(_CX_TOOL)[:-2] + "\n", True),
     (_cx_item(_CX_TOOL)[:-1] + "x\n", True),
     (_cx_item(_CX_TOOL + ',"n":tru'), True),
+    *[(_cx_item(_CX_TOOL + "," + bad), True) for bad in _CX_MALFORMED],
+    *[(_cx_item('"type":"web_search","id":"ws_1",' + bad), True) for bad in _CX_MALFORMED],
     # Under the cap, a key-repeating record is classified the same way.
     (_cx_item('"type":"web_search","id":"ws_1","query":"q","action":{"type":"open_page"}'), False),
     (_cx_item('"type":"command_execution","type":"agent_message","text":"lost"'), True),
@@ -1504,6 +1508,18 @@ _CX_TOOL = '"type":"command_execution",' + _CX_PAD
 ])
 def test_cx_classified_tool_gap_keeps_reply_proof(chunk_size, gap, loss):
     """#642: an oversized or key-repeating record keeps proof only when the whole record names a tool item."""
+    _check_cx_gap(chunk_size, gap, loss)
+
+
+@pytest.mark.parametrize("chunk_size", [4096, 1_000_000])
+def test_cx_tool_record_over_classification_cap_is_a_gap(chunk_size, monkeypatch):
+    from peerhub.extensions.adapters import event_parser
+    monkeypatch.setattr(event_parser, "MAX_CLASSIFIED_EVENT_BYTES", 300_000)
+    _check_cx_gap(chunk_size, _cx_item(_CX_TOOL), False)
+    _check_cx_gap(chunk_size, _cx_item(_CX_TOOL + "," + _CX_PAD.replace("aggregated", "more")), True)
+
+
+def _check_cx_gap(chunk_size: int, gap: str, loss: bool) -> None:
     parser = IncrementalEventParser("cx")
     data = ('{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n'
             '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"first"}}\n'

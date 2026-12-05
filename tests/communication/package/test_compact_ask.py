@@ -277,6 +277,18 @@ def test_response_output_failure_names_its_cause(cause, mode, tmp_path, monkeypa
     assert not out.exists()
 
 
+@pytest.mark.parametrize("cause", ["reply_incomplete", "reply_unverified", "reply_missing"])
+def test_bare_json_flags_proven_reply_without_body(cause, monkeypatch, capsys):
+    """#642: --json without a reply file fails the same way when no usable reply exists."""
+    stored = dict(status="delivered", certainty="TERMINAL", record_id="ask", requested_record_id="ask",
+                  response="peer reply", **COMPLETE)
+    stored.update(_CAUSE_RESULTS[cause])
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **kw: stored.copy())
+    assert main(["--db", "unused.db", "ask", "cx", "brief", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["class"] == "response_output_failed" and payload["cause"] == cause
+
+
 def test_reply_file_replace_failure_preserves_previous_file(tmp_path, monkeypatch, capsys):
     out = tmp_path / "reply.txt"
     out.write_bytes(b"previous reply")
