@@ -31,7 +31,9 @@ from peerhub._reply_completeness import (
 )
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
-from peerhub.extensions.bridge_claims import ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError, read_snapshot
+from peerhub.extensions.bridge_claims import (
+    ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError, read_snapshot, serialize_terminal_result,
+)
 from peerhub.extensions.bridge_control import BUILTIN_PEER_MARKS, MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL, BridgeControl
 from peerhub.extensions.bridge_errors import (
     IllegalCertaintyTransition, InvalidTerminalResultError, InvocationMarkerError, NoDeliveryError,
@@ -870,8 +872,7 @@ class BridgeLedger(BridgeControl):
                         raise InvalidTerminalResultError("terminal result follows unresolved runtime evidence")
                     stopped = self.claims.now()
                     conn.execute("UPDATE bridge_deliveries SET result_json=?, result_digest=?, terminal_at=? WHERE delivery_id=?",
-                                 (json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False), dig,
-                                  iso_timestamp(stopped), did))
+                                 (serialize_terminal_result(result), dig, iso_timestamp(stopped), did))
                     native = self._commit_native_terminal(conn, token, row, result, unresolved=unresolved)
                     if native and provenance is not None:
                         native.update(provenance)

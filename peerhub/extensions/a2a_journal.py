@@ -14,7 +14,6 @@ Submission ownership is claimed atomically: two adapters over the same journal c
 
 from __future__ import annotations
 
-import dataclasses
 import datetime
 import hashlib
 import json
@@ -28,14 +27,11 @@ from peerhub.extensions.a2a import (
     A2ATaskRequest,
     A2ATaskResponse,
     ExternalExecutionRef,
+    request_binding as request_binding,
 )
 
 _TERMINAL = ("COMPLETED", "FAILED", "CANCELLED")
 _RANK = {"SUBMITTED": 0, "RUNNING": 1, "COMPLETED": 2, "FAILED": 2, "CANCELLED": 2}
-
-
-def request_binding(request: A2ATaskRequest) -> str:
-    return json.dumps(dataclasses.asdict(request), sort_keys=True, allow_nan=False)
 
 
 class A2ATaskJournal:
