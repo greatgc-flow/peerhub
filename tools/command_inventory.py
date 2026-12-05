@@ -10,11 +10,25 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs" / "implementation" / "command_inventory.json"
+
+
+def _subcommands(parser: argparse.ArgumentParser) -> Iterator[tuple[str, argparse.ArgumentParser]]:
+    for action in parser._actions:  # noqa: SLF001 - argparse exposes no public walker
+        if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
+            yield from action.choices.items()
+
+
+def help_paths(parser: argparse.ArgumentParser, prefix: tuple[str, ...] = ()) -> Iterator[tuple[str, ...]]:
+    """Yield root help and every reachable command spelling, including aliases."""
+    yield prefix
+    for name, child in _subcommands(parser):
+        yield from help_paths(child, (*prefix, name))
 
 
 def _options(parser: argparse.ArgumentParser) -> list[dict[str, Any]]:
@@ -37,14 +51,14 @@ def _walk(parser: argparse.ArgumentParser, path: tuple[str, ...], leaves: list[d
     node: dict[str, Any] = {"command": " ".join(path), "options": _options(parser)}
     if aliases:
         node["aliases"] = list(aliases)
-    subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]  # noqa: SLF001
-    if not subs:
+    children = list(_subcommands(parser))
+    if not children:
         leaves.append(node)
         return
     if path:  # intermediate level (the root is reported as global_options)
         groups.append(node)
     names: dict[argparse.ArgumentParser, list[str]] = {}
-    for name, child in subs[0].choices.items():
+    for name, child in children:
         names.setdefault(child, []).append(name)
     for child, (name, *other_names) in names.items():
         alias_paths = tuple(" ".join((*path, alias)) for alias in other_names)

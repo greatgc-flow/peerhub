@@ -4,24 +4,42 @@ from __future__ import annotations
 import argparse
 import difflib
 import io
+import json
 import os
 import re
+from collections.abc import Iterable
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import gettempdir
 from unittest.mock import patch
 
-from tools.command_inventory import ROOT, derive
+from tools.command_inventory import ROOT, derive, help_paths
 
 SNAPSHOT = ROOT / "tests" / "golden" / "cli"
 
 
+def path_pattern(*roots: Path, serialized: bool = False) -> re.Pattern[str]:
+    spellings = {spelling for root in roots for spelling in (str(root), root.as_posix())}
+    separator = r"[/\\]"
+    if serialized:
+        spellings.update(root.as_uri() for root in roots)
+        spellings.update(json.dumps(path, ensure_ascii=ascii_only)[1:-1]
+                         for path in tuple(spellings) for ascii_only in (True, False))
+        separator = r"(?:/|\\{1,2})"
+    prefix = "|".join(re.escape(path) for path in sorted(spellings, key=lambda path: (-len(path), path)))
+    return re.compile(rf"(?:{prefix})(?P<suffix>(?:{separator}[\w.-]+)*)(?![\w.-])",
+                      re.IGNORECASE if os.name == "nt" else 0)
+
+
+def normalize_paths(output: str, rules: Iterable[tuple[re.Pattern[str], str]]) -> str:
+    for pattern, label in rules:
+        output = pattern.sub(lambda match: label + re.sub(r"[\\/]+", "/", match["suffix"]), output)
+    return output
+
+
 def normalize(output: str, paths: dict[Path, str]) -> str:
-    for root, label in sorted(paths.items(), key=lambda item: -len(str(item[0]))):
-        prefix = "|".join(re.escape(path) for path in (str(root), root.as_posix()))
-        pattern = rf"(?:{prefix})(?P<suffix>(?:[/\\][\w.-]+)*)(?![\w.-])"
-        output = re.sub(pattern, lambda match: label + match["suffix"].replace("\\", "/"),
-                        output, flags=re.IGNORECASE if os.name == "nt" else 0)
+    roots = sorted(paths, key=lambda root: -len(str(root)))
+    output = normalize_paths(output, ((path_pattern(root), paths[root]) for root in roots))
     output = re.sub(r"\x1b\[[0-9;]*m", "", output)
     output = re.sub(r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?\b",
                     "<DATE>", output)
@@ -46,19 +64,16 @@ def capture() -> dict[str, str]:
           patch.object(profiles, "profile_config_paths", return_value=[])):
         parser = build_parser()
         inventory = derive(parser)
-        commands = [""]
-        for command in inventory["groups"] + inventory["commands"]:
-            commands.extend([command["command"], *command.get("aliases", [])])
-        for command in commands:
+        for path in help_paths(parser):
             with redirect_stdout(io.StringIO()) as output:
                 try:
-                    parser.parse_args([*command.split(), "--help"])
+                    parser.parse_args([*path, "--help"])
                 except SystemExit as exc:
                     if exc.code != 0:
-                        raise RuntimeError(f"could not capture help for peerhub {command}") from exc
+                        raise RuntimeError(f"could not capture help for peerhub {' '.join(path)}") from exc
                 else:
-                    raise RuntimeError(f"help did not exit for peerhub {command}")
-            name = command.replace(" ", "-") or "peerhub"
+                    raise RuntimeError(f"help did not exit for peerhub {' '.join(path)}")
+            name = "-".join(path) or "peerhub"
             outputs[f"help/{name}.txt"] = normalize(output.getvalue(), paths)
         topics = {
             *inventory["explain_topics"], *REGISTRY, *RESULT_GUIDANCE_CODES, "lessons", "list",

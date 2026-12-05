@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from tools.cli_snapshot import path_pattern
+from tools.command_inventory import ROOT
 from tools.release_receipt import canonical_json
 
 VARIANTS = {
@@ -35,7 +37,7 @@ SENSITIVE = re.compile(r"(?i)\b(?:token|password|secret|api[_-]?key)\s*=\s*[^\s]
                        r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}\b")
 CLOCK = 1796256000.0
 COLUMNS = "100"
-CAPTURE = """
+_CAPTURE_SETUP = """
 import argparse
 import contextlib
 import io
@@ -65,12 +67,14 @@ view.render_plan = partial(view.render_plan, tz=timezone.utc)
 variants, seed, paths_to_hide = json.loads(sys.argv[1])
 path_rules = [(re.compile(pattern, flags), label) for pattern, flags, label in paths_to_hide]
 db = '.peerhub/core.db'
-
+"""
+_LEGACY_NORMALIZE = """
 def normalize_paths(text):
     for pattern, label in path_rules:
         text = pattern.sub(lambda match: label + re.sub(r'[\\\\/]+', '/', match['suffix']), text)
     return text
-
+"""
+_CAPTURE_CLI = """
 render_grouped_frame = monitor_view.render_grouped_frame
 
 def render_fixture_frame(payload, **options):
@@ -98,14 +102,16 @@ def invoke(name, argv):
     if status or stderr.getvalue():
         raise ValueError(f'CLI capture failed for {name} (exit {status})')
     return normalize_paths(stdout.getvalue())
-
+"""
+_LEGACY_HELP_PATHS = """
 def paths(parser, prefix=()):
     yield prefix
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for name, child in action.choices.items():
                 yield from paths(child, (*prefix, name))
-
+"""
+_CAPTURE_OUTPUT = """
 store = CoreStore(db)
 store.register_peer(Peer(**seed, created_at=datetime.fromtimestamp(time.time(), timezone.utc).isoformat()))
 ObservationStore(db)
@@ -119,6 +125,18 @@ for topic in sorted(lesson['id'] for lesson in load_lessons()):
     outputs[name] = invoke(name, ['explain', topic])
 print(json.dumps(outputs))
 """
+# The older-checkout script is self-contained and its exact bytes identify fixture v2.
+# FIXTURE_DIGEST covers CAPTURE only. The same-checkout script runs verifier code, so the verifier commit binds it;
+# test_release_flow pins byte-for-byte output parity between the two scripts.
+CAPTURE = _CAPTURE_SETUP + _LEGACY_NORMALIZE + _CAPTURE_CLI + _LEGACY_HELP_PATHS + _CAPTURE_OUTPUT
+_SAME_CHECKOUT_CAPTURE = (
+    _CAPTURE_SETUP
+    + "\nfrom tools.cli_snapshot import normalize_paths as normalize_output_paths\n"
+    + "normalize_paths = partial(normalize_output_paths, rules=path_rules)\n"
+    + _CAPTURE_CLI
+    + "\nfrom tools.command_inventory import help_paths as paths\n"
+    + _CAPTURE_OUTPUT
+)
 FIXTURE_DIGEST = hashlib.sha256(canonical_json({"variants": VARIANTS, "seed": SEED, "columns": COLUMNS,
                                                  "clock": CLOCK, "capture": CAPTURE, "fixture_version": 2})).hexdigest()
 
@@ -134,19 +152,9 @@ def capture_digest(outputs: dict[str, str]) -> str:
     return hashlib.sha256(canonical_json(outputs)).hexdigest()
 
 
-def _path_pattern(*roots: Path) -> re.Pattern[str]:
-    spellings = {spelling for root in roots for spelling in (str(root), root.as_posix(), root.as_uri())}
-    spellings.update(json.dumps(path, ensure_ascii=ascii_only)[1:-1]
-                     for path in tuple(spellings) for ascii_only in (True, False))
-    prefix = "|".join(re.escape(path) for path in sorted(spellings, key=lambda path: (-len(path), path)))
-    # Fixture paths use simple relative names. Preserve their names and use one separator
-    # whether the CLI emitted a native path, a JSON string or a file URI.
-    return re.compile(rf"(?:{prefix})(?P<suffix>(?:(?:/|\\{{1,2}})[\w.-]+)*)(?![\w.-])",
-                      re.IGNORECASE if os.name == "nt" else 0)
-
-
 def capture_checkout(root: Path) -> dict[str, str]:
     checkout = root.resolve()
+    script = _SAME_CHECKOUT_CAPTURE if checkout == ROOT else CAPTURE
     with TemporaryDirectory(prefix="peerhub-capture-") as temporary:
         fixture = Path(temporary).resolve()
         workspace = fixture / "workspace"
@@ -167,14 +175,14 @@ def capture_checkout(root: Path) -> dict[str, str]:
                    COLUMNS=COLUMNS, NO_COLOR="1", PEERHUB_MONITOR_PROBE="off", PYTHONHASHSEED="0", LC_ALL="C", TZ="UTC0")
         prefix = (f"import sys, time; sys.path.insert(0, {str(checkout)!r}); "
                   f"time.time = lambda: {CLOCK!r};\n")
-        fixture_pattern = _path_pattern(fixture, Path(temporary))
-        checkout_pattern = _path_pattern(checkout, root.absolute())
+        fixture_pattern = path_pattern(fixture, Path(temporary), serialized=True)
+        checkout_pattern = path_pattern(checkout, root.absolute(), serialized=True)
         paths_to_hide = [(fixture_pattern.pattern, fixture_pattern.flags, "<fixture>"),
                          (checkout_pattern.pattern, checkout_pattern.flags, "<checkout>")]
         inputs = json.dumps((VARIANTS, SEED, paths_to_hide))
         try:
             result = subprocess.run(
-                [sys.executable, "-s", "-P", "-X", "utf8", "-c", prefix + CAPTURE, inputs],
+                [sys.executable, "-s", "-P", "-X", "utf8", "-c", prefix + script, inputs],
                 cwd=workspace, env=env, capture_output=True, encoding="utf-8",
                 stdin=subprocess.DEVNULL, timeout=30, check=False,
             )
