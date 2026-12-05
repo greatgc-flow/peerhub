@@ -21,7 +21,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, cast
 
-from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_MS, SQLITE_BUSY_TIMEOUT_SECONDS
+from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_MS, SQLITE_BUSY_TIMEOUT_SECONDS, enable_wal
 from peerhub.core.migrations import rollback_quietly
 from .observation_model import (
     EvidenceState,
@@ -153,7 +153,7 @@ class ObservationStore:
         conn = sqlite3.connect(target, timeout=SQLITE_BUSY_TIMEOUT_SECONDS, uri=self.require_existing)
         conn.row_factory = sqlite3.Row
         conn.isolation_level = None
-        conn.execute("PRAGMA journal_mode = WAL;")
+        enable_wal(conn)
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA recursive_triggers = ON;")
         conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")

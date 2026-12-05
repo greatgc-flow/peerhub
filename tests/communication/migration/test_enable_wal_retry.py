@@ -81,3 +81,48 @@ def test_real_connection_switches_a_fresh_database_to_wal(tmp_path):
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
     finally:
         conn.close()
+
+
+def test_observation_store_first_open_waits_out_a_locked_wal_conversion(tmp_path, monkeypatch):
+    """#645: the observation store used a raw WAL pragma, so a concurrent first creator's lock failed the open."""
+    from peerhub.extensions import observation
+
+    failures = []
+
+    class LockedOnce(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if "journal_mode = WAL" in sql and not failures:
+                failures.append(sql)
+                raise _locked()
+            return super().execute(sql, *args)
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(observation.sqlite3, "connect", lambda *a, **k: real_connect(*a, factory=LockedOnce, **k))
+    store = observation.ObservationStore(tmp_path / "obs.db")
+    assert failures, "the locked WAL conversion was never exercised"
+    with store._connect() as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+
+
+def test_observation_store_concurrent_first_opens_all_succeed(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from peerhub.extensions.observation import ObservationStore
+
+    db = tmp_path / "obs.db"
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: ObservationStore(db), range(8)))
+
+
+def test_no_raw_wal_pragma_outside_enable_wal():
+    """Every WAL switch goes through enable_wal (bounded retry on the first-creator race)."""
+    import re
+    from pathlib import Path
+
+    import peerhub
+
+    root = Path(peerhub.__file__).parent
+    raw = re.compile(r"journal_mode\s*=\s*WAL", re.IGNORECASE)
+    offenders = [str(p.relative_to(root)) for p in root.rglob("*.py")
+                 if p.name != "connection.py" and raw.search(p.read_text(encoding="utf-8"))]
+    assert offenders == []

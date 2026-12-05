@@ -19,6 +19,7 @@ import sqlite3
 import sys
 from typing import Any, Callable, ClassVar
 
+from peerhub.core.connection import enable_wal
 from peerhub.extensions.sqlite_tx import sqlite_tx
 from peerhub.extensions.manifest import ExtensionManifest, SchemaValidationError, parse_dependency, validate_manifest
 
@@ -94,7 +95,7 @@ class ExtensionHost:
 
     def _init_db(self) -> None:
         with sqlite_tx(self.db_path) as conn:
-            conn.execute("PRAGMA journal_mode = WAL;")
+            enable_wal(conn)
             conn.execute("PRAGMA foreign_keys = ON;")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS m2_extension_registry (

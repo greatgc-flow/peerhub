@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.models import Record
-from peerhub.core.connection import create_connection
+from peerhub.core.connection import create_connection, enable_wal
 from peerhub.core.store import CoreStore
 from peerhub._reply_completeness import managed_reply, projected_reply_omission
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, reply_record_omission
@@ -110,7 +110,7 @@ class SearchIndex:
     def _init_db(self) -> None:
         try:
             with self._connection() as conn:
-                conn.execute("PRAGMA journal_mode = WAL;")
+                enable_wal(conn)
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """
