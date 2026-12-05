@@ -16,6 +16,8 @@ from typing import Any
 
 from tools import release_ci
 from tools.lint_changelog import is_fragment_path
+from tools.release_ci import git_output as git_output
+from tools.release_receipt import is_commit_sha
 
 MAIN_REF = "refs/heads/main"
 SHARD_LANES = ("candidate-shard", "candidate-serial", "candidate-merge", "candidate-inventory")
@@ -29,7 +31,6 @@ CHECK_LANES = (
 DOC_REFERENCE = re.compile(r"""\.md\b|(?<![\w/\\])docs[/\\]|["']docs["']""", re.IGNORECASE)
 DEFAULT_SHARD_PLAN = Path(release_ci.SHARD_PLAN_REL)
 REQUIRED_RELEASE_CASES = Path(__file__).resolve().parents[1] / release_ci.REQUIRED_CASES_REL
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ALLOWED_SKIPS: dict[str, str] = {
     "tests/communication/adapters/test_recorded_error_classes.py::test_a_cc_launch_failure_in_the_oem_code_page_reads_as_text": (
         "needs a Korean OEM code page host"
@@ -53,11 +54,6 @@ ALLOWED_SKIPS: dict[str, str] = {
         "POSIX launch gate"
     ),
 }
-
-
-def git_output(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
-                          encoding="utf-8", timeout=30).stdout
 
 
 def _protected_equal(repo: Path, base: str, head: str) -> bool:
@@ -89,7 +85,7 @@ def _verify_frozen_candidate(root: Path, ref: Any, *, integration_base: str) -> 
 
 def _head_version(head: str, *, repo: Path) -> str:
     from tools.release_evidence import VERSION_FILE, parse_source_version
-    return parse_source_version(git_output(repo, "show", f"{head}:{VERSION_FILE}"))
+    return parse_source_version(git_output(repo, *release_ci.git_show_args(head, VERSION_FILE)))
 
 
 def version_changed(base: str, head: str, *, repo: Path) -> bool:
@@ -118,7 +114,7 @@ def prose_suite(paths: set[str]) -> str:
 
 
 def _green_main_push(repo: str, commit: str) -> bool:
-    if not repo or not SHA_RE.fullmatch(commit):
+    if not repo or not is_commit_sha(commit):
         return False
     try:
         endpoint = release_ci.candidate_runs_endpoint(commit)
@@ -266,7 +262,7 @@ def _freeze_is_eligible(
 ) -> bool:
     if event != "pull_request" or base_ref != "main":
         return False
-    if not SHA_RE.fullmatch(base) or not SHA_RE.fullmatch(head):
+    if not is_commit_sha(base) or not is_commit_sha(head):
         return False
     if not freeze_raw.strip():
         return False
@@ -321,7 +317,7 @@ def plan(
         _windows_route(event, base, head, False, ref=ref, repo=repo, repo_slug=repo_slug)
         if main_push else (None, False)
     )
-    if main_push and not unverified_docs_base and push_suite != "docs" and SHA_RE.fullmatch(head):
+    if main_push and not unverified_docs_base and push_suite != "docs" and is_commit_sha(head):
         cand = (
             _find_reusable_candidate(repo_slug, head, root=repo, plan_path=shard_plan_path)
             if shard_plan_path is not None

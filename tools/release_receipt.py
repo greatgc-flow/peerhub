@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
 RECEIPT_NAME = "release-receipt.json"
 PREPARED_NAME = "PEERHUB_RELEASE_PREPARED"
+VERSION_FILE = "peerhub/_version.py"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[a-z0-9.]+)?")

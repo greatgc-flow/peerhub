@@ -247,7 +247,8 @@ class ReleaseFlow:
         return self.run(["gh", *args, "--repo", f"github.com/{self.repo}"], cwd=cwd or self.root)
 
     def api_request(self, path: str, *flags: str) -> CommandResult:
-        return self.run(["gh", "api", "--hostname", "github.com", *flags, path], cwd=self.root, timeout=60)
+        command = release_ci.github_api_command(path, *flags, hostname="github.com")
+        return self.run(command, cwd=self.root, timeout=60)
 
     def api_bytes(self, endpoint: str, *flags: str) -> bytes:
         return self.checked(self.api_request(f"repos/{self.repo}/{endpoint}", *flags))
@@ -411,9 +412,9 @@ class ReleaseFlow:
         self._sharded = (self.root / release_ci.SHARD_PLAN_REL).is_file()
 
     def cut_files_at(self, commit: str) -> dict[str, str]:
-        names = self.git("ls-tree", "--name-only", "-z", commit, "--", f"{FRAGMENT_DIR}/").split("\0")
+        names = self.git("ls-tree", "--name-only", "-z", "--end-of-options", f"{commit}^{{commit}}", "--", f"{FRAGMENT_DIR}/").split("\0")
         fragments = [path for path in names if is_fragment_path(path)]
-        return {path: self.checked(self.run(["git", "show", f"{commit}:{path}"], cwd=self.root)).decode("utf-8")
+        return {path: self.checked(self.run(["git", *release_ci.git_show_args(commit, path)], cwd=self.root)).decode("utf-8")
                 for path in (*CUT_PATHS, *fragments)}
 
     def post_json(self, endpoint: str, payload: dict[str, Any]) -> Any:

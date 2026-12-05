@@ -51,6 +51,14 @@ def test_candidate_ci_preflight_requires_every_current_exact_sha_report(monkeypa
         assert changed.name in err and problem in err
 
 
+@pytest.mark.parametrize("commit", [SHA[:39], SHA.upper(), SHA + "\n", "0" * 40])
+def test_candidate_ci_preflight_rejects_bad_commit_sha(capsys, commit):
+    with pytest.raises(SystemExit) as error:
+        ev.main(["--verify-ci-junit", "ci-junit", "--commit", commit, "--release-policy", str(RELEASE_POLICY)])
+    assert error.value.code == 2
+    assert "requires a full --commit SHA" in capsys.readouterr().err
+
+
 def make_dist(path, payload=b"wheel-bytes"):
     version = ev.source_version(REPO)
     path.mkdir(exist_ok=True)

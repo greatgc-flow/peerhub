@@ -56,9 +56,13 @@ def test_main_tree_evidence_binds_the_synthetic_pr_checkout(monkeypatch, problem
     if problem == "tree":
         receipt["tree"] = "f" * 40
     artifact = {"id": 7, "digest": "sha256:" + "a" * 64}
-    monkeypatch.setattr(release_ci, "_git", lambda root, *args: (
-        (ROOT / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8") if args[0] == "show"
-        else before if args[-1].endswith("^1") else tree))
+    def git_output(root, *args):
+        if args[0] == "show":
+            assert args == ("show", "--end-of-options", f"{target}^{{commit}}:{release_ci.SHARD_PLAN_REL}")
+            return (root / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8")
+        return before if args[-1].endswith("^1") else tree
+
+    monkeypatch.setattr(release_ci, "git_output", git_output)
     monkeypatch.setattr(release_ci, "protected_equal", lambda *args: problem != "controls")
     monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, key: {
         "": [pr], "workflow_runs": [source], "jobs": [job(name) for name in lanes],
@@ -276,12 +280,21 @@ def test_carried_over_job_keeps_its_own_attempt(actions_api):
 
 def test_actions_api_paginates_and_propagates_failure(monkeypatch):
     def fetch(args, **kwargs):
-        assert args == ["gh", "api", "--paginate", "--slurp", RUNS]
+        assert args[:4] == ["gh", "api", "--paginate", "--slurp"]
         assert kwargs["check"] is True
-        return subprocess.CompletedProcess(args, 0, '[{"workflow_runs": [{"id": 1}]}, {"workflow_runs": [{"id": 2}]}]')
+        assert kwargs["encoding"] == "utf-8" and kwargs["timeout"] == 30
+        if args[-1] == RUNS:
+            assert kwargs["stderr"] is None
+            pages = [{"workflow_runs": [{"id": 1}]}, {"workflow_runs": [{"id": 2}]}]
+        else:
+            assert args[-1] == f"repos/{REPO}/releases"
+            assert kwargs["stderr"] == subprocess.PIPE
+            pages = [[{"id": 1}], [{"id": 2}]]
+        return subprocess.CompletedProcess(args, 0, json.dumps(pages))
 
     monkeypatch.setattr(release_ci.subprocess, "run", fetch)
     assert release_ci.github_rows(RUNS, "workflow_runs") == [{"id": 1}, {"id": 2}]
+    assert release_ci.fetch_releases(REPO) == [{"id": 1}, {"id": 2}]
 
     def failed_fetch(*args, **kwargs):
         raise subprocess.CalledProcessError(1, "gh api")
@@ -289,6 +302,8 @@ def test_actions_api_paginates_and_propagates_failure(monkeypatch):
     monkeypatch.setattr(release_ci.subprocess, "run", failed_fetch)
     with pytest.raises(subprocess.CalledProcessError):
         release_ci.find_candidate_run(REPO, SHA)
+    with pytest.raises(subprocess.CalledProcessError):
+        release_ci.fetch_releases(REPO)
 
 
 def _init_protected_repo(root: Path) -> str:

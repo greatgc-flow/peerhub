@@ -22,14 +22,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tools.release_ci import CELLS, REPORT_NAMES, matrix_junit_paths
-from tools.release_receipt import decode_receipt
+from tools.release_receipt import VERSION_FILE as VERSION_FILE
+from tools.release_receipt import decode_receipt, is_commit_sha
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_SET = ROOT / "docs/m1_spec/06_GUIDES/TEST_SET"
 POLICY_REL = "docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json"
 GATES_REL = "docs/m1_spec/08_LIFECYCLE/release-gates.json"
 RELEASE_POLICY_REL = "docs/m1_impl/release-policy.json"
-VERSION_FILE = "peerhub/_version.py"
 PROP = "candidate."  # JUnit <property> namespace written by stamp_junit
 # Binding properties every candidate-bound JUnit must carry. `id` is the holistic identity hash: a JUnit stamped without package digests
 # (source gates, produced before the build) carries the id of the identity WITHOUT package_sha256 ("source scope"); a JUnit stamped with
@@ -351,7 +351,7 @@ def build_manifest(*, repo_root: Path, junit_paths: list[Path], dist_dir: Path, 
         pkg_out = junit_outcomes(pkg_junit, ids, m23_ids)
         outcomes = {i: (pkg_out[i] if gates[i] == PACKAGE_GATE else outcomes[i]) for i in ids}
     blockers: list[str] = list(holds)
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+    if not is_commit_sha(commit):
         blockers.append(f"commit is not a full git sha: {commit!r}")
     det = [i for i in ids if gates[i] in REQUIRED_TEST_GATES]
     suite = {"total": len(det), "passed": sum(outcomes[i] == "passed" for i in det),
@@ -505,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.source_catalog_root is not None and not a.verify_source_catalog:
         ap.error("--source-catalog-root requires --verify-source-catalog")
     if a.verify_publish_bundle is not None:
-        if not a.commit or not re.fullmatch(r"[0-9a-f]{40}", a.commit) or a.verified_receipt is None:
+        if not is_commit_sha(a.commit) or a.verified_receipt is None:
             ap.error("--verify-publish-bundle requires a full --commit SHA and --verified-receipt")
         try:
             errors = verify_publish_bundle(a.verify_publish_bundle, commit=a.commit, verified_receipt=a.verified_receipt)
@@ -517,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.verify_source_catalog and a.verify_ci_junit is None:
         ap.error("--verify-source-catalog requires --verify-ci-junit")
     if a.verify_ci_junit is not None:
-        if not a.commit or not re.fullmatch(r"[0-9a-f]{40}", a.commit) or a.release_policy is None:
+        if not is_commit_sha(a.commit) or a.release_policy is None:
             ap.error("--verify-ci-junit requires a full --commit SHA and --release-policy")
         try:
             catalog_root = (a.source_catalog_root or ROOT) if a.verify_source_catalog else None
@@ -549,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.ci_junit_dir is None:
             ap.error("--g4-matrix-dir requires --ci-junit-dir")
         a.junit.extend(a.g4_matrix_dir / f"{G4_MATRIX_PREFIX}{os_name}-py{version}.xml" for os_name, version in CELLS)
-    if a.ci_tested_commit is not None and (a.g4_matrix_dir is None or not re.fullmatch(r"[0-9a-f]{40}", a.ci_tested_commit)):
+    if a.ci_tested_commit is not None and (a.g4_matrix_dir is None or not is_commit_sha(a.ci_tested_commit)):
         ap.error("--ci-tested-commit requires the G4 matrix and a full SHA")
     try:
         m = build_manifest(repo_root=ROOT, junit_paths=a.junit, dist_dir=a.dist, commit=a.commit, candidate=a.candidate, policy_path=a.policy_file,

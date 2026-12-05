@@ -31,6 +31,7 @@ from tools.release_receipt import (
     classification_inputs,
     decode_receipt,
     diff_digest,
+    is_commit_sha,
     verify_receipt,
 )
 
@@ -46,7 +47,6 @@ REQUIRED_CASES_REL = "ci/release-required-cases.txt"
 PUSH_RECORD_ARTIFACT = "push-record"
 PUSH_RECORD_FILE = "push-record.json"
 TREE_RECEIPT_FILE = "tree-receipt.json"
-SHA_RE = re.compile(r"[0-9a-f]{40}")
 BOOTSTRAP_VERSION = "0.30.5"
 BOOTSTRAP_BASE_TAG = "v0.30.4"
 RECEIPT_ASSET_NAME = "release-receipt.json"
@@ -65,18 +65,26 @@ def matrix_junit_paths(root: Path) -> list[Path]:
     return [root / f"junit-{name}" / f"{name}.xml" for name in REPORT_NAMES]
 
 
-def github_rows(endpoint: str, key: str) -> list[dict[str, Any]]:
-    result = subprocess.run(["gh", "api", "--paginate", "--slurp", endpoint],
-                            check=True, stdout=subprocess.PIPE, encoding="utf-8", timeout=30)
-    return [row for page in json.loads(result.stdout) for row in (page[key] if key else page)]
+def github_api_command(endpoint: str, *flags: str, hostname: str | None = None) -> list[str]:
+    host = ["--hostname", hostname] if hostname is not None else []
+    return ["gh", "api", *host, *flags, endpoint]
+
+
+def _github_json(endpoint: str, *flags: str, capture_stderr: bool = True) -> Any:
+    proc = subprocess.run(
+        github_api_command(endpoint, *flags), check=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if capture_stderr else None, encoding="utf-8", timeout=30,
+    )
+    return json.loads(proc.stdout)
+
+
+def github_rows(endpoint: str, key: str, *, capture_stderr: bool = False) -> list[dict[str, Any]]:
+    pages = _github_json(endpoint, "--paginate", "--slurp", capture_stderr=capture_stderr)
+    return [row for page in pages for row in (page[key] if key else page)]
 
 
 def github_object(endpoint: str) -> dict[str, Any]:
-    proc = subprocess.run(
-        ["gh", "api", endpoint],
-        check=True, capture_output=True, encoding="utf-8", timeout=30,
-    )
-    return json.loads(proc.stdout)
+    return _github_json(endpoint)
 
 
 def fetch_workflow_run(repo: str, run_id: int) -> dict[str, Any]:
@@ -84,11 +92,7 @@ def fetch_workflow_run(repo: str, run_id: int) -> dict[str, Any]:
 
 
 def fetch_releases(repo: str) -> list[dict[str, Any]]:
-    proc = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases"],
-        check=True, capture_output=True, encoding="utf-8", timeout=30,
-    )
-    return [row for page in json.loads(proc.stdout) for row in page]
+    return github_rows(f"repos/{repo}/releases", "", capture_stderr=True)
 
 
 def candidate_runs_endpoint(commit: str) -> str:
@@ -122,7 +126,7 @@ def is_candidate_run(run: dict[str, Any], repo: str, commit: str, *, version: st
     return False
 
 
-def _git(root: Path, *args: str, stdin_text: str | None = None) -> str:
+def git_output(root: Path, *args: str, stdin_text: str | None = None) -> str:
     return subprocess.run(
         ["git", *args],
         cwd=root,
@@ -134,8 +138,12 @@ def _git(root: Path, *args: str, stdin_text: str | None = None) -> str:
     ).stdout
 
 
+def git_show_args(commit: str, path: str) -> tuple[str, ...]:
+    return "show", "--end-of-options", f"{commit}^{{commit}}:{path}"
+
+
 def _is_shallow(root: Path) -> bool:
-    return _git(root, "rev-parse", "--is-shallow-repository").strip() != "false"
+    return git_output(root, "rev-parse", "--is-shallow-repository").strip() != "false"
 
 
 def require_on_main(root: Path, head: str) -> None:
@@ -143,7 +151,7 @@ def require_on_main(root: Path, head: str) -> None:
     try:
         if _is_shallow(root):
             raise ValueError(history_error)
-        history = _git(root, "rev-list", "--first-parent", f"refs/remotes/origin/{BRANCH}", "--")
+        history = git_output(root, "rev-list", "--first-parent", f"refs/remotes/origin/{BRANCH}", "--")
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(history_error) from exc
     if head not in history.splitlines():
@@ -151,24 +159,24 @@ def require_on_main(root: Path, head: str) -> None:
 
 
 def _resolve_commit(root: Path, ref: str) -> str:
-    sha = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
-    if not SHA_RE.fullmatch(sha):
+    sha = git_output(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").strip()
+    if not is_commit_sha(sha):
         raise ValueError(f"Invalid commit {ref!r}")
     return sha
 
 
 def _first_parent(root: Path, head: str) -> str:
-    if not SHA_RE.fullmatch(head):
+    if not is_commit_sha(head):
         raise ValueError("Candidate commit must be a full Git SHA")
-    parents_line = _git(root, "rev-list", "--parents", "-n", "1", head).strip().split()
+    parents_line = git_output(root, "rev-list", "--parents", "-n", "1", head).strip().split()
     parents = parents_line[1:]
-    if len(parents) != 1 or not SHA_RE.fullmatch(parents[0]) or parents[0] == "0" * 40:
+    if len(parents) != 1 or not is_commit_sha(parents[0]) or parents[0] == "0" * 40:
         raise ValueError(f"Candidate {head} must have a single parent, got {parents}")
     return parents[0]
 
 
 def _tree_entries(root: Path, commit: str) -> dict[str, tuple[str, str]]:
-    out = _git(root, "ls-tree", "-r", "-z", "--full-tree", commit)
+    out = git_output(root, "ls-tree", "-r", "-z", "--full-tree", commit)
     entries: dict[str, tuple[str, str]] = {}
     for record in out.split("\0"):
         if not record:
@@ -184,14 +192,14 @@ def _verify_blobs_present(root: Path, oids: Iterable[str]) -> None:
     unique = sorted(set(oids))
     if not unique:
         return
-    out = _git(root, "cat-file", "--batch-check", stdin_text="\n".join(unique) + "\n")
+    out = git_output(root, "cat-file", "--batch-check", stdin_text="\n".join(unique) + "\n")
     for line in out.splitlines():
         if line.endswith(" missing"):
             raise ValueError(f"Missing protected Git blob: {line}")
 
 
 def _load_protected_patterns(root: Path, base: str) -> list[str]:
-    raw = _git(root, "show", f"{base}:{PROTECTED_MANIFEST_REL}")
+    raw = git_output(root, *git_show_args(base, PROTECTED_MANIFEST_REL))
     data = json.loads(raw)
     if not isinstance(data, dict) or not isinstance(data.get("protected"), list):
         raise ValueError(f"Invalid protected manifest at {base}:{PROTECTED_MANIFEST_REL}")
@@ -233,10 +241,10 @@ def protected_equal(root: Path, base: str, head: str) -> bool:
 
 def verify_frozen_candidate(root: Path, ref: CandidateRef, *, integration_base: str) -> None:
     """Verify pre-merge candidate ancestry and protected-control equality against integration_base."""
-    if not SHA_RE.fullmatch(integration_base) or not SHA_RE.fullmatch(ref["head"]):
+    if not is_commit_sha(integration_base) or not is_commit_sha(ref["head"]):
         raise ValueError("Candidate and integration_base must be full Git SHAs")
     require_on_main(root, integration_base)
-    parents_line = _git(root, "rev-list", "--parents", "-n", "1", ref["head"]).strip().split()
+    parents_line = git_output(root, "rev-list", "--parents", "-n", "1", ref["head"]).strip().split()
     parents = parents_line[1:]
     if len(parents) != 1:
         raise ValueError(f"Candidate {ref['head']} must have a single parent (no merge side parents), got {parents}")
@@ -392,7 +400,7 @@ def read_run_json_artifact(
     artifact_id, digest = row["id"], row.get("digest", "")
     if type(artifact_id) is not int or artifact_id < 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError(f"invalid CI artifact identity for {name}")
-    proc = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}/zip"],
+    proc = subprocess.run(github_api_command(f"repos/{repo}/actions/artifacts/{artifact_id}/zip"),
                           check=True, capture_output=True, timeout=30)
     if "sha256:" + hashlib.sha256(proc.stdout).hexdigest() != digest:
         raise ValueError(f"CI artifact digest mismatch for {name}")
@@ -411,11 +419,11 @@ def fetch_tree_receipt(repo: str, run_id: int, attempt: int) -> tuple[dict[str, 
 
 
 def find_pr_tree_binding(repo: str, before: str, target: str, *, root: Path) -> dict[str, Any] | None:
-    if not repo or not all(SHA_RE.fullmatch(sha) for sha in (before, target)):
+    if not repo or not all(is_commit_sha(sha) for sha in (before, target)):
         return None
-    if _git(root, "rev-parse", f"{target}^1").strip() != before or not protected_equal(root, before, target):
+    if git_output(root, "rev-parse", f"{target}^1").strip() != before or not protected_equal(root, before, target):
         return None
-    tree = _git(root, "rev-parse", f"{target}^{{tree}}").strip()
+    tree = git_output(root, "rev-parse", f"{target}^{{tree}}").strip()
 
     def same_repo(row: dict[str, Any] | None) -> bool:
         return (row or {}).get("full_name", "").casefold() == repo.casefold()
@@ -429,7 +437,7 @@ def find_pr_tree_binding(repo: str, before: str, target: str, *, root: Path) -> 
         return None
     pr = integrated[0]
     head = pr["head"]["sha"]
-    if not SHA_RE.fullmatch(head):
+    if not is_commit_sha(head):
         return None
     rows = github_rows(f"{prefix}/{candidate_runs_endpoint(head)}&event=pull_request", "workflow_runs")
     runs = [run for run in rows if run.get("event") == "pull_request" and run.get("head_sha") == head
@@ -450,11 +458,11 @@ def find_pr_tree_binding(repo: str, before: str, target: str, *, root: Path) -> 
         return None
     record, artifact = result
     base, tested = record.get("base", ""), record.get("tested", "")
-    required = pr_tree_jobs(json.loads(_git(root, "show", f"{target}:{SHARD_PLAN_REL}")))
+    required = pr_tree_jobs(json.loads(git_output(root, *git_show_args(target, SHARD_PLAN_REL))))
     expected = {"schema_version": 1, "repository": repo, "pr": pr["number"], "run_id": run_id,
                 "attempt": attempt, "head": head, "base": base, "tested": tested,
                 "tree": tree, "lanes": sorted(required)}
-    if record != expected or not all(SHA_RE.fullmatch(sha) for sha in (base, tested)):
+    if record != expected or not all(is_commit_sha(sha) for sha in (base, tested)):
         return None
     checkout = github_object(f"{prefix}/git/commits/{tested}")
     if (checkout["sha"] != tested or checkout["tree"]["sha"] != tree
@@ -560,7 +568,7 @@ def find_reusable_candidate(
     version: str | None = None,
     expected_before: str | None = None,
 ) -> CandidateRef | None:
-    if not SHA_RE.fullmatch(head):
+    if not is_commit_sha(head):
         raise ValueError("The candidate commit must be a full Git SHA")
     required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
@@ -621,7 +629,7 @@ def verify_classification_floor(
     base_sha = _resolve_commit(root, f"refs/tags/{base_tag}")
     with tempfile.TemporaryDirectory() as tmp:
         wt = Path(tmp) / "classifier"
-        _git(root, "worktree", "add", "--detach", str(wt), base_sha)
+        git_output(root, "worktree", "add", "--detach", str(wt), base_sha)
         try:
             classifier = wt / "tools/release_classify.py"
             if not classifier.is_file():
@@ -783,16 +791,12 @@ def plan_pypi_upload(
 
 
 def fetch_release_by_id(repo: str, release_id: int) -> dict[str, Any]:
-    proc = subprocess.run(
-        ["gh", "api", f"repos/{repo}/releases/{release_id}"],
-        check=True, capture_output=True, encoding="utf-8", timeout=30,
-    )
-    return json.loads(proc.stdout)
+    return github_object(f"repos/{repo}/releases/{release_id}")
 
 
 def download_release_asset(repo: str, asset_id: int) -> bytes:
     proc = subprocess.run(
-        ["gh", "api", "-H", "Accept: application/octet-stream", f"repos/{repo}/releases/assets/{asset_id}"],
+        github_api_command(f"repos/{repo}/releases/assets/{asset_id}", "-H", "Accept: application/octet-stream"),
         check=True, capture_output=True, timeout=60,
     )
     return proc.stdout
@@ -1033,7 +1037,7 @@ def verify_release_binding(repo: str, release_id: int, expected: dict[str, Any])
 
 def verify_remote_tag(root: Path, tag: str, head: str) -> None:
     ref = f"refs/tags/{tag}"
-    rows = _git(root, "ls-remote", "--exit-code", "origin", ref, f"{ref}^{{}}").splitlines()
+    rows = git_output(root, "ls-remote", "--exit-code", "origin", ref, f"{ref}^{{}}").splitlines()
     refs = dict((name, sha) for sha, name in (row.split("\t", 1) for row in rows))
     if ref not in refs or refs.get(f"{ref}^{{}}", refs[ref]) != head:
         raise ValueError(f"Remote tag {tag} no longer points at {head}")

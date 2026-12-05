@@ -1368,7 +1368,7 @@ def test_upload_authorization_rechecks_release_binding(tmp_path, monkeypatch, ca
             assert args == ("ls-remote", "--exit-code", "origin", "refs/tags/v0.30.5", "refs/tags/v0.30.5^{}")
             return f"{'c' * 40}\trefs/tags/v0.30.5\n{remote_head}\trefs/tags/v0.30.5^{{}}\n"
 
-        monkeypatch.setattr(release_ci, "_git", remote_ref)
+        monkeypatch.setattr(release_ci, "git_output", remote_ref)
         if change.endswith("-after-g5"):
             if change == "replace-receipt-after-g5":
                 release["assets"][0]["id"] = 20
