@@ -5,8 +5,17 @@ Current catalogs: **M2: 56 requirements / 146 tests; M3: 47 requirements / 93 te
 Every requirement has at least one linked test, all required dimensions are covered, and IDs are unique.
 State-machine and exception-catalog test references all resolve. Decisions 1–8 are ratified and codified into the contracts.
 
-Files: `M2_0_EXTENSION_HOST_CONTRACT.md`, `M2_1_ARTIFACT_CONTRACT.md`, `requirements.m2.json`, `test-catalog.m2.json`, `STATE_MACHINES.m2.json`,
-`EXCEPTION_CATALOG.m2.json`, `RED_SEQUENCE.m2.md`, plus the M2.2–M2.6 Work, Skill/Catalog, MCP, Backup/Recovery, and Eval contracts. M1 defect classes probed: `docs/history/m1_impl/CX_FINAL_CHECKLIST.md`.
+## Contracts
+
+- [M2.0 Extension host](M2_0_EXTENSION_HOST_CONTRACT.md)
+- [M2.1 Artifacts](M2_1_ARTIFACT_CONTRACT.md)
+- [M2.2 Work](M2_2_WORK_CONTRACT.md)
+- [M2.3 Skill catalog](M2_3_SKILL_CATALOG_CONTRACT.md)
+- [M2.4 MCP](M2_4_MCP_CONTRACT.md)
+- [M2.5 Backup and recovery](M2_5_BACKUP_CONTRACT.md)
+- [M2.6 Evaluation](M2_6_EVAL_CONTRACT.md)
+
+See the [requirements](requirements.m2.json), [test catalog](test-catalog.m2.json), [state machines](STATE_MACHINES.m2.json), [exception catalog](EXCEPTION_CATALOG.m2.json), [red sequence](RED_SEQUENCE.m2.md), and [M1 defect checklist](../history/m1_impl/CX_FINAL_CHECKLIST.md).
 
 ## Ratified Architecture Decisions (SSOT)
 

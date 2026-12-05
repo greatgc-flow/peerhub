@@ -29,12 +29,22 @@
 - [Contributing](../CONTRIBUTING.md) covers development setup, testing, release gates, and issue reporting.
 - [Release checklist](../CONTRIBUTING.md#releasing) covers classification, verification and publication.
 - [What to update together](co-change.md) maps each kind of change to the docs, settings, requirements and checks it touches.
-- [Project status](STATUS.md) tracks current work and deferred items.
+- [Current handoff](../NOW.md) tracks active work and next steps.
+- [Development status](STATUS.md) records the source version and deferred work.
 - [Changelog](../CHANGELOG.md) records changes by release.
 - [Database migrations](migrations.md) covers CoreStore schema upgrades.
 - The [frozen M1 spec](m1_spec/USAGE_GUIDE.md) records Core and Bridge invariants, the M1 test catalog, and release-gate inputs.
 - [M2 extension contracts](m2/README.md) cover work tracking, skills, artifacts, adapters, and MCP.
-- [M3 extension contracts](m3/) cover search, memory, A2A, and routing.
+
+### M3 extension contracts
+
+- [Search and retrieval](m3/M3_0_SEARCH_CONTRACT.md)
+- [Memory](m3/M3_1_MEMORY_CONTRACT.md)
+- [A2A remote adapter](m3/M3_2_A2A_CONTRACT.md)
+- [Routing](m3/M3_3_ROUTING_CONTRACT.md)
+- [Orchestration](m3/M3_4_ORCHESTRATION_CONTRACT.md)
+- [Approval](m3/M3_5_APPROVAL_CONTRACT.md)
+- [Remote runtime port](m3/M3_6_RUNTIME_PORT_CONTRACT.md)
 
 ## Background
 

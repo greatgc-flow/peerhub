@@ -43,7 +43,7 @@ peerhub --help
 peerhub --version
 ```
 
-See [STATUS](docs/STATUS.md) for current source and release status. The public command is `peerhub`; the temporary milestone-specific entrypoint has been retired. `python -m peerhub` and `python -m peerhub.cli` use the same public CLI.
+See [STATUS](docs/STATUS.md) for the current source version and deferred work, and [CHANGELOG](CHANGELOG.md) for release history. The public command is `peerhub`; the temporary milestone-specific entrypoint has been retired. `python -m peerhub` and `python -m peerhub.cli` use the same public CLI.
 
 ## First ask
 
@@ -507,11 +507,8 @@ python -m pytest -q
 pyright
 python tools/command_inventory.py --check
 python tools/traceability.py --upto 9
-
-# Real provider canaries spend quota: local only, never in CI (refuses when CI is set).
-python -m tools.live_gate --yes
 ```
 
-Real providers are opt-in: set `PEERHUB_LIVE=1` and select `live`, `slow`, `e2e` or `canary` under `tests/communication/live`; live fixtures refuse CI. `-m live` selects exactly the six M1 live-tier tests; slow/e2e release cases use their own markers. The gate partitions those stages. Optional `canary` tests are outside the release catalog and measure usage, native resume recall, writable sentinel creation and cancellation using standard profiles. Use `python -m tools.live_gate --yes --only canary --peer cx` for lower-cost measurements; these results are not release evidence. See the [local live gate guidance](CONTRIBUTING.md#local-live-gate) for call budgets and skip behavior. Soak is separately opt-in with `PEERHUB_SOAK=1`. Local checks do not promote a milestone or authorize a release; candidate-matched CI, live and package evidence still apply.
+See the [local live gate guidance](CONTRIBUTING.md#local-live-gate) for opt-in provider checks, call budgets and skip behavior.
 
 The 2026-10-04 archived snapshot has [VERIFIED-LOCAL records](docs/history/m1_impl/matrix_evidence/windows-py3.11-3.13.json). The recorded CI head has [VERIFIED-CI records](docs/history/m1_impl/matrix_evidence/ci-run-37189754726.json). Each record applies only to the snapshot or head it identifies.

@@ -211,9 +211,24 @@ hotfix is needed.
    (shipped-artifact checks).
    Follow the [handoff instructions](NOW.md).
 
-Optional provider tests run on demand with `python -m tools.live_gate --yes` and never block a release.
-
 See the [release workflow](docs/release-workflow.md) for recovery details.
+
+### Local live gate
+
+Provider tests spend real quota or API credits and require explicit opt-in.
+`python -m tools.live_gate --yes` sets `PEERHUB_LIVE=1` and runs the `live`,
+`slow`, and `e2e` stages separately. These checks are observational and never
+block a release. The tool refuses CI, and the live fixtures skip when run in CI
+or without `PEERHUB_LIVE=1`. For a direct pytest invocation, set that variable
+and select the intended marker or case under `tests/communication/live`.
+Soak requires a separate `PEERHUB_SOAK=1` opt-in.
+
+Use `--only` to select a stage. For the `live` and `canary` stages, add `--peer`
+to limit calls to one provider. The optional canary stage measures usage,
+native resume recall, writable sentinel creation, and cancellation. For example,
+`python -m tools.live_gate --yes --only canary --peer cx` runs just the Codex
+canaries. The fresh/exact session selector canary additionally requires
+`PEERHUB_SESSION_SELECTION_LIVE=1` and makes four asks per selected provider.
 
 ## Development evidence
 

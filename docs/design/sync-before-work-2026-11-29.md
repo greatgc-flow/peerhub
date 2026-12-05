@@ -318,7 +318,7 @@ write in either arm. Sync is not better, so P2 is not built; sync stays guidance
    lifetimes differ.
 2. Should a project be able to make `DRIFTED` blocking for T3 work?
 3. Where should the ACCEPT record live: the prompt metadata or a small new table?
-4. Should the cache lifetime per peer come from measurement or from documentation? The [cache TTL backlog](backlog-cache-ttl-2026-11-20.md)
+4. Should the cache lifetime per peer come from measurement or from documentation? The [cache TTL measurement plan](../history/design/backlog-cache-ttl-2026-11-20.md)
    already tracks this.
 
 ## 11. Review record

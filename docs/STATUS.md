@@ -1,21 +1,12 @@
 # PeerHub Development Status
 
-> Active work and next steps are in [NOW.md](../NOW.md); recent flow is the top of [CHANGELOG](../CHANGELOG.md). This document keeps the deferred backlog and its start triggers. The release record is [CHANGELOG](../CHANGELOG.md) plus the GitHub releases.
-
-Dates are UTC.
+> See [NOW.md](../NOW.md) for active work and [CHANGELOG](../CHANGELOG.md) for release history. This page records the source version and deferred work.
 
 ## Current source: v0.30.6
 
-From v0.30.5 each published release carries a receipt binding the candidate and its CI evidence. The release PR sets the heading above.
-
 ## Remaining work
 
-Slices S1-S4 of the [issue resolution note](history/design/issue-resolution-2026-10-18.md) (#117-#149) are done and released; the slice rows were removed on 2026-11-10 (see `git show 77422a6e82cb3879de207baf9d97dd79acf76aa8:docs/STATUS.md`). The per-release paragraphs and the release table that followed the heading above were removed on 2026-11-14 (#366); their last copy is `git show v0.24.12:docs/STATUS.md`.
-
-| Track | Status | Design SSOT |
-|---|---|---|
-| Deferred by Design | Top-level `peerhub readiness` (#145; cached `peerhub diag readiness` delivered in v0.21.0 part 1), lazy imports, queue/provider timing split, db schema slices 2-5, arbitrary-model monitor/readiness integration (profile and exact registry delivered in #194), TUI interactive. | [Issue Resolution Note](history/design/issue-resolution-2026-10-18.md), issues #145, #194 |
-| Backlog | Per-peer prompt-cache TTL (start rule and plan in the design note; was #415) and deferred review trade-offs (audit note; was #424). Reopen as an issue when a trigger or a user report appears. | [cache TTL](design/backlog-cache-ttl-2026-11-20.md), [0.26.0 audit](history/design/audit-0.26.0-regressions.md) |
+The [issue resolution note](history/design/issue-resolution-2026-10-18.md) records deferred top-level `peerhub readiness` (#145), lazy imports, the queue/provider timing split, and arbitrary-model monitor/readiness integration (#194). Reopen deferred [review trade-offs](history/design/audit-0.26.0-regressions.md) (#424) when a trigger or user report appears.
 
 ### Deferred backlog (start triggers)
 
@@ -31,10 +22,9 @@ Slices S1-S4 of the [issue resolution note](history/design/issue-resolution-2026
 | Monitor extensions: `monitor-expand-details`, `monitor-e2e-lineage`, `live-evidence-archive`, full `db-schema-v2` DDL ([design](history/design/monitor-peers-view-2026-10-16.md)) | Deferred; start when a demonstrated operator need appears, or with the store schema v2 trigger above. |
 | cx/ag/cc response `final` field separating narration from the final answer (#164 part B) | NOT implemented on purpose: v0.20.0 keeps the aggregate cx response unless explicit phase metadata marks commentary; a final-only response could drop answer content. Revisit with a concrete mismatch case and a schema decision. |
 | LATER L1-L10 of the 2026-11-14 survey | Triggers are recorded in #366. |
+| Per-peer prompt-cache TTL (#415) | Pilot an opt-in for cc when at least 20% of same-stream gaps are over 5 and up to 60 minutes, cache-read/write tokens are at least 2:1, and cc PACE is below both cx and ag. Revisit cx when telemetry shows expiry misses and the installed CLI documents a supported setting. Revisit ag when the CLI documents a TTL setting and reports reliable counters. Revisit API peers individually when credentials and measured expiry misses are available. Use the [archived measurement plan](history/design/backlog-cache-ttl-2026-11-20.md) to confirm savings before enabling an opt-in for any peer. |
 
 See [operational lessons](lessons.md) and [maintainer notes](../CONTRIBUTING.md#development-notes).
-
-The former "Archived v0 status" section (governance gateway, `tools/peerhub_facts/`, hub.py replacement, v0.3-v0.14 records) described code that has been removed. Its last full copy is in Git history: `git show 77422a6e82cb3879de207baf9d97dd79acf76aa8:docs/STATUS.md`.
 
 ## Known deferred defects (triage #241, 2026-10-20)
 
@@ -74,4 +64,4 @@ Valid-but-deliberately-unimplemented findings; each is closed `not planned` with
 | #238 | L: concurrent same-status evidence can be falsely acknowledged; revisit before multi-writer durable A2A use. |
 | #243 | Monitor UX v2 design spec: no demonstrated reading problem (existing monitor covers most of it). Revisit when the owner supplies a recurring confusion or a disliked capture; then one S-sized follow-up with visual signoff (SOURCE/SIGNAL columns, attention strip). |
 
-Closed follow-ups #248, #249, #256, #258, #259 and #260 are on GitHub (fixed, or closed as not planned with start triggers recorded). Backlog with triggers (#260): P0-2 (evidence chain), P0-3 (semantic outcome versus delivery), and remaining P1/P2 findings are deliberately not implemented. Keep scope indexed by #248; revisit evidence/credit/quota work with #258 and #215 only for an owner-approved consumer and evidence contract. Pricing stays research in #259, triggered by a concrete pricing decision. Routing/cost/balancing stays under #202/#203/#207 until automated routing is adopted with defined cost semantics. Monitor UX stays under #243 until recurring confusion or an owner-provided capture warrants one small change. Closed #260 as review completed with mappings and triggers recorded; closure does not imply implementation.
+#248 indexes the follow-up scope. #260 records triggers for the evidence chain, semantic outcomes versus delivery, and remaining P1/P2 findings. Revisit evidence, credit, and quota work with #258 and #215 when the owner approves a consumer and an evidence contract. Revisit pricing research (#259) when a concrete pricing decision is needed.
