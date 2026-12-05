@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from peerhub import __version__
 from tests.communication.harness.pkg_env import REPO, add_required_release_cases
 from tools import ci_platform, release_ci, release_classify, release_evidence as ev, release_flow, release_receipt
 
@@ -800,7 +801,7 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
             ci_platform.verify_reuse(repo="owner/repo", commit=head, base=base, run_id=run_id, attempt=1,
                                      junit_dir=ci_dir, root=REPO)
         else:
-            flow = release_flow.ReleaseFlow("0.30.5", REPO, release_flow.run, lambda _: None)
+            flow = release_flow.ReleaseFlow(__version__, REPO, release_flow.run, lambda _: None)
             flow.head = head
             flow.state_path = tmp_path / "state.json"
 
@@ -1417,7 +1418,7 @@ def test_local_candidate_verifier_returns_report_digests_on_success(tmp_path, mo
     ci_dir = tmp_path / "ci-junit"
     _write_matrix_reports(ci_dir, head=head, run_id=run_id, attempts=attempts, omit_case=None)
     monkeypatch.setattr(ev, "catalogs", lambda path: ([], set(), {}))
-    flow = release_flow.ReleaseFlow("0.30.5", REPO, release_flow.run, lambda _: None)
+    flow = release_flow.ReleaseFlow(__version__, REPO, release_flow.run, lambda _: None)
     flow.head = head
     flow.state_path = tmp_path / "state.json"
 
