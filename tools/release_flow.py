@@ -412,7 +412,7 @@ class ReleaseFlow:
         self._sharded = (self.root / release_ci.SHARD_PLAN_REL).is_file()
 
     def cut_files_at(self, commit: str) -> dict[str, str]:
-        names = self.git("ls-tree", "--name-only", "-z", commit, "--", f"{FRAGMENT_DIR}/").split("\0")
+        names = self.git("ls-tree", "--name-only", "-z", "--end-of-options", f"{commit}^{{commit}}", "--", f"{FRAGMENT_DIR}/").split("\0")
         fragments = [path for path in names if is_fragment_path(path)]
         return {path: self.checked(self.run(["git", *release_ci.git_show_args(commit, path)], cwd=self.root)).decode("utf-8")
                 for path in (*CUT_PATHS, *fragments)}
