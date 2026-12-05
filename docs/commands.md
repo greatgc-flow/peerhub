@@ -73,7 +73,16 @@ CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota w
 
 The dashboard's **Instruction files** section shows startup path evidence for the caller's working directory. Use `peerhub diag --instructions` for just that section or when there is no store. Use `--workspace PATH` to select another working directory and `--json` for the `instruction_files` object. `--cc-account PEER` and `--cx-account PEER` select an account-bound peer from the selected store.
 
-Codex reports exact paths from a local ephemeral app-server handshake with no model turn. Claude reports paths captured by the `InstructionsLoaded` hook on a matching fresh ask. Its coverage is partial because the hook can miss direct AGENTS.md loads. Later Claude loads are shown separately. PeerHub reuses path metadata from its local probe cache for up to five minutes. Antigravity scans documented candidate locations each time and labels the results unverified. A reported difference names an exact loaded path and a peer whose complete list omits it. The diagnostic leaves dispatch decisions to the lead. [Codex protocol change](https://github.com/openai/codex/pull/17506), [Claude hook reference](https://code.claude.com/docs/en/hooks#instructionsloaded), [Antigravity CLI discovery](https://antigravity.google/docs/rules#antigravity-cli)
+Codex reports exact paths from a local ephemeral app-server handshake with no model turn. Claude reports paths captured by the `InstructionsLoaded` hook on a matching fresh ask. Its coverage is partial because the hook can miss direct AGENTS.md loads. Later Claude loads are shown separately. PeerHub reuses path metadata from its local probe cache for up to five minutes. Antigravity scans documented candidate locations each time and labels the results unverified. The diagnostic leaves dispatch decisions to the lead. [Codex protocol change](https://github.com/openai/codex/pull/17506), [Claude hook reference](https://code.claude.com/docs/en/hooks#instructionsloaded), [Antigravity CLI discovery](https://antigravity.google/docs/rules#antigravity-cli)
+
+Read `confidence` and `coverage` together. An exact path can establish presence
+even with partial coverage. `comparison.result` is `yes` when a complete peer
+report establishes absence of an exact path another peer loaded. `no` requires
+complete, exact, equal startup sets from all peers. Coverage gaps without a
+confirmed difference yield `unknown`. The report includes collection time and
+the path level (`user`, `plugin`, `ancestor`, `repo`, `nested`, `cwd`, or `other`).
+An explicit empty Codex list reports zero startup files. Missing or malformed
+Codex evidence yields `unknown`. See the [instruction-file design record](history/design/peer-environment-parity.md).
 
 Use `--observation-db PATH` with `diag --plan` or `diag quota` to read observations from another store. These commands exit 5 if the observation store is missing. Without an override, the selected store supplies observations. With an existing observation store and a missing selected store, `diag --plan` still reports the observations and shows the active ask count as unknown (`load.active: null` in JSON). See [parallel planning](batch.md#choosing-profiles-and-concurrency-manual) for pool ranking and launch sizing.
 

@@ -17,6 +17,7 @@
 
 ## Historical records
 
+- **Historical** — The [0.30.4 release plan](../history/design/release-path-0.30.4-tdd.md) and [December development-cycle audit](../history/design/dev-cycle-2026-12-05.md) record the design and measurements behind the [release workflow](../release-workflow.md).
 - **Historical** — Release plans for [0.24.0](../history/design/plan-0.24.0-2026-11-08.md), [0.24.1](../history/design/plan-0.24.1-2026-11-08.md), [0.24.4](../history/design/plan-0.24.4-2026-11-09.md), [0.24.5–0.24.6](../history/design/plan-0.24.5-2026-11-10.md), [0.25.0](../history/design/plan-0.25.0-2026-11-20.md), and [0.26.0](../history/design/plan-0.26.0-2026-11-21.md).
 - **Historical** — The [pre-TDD renewal](../history/design/peerhub-pre-tdd-renewal-2026-10-14.md), [deepthink debate ledger](../history/design/peerhub-deepthink-debate-2026-10-14.md), [CLI and monitoring addendum](../history/design/peerhub-cli-monitoring-inspection-2026-10-14.md), and [session reuse analysis](../history/design/analysis-session-reuse-as-is-2026-10-13.md) record the October architecture review.
 - **Historical** — The [monitor peers view](../history/design/monitor-peers-view-2026-10-16.md) records the original layout and deferred proposals for [expanded details](../history/design/monitor-expand-details-2026-10-16.md), [lineage](../history/design/monitor-e2e-lineage-2026-10-16.md), [live evidence](../history/design/live-evidence-archive-2026-10-16.md), and [schema v2](../history/design/db-schema-v2-2026-10-16.md).

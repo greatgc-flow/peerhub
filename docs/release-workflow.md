@@ -11,12 +11,54 @@ python -m tools.release_flow run --version X.Y.Z
 
 When the cut needs preparation, the command opens or resumes a protected
 release PR, waits for it to merge and advances the local checkout. It then
-waits up to 30 minutes for exact-SHA main CI, checks the CLI
+waits up to 30 minutes for a pending exact-SHA main CI run, checks the CLI
 snapshot, creates or reuses the draft, stages the receipt, and waits for the
 hosted dry run. After it passes, rerun with `--publish` to publish by release
-ID and wait for the PyPI workflow. You can supply `--publish` on the first run.
+ID and wait for the PyPI workflow, including verification of the shipped
+artifacts. You can supply `--publish` on the first run.
 Complete evidence from hosted main CI or a verified same-tree PR run is used
 before considering a candidate dispatch.
+
+## Prepare the release notes
+
+Keep `## [Unreleased]` empty in `CHANGELOG.md`. Put pending notes in
+nonempty `changelog.d/*.md` fragments with one `- ` bullet per line. The
+preparation PR sets the package version and the STATUS source heading, folds
+the fragments into the new version section in lexical filename order, and
+deletes the folded files. Fragments merged while that PR is open go into the
+next cut. The release-notes tests use the package version to select the section.
+
+## Diagnose CI evidence
+
+Use the release SHA and the run ID and attempt shown by the flow to inspect
+`ci.yml` in GitHub Actions.
+
+- **Pending main push.** Let the flow wait. If its wait expires, resume on
+  the pinned SHA once the run completes.
+- **Missing or failed main push.** If absent after discovery retries, check that
+  the push workflow ran for the pinned SHA. If failed, inspect the failed jobs
+  and rerun after resolving the failure. If the fix changes the tree, prepare
+  the corrected SHA and collect fresh evidence. Publishing requires a
+  successful exact-SHA main push.
+- **Same-tree reuse rejected.** Inspect `tree-receipt.json` from the PR attempt.
+  Its `base` is the tested first parent, which can differ from the event's base
+  SHA. Inspect the `tested` commit's ordered parents and tree, for example with
+  `git show -s --format="%H %P %T" TESTED_SHA` when the commit is available
+  locally. The parents must be `[base, head]` from the receipt, and the tree must
+  match the integration tree. Protected paths must match between the release
+  tree and each of the tested base and the integration's first parent. On a
+  reuse miss, use main CI's own coverage. If a recorded binding is rejected
+  as stale or invalid, renew and reverify that evidence before continuing.
+- **Green main push with missing candidate reports.** When eligible, the flow
+  reuses a candidate dispatch or dispatches the full matrix on a ref pinned to
+  the release SHA. A failed verification or invalid report artifact requires
+  repair and re-verification.
+
+The checks for the [tested merge parent](../tests/communication/package/test_ci_workflow.py),
+[same-tree verification](../tests/communication/package/test_release_ci.py), and
+[candidate selection](../tests/communication/package/test_release_flow.py) cover these paths.
+
+## Resume a cut
 
 Rerun from the pinned commit after an interruption to reuse the state in
 `.peerhub/work/release-flow/`. The hosted dry run uses that commit even when
