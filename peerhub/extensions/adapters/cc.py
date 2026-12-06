@@ -40,6 +40,7 @@ class CcSpec(ProviderSpec):
                    "For an authorized type check use python -m pyright.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
+    needs_rules_preflight = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
     win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
     launch_env = {"DISABLE_AUTOUPDATER": "1"}  # R-cli-no-self-update (Claude Code env docs)

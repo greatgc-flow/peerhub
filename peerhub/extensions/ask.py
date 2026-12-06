@@ -1097,7 +1097,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             observe = (writable and runtime is None and traits is not None and traits.workspace_access != "none"
                        and execution_workspace is not None)
             before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
-            check_cc_rules = writable and task_class == "implement" and kind == "cc"
+            spec = SPECS.get(kind) if kind is not None else None
+            check_cc_rules = writable and task_class == "implement" and spec is not None and spec.needs_rules_preflight
             if check_cc_rules:
                 cc_rules_paths = _missing_cc_rules(execution_workspace or workspace or Path.cwd())
             result = asdict(bridge.run_cycle(token, target))
