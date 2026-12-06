@@ -33,7 +33,7 @@ from peerhub._reply_completeness import (
 )
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, REPLY_OMISSION, PrespawnError, RuntimeTarget, reply_verification
 from peerhub.extensions.caller import detect_caller
-from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
+from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, InvocationHeldError, LaunchBusyError, StaleClaimError,
                                             read_snapshot)
 from peerhub.core.models import Peer, Stream, json_digest, utc_now_iso
 from peerhub.core.connection import (
@@ -515,8 +515,34 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult) -> dict[str, Any]
             rows = conn.execute("SELECT kind, detail FROM bridge_evidence WHERE delivery_id=? AND kind IN "
                                 "('runtime_error','runtime_timeout','no_terminal','processes_dead') ORDER BY seq DESC",
                                 (blocked.delivery_id,)).fetchall()
+            scope = conn.execute("SELECT peer_id FROM bridge_deliveries WHERE delivery_id=? AND stream_id=? "
+                                 "AND EXISTS (SELECT 1 FROM sqlite_master WHERE name='bridge_invocation_resolutions')",
+                                 (blocked.delivery_id, sid)).fetchone()
+            marker = db.parent / "workspace.generation"
+            if scope is not None and marker.is_file():
+                generation = marker.read_text(encoding="utf-8")
+                fence = BridgeLedger.claim_activity(conn, generation, time.time(), include_expired=True,
+                                                    scope=(sid, scope["peer_id"])).fetchone()
+                if fence is not None and fence["delivery_id"] == blocked.delivery_id:
+                    launch = BridgeLedger.reserved_job(fence)
+                    if launch is not None:
+                        reason = launch.hold_reason(fence["caller_detail"])
+                        if reason == "job_unobservable" and fence["last_kind"] == "processes_dead":
+                            reason = "tree_exit_unverified"
+                        invocation = fence["invocation_no"]
+                        message = (f"Stream {sid} is held by delivery {fence['delivery_id']} ({reason}). "
+                                   "Inspect the original workspace before submitting a fresh independent brief.")
+                        receipt: dict[str, Any] = dict(reason=reason, termination_confirmed=None, downstream=None, invocation_no=invocation,
+                                                       next="fresh_stream_for_independent_work", outcome="UNCERTAIN",
+                                                       blocked_by=dict(record_id=blocked.record_id, delivery_id=blocked.delivery_id,
+                                                                       certainty=blocked.certainty, cause=reason, timeout_event=None),
+                                                       error=dict(code="delivery_failed", message=message))
+                        if reason in ("job_unobservable", "tree_exit_unverified"):
+                            receipt["recovery_command"] = format_shell_command(["peerhub", "monitor", "orphan-override", "--delivery",
+                                                                                fence["delivery_id"], "--invocation", str(invocation)])
+                        return receipt
             candidate = downstream_candidate(conn, db, sid)
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         rows = []
     timeout_detail = next((row[1] for row in rows if row[0] == "runtime_timeout"), None)
     fallback = "runtime_timeout" if _evidence_detail(timeout_detail) else str(rows[0][0]) if rows else "no cause recorded"
@@ -539,6 +565,19 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult) -> dict[str, Any]
     if isinstance(background := _evidence_detail(timeout_detail).get("background_cause"), str):
         result["background_cause"] = background
     return result
+
+
+def _overridden_request(conn: sqlite3.Connection, stream: str, peer: str, record: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT d.delivery_id,d.certainty FROM bridge_deliveries d JOIN bridge_evidence e USING(delivery_id) "
+                        "WHERE d.stream_id=? AND d.peer_id=? AND d.record_id=? AND d.acked=0 "
+                        "AND d.result_json IS NULL AND e.kind='orphan_hold_overridden' ORDER BY e.seq DESC LIMIT 1",
+                        (stream, peer, record)).fetchone()
+
+
+def _overridden_receipt(record_id: str, row: sqlite3.Row) -> dict[str, Any]:
+    return {**asdict(CycleResult("uncertain", record_id, row["delivery_id"], row["certainty"])),
+            "reason": "orphan_hold_overridden", "outcome": "UNCERTAIN", "termination_confirmed": None, "response": None,
+            "requested_record_id": record_id}
 
 
 def _account_failure(rid: str, sid: str, peer_id: str, exc: Exception) -> dict[str, Any]:
@@ -855,6 +894,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         raise IdempotencyConflictError(f"request {rid!r} conflicts with its stored identity")
                     if settled is not None and not dry_run:
                         return replay_receipt(conn, settled, previous["record_id"])
+                    if {"bridge_deliveries", "bridge_evidence"} <= tables:
+                        overridden = _overridden_request(conn, sid, peer_id, previous["record_id"])
+                        if overridden is not None:
+                            return dict(_overridden_receipt(previous["record_id"], overridden),
+                                        request_id=rid, stream_id=sid, peer_id=peer_id)
         elif downstream_of is not None:
             raise DownstreamReservationError(f"stream {downstream_of!r} has no blocked or tainted evidence")
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
@@ -992,7 +1036,16 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         except LaunchBusyError:
             return None
 
-    acquired = launch_gate(acquire) if launch_gate is not None else acquire(False)
+    try:
+        acquired = launch_gate(acquire) if launch_gate is not None else acquire(False)
+    except InvocationHeldError as exc:
+        blocked = CycleResult("blocked_uncertain", exc.record_id, exc.delivery_id, exc.certainty)
+        failure = asdict(blocked)
+        requested = previous["record_id"] if previous is not None else None
+        failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
+                       requested_record_id=requested, timeout_policy=applied_policy, timeout_event=None)
+        failure.update(_blocked_receipt(db, sid, blocked))
+        return failure
     assert acquired is not None  # the unconditional acquisition either returns a token or raises
     token: ClaimToken = acquired
     started_at = time.monotonic()
@@ -1007,10 +1060,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 return {**_account_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
                         "timeout_event": None}
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            previous = conn.execute("SELECT created_at,metadata_json FROM records WHERE stream_id=? AND author_peer_id=? AND idempotency_key=?",
-                                    (sid, author, key)).fetchone()
+            conn.row_factory = sqlite3.Row
+            previous = _request_record(conn, sid, author, key)
             if previous is not None:  # a racing writer may have appended the prompt since our read-only preflight
-                recorded = json.loads(previous[1])
+                overridden = _overridden_request(conn, sid, peer_id, previous["record_id"])
+                if overridden is not None:
+                    return dict(_overridden_receipt(previous["record_id"], overridden), request_id=rid, stream_id=sid, peer_id=peer_id)
+                recorded = json.loads(previous["metadata_json"])
                 for name in _PER_ATTEMPT_METADATA:
                     if name in recorded:
                         prompt_metadata[name] = recorded[name]
@@ -1042,7 +1098,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             rec = store.append_record(stream_id=sid, author_peer_id=author, kind="prompt", body=prompt,
                                       targets=[peer_id], idempotency_key=key,
                                       metadata=prompt_metadata,
-                                      created_at=previous[0] if previous else utc_now_iso(), guard=prompt_guard)
+                                      created_at=previous["created_at"] if previous else utc_now_iso(), guard=prompt_guard)
         except _StreamBlocked as exc:
             failure = asdict(exc.result)
             failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,

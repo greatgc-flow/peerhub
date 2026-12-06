@@ -95,6 +95,13 @@ def register_monitor_parser(subparsers: Any) -> None:
     abandon.add_argument("--cause", metavar="TEXT", help="Cause to record with --apply")
     abandon.add_argument("--queue", choices=("keep", "cancel"), help="Disposition of the listed queued prompts with --apply")
     abandon.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    override = actions.add_parser("orphan-override", help="Preview or release a specific unobservable orphan hold", allow_abbrev=False)
+    override.add_argument("--delivery", required=True, metavar="DELIVERY_ID")
+    override.add_argument("--invocation", required=True, type=int, metavar="NUMBER")
+    override.add_argument("--apply", action="store_true")
+    override.add_argument("--expect-fence", metavar="DIGEST")
+    override.add_argument("--reason", metavar="TEXT")
+    override.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
 
 def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -638,6 +645,21 @@ def _inspect_efficiency(args: argparse.Namespace) -> int:
 def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.monitor_action == "inspect-efficiency":
         return _inspect_efficiency(args)
+    if args.monitor_action == "orphan-override":
+        from peerhub.cli.store_select import report_missing_store
+        from peerhub.extensions.bridge_recovery import WorkspaceGenerationError, orphan_override
+
+        db = Path(args.db).resolve()
+        if report_missing_store(db, selected=args.db_source in ("explicit", "env"), source=args.db_source):
+            print(json.dumps({"status": "UNAVAILABLE", "reason": "store_missing"}))
+            return 5
+        try:
+            result = orphan_override(db, args.delivery, args.invocation, apply=args.apply,
+                                     expect_fence=args.expect_fence, reason=args.reason)
+        except WorkspaceGenerationError:
+            result = {"status": "refused", "reason": "wrapper_unverified"}
+        print(json.dumps(result, ensure_ascii=True, indent=None if args.json else 2))
+        return INVALID_ARGUMENTS_EXIT if result["status"] == "refused" else 0
     if args.monitor_action == "abandon":
         from peerhub.cli.store_select import report_missing_store
         from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generator, Iterable, Mapping, cast
@@ -32,7 +32,7 @@ from peerhub._reply_completeness import (
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
 from peerhub.extensions.bridge_claims import (
-    ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError, read_snapshot, serialize_terminal_result,
+    JOB_EXIT_EVIDENCE_SQL, ClaimScopeError, ClaimStore, ClaimToken, StaleClaimError, read_snapshot, serialize_terminal_result,
 )
 from peerhub.extensions.bridge_control import BUILTIN_PEER_MARKS, MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL, BridgeControl
 from peerhub.extensions.bridge_errors import (
@@ -40,7 +40,7 @@ from peerhub.extensions.bridge_errors import (
     OffsetAckConflictError, ReconcileRejectedError, RecordRejectedError, TerminalConflictError,
 )
 from peerhub.extensions.delivery_reads import LATEST_INVOCATION, invocation_marker_join, invocation_process_fields
-from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive
+from peerhub.extensions.liveness import PROCESSES_DEAD, TreeVerdict, ask_process_state, claim_wrapper_alive, recorded_job_name, tree_verdict
 from peerhub.extensions.process_tree import DeadlineSession
 from peerhub.extensions.schema_guard import refuse_future_schema
 from peerhub.extensions.win_job import CREATE_BREAKAWAY_FROM_JOB, Job, open_ask_job
@@ -81,6 +81,7 @@ class CycleResult:
 _REAPER_POLL_SECONDS = 0.25
 _REAPER_READY_SECONDS = 5.0
 _REAPER_RECOVERY_SECONDS = 60.0
+_ZERO_POLL_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,7 @@ class DeadlineLaunch:
 
     @contextmanager
     def tree(self) -> Generator[DeadlineSession | Job | None]:
-        if sys.platform != "win32":
+        if self.job is None and sys.platform != "win32":
             yield DeadlineSession(self.pid, self.created, self.identity)
             return
         if self.job is None:
@@ -125,6 +126,49 @@ class DeadlineLaunch:
         else:
             with closing(job):
                 yield job
+
+    def wrapper_alive(self, caller_detail: object) -> bool | None:
+        return claim_wrapper_alive(caller_detail, reused_is_gone=True, require_creation=self.job is not None)
+
+    def verdict(self, tree: Job | DeadlineSession | None) -> TreeVerdict:
+        return tree_verdict(None if tree is None else tree.active)
+
+    def observe(self) -> TreeVerdict:
+        try:
+            with self.tree() as tree:
+                return self.verdict(tree)
+        except (OSError, ValueError):
+            return "unknown"
+
+    def hold_reason(self, caller_detail: object) -> str:
+        wrapper = self.wrapper_alive(caller_detail)
+        if wrapper is not False:
+            return "tree_active" if wrapper is True else "wrapper_unverified"
+        return {"active": "tree_active", "empty": "tree_exit_observed", "unknown": "job_unobservable"}[self.observe()]
+
+
+def reservation_fence(row: sqlite3.Row) -> tuple[Any, ...]:
+    return tuple(row[key] for key in ("workspace_generation", "stream_id", "peer_id", "delivery_id", "invocation_no",
+                                     "generation", "owner_id", "marker_seq", "launch_detail", "caller_detail"))
+
+
+class DeadlineWitnesses(ExitStack):
+    def __init__(self, borrowed: tuple[DeadlineLaunch, DeadlineSession | Job] | None = None) -> None:
+        super().__init__()
+        self.borrowed = borrowed
+        self.handles: dict[tuple[Any, ...], DeadlineSession | Job | None] = {}
+
+    def tree(self, fence: tuple[Any, ...], launch: DeadlineLaunch) -> DeadlineSession | Job | None:
+        if fence not in self.handles:
+            try:
+                if self.borrowed is not None:
+                    original, tree = self.borrowed
+                    self.handles[fence] = tree if launch == original else None
+                else:
+                    self.handles[fence] = self.enter_context(launch.tree())
+            except (OSError, ValueError):
+                self.handles[fence] = None
+        return self.handles[fence]
 
 
 def arm_ask_reaper(db_path: str, token: ClaimToken, delivery: str, invocation: int, process: dict[str, Any],
@@ -183,14 +227,15 @@ def run_ask_reaper() -> None:
         sys.stdout.buffer.flush()
         sys.stdout.close()
         while time.monotonic() <= launch.deadline + _REAPER_RECOVERY_SECONDS:
-            alive = claim_wrapper_alive(caller, reused_is_gone=True)
+            alive = launch.wrapper_alive(caller)
             try:
                 active = tree.active()
             except OSError:
                 active = None
             if alive is not True and (active is not True or time.monotonic() >= launch.deadline):
                 try:
-                    released = reap_dead_asks(db, _binding=(generation, stream, peer, delivery, int(invocation)))
+                    released = reap_dead_asks(db, _binding=(generation, stream, peer, delivery, int(invocation)),
+                                             _witness=(launch, tree))
                     if released or active is False or alive is None:
                         break
                 except (OSError, sqlite3.OperationalError):
@@ -200,54 +245,78 @@ def run_ask_reaper() -> None:
             time.sleep(_REAPER_POLL_SECONDS)
 
 
-def reap_dead_asks(db_path: str | Path, *, _binding: tuple[str, str, str, str, int] | None = None) -> int:
+def reap_dead_asks(db_path: str | Path, *, _binding: tuple[str, str, str, str, int] | None = None,
+                  _witness: tuple[DeadlineLaunch, DeadlineSession | Job] | None = None) -> int:
     """Release abandoned asks in an existing workspace, without initializing a store."""
-    released, pending = _reap_dead_asks(db_path, _binding)
-    # Persist the deadline decision, then revalidate in a new transaction before signalling.
-    # One further pass observes fast exits, including when monitor repair is the only observer.
-    for pass_number in range(2):
+    with DeadlineWitnesses(_witness) as witnesses:
+        released, pending = _reap_dead_asks(db_path, _binding, witnesses)
         if not pending:
-            break
-        if pass_number:
-            time.sleep(_REAPER_POLL_SECONDS)
-        count, pending = _reap_dead_asks(db_path, _binding)
+            return released
+        # Commit intent, then signal under a separate write fence on the retained handle.
+        end = time.monotonic() + _ZERO_POLL_SECONDS
+        count, pending = _reap_dead_asks(db_path, _binding, witnesses, pending)
         released += count
-    return released
+        for poll in range(int(_ZERO_POLL_SECONDS / _REAPER_POLL_SECONDS) + 1):
+            if not pending:
+                break
+            if poll:
+                time.sleep(min(_REAPER_POLL_SECONDS, max(0, end - time.monotonic())))
+            count, pending = _reap_dead_asks(db_path, _binding, witnesses, pending, observe_only=True)
+            released += count
+            if time.monotonic() >= end:
+                break
+        return released
 
 
-def _reap_dead_asks(db_path: str | Path, binding: tuple[str, str, str, str, int] | None) -> tuple[int, bool]:
+def settle_empty_ask(db: Path, row: sqlite3.Row) -> None:
+    """Commit an observed empty reservation without enforcing its deadline."""
+    binding = (row["workspace_generation"], row["stream_id"], row["peer_id"], row["delivery_id"], row["invocation_no"])
+    with DeadlineWitnesses() as witnesses:
+        _reap_dead_asks(db, binding, witnesses, {reservation_fence(row)}, observe_only=True)
+
+
+def _reap_dead_asks(db_path: str | Path, binding: tuple[str, str, str, str, int] | None, witnesses: DeadlineWitnesses,
+                   pending: set[tuple[Any, ...]] | None = None, *, observe_only: bool = False) -> tuple[int, set[tuple[Any, ...]]]:
     db = Path(db_path).resolve()
     generation = db.parent / "workspace.generation"
     if not db.is_file() or not generation.is_file():
-        return 0, False
+        return 0, set()
     refuse_future_schema(db)
     workspace_generation = generation.read_text(encoding="utf-8")
     if binding is not None and binding[0] != workspace_generation:
-        return 0, False
+        return 0, set()
     now = time.time()
     with read_snapshot(db) as conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"bridge_claims", "bridge_deliveries", "bridge_evidence", "bridge_invocations",
                 "bridge_invocation_resolutions", "bridge_monitor_delivery_scope", "bridge_sessions",
                 "bridge_session_history", "bridge_session_events"} <= tables:
-            return 0, False
+            return 0, set()
         scope = binding[1:3] if binding is not None else None
         rows = BridgeLedger.claim_activity(conn, workspace_generation, now, include_expired=True, scope=scope).fetchall()
     if binding is not None:
         rows = [row for row in rows if (row["delivery_id"], row["invocation_no"]) == binding[3:]]
     deadlines = BridgeLedger.orphan_deadlines(rows)
-    candidates = BridgeLedger.dead_ask_candidates(rows, now)
+    if pending is not None:
+        deadlines = [(row, launch) for row, launch in deadlines if reservation_fence(row) in pending]
+    active: set[tuple[Any, ...]] = set()
+    if observe_only:
+        observed = [(row, launch, launch.verdict(witnesses.tree(reservation_fence(row), launch))) for row, launch in deadlines]
+        deadlines = [(row, launch) for row, launch, verdict in observed if verdict == "empty"]
+        active = {reservation_fence(row) for row, _, verdict in observed if verdict == "active"}
+    candidates = BridgeLedger.dead_ask_candidates(rows, now) if pending is None and not observe_only else []
     if not candidates and not deadlines:
-        return 0, False
+        return 0, active
     with storage_wait(), closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True,
                                                timeout=storage_timeout(SQLITE_BUSY_TIMEOUT_SECONDS))) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
         if generation.read_text(encoding="utf-8") != workspace_generation:
-            return 0, False
+            return 0, set()
         released = BridgeLedger.release_dead_asks(conn, workspace_generation, now, candidates)
-        completed, pending = BridgeLedger.sweep_deadlines(conn, workspace_generation, now, deadlines)
-        return released + completed, pending
+        completed, waiting = BridgeLedger.sweep_deadlines(conn, workspace_generation, now, deadlines, witnesses,
+                                                        signal=pending is not None and not observe_only, observe_only=observe_only)
+        return released + completed, active | waiting
 
 
 class BridgeLedger(BridgeControl):
@@ -444,6 +513,8 @@ class BridgeLedger(BridgeControl):
             "i.claim_generation AS invocation_generation,r.reason AS resolution,"
             "d.claim_generation AS delivery_generation,d.acked,d.result_json IS NULL AS no_result,"
             f"{claim_detail} AS claim_detail,m.seq AS marker_seq,last.seq AS last_seq,last.kind AS last_kind,"
+            "EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.seq>m.seq "
+            f"AND {JOB_EXIT_EVIDENCE_SQL}) AS job_exit,"
             + invocation_process_fields("d.delivery_id")
             + ", (SELECT e.detail FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id "
             "AND e.kind='launch_reserved' AND e.seq>m.seq "
@@ -451,6 +522,7 @@ class BridgeLedger(BridgeControl):
             "ORDER BY e.seq DESC LIMIT 1) AS launch_detail, "
             "(SELECT e.kind FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id "
             "AND e.kind IN ('orphan_timeout_requested','orphan_timeout_signalled') AND e.seq>m.seq "
+            "AND json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no')=i.invocation_no "
             "ORDER BY e.seq DESC LIMIT 1) AS orphan_timeout "
             "FROM bridge_claims c "
             + claim_join
@@ -462,7 +534,7 @@ class BridgeLedger(BridgeControl):
             + "LEFT JOIN bridge_evidence last ON last.seq=(SELECT e.seq FROM bridge_evidence e "
             "WHERE e.delivery_id=d.delivery_id AND (e.kind IN "
             "('about_to_invoke','launch_reserved','started','prespawn_failure','control_halt','no_terminal',"
-            "'start_uncertain','processes_dead','refusal_detected') OR "
+            "'start_uncertain','processes_dead','refusal_detected','orphan_hold_overridden','cancelled_before_invoke') OR "
             "(e.kind='runtime_timeout' AND json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.orphan_deadline')=1)) "
             "ORDER BY e.seq DESC LIMIT 1) "
             f"WHERE c.workspace_generation=?{scope_filter} AND ({expiry})",
@@ -470,10 +542,14 @@ class BridgeLedger(BridgeControl):
 
     @staticmethod
     def _current_invocation(row: sqlite3.Row) -> bool:
+        resolved = row["last_kind"] in ("processes_dead", "runtime_timeout")
+        if recorded_job_name(row["launch_detail"]) is not None or recorded_job_name(row["provider_detail"]) is not None:
+            resolved = bool(row["job_exit"])
         return (row["acked"] == 0 and bool(row["no_result"]) and row["certainty"] != TERMINAL
                 and row["invocation_generation"] == row["generation"]
                 and row["resolution"] not in ("prespawn_failure", "control_halt")
-                and row["last_kind"] not in ("processes_dead", "refusal_detected", "runtime_timeout"))
+                and row["last_kind"] not in ("refusal_detected", "orphan_hold_overridden", "cancelled_before_invoke")
+                and not resolved)
 
     @classmethod
     def _activity_source(cls, row: sqlite3.Row) -> str | None:
@@ -483,7 +559,7 @@ class BridgeLedger(BridgeControl):
             return "claim"
         if (row["delivery_generation"] == row["generation"] and row["acked"] == 0
                 and row["certainty"] in (NOT_STARTED, STARTED)
-                and row["last_kind"] not in ("processes_dead", "refusal_detected", "runtime_timeout")):
+                and row["last_kind"] not in ("processes_dead", "refusal_detected", "runtime_timeout", "orphan_hold_overridden")):
             return "invocation"  # legacy lease-active delivery
         return None
 
@@ -501,6 +577,7 @@ class BridgeLedger(BridgeControl):
         for row in rows:
             source = cls._activity_source(row)
             if ((source == "invocation" and DeadlineLaunch.read(row["launch_detail"]) is None
+                 and recorded_job_name(row["provider_detail"]) is None
                  and ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD)
                     or (source == "claim" and claim_wrapper_alive(row["claim_detail"]) is False)):
                 inactive.add(tuple(row))
@@ -520,6 +597,7 @@ class BridgeLedger(BridgeControl):
         for row in rows:
             if cls._current_invocation(row):
                 if (DeadlineLaunch.read(row["launch_detail"]) is None and cls._can_reap_invocation(row, now)
+                        and recorded_job_name(row["provider_detail"]) is None
                         and ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD):
                     dead.append(row)
             elif row["expires_at"] > now and claim_wrapper_alive(row["claim_detail"]) is False:
@@ -531,49 +609,63 @@ class BridgeLedger(BridgeControl):
         return row["expires_at"] > now or row["last_kind"] in ("about_to_invoke", "launch_reserved", "started")
 
     @classmethod
+    def reserved_job(cls, row: sqlite3.Row) -> DeadlineLaunch | None:
+        launch = DeadlineLaunch.read(row["launch_detail"])
+        return launch if launch is not None and launch.job is not None and cls._current_invocation(row) else None
+
+    @classmethod
     def orphan_deadlines(cls, rows: Iterable[sqlite3.Row]) -> list[tuple[sqlite3.Row, DeadlineLaunch]]:
         deadlines: list[tuple[sqlite3.Row, DeadlineLaunch]] = []
         for row in rows:
             if cls._current_invocation(row) and (launch := DeadlineLaunch.read(row["launch_detail"])) is not None:
-                if claim_wrapper_alive(row["caller_detail"], reused_is_gone=True) is False:
+                if launch.wrapper_alive(row["caller_detail"]) is False:
                     deadlines.append((row, launch))
         return deadlines
 
     @classmethod
     def sweep_deadlines(cls, conn: sqlite3.Connection, workspace_generation: str, now: float,
-                        deadlines: Iterable[tuple[sqlite3.Row, DeadlineLaunch]]) -> tuple[int, bool]:
+                        deadlines: Iterable[tuple[sqlite3.Row, DeadlineLaunch]], witnesses: DeadlineWitnesses,
+                        *, signal: bool = True, observe_only: bool = False) -> tuple[int, set[tuple[Any, ...]]]:
         released = 0
-        pending = False
+        pending: set[tuple[Any, ...]] = set()
         for candidate, launch in deadlines:
             row = cls.claim_activity(conn, workspace_generation, now, include_expired=True,
                                      scope=(candidate["stream_id"], candidate["peer_id"])).fetchone()
             if (row is None or tuple(row) != tuple(candidate)
-                    or claim_wrapper_alive(row["caller_detail"], reused_is_gone=True) is not False):
+                    or launch.wrapper_alive(row["caller_detail"]) is not False):
                 continue
             stream, peer, delivery, invocation = (row[key] for key in ("stream_id", "peer_id", "delivery_id", "invocation_no"))
-            try:
-                with launch.tree() as tree:
-                    if tree is not None and tree.active():
-                        if time.monotonic() < launch.deadline:
-                            continue
-                        pending = True
-                        if row["orphan_timeout"] is None:
-                            # Commit the deadline decision before a subsequent pass can affect the tree.
-                            cls._evidence(conn, stream, peer, "orphan_timeout_requested", delivery, row["certainty"],
-                                          invocation_no=invocation, observed_at_s=now)
-                        elif tree.terminate() and row["orphan_timeout"] != "orphan_timeout_signalled":
-                            cls._evidence(conn, stream, peer, "orphan_timeout_signalled", delivery, row["certainty"],
-                                          invocation_no=invocation, observed_at_s=now)
-                        continue
-            except (OSError, ValueError):
-                continue  # missing or unverifiable identity must never authorize a kill or release
+            fence = reservation_fence(row)
+            tree = witnesses.tree(fence, launch)
+            verdict = launch.verdict(tree)
+            if verdict == "unknown":
+                continue
+            if verdict == "active":
+                if tree is None or time.monotonic() < launch.deadline:
+                    continue
+                pending.add(fence)
+                if observe_only:
+                    continue
+                if row["orphan_timeout"] is None:
+                    cls._evidence(conn, stream, peer, "orphan_timeout_requested", delivery, row["certainty"],
+                                  invocation_no=invocation, observed_at_s=now)
+                elif signal and row["orphan_timeout"] == "orphan_timeout_requested":
+                    try:
+                        signalled = tree.terminate()
+                    except (OSError, ValueError):
+                        signalled = False
+                    if signalled:
+                        cls._evidence(conn, stream, peer, "orphan_timeout_signalled", delivery, row["certainty"],
+                                      invocation_no=invocation, observed_at_s=now)
+                continue
+            proof = {"proof": "job_active_zero"} if launch.job is not None else {}
             certainty = row["certainty"]
             if certainty == NOT_STARTED:
                 cls._promote_invocation(conn, delivery, invocation, row["generation"], now)
                 certainty = MAY_HAVE_STARTED
             if row["orphan_timeout"] is None:
                 cls._evidence(conn, stream, peer, "processes_dead", delivery, certainty, reason="processes_dead",
-                              outcome="UNCERTAIN", invocation_no=invocation, observed_at_s=now)
+                              outcome="UNCERTAIN", invocation_no=invocation, observed_at_s=now, **proof)
             else:
                 cls._evidence(conn, stream, peer, "runtime_timeout", delivery, certainty, orphan_deadline=True,
                               timeout_kind="total", limit_seconds=launch.limit,
@@ -581,16 +673,16 @@ class BridgeLedger(BridgeControl):
                               termination_confirmed=True,
                               signal_attribution="confirmed" if row["orphan_timeout"] == "orphan_timeout_signalled" else "unknown",
                               local_invocation_finished=True, outcome="UNCERTAIN", invocation_no=invocation,
-                              observed_at_s=now)
-            cls._expire_dead_claim(conn, row, workspace_generation, now)
+                              observed_at_s=now, **proof)
+            cls.expire_dead_claim(conn, row, workspace_generation, now)
             released += 1
         return released, pending
 
     @staticmethod
-    def _expire_dead_claim(conn: sqlite3.Connection, row: sqlite3.Row, workspace_generation: str, now: float) -> None:
+    def expire_dead_claim(conn: sqlite3.Connection, row: sqlite3.Row, workspace_generation: str, now: float) -> None:
         conn.execute("UPDATE bridge_claims SET expires_at=MIN(expires_at,?) WHERE stream_id=? AND peer_id=? "
-                     "AND generation=? AND workspace_generation=?",
-                     (now, row["stream_id"], row["peer_id"], row["generation"], workspace_generation))
+                     "AND generation=? AND workspace_generation=? AND owner_id=?",
+                     (now, row["stream_id"], row["peer_id"], row["generation"], workspace_generation, row["owner_id"]))
 
     @classmethod
     def release_dead_asks(cls, conn: sqlite3.Connection, workspace_generation: str, now: float,
@@ -615,7 +707,7 @@ class BridgeLedger(BridgeControl):
                               invocation_no=row["invocation_no"])
             elif row["expires_at"] <= now:
                 continue
-            cls._expire_dead_claim(conn, row, workspace_generation, now)
+            cls.expire_dead_claim(conn, row, workspace_generation, now)
             count += 1
         return count
 

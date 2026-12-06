@@ -66,16 +66,37 @@ def ask_alive(host: object, ns: object, pid: object, created: object, *, this_ho
 
 PROCESSES_DEAD = "gone, processes dead"
 ORPHAN_RUNNING = "orphan running"
+TreeVerdict = Literal["active", "empty", "unknown"]
 
 
-def claim_wrapper_alive(caller_detail: object, *, reused_is_gone: bool = False) -> bool | None:
+def tree_verdict(active: Callable[[], bool] | None) -> TreeVerdict:
+    if active is not None:
+        try:
+            return "active" if active() else "empty"
+        except (OSError, ValueError):
+            pass
+    return "unknown"
+
+
+def recorded_job_name(detail: object) -> str | None:
+    try:
+        name = _detail(detail).get("provider_job")
+    except ValueError:
+        return None
+    return name if isinstance(name, str) else None
+
+
+def claim_wrapper_alive(caller_detail: object, *, reused_is_gone: bool = False,
+                        require_creation: bool = False) -> bool | None:
     """Before invocation only the process holding the claim can dispatch."""
     try:
         detail = _detail(caller_detail)
         pid = _pid(detail.get("ask_pid"))
-        if detail.get("v") == 1 and pid is not None and _local(detail.get("host"), detail.get("ns"), None, None):
-            return _identity_alive(pid, _number(detail.get("ask_created")), _linux_identity(detail.get("ask_identity")),
-                                   process_tree.process_created, reused_is_gone=reused_is_gone)
+        created = _number(detail.get("ask_created"))
+        if (detail.get("v") == 1 and pid is not None and (not require_creation or created is not None)
+                and _local(detail.get("host"), detail.get("ns"), None, None)):
+            stable = None if require_creation else _linux_identity(detail.get("ask_identity"))
+            return _identity_alive(pid, created, stable, process_tree.process_created, reused_is_gone=reused_is_gone)
     except Exception:
         pass
     return None
@@ -90,24 +111,30 @@ def ask_process_state(caller_detail: object, provider_detail: object, *, this_ho
         if detail.get("v") != 1 or not _local(detail.get("host"), detail.get("ns"), this_host, this_ns):
             return None
         wrapper = _pid(detail.get("ask_pid"))
-        parent = _pid(detail.get("caller_pid", wrapper)) if require_parent_exit else wrapper
-        if wrapper is None or parent is None:
+        if wrapper is None:
             return None
         probe = process_info or process_tree.process_created
         wrapper_created = _number(detail.get("ask_created"))
-        wrapper_alive = _identity_alive(wrapper, wrapper_created, _linux_identity(detail.get("ask_identity")), probe)
-        parent_alive = (wrapper_alive if parent == wrapper else
-                        _identity_alive(parent, _number(detail.get("caller_created")),
-                                        _linux_identity(detail.get("caller_identity")), probe))
         started = _detail(provider_detail)
         if (job_name := started.get("provider_job")) is not None and isinstance(job_name, str):
+            if wrapper_created is None:
+                return None
+            wrapper_alive = _identity_alive(wrapper, wrapper_created, None, probe, reused_is_gone=True)
             if wrapper_alive is not False:
                 return "alive" if wrapper_alive is True else None
             job = open_ask_job(job_name)
             if job is None:
-                return PROCESSES_DEAD
+                return None
             with closing(job):
-                return ORPHAN_RUNNING if job.active() else PROCESSES_DEAD
+                verdict = tree_verdict(job.active)
+            return ORPHAN_RUNNING if verdict == "active" else PROCESSES_DEAD if verdict == "empty" else None
+        parent = _pid(detail.get("caller_pid", wrapper)) if require_parent_exit else wrapper
+        if parent is None:
+            return None
+        wrapper_alive = _identity_alive(wrapper, wrapper_created, _linux_identity(detail.get("ask_identity")), probe)
+        parent_alive = (wrapper_alive if parent == wrapper else
+                        _identity_alive(parent, _number(detail.get("caller_created")),
+                                        _linux_identity(detail.get("caller_identity")), probe))
         if wrapper_alive is True or parent_alive is True:
             return "alive"
         if wrapper_alive is not False or parent_alive is not False:

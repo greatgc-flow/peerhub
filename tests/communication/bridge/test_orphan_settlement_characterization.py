@@ -1,7 +1,8 @@
 """Batch 0 golden traces for the public reaper at 269ef612."""
 
 import sqlite3
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
+from json import loads
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -61,8 +62,15 @@ class OrphanTape:
 
     def evidence(self) -> list[tuple[object, ...]]:
         return [tuple(row) for row in self.conn.execute(
-            "SELECT seq,delivery_id,stream_id,peer_id,kind,certainty,detail FROM bridge_evidence WHERE seq>2 ORDER BY seq"
+            "SELECT seq,delivery_id,stream_id,peer_id,kind,certainty,detail FROM bridge_evidence "
+            "WHERE seq>2 AND kind!='launch_reserved' ORDER BY seq"
         )]
+
+    def reserve_job(self, name: str = test_orphan_deadline.JOB_NAME) -> None:
+        with self.conn:
+            self.conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                              "SELECT delivery_id,stream_id,peer_id,kind,certainty,json_set(detail,'$.provider_job',?) "
+                              "FROM bridge_evidence WHERE kind='launch_reserved' ORDER BY seq DESC LIMIT 1", (name,))
 
 
 @pytest.fixture
@@ -73,6 +81,7 @@ def orphan_tape(ledger: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch):
     db = Path("orphan-tape.db").resolve()
     generation = db.parent / "workspace.generation"
     with closing(connect(uri, uri=True)) as keeper:
+        keeper.row_factory = sqlite3.Row
         ledger.backup(keeper)
         keeper.executescript(migrations._BASELINE)  # pyright: ignore[reportPrivateUsage]
         for statement in (bridge_registry.POINTER_DDL, *delivery_projections.DDL):
@@ -92,7 +101,8 @@ def orphan_tape(ledger: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(Path, "read_text", lambda path, **kwargs: "workspace" if path == generation else read_text(path, **kwargs))
 
         def open_db(database: str, **kwargs: object) -> sqlite3.Connection:
-            if database in (str(db), db.as_uri() + "?mode=rw", db.as_uri() + "?mode=ro"):
+            database = str(database)
+            if database in (str(db), db.as_uri() + "?mode=rw") or database.startswith(db.as_uri() + "?mode=ro"):
                 writer = database.endswith("?mode=rw")
                 kwargs["uri"] = True
                 conn = connect(uri, **kwargs)
@@ -171,6 +181,7 @@ def test_settlement_replay(orphan_tape: OrphanTape):
 
 
 def missing_job_takeover(tape: OrphanTape, monkeypatch: pytest.MonkeyPatch) -> tuple[int, bool]:
+    tape.reserve_job()
     with tape.conn:
         tape.conn.execute("UPDATE bridge_claims SET expires_at=90")
         tape.conn.execute("DELETE FROM expiry_log")
@@ -186,17 +197,103 @@ def missing_job_takeover(tape: OrphanTape, monkeypatch: pytest.MonkeyPatch) -> t
 
 def test_missing_job_baseline(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
     tape = orphan_tape
-    assert missing_job_takeover(tape, monkeypatch) == (1, True)
-    assert tape.evidence() == [(3, "d", "s", "cx", "processes_dead", "STARTED", NATURAL)]
-    assert tape.state() == (("workspace", "s", "cx", "replacement", 2, 160), ("d", 1, 1), ("STARTED", 0, None), (0, 1), 1)
+    assert missing_job_takeover(tape, monkeypatch) == (0, False)
+    assert tape.evidence() == []
+    assert tape.state() == (("workspace", "s", "cx", "owner", 1, 90), ("d", 1, 1), ("STARTED", 0, None), (0, 1), 0)
     assert tape.passes == [["BEGIN IMMEDIATE", "COMMIT"]]
     tape.tree.terminate.assert_not_called()
 
 
 def test_missing_job_leaves_no_durable_hold(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
-    """Pin today's false release. B07 flips this test to require a durable hold."""
+    """An unobservable reserved job keeps the original fence beyond TTL."""
     tape = orphan_tape
     result = missing_job_takeover(tape, monkeypatch)
     if tape.state()[3] != (0, 1):
         pytest.fail("takeover changed the offset")
-    assert result == (1, True)
+    assert result == (0, False)
+
+
+def test_unreserved_expired_claim_allows_takeover(orphan_tape: OrphanTape):
+    with orphan_tape.conn:
+        orphan_tape.conn.execute("UPDATE bridge_claims SET expires_at=90")
+    claims = ClaimStore(Path("orphan-tape.db").resolve(), lambda: "workspace", clock=lambda: 100)
+    assert claims.acquire("cx", "s", "replacement", 60).generation == 2
+
+
+def test_sweeper_signal_then_zero_same_handle_settles(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
+    tape = orphan_tape
+    tape.reserve_job()
+    opened: list[str] = []
+
+    @contextmanager
+    def tree(launch: bridge_ledger.DeadlineLaunch):
+        assert launch.job == test_orphan_deadline.JOB_NAME
+        opened.append("open")
+        try:
+            yield tape.tree
+        finally:
+            assert tape.evidence()[-1][4] == "runtime_timeout"
+            opened.append("close")
+
+    monkeypatch.setattr(bridge_ledger.DeadlineLaunch, "tree", tree)
+    tape.tree.active.return_value = True
+    assert reap() == 1
+    assert opened == ["open", "close"]
+    assert reap() == 0
+    tape.tree.terminate.assert_called_once_with()
+    detail = loads(str(tape.evidence()[-1][-1]))
+    assert detail["proof"] == "job_active_zero"
+    assert detail["signal_attribution"] == "confirmed"
+
+
+def test_handle_lost_after_signal(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
+    tape = orphan_tape
+    tape.reserve_job()
+    tape.tree.active.side_effect = [True, True, OSError("observation lost")]
+    tape.tree.terminate.side_effect = None
+    tape.tree.terminate.return_value = True
+    assert reap() == 0
+    monkeypatch.setattr(bridge_ledger.DeadlineLaunch, "tree", lambda _: nullcontext(None))
+    assert reap() == 0
+    assert [event[4] for event in tape.evidence()] == ["orphan_timeout_requested", "orphan_timeout_signalled"]
+    assert tape.state() == UNSETTLED
+    tape.tree.terminate.assert_called_once_with()
+
+
+def test_signal_poll_budget(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
+    tape = orphan_tape
+    tape.reserve_job()
+    now, reads = 50.0, []
+
+    def active():
+        reads.append(now)
+        return True
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        # An independent writer can take the lock while this observer waits.
+        tape.conn.execute("BEGIN IMMEDIATE")
+        tape.conn.rollback()
+        now += seconds
+
+    tape.clock.monotonic = lambda: now
+    tape.clock.sleep = sleep
+    tape.tree.active.side_effect = active
+    tape.tree.terminate.side_effect = None
+    tape.tree.terminate.return_value = True
+    monkeypatch.setattr(bridge_ledger.DeadlineLaunch, "tree", Mock(return_value=closing(tape.tree)))
+    assert reap() == 0
+    assert reads == [50.0, 50.0, *(50.0 + quarter / 4 for quarter in range(21))]
+    assert tape.state() == UNSETTLED
+    tape.tree.terminate.assert_called_once_with()
+    tape.tree.close.assert_called_once_with()
+
+
+def test_same_owner_cannot_reacquire_reserved_job(orphan_tape: OrphanTape):
+    orphan_tape.reserve_job()
+    with orphan_tape.conn:
+        orphan_tape.conn.execute("UPDATE bridge_claims SET expires_at=90")
+    claims = ClaimStore(Path("orphan-tape.db").resolve(), lambda: "workspace", clock=lambda: 100)
+    with pytest.raises(ClaimHeldError):
+        claims.acquire("cx", "s", "owner", 60)
+    assert orphan_tape.state()[0] == ("workspace", "s", "cx", "owner", 1, 90)

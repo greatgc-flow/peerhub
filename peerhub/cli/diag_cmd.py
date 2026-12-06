@@ -453,7 +453,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.action == "health":  # pure reader as well: never CoreStore (no create, no migration of a missing/old --db)
         if not Path(args.db).is_file():
             report_missing_store(args.db, selected=is_explicit, source=db_source)
-            result: dict[str, object] = {"status": "UNAVAILABLE", "stream_id": args.stream_id, "error": f"database not found: {args.db}"}
+            result: dict[str, object] = {"status": "UNAVAILABLE", "stream_id": args.stream_id, "error": f"database not found: {args.db}",
+                                         "job_unobservable_holds": None}
             if args.json:
                 emit(result, True)
             return 5
@@ -487,6 +488,12 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if args.obs_db is not None and result["observations"]["status"] != "OK" and result.get("status") == "OK":
             result["status"] = "PARTIAL"
         result["schema_version"] = "2.0"
+        if args.json:
+            from peerhub.extensions.bridge_recovery import job_unobservable_holds
+
+            result["job_unobservable_holds"] = (
+                job_unobservable_holds(Path(args.db), args.stream_id, args.health_peer)
+                if result.get("status") not in ("ERROR", "UNAVAILABLE") else None)
         emit(result, True) if args.json else print(_format_health_text(
             result, db=args.db, db_source=getattr(args, "db_source", "unknown"), obs_db=args.obs_db))
         if str(result.get("error", "")).startswith("SchemaVersionError"):
