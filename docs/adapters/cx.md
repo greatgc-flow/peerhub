@@ -18,7 +18,8 @@ Create invocations are equivalent to:
 codex.cmd -c check_for_update_on_startup=false -c analytics.enabled=false exec --skip-git-repo-check -s read-only [-m MODEL] [-c model_reasoning_effort=EFFORT] --disable apps --disable plugins --disable browser_use --disable computer_use --disable image_generation --disable tool_suggest --json -
 ```
 
-See [effective model profile settings](../config-hierarchy.md#model-profiles) and the
+See [effective model profile settings](../config-hierarchy.md#model-profiles), the
+[refresh manifest](../model-profiles/model-profiles.json), and the
 [model profile refresh recipe](../model-profiles/README.md#refresh-from-installed-clis).
 `python -m tools.model_ping` proves the answering model and effort (session log). Each profile has an evidence card: `peerhub explain cx.<profile>`. See [Compatibility](../commands.md#compatibility) for the deprecated Codex profile alias.
 
@@ -29,7 +30,7 @@ Plans may omit a window (see lesson `plan-windows`).
 
 See [packaged bindings](../model-profiles/README.md#packaged-bindings) for the `cx.effort` and
 `cx.deepthink` defaults. Use `--effort xhigh` after a verified miss at high.
-The [stage 2 pilot](../benchmarks/effort-review-2026-12-02/README.md#stage-2-pilot) measured the same recall at medium, high and xhigh.
+The [stage 2 pilot for `gpt-6.2-sol`](../benchmarks/effort-review-2026-12-02/README.md#stage-2-pilot) measured the same recall at medium, high and xhigh.
 
 ## Verify and troubleshoot
 

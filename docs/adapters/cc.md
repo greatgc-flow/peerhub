@@ -29,7 +29,8 @@ Workspace facts (R-adapter-boundary): `workspace_access` = `write`, `read_only_i
 ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch` counts it as a writer unless the task sets
 `"overlap": "read"` ([batch](../batch.md)).
 
-See [effective model profile settings](../config-hierarchy.md#model-profiles) and the
+See [effective model profile settings](../config-hierarchy.md#model-profiles), the
+[refresh manifest](../model-profiles/model-profiles.json), and the
 [model profile refresh recipe](../model-profiles/README.md#refresh-from-installed-clis).
 `python -m tools.model_ping` proves the answering model (stream `modelUsage`), not the effort. Each profile has an evidence card: `peerhub explain cc.<profile>`.
 

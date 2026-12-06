@@ -18,7 +18,7 @@ PeerHub applies its launch switches to fresh and resumed asks. The permissions r
 each CLI. [What PeerHub passes](../permissions.md#what-peerhub-passes)
 
 The packaged model defaults record models, efforts, and observed CLI versions.
-The [refresh recipe](../model-profiles/README.md#refresh-from-installed-clis) describes how to update them.
+The [refresh recipe](../model-profiles/README.md#refresh-from-installed-clis) describes how to update them using the [refresh manifest](../model-profiles/model-profiles.json).
 
 See [ask](../commands.md#ask) for Stream and session selection and [the retained session contract](../implementation/RETAINED_SESSIONS.md) for exact selection and replay rules.
 

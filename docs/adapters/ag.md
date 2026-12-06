@@ -20,7 +20,8 @@ agy.exe --input-format stream-json --output-format stream-json --disable-slash-c
 agy.exe -p <prompt> --output-format json --disable-slash-commands [--model MODEL] [--effort EFFORT] --mode plan|accept-edits
 ```
 
-See [effective model profile settings](../config-hierarchy.md#model-profiles) and the
+See [effective model profile settings](../config-hierarchy.md#model-profiles), the
+[refresh manifest](../model-profiles/model-profiles.json), and the
 [model profile refresh recipe](../model-profiles/README.md#refresh-from-installed-clis).
 `python -m tools.model_ping` checks the model selection in the per-run `--log-file`, an `agy.log` in its temporary
 workspace. It accepts the bare `selected model` line and the `Resolving model` record from `model_resolver.go`.
