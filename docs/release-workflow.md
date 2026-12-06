@@ -30,6 +30,14 @@ the fragments into the new version section in lexical filename order, and
 deletes the folded files. Fragments merged while that PR is open go into the
 next cut. The release-notes tests use the package version to select the section.
 
+## Release cross-check
+
+Dispatch one writable effort lane per SAFETY fix and attach the original review
+to each lane's instruction. After each correction, send the original review and
+the corrected change for independent recheck. The writable lane makes the
+correction and the lead does not edit source. Resolve all SAFETY findings before
+continuing the release.
+
 ## Diagnose CI evidence
 
 Use the release SHA and the run ID and attempt shown by the flow to inspect

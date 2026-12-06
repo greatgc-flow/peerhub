@@ -59,6 +59,45 @@ query($owner: String!, $name: String!, $endCursor: String) {
 }
 """
 
+_PYRIGHT_SUMMARY = re.compile(r"([0-9]+) errors?, [0-9]+ warnings?, [0-9]+ informations?")
+_PYTEST_COUNT = r"[0-9]+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?)"
+_PYTEST_SUMMARY = re.compile(
+    rf"({_PYTEST_COUNT}(?:, {_PYTEST_COUNT})*) in [0-9]+(?:\.[0-9]+)?s(?: \([0-9]+:[0-9]+:[0-9]+\))?"
+)
+
+
+def parse_tool_summary(tool: str, rc: int, text: str) -> Literal["passed", "failed", "unknown"]:
+    """Classify captured output from an offline check using its final count lines."""
+    if rc != 0:
+        return "failed"
+    if tool not in {"pytest", "pyright"}:
+        return "unknown"
+
+    pattern = _PYRIGHT_SUMMARY if tool == "pyright" else _PYTEST_SUMMARY
+    summaries: list[str] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if tool == "pytest" and line.startswith("=") and line.endswith("="):
+            line = line.strip("=").strip()
+        if match := pattern.fullmatch(line):
+            summaries.append(match[1])
+    if len(summaries) != 1:
+        return "unknown"
+
+    if tool == "pyright":
+        return "failed" if summaries[0].strip("0") else "passed"
+
+    counts: dict[str, bool] = {}
+    for item in summaries[0].split(", "):
+        number, label = item.split()
+        label = {"error": "errors", "warning": "warnings"}.get(label, label)
+        if label in counts:
+            return "unknown"
+        counts[label] = bool(number.strip("0"))
+    if counts.get("failed") or counts.get("errors"):
+        return "failed"
+    return "passed" if counts.get("passed") else "unknown"
+
 
 def retry_is_safe(jobs: dict[str, str], *, required: set[str] = REQUIRED_JOBS) -> bool:
     """Recognize the matrix cancellation eligible for a failed-only rerun."""
