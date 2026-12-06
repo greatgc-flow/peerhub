@@ -776,6 +776,14 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, change):
             flow.publish(state, authorized=True)
 
 
+def test_candidate_report_requires_topology(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    monkeypatch.setattr(release_flow.release_ci, "verify_candidate_reports", lambda *args, **kwargs: {})
+    with pytest.raises(TypeError, match="topology"):
+        flow.check_report_provenance([], RUN_ID, {})
+
+
 def test_candidate_report_binds_effective_merge_attempt(tmp_path):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head = SHA
@@ -789,9 +797,10 @@ def test_candidate_report_binds_effective_merge_attempt(tmp_path):
     add_required_release_cases(suite)
     ET.ElementTree(suite).write(report, encoding="utf-8")
     lane = "candidate-merge (windows-latest, 3.14)"
-    flow.check_report_provenance([report], RUN_ID, {lane: 1})
+    topology = release_flow.release_ci.CandidateTopology({}, {"windows-latest-py3.14": lane})
+    flow.check_report_provenance([report], RUN_ID, {lane: 1}, topology=topology)
     with pytest.raises(release_flow.FlowError, match="effective run, attempt or cell"):
-        flow.check_report_provenance([report], RUN_ID, {lane: 2})
+        flow.check_report_provenance([report], RUN_ID, {lane: 2}, topology=topology)
 
 
 @pytest.mark.parametrize("status", [403, 422, None])

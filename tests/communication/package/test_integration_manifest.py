@@ -243,6 +243,24 @@ def test_golden_success(monkeypatch, capsysbinary):
     assert err.splitlines()[-1] == b"DONE"
 
 
+@pytest.mark.parametrize(("error_type", "rc", "reason"), [
+    (RuntimeError, 1, "delivery_failed"),
+    (ValueError, 2, "invalid_arguments"),
+], ids=["generic", "value-error"])
+def test_ask_exception_marks_terminal_once(monkeypatch, capsys, error_type, rc, reason):
+    monkeypatch.setenv("PEERHUB_TERMINAL_MARKER", "1")
+
+    def fail(args, parser):
+        assert args.subcommand == "ask"
+        raise error_type("fixture failure")
+
+    monkeypatch.setattr(app, "_dispatch_command", fail)
+    assert app.main(["--db", __file__, "ask", "worker", "fixture"]) == rc
+    out, err = capsys.readouterr()
+    assert "STOP:" not in out
+    assert [line for line in err.splitlines() if line.startswith("STOP:")] == [f"STOP: {reason}"]
+
+
 def test_receipt_names_pre_store_failure(missing_store, capsysbinary):
     assert app.main(["ask", "worker", "fixture", "--receipt-only"]) == 5
     out, err = capsysbinary.readouterr()

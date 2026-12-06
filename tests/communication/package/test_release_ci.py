@@ -413,31 +413,18 @@ def test_hosted_rejects_wrong_ancestry_or_controls(release_repo: Path):
     assert release_ci.protected_equal(release_repo, base, good_head) is False
 
 
+def test_selection_rejects_raw_plan(actions_api):
+    actions_api[RUNS] = []
+    with pytest.raises(TypeError, match="plan"):
+        release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=PLAN)
+
+
 def test_selection_requires_effective_jobs(actions_api):
-    plan = {
-        "schema_version": 1,
-        "cells": [
-            {
-                "os": "windows-latest",
-                "python": "3.14",
-                "shards": ["shard (windows-latest, 3.14, 1)", "shard (windows-latest, 3.14, 2)"],
-                "serial": ["serial (windows-latest, 3.14)"],
-                "merge": "merge (windows-latest, 3.14)",
-            },
-            {
-                "os": "windows-latest",
-                "python": "3.15",
-                "shards": ["shard (windows-latest, 3.15, 1)"],
-                "serial": ["serial (windows-latest, 3.15)"],
-                "merge": "merge (windows-latest, 3.15)",
-            },
-        ],
-        "inventory": "inventory-3.14",
-        "aggregate": "ci-pass",
-    }
-    required = release_ci.required_jobs(plan)
-    assert "inventory-3.14" in required
-    assert "shard (windows-latest, 3.14, 1)" in required
+    topology = release_ci.resolve_candidate_topology(candidate_root=ROOT)
+    required = release_ci.required_jobs(topology.plan)
+    shard = release_ci.shard_job_name("windows-latest", "3.14", 1)
+    assert "candidate-inventory" in required
+    assert shard in required
 
     # Candidate-reuse run must never be selected as a candidate, even if ci-pass succeeded.
     reuse_run = run(id=99, event="push", head_branch="main")
@@ -447,7 +434,7 @@ def test_selection_requires_effective_jobs(actions_api):
         job("candidate-reuse", run_id=99),
         job("ci-pass", run_id=99),
     ]
-    assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan, version="0.30.5") is None
+    assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, topology=topology, version="0.30.5") is None
 
     # Stale attempt: attempt 1 succeeded, attempt 2 failed a required shard -> rejected.
     cand_run = run(id=100, run_attempt=2, event="push", head_branch="main")
@@ -456,17 +443,17 @@ def test_selection_requires_effective_jobs(actions_api):
         job(name, run_id=100) for name in sorted(required)
     ]
     actions_api[f"repos/{REPO}/actions/runs/100/attempts/2/jobs"] = [
-        job("shard (windows-latest, 3.14, 1)", run_id=100, conclusion="failure"),
+        job(shard, run_id=100, conclusion="failure"),
         job("ci-pass", run_id=100, conclusion="failure"),
     ]
-    assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan, version="0.30.5") is None
+    assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, topology=topology, version="0.30.5") is None
 
     # Effective attempt 2 succeeds -> selected!
     actions_api[f"repos/{REPO}/actions/runs/100/attempts/2/jobs"] = [
-        job("shard (windows-latest, 3.14, 1)", run_id=100, conclusion="success"),
+        job(shard, run_id=100, conclusion="success"),
         job("ci-pass", run_id=100, conclusion="success"),
     ]
-    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan, version="0.30.5")
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, topology=topology, version="0.30.5")
     assert selected is not None
     assert selected["run_id"] == 100
     assert selected["attempt"] == 2

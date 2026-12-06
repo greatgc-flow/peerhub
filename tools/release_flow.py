@@ -1002,7 +1002,7 @@ class ReleaseFlow:
         try:
             self.post_json("git/refs", {"ref": ref, "sha": self.head})
         except FlowError as exc:
-            if not str(exc).endswith("(HTTP 422)"):
+            if not re.search(r"\(HTTP 422\)(?:\n|$)", str(exc)):
                 raise
             try:
                 existing = self.api(f"git/ref/heads/{branch}")
@@ -1011,6 +1011,7 @@ class ReleaseFlow:
             target = existing.get("object") if isinstance(existing, dict) else None
             sha = target.get("sha") if isinstance(target, dict) else None
             if (not isinstance(existing, dict) or existing.get("ref") != ref
+                    or not isinstance(target, dict) or target.get("type") != "commit"
                     or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
                     or sha.lower() != self.head.lower()):
                 raise FlowError(f"Candidate ref {ref} identity mismatch for {self.head}")
@@ -1313,19 +1314,12 @@ class ReleaseFlow:
 
     def check_report_provenance(
         self, reports: list[Path], run_id: int, attempts: dict[str, int], *, tested: str | None = None,
-        topology: release_ci.CandidateTopology | None = None, expected_reports: dict[str, str] | None = None,
+        topology: release_ci.CandidateTopology, expected_reports: dict[str, str] | None = None,
     ) -> dict[str, str]:
-        if topology is None:
-            # Standalone cell checks take the conventional job names. Both release routes pass the protected mapping.
-            cells = [path.stem.removeprefix("g2-rc-matrix-") for path in reports]
-            merge_cells = {cell: f"candidate-merge ({cell.rpartition('-py')[0]}, {cell.rpartition('-py')[2]})"
-                           for cell in cells}
-        else:
-            merge_cells = topology.merge_cells
         try:
             return release_ci.verify_candidate_reports(
                 reports, tested=tested or self.head, run_id=run_id, job_attempts=attempts,
-                required_cases=self.root / release_ci.REQUIRED_CASES_REL, merge_cells=merge_cells,
+                required_cases=self.root / release_ci.REQUIRED_CASES_REL, merge_cells=topology.merge_cells,
                 expected_reports=expected_reports,
             )
         except release_ci.CandidateVerificationError as exc:

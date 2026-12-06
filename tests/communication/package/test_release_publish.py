@@ -905,12 +905,13 @@ def test_local_candidate_binds_every_suite_to_the_effective_merge(monkeypatch, f
     monkeypatch.setattr(Path, "is_file", lambda self: self == path or is_file(self))
     monkeypatch.setattr(Path, "read_bytes", lambda self: ET.tostring(report) if self == path else read_bytes(self))
 
-    flow.check_report_provenance([path], run_id, {lane: 1}, tested=tested)
+    topology = release_ci.CandidateTopology({}, {cell: lane})
+    flow.check_report_provenance([path], run_id, {lane: 1}, tested=tested, topology=topology)
     with pytest.raises(release_flow.FlowError, match="missing effective candidate merge"):
-        flow.check_report_provenance([path], run_id, {}, tested=tested)
+        flow.check_report_provenance([path], run_id, {}, tested=tested, topology=topology)
     second.find(f"properties/property[@name='shard.{field}']").set("value", wrong)
     with pytest.raises(release_flow.FlowError, match=rf"shard\.{field}"):
-        flow.check_report_provenance([path], run_id, {lane: 1}, tested=tested)
+        flow.check_report_provenance([path], run_id, {lane: 1}, tested=tested, topology=topology)
 
 
 @pytest.mark.parametrize("omit_case", [None, "xfail"])

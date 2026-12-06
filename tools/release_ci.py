@@ -637,15 +637,15 @@ def find_reusable_candidate(
     head: str,
     *,
     root: Path,
-    plan: dict[str, Any] | Path | None = None,
+    topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
 ) -> CandidateRef | None:
     if not is_commit_sha(head):
         raise ValueError("The candidate commit must be a full Git SHA")
-    if not isinstance(plan, dict):
-        plan = resolve_candidate_topology(candidate_root=root, plan=plan).plan
-    required = required_jobs(plan)
+    if topology is None:
+        topology = resolve_candidate_topology(candidate_root=root)
+    required = required_jobs(topology.plan)
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
     for run in runs:
         if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
@@ -664,11 +664,12 @@ def find_candidate_run(
     repo: str,
     commit: str,
     *,
-    plan: dict[str, Any] | Path | None = None,
+    topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
 ) -> int:
-    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, version=version, expected_before=expected_before)
+    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), topology=topology, version=version,
+                                  expected_before=expected_before)
     if ref is not None:
         return ref["run_id"]
     raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all required shard jobs; "
@@ -1421,7 +1422,7 @@ def main() -> None:
             receipt_sha256 = str(selected["receipt_sha256"])
             source = selected["receipt"]["candidate"].get("tree_source")
         else:
-            run_id = find_candidate_run(args.repo, args.commit, plan=topology.plan, version=args.version,
+            run_id = find_candidate_run(args.repo, args.commit, topology=topology, version=args.version,
                                         expected_before=args.expected_before)
             receipt_sha256 = None
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:

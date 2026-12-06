@@ -1,0 +1,1 @@
+- Require explicit candidate report topology and resolve shard plans before selecting reusable release CI (#703).
