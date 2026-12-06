@@ -18,7 +18,7 @@ from peerhub.extensions.adapters.registry import SPECS, resolve_binary
 from tests.communication.live.ask_support import ASK_TIMEOUT, ask_args, assert_measured_response, running_session
 from tests.communication.live.live_support import ROOT
 
-pytestmark = [pytest.mark.canary, pytest.mark.provider, pytest.mark.timeout(600)]
+pytestmark = [pytest.mark.canary, pytest.mark.provider, pytest.mark.real_home, pytest.mark.timeout(600)]
 PEERS = [pytest.param(peer, marks=getattr(pytest.mark, peer)) for peer in ("cc", "cx", "ag")]
 
 

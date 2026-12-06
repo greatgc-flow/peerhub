@@ -68,6 +68,7 @@ def test_ag_without_writable_runs_in_plan_mode(tmp_path):
 
 
 @pytest.mark.canary
+@pytest.mark.real_home
 @pytest.mark.parametrize("peer", ["cc", "ag"])
 def test_read_only_live_canary_sentinel(peer):
     """Opt-in live canary verifying whether fresh and resumed read-only asks prevent file writes.

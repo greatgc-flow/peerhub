@@ -1,6 +1,7 @@
 """Default tests are hermetic; live provider access requires an explicit marker."""
 import itertools
 import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Mapping
@@ -9,6 +10,10 @@ import pytest
 from xdist import is_xdist_worker
 
 from peerhub.core import load_limits
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_home: use the native provider's home during an opt-in local live test")
 
 
 def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
@@ -32,7 +37,7 @@ def _quiet_machine_resources(request: pytest.FixtureRequest, monkeypatch: pytest
 
 
 @pytest.fixture(autouse=True)
-def _isolate_probe_cache(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+def _isolate_probe_cache(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each test its own cache directory on first access."""
     from peerhub.extensions.adapters import common
 
@@ -42,7 +47,8 @@ def _isolate_probe_cache(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
     def isolated_cache_path(namespace: str, identity: common.CommandIdentity, env: Mapping[str, str]) -> Path:
         nonlocal root
         if root is None:
-            root = tmp_path_factory.mktemp("provider-probes")
+            factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
+            root = factory.mktemp("provider-probes")
         return cache_path(namespace, identity, {**env, "PEERHUB_CONFIG_HOME": str(root)})
 
     monkeypatch.setattr(common, "probe_cache_path", isolated_cache_path)
@@ -75,24 +81,51 @@ _CONFIG_HOMES = itertools.count()
 
 
 @pytest.fixture(autouse=True)
-def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
-                         tmp_path_factory: pytest.TempPathFactory) -> None:
-    """No test reads the owner's real config home (models.toml, launch-option probe results).
-    The path is not created; a test that writes there creates it under its own temporary base."""
-    if any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
+def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests that write to their home must declare a real pytest temporary fixture."""
+    real_home = (
+        request.node.get_closest_marker("real_home") is not None
+        and os.environ.get("PEERHUB_LIVE") == "1"
+        and not os.environ.get("CI")
+    )
+    if real_home and any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
         return
-    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path_factory.getbasetemp() / f"config-home-{next(_CONFIG_HOMES)}"))
+    if any(name in request.fixturenames for name in ("tmp_path", "tmp_path_factory", "tmpdir_factory")):
+        factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
+        home = factory.getbasetemp() / f"config-home-{next(_CONFIG_HOMES)}"
+    else:
+        root = Path(tempfile.gettempdir())
+        while True:
+            home = root / f"peerhub-absent-{os.getpid()}-{next(_CONFIG_HOMES)}"
+            try:
+                os.lstat(home)
+            except FileNotFoundError:
+                break
+
+        def check_home_absent() -> None:
+            try:
+                os.lstat(home)
+            except FileNotFoundError:
+                return
+            pytest.fail(f"Test created {home}; declare a temporary fixture")
+
+        request.addfinalizer(check_home_absent)
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(home))
+    if not real_home:
+        for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+            monkeypatch.setenv(name, str(home))
 
 
 @pytest.fixture(autouse=True)
-def _isolate_lead_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+def _isolate_lead_dirs(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """No test reads a real Claude config folder: the lead reader sees one empty temporary folder (#376 test 18).
     The folder is made on first use, so tests that never read leads create no temporary folder."""
     made: list[str] = []
 
     def empty_lead_dirs(env: object) -> list[str]:
         if not made:
-            made.append(str(tmp_path_factory.mktemp("lead-dirs")))
+            factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
+            made.append(str(factory.mktemp("lead-dirs")))
         return list(made)
 
     monkeypatch.setattr("peerhub.extensions.lead_sessions.lead_dirs", empty_lead_dirs)

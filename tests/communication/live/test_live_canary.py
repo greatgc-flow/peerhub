@@ -33,23 +33,27 @@ def _canary_oracle(kind: str) -> None:
 
 
 @pytest.mark.cc
+@pytest.mark.real_home
 @pytest.mark.catalog_id("LIVE-CC-001")
 def test_live_cc_001_claude_discovery_and_minimal_canary():
     _canary_oracle("cc")
 
 
 @pytest.mark.cx
+@pytest.mark.real_home
 @pytest.mark.catalog_id("LIVE-CX-001")
 def test_live_cx_001_codex_discovery_and_minimal_canary():
     _canary_oracle("cx")
 
 
 @pytest.mark.ag
+@pytest.mark.real_home
 @pytest.mark.catalog_id("LIVE-AG-001")
 def test_live_ag_001_agy_discovery_and_minimal_canary():
     _canary_oracle("ag")
 
 
+@pytest.mark.real_home
 @pytest.mark.catalog_id("LIVE-004")
 def test_live_004_capability_mismatch_is_reported_never_synthesized():
     checked = 0
@@ -71,6 +75,7 @@ def test_live_004_capability_mismatch_is_reported_never_synthesized():
     assert checked >= 1, "no provider available: nothing could be checked"
 
 
+@pytest.mark.real_home
 @pytest.mark.catalog_id("LIVE-005")
 def test_live_005_observed_cli_version_is_timestamped_evidence():
     seen = 0

@@ -9,6 +9,7 @@ pytestmark = pytest.mark.slow
 
 
 @pytest.mark.catalog_id("LIVE-007")
+@pytest.mark.real_home
 @pytest.mark.parametrize("provider", ["cx", "cc", "ag"])
 def test_live_007_provider_quota_live_persists_measured_evidence(tmp_path, provider):
     db = tmp_path / "core.db"
