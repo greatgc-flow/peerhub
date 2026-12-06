@@ -20,8 +20,8 @@ def test_inventory_file_equals_the_real_parser():
     committed = json.loads(inv.INVENTORY.read_text(encoding="utf-8"))
     assert committed == json.loads(inv.render(inv.derive()))
     assert [c["command"] for c in committed["commands"]] == [
-        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
-        "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "session list", "session show", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
+        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
+        "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "review summary", "session list", "session show", "show ask", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
 def test_inventory_detects_divergence_positive_control(monkeypatch):
@@ -480,6 +480,94 @@ def _abandon_effect(e):
 for _option in ("--stream", "--ask", "--apply", "--cause", "--queue", "--json"):
     EFFECT[f"monitor abandon {_option}"] = _abandon_effect
 
+def _show_effect(e, field):
+    from tests.communication.e2e.test_wait_job_views import PROMPT, RESPONSE, _seed_show
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("peerhub.extensions.caller.host_id", lambda: "fixture-host")
+        db, _ = _seed_show(patch)
+        assert e.j(db, "show", "ask", PROMPT, "--full")["response_record_id"] == RESPONSE
+        if field == "record_id":
+            assert e.j(db, "show", "ask", RESPONSE, "--full", code=1)["reason"] == "unknown_id"
+        elif field == "--full":
+            code, _, err = e.run(db, "show", "ask", PROMPT)
+            assert code == 2 and "--full" in err
+        else:
+            missing = e.tmp / "missing-show.sqlite"
+            assert e.j(missing, "show", "ask", PROMPT, "--full", code=5)["status"] == "UNAVAILABLE"
+            code, out, err = e.run(missing, "show", "ask", PROMPT, "--full")
+            assert code == 5 and not out and "store_missing" in err
+
+
+def _show_group_json(e):
+    missing = e.tmp / "missing-show.sqlite"
+    code, out, _ = e.run(missing, "show", "--json", "ask", "missing", "--full")
+    assert code == 5 and json.loads(out)["status"] == "UNAVAILABLE"
+
+
+def _review_effect(e, field):
+    from tests.communication.package.test_lead_output_contract import _review
+
+    a, b = e.tmp / "a", e.tmp / "b"
+    a.write_text(_review(95), encoding="utf-8", newline="\n")
+    b.write_text(_review(91), encoding="utf-8", newline="\n")
+    code, out, err = e.run("unused.db", "review", "summary", str(b), str(a))
+    assert code == 0 and not err
+    assert out.splitlines() == [f"{b} SCORE 91 SAFETY 0 PRE 0 EDGE 0", f"{a} SCORE 95 SAFETY 0 PRE 0 EDGE 0"]
+    if field == "group":
+        code, out, err = e.run("unused.db", "review", "--json", "summary", str(b), str(a))
+    elif field == "summary":
+        code, out, err = e.run("unused.db", "review", "summary", str(b), str(a), "--json")
+    else:
+        return
+    assert code == 0 and not err
+    assert json.loads(out) == [dict(path=str(path), score=score, safety=0, pre=0, edge=0)
+                               for path, score in [(b, 91), (a, 95)]]
+
+
+def _override_effect(e, field):
+    from peerhub.extensions import bridge_recovery
+
+    db = e.fresh()
+    (db.parent / "workspace.generation").write_bytes(b"i00-fixture-generation")
+    argv = ("monitor", "orphan-override", "--delivery", "d", "--invocation", "1")
+    seen = []
+    real_override = bridge_recovery.orphan_override
+
+    def observe(path, delivery, invocation, **options):
+        seen.append((path, delivery, invocation, options))
+        return real_override(path, delivery, invocation, **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(bridge_recovery, "orphan_override", observe)
+        if field == "--delivery":
+            argv = _swap(argv, field, "selected")
+        elif field == "--invocation":
+            argv = _swap(argv, field, "2")
+        extra = {"--apply": ("--apply",), "--expect-fence": ("--apply", "--expect-fence", "digest"),
+                 "--reason": ("--apply", "--expect-fence", "digest", "--reason", "Reviewed")}.get(field, ())
+        result = e.j(db, *argv, *extra, code=2)
+        assert result["reason"] == {"--apply": "expected_fence_required",
+                                   "--expect-fence": "override_reason_required"}.get(field, "override_fence_changed")
+        assert seen == [(db, argv[3], int(argv[5]), {
+            "apply": bool(extra), "expect_fence": "digest" if "--expect-fence" in extra else None,
+            "reason": "Reviewed" if "--reason" in extra else None,
+        })]
+        if field == "--json":
+            code, out, _ = e.run(db, *argv)
+            assert code == 2 and len(out.splitlines()) > 1 and json.loads(out) == result
+
+
+EFFECT.update({f"show ask {flag}": lambda e, flag=flag: _show_effect(e, flag)
+               for flag in ("record_id", "--full", "--json")})
+EFFECT["show --json"] = _show_group_json
+EFFECT["review summary paths"] = lambda e: _review_effect(e, "paths")
+EFFECT["review --json"] = lambda e: _review_effect(e, "group")
+EFFECT["review summary --json"] = lambda e: _review_effect(e, "summary")
+EFFECT.update({f"monitor orphan-override {flag}": lambda e, flag=flag: _override_effect(e, flag)
+               for flag in ("--delivery", "--invocation", "--apply", "--expect-fence", "--reason", "--json")})
+
+
 def test_every_published_option_has_an_effect_proof():
     assert inv.option_keys(inv.derive()) == sorted(EFFECT)  # a new option/positional/alias at any level without a behavioural proof (or a stale proof) fails here
 
@@ -515,12 +603,15 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
     code, out, err = run(capsys, "unused.db", *argv, "--help")
     assert code == 0 and out.startswith(("usage: peerhub", "usage: peerhub-m1")) and "Traceback" not in err
     for o in leaf["options"]:
-        assert o["flags"][0] in out, (leaf["command"], o)
+        label = "PROMPT_ID" if argv == ["show", "ask"] and o["dest"] == "record_id" else o["flags"][0]
+        assert label in out, (leaf["command"], o)
     if argv[0] == "diag":
         assert "example" in out.lower()  # public diag leaves carry copyable examples
-    values = {"group": "usage", "new_position": "1", "expected_revision": "1", "max_parallel": "1", "outcome": "accepted", "tier": "standard"}
+    values = {"group": "usage", "new_position": "1", "expected_revision": "1", "max_parallel": "1", "outcome": "accepted", "tier": "standard", "invocation": "1"}
     req = [x for o in leaf["options"] if o["required"] for value in [values.get(o["dest"], "x")]
            for x in ((value,) if o["positional"] else (o["flags"][0], value))]
+    if argv == ["show", "ask"]:
+        req = ["x", "--full"]  # Keep the required prompt before options in the unknown-option probe.
     if argv == ["update"]:
         req = ["--check"]  # The mode group is required, so supply a mode to exercise unknown-option handling.
     code, out, err = run(capsys, "unused.db", *argv, *req, "--definitely-unknown")

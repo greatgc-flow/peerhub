@@ -1,0 +1,9 @@
+usage: peerhub review [-h] [--json] {summary} ...
+
+positional arguments:
+  {summary}
+    summary   Summarize scores and finding counts
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

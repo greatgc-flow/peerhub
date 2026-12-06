@@ -1,6 +1,7 @@
 """Summarize framed scoring reviews for the lead."""
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections.abc import Sequence
@@ -38,7 +39,7 @@ def _finding_counts(report: str) -> list[int] | None:
     return counts if line is None else None
 
 
-def _summary(path: str | Path) -> str | None:
+def _summary(path: str | Path) -> tuple[str, int, int, int, int] | None:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, ValueError):
@@ -51,12 +52,12 @@ def _summary(path: str | Path) -> str | None:
     if counts is None:
         return None
     safety, pre, edge = counts
-    return f"{path} SCORE {score} SAFETY {safety} PRE {pre} EDGE {edge}"
+    return str(path), score, safety, pre, edge
 
 
-def run_review_summary(paths: Sequence[str | Path]) -> int:
-    """Print one line per input in order once every file has been validated."""
-    summaries: list[str] = []
+def run_review_summary(paths: Sequence[str | Path], *, json_output: bool = False) -> int:
+    """Print ordered summaries once every file has been validated."""
+    summaries: list[tuple[str, int, int, int, int]] = []
     for path in paths:
         summary = _summary(path)
         if summary is None:
@@ -65,5 +66,10 @@ def run_review_summary(paths: Sequence[str | Path]) -> int:
     if not summaries or len(summaries) != len(paths):
         print("review_format_invalid", file=sys.stderr)
         return 2
-    print("\n".join(summaries))
+    if json_output:
+        print(json.dumps([dict(path=path, score=score, safety=safety, pre=pre, edge=edge)
+                          for path, score, safety, pre, edge in summaries]))
+    else:
+        print("\n".join(f"{path} SCORE {score} SAFETY {safety} PRE {pre} EDGE {edge}"
+                        for path, score, safety, pre, edge in summaries))
     return 0

@@ -1,0 +1,9 @@
+usage: peerhub show ask [-h] --full [--json] PROMPT_ID
+
+positional arguments:
+  PROMPT_ID   ID of the retained ask prompt
+
+options:
+  -h, --help  show this help message and exit
+  --full      Return the full verified response
+  --json      Machine-readable JSON output

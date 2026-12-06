@@ -15,6 +15,7 @@ from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
 from peerhub.cli.explain_cmd import register_explain_parser, run_explain
 from peerhub.cli.guide import register_guide_parser, render_guide, run_guide
+from peerhub.cli.job_views import register_show_parser, run_show
 from peerhub.cli.monitor import register_monitor_parser, run_monitor_command
 from peerhub.cli.store_select import DEFAULT_DB_PATH, report_missing_store, select_store
 from peerhub.cli.support import error_line
@@ -56,21 +57,28 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     register_update_parser(subparsers)
     register_explain_parser(subparsers)
     register_guide_parser(subparsers)
+    register_show_parser(subparsers)
+    review = subparsers.add_parser("review", help="Inspect framed scoring reviews")
+    review_actions = review.add_subparsers(dest="review_action", required=True)
+    summary = review_actions.add_parser("summary", help="Summarize scores and finding counts")
+    summary.add_argument("paths", nargs="+", metavar="PATH", help="UTF-8 review file paths in output order")
 
-    def add_json(node: argparse.ArgumentParser) -> None:
+    def configure_options(node: argparse.ArgumentParser) -> None:
         if "--json" not in node._option_string_actions:
             node.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
         node._option_string_actions["--json"].default = argparse.SUPPRESS
         node._option_string_actions["--json"].help = "Machine-readable JSON output"  # one text for every --json (#401)
         for action in node._actions:
+            if action.dest == "record_id" and node.prog == f"{prog} show ask":
+                action.help = "ID of the retained ask prompt"
             choices = cast(object, action.choices)
             if isinstance(choices, dict):
                 for child in cast(dict[str, object], choices).values():
                     if isinstance(child, argparse.ArgumentParser):
-                        add_json(child)
+                        configure_options(child)
     subparsers._choices_actions[:] = [action for action in subparsers._choices_actions
                                      if action.dest not in {"stream", "record", "offset"}]
-    add_json(parser)
+    configure_options(parser)
     parser.set_defaults(json=False)
     return parser
 
@@ -99,6 +107,12 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return run_update(args)
         case "explain":
             return run_explain(args)
+        case "show":
+            return run_show(args)
+        case "review":
+            from peerhub.cli.review import run_review_summary
+
+            return run_review_summary(args.paths, json_output=args.json)
         case "guide":
             return run_guide(args)
         case _:
@@ -112,6 +126,41 @@ def _select_command_store(args: argparse.Namespace, explicit_db: bool) -> None:
     offline = args.subcommand == "ask" and args.dry_run
     selection = select_store(args.db, discover=not explicit_db, workspace_root=workspace, allow_process=not offline)
     args.db, args.db_source = selection.path, selection.source
+
+
+def _report_command_missing_store(args: argparse.Namespace) -> bool:
+    monitor_action = getattr(args, "monitor_action", None)
+    check_selected_store = args.subcommand == "show" or (
+        args.subcommand == "monitor" and monitor_action == "orphan-override"
+    )
+    # Diag and batch check their own stores after validating their inputs.
+    store_command = check_selected_store or args.subcommand in {
+        "ask", "account", "session", "observation",
+        "peer", "stream", "record", "offset", "collection",
+    } or (args.subcommand == "monitor" and monitor_action in (None, "repair"))
+    selected = getattr(args, "db_source", None) in ("explicit", "env")
+    if not store_command or (selected and not check_selected_store):
+        return False
+    ask = args.subcommand == "ask"
+    if ask and ask_cmd.report_compact_missing_store(args):
+        return True
+    receipt_only = ask and args.receipt_only
+    json_output = not receipt_only and (getattr(args, "json", False) or getattr(args, "format", None) == "json")
+    if not report_missing_store(args.db, json_output=json_output, selected=selected, source=args.db_source):
+        return False
+    if receipt_only:
+        ask_cmd.emit_receipt(args, {"status": "error", "reason": "store_missing"}, 5)
+    return True
+
+
+def _ask_json_requested(argv: list[str]) -> bool:
+    arguments = iter(argv)
+    for arg in arguments:
+        if arg == "--db":
+            next(arguments, None)
+        elif not arg.startswith("-"):
+            return arg == "ask" and "--json" in argv
+    return False
 
 
 def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
@@ -128,7 +177,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
-        if exc.code == INVALID_ARGUMENTS_EXIT and "ask" in actual and "--json" in actual:
+        if exc.code == INVALID_ARGUMENTS_EXIT and _ask_json_requested(actual):
             return ask_cmd.report_ask_parse_error(exc)
         raise
 
@@ -157,26 +206,12 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             validate_update_args(args, parser)
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
-        if hasattr(args, "db") and args.db and not getattr(args, "update_check", False):
+        if args.subcommand != "review" and args.db and not getattr(args, "update_check", False):
             _select_command_store(args, explicit_db)
         if getattr(args, "json", False) and hasattr(args, "format"):
             args.format = "json"
-        # Configuration/help commands remain usable without a store. Store consumers
-        # must never turn an implicit discovery miss into a new database.
-        store_command = args.subcommand in {
-            "ask", "account", "session", "observation",
-            "peer", "stream", "record", "offset", "collection",
-        } or (args.subcommand == "monitor" and getattr(args, "monitor_action", None) in (None, "repair"))
-        # Diag owns its read-only missing-store reports; batch validates its
-        # manifest and supports dry runs before checking the execution store.
-        if store_command and getattr(args, "db_source", None) not in ("explicit", "env"):
-            if args.subcommand == "ask" and ask_cmd.report_compact_missing_store(args):
-                return 5
-            if report_missing_store(args.db, json_output=bool(getattr(args, "json", False) or getattr(args, "format", None) == "json"),
-                                    selected=False, source=args.db_source):
-                if args.subcommand == "ask" and args.receipt_only:
-                    ask_cmd.print_bounded_receipt(args, {"status": "error"})
-                return 5
+        if _report_command_missing_store(args):
+            return 5
         if args.subcommand == "monitor":
             args._provided_options = {item.split("=", 1)[0] for item in actual if item.startswith("--")}
         if getattr(args, "obs_db", None):

@@ -78,7 +78,7 @@ def register_monitor_parser(subparsers: Any) -> None:
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
     layout.add_argument("--expand", action="store_true", help="Render detailed grouped sections with bars, pace and forecasts, including quota notes")
-    actions = p.add_subparsers(dest="monitor_action")
+    actions = p.add_subparsers(dest="monitor_action", metavar="ACTION")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
     inspect.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
@@ -95,6 +95,12 @@ def register_monitor_parser(subparsers: Any) -> None:
     abandon.add_argument("--cause", metavar="TEXT", help="Cause to record with --apply")
     abandon.add_argument("--queue", choices=("keep", "cancel"), help="Disposition of the listed queued prompts with --apply")
     abandon.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    override = actions.add_parser("orphan-override", help="Preview or release a fenced orphan hold", allow_abbrev=False)
+    override.add_argument("--delivery", required=True, metavar="DELIVERY", help="Delivery holding the stream")
+    override.add_argument("--invocation", type=int, required=True, metavar="INVOCATION", help="Held invocation number")
+    override.add_argument("--apply", action="store_true", help="Release the hold after inspecting the preview")
+    override.add_argument("--expect-fence", metavar="DIGEST", help="Fence digest returned by the preview")
+    override.add_argument("--reason", metavar="TEXT", help="Reason for releasing the hold with --apply")
 
 
 def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -636,10 +642,25 @@ def _inspect_efficiency(args: argparse.Namespace) -> int:
 
 
 def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    from peerhub.cli.store_select import report_missing_store
+
     if args.monitor_action == "inspect-efficiency":
         return _inspect_efficiency(args)
+    if args.monitor_action == "orphan-override":
+        from peerhub.extensions.bridge_recovery import orphan_override
+
+        db = Path(args.db)
+        try:
+            result = orphan_override(db, args.delivery, args.invocation,
+                                     apply=args.apply, expect_fence=args.expect_fence, reason=args.reason)
+        except (FileNotFoundError, sqlite3.OperationalError):
+            if report_missing_store(db, json_output=args.json,
+                                    selected=args.db_source in ("explicit", "env"), source=args.db_source):
+                return 5
+            raise
+        print(json.dumps(result, ensure_ascii=True, indent=None if args.json else 2))
+        return 2 if result["status"] == "refused" else 0
     if args.monitor_action == "abandon":
-        from peerhub.cli.store_select import report_missing_store
         from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
         from peerhub.extensions.ask import open_ask_snapshot
         from peerhub.extensions.bridge_recovery import apply_abandon, preview, read_abandon_generation
@@ -667,7 +688,6 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
     if args.monitor_action == "repair":
         return run_monitor_repair(args)
     if args.monitor_action == "open":
-        from peerhub.cli.store_select import report_missing_store
         from peerhub.core.schema_version import SchemaVersionError
         from peerhub.extensions.monitor_queries import read_ask_prompt
 
