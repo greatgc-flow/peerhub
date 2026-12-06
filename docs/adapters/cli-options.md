@@ -31,6 +31,10 @@ omits that line and keeps its usual read-only permission policy. The read-only f
 kinds of review apart. Restricted mode ignores project and local settings, so the two settings-scope switches
 are never counted together.
 
+For cx role-file asks and batches, the adapter supplies the same `TOOLS` line. Name the authorized workspace
+reads and pytest node in the brief. Grant `python -m pyright` explicitly when needed. Keep read-only asks
+offline and have the seat report unavailable operations.
+
 Follow the [configuration hierarchy](../config-hierarchy.md#launch-options) to select an override file.
 To stop passing `--no-chrome` in one workspace, set its key there.
 
