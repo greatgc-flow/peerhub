@@ -487,7 +487,10 @@ def verify_reuse(
 
 
 def load_shard_plan(path: Path) -> dict[str, Any]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: invalid JSON: {exc}") from exc
     if not isinstance(data, dict) or data.get("schema_version") not in (1, 2):
         raise ValueError(f"{path}: expected schema_version 1 or 2")
     try:
