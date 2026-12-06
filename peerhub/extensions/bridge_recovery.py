@@ -54,6 +54,12 @@ def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
         "OR json_type(e.detail,'$.local_invocation_finished')='true' ELSE 0 END))) AS stopped,"
         "EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.seq>m.seq "
         f"AND {JOB_EXIT_EVIDENCE_SQL}) AS job_exit,"
+        "(SELECT e.detail FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.kind='launch_reserved' "
+        "AND (m.seq IS NULL OR (e.seq>m.seq AND ("
+        "json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no') IS NULL OR "
+        "json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no')="
+        "json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.invocation_no')))) "
+        "ORDER BY e.seq DESC LIMIT 1) AS launch_detail,"
         "json_type(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.timeout_policy.socket_timeout_seconds') "
         "IN ('integer','real') AS in_process_transport,"
         + invocation_process_fields("d.delivery_id")
@@ -62,7 +68,7 @@ def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
     if evidence is None:
         return False
     launch = DeadlineLaunch.read(evidence["provider_detail"])
-    if recorded_job_name(evidence["provider_detail"]) is not None:
+    if recorded_job_name(evidence["launch_detail"]) is not None or recorded_job_name(evidence["provider_detail"]) is not None:
         # A scoped sweep keeps the witness through the commit. This reader can use its durable proof.
         return bool(evidence["job_exit"])
     if evidence["stopped"]:

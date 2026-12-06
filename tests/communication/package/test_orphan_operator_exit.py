@@ -14,12 +14,12 @@ import pytest
 
 from peerhub.cli import main
 from peerhub.cli.ask_hold import render_hold_receipt
-from peerhub.extensions import bridge_ledger, bridge_schema
+from peerhub.extensions import bridge_ledger, bridge_recovery, bridge_schema
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
 from peerhub.extensions.bridge_claims import ClaimStore, StaleClaimError
 from peerhub.extensions.bridge_recovery import invocation_stopped, orphan_override
 from tests.communication.bridge.test_orphan_settlement_characterization import OrphanTape, orphan_tape, reap  # noqa: F401
-from tests.communication.package.test_orphan_deadline import ledger  # noqa: F401
+from tests.communication.package.test_orphan_deadline import JOB_NAME, ledger  # noqa: F401
 
 DB = Path("orphan-tape.db").resolve()
 
@@ -264,6 +264,30 @@ def test_abandon_does_not_bypass_hold(hold: OrphanTape, blocked_ask, capsys: pyt
     assert "confirmed process cleanup" in capsys.readouterr().err
     assert hold.state()[2:4] == (("STARTED", 0, None), (0, 1))
     assert not hold.evidence()
+
+
+@pytest.mark.parametrize("legacy_death", [False, True], ids=["pid-only", "legacy-death"])
+def test_abandon_requires_job_exit_with_pid_only_start(hold: OrphanTape, blocked_ask, capsys: pytest.CaptureFixture[str],
+                                                       monkeypatch: pytest.MonkeyPatch, legacy_death: bool):
+    events = [("about_to_invoke", {"invocation_no": 1, "caller": {}}),
+              ("launch_reserved", {"invocation_no": 1, "provider_job": JOB_NAME}),
+              ("started", {"invocation_no": 1, "provider_pid": 42, "provider_created": 123.0})]
+    if legacy_death:
+        events.append(("processes_dead", {"invocation_no": 1}))
+    with hold.conn:
+        hold.conn.execute("UPDATE bridge_claims SET expires_at=90")
+        hold.conn.executemany("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                              "VALUES ('d','s','cx',?,'STARTED',?)", [(kind, json.dumps(detail)) for kind, detail in events])
+    pid_probe = Mock(return_value=bridge_recovery.PROCESSES_DEAD)
+    monkeypatch.setattr(bridge_recovery, "ask_process_state", pid_probe)
+    before = hold.state()
+    argv = ["--db", str(DB), "monitor", "abandon", "--stream", "s", "--ask", "r"]
+    assert main(argv) == 2
+    assert "confirmed process cleanup" in capsys.readouterr().err
+    assert main([*argv, "--apply", "--cause", "Checked effects", "--queue", "keep"]) == 2
+    assert not invocation_stopped(hold.conn, "d")
+    assert hold.state() == before
+    pid_probe.assert_not_called()
 
 
 def test_abandon_accepts_proved_empty_hold(hold: OrphanTape, blocked_ask, capsys: pytest.CaptureFixture[str],
