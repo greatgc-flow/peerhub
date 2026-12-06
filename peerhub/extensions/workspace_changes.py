@@ -13,7 +13,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Sequence, cast
+from typing import Any, Callable, Sequence, cast
 
 from peerhub._model_config import WORKSPACE_GIT_CALL_SECONDS, WORKSPACE_SNAPSHOT_SECONDS
 from peerhub.core.text import clean_text
@@ -83,6 +83,78 @@ def working_tree_paths(workspace: Path) -> set[str] | None:
     """Root-relative dirty paths from bounded Git status, including both ends of renames."""
     status = _git(workspace, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ".")
     return None if status is None else {path for _, path in _status_paths(status)}
+
+
+def _local_workspace(workspace: str | None) -> Path | None:
+    """Resolve a workspace, skipping relative paths and network drives."""
+    def remote(path: Path) -> bool:
+        anchor = path.anchor.replace("\\", "/")
+        if anchor.startswith("//") and re.fullmatch(r"//\?/[A-Za-z]:/", anchor) is None:
+            return True
+        if os.name == "nt":
+            from ctypes import windll
+
+            return windll.kernel32.GetDriveTypeW(path.anchor) == 4
+        return False
+
+    try:
+        path = Path(workspace) if workspace else None
+        if path is None or not path.is_absolute() or remote(path):
+            return None
+        path = path.resolve(strict=True)
+        return None if remote(path) else path
+    except (OSError, ValueError):
+        return None
+
+
+def _diff_stat(git: Callable[..., bytes | None]) -> dict[str, int] | None:
+    raw = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", "HEAD", "--", ".")
+    if raw is None:
+        return None
+    files = insertions = deletions = binary_files = 0
+    for row in raw.split(b"\0"):
+        if not row:
+            continue
+        added, _, rest = row.partition(b"\t")
+        removed, _, name = rest.partition(b"\t")
+        if not name:
+            return None
+        if added == removed == b"-":
+            binary_files += 1
+        elif added.isdigit() and removed.isdigit():
+            insertions += int(added)
+            deletions += int(removed)
+        else:
+            return None
+        files += 1
+    return {"files": files, "insertions": insertions, "deletions": deletions, "binary_files": binary_files}
+
+
+def working_tree_diff_stat(workspace: str | None) -> dict[str, int] | None:
+    """Tracked staged and unstaged changes relative to the current HEAD."""
+    path = _local_workspace(workspace)
+    return _diff_stat(lambda *args: _git(path, *args)) if path is not None else None
+
+
+def inspect_progress(workspace: str | None, request_head: str | None, *, deadline: float | None = None) -> dict[str, Any]:
+    """Count commits since a verified ancestor and measure tracked working-tree changes."""
+    deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS if deadline is None else deadline
+    path = _local_workspace(workspace) if time.monotonic() < deadline else None
+
+    def git(*args: str) -> bytes | None:
+        remaining = deadline - time.monotonic()
+        return _git(path, *args, timeout_s=min(GIT_TIMEOUT_S, remaining)) if path is not None and remaining > 0 else None
+
+    commits = None
+    if path is not None and request_head and re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", request_head):
+        head = git("rev-parse", "--verify", "HEAD")
+        current = head.strip().decode("ascii", "replace") if head else ""
+        if re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", current):
+            if git("merge-base", "--is-ancestor", request_head, current) is not None:
+                count = git("rev-list", "--count", f"{request_head}..{current}")
+                if count is not None and count.strip().isdigit():
+                    commits = int(count)
+    return {"commits_since_request": commits, "working_tree_diff_stat": _diff_stat(git)}
 
 
 def inspect_paths(workspace: str | None, recorded_head: str | None) -> dict[str, Any]:

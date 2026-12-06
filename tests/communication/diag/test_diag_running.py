@@ -3,9 +3,10 @@ import hashlib
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -492,6 +493,72 @@ def test_exactly_twenty_is_not_truncated(db):
         add(db, n)
     rep = report(db)
     assert len(rep["rows"]) == 20 and rep["truncated"] is False
+
+
+def test_running_progress_samples_own_output_and_measured_same_class_asks(lease_store, monkeypatch, capsys):
+    from peerhub.extensions import diag_running
+
+    seed_leases(lease_store, 2)
+    lease_store.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id='d1'")
+    lease_store.execute("INSERT INTO records(record_id,idempotency_key,metadata_json) VALUES ('r1','ask:q',?)", (json.dumps({
+        "task_class": "review", "ask_workspace": "D:/lane", "ask_workspace_head": "a" * 40,
+    }),))
+    lease_store.executemany(
+        "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) VALUES (?,?,?,?,?,?)",
+        [(delivery, "s1", "cx", kind, "STARTED", json.dumps({"observed_at_s": stamp}))
+         for delivery, kind, stamp in (("d1", "output", NOW - 20), ("d1", "about_to_invoke", NOW - 10),
+                                         ("d1", "heartbeat", NOW - 1), ("other", "output", NOW - 2))],
+    )
+    claims = SimpleNamespace(fenced=lambda _: nullcontext(lease_store), now=lambda: NOW - 3)
+    ledger = SimpleNamespace(claims=claims, _evidence=BridgeLedger._evidence)
+    token = bridge_claims.ClaimToken("test", 1, "claim-owner", "cx", "s1")
+    lease_store.executemany(
+        "INSERT INTO records(record_id,idempotency_key,metadata_json) VALUES (?,?,?)",
+        [(f"done{n}", f"ask:done{n}", json.dumps({"task_class": task_class}))
+         for n, task_class in ((10, "review"), (11, "review"), (12, "write"), (13, "review"))],
+    )
+    for n, elapsed in ((10, 2_000_000_000), (11, 6_000_000_000), (12, 99_000_000_000), (13, None)):
+        lease_store.execute(
+            "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,attempt,certainty,"
+            "claim_generation,acked) VALUES (?,?,?,?,?,1,1,'NOT_STARTED',1,0)",
+            (f"done{n}", n, f"done{n}", "cx", f"done{n}"),
+        )
+        lease_store.execute("UPDATE bridge_deliveries SET certainty='STARTED' WHERE delivery_id=?", (f"done{n}",))
+        lease_store.execute("UPDATE bridge_deliveries SET certainty='TERMINAL',acked=1 WHERE delivery_id=?", (f"done{n}",))
+        lease_store.execute(
+            "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+            "VALUES (?,?,?,'terminal','TERMINAL',?)",
+            (f"done{n}", f"done{n}", "cx", json.dumps({"peerhub_timing": {"elapsed_ns": elapsed}})),
+        )
+    lease_store.execute(
+        "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+        "VALUES ('d1','s1','cx','session_call','STARTED',?)", (json.dumps({"started_at": NOW - 30}),),
+    )
+    lease_store.commit()
+    monkeypatch.setattr(diag_running, "time", SimpleNamespace(time=lambda: NOW, monotonic=time.monotonic))
+    monkeypatch.setattr(diag_running, "inspect_progress", lambda workspace, head, *, deadline: {
+        "commits_since_request": 2 if (workspace, head) == ("D:/lane", "a" * 40) else None,
+        "working_tree_diff_stat": {"files": 1, "insertions": 2, "deletions": 0},
+    })
+    args = ["--db", __file__, "diag", "running", "--peer", "cx"]
+    assert main([*args, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["rows"][1]["progress"]["last_provider_activity_at"] is None
+    BridgeLedger._note(ledger, token, "d1", "output", "STARTED", chunk="progress")
+    lease_store.commit()
+    assert main([*args, "--json"]) == 0
+    pending, row = json.loads(capsys.readouterr().out)["rows"]
+    assert "progress" not in pending
+    assert row["elapsed_s"] == 30.0
+    assert row["progress"] == {
+        "task_class": "review", "sample_count": 2, "median_elapsed_s": 4.0,
+        "last_provider_activity_at": NOW - 3, "commits_since_request": 2,
+        "working_tree_diff_stat": {"files": 1, "insertions": 2, "deletions": 0},
+    }
+    assert main(args) == 0
+    rendered = " ".join(capsys.readouterr().out.split())
+    assert "median 4s (2 samples)" in rendered
+    assert f"last output {datetime.fromtimestamp(NOW - 3, timezone.utc):%Y-%m-%d %H:%M:%SZ}" in rendered
+    assert "commits 2 | tracked diff 1 file +2/-0" in rendered
 
 
 def test_report_has_no_progress_or_staleness_fields(db):

@@ -61,7 +61,7 @@ ALLOWED: dict[str, set[str]] = {
     "diag": {"billing_port", "delivery_reads", "observation_model", "quota_restarts"},
     "diag_instructions": {"accounts", "adapters", "instruction_evidence", "quota_probes"},
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
-    "diag_running": {"caller", "delivery_reads", "diag", "liveness"},
+    "diag_running": {"caller", "delivery_reads", "diag", "liveness", "workspace_changes"},
     "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
     "diag_quota": {"diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_read_model": {"adapters", "billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},

@@ -64,6 +64,24 @@ def test_restore_and_commit_are_reported(repo: Path) -> None:
     assert result["head_changed"] is True and workspace_changes.summary(result).endswith("; HEAD moved")
 
 
+def test_progress_counts_commits_and_tracked_staged_and_unstaged_changes(repo: Path) -> None:
+    before = workspace_changes.snapshot(repo)
+    assert before is not None
+    (repo / "kept.txt").write_text("committed by the peer\n", encoding="utf-8")
+    _git(repo, "commit", "-qm", "peer commit", "--", "kept.txt")
+    (repo / "new.txt").write_text("staged\n", encoding="utf-8")
+    _git(repo, "add", "new.txt")
+    (repo / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+    stat = {"files": 2, "insertions": 2, "deletions": 1, "binary_files": 0}
+    assert workspace_changes.working_tree_diff_stat(str(repo)) == stat
+    assert workspace_changes.inspect_progress(str(repo), before["head"]) == {
+        "commits_since_request": 1, "working_tree_diff_stat": stat,
+    }
+    assert workspace_changes.inspect_progress(str(repo), "a" * 40) == {
+        "commits_since_request": None, "working_tree_diff_stat": stat,
+    }
+
+
 def test_scope_is_the_workspace_subtree(repo: Path) -> None:
     lane = repo / "lane"
     lane.mkdir()

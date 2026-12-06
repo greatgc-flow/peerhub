@@ -1,0 +1,1 @@
+- Report malformed shard index, count and plan JSON as pytest usage errors that name the culprit (#660).

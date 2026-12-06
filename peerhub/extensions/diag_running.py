@@ -11,13 +11,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from peerhub._model_config import WORKSPACE_SNAPSHOT_SECONDS
 from peerhub.core import load_limits
 from peerhub.core.load_limits import CALLER_RELATIONS, UNKNOWN, load_snapshot
 from peerhub.core.text import human_duration
-from peerhub.extensions.caller import OWNER_ENV, caller_facts, caller_relation, detect_caller
+from peerhub.extensions.caller import caller_facts, caller_relation, detect_caller
 from peerhub.extensions.delivery_reads import running_workspace_generation
 from peerhub.extensions.diag import ReadonlyDiag
 from peerhub.extensions.liveness import ORPHAN_RUNNING, PROCESSES_DEAD, ask_process_state
+from peerhub.extensions.workspace_changes import inspect_progress
 
 MAX_ROWS = 20
 
@@ -93,7 +95,7 @@ def _row(raw: dict[str, Any], now: float, reader: Mapping[str, Any]) -> dict[str
 
 
 def running_report(db_path: str | Path, *, read_at: float | None = None, peer: str | None = None,
-                   limit: int | None = None, all_rows: bool = False,
+                   limit: int | None = None, all_rows: bool = False, include_progress: bool = False,
                    connection_factory: Callable[[str], sqlite3.Connection] | None = None) -> dict[str, Any]:
     now = time.time() if read_at is None else read_at
     limit = None if all_rows else MAX_ROWS if limit is None or limit < 1 else limit
@@ -105,9 +107,18 @@ def running_report(db_path: str | Path, *, read_at: float | None = None, peer: s
         return {"schema_version": "1.0", "status": "FAILED", "basis": "lease", "read_at": now, "rows": [], "truncated": False,
                 "error": f"{type(exc).__name__}: workspace.generation unreadable", "reader_identified": identified}
     snap = ReadonlyDiag(db_path, connection_factory=connection_factory).running(
-        read_at=now, limit=limit, workspace_generation=generation, peer=peer)
+        read_at=now, limit=limit, workspace_generation=generation, peer=peer, include_progress=include_progress)
+    deadline = time.monotonic() + WORKSPACE_SNAPSHOT_SECONDS
+    rows: list[dict[str, Any]] = []
+    for raw in snap["rows"]:
+        row = _row(raw, now, reader)
+        if "progress" in raw and row.get("state") != PROCESSES_DEAD:
+            workspace, head = raw.get("progress_workspace"), raw.get("progress_head")
+            row["progress"] = {**raw["progress"], **inspect_progress(
+                workspace if isinstance(workspace, str) else None, head if isinstance(head, str) else None, deadline=deadline)}
+        rows.append(row)
     return {"schema_version": "1.0", "status": snap["status"], "basis": "lease", "read_at": now,
-            "rows": [_row(r, now, reader) for r in snap["rows"]],
+            "rows": rows,
             "truncated": snap["truncated"], "error": snap["error"], "limit": limit, "peer": peer,
             "reader_identified": identified}
 
@@ -166,7 +177,7 @@ def _caller_suffix(row: Mapping[str, Any]) -> str:
 def format_running(report: dict[str, Any], *, width: int | None = None) -> str:
     lines = ["Lease-active deliveries: a lease is not proof a process is alive (read-only; no provider was contacted)"]
     if report.get("reader_identified") is False:
-        lines.append(f"reader: unidentified (export {OWNER_ENV}=<unique token> to classify asks)")
+        lines.append("reader: unidentified")
     rows: list[dict[str, Any]] = report["rows"]
     if rows:
         table = [("PEER", "PROFILE", "STREAM", "REQUEST", "DELIVERY", "CERTAINTY", "STARTED", "ELAPSED", "LEASE")]
@@ -185,6 +196,21 @@ def format_running(report: dict[str, Any], *, width: int | None = None) -> str:
                 lines.append("  ".join(f"{key.lower()}={value}" for key, value in zip(labels[:5], cells[:5])))
                 lines.append("  " + "  ".join(f"{key.lower()}={value}" for key, value in zip(labels[5:], cells[5:])))
                 lines.append(f"  caller={caller}")
+        for row in rows:
+            progress = row.get("progress")
+            if progress is None:
+                continue
+            count = progress["sample_count"]
+            diff = progress["working_tree_diff_stat"]
+            commits = progress["commits_since_request"]
+            changes = "?"
+            if diff is not None:
+                files = diff["files"]
+                changes = f"{files} file{'s' if files != 1 else ''} +{diff['insertions']}/-{diff['deletions']}"
+            lines.append(f"{row['delivery_id']} progress | class {progress['task_class'] or '?'}"
+                         f" median {human_duration(progress['median_elapsed_s'])} ({'?' if count is None else count} samples)"
+                         f" | last output {_stamp(progress['last_provider_activity_at'])}"
+                         f" | commits {'?' if commits is None else commits} | tracked diff {changes}")
     if report["truncated"]:
         lines.append(f"(more rows not shown; limit {report.get('limit', MAX_ROWS)})")
     elif not rows and report["status"] == "OK":
