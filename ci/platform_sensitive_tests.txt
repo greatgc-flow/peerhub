@@ -6,6 +6,7 @@ tests.communication.adapters.test_output_streaming
 tests.communication.adapters.test_native_resume_adapters
 tests.communication.adapters.test_native_delivery_characterization
 tests.communication.adapters.test_native_terminate
+tests.communication.adapters.test_tool_output_capture
 tests.communication.bridge.test_brg_delivery
 tests.communication.bridge.test_native_resume
 tests.communication.bridge.test_w3_gate_fixes
