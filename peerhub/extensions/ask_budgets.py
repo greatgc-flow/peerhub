@@ -130,10 +130,16 @@ def ask_tokens(
     return _ask_counts(telemetry, deltas)
 
 
-def _previous_session_delivery(conn: sqlite3.Connection, delivery_id: str) -> str | None:
+def _previous_session_delivery(conn: sqlite3.Connection, delivery_id: str, *, strict: bool = False) -> str | None:
+    scope = "p.stream_id=d.stream_id AND p.peer_id=d.peer_id"
+    adjacent = (
+        f"(p.session_handle=d.session_handle OR (p.session_handle IS NULL AND {scope})) "
+        "AND p.seq<=d.seq AND p.delivery_id<>d.delivery_id"
+        if strict else f"p.session_handle=d.session_handle AND {scope} AND p.seq<d.seq"
+    )
     row = conn.execute(
         "SELECT p.delivery_id FROM bridge_deliveries d JOIN bridge_deliveries p "
-        "ON p.session_handle=d.session_handle AND p.stream_id=d.stream_id AND p.peer_id=d.peer_id AND p.seq<d.seq "
+        f"ON {adjacent} "
         "WHERE d.delivery_id=? ORDER BY p.seq DESC LIMIT 1",
         (delivery_id,)).fetchone()
     return row[0] if row else None
@@ -158,6 +164,113 @@ def ask_delivery_tokens(
             return _ask_counts(telemetry, _token_counts(telemetry))  # #502: a fresh session starts at zero
         previous = _delivery_telemetry(conn, prior)
     return ask_tokens(telemetry, previous)
+
+
+_COHORT_DELIVERY = """
+    SELECT d.seq,d.stream_id,d.peer_id,d.session_handle,d.session_generation,d.certainty,
+           r.author_peer_id,h.runtime_kind,h.workspace_generation AS bound_epoch,
+           CASE WHEN json_valid(r.metadata_json) THEN json_extract(r.metadata_json,'$.workspace_generation') END AS epoch,
+           e.seq AS meter_seq,e.detail,e.certainty AS meter_certainty
+    FROM bridge_deliveries d
+    LEFT JOIN records r ON r.record_id=d.record_id AND r.stream_id=d.stream_id
+    LEFT JOIN bridge_session_history h ON h.session_handle=d.session_handle AND h.stream_id=d.stream_id
+        AND h.peer_id=d.peer_id AND h.session_generation=d.session_generation
+    LEFT JOIN bridge_evidence e ON e.seq=(
+        SELECT t.seq FROM bridge_evidence t WHERE t.delivery_id=d.delivery_id AND t.kind='session_telemetry'
+        AND t.stream_id=d.stream_id AND t.peer_id=d.peer_id ORDER BY t.seq DESC LIMIT 1)
+    WHERE d.delivery_id=?
+"""
+
+
+def _cohort_reading(row: sqlite3.Row, epoch: str | None) -> tuple[dict[str, Any], str | None]:
+    telemetry = json_object(row["detail"])
+    if not telemetry:
+        return {}, "meter_gap"
+    handle = telemetry.get("handle")
+    generation = telemetry.get("generation")
+    if (not row["session_handle"] or not isinstance(handle, str) or not handle
+            or type(generation) is not int or type(row["session_generation"]) is not int):
+        return {}, "legacy_unbound"
+    if (handle != row["session_handle"] or generation != row["session_generation"]
+            or row["runtime_kind"] != telemetry.get("provider_kind")):
+        return {}, "foreign_session"
+    if not epoch or not row["epoch"] or not row["bound_epoch"]:
+        return {}, "unknown_epoch"
+    if epoch != row["epoch"] or epoch != row["bound_epoch"]:
+        return {}, "restore_boundary"
+    raw_usage = telemetry.get("usage")
+    usage = cast(dict[str, Any], raw_usage) if isinstance(raw_usage, dict) else {}
+    raw_coverage = usage.get("coverage")
+    coverage = cast(dict[str, object], raw_coverage) if isinstance(raw_coverage, dict) else {}
+    if (row["certainty"] != "TERMINAL" or row["meter_certainty"] != "TERMINAL"
+            or usage.get("scope") not in ("delivery", "session_cumulative")
+            or not isinstance(usage.get("normalized"), dict) or coverage.get("state") != "MEASURED"):
+        return {}, "meter_gap"
+    return telemetry, None
+
+
+def cohort_delivery_delta(
+    conn: sqlite3.Connection, delivery_id: str, epoch: str | None,
+) -> tuple[int | None, int | None, str | None]:
+    """Read a bound delivery's meter without the budget reader's fresh zero baseline."""
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    try:
+        current = cursor.execute(_COHORT_DELIVERY, (delivery_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if str(exc).startswith(("no such table:", "no such column:")):
+            return None, None, "legacy_unbound"
+        raise
+    if current is None:
+        return None, None, "meter_gap"
+    telemetry, reason = _cohort_reading(current, epoch)
+    if reason is not None:
+        return None, None, reason
+    if telemetry["usage"]["scope"] == "delivery":
+        counts = ask_tokens(telemetry)
+    else:
+        # Check potential gaps as well as the immediately preceding bound delivery.
+        # An unbound attempt in this scope could have used the same session.
+        if type(current["seq"]) is not int or current["seq"] <= 0:
+            return None, None, "unknown_order"
+        candidate = _previous_session_delivery(conn, delivery_id, strict=True)
+        if candidate is None:
+            return None, None, "no_baseline"
+        prior = cursor.execute(_COHORT_DELIVERY, (candidate,)).fetchone()
+        if prior is None:
+            return None, None, "meter_gap"
+        if type(prior["seq"]) is not int or not 0 < prior["seq"] < current["seq"]:
+            return None, None, "unknown_order"
+        if (prior["stream_id"], prior["peer_id"], prior["session_handle"]) != (
+            current["stream_id"], current["peer_id"], current["session_handle"]
+        ):
+            return None, None, "meter_gap"
+        previous, reason = _cohort_reading(prior, epoch)
+        if reason is not None:
+            return None, None, reason
+        if not current["author_peer_id"] or current["author_peer_id"] != prior["author_peer_id"]:
+            return None, None, "foreign_owner"
+        if previous["usage"]["scope"] != "session_cumulative":
+            return None, None, "meter_gap"
+        start, end = previous.get("observed_at"), telemetry.get("observed_at")
+        if not (valid_observed_at(start) and valid_observed_at(end) and 0 <= start <= end
+                and prior["meter_seq"] < current["meter_seq"]):
+            return None, None, "unknown_order"
+        baseline, observed = _token_counts(previous), _token_counts(telemetry)
+        keys = ["prompt_tokens", "output_tokens"]
+        if telemetry["provider_kind"] in ("ag", "cc"):
+            keys.extend(("input_tokens", "cache_read_tokens"))
+        if telemetry["provider_kind"] == "cc":
+            keys.append("cache_write_tokens")
+        for key in keys:
+            before, after = baseline[key], observed[key]
+            if before is not None and after is not None and after < before:
+                return None, None, "meter_regressed"
+        counts = ask_tokens(telemetry, previous)
+    input_tokens, output_tokens = counts["input_tokens"], counts["output_tokens"]
+    if input_tokens is None or output_tokens is None:
+        return None, None, "meter_gap"
+    return input_tokens, output_tokens, None
 
 
 def _session_mode(conn: sqlite3.Connection, delivery_id: str) -> object:
