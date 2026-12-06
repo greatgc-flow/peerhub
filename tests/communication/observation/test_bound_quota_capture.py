@@ -322,6 +322,22 @@ def test_relative_child_home_leaves_scope_unresolved(monkeypatch, os_name, home_
     ) is None
 
 
+@pytest.mark.parametrize("config_root", [None, "fixture-relative", "~fixture-user/.claude"])
+def test_child_scope_does_not_resolve_against_parent(monkeypatch, config_root):
+    parent_home = Path.cwd() / "fixture-parent-home"
+    monkeypatch.setenv("HOME", str(parent_home))
+    monkeypatch.setenv("USERPROFILE", str(parent_home))
+    expanduser = Path.expanduser
+
+    def expand_named_home(path):
+        if path.parts[:1] == ("~fixture-user",):
+            return parent_home.joinpath(*path.parts[1:])
+        return expanduser(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand_named_home)
+    assert diag_quota.runtime_quota_scope("cc", config_root=config_root, env={}) is None
+
+
 @pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError, TypeError])
 def test_quota_scope_omits_config_lookup_errors(error):
     env = Mock()
@@ -339,9 +355,9 @@ def test_quota_scope_omits_invalid_paths():
 def test_windows_child_home_precedence(monkeypatch, source):
     parent_home = Path.cwd() / "fixture-parent-home"
     child_home = Path.cwd() / "fixture-child-home"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(parent_home))
     monkeypatch.setenv("USERPROFILE", str(parent_home))
-    monkeypatch.setattr(diag_quota, "os", SimpleNamespace(name="nt", path=os.path))
     drive = str(child_home.drive or child_home.parent)
     home_path = str(child_home)[len(drive):]
     env = {
@@ -351,9 +367,10 @@ def test_windows_child_home_precedence(monkeypatch, source):
         "HOME": {"home": str(child_home)},
         "incomplete-drive-path": {"HOMEDRIVE": drive, "HOME": str(child_home)},
     }[source]
-    parent_scope = diag_quota.runtime_quota_scope("cc", env={})
+    parent_scope = diag_quota.runtime_quota_scope("cc", env=None)
     child_scope = diag_quota.runtime_quota_scope("cc", config_root=child_home / ".claude", env={})
     assert parent_scope is not None and child_scope is not None and parent_scope != child_scope
+    monkeypatch.setattr(diag_quota, "os", SimpleNamespace(name="nt", path=os.path))
     assert quota_refusal.resolve_ask_quota_scope("cc", env=env, workspace=Path.cwd()) == child_scope
 
 
@@ -370,6 +387,28 @@ def test_cli_runtime_exposes_read_only_launch_context():
         target.env = {}
     with pytest.raises(TypeError):
         target.env["CLAUDE_CONFIG_DIR"] = "other"
+
+
+def test_cli_runtime_env_uses_bound_account_environment(monkeypatch):
+    from peerhub.extensions.accounts import AccountRef, AccountSnapshot
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget, PrespawnError
+
+    workspace = Path.cwd()
+    account = AccountRef("fixture-slot")
+    parent_root = workspace / "fixture-parent-root"
+    bound_root = workspace / "fixture-bound-root"
+    target = CliRuntimeTarget("cc", workspace, command=["unused"], account=account,
+                              env_extra={"CLAUDE_CONFIG_DIR": str(parent_root)})
+    with pytest.raises(PrespawnError):
+        _ = target.env
+    target.bind_account_env(AccountSnapshot(account.slot_id, "cc", bound_root))
+    assert target.env["CLAUDE_CONFIG_DIR"] == str(bound_root)
+
+    # Pin the bound lookup independently of any future changes to the fallback accessor.
+    monkeypatch.setattr(CliRuntimeTarget, "_env", property(lambda _: {"CLAUDE_CONFIG_DIR": str(parent_root)}))
+    assert target.env["CLAUDE_CONFIG_DIR"] == str(bound_root)
+    with pytest.raises(TypeError):
+        target.env["CLAUDE_CONFIG_DIR"] = str(parent_root)
 
 
 def _persist_ask_zero(db, scope):

@@ -148,6 +148,8 @@ class CliRuntimeTarget:
     @property
     def env(self) -> Mapping[str, str]:
         """The prepared child environment."""
+        if self._child_env is not None:
+            return MappingProxyType(self._child_env)
         return MappingProxyType(self._env)
 
     @property

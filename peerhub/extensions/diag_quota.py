@@ -65,8 +65,9 @@ def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None,
         if default_root is None:
             return None
         root = Path(config_root or default_root)
-        home = None
-        if env is not None and root.parts[:1] == ("~",):
+        if env is None:
+            root = root.expanduser()
+        elif root.parts[:1] == ("~",):
             if os.name == "nt":
                 windows_env = {name.upper(): value for name, value in env.items()}
                 home = windows_env.get("USERPROFILE")
@@ -75,13 +76,14 @@ def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None,
                     home = drive + path if drive and path else windows_env.get("HOME")
             else:
                 home = env.get("HOME")
-        if home is not None:
+            if home is None:
+                return None
             home_root = Path(home)
             if not home_root.is_absolute():
                 return None
             root = home_root.joinpath(*root.parts[1:])
-        else:
-            root = root.expanduser()
+        if env is not None and not root.is_absolute():
+            return None
         return json_digest([kind, os.path.normcase(str(root.resolve()))])
     except (OSError, RuntimeError, ValueError, TypeError):
         return None
