@@ -12,6 +12,18 @@ def _inputs():
     return defaults, read_evidence(EVIDENCE)
 
 
+def _pin_to_archive(defaults, evidence, name):
+    """Make NAME resolve through its archived dated check instead of a current probe."""
+    row = next(row for row in evidence["archive"] if row["profile"] == name)
+    config = defaults["profiles"][name]
+    config["checked"] = row["checked"]
+    source = f"docs/model-profiles/{row['source']}"
+    config["evidence"] = [item for item in config["evidence"] if item != "docs/model-profiles/README.md"]
+    if source not in config["evidence"]:
+        config["evidence"].append(source)
+    assert any(profile["profile"] == name for profile, _ in renderer.current_evidence(defaults, evidence))
+
+
 def test_generated_views_reject_a_hand_edited_row(monkeypatch, capsys):
     assert renderer.main(["--check"]) == 0
     path = EVIDENCE.with_name("README.md")
@@ -31,6 +43,11 @@ def test_catalog_valid_substitution_lacks_binding_evidence():
     alternative = profiles["ag.effort"]["model"]
     assert alternative in defaults["exact_model_pools"] and alternative != profiles["ag.standard"]["model"]
     profiles["ag.standard"]["model"] = alternative
+    with pytest.raises(ValueError, match="ag.standard has no current probe"):
+        renderer.current_evidence(defaults, evidence)
+    defaults, evidence = _inputs()
+    _pin_to_archive(defaults, evidence, "ag.standard")
+    defaults["profiles"]["ag.standard"]["model"] = alternative
     with pytest.raises(ValueError, match="ag.standard has no matching dated probe"):
         renderer.current_evidence(defaults, evidence)
 
@@ -41,6 +58,13 @@ def test_same_model_alias_move_needs_matching_evidence():
     profiles["cx.effort-alternative"] = dict(profiles["cx.effort"])
     profiles["cx.deepthink"]["alias_of"] = "cx.effort-alternative"
     assert profiles["cx.effort"]["model"] == profiles["cx.effort-alternative"]["model"]
+    with pytest.raises(ValueError, match="cx.deepthink has no current probe"):
+        renderer.current_evidence(defaults, evidence)
+    defaults, evidence = _inputs()
+    _pin_to_archive(defaults, evidence, "cx.deepthink")
+    profiles = defaults["profiles"]
+    profiles["cx.effort-alternative"] = dict(profiles["cx.effort"])
+    profiles["cx.deepthink"]["alias_of"] = "cx.effort-alternative"
     with pytest.raises(ValueError, match="cx.deepthink has no matching dated probe"):
         renderer.current_evidence(defaults, evidence)
 
