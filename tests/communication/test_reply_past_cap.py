@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from peerhub._reply_completeness import reply_evidence
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.event_parser import MAX_EVENT_BYTES, MAX_OPEN_REPLY_ITEMS, IncrementalEventParser
 from peerhub.extensions.adapters.registry import CX_SPEC
@@ -77,3 +78,29 @@ def test_settled_item_id_reuse_after_retirement_stays_a_gap():
         parser.feed(json.dumps(event).encode() + b"\n")
     parser.close()
     assert parser.parse() == "DONE" and parser.answer_loss is True
+
+
+def _retired_set_reply(*, overflow: bool = False) -> IncrementalEventParser:
+    parser = IncrementalEventParser("cx", spec=CX_SPEC)
+    *activity, completion = _stream("OK", 0, 0, commentary=65_599).splitlines(keepends=True)
+    for line in activity:
+        parser.feed(line)
+    if overflow:
+        extra = _item("extra", "agent_message", text="step", phase="commentary")
+        parser.feed(json.dumps(extra).encode() + b"\n")
+    parser.feed(completion)
+    parser.close()
+    return parser
+
+
+def test_retired_set_full():
+    parser = _retired_set_reply()
+    assert parser.parse() == "OK"
+    assert reply_evidence(terminal=parser.has_success, answer_loss=parser.answer_loss)["reply_complete"] is True
+
+
+def test_retired_set_overflow():
+    parser = _retired_set_reply(overflow=True)
+    assert parser.parse() == "OK"
+    assert parser.answer_loss is True
+    assert reply_evidence(terminal=parser.has_success, answer_loss=parser.answer_loss)["reply_complete"] is False
