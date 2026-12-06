@@ -4,7 +4,7 @@ from jsonschema.validators import Draft202012Validator
 
 root = Path(__file__).resolve().parents[1]
 log = []
-errors = []
+errors: list[str] = []
 def emit(x):
     print(x); log.append(x)
 
@@ -296,6 +296,10 @@ if life_dir.exists():
     if gate_by.get("G7",{}).get("on_fail") != "ROLLBACK_OR_HOLD": errors.append("Invariant gate must rollback or hold")
     live=gate_by.get("G3",{})
     if live.get("blocking") is not False or live.get("on_fail")!="OBSERVE": errors.append("G3 must be non-blocking and OBSERVE")
+    other_live={gid:g for gid,g in gate_by.items() if gid!="G3" and g.get("phase")=="live"}
+    for gid,g in other_live.items():
+        if g.get("blocking") is not False or g.get("on_fail")!="OBSERVE":
+            errors.append(f"Live gate must be non-blocking and OBSERVE: {gid}")
     for g in gate_rows:
         if g.get("blocking") and g.get("on_fail")=="OBSERVE": errors.append("Blocking gate cannot merely OBSERVE: "+g.get("id","?"))
         for dep in g.get("depends_on",[]):
@@ -309,8 +313,9 @@ if life_dir.exists():
         for dep in gate_by[gid].get("depends_on",[]): visit_gate(dep)
         visiting.remove(gid); visited.add(gid)
     for gid in gate_by: visit_gate(gid)
-    def gate_ancestors(gid):
-        out=set(); stack=list(gate_by.get(gid,{}).get("depends_on",[]))
+    def gate_ancestors(gid: str) -> set[str]:
+        out: set[str] = set()
+        stack: list[str] = list(gate_by.get(gid,{}).get("depends_on",[]))
         while stack:
             x=stack.pop()
             if x in out: continue
@@ -319,8 +324,13 @@ if life_dir.exists():
     publish_anc=gate_ancestors("G5")
     required_publish_anc={"G0","G1","G2","G4","G7"}
     if not required_publish_anc.issubset(publish_anc): errors.append("Publish gate dependency DAG misses: "+",".join(sorted(required_publish_anc-publish_anc)))
-    if "G3" in publish_anc | gate_ancestors("G7") or "G3" in gate_by.get("G5",{}).get("evidence",[]):
+    protected_anc=publish_anc | gate_ancestors("G7")
+    publish_evidence=gate_by.get("G5",{}).get("evidence",[])
+    if "G3" in protected_anc or "G3" in publish_evidence:
         errors.append("G3 cannot be a publish or invariant dependency or required publish evidence")
+    for gid in other_live:
+        if gid in protected_anc or gid in publish_evidence:
+            errors.append(f"Live gate cannot be a publish or invariant dependency: {gid}")
     if test_dir.exists():
         p0_gates={x['id'] for x in gate_rows if x.get('blocking') or x.get('phase')=='live'}
         for x in gate_entries:
@@ -530,7 +540,7 @@ if not any(x.get('recovery_class')=='AUTHORITATIVE' for x in _sc) or not any(x.g
 if errors:
     emit("RESULT=FAIL")
     for e in errors: emit("ERROR: "+e)
-    (root/"PACKAGE_VALIDATION.txt").write_text("\n".join(log)+"\n",encoding="utf-8")
+    (root/"PACKAGE_VALIDATION.txt").write_text("\n".join(log)+"\n",encoding="utf-8",newline="\n")
     sys.exit(1)
 emit("RESULT=PASS")
-(root/"PACKAGE_VALIDATION.txt").write_text("\n".join(log)+"\n",encoding="utf-8")
+(root/"PACKAGE_VALIDATION.txt").write_text("\n".join(log)+"\n",encoding="utf-8",newline="\n")

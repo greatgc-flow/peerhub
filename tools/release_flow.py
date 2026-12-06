@@ -960,7 +960,21 @@ class ReleaseFlow:
         branch = release_ci.pinned_ci_branch(self.head)
         ref = f"refs/heads/{branch}"
         # Dispatch requires a named ref. Create it without allowing an existing ref to move.
-        self.git("push", f"--force-with-lease={ref}:", "origin", f"{self.head}:{ref}")
+        try:
+            self.post_json("git/refs", {"ref": ref, "sha": self.head})
+        except FlowError as exc:
+            if not str(exc).endswith("(HTTP 422)"):
+                raise
+            try:
+                existing = self.api(f"git/ref/heads/{branch}")
+            except (json.JSONDecodeError, UnicodeDecodeError) as lookup_error:
+                raise FlowError(f"Candidate ref {ref} returned malformed JSON") from lookup_error
+            target = existing.get("object") if isinstance(existing, dict) else None
+            sha = target.get("sha") if isinstance(target, dict) else None
+            if (not isinstance(existing, dict) or existing.get("ref") != ref
+                    or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
+                    or sha.lower() != self.head.lower()):
+                raise FlowError(f"Candidate ref {ref} identity mismatch for {self.head}")
         return self.dispatch_workflow(WORKFLOW, branch, "full_matrix=true")
 
     def dispatched_candidate(self) -> State:
