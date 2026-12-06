@@ -333,6 +333,9 @@ def test_zero_member_query_handle_cannot_assign():
         with closing(witness):
             first.kill()
             first.wait(timeout=5)
+            deadline = time.monotonic() + 5  # job accounting can lag process exit
+            while witness.active() and time.monotonic() < deadline:
+                time.sleep(0.05)
             assert not witness.active()
             assign = ctypes.WinDLL("kernel32", use_last_error=True).AssignProcessToJobObject
             assign.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
