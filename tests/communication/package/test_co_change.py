@@ -59,3 +59,24 @@ def test_permission_page_is_reachable_from_the_guide_topics_and_indexes() -> Non
     assert "docs/permissions.md" in setup["fix"]
     assert "docs/permissions.md" in (ROOT / "README.md").read_text(encoding="utf-8")
     assert "(permissions.md)" in (ROOT / "docs/index.md").read_text(encoding="utf-8")
+
+
+def test_provider_refresh_links_reach_the_recipe() -> None:
+    adapters = ROOT / "docs/adapters"
+    for name in ("ag.md", "cc.md", "cx.md", "peer-cli-reference.md"):
+        page = (adapters / name).read_text(encoding="utf-8")
+        (target,) = re.findall(r"\[[^\]]*refresh recipe\]\(([^)]+)\)", page)
+        assert target == "../model-profiles/README.md#refresh-from-installed-clis", name
+    recipe = (ROOT / "docs/model-profiles/README.md").read_text(encoding="utf-8")
+    assert "\n## Refresh from installed CLIs\n" in recipe
+
+
+def test_launch_policy_and_its_historical_inventory_are_reachable() -> None:
+    index = (ROOT / "docs/index.md").read_text(encoding="utf-8")
+    assert "(adapters/cli-options.md)" in index
+    policy = (ROOT / "docs/adapters/cli-options.md").read_text(encoding="utf-8")
+    assert "\n## Named options\n" in policy and "\n### Lead verification\n" in policy
+    (target,) = re.findall(r"\[December 2026 option audit\]\(([^)]+)\)", policy)
+    history = (ROOT / "docs/adapters" / target).resolve()
+    assert history.is_relative_to(ROOT / "docs/history")
+    assert "\n## 1. Per-CLI MECE Inventory\n" in history.read_text(encoding="utf-8")
