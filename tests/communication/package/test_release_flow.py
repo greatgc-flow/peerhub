@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -79,6 +79,7 @@ def job(name, conclusion="success"):
 
 def draft(target=SHA, *, is_draft=True, names=NAMES, tag=TAG, release_id=RELEASE_ID):
     return {"id": release_id, "tag_name": tag, "draft": is_draft, "target_commitish": target,
+            "published_at": None if is_draft else "2026-12-05T00:00:00Z",
             "assets": [{"name": name} for name in names]}
 
 
@@ -1055,7 +1056,7 @@ def test_release_checkout_requires_preparation_when_only_fragments_are_pending(m
 def test_prepare_cut_deletes_fragments_in_the_release_tree(monkeypatch):
     flow = release_flow.ReleaseFlow("1.2.4", Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
-    monkeypatch.setattr(flow, "release_state", lambda: (None, None))
+    monkeypatch.setattr(flow, "release_state", lambda **_: (None, None))
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
     monkeypatch.setattr(flow, "api", lambda _: [])
     monkeypatch.setattr(flow, "check_main", lambda: None)
@@ -1113,34 +1114,47 @@ def test_release_preparation_reuses_the_open_pr_after_interrupting(monkeypatch):
     assert merged == [pr]
 
 
-@pytest.mark.parametrize("collision", [False, True])
-def test_prepare_cut_archives_stale_state_before_resuming_pr(monkeypatch, collision):
+def mock_stale_files(flow, state):
+    archive = MagicMock(spec=Path)
+    archive.__truediv__.side_effect = (flow.state_path.parent / "archive").joinpath
+    for name in ("state_path", "live_path", "evidence_dir"):
+        original = getattr(flow, name)
+        path = MagicMock(spec=Path, name=original.name)
+        path.name = original.name
+        path.__str__ = Mock(return_value=str(original))
+        path.__truediv__.side_effect = original.joinpath
+        setattr(flow, name, path)
+    flow.state_path.is_file.return_value = True
+    flow.state_path.read_bytes.return_value = json.dumps(asdict(state)).encode()
+    flow.state_path.with_name.return_value = archive
+    return archive
+
+
+def test_prepare_cut_archives_stale_state_before_resuming_pr(monkeypatch):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
-    flow.state_path = Mock()
-    flow.state_path.is_file.return_value = True
-    flow.state_path.read_bytes.return_value = json.dumps(asdict(release_flow.State(OTHER_SHA, RUN_ID))).encode()
-    standard, fallback = Mock(), Mock()
-    standard.exists.return_value = collision
-    flow.state_path.with_suffix.side_effect = {f".{OTHER_SHA}.old": standard, f".{OTHER_SHA}.unique.old": fallback}.__getitem__
-    monkeypatch.setattr(release_flow, "uuid4", lambda: SimpleNamespace(hex="unique"))
+    archive = mock_stale_files(flow, release_flow.State(OTHER_SHA, RUN_ID))
     ancestry = Mock()
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", ancestry)
+    write = Mock()
+    monkeypatch.setattr(flow, "write_atomic", write)
     monkeypatch.setattr(flow, "release", lambda _: None)
+    monkeypatch.setattr(flow, "check_checkout", lambda: None)
     monkeypatch.setattr(flow, "check_remote_tag", lambda: None)
     pr = {"number": 9, "merged": True}
     monkeypatch.setattr(flow, "api", lambda _: [pr])
     monkeypatch.setattr(flow, "pr", lambda _: pr)
 
     def resume(row):
-        flow.state_path.rename.assert_called_once_with(fallback if collision else standard)
+        write.assert_called_once_with(archive / flow.state_path.name, flow.state_path.read_bytes())
+        flow.state_path.unlink.assert_called_once_with()
         assert row == pr
 
     update = Mock(side_effect=resume)
     monkeypatch.setattr(flow, "update_to_prepared_cut", update)
-    flow.prepare_cut()
+    flow.prepare_cut(abandon_stale=True)
     update.assert_called_once_with(pr)
-    ancestry.assert_called_once_with(flow.root, OTHER_SHA)
+    ancestry.assert_called_once_with(flow.root, SHA)
 
 
 @pytest.mark.parametrize(("interrupt", "publish_first"), [
@@ -1306,47 +1320,135 @@ def test_release_keeps_pinned_sha_when_main_advances(monkeypatch, history_rewrit
     assert state.head == SHA and flow.head == SHA
 
 
-@pytest.mark.parametrize("existing", ["none", "deleted", "draft", "published", "uncertain", "rewritten"])
-def test_stale_release_state_archives_only_without_release(monkeypatch, existing):
-    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+@pytest.mark.parametrize(("scenario", "error"), [
+    ("draft", None),
+    ("deleted", None),
+    ("published", "must be an unpublished draft"),
+    ("third-target", "must be an unpublished draft"),
+    ("missing-publication-status", "must be an unpublished draft"),
+    ("pending-creation", "draft creation may be pending"),
+    ("unrecorded-id", "does not match a recorded draft ID"),
+    ("different-id", "multiple GitHub releases"),
+    ("different-tag", "and tag 'v0.0.0'"),
+    ("unreadable", "is unreadable"),
+    ("delete-failed", "delete rejected"),
+    ("still-visible", "still visible after deleting draft"),
+])
+def test_run_abandons_only_verified_stale_drafts(monkeypatch, capsys, scenario, error):
+    root = Path(".")
+    fake = Fake(root)
+    if scenario != "deleted":
+        fake.release = draft(
+            target="c" * 40 if scenario == "third-target" else OTHER_SHA,
+            is_draft=scenario != "published",
+            tag="v0.0.0" if scenario == "different-tag" else TAG,
+            release_id=RELEASE_ID + 1 if scenario == "different-id" else RELEASE_ID,
+        )
+        if scenario == "missing-publication-status":
+            del fake.release["published_at"]
+    if scenario == "unreadable":
+        fake.hidden_id_reads = release_flow.DRAFT_READ_POLLS
+    actions = []
+
+    def runner(cmd, **kwargs):
+        assert cmd[0] == "gh"
+        if "DELETE" in cmd:
+            assert cmd[-1] == f"repos/{REPO}/releases/{RELEASE_ID}"
+            assert scenario in {"draft", "delete-failed", "still-visible"} and fake.release["draft"]
+            assert [action for action in actions if action != "read"] == ["copy-state", "move-live", "move-evidence"]
+            actions.append("delete")
+            if scenario == "delete-failed":
+                return subprocess.CompletedProcess(cmd, 1, b"", b"delete rejected")
+            if scenario == "draft":
+                fake.release = None
+            return subprocess.CompletedProcess(cmd, 0, b"")
+        if "POST" in cmd:
+            assert cmd[-1] == f"repos/{REPO}/releases"
+            assert f"target_commitish={SHA}" in cmd and fake.release is None
+            assert "clear-state" in actions
+            actions.append("create")
+            fake.release = dict(draft(release_id=RELEASE_ID + 1), body=NOTES.decode())
+            return subprocess.CompletedProcess(cmd, 0, b"HTTP/2 201 Created\n\n" + json.dumps(fake.release).encode())
+        actions.append("read")
+        return fake.api(cmd, **kwargs)
+
+    flow = release_flow.ReleaseFlow(VERSION, root, runner, lambda _: None)
     flow.head, flow.repo = SHA, REPO
-    old = release_flow.State(OTHER_SHA, RUN_ID, create_sent=existing == "uncertain")
-    if existing == "deleted":
-        old.release_id = RELEASE_ID
-    archive = Mock()
-    archive.exists.return_value = False
-    flow.state_path = Mock()
-    flow.state_path.is_file.return_value = True
-    flow.state_path.read_bytes.return_value = json.dumps(asdict(old)).encode()
-    flow.state_path.with_suffix.return_value = archive
-    remote = draft(target=OTHER_SHA, is_draft=existing == "draft") if existing in {"draft", "published"} else None
-    selected = release_flow.State(SHA, RUN_ID + 1)
-    for name in ("checkout", "prepared", "save_state", "wait_for_ci", "prepare_draft", "publish"):
+    old = release_flow.State(OTHER_SHA, RUN_ID, release_id=None if scenario == "unrecorded-id" else RELEASE_ID,
+                             create_sent=scenario == "pending-creation")
+    archive = mock_stale_files(flow, old)
+    def write(path, raw):
+        if path == archive / flow.state_path.name:
+            assert raw == flow.state_path.read_bytes()
+            actions.append("copy-state")
+
+    flow.live_path.rename.side_effect = lambda _: actions.append("move-live")
+    flow.evidence_dir.rename.side_effect = lambda _: actions.append("move-evidence")
+    flow.state_path.unlink.side_effect = lambda: actions.append("clear-state")
+    for name in ("checkout", "check_checkout", "check_remote_tag", "check_publish_ancestry",
+                 "prepared", "save_state", "publish"):
         monkeypatch.setattr(flow, name, Mock())
-    def require_on_main(root, head):
-        if existing == "rewritten" and head == OTHER_SHA:
-            raise ValueError(f"Candidate {head} is not on the first-parent history of origin/main")
+    monkeypatch.setattr(flow, "write_atomic", write)
+    monkeypatch.setattr(flow, "lock", nullcontext)
+    monkeypatch.setattr(flow, "notes", NOTES.decode)
+    monkeypatch.setattr(flow, "state_ci_run", lambda _: job("ci-pass", "success") | {"run_attempt": 1})
+    monkeypatch.setattr(flow, "wait_for_ci", lambda _: 1)
+    selected = release_flow.State(SHA, RUN_ID + 1)
+    select = Mock(return_value=selected)
+    monkeypatch.setattr(flow, "select_ci", select)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *args: None)
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *args: flow)
 
-    def find_release(release_id=None):
-        if existing == "deleted" and release_id == RELEASE_ID:
-            raise release_flow.ReleaseNotFound("recorded release is no longer readable")
-        return remote
-
-    monkeypatch.setattr(release_flow.release_ci, "require_on_main", require_on_main)
-    monkeypatch.setattr(flow, "release", find_release)
-    monkeypatch.setattr(flow, "select_ci", Mock(return_value=selected))
-    if existing in {"none", "deleted"}:
-        flow.release_run(authorized=False)
-        flow.state_path.with_suffix.assert_called_once_with(f".{OTHER_SHA}.old")
-        flow.state_path.rename.assert_called_once_with(archive)
-        flow.save_state.assert_called_once_with(selected)
-        flow.publish.assert_called_once_with(selected, authorized=False)
+    args = ["run", "--version", VERSION]
+    assert release_flow.main(args, runner=runner, root=root) == 1
+    message = capsys.readouterr().err.splitlines()
+    assert len(message) == 1
+    recorded_id = "unrecorded" if old.release_id is None else str(old.release_id)
+    assert all(word in message[0] for word in (
+        OTHER_SHA, SHA, f"draft ID {recorded_id}", "--abandon-stale",
+        f"state-{VERSION}.json", f"live-{VERSION}.json", f"evidence-{VERSION}",
+    ))
+    assert actions == []
+    remote = fake.release
+    paths = (flow.live_path, flow.evidence_dir)
+    archived = ["copy-state", "move-live", "move-evidence"]
+    result = release_flow.main([*args, "--abandon-stale"], runner=runner, root=root)
+    if error:
+        assert result == 1 and error in capsys.readouterr().err
+        assert fake.release is remote
+        if scenario in {"delete-failed", "still-visible"}:
+            assert [action for action in actions if action != "read"] == [*archived, "delete"]
+            for path in paths:
+                path.rename.assert_called_once_with(archive / path.name)
+        else:
+            assert set(actions) <= {"read"}
+            archive.mkdir.assert_not_called()
+            for path in paths:
+                path.rename.assert_not_called()
+        select.assert_not_called()
+        flow.state_path.unlink.assert_not_called()
     else:
-        error = (release_flow.FlowError, "not on main; move the state file aside") if existing == "rewritten" else (release_flow.StaleRelease, "binds")
-        with pytest.raises(error[0], match=error[1]):
-            flow.release_run(authorized=False)
-        flow.state_path.rename.assert_not_called()
-        flow.select_ci.assert_not_called()
+        assert result == 0, capsys.readouterr().err
+        assert [action for action in actions if action != "read"] == (
+            [*archived, "delete", "clear-state", "create"] if scenario == "draft"
+            else [*archived, "clear-state", "create"]
+        )
+        archive.mkdir.assert_called_once_with()
+        for path in paths:
+            path.rename.assert_called_once_with(archive / path.name)
+        assert fake.release["target_commitish"] == SHA
+        assert selected.release_id == RELEASE_ID + 1
+
+
+def test_run_checks_main_before_release_discovery(monkeypatch):
+    root = Path(".")
+    flow = release_flow.ReleaseFlow(VERSION, root, Fake(root), lambda _: None)
+    flow.head = SHA
+    mock_stale_files(flow, release_flow.State(SHA, RUN_ID, release_id=RELEASE_ID))
+    monkeypatch.setattr(flow, "checkout", lambda: None)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", Mock(side_effect=ValueError("off main")))
+    with pytest.raises(ValueError, match="off main"):
+        flow.release_run(authorized=False)
 
 
 @pytest.mark.parametrize("alive", [False, True])

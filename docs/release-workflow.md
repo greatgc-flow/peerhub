@@ -63,6 +63,11 @@ The checks for the [tested merge parent](../tests/communication/package/test_ci_
 Rerun from the pinned commit after an interruption to reuse the state in
 `.peerhub/work/release-flow/`. The hosted dry run uses that commit even when
 main advances. The pinned commit must remain on main's first-parent history.
-On a newer checkout, the flow archives older state when release discovery is
-empty and draft creation is settled. When a draft exists, resume from its
-target commit.
+On a newer checkout, the flow stops and reports the pinned SHA, recorded draft
+ID, and stale files. To abandon that cut and start again from the current
+commit, run `python -m tools.release_flow run --version X.Y.Z --abandon-stale`.
+The flag archives the old state, live results and evidence under
+`.peerhub/work/release-flow/`. It deletes a release only after verifying the
+recorded ID belongs to an unpublished draft for that version at the old SHA.
+If the draft has already been deleted, the flag can archive the files once
+discovery confirms the release is absent and draft creation has settled.
