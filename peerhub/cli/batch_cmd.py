@@ -16,6 +16,7 @@ from peerhub.core.load_limits import load_warnings
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import parse_silence_seconds, parse_timeout_seconds, resolve_dispatch_kind
 from peerhub.cli.support import error_line, print_warnings
+from peerhub.cli.terminal_marker import emit_terminal_marker
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES, TASK_CLASSES
 from peerhub.core.store import classify_storage_error
 
@@ -318,7 +319,11 @@ def run_batch(args: argparse.Namespace) -> int:
                     sys.stdout.buffer.flush()
                 else:
                     sys.stdout.write(raw.decode("ascii"))
-                return 0 if json.loads(raw)["status"] == "completed" else 1
+                final = json.loads(raw)
+                completed = final["status"] == "completed"
+                rows = final["rows"]
+                emit_terminal_marker(completed=completed, reason=rows[-1].get("reason") if rows else None)
+                return 0 if completed else 1
             report = batch.run_batch(tasks, batch_id=args.batch_id, max_parallel=max_parallel,
                                      db=db, cancel=cancel, argv_builder=batch.default_argv_builder,
                                      responses=args.responses, receipt_only=args.receipt_only, summary_only=summary_only,
