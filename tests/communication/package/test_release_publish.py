@@ -6,10 +6,12 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import yaml
@@ -732,7 +734,9 @@ def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
         "payload": ["peerhub/**", "tests/**"],
     }
     (repo / "ci/release-protected-paths.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (repo / release_ci.SHARD_PLAN_REL).write_bytes((REPO / release_ci.SHARD_PLAN_REL).read_bytes())
+    plan = (REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8")
+    # Keep the fixture's plan byte-identical to its Git blob when core.autocrlf is enabled.
+    (repo / release_ci.SHARD_PLAN_REL).write_text(plan, encoding="utf-8", newline="\n")
     (repo / "peerhub").mkdir()
     (repo / "peerhub/_version.py").write_text('__version__ = "0.30.4"\n', encoding="utf-8")
     _git(repo, "add", ".")
@@ -746,6 +750,26 @@ def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
     head = _git(repo, "rev-parse", "HEAD")
     _git(repo, "update-ref", "refs/remotes/origin/main", head)
     return repo, base, head
+
+
+def test_release_repo_fixture_binds_plan_from_crlf_checkout(monkeypatch):
+    plan = (REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8")
+    with TemporaryDirectory(prefix="peerhub-release-plan-") as directory:
+        root = Path(directory)
+        checkout = root / "checkout"
+        source = checkout / release_ci.SHARD_PLAN_REL
+        source.parent.mkdir(parents=True)
+        source.write_text(plan, encoding="utf-8", newline="\r\n")
+        monkeypatch.setenv("CI", "true")
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+        monkeypatch.setattr(sys.modules[__name__], "REPO", checkout)
+        monkeypatch.setattr(sys.modules[__name__], "_git", lambda *args: "a" * 40)
+
+        repo, _, _ = _seed_release_repo(root)
+        # Git's text clean filter stores this plan with LF on the Windows runner.
+        digest = hashlib.sha256(plan.encode("utf-8")).hexdigest()
+        release_ci.resolve_candidate_topology(plan=repo / release_ci.SHARD_PLAN_REL, plan_sha256=digest)
 
 
 def _write_matrix_reports(ci_dir: Path, *, head: str, run_id: int, attempts: dict[str, int],
