@@ -176,10 +176,10 @@ COMPLETED describes delivery.
 ## Dependent read-only tasks
 
 ```powershell
-peerhub batch run MANIFEST --chain --batch-id ID --max-parallel 1
+peerhub batch run MANIFEST --chain --batch-id ID --max-parallel=1
 ```
 
-A chain has two to eight `lookup`, `review` or `vote` tasks in manifest order.
+A chain runs two to eight `lookup`, `review` or `vote` tasks, one at a time in manifest order.
 Each task after the first sets `after` to the preceding task's `task_id`. Use
 an existing workspace and a `cx` seat. Each task starts a fresh session with
 the read-only sandbox and approvals disabled. `--dry-run` validates
