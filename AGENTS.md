@@ -2,14 +2,13 @@ Read NOW.md first for the current state and next steps; recent flow is the top o
 
 # Working in PeerHub
 
-Start with [README.md](README.md) for commands and the doc map, and
-[CONTRIBUTING.md](CONTRIBUTING.md) for maintainer and release guidance.
+Use [CONTRIBUTING.md](CONTRIBUTING.md) for [local verification](CONTRIBUTING.md#development-setup)
+and [PR gates](CONTRIBUTING.md#releasing). Live tests require explicit opt-in.
+New to the CLI? Start with [README.md](README.md).
 
-- Follow [local verification](CONTRIBUTING.md#development-setup) and the
-  [NOW.md handoff instructions](NOW.md). Apply the [PR gates](CONTRIBUTING.md#releasing) before merge.
-  Live tests require explicit opt-in.
-- In the cx Windows sandbox, tests that use `tmp_path` cannot run (pytest creates owner-only temp directories, also with `--basetemp`; measured 2026-11-14 on Python 3.15): run the other targeted tests, report `tmp_path` tests as NOT RUN for the lead, and never add shims or temp folders to the repo.
-- For shared stores, export a unique `PEERHUB_OWNER` per lead session, a readable `PEERHUB_LEAD`, and `PEERHUB_BATCH_ID`/`PEERHUB_BATCH_TASK` for lanes. See `peerhub explain caller-ownership`.
+- Follow the [cx Windows sandbox workflow](docs/adapters/cx.md#windows-sandbox-workflow).
+  Report `tmp_path` tests as NOT RUN and never add test shims or temp folders to the repo.
+- Before using a shared store, follow `peerhub explain caller-ownership`.
 - Use LF for new and edited text; preserve the frozen CSV exceptions in
   `.gitattributes`.
 - After any edit under `docs/m1_spec`, run

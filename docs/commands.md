@@ -4,7 +4,7 @@ Use `peerhub COMMAND --help` for the current flags and defaults. Put the global 
 
 ## Core primitives
 
-The [Core contract](m1_spec/01_M1/CORE_CONTRACT.md) defines the data model. Try the [Core recipe](../README.md#core-recipe) without contacting a provider.
+The [Core contract](m1_spec/01_M1/CORE_CONTRACT.md) defines the data model. Try the [Core recipe](#core-recipe) without contacting a provider.
 
 | Command | Purpose |
 |---|---|
@@ -24,7 +24,23 @@ The [Core contract](m1_spec/01_M1/CORE_CONTRACT.md) defines the data model. Try 
 | `offset get` | Read the position and revision for `--peer ID --stream STREAM`. |
 | `offset advance` | Set `--position N` for `--peer ID --stream STREAM` using `--revision REV`. |
 
-Read from position 0 to start at the beginning. Advance to the position you actually read using the revision returned by `offset get`.
+### Core recipe
+
+These commands create a `core-demo` Stream in `.peerhub/core.db` without calling a provider.
+
+```powershell
+peerhub --db .peerhub/core.db peer register --peer reader --name "Demo reader"
+peerhub --db .peerhub/core.db stream create --stream core-demo --members reader
+peerhub --db .peerhub/core.db record append --stream core-demo --author-peer reader --kind message --body '"Hello"' --idempotency-key core-demo-001 --created-at 2026-10-10T00:00:00Z
+peerhub --db .peerhub/core.db record read --stream core-demo --after 0 --limit 10
+peerhub --db .peerhub/core.db offset get --peer reader --stream core-demo
+peerhub --db .peerhub/core.db offset advance --peer reader --stream core-demo --position 1 --revision 1
+peerhub --db .peerhub/core.db offset get --peer reader --stream core-demo
+```
+
+On an existing Stream, advance to the position you actually read and pass the
+revision returned by `offset get` as the compare-and-swap guard.
+Keep the same body, timestamp, and idempotency key when retrying an append.
 
 ## Ask
 
@@ -132,7 +148,7 @@ Bare `diag --json` preserves the observation payload's reporting step and relati
 | `observation` | Collect provider evidence. |
 | `observation refresh` | Write refreshed quota and account evidence. This may contact providers. |
 
-Refresh only the stale pool that would change your decision. Use the refresh command printed in the plan, such as `peerhub observation refresh --peers <peer>`, then reread `peerhub diag --plan`. `--system-dir PATH` points to a portable provider installation. The probe timeout defaults to 15 seconds and doubles at 80% CPU load or higher. See [what each probe consumes](implementation/OBSERVATION_PROBES.md).
+Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale pool that would change your decision. Use the refresh command printed in the plan, such as `peerhub observation refresh --peers <peer>`, then reread `peerhub diag --plan`. `--system-dir PATH` points to a portable provider installation. The probe timeout defaults to 15 seconds and doubles at 80% CPU load or higher. See [what each probe consumes](implementation/OBSERVATION_PROBES.md).
 
 ## Monitor
 
@@ -193,7 +209,7 @@ By default, `batch run` prints one line per task with its ID, status, and stored
 | `guide` | Print the offline quick reference. |
 | `explain` | Look up lessons, profiles, or outcome codes offline. |
 
-`peerhub guide` gives the offline quick reference. Bare `peerhub explain`, `peerhub explain list`, and `peerhub explain lessons` list the current lesson IDs. Look up an ID, an alias, an outcome code, an exact profile with `peerhub explain <profile>`, or free words such as `peerhub explain quota pace`. Each old lesson name in a cluster opens the full entry, so `peerhub explain monitor-view` opens `monitor-states`. Both commands support `--json`. Run `peerhub explain exit-codes` for process exit codes and stdout/stderr behavior. See the [lookup order and lesson catalog](lessons.md).
+Both commands support `--json`. See the [lookup order and lesson catalog](lessons.md). Run `peerhub explain exit-codes` for process exit codes and stdout/stderr behavior.
 
 ## Update
 
@@ -201,4 +217,4 @@ By default, `batch run` prints one line per task with its ID, status, and stored
 |---|---|
 | `update` | Check for a release or plan an upgrade. |
 
-See [Upgrade](../README.md#upgrade) for `peerhub update --check`, `peerhub update --plan` and the installed-package upgrade procedure.
+See [upgrading PeerHub](windows.md#upgrade) for the installed-package procedure.

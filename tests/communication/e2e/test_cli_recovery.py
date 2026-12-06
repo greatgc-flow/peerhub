@@ -128,7 +128,7 @@ def test_registry_well_formedness():
         assert entry.why and isinstance(entry.why, str) and len(entry.why.strip()) > 10
         assert entry.avoid and isinstance(entry.avoid, str) and len(entry.avoid.strip()) > 10
         assert entry.docs and isinstance(entry.docs, str)
-        assert entry.docs.startswith("docs/") or entry.docs == "README.md#store-selection-and-existing-data"
+        assert entry.docs.startswith("docs/")
         assert isinstance(entry.recover, list) and len(entry.recover) > 0
         for step in entry.recover:
             assert isinstance(step, dict)

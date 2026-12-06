@@ -1,0 +1,1 @@
+- Shorten the first-use path, move operational procedures to their reference pages, and archive retired migration guidance and old live receipts.

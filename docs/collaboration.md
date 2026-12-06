@@ -5,12 +5,10 @@ These practices are optional guidance. Adopt the ones whose cost you can see pay
 
 ## Before the first ask
 
-1. Read `peerhub guide` once, then check `peerhub diag permissions`. Fix any finding with [permissions](permissions.md)
-   before a peer writes anything.
-2. Read `peerhub diag --plan` once per session. Read it again only when a launch decision depends on a stale pool.
-3. Run [`peerhub diag --instructions`](commands.md#diagnostics-and-observation) to check the startup
-   instruction paths for your working directory.
-4. After an upgrade, `peerhub explain lessons --since <old version>` lists only the lessons that changed.
+Follow `peerhub explain setup` for the startup checks. Use
+[`peerhub diag --instructions`](commands.md#diagnostics-and-observation) to
+check the instruction paths for your working directory. Before any peer
+writes, resolve the findings from the permissions check.
 
 ## Briefs that cost little
 

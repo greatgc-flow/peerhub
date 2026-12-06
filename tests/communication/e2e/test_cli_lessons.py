@@ -280,8 +280,9 @@ def test_setup_lesson_points_to_the_install_table(capsys):
     (lesson,) = lesson_by_id("setup")
     fix = lesson["fix"]
     assert lesson["keywords"] and lesson["issue"] == "#385, #518"
-    assert "README.md#what-each-peer-needs" in fix
-    assert "OPENAI_API_KEY" in fix and "GEMINI_API_KEY" in fix and "Keep keys off the command line" in fix
+    assert "README.md#install" in fix
+    assert "OPENAI_API_KEY" in lesson["symptom"] and "GEMINI_API_KEY" in lesson["symptom"]
+    assert "Keep keys off the command line" in fix
     assert not [command for command in INSTALL_COMMANDS if command in fix]
     assert "executable not found" in lesson["symptom"] and "set OPENAI_API_KEY" in lesson["symptom"]
     assert main(["explain", "setup"]) == 0

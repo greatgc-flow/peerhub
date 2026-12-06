@@ -119,7 +119,7 @@ def test_batch_guide_covers_inflight_spend_mid_wave_refusal_and_replay():
 
 def test_help_start_line_and_batch_doc_point_to_the_one_recipe(capsys):
     top = _help_top(capsys)
-    for needle in ("peerhub guide", "peerhub diag --plan", "peerhub monitor", "peerhub explain report-issues", "peerhub ask"):
+    for needle in ("peerhub guide", "peerhub explain setup", "peerhub --db DB ask"):
         assert needle in top
     doc = (REPO / "docs" / "batch.md").read_text(encoding="utf-8")
     section_h = doc[doc.index("**H. Balancing rule**"):doc.index("**I. Concurrency**")]
@@ -165,9 +165,9 @@ def test_batch_guide_has_the_throttle_rule_and_the_reconcile_steps():
     assert "diag health --stream" in text and "diag running" in text
 
 
-def test_readme_upgrade_makes_the_backup_a_checked_step_before_the_install():
-    readme = (REPO / "README.md").read_text(encoding="utf-8")
-    upgrade = readme[readme.index("### Upgrade"):readme.index("### Uninstall")]
+def test_upgrade_makes_the_backup_a_checked_step_before_the_install():
+    windows = (REPO / "docs/windows.md").read_text(encoding="utf-8")
+    upgrade = windows[windows.index("## Upgrade"):windows.index("## Uninstall")]
     backup = upgrade[:upgrade.index("pip install -U peerhub")]
     assert "printed backup command" in backup and "exact path" in backup
     assert "must exit 0" in backup and "new modified time" in backup

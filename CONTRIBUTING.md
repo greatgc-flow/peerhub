@@ -5,12 +5,12 @@ multiple AI peers.
 
 ## Development setup
 
-Use Windows with Python 3.14 or 3.15. Clone the repository, then install its
-development dependencies with the editable install documented in the
-[README setup section](README.md#develop-from-this-checkout):
+Use the [supported Python and Windows versions](README.md#install). Clone the
+repository and install the development dependencies from the checkout.
 
-```bash
-pip install -e .[dev]
+```powershell
+python -m pip install -e ".[dev]"
+peerhub --version
 ```
 
 The shared Python environment may lack development tools. Create a disposable venv
@@ -79,7 +79,7 @@ Shared fixtures and fake CLIs live under `tests/communication/harness`.
 Every public non-success outcome needs a registry entry in `peerhub/cli/recovery.py`.
 Add a row to the [requirements registry](docs/requirements.md) when a maintainer states a durable requirement. A bug fix adds or names its regression test.
 
-Before wiring any library-only component (A2A, MCP, ExtensionHost, Work/Skills, Search, Approval, durable plans) into the CLI, review the closed `deferred` issues and docs/STATUS.md "Known deferred defects"; #225, #234 and #238 must be fixed first (#241).
+Before wiring any library-only component (A2A, MCP, ExtensionHost, Work/Skills, Search, Approval, durable plans) into the CLI, review the [deferred defects](docs/history/deferred-defects-2026-10-20.md) and fix #225, #234 and #238 first (#241).
 
 ### Repository maintenance tools
 

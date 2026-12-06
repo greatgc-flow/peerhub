@@ -215,8 +215,8 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 - Updated: 0.30.5
 - Keywords: onboarding, first, start, setup, install, installation, prerequisites, requirements, needs, missing, executable, not, found, tool, cli, claude, codex, agy, ant, sign-in, signed, login, PATH, version, OPENAI_API_KEY, GEMINI_API_KEY, key, official, page, link, permissions, permission, allow, deny, sandbox, network, trustedWorkspaces, settings, since, upgrade
 - Symptom: An AI starts with PeerHub in a workspace, or an ask ends failed_not_started with 'claude executable not found' (or codex, agy, ant), 'set OPENAI_API_KEY' or 'set GEMINI_API_KEY'.
-- Fix: In order, for few tokens: peerhub guide; peerhub diag permissions (see [docs/permissions.md](permissions.md) for tool rules and per-ask switches); peerhub diag --plan once per session; peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once. After an upgrade, peerhub explain lessons --since <old version> lists only the lessons that changed.
-  - Missing tool or key: install the CLI from its official page and sign in, or set OPENAI_API_KEY or GEMINI_API_KEY in PeerHub's environment, then retry. Keep keys off the command line and out of files. See [README.md#what-each-peer-needs](../README.md#what-each-peer-needs).
+- Fix: Start with peerhub guide, then run peerhub diag permissions ([docs/permissions.md](permissions.md)). Run peerhub diag --plan once a store exists. Run peerhub explain collaboration before delegating; a lead session also runs peerhub explain orchestrator-check once. After upgrading, run peerhub explain lessons --since <old version>.
+  - For prerequisites and a first ask, see [README.md#install](../README.md#install). Keep keys off the command line.
 - Issue: #385, #518
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
@@ -224,7 +224,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 - Updated: 0.29.2
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
-- Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. The plan is blocked while an ask lease is live: wait for the lane. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. See [README.md#upgrade](../README.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
+- Fix: Run peerhub update --plan. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. The plan is blocked while an ask lease is live: wait for the lane. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
 - Issue: 0.25.0 plan D5; #123; #518; #520; downstream lessons 2026-11-30
 
 ## store_missing database selection (`store-missing`)

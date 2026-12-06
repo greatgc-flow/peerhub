@@ -4,18 +4,14 @@ Applies to the API peers `ca` (Claude), `oa` (OpenAI) and `ga` (Gemini). Billing
 
 ## Setup and first ask
 
-Use these peers for one text-only ask paid from API credits. See the [installation table](../README.md#what-each-peer-needs) for official downloads and key setup.
+Use these peers for one text-only ask paid from API credits. Follow the [quick start](../README.md) for prerequisites and a smoke ask.
 
-- `ca` runs the `ant` CLI. Put it on PATH and sign in once with `ant auth login`. PeerHub leaves the login credential with `ant` and removes every `ANTHROPIC_*` variable from its child environment so the call uses the `ant` login and the official endpoint.
-- `oa` reads the key from the environment variable `OPENAI_API_KEY` at the moment of the call. Set it in the environment of the process that runs PeerHub, for example from your secret store. There is no option for the key: never put it on a command line or in a file for PeerHub. The key is sent only in the `Authorization` header and is removed from any error text.
-- `ga` reads the key from the environment variable `GEMINI_API_KEY` at the moment of the call, in the same way: there is no option for the key, so never put it on a command line or in a file for PeerHub. The key is sent only in the `x-goog-api-key` header, never in the URL, and is removed from any error text. `GOOGLE_API_KEY` is not read.
+- `ca` runs the `ant` CLI. PeerHub leaves the login credential with `ant` and removes every `ANTHROPIC_*` variable from its child environment so the call uses the `ant` login and the official endpoint.
+- `oa` reads the key from the environment variable `OPENAI_API_KEY` at the moment of the call. There is no option for the key. The key is sent only in the `Authorization` header and is removed from any error text.
+- `ga` reads the key from the environment variable `GEMINI_API_KEY` at the moment of the call, in the same way. The key is sent only in the `x-goog-api-key` header, never in the URL, and is removed from any error text. `GOOGLE_API_KEY` is not read.
 - CLI peer processes can inherit API keys from the environment. The `ca` child environment excludes `OPENAI_API_KEY`, `GEMINI_API_KEY` and the reserved `PEERHUB_BILLING_*` prefix. Account-bound cc and cx peers exclude `OPENAI_*` variables. Set API keys only where they are needed. See [account environments](accounts.md).
 
-```powershell
-peerhub ask ca --query-file review.md --profile ca.effort                        # its own stream: peer:ca:<request-id>
-peerhub ask oa --query-file review.md --stream vote-oa-001 --profile oa.standard
-peerhub ask ga --query-file review.md --stream vote-ga-001 --profile ga.standard
-```
+For a prompt in a file, use [`ask --query-file`](commands.md#ask).
 
 See [API peer canaries](../CONTRIBUTING.md#local-live-gate) for live validation.
 

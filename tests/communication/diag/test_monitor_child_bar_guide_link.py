@@ -359,8 +359,8 @@ def test_monitor_guide_doc_exists_and_the_link_targets_it() -> None:
         assert f"`{code}`" in text, code
 
 
-def test_readme_and_the_explain_lesson_point_at_the_doc() -> None:
+def test_doc_map_and_the_explain_lesson_point_at_the_doc() -> None:
     from peerhub.cli.lessons import lesson_by_id  # noqa: PLC0415
 
-    assert "docs/monitor.md" in (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "(monitor.md)" in (ROOT / "docs/index.md").read_text(encoding="utf-8")
     assert "docs/monitor.md" in lesson_by_id("monitor-view")[0]["fix"]

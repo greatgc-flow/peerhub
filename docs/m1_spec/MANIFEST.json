@@ -637,8 +637,8 @@
     },
     {
       "path": "USAGE_GUIDE.md",
-      "bytes": 4140,
-      "sha256": "4126280ed095a940024e2a075372bec7682b0862126c46adc2ffec134d44f453"
+      "bytes": 4113,
+      "sha256": "6aa0b2be902d76b442332ec7b3b3a486ccecf2d2a714c618e2599b6f7bd40478"
     },
     {
       "path": "tools/generate_docs.py",

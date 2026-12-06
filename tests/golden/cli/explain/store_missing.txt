@@ -7,4 +7,4 @@ Recovery Steps:
   1. Command: peerhub explain store-missing
      Purpose: Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe
      Prereqs: Identify the intended store before selecting it or explicitly creating a new one.
-Documentation: README.md#store-selection-and-existing-data
+Documentation: docs/config-hierarchy.md#store

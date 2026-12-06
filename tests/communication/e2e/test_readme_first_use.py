@@ -13,24 +13,25 @@ from peerhub.core.store import CoreStore
 
 pytestmark = [pytest.mark.unit]
 
-README = (Path(__file__).resolve().parents[3] / "README.md").read_text(encoding="utf-8")
+ROOT = Path(__file__).resolve().parents[3]
+README = (ROOT / "README.md").read_text(encoding="utf-8")
+COMMANDS = (ROOT / "docs/commands.md").read_text(encoding="utf-8")
+WINDOWS = (ROOT / "docs/windows.md").read_text(encoding="utf-8")
 
 
-def _section(title: str) -> str:
-    start = README.index(title)
-    end = README.find("\n## ", start + 1)
-    end2 = README.find("\n### ", start + 1)
-    candidates = [e for e in (end, end2) if e != -1]
-    return README[start:min(candidates) if candidates else len(README)]
+def _section(body: str, title: str) -> str:
+    start = body.index(title)
+    ends = [body.find(heading, start + 1) for heading in ("\n## ", "\n### ")]
+    return body[start:min((end for end in ends if end != -1), default=len(body))]
 
 
-def test_first_ask_with_an_explicit_store_comes_before_the_core_recipe():
-    assert README.index("## First ask") < README.index("## Core recipe")
-    first = _section("## First ask")
-    assert 'peerhub --db .peerhub/core.db ask <peer> "Reply OK" --profile <profile> --stream smoke --request-id smoke-1' in first
-    assert "peerhub diag --plan" in first and "People use `peerhub monitor --snapshot` to read once" in first
-    assert "`peerhub monitor` for a live TTY watch" in first
-    assert "peerhub guide" in first and "peerhub explain report-issues" in first
+def test_first_ask_uses_an_explicit_store_and_prints_the_reply():
+    assert README.index("## Install") < README.index("## First ask") < README.index("## Doc map")
+    (argv,) = _powershell_commands(_section(README, "## First ask"))
+    argv = [{"<peer>": "cx", "<profile>": "cx.standard"}.get(word, word) for word in argv]
+    args = app.build_parser().parse_args(argv)
+    assert args.subcommand == "ask" and args.db == DEFAULT_DB_PATH
+    assert args.stream_id and args.request_id and args.verbose
 
 
 def _powershell_commands(section: str) -> list[list[str]]:
@@ -59,7 +60,7 @@ def test_core_recipe_writes_only_its_explicit_store(tmp_path, monkeypatch, capsy
         assert app.main(["--db", str(other_db), "peer", "register", "--peer", "reader"]) == 0
         monkeypatch.setenv("PEERHUB_DB", str(other_db))
     capsys.readouterr()
-    for argv in _powershell_commands(_section("## Core recipe")):
+    for argv in _powershell_commands(_section(COMMANDS, "### Core recipe")):
         assert app.main(argv) == 0
     local = CoreStore(tmp_path / DEFAULT_DB_PATH, readonly=True)
     assert [stream.stream_id for stream in local.list_streams()] == ["core-demo"]
@@ -78,7 +79,7 @@ def test_core_recipe_writes_only_its_explicit_store(tmp_path, monkeypatch, capsy
 def test_recipes_select_one_store_despite_environment(monkeypatch, recipe, expected):
     """Run the documented commands through CLI selection with execution stubbed out."""
     docs = Path(__file__).resolve().parents[3] / "docs"
-    doc = _section("## Core recipe") if recipe == "core" else (docs / "accounts.md").read_text(encoding="utf-8")
+    doc = _section(COMMANDS, "### Core recipe") if recipe == "core" else (docs / "accounts.md").read_text(encoding="utf-8")
     commands = _powershell_commands(doc)
     selected = []
 
@@ -99,38 +100,37 @@ def test_recipes_select_one_store_despite_environment(monkeypatch, recipe, expec
 
 
 def test_upgrade_says_how_to_back_up_check_and_restore():
-    upgrade = _section("### Upgrade")
-    for needle in ("peerhub update --plan", "peerhub diag health", "docs/migrations.md"):
+    upgrade = _section(WINDOWS, "## Upgrade")
+    for needle in ("peerhub update --plan", "peerhub diag health", "(migrations.md)"):
         assert needle in upgrade
     backup = DEFAULT_DB_PATH + update.UPDATE_BACKUP_SUFFIX.format(timestamp="<UTC time>")
     assert upgrade.index("peerhub update --plan") < upgrade.index(backup) < upgrade.index("pip install -U peerhub")
-    restore = upgrade[upgrade.index("**Check, or restore**"):]
+    restore = upgrade[upgrade.index("**Check or restore**"):]
     assert "printed restore command" in restore and "fences old clients" in restore
     assert "workspace.generation" in restore and "peerhub diag health" in restore
 
 
 def test_upgrade_checks_health_before_restarting_the_monitor():
-    upgrade = _section("### Upgrade")
+    upgrade = _section(WINDOWS, "## Upgrade")
     assert upgrade.index("`peerhub diag health`") < upgrade.index("**Restart monitor**")
 
 
 def test_upgrade_names_the_plan_installers_with_one_example():
-    upgrade = _section("### Upgrade")
+    upgrade = _section(WINDOWS, "## Upgrade")
     installer = update._upgrade_commands(Path(DEFAULT_DB_PATH))[1]
-    install_step = upgrade.split("2. **Run upgrade**", 1)[1].split("3. **", 1)[0]
+    install_step = upgrade.split("3. **Run upgrade**", 1)[1].split("4. **", 1)[0]
     explanation, example, _ = install_step.split("```")
     assert example.partition("\n")[2].strip() == installer["command"]
     assert any(all(command in line for command in installer["alternatives"]) for line in explanation.splitlines())
 
 
-def test_readme_does_not_send_ai_sessions_to_the_monitor():
-    assert "# For an AI session: line 1" not in README
-    assert "peerhub diag --plan" in README and "docs/monitor.md" in README
-    assert "docs/commands.md#guide-and-explain" in README
+def test_readme_points_to_offline_setup_and_the_doc_map():
+    assert "peerhub guide" in README and "peerhub explain setup" in README
+    assert "(docs/index.md)" in README
 
 
 def test_upgrade_requires_a_successful_new_backup_before_the_install():
-    upgrade = _section("### Upgrade")
+    upgrade = _section(WINDOWS, "## Upgrade")
     before_install = upgrade[:upgrade.index("pip install -U peerhub")]
     assert "must exit 0" in before_install and "new modified time" in before_install
 
@@ -141,8 +141,8 @@ def test_batch_doc_keeps_code_constant_names_out_of_the_reader_recipe():
 
 
 def test_upgrade_waits_for_running_asks_and_restore_uses_the_printed_interpreter():
-    upgrade = _section("### Upgrade")
-    step0 = upgrade[upgrade.index("0. "):upgrade.index("1. ")]
+    upgrade = _section(WINDOWS, "## Upgrade")
+    step0 = upgrade[upgrade.index("1. "):upgrade.index("2. ")]
     assert "exits 0" in step0 and "asks are running" in step0
-    step3 = upgrade[upgrade.index("3. "):upgrade.index("4. ")]
+    step3 = upgrade[upgrade.index("4. "):upgrade.index("5. ")]
     assert "python` has that PeerHub version" not in step3 and "interpreter" in step3
