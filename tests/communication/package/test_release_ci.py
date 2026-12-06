@@ -425,6 +425,27 @@ def test_selection_rejects_unbound_plan(actions_api):
         release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan={**PLAN, "schema_version": 1})
 
 
+def test_selection_rejects_unbound_plan_path(actions_api, monkeypatch):
+    path = ROOT / release_ci.SHARD_PLAN_REL
+    resolve = release_ci.resolve_candidate_topology
+    unbound = release_ci.CandidateTopology(PLAN, {})
+
+    def resolve_topology(*, candidate_root, plan=None):
+        assert candidate_root == ROOT
+        if plan == path:
+            return unbound
+        return resolve(candidate_root=candidate_root, plan=plan)
+
+    monkeypatch.setattr(release_ci, "resolve_candidate_topology", resolve_topology)
+    with pytest.raises(release_ci.CandidateVerificationError, match="candidate_topology_mismatch"):
+        release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=path)
+
+
+def test_selection_rejects_invalid_plan_type(actions_api):
+    with pytest.raises(TypeError, match="plan"):
+        release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=str(ROOT / release_ci.SHARD_PLAN_REL))
+
+
 @pytest.mark.parametrize("problem", ["missing-plan", "wrong-merge-cells"])
 def test_selection_rejects_unbound_topology(actions_api, problem):
     topology = release_ci.resolve_candidate_topology(candidate_root=ROOT)

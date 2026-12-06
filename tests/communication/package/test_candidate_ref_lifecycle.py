@@ -39,7 +39,8 @@ def dispatch(monkeypatch):
                 if post_status == 201:
                     return subprocess.CompletedProcess(cmd, 0, b"{}")
                 message = "Reference already exists" if post_status == 422 else "Forbidden"
-                detail = f"gh: {message} (HTTP {post_status}){post_newline}{post_detail}"
+                status = f" (HTTP {post_status})" if post_status is not None else ""
+                detail = f"gh: {message}{status}{post_newline}{post_detail}"
                 return subprocess.CompletedProcess(cmd, 1, b"", detail.encode())
             if cmd[-1] == f"repos/{REPO}/git/ref/heads/{BRANCH}":
                 effects.append("lookup")
@@ -136,6 +137,14 @@ def test_forbidden_with_spoofed_422_does_not_look_up_ref(dispatch):
     identity = {"ref": REF, "object": {"sha": SHA, "type": "commit"}}
     run, effects = dispatch(post_status=403, identity=identity, post_detail="x (HTTP 422)")
     with pytest.raises(release_flow.FlowError, match=r"gh: Forbidden \(HTTP 403\)"):
+        run()
+    assert effects == ["create"]
+
+
+def test_statusless_error_with_spoofed_422_does_not_look_up_ref(dispatch):
+    identity = {"ref": REF, "object": {"sha": SHA, "type": "commit"}}
+    run, effects = dispatch(post_status=None, identity=identity, post_detail="x (HTTP 422)")
+    with pytest.raises(release_flow.FlowError, match=r"gh: Forbidden\nx \(HTTP 422\)$"):
         run()
     assert effects == ["create"]
 

@@ -1002,8 +1002,9 @@ class ReleaseFlow:
         try:
             self.post_json("git/refs", {"ref": ref, "sha": self.head})
         except FlowError as exc:
-            status = re.search(r"\(HTTP (\d{3})\)(?:\r?\n|$)", str(exc))
-            if not status or status.group(1) != "422":
+            first_line = str(exc).split("\n", 1)[0].rstrip("\r")
+            status = re.search(r"\(HTTP (\d{3})\)", first_line)
+            if not status or status.group(1) != "422" or status.end() != len(first_line):
                 raise
             try:
                 existing = self.api(f"git/ref/heads/{branch}")

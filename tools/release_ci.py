@@ -644,8 +644,12 @@ def find_reusable_candidate(
 ) -> CandidateRef | None:
     if not is_commit_sha(head):
         raise ValueError("The candidate commit must be a full Git SHA")
-    resolved = resolve_candidate_topology(candidate_root=root, plan=plan if isinstance(plan, Path) else None)
-    if (isinstance(plan, dict) and plan != resolved.plan) or (topology is not None and topology != resolved):
+    if plan is not None and not isinstance(plan, (dict, Path)):
+        raise TypeError("plan must be a dict, Path or None")
+    resolved = resolve_candidate_topology(candidate_root=root)
+    if (isinstance(plan, dict) and plan != resolved.plan
+            or isinstance(plan, Path) and resolve_candidate_topology(candidate_root=root, plan=plan) != resolved
+            or topology is not None and topology != resolved):
         raise CandidateVerificationError("candidate_topology_mismatch", "Shard plan differs from the protected candidate plan.")
     required = required_jobs(resolved.plan)
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
