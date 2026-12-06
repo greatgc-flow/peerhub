@@ -16,7 +16,8 @@ import math
 import sqlite3
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,8 +81,21 @@ def _account_pool(sample: dict[str, Any]) -> tuple[str, str]:
     return str(sample["pool"]), scope if isinstance(scope, str) else ""
 
 
+def _account_pools(samples: list[dict[str, Any]]) -> Iterator[tuple[tuple[str, str], dict[str, Any]]]:
+    scopes: dict[str, set[str]] = defaultdict(set)
+    for sample in samples:
+        pool, scope = _account_pool(sample)
+        if scope:
+            scopes[pool].add(scope)
+    for sample in samples:
+        pool, scope = _account_pool(sample)
+        if not scope and len(scopes[pool]) == 1:
+            scope = next(iter(scopes[pool]))
+        yield (pool, scope), sample
+
+
 def _pool_label(pool: str, scope: str) -> str:
-    return f"{pool} [{scope}]" if scope else pool
+    return f"{pool} [{scope[:8]}]" if scope else pool
 
 
 def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
@@ -92,7 +106,7 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
     Each exact pool/reset group is a window; moving idle anchors are not merged.
     """
     groups: dict[tuple[tuple[str, str], float], dict[float, dict[str, Any]]] = {}
-    invalid = 0
+    valid: list[dict[str, Any]] = []
     for sample in samples:
         reset = _number(sample.get("resets_at"))
         measured = _number(sample.get("measured_at"))
@@ -102,9 +116,10 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
                 or remaining is None or not 0 <= remaining <= 1
                 or measured >= reset or measured > now or sample.get("state") != "MEASURED"
                 or sample.get("capture_complete") is False):
-            invalid += 1
             continue
-        groups.setdefault((_account_pool(sample), reset), {})[measured] = sample
+        valid.append(sample)
+    for account_pool, sample in _account_pools(valid):
+        groups.setdefault((account_pool, float(sample["resets_at"])), {})[float(sample["measured_at"])] = sample
     counts: Counter[str] = Counter({label: 0 for label in CLASSES})
     windows: list[dict[str, Any]] = []
     skipped = 0
@@ -142,7 +157,7 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
     if not exhausted_count:
         notices.append(ACCURACY_NOTICE)
     return dict(windows=windows, summary=dict(counts), open_windows=sum(not w["scored"] for w in windows),
-                skipped_windows=skipped, invalid_samples=invalid, completed_exhausted_windows=exhausted_count,
+                skipped_windows=skipped, invalid_samples=len(samples) - len(valid), completed_exhausted_windows=exhausted_count,
                 notices=notices)
 
 
@@ -163,8 +178,8 @@ def _windows(samples: list[dict[str, Any]]) -> dict[tuple[str, str], list[list[d
     """Cluster samples per pool by reset time: a reset within 10% of the window of the cluster's FIRST reset
     joins it (bounded, so slowly drifting idle anchors cannot chain distinct windows together)."""
     by_pool: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for sample in samples:
-        by_pool.setdefault(_account_pool(sample), []).append(sample)
+    for account_pool, sample in _account_pools(samples):
+        by_pool.setdefault(account_pool, []).append(sample)
     out: dict[tuple[str, str], list[list[dict[str, Any]]]] = {}
     for (pool, scope), items in by_pool.items():
         tolerance = 0.1 * _window_seconds(pool)

@@ -13,6 +13,7 @@ import pytest
 from peerhub.extensions import diag_quota, quota_refusal
 from peerhub.extensions.diag import DiagnosticReport, Section
 from peerhub.extensions import quota_capture
+from peerhub.extensions.observation_model import EvidenceState
 from peerhub.extensions.quota_probes import agy, claude, common
 from tools import live_gate, quota_report as utilization
 
@@ -59,6 +60,8 @@ def test_bound_verdict(changes, state, reason):
     (SCOPE, {"account_scope": SCOPE, "capture_complete": True}, True),
     (SCOPE, {"account_scope": "foreign", "capture_complete": True}, False),
     (SCOPE, {"account_scope": SCOPE, "capture_complete": False}, False),
+    (None, {"account_scope": "foreign", "capture_complete": True}, True),
+    (None, {"account_scope": SCOPE, "capture_complete": False}, True),
 ])
 @pytest.mark.parametrize("source_age", [0, 301])
 def test_dispatch_gate(monkeypatch, account_scope, evidence, blocked, source_age):
@@ -140,6 +143,34 @@ def test_malformed_report(monkeypatch, provider):
                                    now=NOW, max_age_s=60) == ("unknown", "incomplete_capture")
 
 
+def test_measured_zero_without_extras_is_persisted():
+    value = SimpleNamespace(quota_pool_scope="X-7D", remaining_fraction=0, window_started_at=NOW.timestamp() - 60,
+                            resets_at=NOW.timestamp() + 600)
+    evidence = SimpleNamespace(state=EvidenceState.MEASURED, value=value, source_tag="fixture", evidence_ref="probe:test",
+                               observed_at=NOW.timestamp(), captured_at=NOW.timestamp())
+    store = Mock()
+    store.read_tx.side_effect = OSError
+    rows = [SimpleNamespace(evidence=evidence)]
+    quota_capture._commit_quota(store, [("cx", "cx", rows)], {}, {}, busy=False, cancellation=None)
+    persisted = store.persist.call_args.args[0]
+    assert persisted.state == EvidenceState.MEASURED
+    assert persisted.payload["remaining_fraction"] == 0
+    assert persisted.payload["capture_complete"] is False
+
+
+@pytest.mark.parametrize("source", ["legacy", "provider_refusal"])
+def test_diag_leaves_unbound_zero_without_scoped_suffix(monkeypatch, source):
+    row = capture()
+    row.update(kind="quota", subject_ref="ag", resource_pool_ref="quota:ag:G-7D", source=source, age_seconds=0,
+               payload={"remaining_fraction": 0, "resets_at": row["resets_at"]})
+    report = DiagnosticReport("OK", NOW.timestamp(), {},
+                              {"observations": Section("observations", "OK", {"items": [row]})})
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **kw: report)
+    quota = diag_quota.quota_report(__file__, peer="ag", read_at=NOW.timestamp())
+    assert quota["pools"][0]["items"][0]["capture_complete"] is None
+    assert "quota=unknown" not in diag_quota.format_quota_table(quota)
+
+
 def test_different_claude_root(monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "fixture-root-b")
     monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", "fixture-root-a")
@@ -213,3 +244,16 @@ def test_quota_report_keeps_accounts_separate():
     report = utilization.build_report(samples, now=NOW.timestamp())
     assert report["invalid_samples"] == 1
     assert {r["account_scope"]: r["left"] for r in report["open_7d"]} == {"account-a": 0, "account-b": .5}
+
+
+def test_quota_report_merges_legacy_with_only_one_bound_scope():
+    scope = "0123456789abcdef" * 4
+    now = NOW.timestamp()
+    samples = [{"pool": "quota:cc:C-7D", "state": "MEASURED", "account_scope": account, "used_fraction": .5,
+                "remaining_fraction": .5, "measured_at": now - age, "window_start": now - 86400, "resets_at": now + 3600}
+               for age, account in enumerate((scope, None, None, None, None))]
+    report = utilization.build_report(samples, now=now)
+    assert [row["account_scope"] for row in report["open_7d"]] == [scope]
+    rendered = utilization.render_markdown(report)
+    assert "[01234567]" in rendered and scope not in rendered
+    assert utilization.backtest(samples, now=now)["windows"][0]["samples"] == 5

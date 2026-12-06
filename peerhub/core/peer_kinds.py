@@ -6,6 +6,7 @@ when the first-party extensions are disabled (core-only mode).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal, Protocol
 
 WorkspaceAccess = Literal["none", "read", "write"]  # the most a provider can do to the workspace it runs in
@@ -30,12 +31,30 @@ API_PEER_KINDS = ("ca", "oa", "ga")  # Claude API through ant, OpenAI and Gemini
 BUILTIN_PEER_KINDS = (*CLI_PEER_ALIASES, *API_PEER_KINDS)
 QUOTA_CAPABLE_PEERS = tuple(CLI_PEER_ALIASES)  # CLI peers have quota probes, in default collection order
 
+# Default root, runtime environment variable, probe-only override.
+_QUOTA_CONFIG_ROOTS: dict[str, tuple[str, str | None, str | None]] = {
+    "cx": ("~/.codex", "CODEX_HOME", None),
+    "cc": ("~/.claude", "CLAUDE_CONFIG_DIR", "PEERHUB_CLAUDE_CONFIG_DIR"),
+    "ag": ("~/.gemini/antigravity-cli", None, None),
+}
+
 ALIASES = {
     **{name: kind for kind, alias in CLI_PEER_ALIASES.items() for name in (alias, kind)},
     **{kind: kind for kind in API_PEER_KINDS},
 }
 BUILTIN_PEER_LABELS = tuple(f"{kind}/{alias}" for kind, alias in CLI_PEER_ALIASES.items()) + API_PEER_KINDS
 BUILTIN_PEER_CHOICES = f"{', '.join(BUILTIN_PEER_KINDS[:-1])} or {BUILTIN_PEER_KINDS[-1]}"
+
+
+def quota_config_root(kind: str | None, env: Mapping[str, str], *, probe: bool = False) -> str | None:
+    """Resolve the config location for a quota-capable provider without reading its files."""
+    facts = _QUOTA_CONFIG_ROOTS.get(kind) if kind is not None else None
+    if facts is None:
+        return None
+    default, runtime_var, probe_var = facts
+    if probe and probe_var and (override := env.get(probe_var)):
+        return override
+    return (env.get(runtime_var) if runtime_var else None) or default
 
 
 def peer_kind(adapter_ref: str | None, peer_id: str) -> str | None:

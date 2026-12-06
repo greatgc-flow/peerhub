@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, 
 
 from peerhub.core.load_limits import ResourceSample, probe_timeout_factor
 from peerhub.core.models import json_digest, utc_now_iso
-from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS
+from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_config_root
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.observation import ObservationStore
 from peerhub.extensions.observation_model import (
@@ -270,31 +270,30 @@ class _ProviderResult:
 
 
 def _probe_account_scope(kind: str) -> str | None:
-    """Fingerprint the actual probe config, including the Claude probe-only override."""
+    """Fingerprint the actual probe config, including any probe-only override."""
+    root = quota_config_root(kind, os.environ, probe=True)
+    if root is None:
+        return None
     try:
-        if kind == "cc":
-            root = os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"
-        elif kind == "cx":
-            root = os.environ.get("CODEX_HOME") or "~/.codex"
-        else:
-            root = "~/.gemini/antigravity-cli"
         # Keep this fingerprint compatible with diag_quota.runtime_quota_scope.
         return json_digest([kind, os.path.normcase(str(Path(root).expanduser().resolve()))])
     except (OSError, RuntimeError, ValueError):
         return None
 
 
-def _complete_capture(kind: str, readings: Sequence[UsageObserved | ResetCreditObserved]) -> bool:
+def _complete_capture(readings: Sequence[UsageObserved | ResetCreditObserved]) -> bool:
     measured: set[str] = set()
     for row in readings:
         if isinstance(row, ResetCreditObserved):
             continue
-        if row.evidence.state == EvidenceState.ABSENT and str(row.extra.get("reason")).startswith(ABSENT_FACT_REASONS):
+        annotations: dict[str, Any] | None = getattr(row, "extra", None)
+        extra = annotations or {}
+        if row.evidence.state == EvidenceState.ABSENT and str(extra.get("reason")).startswith(ABSENT_FACT_REASONS):
             continue
         value = row.evidence.value
         if (row.evidence.state != EvidenceState.MEASURED or value is None
                 or value.quota_pool_scope in measured
-                or (kind != "cx" and row.extra.get("capture_complete") is not True)):
+                or extra.get("capture_complete", annotations is not None) is not True):
             return False
         measured.add(value.quota_pool_scope)
     return bool(measured)
@@ -463,12 +462,12 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
         _check_cancelled(cancellation)
         capture_id = uuid.uuid4().hex
         scope = (account_scopes or {}).get(kind)
+        complete = False
         try:
             if isinstance(readings, Exception):
                 raise readings
             if not readings:
                 raise ValueError("probe returned no evidence")
-            complete = _complete_capture(kind, readings)
             if kind == "ag":
                 # "not reported by provider" ABSENT rows come from a complete report, so they do not make the probe incomplete.
                 ag_probed_ok = all(
@@ -486,7 +485,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                         ag_unknown_pools.extend(str(p) for p in cast(list[object], raw_pools))
         except Exception as exc:
             details: dict[str, Any] = {"condition": "probe_failed", "error_type": type(exc).__name__,
-                                       "quota_capture_id": capture_id, "account_scope": scope, "capture_complete": False}
+                                       "quota_capture_id": capture_id, "account_scope": scope, "capture_complete": complete}
             if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
                 if busy:
                     report_load_delay(peer, details)
@@ -497,6 +496,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 utc_now_iso(), utc_now_iso(), "quota",
             ))
             continue
+        complete = _complete_capture(readings)
         for reading in readings:
             if isinstance(reading, ResetCreditObserved):
                 pool_ref = f"credit:{kind}:reset"
@@ -510,6 +510,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 ))
                 continue
             evidence = reading.evidence
+            extra: dict[str, Any] = getattr(reading, "extra", None) or {}
             state = EvidenceState(evidence.state.value)
             measurement = evidence.value
             payload: dict[str, Any] = {"evidence_ref": str(evidence.evidence_ref), "quota_capture_id": capture_id,
@@ -524,23 +525,21 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 if (step := getattr(measurement, "remaining_step", None)) is not None:
                     payload["remaining_step"] = step
             elif state in (EvidenceState.ABSENT, EvidenceState.UNKNOWN):
-                pool_extra: dict[str, Any] = getattr(reading, "extra", None) or {}
-                scope, reason = pool_extra.get("pool_scope"), pool_extra.get("reason")
-                if isinstance(scope, str) and scope and isinstance(reason, str):  # configured pool without a measurement
-                    pool_ref = f"quota:{kind}:{scope}"
+                pool_scope, reason = extra.get("pool_scope"), extra.get("reason")
+                if isinstance(pool_scope, str) and pool_scope and isinstance(reason, str):
+                    pool_ref = f"quota:{kind}:{pool_scope}"
                     store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider=kind, kind="QUOTA"))
                     payload["reason"] = reason
             elif state in (EvidenceState.ERROR, EvidenceState.UNAVAILABLE):
                 payload["condition"] = "provider_probe_" + state.value.lower()
-                extra_data: dict[str, Any] = getattr(reading, "extra", None) or {}
                 for key in ("reason", "consumed_tokens", "num_turns"):
-                    if key in extra_data:
-                        payload[key] = extra_data[key]
+                    if key in extra:
+                        payload[key] = extra[key]
                 if busy and quota_probe_timed_out(payload.get("reason")):
                     report_load_delay(peer, payload)
-                elif extra_data.get("warning"):
-                    warnings.append(f"{peer}: {extra_data.get('reason', 'probe_warning')}: {extra_data['warning']}")
-            source_at = reading.extra.get("source_observed_at", evidence.observed_at)
+                elif extra.get("warning"):
+                    warnings.append(f"{peer}: {extra.get('reason', 'probe_warning')}: {extra['warning']}")
+            source_at = extra.get("source_observed_at", evidence.observed_at)
             pending_obs.append((
                 peer, pool_ref, evidence.source_tag, state, payload,
                 epoch_to_iso(evidence.captured_at if source_at is None else source_at),

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.models import iso_timestamp, json_digest
-from peerhub.core.peer_kinds import ALIASES
+from peerhub.core.peer_kinds import ALIASES, quota_config_root
 from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.scalars import finite_number
@@ -59,15 +59,11 @@ SOURCE_FUTURE_TOLERANCE_S = 2
 def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None) -> str | None:
     """Fingerprint the selected runtime config root without exposing its path."""
     kind = ALIASES.get(peer)
+    default_root = quota_config_root(kind, os.environ)
+    if default_root is None:
+        return None
     try:
-        if kind == "cc":
-            root = config_root or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"
-        elif kind == "cx":
-            root = config_root or os.environ.get("CODEX_HOME") or "~/.codex"
-        elif kind == "ag":
-            root = config_root or "~/.gemini/antigravity-cli"
-        else:
-            return None
+        root = config_root or default_root
         return json_digest([kind, os.path.normcase(str(Path(root).expanduser().resolve()))])
     except (OSError, RuntimeError, ValueError):
         return None
@@ -75,8 +71,9 @@ def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None) -> 
 
 def quota_capture_fields(row: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
     """Project provenance from one row. The observation columns own both clocks and the source."""
+    complete = payload.get("capture_complete")
     return {"source": row.get("source"), "observed_at": row.get("observed_at"), "captured_at": row.get("captured_at"),
-            "account_scope": payload.get("account_scope"), "capture_complete": payload.get("capture_complete") is True}
+            "account_scope": payload.get("account_scope"), "capture_complete": complete if isinstance(complete, bool) else None}
 
 
 def quota_verdict(capture: Mapping[str, Any], *, account_scope: str | None, now: datetime,
@@ -292,6 +289,7 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
         provenance: dict[str, Any] = {}
         if it["kind"] == "quota":
             provenance = quota_capture_fields(it, it["payload"])
+        if provenance and probe_capture(it):
             scope = account_scope or runtime_quota_scope(it["subject_ref"])
             state, reason = quota_verdict(quota_capture_row(it), account_scope=scope, now=frame_time, max_age_s=ttl)
             if probe_capture(it) and id(it) not in current_probes:
@@ -443,8 +441,8 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
                 meas = clean_text(i["reason"])
             if state == "STALE" and i.get("subject_ref") and not i.get("historical_only"):
                 meas += f" | refresh: peerhub observation refresh --peers {i['subject_ref']}"
-            verdict = f" | quota={i['quota_state']}" if "quota_state" in i else ""
-            if i.get("quota_reason"):
+            verdict = f" | quota={i['quota_state']}" if i.get("account_scope") and "quota_state" in i else ""
+            if verdict and i.get("quota_reason"):
                 verdict += f" ({i['quota_reason']})"
             lines.append(f"  {i['subject_ref'] or '-':<16} {i['kind']:<10} {state:<11} age={age:<8} src={i['source'] or '-'}  {meas} {der}{limit}{verdict}".rstrip())
     lines.extend(_reset_credit_lines(rep["reset_credits"], "reset credits (read-only; durations computed at read time)", "  "))
