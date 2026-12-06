@@ -194,8 +194,8 @@ def test_wait_guide(capsys):
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
     assert "background batch" in guide
-    assert "peerhub batch run tasks.json --batch-id ID --max-parallel n --receipt-only" in guide
+    assert "peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only" in guide
     assert "Use the --response-out path you supplied" in guide
-    assert "show ask PROMPT_ID --full" in guide
+    assert "peerhub show" not in guide
     assert "peerhub wait" not in guide and "poll" not in guide
     assert len(guide.replace("\r\n", "\n").encode("utf-8")) <= 1600

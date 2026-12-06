@@ -37,9 +37,9 @@ def render_guide() -> str:
         f"See `peerhub explain {vote['id']}`.",
         "Batch: --max-parallel n = up to n at once. See the parallel-quota lesson.",
         "For a parallel wave, launch one background batch in the host: "
-        "`peerhub batch run tasks.json --batch-id ID --max-parallel n --receipt-only`.",
+        "`peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`.",
         "A host-background ask wakes its launcher when it finishes.",
-        "Use the --response-out path you supplied. For retained evidence, run `peerhub show ask PROMPT_ID --full` with the ID in ASK-RESULT.",
+        "Use the --response-out path you supplied.",
         "Results: Mark a reply when you discard it as unusable. An unused but sound reply is not marked. "
         "OK% (usable%) is an upper bound on usefulness and cannot establish correctness. See `peerhub explain ask-metrics`.",
         "Timeout: --timeout-seconds N. See `peerhub explain ask-timeouts`.",
