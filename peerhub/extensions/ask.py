@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
 import time
 import uuid
 from contextlib import AbstractContextManager, ExitStack, closing, nullcontext
@@ -282,6 +283,42 @@ def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | 
         result["status"] = "denied_empty"
         if not isinstance(result.get("error"), dict):
             result["error"] = dict(code="denied_empty", message=f"{peer_id or result.get('peer_id') or 'provider'} denied tool action(s): {names}; response empty (headless cannot prompt).")
+
+
+def _missing_cc_rules(workspace: str | Path) -> tuple[Path, Path] | None:
+    """Return the copy paths only when Git identifies distinct checkouts and the worker file is missing."""
+    git_env = {key: value for key, value in os.environ.items()
+               if key.upper() not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}}
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(workspace), *args], check=True, capture_output=True,
+                              timeout=2, env=git_env).stdout.decode("utf-8")
+
+    try:
+        worker = Path(git("rev-parse", "--show-toplevel").rstrip("\r\n"))
+        # Git lists the primary worktree first. NUL framing preserves paths with spaces and Unicode.
+        primary = git("worktree", "list", "--porcelain", "-z").split("\0\0", 1)[0].split("\0")
+        if not primary[0].startswith("worktree ") or "bare" in primary:
+            return None
+        main = Path(primary[0].removeprefix("worktree "))
+        if not main.is_absolute() or not worker.is_absolute():
+            return None
+        main, worker = main.resolve(strict=True), worker.resolve(strict=True)
+        # A separate Git directory can appear as the primary entry in the listing.
+        if main == worker or not (main / ".git").exists() or not worker.is_dir():
+            return None
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+        return None
+
+    relative = Path(".claude/settings.local.json")
+    target = worker / relative
+    try:
+        target.stat()
+    except FileNotFoundError:
+        return main / relative, target
+    except OSError:
+        pass
+    return None
 
 
 def default_stream(peer_id: str, request_id: str | None, *, stateless: bool) -> str | None:
@@ -1036,6 +1073,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
                         and bridge.delivery_details(d["delivery_id"]).get("task_outcome") == "NOT_EXECUTED"), None)
+        check_cc_rules = False
+        cc_rules_paths = None
         if terminal:
             result = asdict(CycleResult("recovered_terminal", rec.record_id, terminal["delivery_id"], "TERMINAL",
                                        terminal["response_record_id"], terminal["session_generation"]))
@@ -1058,6 +1097,9 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             observe = (writable and runtime is None and traits is not None and traits.workspace_access != "none"
                        and execution_workspace is not None)
             before = workspace_changes.snapshot(cast(str | Path, execution_workspace)) if observe else None
+            check_cc_rules = writable and task_class == "implement" and kind == "cc"
+            if check_cc_rules:
+                cc_rules_paths = _missing_cc_rules(execution_workspace or workspace or Path.cwd())
             result = asdict(bridge.run_cycle(token, target))
             if quota_pools and result.get("record_id") == rec.record_id:  # not an earlier queued ask's turn
                 from peerhub.extensions.quota_refusal import record_refusal
@@ -1108,6 +1150,11 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         _mark_denied_empty(result, peer_id, kind)
         _mark_reply_verification(result)
         _mark_progress(result, rec.record_id)
+        if check_cc_rules:
+            result["cc_allow_rules"] = "unchecked" if cc_rules_paths is None else "absent"
+            if cc_rules_paths is not None and result["status"] == "denied_empty":
+                source, target_path = cc_rules_paths
+                result.update(next_action="copy_cc_rules", rules_source=str(source), rules_target=str(target_path))
         _add_stream_budget(result, db, target, workspace or Path.cwd())
         if not terminal and not refused:
             # Operation timing is activity evidence, never manufactured provider usage/quota.

@@ -109,7 +109,24 @@ allow rule is denied and the review reports NOT RUN. For a project, add
 The `guide`, `explain` and `profile` rules, `git blame|rev-parse|merge-base|rev-list|ls-tree` and `gh pr diff|checks` are offline or read-only reads; add the same entries as `PowerShell(...)` for PowerShell.
 In reviewer prompts tell the cc reviewer "one plain command per call; no cd, &&, pipes": a compound command does not match an allow rule and is denied.
 
-Inspect `denied_actions` for the rejected command (redacted to 120 characters). An exact rule such as `Bash(peerhub --version)` also rejects a command that adds `cd`, redirects output or uses a pipe. Prefer a narrow prefix such as `Bash(peerhub:*)`. In #303 the observed difference may have been command shape. Use a new stream after `denied_empty`.
+Inspect `denied_actions` for the rejected command (redacted to 120 characters). An exact rule such as `Bash(peerhub --version)` also rejects a command that adds `cd`, redirects output or uses a pipe. Prefer a narrow prefix such as `Bash(peerhub:*)`. In #303 the observed difference may have been command shape.
+
+For writable implementation asks, `cc_allow_rules=absent` means the worker's
+local rules file was missing at launch preflight. `unchecked` covers existing
+files and cases where PeerHub could not determine whether the file was missing.
+A `denied_empty` result with `next_action=copy_cc_rules` gives the primary
+checkout's file as `rules_source` and the worker's file as `rules_target`.
+Inspect the primary checkout's rules and approve them for the worker's grant.
+Set `$mainRoot` and `$laneRoot` to those checkout roots and confirm the destination
+is absent before running these PowerShell commands:
+
+```powershell
+New-Item -ItemType Directory -Force (Join-Path $laneRoot .claude)
+Copy-Item -LiteralPath (Join-Path $mainRoot .claude/settings.local.json) -Destination (Join-Path $laneRoot .claude/settings.local.json) -ErrorAction Stop
+```
+
+Leave existing lane-local settings under operator control. After copying the
+approved file, resume the stream with a new ask.
 
 Prefix rules do not match a command that starts with an environment assignment
 (`PYTHONPATH=src python -m pytest ...`), and a PowerShell `$env:` edit is refused.
