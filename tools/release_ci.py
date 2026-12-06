@@ -303,6 +303,70 @@ if not CELLS or len(set(CELLS)) != len(CELLS):
 REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
 
 
+class CandidateVerificationError(ValueError):
+    def __init__(self, reason: str, message: str) -> None:
+        self.reason = reason
+        super().__init__(f"{reason}: {message}")
+
+
+@dataclass(frozen=True)
+class CandidateTopology:
+    plan: dict[str, Any]
+    merge_cells: dict[str, str]
+
+
+def resolve_candidate_topology(
+    *, candidate_root: Path | None = None, plan: Path | None = None, plan_sha256: str | None = None,
+) -> CandidateTopology:
+    """Load the protected plan from a verified checkout or a digest-bound file."""
+    protected = candidate_root / SHARD_PLAN_REL if candidate_root is not None else None
+    if plan is None:
+        plan = protected
+    if plan is None or (protected is None and plan_sha256 is None):
+        raise CandidateVerificationError("candidate_topology_required",
+                                         "Candidate report verification requires a bound shard plan.")
+    try:
+        raw = plan.read_bytes()
+        if protected is not None and plan != protected:
+            plan_sha256 = hashlib.sha256(protected.read_bytes()).hexdigest()
+    except FileNotFoundError as exc:
+        raise CandidateVerificationError("candidate_topology_required",
+                                         "Candidate report verification requires a bound shard plan.") from exc
+    if plan_sha256 is not None and hashlib.sha256(raw).hexdigest() != plan_sha256:
+        raise CandidateVerificationError("candidate_topology_mismatch", "Shard plan differs from the protected candidate plan.")
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("schema_version") != 2:
+            raise ValueError("expected schema_version 2")
+        required_jobs(data)
+        cells = data["cells"]
+        merge_cells = {f"{cell['os']}-py{cell['python']}": cell["merge"] for cell in cells}
+        expected_cells = {f"{os_name}-py{version}" for os_name, version in CELLS}
+        if (len(cells) != len(expected_cells) or merge_cells.keys() != expected_cells
+                or len(set(merge_cells.values())) != len(expected_cells)
+                or not all(isinstance(job, str) and job for job in merge_cells.values())):
+            raise ValueError("unsupported report cells or merge jobs")
+        return CandidateTopology(data, merge_cells)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise CandidateVerificationError("candidate_topology_mismatch", f"Unsupported candidate shard plan: {exc}") from exc
+
+
+def _protected_candidate_digest(root: Path, head: str, path: str) -> str:
+    try:
+        raw = git_output(root, *git_show_args(head, path)).encode("utf-8")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CandidateVerificationError("candidate_topology_required", f"Missing protected candidate input {path}.") from exc
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _resolve_commit_topology(root: Path, head: str, plan: Path | None) -> CandidateTopology:
+    if plan is None:
+        raise CandidateVerificationError("candidate_topology_required",
+                                         "Candidate CI requires --shard-plan or --candidate-root.")
+    digest = _protected_candidate_digest(root, head, SHARD_PLAN_REL)
+    return resolve_candidate_topology(plan=plan, plan_sha256=digest)
+
+
 def push_record_artifact_name(commit: str, run_id: int | str, attempt: int | str) -> str:
     """Return the run-bound artifact name for a main push record."""
     return f"{PUSH_RECORD_ARTIFACT}-{commit}-{run_id}-{attempt}"
@@ -578,7 +642,9 @@ def find_reusable_candidate(
 ) -> CandidateRef | None:
     if not is_commit_sha(head):
         raise ValueError("The candidate commit must be a full Git SHA")
-    required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
+    if not isinstance(plan, dict):
+        plan = resolve_candidate_topology(candidate_root=root, plan=plan).plan
+    required = required_jobs(plan)
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
     for run in runs:
         if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
@@ -890,7 +956,8 @@ def select_receipt_candidate(
     release_id: int,
     head: str,
     root: Path,
-    plan: dict[str, Any] | Path | None = None,
+    plan: Path | None = None,
+    topology: CandidateTopology | None = None,
     version: str | None = None,
     prepared_raw: str | None = None,
     base_sha: str | None = None,
@@ -936,14 +1003,15 @@ def select_receipt_candidate(
     cand = cast(CandidateRef, receipt["candidate"])
     run_id = int(cand["run_id"])
     attempt = int(cand["attempt"])
+    if topology is None:
+        topology = _resolve_commit_topology(root, head, plan if plan is not None else root / SHARD_PLAN_REL)
     if source := receipt["candidate"].get("tree_source"):
         job_attempts = revalidate_tree_candidate(repo, head, source, run_id, attempt, root=root)
         return {"run_id": run_id, "attempt": attempt, "receipt": receipt, "job_attempts": job_attempts,
                 "receipt_sha256": receipt_sha256}
     run = _verify_receipt_run(repo, receipt)
 
-    required = required_jobs(plan) if plan is not None else REQUIRED_JOBS
-    effective = _effective_run_job_attempts(repo, run, head, required)
+    effective = _effective_run_job_attempts(repo, run, head, required_jobs(topology.plan))
     if effective is None:
         raise ValueError(f"Receipt candidate run {run_id} is missing effective green required jobs")
     _, job_attempts = effective
@@ -975,6 +1043,58 @@ def select_receipt_candidate(
     }
 
 
+@dataclass(frozen=True)
+class Report:
+    path: Path
+    cell: str
+    sha256: str
+    root: ET.Element
+
+
+def verify_candidate_reports(
+    paths: list[Path],
+    *,
+    tested: str,
+    run_id: int,
+    job_attempts: dict[str, int],
+    required_cases: Path,
+    merge_cells: dict[str, str],
+    expected_reports: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Verify the same report bytes that are hashed for the release receipt."""
+    from tools.ci_platform import verify_candidate_report
+
+    if not is_commit_sha(tested) or type(run_id) is not int or run_id < 1:
+        raise CandidateVerificationError("report_provenance_mismatch", "Invalid candidate tested SHA or run ID.")
+    if not required_cases.is_file():
+        raise CandidateVerificationError("candidate_topology_required", "Missing protected required release cases.")
+    mismatch = "Candidate CI report digests differ from staged receipt"
+    if expected_reports is not None and expected_reports.keys() != {path.name for path in paths}:
+        raise CandidateVerificationError("report_digest_mismatch", mismatch)
+    digests: dict[str, str] = {}
+    for path in paths:
+        if not path.is_file():
+            raise CandidateVerificationError("report_digest_mismatch", f"Missing candidate CI report: {path}")
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if expected_reports is not None and digest != expected_reports[path.name]:
+            raise CandidateVerificationError("report_digest_mismatch", f"{path.name}: {mismatch}")
+        try:
+            report = Report(path, path.stem.removeprefix("g2-rc-matrix-"), digest, ET.fromstring(raw))
+            attempt = job_attempts.get(merge_cells.get(report.cell, ""))
+            verify_candidate_report(
+                report.root, report.path, tested=tested, run_id=run_id,
+                attempt=attempt if type(attempt) is int and attempt > 0 else None,
+                cell=report.cell, required_cases=required_cases,
+            )
+        except (ET.ParseError, ValueError) as exc:
+            # ci_platform chains the manifest error after all suite identities pass.
+            reason = "required_case_missing" if isinstance(exc.__cause__, ValueError) else "report_provenance_mismatch"
+            raise CandidateVerificationError(reason, str(exc)) from exc
+        digests[path.name] = report.sha256
+    return digests
+
+
 def verify_ci_reports(
     ci_dir: Path,
     *,
@@ -982,37 +1102,18 @@ def verify_ci_reports(
     receipt: dict[str, Any],
     job_attempts: dict[str, int],
     required_cases: Path,
-    plan: dict[str, Any] | Path | None = None,
+    topology: CandidateTopology,
 ) -> None:
-    """Verify downloaded candidate CI JUnit reports match receipt digests and effective merge attempts."""
-    from tools.ci_platform import verify_candidate_report, verify_required_cases
-
-    reports = matrix_junit_paths(ci_dir)
-    actual_digests: dict[str, str] = {}
-    for path in reports:
-        if not path.is_file():
-            raise ValueError(f"Missing candidate CI report: {path}")
-        actual_digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    expected_reports = receipt["candidate"]["reports"]
-    if actual_digests != expected_reports:
-        raise ValueError("Candidate CI report digests differ from staged receipt")
-    if plan is None:
-        for path in reports:
-            verify_required_cases(ET.parse(path).getroot(), required_cases)
-        return
-    plan_data = json.loads(plan.read_text(encoding="utf-8")) if isinstance(plan, Path) else plan
-    merge_cells = {f"{cell['os']}-py{cell['python']}": str(cell["merge"])
-                   for cell in plan_data.get("cells", []) if cell.get("merge")}
-    run_id = receipt["candidate"]["run_id"]
-    tested = receipt["candidate"].get("tree_source", {}).get("tested", head)
-    for path in reports:
-        cell = path.stem.removeprefix("g2-rc-matrix-")
-        merge_job = merge_cells.get(cell)
-        attempt = job_attempts.get(merge_job) if merge_job is not None else None
-        verify_candidate_report(
-            ET.parse(path).getroot(), path, tested=tested, run_id=run_id, attempt=attempt,
-            cell=cell, required_cases=required_cases,
-        )
+    """Verify downloaded reports against the selected receipt and protected topology."""
+    candidate = receipt["candidate"]
+    expected_reports = candidate.get("reports")
+    if not isinstance(expected_reports, dict):
+        raise CandidateVerificationError("report_digest_mismatch", "Selected receipt must bind candidate report digests.")
+    verify_candidate_reports(
+        matrix_junit_paths(ci_dir), tested=candidate.get("tree_source", {}).get("tested", head),
+        run_id=candidate["run_id"], job_attempts=job_attempts, required_cases=required_cases,
+        merge_cells=topology.merge_cells, expected_reports=expected_reports,
+    )
 
 
 def _release_binding(release: dict[str, Any], assets: dict[str, int]) -> dict[str, Any]:
@@ -1201,14 +1302,23 @@ def main() -> None:
         if args.verify_ci_reports is not None:
             if not args.commit or args.candidate_state is None or args.required_cases is None:
                 raise ValueError("--verify-ci-reports requires --commit, --candidate-state and --required-cases")
+            topology = _resolve_commit_topology(Path.cwd(), args.commit, shard_plan)
+            cases_sha256 = _protected_candidate_digest(Path.cwd(), args.commit, REQUIRED_CASES_REL)
+            if not args.required_cases.is_file():
+                raise CandidateVerificationError("candidate_topology_required", "Missing protected required release cases.")
+            if hashlib.sha256(args.required_cases.read_bytes()).hexdigest() != cases_sha256:
+                raise CandidateVerificationError("candidate_topology_mismatch",
+                                                 "Required release cases differ from the protected candidate manifest.")
             state = json.loads(args.candidate_state.read_text(encoding="utf-8"))
+            if state["receipt"].get("head") != args.commit:
+                raise CandidateVerificationError("report_provenance_mismatch", "Selected receipt names a different candidate SHA.")
             verify_ci_reports(
                 args.verify_ci_reports,
                 head=args.commit,
                 receipt=state["receipt"],
                 job_attempts=state["job_attempts"],
                 required_cases=args.required_cases,
-                plan=shard_plan,
+                topology=topology,
             )
             return
         if args.verify_receipt_digest is not None:
@@ -1269,17 +1379,16 @@ def main() -> None:
             return
         if not args.repo or not args.commit:
             raise ValueError("--repo and --commit are required")
-        if shard_plan is None:
-            raise ValueError("Candidate CI selection requires --shard-plan or --candidate-root")
         if args.require_on_main:
             require_on_main(Path.cwd(), args.commit)
+        topology = _resolve_commit_topology(Path.cwd(), args.commit, shard_plan)
         if args.release_id is not None:
             selected = select_receipt_candidate(
                 repo=args.repo,
                 release_id=args.release_id,
                 head=args.commit,
                 root=Path.cwd(),
-                plan=shard_plan,
+                topology=topology,
                 version=args.version,
                 prepared_raw=os.environ.get(PREPARED_NAME, ""),
                 draft_snapshot=draft_snapshot,
@@ -1291,7 +1400,7 @@ def main() -> None:
             receipt_sha256 = str(selected["receipt_sha256"])
             source = selected["receipt"]["candidate"].get("tree_source")
         else:
-            run_id = find_candidate_run(args.repo, args.commit, plan=shard_plan, version=args.version,
+            run_id = find_candidate_run(args.repo, args.commit, plan=topology.plan, version=args.version,
                                         expected_before=args.expected_before)
             receipt_sha256 = None
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
