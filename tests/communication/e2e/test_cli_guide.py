@@ -303,9 +303,12 @@ def test_windows_upgrade_guidance():
 
 
 def test_contributing_release_commands_parse(monkeypatch):
-    steps = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
-    (command,) = re.findall(r"`python -m tools\.release_flow ([^`]+)`", steps)
-    (publish,) = re.findall(r"`(--publish)`", steps)
+    checklist = (REPO / "CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1]
+    assert "(docs/release-workflow.md)" in checklist.split("\n### ", 1)[0]
+    steps = (REPO / "docs/release-workflow.md").read_text(encoding="utf-8").split("\n## ", 1)[0]
+    (command,) = re.findall(r"^python -m tools\.release_flow (.+)$", steps, re.MULTILINE)
+    publish = "--publish"
+    assert f"`{publish}`" in steps
     args = shlex.split(command.replace("X.Y.Z", "1.2.3"))
     calls = []
     monkeypatch.setattr(release_flow.ReleaseFlow, "lock", lambda self: nullcontext())

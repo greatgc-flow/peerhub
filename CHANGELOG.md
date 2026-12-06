@@ -8,6 +8,27 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.30.7] - 2026-12-06
+
+- Run single-use read-only batch chains serially with saved gate evidence and a committed final receipt (#656).
+- Return the original cancellation when replaying a cancelled ask and preserve it in batch recovery receipts (#579).
+- Keep cx usage measured when a web search tool record repeats a JSON key (#653).
+- Show elapsed time, same-class median, last output time, commits since request and tracked diff stats in `peerhub diag running`, and save the kept worktree's tracked diff stat in operator closure receipts (#552).
+- Clarify Antigravity's default plan mode and route first-use readers to the account, store, Windows and API guides.
+- Link provider pages to the model profile refresh procedure and archive the original CLI option inventory alongside the current launch option reference.
+- Consolidate release instructions and make requirements, release procedures, and monitor internals discoverable from the documentation map.
+- Fit the default terminal monitor by decision value, keeping running ask IDs visible and counting hidden entries (#557).
+- Shorten the first-use path, move operational procedures to their reference pages, and archive retired migration guidance and old live receipts.
+- Consolidate monitor, diagnostics, batch and retained-session guidance and document recovery after an interrupted ask.
+- Show the remaining fraction, sample time and window anchors behind each own and effective PACE in `diag --plan` JSON; keep ag G and 3P quota families apart in the monitor; keep the Claude edit-diff override valid when its setting is demoted (#658).
+- Record the tested merge parent in the PR tree receipt, so a reopened PR whose event base is stale still passes `ci-pass`.
+- Enforce GitHub's 256-job shard matrix limit and require an explicit candidate shard plan for release CI selection.
+- Report stale release state and let maintainers archive it and remove a verified abandoned draft with `--abandon-stale` (#583).
+- Refuse ask replay with missing settlement evidence and report unavailable workspace changes and scope checks for raced cancellation and operator closure (#662).
+- `ask` keeps a long cx lane's final reply: many progress messages no longer count as a reply gap (#667).
+- Report malformed shard index, count and plan JSON as pytest usage errors that name the culprit (#660).
+- Preserve provider token partitions, exact zeros, and validated HTTP rate evidence alongside legacy usage counters (#657).
+
 ## [0.30.6] - 2026-12-05
 
 - Keep releases bound to their verified main SHA as main advances, and archive stale state when no release exists (#610).

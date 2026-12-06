@@ -1,1 +1,0 @@
-- `ask` keeps a long cx lane's final reply: many progress messages no longer count as a reply gap (#667).

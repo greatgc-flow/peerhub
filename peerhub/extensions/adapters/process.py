@@ -197,7 +197,12 @@ def decode_stderr(raw: bytes, *, fallback_encoding: str | None = None) -> str:
 
 
 class BoundedProcess:
-    """start() raises SpawnFailure only when no process was created; wait() never raises for post-spawn failures."""
+    """Bound provider execution and collect its result.
+
+    start() raises SpawnFailure only when no process was created. wait() never
+    raises for post-spawn failures. A parent's exit alone cannot confirm process
+    tree termination because a child may survive.
+    """
 
     def __init__(self, argv: Sequence[str], *, stdin: bytes | None, cwd: str, env: Mapping[str, str],
                  timeout_s: float = DEFAULT_TIMEOUT_S, max_bytes: int = DEFAULT_MAX_BYTES,
@@ -545,7 +550,6 @@ class BoundedProcess:
             p = self._proc
             if p is not None and self._termination_confirmed is None:
                 if p.poll() is not None:
-                    # A parent that exited while a child survived cannot be confirmed.
                     self._termination_confirmed = False
                 else:
                     killed = self._kill(p)
@@ -592,7 +596,6 @@ class BoundedProcess:
             needed = timed_out or silence_timed_out or self._aborted.is_set()
             if needed and self._termination_confirmed is None:
                 if p.poll() is not None:
-                    # A parent that exited while a child survived cannot be confirmed.
                     self._termination_confirmed = False
                 else:
                     killed = self._kill(p)
