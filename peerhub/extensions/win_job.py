@@ -98,9 +98,15 @@ def _last_error(api: str) -> OSError:
     return OSError(0, f"{api} failed (WinError {code})", None, code)
 
 
+def is_ask_job_name(name: str) -> bool:
+    return re.fullmatch(r"Local\\PeerHubAsk-[0-9a-f]{32}", name) is not None
+
+
 def open_ask_job(name: str) -> Job | None:
-    if not re.fullmatch(r"Local\\PeerHubAsk-[0-9a-f]{32}", name):
+    if not is_ask_job_name(name):
         raise ValueError("invalid ask Job Object name")
+    if sys.platform != "win32":
+        return None
     try:
         return Job(name=name)
     except OSError as exc:

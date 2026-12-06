@@ -15,12 +15,14 @@ from unittest.mock import Mock
 import pytest
 import psutil
 
-from peerhub.extensions import bridge_claims, bridge_ledger, bridge_registry, bridge_schema, caller, process_tree
+from peerhub.extensions import bridge_claims, bridge_ledger, bridge_registry, bridge_schema, caller, liveness, process_tree, win_job
 from peerhub.extensions.adapters import cli_runtime
 from peerhub.extensions.adapters.api import CaRuntimeTarget
 from peerhub.extensions.adapters.process import BoundedProcess
 from peerhub.extensions.ask import ask, _read_delivery_timeouts  # pyright: ignore[reportPrivateUsage]
 from peerhub.extensions.runtime_contract import RuntimeEvent
+
+JOB_NAME = r"Local\PeerHubAsk-0123456789abcdef0123456789abcdef"
 
 
 def test_windows_cli_publishes_before_launch(monkeypatch):
@@ -94,7 +96,7 @@ def test_supervised_ask_delivers_provider_reply(tmp_path):
 
 
 @pytest.fixture
-def ledger():
+def ledger(request):
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.row_factory = sqlite3.Row
         for statement in (*bridge_schema._DDL, bridge_claims._DDL, *bridge_registry.DDL):  # pyright: ignore[reportPrivateUsage]
@@ -102,7 +104,8 @@ def ledger():
         conn.execute("INSERT INTO bridge_claims VALUES ('s','cx','owner',1,200,60,'workspace')")
         conn.execute("INSERT INTO bridge_deliveries (delivery_id,seq,stream_id,peer_id,record_id,record_position,"
                      "attempt,certainty,claim_generation,acked) VALUES ('d',1,'s','cx','r',1,1,'NOT_STARTED',1,0)")
-        conn.execute("UPDATE bridge_deliveries SET certainty='STARTED'")
+        if getattr(request, "param", "STARTED") == "STARTED":
+            conn.execute("UPDATE bridge_deliveries SET certainty='STARTED'")
         conn.execute("INSERT INTO bridge_invocations (delivery_id,invocation_no,stream_id,peer_id,claim_generation) "
                      "VALUES ('d',1,'s','cx',1)")
         evidence = {"about_to_invoke": {"invocation_no": 1, "caller": {}},
@@ -130,16 +133,21 @@ def test_orphan_sweep_fences_and_records_observed_outcome(ledger, monkeypatch, m
     def candidates():
         return bridge.orphan_deadlines(bridge.claim_activity(ledger, "workspace", 100, include_expired=True).fetchall())
 
+    def sweep(rows):
+        with bridge_ledger.DeadlineWitnesses() as witnesses:
+            released, pending = bridge.sweep_deadlines(ledger, "workspace", 100, rows, witnesses)
+            return released, bool(pending)
+
     if mode == "renewed":
         stale = candidates()
         ledger.execute("UPDATE bridge_claims SET expires_at=300")
-        assert bridge.sweep_deadlines(ledger, "workspace", 100, stale) == (0, False)
+        assert sweep(stale) == (0, False)
     elif mode == "unverified":
-        assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, False)
+        assert sweep(candidates()) == (0, False)
     elif mode in ("natural", "natural_after_intent", "crash_after_signal"):
         if mode != "natural":
             clock.return_value = 50
-            assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, True)
+            assert sweep(candidates()) == (0, True)
             ledger.commit()
             if mode == "crash_after_signal":
                 def crash():
@@ -148,11 +156,11 @@ def test_orphan_sweep_fences_and_records_observed_outcome(ledger, monkeypatch, m
 
                 tree.terminate.side_effect = crash
                 with pytest.raises(RuntimeError):
-                    bridge.sweep_deadlines(ledger, "workspace", 100, candidates())
+                    sweep(candidates())
                 ledger.rollback()
             else:
                 tree.active.return_value = False
-        assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (1, False)
+        assert sweep(candidates()) == (1, False)
         assert tree.terminate.call_count == int(mode == "crash_after_signal")
         evidence = ledger.execute("SELECT kind FROM bridge_evidence ORDER BY seq DESC").fetchone()[0]
         if mode == "natural":
@@ -161,21 +169,186 @@ def test_orphan_sweep_fences_and_records_observed_outcome(ledger, monkeypatch, m
             assert evidence == "runtime_timeout"
             assert _read_delivery_timeouts(ledger, "d")["timeout_event"]["signal_attribution"] == "unknown"
     else:
-        assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, False)
+        assert sweep(candidates()) == (0, False)
         clock.return_value = 50
-        assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, True)
+        assert sweep(candidates()) == (0, True)
         tree.terminate.assert_not_called()
         ledger.commit()
-        assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (0, True)
+        assert sweep(candidates()) == (0, True)
         tree.terminate.assert_called_once()
         assert ledger.execute("SELECT expires_at FROM bridge_claims").fetchone()[0] == 200
         tree.active.return_value = False
-        assert bridge.sweep_deadlines(ledger, "workspace", 100, candidates()) == (1, False)
+        assert sweep(candidates()) == (1, False)
         assert _read_delivery_timeouts(ledger, "d")["timeout_event"] == {
             "kind": "total", "limit_seconds": 5, "termination_confirmed": True, "signal_attribution": "confirmed"}
         assert ledger.execute("SELECT expires_at FROM bridge_claims").fetchone()[0] == 100
         assert not candidates()
     assert tuple(ledger.execute("SELECT certainty,acked,result_json FROM bridge_deliveries").fetchone()) == ("STARTED", 0, None)
+
+
+def test_liveness_missing_job_is_unknown(monkeypatch):
+    wrapper = {"v": 1, "host": "local", "ns": "session", "ask_pid": 42, "ask_created": 123.0}
+    opens = Mock(return_value=None)
+    monkeypatch.setattr(liveness, "open_ask_job", opens)
+    assert liveness.ask_process_state(json.dumps(wrapper), json.dumps({"provider_job": JOB_NAME}),
+                                      this_host="local", this_ns="session", process_info=lambda _: None) is None
+    opens.assert_called_once_with(JOB_NAME)
+
+
+@pytest.mark.parametrize("reader", ["inactive_claims", "dead_ask_candidates"])
+def test_malformed_named_reservation_cannot_fall_back_to_pid(ledger, monkeypatch, reader):
+    with ledger:
+        ledger.executemany("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                           "VALUES ('d','s','cx',?,'STARTED',?)", [
+                               ("launch_reserved", json.dumps({"invocation_no": 1, "provider_job": JOB_NAME})),
+                               ("started", json.dumps({"invocation_no": 1, "provider_pid": 42, "provider_created": 123.0})),
+                           ])
+    bridge = bridge_ledger.BridgeLedger
+    rows = bridge.claim_activity(ledger, "workspace", 100).fetchall()
+    assert len(rows) == 1
+    assert json.loads(rows[0]["launch_detail"])["provider_job"] == JOB_NAME
+    assert json.loads(rows[0]["provider_detail"])["provider_pid"] == 42
+    assert "provider_job" not in json.loads(rows[0]["provider_detail"])
+    death_probe = Mock(return_value=liveness.PROCESSES_DEAD)
+    monkeypatch.setattr(bridge_ledger, "ask_process_state", death_probe)
+    if reader == "inactive_claims":
+        assert not bridge.inactive_claims(rows)
+    else:
+        assert not bridge.dead_ask_candidates(rows, 100)
+    death_probe.assert_not_called()
+
+
+@pytest.mark.parametrize("wrapper_created", [None, 123.0], ids=["missing_creation", "alive"])
+def test_zero_members_without_verified_wrapper_death_holds(ledger, monkeypatch, wrapper_created):
+    wrapper = {"v": 1, "host": caller.host_id(), "ns": caller.pid_namespace(), "ask_pid": 42, "ask_created": wrapper_created}
+    with ledger:
+        ledger.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                       "VALUES ('d','s','cx','about_to_invoke','STARTED',?)", (json.dumps({"invocation_no": 1, "caller": wrapper}),))
+        ledger.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                       "VALUES ('d','s','cx','launch_reserved','STARTED',?)", (json.dumps({"invocation_no": 1, "provider_pid": 43,
+                       "provider_job": JOB_NAME, "deadline_monotonic": 50, "limit_seconds": 5}),))
+    monkeypatch.setattr(process_tree, "process_created", lambda _: 123.0)
+    tree = Mock()
+    tree.active.return_value = False
+    monkeypatch.setattr(bridge_ledger.DeadlineLaunch, "tree", lambda _: nullcontext(tree))
+    bridge = bridge_ledger.BridgeLedger
+    rows = bridge.claim_activity(ledger, "workspace", 100, include_expired=True).fetchall()
+    assert not bridge.orphan_deadlines(rows)
+    assert not bridge.dead_ask_candidates(rows, 100)
+    tree.active.assert_not_called()
+    tree.terminate.assert_not_called()
+
+
+@pytest.fixture
+def native_gate():
+    output, ready = bytearray(), Event()
+
+    def capture(chunk: bytes) -> None:
+        output.extend(chunk)
+        if b"\n" in output:
+            ready.set()
+
+    provider = ("import os, subprocess, sys, time; "
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+                "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                "print(os.getpid(), p.pid, flush=True); time.sleep(60)")
+    runner = BoundedProcess([sys.executable, "-c", provider], stdin=None, cwd=".", env=os.environ,
+                            timeout_s=30, on_stdout=capture).start(suspended=True)
+    descendants: list[psutil.Process] = []
+    try:
+        runner.release_launch()
+        assert ready.wait(5)
+        worker, child = map(int, output.splitlines()[0].split())
+        descendants = [psutil.Process(worker), psutil.Process(child)]
+        assert runner.job_name is not None and runner.pid is not None
+        runner._close_job()  # pyright: ignore[reportPrivateUsage]  # Model the launcher dropping its creator handle.
+        yield runner.job_name, psutil.Process(runner.pid), *descendants
+    finally:
+        for process in reversed(descendants):
+            try:
+                process.kill()
+                process.wait(timeout=5)
+            except psutil.NoSuchProcess:
+                pass
+        runner.abort()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows Job Objects")
+def test_gate_alive_keeps_name_openable(native_gate):
+    name, gate, _, child = native_gate
+    witness = win_job.open_ask_job(name)
+    assert witness is not None
+    with closing(witness):
+        assert bridge_ledger.DeadlineLaunch(42, None, None, name, 50, 5).verdict(witness) == "active"
+        assert gate.is_running() and child.is_running()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows Job Objects")
+def test_missing_job_live_grandchild_holds_claim(native_gate, ledger, monkeypatch):
+    import _winapi
+
+    name, gate, provider, child = native_gate
+    handle = _winapi.OpenProcess(0x00100000, False, child.pid)  # SYNCHRONIZE keeps this process identity observable.
+    try:
+        gate.kill()
+        gate.wait(timeout=5)
+        provider.kill()
+        provider.wait(timeout=5)
+        with pytest.raises(OSError) as missing:
+            with closing(win_job.Job(name=name)):
+                pass
+        assert missing.value.winerror == 2
+        assert _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        with ledger:
+            ledger.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                           "VALUES ('d','s','cx','launch_reserved','STARTED',?)", (json.dumps({"invocation_no": 1, "provider_pid": provider.pid,
+                           "provider_job": name, "deadline_monotonic": 50, "limit_seconds": 5}),))
+        monkeypatch.setattr(bridge_ledger, "claim_wrapper_alive", Mock(return_value=False))
+        bridge = bridge_ledger.BridgeLedger
+        rows = bridge.claim_activity(ledger, "workspace", 100, include_expired=True).fetchall()
+        with bridge_ledger.DeadlineWitnesses() as witnesses:
+            assert bridge.sweep_deadlines(ledger, "workspace", 100, bridge.orphan_deadlines(rows), witnesses) == (0, set())
+        assert ledger.execute("SELECT expires_at FROM bridge_claims").fetchone()[0] == 200
+        assert ledger.execute("SELECT count(*) FROM bridge_evidence WHERE kind='processes_dead'").fetchone()[0] == 0
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows Job Objects")
+def test_zero_member_query_handle_cannot_assign():
+    import ctypes
+    from ctypes import wintypes
+    from uuid import uuid4
+
+    name = f"Local\\PeerHubAsk-{uuid4().hex}"
+    command = [sys.executable, "-c", "import time; time.sleep(60)"]
+    children: list[subprocess.Popen[bytes]] = []
+    try:
+        for _ in range(2):
+            children.append(subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW))
+        first, second = children
+        with closing(win_job.Job(int(getattr(first, "_handle")), name=name)):
+            witness = win_job.open_ask_job(name)
+            assert witness is not None
+        with closing(witness):
+            first.kill()
+            first.wait(timeout=5)
+            assert not witness.active()
+            assign = ctypes.WinDLL("kernel32", use_last_error=True).AssignProcessToJobObject
+            assign.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            assign.restype = wintypes.BOOL
+            second_handle = int(getattr(second, "_handle"))
+            assert not assign(witness._handle, second_handle)  # pyright: ignore[reportPrivateUsage]
+            assert ctypes.get_last_error() == 5
+            with closing(win_job.Job(second_handle)) as control:
+                assert control.active()
+                for _ in range(3):
+                    assert not witness.active()
+    finally:
+        for process in children:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
 
 
 @pytest.mark.parametrize("sweep", [False, True])

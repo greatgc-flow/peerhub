@@ -23,17 +23,29 @@ from peerhub.core.connection import SQLITE_BUSY_TIMEOUT_SECONDS, cap_busy_timeou
 from peerhub.core.store import UnknownReferenceError, storage_errors
 
 
+# The surrounding query scopes e to the delivery and to evidence after marker m.
+_EVENT_DETAIL = "CASE WHEN json_valid(e.detail) THEN e.detail END"
+JOB_EXIT_EVIDENCE_SQL = (
+    f"((e.kind IN ('processes_dead','runtime_timeout') AND json_extract({_EVENT_DETAIL},'$.proof')='job_active_zero' "
+    f"AND json_extract({_EVENT_DETAIL},'$.invocation_no')="
+    "json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.invocation_no')) "
+    f"OR (e.kind IN ('runtime_timeout','runtime_error','no_terminal') AND json_type({_EVENT_DETAIL},'$.termination_confirmed')='true' "
+    f"AND json_type({_EVENT_DETAIL},'$.orphan_deadline') IS NULL))"
+)
+
+
 def serialize_terminal_result(result: dict[str, Any]) -> str:
     """Encode terminal result text for the bridge's durable tables."""
     return json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 class ClaimHeldError(RuntimeError):
-    """Another owner holds an unexpired claim."""
+    """An existing owner still holds the claim fence."""
 
-    def __init__(self, message: str, *, owner_id: str | None = None) -> None:
+    def __init__(self, message: str, *, owner_id: str | None = None, invocation: sqlite3.Row | None = None) -> None:
         super().__init__(message)
         self.owner_id = owner_id
+        self.invocation = invocation
 
 
 class LaunchBusyError(RuntimeError):
@@ -169,8 +181,14 @@ class ClaimStore:
 
     @contextmanager
     def _tx(self):
-        with storage_wait(), closing(sqlite3.connect(self.db_path, timeout=storage_timeout(SQLITE_BUSY_TIMEOUT_SECONDS),
-                                                    isolation_level=None)) as conn:
+        with self._writer(self.db_path) as conn:
+            yield conn
+
+    @staticmethod
+    @contextmanager
+    def _writer(path: str, *, uri: bool = False) -> Generator[sqlite3.Connection]:
+        with storage_wait(), closing(sqlite3.connect(path, timeout=storage_timeout(SQLITE_BUSY_TIMEOUT_SECONDS),
+                                                    isolation_level=None, uri=uri)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA recursive_triggers = ON;")  # INSERT OR REPLACE must fire the immutability triggers
             cap_busy_timeout(conn, SQLITE_BUSY_TIMEOUT_SECONDS)
@@ -182,6 +200,12 @@ class ClaimStore:
                 raise
             cap_busy_timeout(conn, SQLITE_BUSY_TIMEOUT_SECONDS)
             conn.execute("COMMIT")
+
+    @classmethod
+    def existing_transaction(cls, db: Path):
+        """Open the writer boundary without creating or initializing the store."""
+        refuse_future_schema(db)
+        return cls._writer(db.resolve().as_uri() + "?mode=rw", uri=True)
 
     def workspace_generation(self) -> str:
         return self._generation()
@@ -197,6 +221,34 @@ class ClaimStore:
         if live and row["owner_id"] != owner_id:
             raise ClaimHeldError(f"claim for ({peer_id}, {stream_id}) held by {row['owner_id']!r}", owner_id=row["owner_id"])
         return live
+
+    @staticmethod
+    def reserved_job_hold(conn: sqlite3.Connection, claim: sqlite3.Row) -> sqlite3.Row | None:
+        """Keep the matching job reservation across lease expiry until verified or overridden."""
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"bridge_deliveries", "bridge_invocations", "bridge_invocation_resolutions", "bridge_evidence"} <= tables:
+            return None
+        return conn.execute(
+            "SELECT d.delivery_id,d.record_id,d.certainty,i.invocation_no FROM bridge_deliveries d "
+            "JOIN bridge_invocations i ON i.delivery_id=d.delivery_id AND i.invocation_no="
+            "(SELECT MAX(n.invocation_no) FROM bridge_invocations n WHERE n.delivery_id=d.delivery_id) "
+            "JOIN bridge_evidence m ON m.seq=(SELECT MAX(seq) FROM bridge_evidence WHERE delivery_id=d.delivery_id "
+            "AND kind='about_to_invoke') "
+            "WHERE d.delivery_id=(SELECT delivery_id FROM bridge_deliveries WHERE stream_id=? AND peer_id=? "
+            "ORDER BY seq DESC LIMIT 1) AND i.claim_generation=? AND d.acked=0 AND d.result_json IS NULL "
+            "AND d.certainty!='TERMINAL' AND NOT EXISTS (SELECT 1 FROM bridge_invocation_resolutions r "
+            "WHERE r.delivery_id=d.delivery_id AND r.invocation_no=i.invocation_no "
+            "AND r.reason IN ('prespawn_failure','control_halt')) "
+            "AND EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.seq>m.seq "
+            "AND e.kind IN ('launch_reserved','started') "
+            f"AND (json_extract({_EVENT_DETAIL},'$.invocation_no')=i.invocation_no "
+            f"OR (e.kind='started' AND json_type({_EVENT_DETAIL},'$.invocation_no') IS NULL)) "
+            f"AND json_type({_EVENT_DETAIL},'$.provider_job')='text') "
+            "AND NOT EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.seq>m.seq "
+            "AND (e.kind IN ('refusal_detected','cancelled_before_invoke') OR "
+            f"(e.kind='orphan_hold_overridden' AND json_extract({_EVENT_DETAIL},'$.invocation_no')=i.invocation_no) OR "
+            f"{JOB_EXIT_EVIDENCE_SQL}))",
+            (claim["stream_id"], claim["peer_id"], claim["generation"])).fetchone()
 
     def acquire(self, peer_id: str, stream_id: str, owner_id: str, lease_sec: float, *,
                 caller: dict[str, Any] | None = None,
@@ -214,6 +266,11 @@ class ClaimStore:
                     raise UnknownReferenceError(f"unknown {col} {val!r}")
             row = self.read_claim(conn, peer_id, stream_id)
             live = row is not None and self.check_available(row, peer_id, stream_id, owner_id, gen, now)
+            if row is not None and row["workspace_generation"] == gen:
+                if self._generation() != gen:
+                    raise StaleClaimError("workspace generation changed")
+                if (held := self.reserved_job_hold(conn, row)) is not None:
+                    raise ClaimHeldError("The reserved invocation has no verified exit", owner_id=row["owner_id"], invocation=held)
             if row is None:
                 claim_gen = 1
                 conn.execute("INSERT INTO bridge_claims VALUES (?,?,?,?,?,?,?)",

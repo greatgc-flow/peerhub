@@ -10,11 +10,12 @@ from typing import Any
 from uuid import uuid4
 
 from peerhub.core.models import json_digest
+from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions import bridge_registry, session_receipts, workspace_changes
-from peerhub.extensions.bridge_claims import ClaimStore, ClaimToken, StaleClaimError
-from peerhub.extensions.bridge_ledger import BridgeLedger, DeadlineLaunch, PersistedRecord
+from peerhub.extensions.bridge_claims import JOB_EXIT_EVIDENCE_SQL, ClaimStore, ClaimToken, StaleClaimError, read_snapshot
+from peerhub.extensions.bridge_ledger import BridgeLedger, DeadlineLaunch, PersistedRecord, reservation_fence, settle_empty_ask
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
-from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive
+from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive, recorded_job_name
 
 
 class WorkspaceGenerationError(ValueError):
@@ -51,6 +52,14 @@ def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
         "(e.kind IN ('no_terminal','runtime_error','runtime_timeout') AND "
         "CASE WHEN json_valid(e.detail) THEN json_type(e.detail,'$.termination_confirmed')='true' "
         "OR json_type(e.detail,'$.local_invocation_finished')='true' ELSE 0 END))) AS stopped,"
+        "EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.seq>m.seq "
+        f"AND {JOB_EXIT_EVIDENCE_SQL}) AS job_exit,"
+        "(SELECT e.detail FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.kind='launch_reserved' "
+        "AND (m.seq IS NULL OR (e.seq>m.seq AND ("
+        "json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no') IS NULL OR "
+        "json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no')="
+        "json_extract(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.invocation_no')))) "
+        "ORDER BY e.seq DESC LIMIT 1) AS launch_detail,"
         "json_type(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.timeout_policy.socket_timeout_seconds') "
         "IN ('integer','real') AS in_process_transport,"
         + invocation_process_fields("d.delivery_id")
@@ -58,32 +67,113 @@ def invocation_stopped(conn: sqlite3.Connection, delivery_id: str) -> bool:
         (delivery_id,)).fetchone()
     if evidence is None:
         return False
+    launch = DeadlineLaunch.read(evidence["provider_detail"])
+    if recorded_job_name(evidence["launch_detail"]) is not None or recorded_job_name(evidence["provider_detail"]) is not None:
+        # A scoped sweep keeps the witness through the commit. This reader can use its durable proof.
+        return bool(evidence["job_exit"])
     if evidence["stopped"]:
         return True
     if evidence["in_process_transport"]:
         return claim_wrapper_alive(evidence["caller_detail"]) is False
-    if (launch := DeadlineLaunch.read(evidence["provider_detail"])) is not None:
-        if claim_wrapper_alive(evidence["caller_detail"], reused_is_gone=True) is not False:
-            return False
-        try:
-            with launch.tree() as tree:
-                return tree is None or not tree.active()
-        except (OSError, ValueError):
-            return False
+    if launch is not None:
+        return launch.wrapper_alive(evidence["caller_detail"]) is False and launch.observe() == "empty"
     return ask_process_state(evidence["caller_detail"], evidence["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD
+
+
+def job_unobservable_holds(db: Path, stream: str | None, peer: str | None) -> int | None:
+    try:
+        generation = read_abandon_generation(db)
+        with read_snapshot(db) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"bridge_claims", "bridge_deliveries", "bridge_invocations", "bridge_invocation_resolutions", "bridge_evidence"} <= tables:
+                return 0
+            rows = BridgeLedger.claim_activity(conn, generation, time.time(), include_expired=True)
+            holds = sum(launch.observe() == "unknown" for row, launch in BridgeLedger.orphan_deadlines(rows)
+                        if launch.job is not None and (stream is None or row["stream_id"] == stream)
+                        and (peer is None or row["peer_id"] == peer))
+            return holds if generation == read_abandon_generation(db) else None
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+
+
+def orphan_override(db: Path, delivery: str, invocation: int, *, apply: bool = False,
+                    expect_fence: str | None = None, reason: str | None = None) -> dict[str, Any]:
+    def refused(cause: str) -> dict[str, Any]:
+        return {"status": "refused", "reason": cause}
+
+    reason = (reason or "").strip()
+    if apply and not expect_fence:
+        return refused("expected_fence_required")
+    if apply and reason in ("", "REASON"):
+        return refused("override_reason_required")
+    with (ClaimStore.existing_transaction(db) if apply else read_snapshot(db)) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SUPPORTED_SCHEMA_VERSION:
+            raise SchemaVersionError(future_schema_message(version, SUPPORTED_SCHEMA_VERSION))
+        generation, now = read_abandon_generation(db), time.time()
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"bridge_claims", "bridge_deliveries", "bridge_invocations", "bridge_invocation_resolutions", "bridge_evidence"} <= tables:
+            return refused("override_fence_changed")
+        result = dict(delivery_id=delivery, invocation_no=invocation, outcome="UNCERTAIN", termination_confirmed=None)
+        if apply:
+            for audit in conn.execute("SELECT seq,detail FROM bridge_evidence WHERE delivery_id=? "
+                                      "AND kind='orphan_hold_overridden' ORDER BY seq DESC", (delivery,)):
+                detail = json.loads(audit["detail"])
+                if (detail.get("invocation_no"), detail.get("workspace_generation"), detail.get("fence"), detail.get("reason")) == (
+                        invocation, generation, expect_fence, reason):
+                    return dict(status="applied", audit_id=audit["seq"], **result)
+        scope = conn.execute("SELECT stream_id,peer_id FROM bridge_deliveries WHERE delivery_id=?", (delivery,)).fetchone()
+        if scope is None:
+            return refused("override_fence_changed")
+        row = BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(scope[0], scope[1])).fetchone()
+        if (row is None or (row["delivery_id"], row["invocation_no"]) != (delivery, invocation)
+                or (launch := BridgeLedger.reserved_job(row)) is None):
+            return refused("override_fence_changed")
+        digest = json_digest(reservation_fence(row), strict=False)
+        if apply and digest != expect_fence:
+            return refused("override_fence_changed")
+        verdict = launch.hold_reason(row["caller_detail"])
+        if verdict != "job_unobservable":
+            return refused(verdict)
+        if generation != read_abandon_generation(db):
+            return refused("override_fence_changed")
+        if not apply:
+            argv = ["peerhub", "--db", str(db), "monitor", "orphan-override", "--delivery", delivery, "--invocation", str(invocation),
+                    "--apply", "--expect-fence", digest, "--reason", "REASON"]
+            return dict(status="preview", fence=digest, reason=verdict, apply_argv=argv,
+                        residual_risk="The original invocation or external effects may still be active. Inspect the workspace before applying.",
+                        stream_id=row["stream_id"], peer_id=row["peer_id"], **result)
+        certainty = row["certainty"]
+        if certainty == "NOT_STARTED":
+            BridgeLedger._promote_invocation(conn, delivery, invocation, row["generation"], now)  # pyright: ignore[reportPrivateUsage]
+            certainty = "MAY_HAVE_STARTED"
+        detail = dict(fence=digest, workspace_generation=generation, claim_generation=row["generation"], invocation_no=invocation,
+                      prior_observation=verdict, process_account={"wrapper": "dead", "tree": "unknown"}, reason=reason,
+                      outcome="UNCERTAIN", termination_confirmed=None, observed_at_s=now)
+        audit = conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                             "VALUES (?,?,?,'orphan_hold_overridden',?,?)",
+                             (delivery, row["stream_id"], row["peer_id"], certainty, session_receipts.dumps(detail)))
+        BridgeLedger.expire_dead_claim(conn, row, generation, now)
+        return dict(status="applied", audit_id=audit.lastrowid, **result)
 
 
 def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) -> sqlite3.Row | None:
     row = _open_delivery(conn, stream, peer)
-    if row is None or not invocation_stopped(conn, row["delivery_id"]):
+    if row is None:
         return None
     claim = ClaimStore.read_claim(conn, peer, stream)
     now = time.time()
-    if claim is not None and claim["workspace_generation"] == generation and claim["expires_at"] > now:
-        activity = BridgeLedger.claim_activity(conn, generation, now, scope=(stream, peer))
-        if not BridgeLedger.dead_ask_candidates(activity.fetchall(), now):
+    if claim is not None and claim["workspace_generation"] == generation:
+        has_invocations = conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                                       "AND name IN ('bridge_invocations','bridge_invocation_resolutions')").fetchone()[0] == 2
+        activity = (BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(stream, peer)).fetchall()
+                    if has_invocations else [])
+        for fence in activity:
+            if fence["delivery_id"] == row["delivery_id"] and (launch := BridgeLedger.reserved_job(fence)) is not None:
+                return row if launch.hold_reason(fence["caller_detail"]) == "tree_exit_observed" else None
+        if claim["expires_at"] > now and not BridgeLedger.dead_ask_candidates(activity, now):
             return None
-    return row
+    return row if invocation_stopped(conn, row["delivery_id"]) else None
 
 
 def _queue(conn: sqlite3.Connection, delivery: sqlite3.Row) -> list[PersistedRecord]:
@@ -159,7 +249,13 @@ def apply_abandon(db: Path, inspection: dict[str, Any], cause: str, queue: str) 
         row = stranded(conn, stream, peer, generation)
         if row is None or row["delivery_id"] != inspection["delivery_id"]:
             raise ValueError("The inspected delivery is no longer stranded with confirmed process cleanup")
-        rows = BridgeLedger.claim_activity(conn, generation, now, scope=(stream, peer)).fetchall()
+        rows = BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(stream, peer)).fetchall()
+    for fence in rows:
+        if fence["delivery_id"] == inspection["delivery_id"] and BridgeLedger.reserved_job(fence) is not None:
+            settle_empty_ask(db, fence)
+            with claims.snapshot() as conn:
+                if not invocation_stopped(conn, fence["delivery_id"]):
+                    raise ValueError("Process cleanup could not be confirmed for the inspected delivery")
     dead = BridgeLedger.dead_ask_candidates([r for r in rows if r["delivery_id"] == inspection["delivery_id"]], now)
     if dead:
         with claims.transaction() as conn:
