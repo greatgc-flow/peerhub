@@ -137,12 +137,16 @@ def orphan_override(db: Path, delivery: str, invocation: int, *, apply: bool = F
             return dict(status="preview", fence=digest, reason=verdict, apply_argv=argv,
                         residual_risk="The original invocation or external effects may still be active. Inspect the workspace before applying.",
                         stream_id=row["stream_id"], peer_id=row["peer_id"], **result)
+        certainty = row["certainty"]
+        if certainty == "NOT_STARTED":
+            BridgeLedger._promote_invocation(conn, delivery, invocation, row["generation"], now)  # pyright: ignore[reportPrivateUsage]
+            certainty = "MAY_HAVE_STARTED"
         detail = dict(fence=digest, workspace_generation=generation, claim_generation=row["generation"], invocation_no=invocation,
                       prior_observation=verdict, process_account={"wrapper": "dead", "tree": "unknown"}, reason=reason,
                       outcome="UNCERTAIN", termination_confirmed=None, observed_at_s=now)
         audit = conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
                              "VALUES (?,?,?,'orphan_hold_overridden',?,?)",
-                             (delivery, row["stream_id"], row["peer_id"], row["certainty"], session_receipts.dumps(detail)))
+                             (delivery, row["stream_id"], row["peer_id"], certainty, session_receipts.dumps(detail)))
         BridgeLedger.expire_dead_claim(conn, row, generation, now)
         return dict(status="applied", audit_id=audit.lastrowid, **result)
 

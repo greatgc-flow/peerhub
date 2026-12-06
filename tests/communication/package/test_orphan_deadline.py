@@ -96,7 +96,7 @@ def test_supervised_ask_delivers_provider_reply(tmp_path):
 
 
 @pytest.fixture
-def ledger():
+def ledger(request):
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.row_factory = sqlite3.Row
         for statement in (*bridge_schema._DDL, bridge_claims._DDL, *bridge_registry.DDL):  # pyright: ignore[reportPrivateUsage]
@@ -104,7 +104,8 @@ def ledger():
         conn.execute("INSERT INTO bridge_claims VALUES ('s','cx','owner',1,200,60,'workspace')")
         conn.execute("INSERT INTO bridge_deliveries (delivery_id,seq,stream_id,peer_id,record_id,record_position,"
                      "attempt,certainty,claim_generation,acked) VALUES ('d',1,'s','cx','r',1,1,'NOT_STARTED',1,0)")
-        conn.execute("UPDATE bridge_deliveries SET certainty='STARTED'")
+        if getattr(request, "param", "STARTED") == "STARTED":
+            conn.execute("UPDATE bridge_deliveries SET certainty='STARTED'")
         conn.execute("INSERT INTO bridge_invocations (delivery_id,invocation_no,stream_id,peer_id,claim_generation) "
                      "VALUES ('d',1,'s','cx',1)")
         evidence = {"about_to_invoke": {"invocation_no": 1, "caller": {}},
@@ -192,6 +193,29 @@ def test_liveness_missing_job_is_unknown(monkeypatch):
     assert liveness.ask_process_state(json.dumps(wrapper), json.dumps({"provider_job": JOB_NAME}),
                                       this_host="local", this_ns="session", process_info=lambda _: None) is None
     opens.assert_called_once_with(JOB_NAME)
+
+
+@pytest.mark.parametrize("reader", ["inactive_claims", "dead_ask_candidates"])
+def test_malformed_named_reservation_cannot_fall_back_to_pid(ledger, monkeypatch, reader):
+    with ledger:
+        ledger.executemany("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                           "VALUES ('d','s','cx',?,'STARTED',?)", [
+                               ("launch_reserved", json.dumps({"invocation_no": 1, "provider_job": JOB_NAME})),
+                               ("started", json.dumps({"invocation_no": 1, "provider_pid": 42, "provider_created": 123.0})),
+                           ])
+    bridge = bridge_ledger.BridgeLedger
+    rows = bridge.claim_activity(ledger, "workspace", 100).fetchall()
+    assert len(rows) == 1
+    assert json.loads(rows[0]["launch_detail"])["provider_job"] == JOB_NAME
+    assert json.loads(rows[0]["provider_detail"])["provider_pid"] == 42
+    assert "provider_job" not in json.loads(rows[0]["provider_detail"])
+    death_probe = Mock(return_value=liveness.PROCESSES_DEAD)
+    monkeypatch.setattr(bridge_ledger, "ask_process_state", death_probe)
+    if reader == "inactive_claims":
+        assert not bridge.inactive_claims(rows)
+    else:
+        assert not bridge.dead_ask_candidates(rows, 100)
+    death_probe.assert_not_called()
 
 
 @pytest.mark.parametrize("wrapper_created", [None, 123.0], ids=["missing_creation", "alive"])

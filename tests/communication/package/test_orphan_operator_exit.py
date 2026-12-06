@@ -68,6 +68,21 @@ def test_release_unknown_guard(hold: OrphanTape, capsys: pytest.CaptureFixture[s
     assert claim.generation == 2
 
 
+@pytest.mark.parametrize("ledger", ["NOT_STARTED"], indirect=True)
+def test_override_promotes_reserved_not_started_invocation(hold: OrphanTape):
+    assert hold.state()[2] == ("NOT_STARTED", 0, None)
+    preview = orphan_override(DB, "d", 1)
+    kwargs = dict(apply=True, expect_fence=preview["fence"], reason="Checked effects")
+    first = orphan_override(DB, "d", 1, **kwargs)
+    assert first["status"] == "applied"
+    assert hold.state()[2:4] == (("MAY_HAVE_STARTED", 0, None), (0, 1))
+    assert [(event[4], event[5]) for event in hold.evidence()] == [
+        ("invocation_unresolved_recovered", "MAY_HAVE_STARTED"), ("orphan_hold_overridden", "MAY_HAVE_STARTED"),
+    ]
+    assert orphan_override(DB, "d", 1, **kwargs)["audit_id"] == first["audit_id"]
+    assert hold.state()[4] == 1
+
+
 @pytest.mark.parametrize(("flags", "cause"), [((), "expected_fence_required"),
                                                (("--expect-fence", "H", "--reason", "REASON"), "override_reason_required")])
 def test_missing_expect_fence(hold: OrphanTape, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...], cause: str):

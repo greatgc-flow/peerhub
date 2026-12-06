@@ -220,6 +220,7 @@ def run_ask_reaper() -> None:
     launch = DeadlineLaunch.read(raw_launch)
     if launch is None:
         return
+    binding = (generation, stream, peer, delivery, int(invocation))
     with launch.tree() as tree:
         if tree is None or not tree.active() or claim_wrapper_alive(caller) is not True:
             return
@@ -228,20 +229,17 @@ def run_ask_reaper() -> None:
         sys.stdout.close()
         while time.monotonic() <= launch.deadline + _REAPER_RECOVERY_SECONDS:
             alive = launch.wrapper_alive(caller)
-            try:
-                active = tree.active()
-            except OSError:
-                active = None
-            if alive is not True and (active is not True or time.monotonic() >= launch.deadline):
-                try:
-                    released = reap_dead_asks(db, _binding=(generation, stream, peer, delivery, int(invocation)),
-                                             _witness=(launch, tree))
-                    if released or active is False or alive is None:
-                        break
-                except (OSError, sqlite3.OperationalError):
-                    pass  # transient store failure; the next pass revalidates the invocation
-            elif active is False:
+            if alive is None:
                 break
+            verdict = launch.verdict(tree)
+            try:
+                if not alive and (verdict != "active" or time.monotonic() >= launch.deadline):
+                    if reap_dead_asks(db, _binding=binding, _witness=(launch, tree)):
+                        break
+                if verdict == "empty" and BridgeLedger.reaper_settlement_committed(Path(db), binding):
+                    break
+            except (OSError, sqlite3.OperationalError):
+                pass  # Retry while the witness still holds the job open.
             time.sleep(_REAPER_POLL_SECONDS)
 
 
@@ -552,6 +550,17 @@ class BridgeLedger(BridgeControl):
                 and not resolved)
 
     @classmethod
+    def reaper_settlement_committed(cls, db: Path, binding: tuple[str, str, str, str, int]) -> bool:
+        generation, stream, peer, delivery, invocation = binding
+        if (db.resolve().parent / "workspace.generation").read_text(encoding="utf-8") != generation:
+            return False
+        with read_snapshot(db) as conn:
+            # Observe settled deliveries after lease expiry as well.
+            row = cls.claim_activity(conn, generation, -math.inf, scope=(stream, peer)).fetchone()
+            return (row is not None and (row["delivery_id"], row["invocation_no"]) == (delivery, invocation)
+                    and row["invocation_generation"] == row["generation"] and not cls._current_invocation(row))
+
+    @classmethod
     def _activity_source(cls, row: sqlite3.Row) -> str | None:
         if cls._current_invocation(row):
             return "invocation"
@@ -577,6 +586,7 @@ class BridgeLedger(BridgeControl):
         for row in rows:
             source = cls._activity_source(row)
             if ((source == "invocation" and DeadlineLaunch.read(row["launch_detail"]) is None
+                 and recorded_job_name(row["launch_detail"]) is None
                  and recorded_job_name(row["provider_detail"]) is None
                  and ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD)
                     or (source == "claim" and claim_wrapper_alive(row["claim_detail"]) is False)):
@@ -597,6 +607,7 @@ class BridgeLedger(BridgeControl):
         for row in rows:
             if cls._current_invocation(row):
                 if (DeadlineLaunch.read(row["launch_detail"]) is None and cls._can_reap_invocation(row, now)
+                        and recorded_job_name(row["launch_detail"]) is None
                         and recorded_job_name(row["provider_detail"]) is None
                         and ask_process_state(row["caller_detail"], row["provider_detail"], require_parent_exit=False) == PROCESSES_DEAD):
                     dead.append(row)

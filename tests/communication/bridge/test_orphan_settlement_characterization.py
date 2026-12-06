@@ -2,7 +2,7 @@
 
 import sqlite3
 from contextlib import closing, contextmanager, nullcontext
-from json import loads
+from json import dumps, loads
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,7 +11,7 @@ import pytest
 
 from peerhub.core import migrations
 from peerhub.extensions import bridge_ledger, bridge_registry, delivery_projections
-from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore
+from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore, InvocationHeldError
 from tests.communication.package import test_orphan_deadline
 
 ledger = test_orphan_deadline.ledger
@@ -96,7 +96,8 @@ def orphan_tape(ledger: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch):
             BEGIN INSERT INTO expiry_log VALUES (NEW.expires_at); END;
         """)
         tape = OrphanTape(keeper)
-        is_file, read_text = Path.is_file, Path.read_text
+        exists, is_file, read_text = Path.exists, Path.is_file, Path.read_text
+        monkeypatch.setattr(Path, "exists", lambda path: path == generation or exists(path))
         monkeypatch.setattr(Path, "is_file", lambda path: path in (db, generation) or is_file(path))
         monkeypatch.setattr(Path, "read_text", lambda path, **kwargs: "workspace" if path == generation else read_text(path, **kwargs))
 
@@ -218,6 +219,66 @@ def test_unreserved_expired_claim_allows_takeover(orphan_tape: OrphanTape):
         orphan_tape.conn.execute("UPDATE bridge_claims SET expires_at=90")
     claims = ClaimStore(Path("orphan-tape.db").resolve(), lambda: "workspace", clock=lambda: 100)
     assert claims.acquire("cx", "s", "replacement", 60).generation == 2
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbered", "legacy"])
+def test_expired_started_job_keeps_fence(orphan_tape: OrphanTape, numbered: bool):
+    evidence: dict[str, str | int] = {"provider_job": test_orphan_deadline.JOB_NAME}
+    if numbered:
+        evidence["invocation_no"] = 1
+    with orphan_tape.conn:
+        orphan_tape.conn.execute("UPDATE bridge_claims SET expires_at=90")
+        orphan_tape.conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                                 "VALUES ('d','s','cx','started','STARTED',?)", (dumps(evidence),))
+    claims = ClaimStore(Path("orphan-tape.db").resolve(), lambda: "workspace", clock=lambda: 100)
+    with pytest.raises(InvocationHeldError):
+        claims.acquire("cx", "s", "replacement", 60)
+    assert orphan_tape.state()[0] == ("workspace", "s", "cx", "owner", 1, 90)
+
+
+def test_live_other_owner_keeps_claim_contention(orphan_tape: OrphanTape):
+    orphan_tape.reserve_job()
+    claims = ClaimStore(Path("orphan-tape.db").resolve(), lambda: "workspace", clock=lambda: 100)
+    with pytest.raises(ClaimHeldError) as blocked:
+        claims.acquire("cx", "s", "replacement", 60)
+    assert type(blocked.value) is ClaimHeldError
+    assert blocked.value.owner_id == "owner"
+    with pytest.raises(InvocationHeldError):
+        claims.acquire("cx", "s", "owner", 60)
+    assert orphan_tape.state() == UNSETTLED
+
+
+@pytest.mark.parametrize("settled_elsewhere", [False, True], ids=["retry", "committed"])
+def test_reaper_keeps_empty_witness_until_commit(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch, settled_elsewhere: bool):
+    tape = orphan_tape
+    tape.reserve_job()
+    launch_detail = tape.conn.execute("SELECT detail FROM bridge_evidence WHERE kind='launch_reserved' ORDER BY seq DESC").fetchone()[0]
+    launch = bridge_ledger.DeadlineLaunch.read(launch_detail)
+    tree = tape.tree
+    tree.active.side_effect = [True, False, False]
+    wrapper = Mock(side_effect=[True, False, False])
+    stdout = Mock()
+    monkeypatch.setattr(bridge_ledger, "sys", SimpleNamespace(
+        argv=["reaper", "orphan-tape.db", "workspace", "s", "cx", "d", "1", launch_detail, "{}"], stdout=stdout))
+    monkeypatch.setattr(bridge_ledger, "claim_wrapper_alive", wrapper)
+    monkeypatch.setattr(bridge_ledger.DeadlineLaunch, "tree", lambda _: closing(tree))
+    def commit_elsewhere(*_args: object, **_kwargs: object) -> int:
+        with tape.conn:
+            tape.conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                              "VALUES ('d','s','cx','processes_dead','STARTED',?)",
+                              (dumps({"invocation_no": 1, "proof": "job_active_zero"}),))
+        return 0
+
+    attempts = Mock(side_effect=commit_elsewhere if settled_elsewhere else [0, 1])
+    monkeypatch.setattr(bridge_ledger, "reap_dead_asks", attempts)
+
+    bridge_ledger.run_ask_reaper()
+
+    assert attempts.call_count == (1 if settled_elsewhere else 2)
+    if not settled_elsewhere:
+        assert attempts.call_args_list[0] == attempts.call_args_list[1]
+    assert attempts.call_args.kwargs["_witness"] == (launch, tree)
+    tree.close.assert_called_once_with()
 
 
 def test_sweeper_signal_then_zero_same_handle_settles(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):

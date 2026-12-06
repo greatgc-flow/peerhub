@@ -250,8 +250,10 @@ class ClaimStore:
             "WHERE r.delivery_id=d.delivery_id AND r.invocation_no=i.invocation_no "
             "AND r.reason IN ('prespawn_failure','control_halt')) "
             "AND EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.seq>m.seq "
-            "AND e.kind='launch_reserved' AND json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no')=i.invocation_no "
-            "AND json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.provider_job')='text') "
+            "AND e.kind IN ('launch_reserved','started') "
+            f"AND (json_extract({_EVENT_DETAIL},'$.invocation_no')=i.invocation_no "
+            f"OR (e.kind='started' AND json_type({_EVENT_DETAIL},'$.invocation_no') IS NULL)) "
+            f"AND json_type({_EVENT_DETAIL},'$.provider_job')='text') "
             "AND NOT EXISTS (SELECT 1 FROM bridge_evidence e WHERE e.delivery_id=d.delivery_id AND e.seq>m.seq "
             "AND (e.kind IN ('refusal_detected','cancelled_before_invoke') OR "
             f"(e.kind='orphan_hold_overridden' AND json_extract({_EVENT_DETAIL},'$.invocation_no')=i.invocation_no) OR "
@@ -273,12 +275,12 @@ class ClaimStore:
                 if conn.execute(f"SELECT 1 FROM {table} WHERE {col} = ?", (val,)).fetchone() is None:
                     raise UnknownReferenceError(f"unknown {col} {val!r}")
             row = self.read_claim(conn, peer_id, stream_id)
+            live = row is not None and self.check_available(row, peer_id, stream_id, owner_id, gen, now)
             if row is not None and row["workspace_generation"] == gen:
                 if self._generation() != gen:
                     raise StaleClaimError("workspace generation changed")
                 if (held := self.reserved_job_hold(conn, row)) is not None:
                     raise InvocationHeldError(held, row["owner_id"])
-            live = row is not None and self.check_available(row, peer_id, stream_id, owner_id, gen, now)
             if row is None:
                 claim_gen = 1
                 conn.execute("INSERT INTO bridge_claims VALUES (?,?,?,?,?,?,?)",
