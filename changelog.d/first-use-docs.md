@@ -1,1 +1,0 @@
-- Clarify Antigravity's default plan mode and route first-use readers to the account, store, Windows and API guides.
