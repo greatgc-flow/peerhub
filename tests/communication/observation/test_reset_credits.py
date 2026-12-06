@@ -105,14 +105,16 @@ def test_absent_pool_inventory_is_injected_with_legacy_default(monkeypatch, conf
 def test_refresh_forwards_injected_pools_only_to_cx(tmp_path):
     db = tmp_path / "core.db"
     CoreStore(db)
-    calls = []
-    def poll(**options):
-        calls.append(options)
-        return []
-    refresh_quota(db, ["cx", "cc"], cx_pools=["X-30D"], pollers={"cx": poll, "cc": poll},
+    calls = {}
+    def poller(peer):
+        def poll(**options):
+            calls[peer] = options
+            return []
+        return poll
+    refresh_quota(db, ["cx", "cc"], cx_pools=["X-30D"], pollers={"cx": poller("cx"), "cc": poller("cc")},
                   version_checker=lambda _: None)
-    assert calls[0]["configured_pools"] == ["X-30D"]
-    assert "configured_pools" not in calls[1]
+    assert calls["cx"]["configured_pools"] == ["X-30D"]
+    assert "configured_pools" not in calls["cc"]
 
 
 def test_observation_cli_loads_and_injects_profile_pools(tmp_path, monkeypatch, capsys):
