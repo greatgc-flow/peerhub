@@ -1,1 +1,0 @@
-- Show elapsed time, same-class median, last output time, commits since request and tracked diff stats in `peerhub diag running`, and save the kept worktree's tracked diff stat in operator closure receipts (#552).

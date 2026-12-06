@@ -1,2 +1,0 @@
-- Link provider pages to the model profile refresh procedure and archive the original CLI option inventory alongside the current launch option reference.
-- Consolidate release instructions and make requirements, release procedures, and monitor internals discoverable from the documentation map.

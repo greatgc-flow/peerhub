@@ -1,1 +1,0 @@
-- Run single-use read-only batch chains serially with saved gate evidence and a committed final receipt (#656).
