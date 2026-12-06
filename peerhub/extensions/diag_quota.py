@@ -59,23 +59,31 @@ SOURCE_FUTURE_TOLERANCE_S = 2
 def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None,
                         env: Mapping[str, str] | None = None) -> str | None:
     """Fingerprint the selected runtime config root without exposing its path."""
-    kind = ALIASES.get(peer)
-    default_root = quota_config_root(kind, os.environ if env is None else env)
-    if default_root is None:
-        return None
     try:
+        kind = ALIASES.get(peer)
+        default_root = quota_config_root(kind, os.environ if env is None else env)
+        if default_root is None:
+            return None
         root = Path(config_root or default_root)
         home = None
         if env is not None and root.parts[:1] == ("~",):
             if os.name == "nt":
-                home = {name.upper(): value for name, value in env.items()}.get("USERPROFILE")
+                windows_env = {name.upper(): value for name, value in env.items()}
+                home = windows_env.get("USERPROFILE")
+                if home is None:
+                    drive, path = windows_env.get("HOMEDRIVE"), windows_env.get("HOMEPATH")
+                    home = drive + path if drive and path else windows_env.get("HOME")
             else:
                 home = env.get("HOME")
-        if home == "":
-            return None
-        root = root.expanduser() if home is None else Path(home).joinpath(*root.parts[1:])
+        if home is not None:
+            home_root = Path(home)
+            if not home_root.is_absolute():
+                return None
+            root = home_root.joinpath(*root.parts[1:])
+        else:
+            root = root.expanduser()
         return json_digest([kind, os.path.normcase(str(root.resolve()))])
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, TypeError):
         return None
 
 

@@ -119,12 +119,17 @@ def resolve_ask_quota_scope(peer: str, *, env: Mapping[str, str], workspace: str
     """Resolve the quota scope from the selected child's environment and workspace."""
     from peerhub.extensions.diag_quota import runtime_quota_scope
 
-    root = quota_config_root(peer, env)
-    if root is None:
+    try:
+        root = quota_config_root(peer, env)
+        if root is None:
+            return None
+        config_root = Path(root)
+        # The child interprets relative config roots from its workspace.
+        if config_root.parts[:1] != ("~",):
+            config_root = Path(workspace).absolute() / config_root
+        return runtime_quota_scope(peer, config_root=config_root, env=env)
+    except (OSError, RuntimeError, ValueError, TypeError):
         return None
-    # The child interprets relative config roots from its workspace.
-    config_root = root if root.startswith("~") else Path(workspace) / root
-    return runtime_quota_scope(peer, config_root=config_root, env=env)
 
 
 def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now: float | None = None,

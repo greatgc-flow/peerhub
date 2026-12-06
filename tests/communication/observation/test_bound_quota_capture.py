@@ -267,6 +267,26 @@ def test_unresolved_scope_through_ask_entry(ask_entry, monkeypatch, capsys):
     starts.assert_not_called()
 
 
+def test_runtime_without_launch_context_omits_quota_scope(ask_entry, monkeypatch, capsys):
+    from peerhub.extensions import ask
+
+    db, _, run, starts = ask_entry
+    target = Mock(spec=["runtime_kind", "binding", "fingerprint", "quota_pools"])
+    target.runtime_kind = "cc"
+    target.binding.return_value = {}
+    target.fingerprint.return_value = "fixture"
+    target.quota_pools.return_value = ["quota:cc:C-7D", "quota:cc:C-5H"]
+    monkeypatch.setattr(ask, "CliRuntimeTarget", lambda *args, **kwargs: target)
+    _persist_ask_zero(db, SCOPE)
+    gate = Mock(wraps=quota_refusal.refuse_blocked_pool)
+    monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", gate)
+
+    assert run(use_override=False) == 2, capsys.readouterr().err
+    gate.assert_called_once_with(db, "cc", ["C-7D", "C-5H"])
+    assert "quota_blocked" in capsys.readouterr().err
+    starts.assert_not_called()
+
+
 def test_child_home_through_ask_entry(ask_entry, monkeypatch, capsys):
     from peerhub.extensions.runtime_contract import reply_evidence
 
@@ -282,6 +302,74 @@ def test_child_home_through_ask_entry(ask_entry, monkeypatch, capsys):
 
     assert run(env_extra={home_var: str(override_root)}) == 0, capsys.readouterr().err
     starts.assert_called_once()
+
+
+@pytest.mark.parametrize("config_root", ["~dir/settings", "~user/settings"])
+@pytest.mark.parametrize("workspace", [Path("fixture-workspace"), Path(".")])
+def test_tilde_prefixed_config_root_is_workspace_relative(config_root, workspace):
+    expected = diag_quota.runtime_quota_scope("cc", config_root=Path.cwd() / workspace / config_root)
+    assert expected is not None
+    assert quota_refusal.resolve_ask_quota_scope(
+        "cc", env={"CLAUDE_CONFIG_DIR": config_root}, workspace=workspace,
+    ) == expected
+
+
+@pytest.mark.parametrize(("os_name", "home_var"), [("posix", "HOME"), ("nt", "USERPROFILE")])
+def test_relative_child_home_leaves_scope_unresolved(monkeypatch, os_name, home_var):
+    monkeypatch.setattr(diag_quota, "os", SimpleNamespace(name=os_name, path=os.path))
+    assert quota_refusal.resolve_ask_quota_scope(
+        "cc", env={home_var: "relative-home"}, workspace=Path.cwd(),
+    ) is None
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError, TypeError])
+def test_quota_scope_omits_config_lookup_errors(error):
+    env = Mock()
+    env.get.side_effect = error
+    assert quota_refusal.resolve_ask_quota_scope("cc", env=env, workspace=Path.cwd()) is None
+    assert diag_quota.runtime_quota_scope("cc", env=env) is None
+
+
+def test_quota_scope_omits_invalid_paths():
+    assert quota_refusal.resolve_ask_quota_scope("cc", env={"CLAUDE_CONFIG_DIR": "fixture"}, workspace=42) is None
+    assert diag_quota.runtime_quota_scope("cc", env={"CLAUDE_CONFIG_DIR": 42}) is None
+
+
+@pytest.mark.parametrize("source", ["USERPROFILE", "drive-path", "HOME", "incomplete-drive-path"])
+def test_windows_child_home_precedence(monkeypatch, source):
+    parent_home = Path.cwd() / "fixture-parent-home"
+    child_home = Path.cwd() / "fixture-child-home"
+    monkeypatch.setenv("HOME", str(parent_home))
+    monkeypatch.setenv("USERPROFILE", str(parent_home))
+    monkeypatch.setattr(diag_quota, "os", SimpleNamespace(name="nt", path=os.path))
+    drive = str(child_home.drive or child_home.parent)
+    home_path = str(child_home)[len(drive):]
+    env = {
+        "USERPROFILE": {"userprofile": str(child_home), "HOMEDRIVE": str(parent_home), "HOMEPATH": os.sep,
+                        "HOME": str(parent_home)},
+        "drive-path": {"homedrive": drive, "homepath": home_path, "HOME": str(parent_home)},
+        "HOME": {"home": str(child_home)},
+        "incomplete-drive-path": {"HOMEDRIVE": drive, "HOME": str(child_home)},
+    }[source]
+    parent_scope = diag_quota.runtime_quota_scope("cc", env={})
+    child_scope = diag_quota.runtime_quota_scope("cc", config_root=child_home / ".claude", env={})
+    assert parent_scope is not None and child_scope is not None and parent_scope != child_scope
+    assert quota_refusal.resolve_ask_quota_scope("cc", env=env, workspace=Path.cwd()) == child_scope
+
+
+def test_cli_runtime_exposes_read_only_launch_context():
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+
+    workspace = Path.cwd()
+    target = CliRuntimeTarget("cc", workspace, command=["unused"], env_extra={"CLAUDE_CONFIG_DIR": "fixture"})
+    assert target.workspace == str(workspace)
+    assert target.env["CLAUDE_CONFIG_DIR"] == "fixture"
+    with pytest.raises(AttributeError):
+        target.workspace = "other"
+    with pytest.raises(AttributeError):
+        target.env = {}
+    with pytest.raises(TypeError):
+        target.env["CLAUDE_CONFIG_DIR"] = "other"
 
 
 def _persist_ask_zero(db, scope):

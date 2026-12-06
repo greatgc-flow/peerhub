@@ -18,6 +18,7 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
@@ -143,6 +144,16 @@ class CliRuntimeTarget:
         if self._child_env is None:
             raise PrespawnError("account environment has not been bound")
         return self._child_env
+
+    @property
+    def env(self) -> Mapping[str, str]:
+        """The prepared child environment."""
+        return MappingProxyType(self._env)
+
+    @property
+    def workspace(self) -> str:
+        """The child's launch directory."""
+        return self._workspace
 
     def bind_account_env(self, snapshot: AccountSnapshot) -> None:
         from peerhub.extensions.accounts import ROOT_VARS, scrub_names

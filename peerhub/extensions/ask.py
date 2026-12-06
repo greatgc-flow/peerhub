@@ -18,7 +18,7 @@ from peerhub._model_config import (STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
 
-from peerhub.extensions import workspace_changes
+from peerhub.extensions import adapters, workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.extensions.adapters.registry import SPECS
@@ -930,12 +930,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     and target.runtime_kind == kind and callable(quota_refs)):
                 gate_pools = [ref.rsplit(":", 1)[-1] for ref in (quota_refs() or [])]
             account_scope = None
-            if gate_pools and kind is not None and isinstance(target, CliRuntimeTarget):
-                account_scope = resolve_ask_quota_scope(
-                    kind,
-                    env=target._env,  # pyright: ignore[reportPrivateUsage]
-                    workspace=target._workspace,  # pyright: ignore[reportPrivateUsage]
-                )
+            # The local constructor can be replaced independently of the adapter type.
+            if gate_pools and kind is not None and isinstance(target, adapters.CliRuntimeTarget):
+                try:
+                    launch_env, launch_workspace = target.env, target.workspace
+                except (AttributeError, PrespawnError):
+                    pass
+                else:
+                    account_scope = resolve_ask_quota_scope(kind, env=launch_env, workspace=launch_workspace)
             if account_scope is None:
                 refuse_blocked_pool(db, kind or peer_id, gate_pools)
             else:
