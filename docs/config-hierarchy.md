@@ -54,9 +54,8 @@ overridden. Configuration does not prove model availability.
 The packaged `[launch_options.<peer>]` table lists the available CLI switches.
 Set the same key in global or workspace `models.toml` to override it. Workspace
 values win per key. An ask uses its target workspace. A standalone quota or account
-probe uses the invoking directory. Values are `on`, `off`, and `probe`. The latter
-requires a PASS with evidence in `launch-option-probes.json` in the global config
-directory. See the [option list and lead verification command](adapters/cli-options.md#4-owner-decisions-2026-12-03).
+probe uses the invoking directory. See [named options and verification](adapters/cli-options.md#named-options)
+for accepted values, the switch list and the lead verification command.
 
 ### Ask timeouts
 

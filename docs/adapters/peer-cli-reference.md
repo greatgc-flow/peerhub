@@ -11,22 +11,16 @@ See the [adapter checkpoints](../history/adapter-checkpoints/) for historical sn
 
 ## Supported surface
 
-| Peer | Binary | Input / output | Invocation |
-|---|---|---|---|
-| `ag` | `agy.exe` | stdin / stream JSON, or `-p` argument / flat JSON | new, native resume |
-| `cc` | `claude.cmd` | stdin / stream JSON | new, native resume |
-| `cx` | `codex.cmd` | stdin / JSONL events | `exec`, `exec resume` |
+For exact invocation and decoder details, see [Antigravity](ag.md),
+[Claude Code](cc.md), and [Codex](cx.md).
 
 PeerHub applies its launch switches to fresh and resumed asks. The permissions reference lists the features disabled on
 each CLI. [What PeerHub passes](../permissions.md#what-peerhub-passes)
 
 The packaged model defaults record models, efforts, and observed CLI versions.
-The [refresh recipe](../model-profiles/model-profiles.json) describes how to update them.
+The [refresh recipe](../model-profiles/README.md#refresh-from-installed-clis) describes how to update them.
 
 See [ask](../commands.md#ask) for Stream and session selection and [the retained session contract](../implementation/RETAINED_SESSIONS.md) for exact selection and replay rules.
-
-Exact invocation and decoder details are in [ag.md](ag.md), [cc.md](cc.md), and
-[cx.md](cx.md).
 
 See the [Peer CLI option audit](../history/design/peer-cli-option-audit-2026-10-15.md)
 for locally checked optional flags, legacy findings, and options that need

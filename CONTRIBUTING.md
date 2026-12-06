@@ -176,23 +176,14 @@ hotfix is needed.
 
 <a id="release-lessons"></a>
 
-1. **Gate PRs before merge.** Routine code and docs PRs need CI only.
-   Also require one independent review at PR time for release tooling, safety or
-   data-loss paths. Resolve open SAFETY findings before merge. Independent review happens only at PR time.
-   Docs-only work stops at merge. Skip the version bump, release and PyPI upload.
-   The `main-ci-pass` ruleset requires `ci-pass` and permits merges from
-   branches behind main. The release gate requires green CI on the exact main SHA.
-2. **Prepare the cut.** From clean `main`, run
-   `python -m tools.release_flow run --version X.Y.Z`. Keep Unreleased empty
-   and follow the [release notes recipe](docs/release-workflow.md#prepare-the-release-notes)
-   for filename order and the preparation PR boundary.
-3. **Verify the release.** The command waits for green exact-SHA main CI,
-   checks the CLI snapshot (a passing
-   `python -m tools.cli_snapshot --check`), and stages the hosted dry run.
-4. **Publish.** Add `--publish` to authorize publication after the dry run passes.
-   Follow the [handoff instructions](NOW.md).
+Routine code and docs PRs need CI only. Release tooling, safety and data-loss
+paths also need one independent PR review. Resolve open SAFETY findings before
+merge. Docs-only work stops at merge. The `main-ci-pass` ruleset requires
+`ci-pass` and permits merges from branches behind main. A release requires
+green CI on its exact main SHA.
 
-See the [release workflow](docs/release-workflow.md) for recovery details.
+Follow the [release workflow](docs/release-workflow.md) to prepare, verify,
+publish or resume a cut.
 
 ### Local live gate
 

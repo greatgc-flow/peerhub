@@ -1,8 +1,5 @@
 # Antigravity (`ag`) adapter
 
-This page documents the current production contract. Historical migration notes live under
-[`checkpoints/`](../history/adapter-checkpoints/) and are not operational guidance.
-
 ## Current contract
 
 - Executable: `agy.exe` ([observed version](../../peerhub/config_data/model-defaults.toml))
@@ -12,7 +9,7 @@ This page documents the current production contract. Historical migration notes 
 - Oversized evidence: rejected before spawn, including bounded catch-up
 - Artifact references: not supported
 - Self-update: off on every launch PeerHub makes (ask, transport probes, catalog and quota reads) by `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the child environment (a string in the agy 1.5.21 binary beside its update check, `cli/updater/auto_updater.go`; `AgSpec.launch_env`, R-cli-no-self-update). `peerhub update` and the owner's own `agy` sessions are untouched; update by hand.
-- Both transports accept explicit `--add-dir` roots, and [named launch options](cli-options.md#4-owner-decisions-2026-12-03) gate `--sandbox` separately for plan and accept-edits mode.
+- [Named launch options](cli-options.md#named-options) list the approved ag switches and their verification requirements.
 - Fresh and resumed asks on both transports and model pings pass `--disable-slash-commands`. The `agy --help` inspection on 2026-12-02 describes it as disabling slash-command and skill expansion in print mode.
 
 Create invocations are equivalent to:
@@ -23,18 +20,17 @@ agy.exe --input-format stream-json --output-format stream-json --disable-slash-c
 agy.exe -p <prompt> --output-format json --disable-slash-commands [--model MODEL] [--effort EFFORT] --mode plan|accept-edits
 ```
 
-PeerHub resolves model configuration centrally (workspace binding, then global
-configuration, then packaged defaults). The adapter only translates a resolved
-binding into CLI flags; it does not contain model-selection policy.
-
-Profile models and efforts live in the packaged `model-defaults.toml`; list the effective ones with
-`peerhub profile list`. The [refresh recipe](../model-profiles/model-profiles.json) explains how to update them.
+See [effective model profile settings](../config-hierarchy.md#model-profiles) and the
+[model profile refresh recipe](../model-profiles/README.md#refresh-from-installed-clis).
 `python -m tools.model_ping` checks the model selection in the per-run `--log-file`, an `agy.log` in its temporary
 workspace. It accepts the bare `selected model` line and the `Resolving model` record from `model_resolver.go`.
 agy also keeps its own CLI logs under `~/.gemini/antigravity-cli/log/`. Each profile has an evidence card
 available via `peerhub explain ag.<profile>`.
 
-`ag.standard` uses Hydrogen Low for short read-only tasks and `ag.effort` uses Hydrogen Medium for review and analysis. `ag.deepthink` uses Neon Medium for deep read-only review. `ag.neon` keeps Neon High as an explicit hard-review seat. `ag.hydrogen` uses Hydrogen High as the opt-in top tier for hard read-only analysis, design or review. These profiles share the Gemini quota pool. `ag.sonnet` and `ag.opus` use the exact Sonnet Medium and Opus Medium catalog slugs on 3P. [Binding evidence](../model-profiles/live-check-2026-12-02.md#packaged-binding-evidence)
+Use `ag.standard` for short read-only tasks, `ag.effort` for review and analysis, and
+`ag.deepthink` for deep read-only review. `ag.neon` and `ag.hydrogen` are available for hard review.
+See [packaged bindings](../model-profiles/README.md#packaged-bindings) for models and efforts
+and [quota pools](#quota-pools) for accounting.
 
 Gemini 4 Carbon scored 100/100 in a hard benchmark run at each of medium and high, but took about six minutes per run (Hydrogen High: about one minute), its usage stats (2026-12-02) showed 62% OK overall, 0% on implementation, a review P50 of 16 min 12 s and 3-4M input tokens per ask. Pass `--model gemini-4-carbon-medium` to use it explicitly. Its G-pool draw was measured by quota drop.
 Use `peerhub profile list` (JSON: `known_models`) for exact slugs and declared

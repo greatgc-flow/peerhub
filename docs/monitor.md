@@ -7,9 +7,11 @@ For script output and effective quota gates, see the [diagnostics reference](com
 This page is the target of the `Guide` link at the top right of `peerhub monitor` on supported terminals and of the
 `Guide:` line in snapshots and terminal frames without a Guide link, including redirected rich output. For quick offline help, use `peerhub explain monitor-states`. The alert codes `a1` through `a6` also open that lesson.
 
+## Watch and refresh
+
 Continuous terminal watch checks each selected peer every second and refreshes it in the background when its oldest
 required quota reading reaches 210 seconds (90 seconds before expiry) or is missing. Failed or partial peers retry after 60 seconds.
-If agy reports model-token use, watch stops unless `--allow-agy-token-use` was passed.
+If agy reports model-token use, watch stops with exit code 1 unless `--allow-agy-token-use` was passed.
 Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh. Redirected watch and snapshots read committed evidence. Use `peerhub observation refresh` for explicit collection.
 With `--cycles N` and `N > 0`, scripted runs keep synchronous refresh and the same output as before, while continuous TTY watch refreshes in the background.
 
@@ -282,7 +284,7 @@ for an ended or overdue ask is 30 minutes.
 | `a6` | `store`: a group could not be read; or (low severity) `facts`: the model facts need a recheck. Its reasons are `<peer>: version_drift` (a current cached CLI version differs from the packaged version) and `ag: unknown_pool` (agy reported a pool the facts do not know). The footer adds `DRIFT:cc,ag`. |
 
 Monitor reads the executable-keyed version cache shared with `profile check`. Missing, expired or timed-out version evidence is unknown. Run `peerhub profile check` to check the installed version when current evidence is needed.
-| `a7` | the live monitor stopped before an `ag` quota probe that would use a token; `--allow-agy-token-use` continues. |
+| `a7` | watch stopped after agy reported model-token use during a probe. See [watch and refresh](#watch-and-refresh). |
 
 For a lease recorded on this host and in this PID namespace, PeerHub checks process identities for PID reuse. Linux
 identities use the boot ID and process start ticks. A legacy timestamp mismatch, missing launch identity, or

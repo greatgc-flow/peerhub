@@ -2,8 +2,7 @@
 
 <a id="2-tiers"></a>
 
-Follow the [release checklist](../CONTRIBUTING.md#releasing) and run from
-clean, merged `main`:
+After the [PR gates](../CONTRIBUTING.md#releasing) pass, run from clean, merged `main`.
 
 ```powershell
 python -m tools.release_flow run --version X.Y.Z
@@ -12,12 +11,15 @@ python -m tools.release_flow run --version X.Y.Z
 When the cut needs preparation, the command opens or resumes a protected
 release PR, waits for it to merge and advances the local checkout. It then
 waits up to 30 minutes for a pending exact-SHA main CI run, checks the CLI
-snapshot, creates or reuses the draft, stages the receipt, and waits for the
-hosted dry run. After it passes, rerun with `--publish` to publish by release
-ID and wait for the PyPI workflow, including verification of the shipped
-artifacts. You can supply `--publish` on the first run.
+snapshot (`python -m tools.cli_snapshot --check`), creates or reuses the draft,
+stages the receipt, and waits for the hosted dry run. After it passes, rerun
+with `--publish` to publish by release ID and wait for the PyPI workflow,
+including verification of the shipped artifacts. You can supply `--publish`
+on the first run.
 Complete evidence from hosted main CI or a verified same-tree PR run is used
 before considering a candidate dispatch.
+
+Use the [current handoff](../NOW.md) when closing the release.
 
 ## Prepare the release notes
 
