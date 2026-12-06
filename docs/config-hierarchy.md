@@ -10,7 +10,7 @@ The store is `.peerhub/core.db`. Discovery picks the nearest one (current direct
 
 Put the global `--db PATH` before the subcommand. An explicit missing path is never redirected to another store. `ask --workspace DIR` searches only that directory, then Git's main checkout root on a miss (never its parents), unless a database was explicitly selected. A main root already searched is skipped. Without an explicit selection, a discovery miss exits 5 with `[store_missing]` and a `next:` hint before creating files or contacting providers. To bootstrap a new store, including with `peer register` in a fresh directory, pass `--db .peerhub/core.db` or set `PEERHUB_DB`. Read-only commands do not create a missing store even when explicitly selected.
 
-See [store recovery and upgrades](../README.md#upgrade) before restoring a backup. Stop clients before restoring a store and reopen them afterward. Snapshot and
+See [store recovery and upgrades](windows.md#upgrade) before restoring a backup. Stop clients before restoring a store and reopen them afterward. Snapshot and
 bundle restores fence old CoreStore instances from reads and writes using
 `workspace.generation`; changes to the bundle rollback marker `restore.epoch`
 also fence old instances. A stale instance raises `StoreReplacedError`.

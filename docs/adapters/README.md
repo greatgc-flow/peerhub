@@ -1,23 +1,7 @@
-# docs/adapters/ — Index
+# Provider adapter interface
 
-This directory documents the current peer CLI adapters supported by PeerHub and
-their invocation and decoding contracts. Runtime truth is jointly defined by the
-adapter source, packaged model defaults, the model profile manifest,
-and reviewed observations; no document contains a second independent
-configuration surface.
-
-## 1. Active Peer Adapters
-
-| Peer | Adapter Doc | Target Peer Binary |
-|---|---|---|
-| **ag** | [ag.md](ag.md) | `agy.exe` (Antigravity CLI) |
-| **cc** | [cc.md](cc.md) | `claude.cmd` (Claude Code) |
-| **cx** | [cx.md](cx.md) | `codex.cmd` (Codex CLI) |
-| **ca** | [API peers](../api-credits.md) | `ant` (Claude API CLI) |
-| **oa** | [API peers](../api-credits.md) | none: one HTTPS request to the OpenAI Responses API |
-| **ga** | [API peers](../api-credits.md) | none: one HTTPS request to the Gemini API |
-
-See [ask](../commands.md#ask) for session selectors and Stream reuse.
+See the [CLI compatibility reference](peer-cli-reference.md) for invocation and
+troubleshooting, and [API peers](../api-credits.md) for API-specific behavior.
 
 ## One interface (R-adapter-boundary)
 
@@ -40,9 +24,3 @@ mode can miss a tool that writes ([batch](../batch.md)); `ask` observes workspac
 in shared code; its allowlist of existing branches can only shrink. A branch that is not about a provider is cleared with
 `# provider-ok: <reason>`. Next steps (0.31.0): a usage contract, a quota-probe registry, launch and refusal hooks, and
 per-provider stream decoders; each shrinks the allowlist in the same change.
-
-## 2. CLI Reference & Contracts
-
-- [peer-cli-reference.md](peer-cli-reference.md) — Comprehensive reference of supported flags, subcommands, and invocation patterns across all three peers.
-
-Historical snapshots are in the [adapter checkpoints](../history/adapter-checkpoints/).

@@ -71,9 +71,9 @@ PeerHub selects on each CLI and the rules that enforce it.
 
 | Peer | Limits | Knobs / next action |
 | --- | --- | --- |
-| `cc` | Writes only under the `-w` workspace. `gh`/`git` commands and reads outside that workspace require interactive approval, which is never granted non-interactively. | Select the workspace with `-w` / `--workspace`; pass `--writable` for edits (`--permission-mode acceptEdits`). Keep work within that workspace; the caller handles approval-dependent operations. |
+| `cc` | `gh`/`git` commands and reads outside the workspace can require interactive approval. | Keep work within the selected workspace. The caller handles operations that require approval. |
 | `cx` | The requested sandbox applies alongside host restrictions. | See the [Windows sandbox workflow](cx.md#windows-sandbox-workflow) for observed limits and who runs checks. |
-| `ag` | Writes require `--writable`; without it ag runs in plan mode (#512). It prints nothing until done. | For long asks pass `--timeout-seconds 7200 --silence-timeout-seconds 7200` (and `--writable` for edits). |
+| `ag` | It can print nothing until the ask finishes. | See [timeouts](../config-hierarchy.md#ask-timeouts) and [the ag transport notes](ag.md) for long asks. |
 
 ### cc and cx event size
 

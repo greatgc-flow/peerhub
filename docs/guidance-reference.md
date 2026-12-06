@@ -462,7 +462,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Safe Recovery Actions**:
   1. `peerhub explain store-missing`: Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe (Prerequisites: Identify the intended store before selecting it or explicitly creating a new one.)
 - **Avoid**: Do not create a substitute store when you intend to use existing data.
-- **Documentation**: [README.md#store-selection-and-existing-data](../README.md#store-selection-and-existing-data)
+- **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
 
 #### `stream_heavy`
 

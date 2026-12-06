@@ -150,7 +150,7 @@ def test_rel_010_python_matrix_cell(py, os_, installed, tmp_path, record_propert
 
 def test_rel_010_verified_local_claims_are_backed_by_evidence():
     """Archived local claims must match the supported cells and tests of their recorded snapshot."""
-    text = {"README.md": (REPO / "README.md").read_text(encoding="utf-8"), "ci.yml": (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")}
+    text = {"docs/index.md": (REPO / "docs/index.md").read_text(encoding="utf-8"), "ci.yml": (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")}
     claims = {name: t for name, t in text.items() if "VERIFIED-LOCAL" in t}
     if not EVIDENCE.exists():
         assert not claims, f"VERIFIED-LOCAL claimed in {sorted(claims)} but {EVIDENCE_REL} is missing"
@@ -165,14 +165,14 @@ def test_rel_010_verified_local_claims_are_backed_by_evidence():
         assert c["sqlite_version"] and c["python_full"].startswith(c["python"] + ".")
     assert claims, "evidence exists but no doc claims it"
     for name, t in claims.items():
-        assert EVIDENCE_REL in t, f"{name} claims VERIFIED-LOCAL without citing {EVIDENCE_REL}"
+        assert EVIDENCE_REL.removeprefix("docs/") in t, f"{name} claims VERIFIED-LOCAL without citing {EVIDENCE_REL}"
     # negative control: a cell without evidence is not VERIFIED-LOCAL
     assert ("3.11", "ubuntu-latest") not in _verified_local()
 
 
 def test_rel_010_verified_ci_claims_are_backed_by_run_evidence():
     """Historical CI evidence is bound to the archived matrix and its recorded run."""
-    text = {"README.md": (REPO / "README.md").read_text(encoding="utf-8"), "ci.yml": (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")}
+    text = {"docs/index.md": (REPO / "docs/index.md").read_text(encoding="utf-8"), "ci.yml": (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")}
     claims = {name: t for name, t in text.items() if "VERIFIED-CI" in t}
     files = _ci_evidence_files()
     if not files:

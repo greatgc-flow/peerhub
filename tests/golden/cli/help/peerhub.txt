@@ -26,7 +26,5 @@ options:
   --db DB               Path to SQLite database
   --json                Machine-readable JSON output
 
-Advanced: stream, record, offset. AI: peerhub guide, peerhub diag --plan | human, read once:
-peerhub monitor --snapshot | live watch with TTY probes: peerhub monitor | first ask: peerhub ask
-<peer> "prompt" --profile <profile> --stream ID --request-id R1 | bugs: peerhub explain report-
-issues
+Advanced: stream, record, offset. Start with peerhub guide and peerhub explain setup. First ask:
+peerhub --db DB ask <peer> "prompt" --profile <profile> --stream ID --request-id R1 --verbose

@@ -1,8 +1,8 @@
 # PeerHub Usage/Evolution Guide
 
 This document explains target UX and milestone scope. For runnable current
-commands, use the [README Core recipe](../../README.md#core-recipe) and
-[everyday commands](../../README.md#everyday-commands). Task control below is
+commands, use the [Core recipe](../commands.md#core-recipe) and
+[command reference](../commands.md). Task control below is
 a target workflow; the public CLI exposes only the commands listed by
 `peerhub --help`.
 

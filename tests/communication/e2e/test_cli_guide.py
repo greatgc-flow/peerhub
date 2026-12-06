@@ -97,10 +97,10 @@ def test_guide_lists_orchestrator_check_within_budget(capsys):
     assert len(out.encode("ascii")) <= 1600 and len(out.splitlines()) <= 14 and "\r" not in out
 
 
-def test_readme_quota_peers_match_the_cli_defaults(capsys):
-    readme = (REPO / "README.md").read_text(encoding="utf-8")
+def test_documented_quota_peers_match_the_cli_defaults(capsys):
+    commands = (REPO / "docs/commands.md").read_text(encoding="utf-8")
     peers = " ".join(QUOTA_CAPABLE_PEERS)
-    defaults = re.search(r"Observation refresh defaults to (.+?)\.", readme)
+    defaults = re.search(r"Observation refresh defaults to (.+?)\.", commands)
     assert defaults and re.findall(r"`([a-z]+)`", defaults[1]) == list(QUOTA_CAPABLE_PEERS)
 
     parser = build_parser()
@@ -208,7 +208,7 @@ def test_guide_points_to_batch_validation_and_load_rules(capsys):
 
 def test_no_fixed_parallelism_in_guide_docs_or_lessons(capsys):
     texts = {"guide": _guide(capsys)}
-    for rel in ("README.md", "docs/batch.md", "peerhub/config_data/lessons.toml", "docs/lessons.md"):
+    for rel in ("docs/batch.md", "peerhub/config_data/lessons.toml", "docs/lessons.md"):
         texts[rel] = (REPO / rel).read_text(encoding="utf-8")
     for name, text in texts.items():
         assert "--max-parallel n" in text and not re.search(r"--max-parallel \d", text), name
@@ -219,7 +219,7 @@ def test_no_fixed_parallelism_in_guide_docs_or_lessons(capsys):
 FORMER_GUIDE_FACTS: dict[str, tuple[str, ...]] = {
     "ask-basics": ("--dry-run", "docs/commands.md#ask"),
     "writes-and-uncertain": ("partial edits", "same request ID", "docs/guidance-reference.md#ask_uncertain"),
-    "store-and-upgrade": ("peerhub update --plan", "Back up the store", "README.md#upgrade"),
+    "store-and-upgrade": ("peerhub update --plan", "Back up the store", "docs/windows.md#upgrade"),
     "parallel-quota": ("--max-parallel n --dry-run", "Execution spends quota", "docs/batch.md"),
     "discovery-commands": ("peerhub explain lessons", "peerhub diag --plan", "peerhub profile list", "docs/commands.md"),
     "report-issues": ("peerhub --version", "exact command", "CONTRIBUTING.md#reporting-issues-and-requesting-features"),
@@ -294,11 +294,9 @@ def test_remote_ask_ag_silence_timeout_guidance():
     assert "--timeout-seconds 7200" in text
 
 
-def test_readme_upgrade_guidance():
-    """Issue #123: README Upgrade section documents monitor stopping and PyPI lag."""
-    readme_path = Path("README.md")
-    assert readme_path.is_file()
-    text = readme_path.read_text(encoding="utf-8")
+def test_windows_upgrade_guidance():
+    """Issue #123: the upgrade procedure documents monitor stopping and PyPI lag."""
+    text = (REPO / "docs/windows.md").read_text(encoding="utf-8")
     assert "peerhub monitor" in text
     assert "locks `peerhub.exe` on Windows" in text
     assert "PyPI index lag" in text

@@ -47,7 +47,7 @@ def test_root_help_and_guide_use_neutral_examples(capsys: pytest.CaptureFixture[
         main(["--help"])
     assert error.value.code == 0
     epilogue = " ".join(capsys.readouterr().out.split()).split("Advanced: stream, record, offset.", 1)[1]
-    assert "peerhub ask <peer>" in epilogue and "--profile <profile>" in epilogue
+    assert "peerhub --db DB ask <peer>" in epilogue and "--profile <profile>" in epilogue
     assert main(["guide"]) == 0
     guide = capsys.readouterr().out
     assert "--to <peer1>:<profile1> --to <peer2>:<profile2>" in guide

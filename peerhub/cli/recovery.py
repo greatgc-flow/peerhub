@@ -563,7 +563,7 @@ REGISTRY["store_missing"] = GuidanceEntry(
         "prereqs": "Identify the intended store before selecting it or explicitly creating a new one.",
     }],
     avoid="Do not create a substitute store when you intend to use existing data.",
-    docs="README.md#store-selection-and-existing-data",
+    docs="docs/config-hierarchy.md#store",
     exits=[{"code": 5, "context": "The selected database does not exist."}],
 )
 

@@ -35,10 +35,9 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     description = "PeerHub CLI"
     parser = ArgumentParser(
         prog=prog, description=description,
-        epilog='Advanced: stream, record, offset. AI: peerhub guide, peerhub diag --plan | '
-               'human, read once: peerhub monitor --snapshot | live watch with TTY probes: peerhub monitor | '
-               'first ask: peerhub ask <peer> "prompt" --profile <profile> --stream ID --request-id R1 | '
-               'bugs: peerhub explain report-issues',
+        epilog='Advanced: stream, record, offset. Start with peerhub guide and peerhub explain setup. '
+               'First ask: peerhub --db DB ask <peer> "prompt" --profile <profile> '
+               '--stream ID --request-id R1 --verbose',
     )
     parser.add_argument("--version", "-v", "-V", action="version", version=f"peerhub {__version__}")
     parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to SQLite database")

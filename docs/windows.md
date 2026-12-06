@@ -126,9 +126,39 @@ Console and pipe encodings can affect non-ASCII output. See the
 environment, `peerhub --version` and `peerhub diag --json` for launcher or
 encoding failures.
 
+## Upgrade
+
+See [Store migrations](migrations.md) for schema details.
+
+1. **Plan and back up**. `peerhub update --plan` lists blocking asks and processes and prints the backup, restore and upgrade commands. `peerhub explain store-and-upgrade` covers the hazards. Wait until `peerhub update --plan` exits 0 (it exits 1 while asks are running), then back up by running the printed backup command. It writes `.peerhub/core.db.pre-update-<UTC time>.bak` for the default store. Copy the exact path the plan prints. The command must exit 0 and the file must show a new modified time before installing the upgrade.
+2. **Stop `peerhub monitor`**. Stop any active monitor process before upgrading. A running monitor locks `peerhub.exe` on Windows and keeps old code running. See [Windows upgrade troubleshooting](#upgrades-and-executable-locks) for locked files and interrupted installs.
+3. **Run upgrade**. Use the installer you originally used. The plan lists `uv tool upgrade peerhub` and `python -m pip install -U peerhub` as alternatives to the pipx example below.
+   ```powershell
+   pipx upgrade peerhub
+   ```
+   > [!NOTE]
+   > If pip says no matching version right after a release, retry after a few minutes or install the file URL directly (PyPI index lag).
+4. **Check or restore**. `peerhub diag health` must report OK for the store you upgraded. If the new version cannot open the store, reinstall the old version and stop every client. Run the printed restore command. It names the interpreter that runs PeerHub, so it also works for pipx and uv installs. The command validates the backup, fences old clients by rotating `workspace.generation`, and runs `peerhub diag health` after the restore succeeds.
+5. **Restart monitor** after the health check reports OK. Restart any other clients you stopped.
+   ```powershell
+   peerhub monitor
+   ```
+
+## Uninstall
+
+```powershell
+pipx uninstall peerhub
+# or
+uv tool uninstall peerhub
+# or
+python -m pip uninstall peerhub
+```
+
+> **Note**: Uninstalling the package removes executable entrypoints but retains the local database and artifacts in `.peerhub/`. To delete store data, remove the `.peerhub/` directory manually.
+
 ## Upgrades and executable locks
 
-Follow the [upgrade procedure](../README.md#upgrade). If Windows reports WinError 32, check which processes use the target venv. Filter by executable path.
+Follow the [upgrade procedure](#upgrade). If Windows reports WinError 32, check which processes use the target venv. Filter by executable path.
 
 ```powershell
 Get-CimInstance Win32_Process -Filter "Name='peerhub.exe'" | Where-Object { $_.ExecutablePath -like '<venv>\Scripts\*' }
