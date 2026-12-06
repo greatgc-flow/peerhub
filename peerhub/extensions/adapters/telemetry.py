@@ -14,6 +14,10 @@ _TELEMETRY_MAX_EVENT_BYTES = 262_144
 # rate_limit_event: Claude Code 2.x emits it in every -p run; only its type is read.
 CC_EVENT_TYPES = ("system", "assistant", "user", "result", "error", "stream_event", "rate_limit_event")
 
+CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
+                           "collab_tool_call", "dynamic_tool_call"})
+_CX_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
+
 
 def cc_main_event(event: dict[str, Any]) -> bool:
     return event.get("parent_tool_use_id") is None
@@ -23,6 +27,28 @@ def cx_event_ids(event: dict[str, Any], field: str) -> list[object]:
     item = event.get("item")
     holders = [event, cast("dict[str, Any]", item)] if isinstance(item, dict) else [event]
     return [holder[field] for holder in holders if field in holder]
+
+
+class _Pairs(list[tuple[str, Any]]):
+    """A JSON object with every key reading kept in order."""
+
+
+def tool_item_event(line: bytes, tool_items: frozenset[str]) -> dict[str, Any] | None:
+    """Name the tool item event a whole record holds, or None when any reading could hide a reply (#642)."""
+    try:
+        top: object = json.loads(line.decode("utf-8"), object_pairs_hook=_Pairs)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(top, _Pairs) or sorted(key for key, _ in top) != ["item", "type"]:
+        return None
+    fields = dict(top)
+    event, item = fields["type"], fields["item"]
+    kinds = [value for key, value in item if key == "type"] if isinstance(item, _Pairs) else []
+    if not (isinstance(event, str) and event in _CX_ITEM_EVENTS and kinds
+            and all(isinstance(kind, str) and kind in tool_items for kind in kinds)
+            and not any(key in ("thread_id", "turn_id") for key, _ in cast(_Pairs, item))):
+        return None
+    return {"type": event, "item": {"type": kinds[0]}}
 
 
 class _DuplicateJsonKey(ValueError):
@@ -77,6 +103,7 @@ class _UsageEvents(NamedTuple):
     later_activity: tuple[str, ...] = ()
     main_event: Callable[[dict[str, Any]], bool] | None = None
     context: Callable[[list[dict[str, Any]], dict[str, Any]], dict[str, int] | None] | None = None
+    tool_items: frozenset[str] = frozenset()  # tool item records may repeat keys; they carry no usage (#653)
 
 
 def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
@@ -90,7 +117,8 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
                            ("thread.started", "turn.started", "turn.completed", "turn.failed", "error",
                             "item.started", "item.updated", "item.completed"),
                            ("thread_id", "turn_id"),
-                           ("thread.started", "turn.started", "turn.failed", "item.started", "item.updated", "item.completed")),
+                           ("thread.started", "turn.started", "turn.failed", "item.started", "item.updated", "item.completed"),
+                           tool_items=CX_TOOL_ITEMS),
         "ag": _UsageEvents(None, context=_ag_context),
     }.get(kind)
     if schema is None:
@@ -121,7 +149,8 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
             try:
                 raw = json.loads(line, object_pairs_hook=_unique_json_object)
             except _DuplicateJsonKey:
-                return unknown_usage("duplicate_json_key")
+                if not (schema.tool_items and (raw := tool_item_event(line.encode("utf-8"), schema.tool_items))):
+                    return unknown_usage("duplicate_json_key")
             except (ValueError, RecursionError):
                 return unknown_usage("malformed_output")
             if not isinstance(raw, dict):
