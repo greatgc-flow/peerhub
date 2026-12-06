@@ -784,6 +784,14 @@ def test_candidate_report_requires_topology(monkeypatch):
         flow.check_report_provenance([], RUN_ID, {})
 
 
+def test_candidate_report_rejects_none_topology(monkeypatch):
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
+    flow.head = SHA
+    monkeypatch.setattr(release_flow.release_ci, "verify_candidate_reports", lambda *args, **kwargs: {})
+    with pytest.raises(TypeError, match="topology required"):
+        flow.check_report_provenance([], RUN_ID, {}, topology=None)
+
+
 def test_candidate_report_binds_effective_merge_attempt(tmp_path):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head = SHA

@@ -1002,7 +1002,8 @@ class ReleaseFlow:
         try:
             self.post_json("git/refs", {"ref": ref, "sha": self.head})
         except FlowError as exc:
-            if not re.search(r"\(HTTP 422\)(?:\n|$)", str(exc)):
+            status = re.search(r"\(HTTP (\d{3})\)(?:\r?\n|$)", str(exc))
+            if not status or status.group(1) != "422":
                 raise
             try:
                 existing = self.api(f"git/ref/heads/{branch}")
@@ -1316,6 +1317,8 @@ class ReleaseFlow:
         self, reports: list[Path], run_id: int, attempts: dict[str, int], *, tested: str | None = None,
         topology: release_ci.CandidateTopology, expected_reports: dict[str, str] | None = None,
     ) -> dict[str, str]:
+        if not isinstance(topology, release_ci.CandidateTopology):
+            raise TypeError("topology required")
         try:
             return release_ci.verify_candidate_reports(
                 reports, tested=tested or self.head, run_id=run_id, job_attempts=attempts,

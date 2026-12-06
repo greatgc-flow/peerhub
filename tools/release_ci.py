@@ -637,15 +637,17 @@ def find_reusable_candidate(
     head: str,
     *,
     root: Path,
+    plan: dict[str, Any] | Path | None = None,
     topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
 ) -> CandidateRef | None:
     if not is_commit_sha(head):
         raise ValueError("The candidate commit must be a full Git SHA")
-    if topology is None:
-        topology = resolve_candidate_topology(candidate_root=root)
-    required = required_jobs(topology.plan)
+    resolved = resolve_candidate_topology(candidate_root=root, plan=plan if isinstance(plan, Path) else None)
+    if (isinstance(plan, dict) and plan != resolved.plan) or (topology is not None and topology != resolved):
+        raise CandidateVerificationError("candidate_topology_mismatch", "Shard plan differs from the protected candidate plan.")
+    required = required_jobs(resolved.plan)
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
     for run in runs:
         if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
@@ -664,12 +666,13 @@ def find_candidate_run(
     repo: str,
     commit: str,
     *,
+    plan: dict[str, Any] | Path | None = None,
     topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
 ) -> int:
-    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), topology=topology, version=version,
-                                  expected_before=expected_before)
+    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, topology=topology,
+                                  version=version, expected_before=expected_before)
     if ref is not None:
         return ref["run_id"]
     raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all required shard jobs; "

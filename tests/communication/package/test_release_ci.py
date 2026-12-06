@@ -413,10 +413,30 @@ def test_hosted_rejects_wrong_ancestry_or_controls(release_repo: Path):
     assert release_ci.protected_equal(release_repo, base, good_head) is False
 
 
-def test_selection_rejects_raw_plan(actions_api):
-    actions_api[RUNS] = []
-    with pytest.raises(TypeError, match="plan"):
-        release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=PLAN)
+@pytest.mark.parametrize("plan", [PLAN, ROOT / release_ci.SHARD_PLAN_REL], ids=["dict", "path"])
+def test_selection_accepts_protected_plan(actions_api, plan):
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan)
+    assert selected is not None and selected["run_id"] == 42
+    assert release_ci.find_candidate_run(REPO, SHA, plan=plan) == 42
+
+
+def test_selection_rejects_unbound_plan(actions_api):
+    with pytest.raises(release_ci.CandidateVerificationError, match="candidate_topology_mismatch"):
+        release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan={**PLAN, "schema_version": 1})
+
+
+@pytest.mark.parametrize("problem", ["missing-plan", "wrong-merge-cells"])
+def test_selection_rejects_unbound_topology(actions_api, problem):
+    topology = release_ci.resolve_candidate_topology(candidate_root=ROOT)
+    root = ROOT
+    if problem == "wrong-merge-cells":
+        topology = release_ci.CandidateTopology(topology.plan, {})
+        reason = "candidate_topology_mismatch"
+    else:
+        root = ROOT / "tools"
+        reason = "candidate_topology_required"
+    with pytest.raises(release_ci.CandidateVerificationError, match=reason):
+        release_ci.find_reusable_candidate(REPO, SHA, root=root, topology=topology)
 
 
 def test_selection_requires_effective_jobs(actions_api):

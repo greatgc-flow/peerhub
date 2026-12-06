@@ -21,7 +21,8 @@ REF = f"refs/heads/{BRANCH}"
 
 @pytest.fixture
 def dispatch(monkeypatch):
-    def invoke(*, post_status=201, lookup_status=200, identity=None, lookup_body=None, post_detail=""):
+    def invoke(*, post_status=201, lookup_status=200, identity=None, lookup_body=None,
+               post_detail="", post_newline="\n"):
         effects = []
         write = Mock()
 
@@ -38,7 +39,7 @@ def dispatch(monkeypatch):
                 if post_status == 201:
                     return subprocess.CompletedProcess(cmd, 0, b"{}")
                 message = "Reference already exists" if post_status == 422 else "Forbidden"
-                detail = f"gh: {message} (HTTP {post_status})\n{post_detail}"
+                detail = f"gh: {message} (HTTP {post_status}){post_newline}{post_detail}"
                 return subprocess.CompletedProcess(cmd, 1, b"", detail.encode())
             if cmd[-1] == f"repos/{REPO}/git/ref/heads/{BRANCH}":
                 effects.append("lookup")
@@ -68,10 +69,11 @@ def test_created_ref(dispatch):
     assert effects == ["create", "dispatch"]
 
 
-@pytest.mark.parametrize("post_detail", ["", "Additional diagnostic"])
-def test_same_ref_on_422(dispatch, post_detail):
+@pytest.mark.parametrize("post_newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("post_detail", ["", "Additional diagnostic"], ids=["single-line", "multiline"])
+def test_same_ref_on_422(dispatch, post_detail, post_newline):
     identity = {"ref": REF, "object": {"sha": "aB" * 20, "type": "commit"}}
-    run, effects = dispatch(post_status=422, identity=identity, post_detail=post_detail)
+    run, effects = dispatch(post_status=422, identity=identity, post_detail=post_detail, post_newline=post_newline)
     assert run() == RUN_ID
     assert effects == ["create", "lookup", "dispatch"]
 
@@ -126,6 +128,14 @@ def test_422_invalid_json(dispatch):
 def test_other_error_propagates(dispatch):
     run, effects = dispatch(post_status=403)
     with pytest.raises(release_flow.FlowError, match=r"gh: Forbidden \(HTTP 403\)$"):
+        run()
+    assert effects == ["create"]
+
+
+def test_forbidden_with_spoofed_422_does_not_look_up_ref(dispatch):
+    identity = {"ref": REF, "object": {"sha": SHA, "type": "commit"}}
+    run, effects = dispatch(post_status=403, identity=identity, post_detail="x (HTTP 422)")
+    with pytest.raises(release_flow.FlowError, match=r"gh: Forbidden \(HTTP 403\)"):
         run()
     assert effects == ["create"]
 
