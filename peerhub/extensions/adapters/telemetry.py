@@ -5,7 +5,8 @@ import json
 from typing import Any, Callable, NamedTuple, cast
 
 from peerhub.extensions.usage_normalization import (
-    PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, normalize_provider_usage, unknown_usage,
+    FACTOR_FIELDS, PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, USAGE_COUNTER_MAX, cache_creation_details,
+    normalize_provider_usage, unknown_usage,
 )
 
 _TELEMETRY_MAX_BYTES = 1_048_576
@@ -192,7 +193,7 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
         if key not in raw_usage:
             continue
         value = raw_usage[key]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        if type(value) is not int or not 0 <= value <= USAGE_COUNTER_MAX:
             return unknown_usage("invalid_usage")
         reported[key] = value
     if not reported:
@@ -200,4 +201,7 @@ def parse_provider_usage(kind: str, stdout: str) -> dict[str, Any]:
                 "coverage": {"state": "UNSUPPORTED", "reason": "no_allowlisted_counters"}, **extra}
     normalized = normalize_provider_usage(kind, reported)
     return {"schema_version": 1, "scope": scope, "source": source, "reported": reported, "normalized": normalized,
-            "coverage": {"state": "MEASURED", "reason": None}, **({"context": context} if context else {})}
+            "coverage": {"state": "MEASURED", "reason": None}, **({"context": context} if context else {}),
+            "factors": {"schema_version": 2, "reported": {key: value for key, value in cache_creation_details(raw_usage).items()
+                                                        if key in FACTOR_FIELDS[kind]},
+                        "request": None}}

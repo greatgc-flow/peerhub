@@ -43,7 +43,8 @@ from peerhub.extensions.adapters.profiles import qualified_profile, resolve_prof
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence, unique_json_object
 from peerhub.extensions.usage_normalization import (
-    PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, normalize_provider_usage, unknown_usage,
+    FACTOR_FIELDS, PROVIDER_USAGE_CONTRACT, RATE_COUNTERS, REPORTED_FIELDS, USAGE_COUNTER_MAX,
+    cache_creation_details, normalize_provider_usage, unknown_usage,
 )
 
 CA_HEADER = "PeerHub ask (text only, no tools, no files)."  # the content never starts with "@": `ant` inlines no file
@@ -84,6 +85,46 @@ class Outcome:
     termination_confirmed: bool | None = None
     timeout_kind: str = "total"
     local_invocation_finished: bool | None = None
+    request_evidence: dict[str, Any] | None = None
+
+
+_RATE_INT = re.compile(r"[0-9]{1,19}")
+_RATE_DURATION = re.compile(r"(?:([0-9]{1,6})h)?(?:([0-9]{1,6})m)?(?:([0-9]{1,6})(?:\.([0-9]{1,3}))?s)?(?:([0-9]{1,6})ms)?")
+
+
+def _rate_duration(value: str) -> int | None:
+    match = _RATE_DURATION.fullmatch(value)
+    if not value or match is None:
+        return None
+    hours, minutes, seconds, fraction, millis = match.groups()
+    return ((int(hours or 0) * 3600 + int(minutes or 0) * 60 + int(seconds or 0)) * 1000
+            + int((fraction or "").ljust(3, "0")) + int(millis or 0))
+
+
+def _rate_evidence(headers: object, provider: str) -> dict[str, int]:
+    if headers is None:
+        return {}
+    getter = getattr(headers, "get_all", None)
+    headers = cast("Mapping[str, object]", headers)
+    rate: dict[str, int] = {}
+
+    def value_for(name: str) -> str:
+        values = cast(list[object], getter(name, [])) if callable(getter) else [headers.get(name)]
+        return values[0].strip() if len(values) == 1 and isinstance(values[0], str) and len(values[0]) <= 64 else ""
+
+    retry = value_for("retry-after")
+    if _RATE_INT.fullmatch(retry) and int(retry) <= USAGE_COUNTER_MAX // 1000:
+        rate["retry_after_ms"] = int(retry) * 1000
+    if provider == "oa":
+        for field in RATE_COUNTERS:
+            raw = value_for(f"x-ratelimit-{field.replace('_', '-')}")
+            if _RATE_INT.fullmatch(raw) and int(raw) <= USAGE_COUNTER_MAX:
+                rate[field] = int(raw)
+        for unit in ("requests", "tokens"):
+            duration = _rate_duration(value_for(f"x-ratelimit-reset-{unit}"))
+            if duration is not None:
+                rate[f"reset_{unit}_ms"] = duration
+    return rate
 
 
 def _json_object(text: bytes) -> dict[str, Any] | None:
@@ -186,11 +227,11 @@ def _ga_text(candidate: dict[str, Any]) -> str | None:
 
 
 def _ga_usage(meta: object) -> dict[str, int] | None:
-    """`usageMetadata` as {"input_tokens", "output_tokens"}, or None when it is not measured (absent, never zero).
+    """Project Gemini usageMetadata into legacy totals and any explicitly reported partitions.
 
     Measured: an object whose `promptTokenCount` is an int >= 0 and whose `candidatesTokenCount` and `thoughtsTokenCount`,
-    when present, are ints >= 0 (bool excluded). Only these two count as 0 when missing; every other key is ignored.
-    The output is their sum: thinking is output, and the provider counts it against the limit."""
+    when present, are ints >= 0 (bool excluded). Missing candidates or thoughts count as zero in the legacy output
+    sum. Each partition requires its own reading."""
     if not isinstance(meta, dict):
         return None
     counts = cast("dict[str, Any]", meta)
@@ -198,7 +239,14 @@ def _ga_usage(meta: object) -> dict[str, int] | None:
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
         return None
     prompt, candidates, thoughts = cast("list[int]", values)
-    return {"input_tokens": prompt, "output_tokens": candidates + thoughts}
+    collected = {"input_tokens": prompt, "output_tokens": candidates + thoughts}
+    for native, field in (("cachedContentTokenCount", "cached_input_tokens"),
+                          ("candidatesTokenCount", "candidate_tokens"), ("thoughtsTokenCount", "thinking_tokens"),
+                          ("toolUsePromptTokenCount", "tool_prompt_tokens"), ("totalTokenCount", "total_tokens")):
+        value: object = counts.get(native)
+        if type(value) is int and 0 <= value <= USAGE_COUNTER_MAX:
+            collected[field] = value
+    return collected
 
 
 class ApiRuntimeTarget:
@@ -287,8 +335,9 @@ class ApiRuntimeTarget:
         if not Path(self._workspace).is_dir():
             raise PrespawnError("workspace is not a directory")
         outcome = call(prompt)
+        telemetry = self._provider_telemetry(outcome)
         if outcome.kind == "not_started":
-            raise PrespawnError(outcome.detail)
+            raise PrespawnError(outcome.detail, provider_telemetry=telemetry if outcome.request_evidence is not None else None)
         yield ("started", f"{kind}:{uuid.uuid4().hex[:8]}")
         if outcome.kind == "timeout":
             limit = self._silence_timeout_s if outcome.timeout_kind == "silence" else self._timeout_s
@@ -299,22 +348,18 @@ class ApiRuntimeTarget:
             return
         if outcome.kind == "provider_limit":
             yield ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted", "message": outcome.detail,
-                               "reset_time": None})
+                               "reset_time": None, **({"provider_telemetry": telemetry} if outcome.request_evidence else {})})
             return
         text = outcome.text  # sanitized with the same credential snapshot used by the call
-        reported = outcome.usage
-        telemetry = unknown_usage("usage_absent") if not reported else {
-            "schema_version": 1, "scope": "delivery", "source": self._usage_source, "reported": reported,
-            "normalized": normalize_provider_usage(kind, reported), "coverage": {"state": "MEASURED", "reason": None}}
         if outcome.kind == "uncertain":
             raise RuntimeTargetError(outcome.detail, termination_confirmed=outcome.termination_confirmed,
-                                     provider_telemetry=telemetry if reported else None)
+                                     provider_telemetry=telemetry if outcome.usage or outcome.request_evidence else None)
         try:
             text.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise RuntimeTargetError("reply contains invalid Unicode") from exc
         payload: dict[str, Any] = {"response": text, "provider_telemetry": telemetry}
-        counters = {key: reported[key] for key in ("input_tokens", "output_tokens") if key in reported}
+        counters = {key: outcome.usage[key] for key in ("input_tokens", "output_tokens") if key in outcome.usage}
         if counters:
             payload["usage"] = counters
         if outcome.kind in ("truncated", "incomplete"):
@@ -332,9 +377,32 @@ class ApiRuntimeTarget:
     def _usage_counters(self, usage: object) -> dict[str, int]:
         if not isinstance(usage, dict):
             return {}
-        raw = cast(dict[str, object], usage)
-        return {key: value for key in REPORTED_FIELDS[self.runtime_kind] if isinstance(value := raw.get(key), int)
-                and not isinstance(value, bool) and 0 <= value < 2**63}
+        raw = cast(dict[str, Any], usage)
+        kind = self.runtime_kind
+        if kind == "ca":
+            raw = {**raw, **cache_creation_details(raw)}
+        elif kind == "oa":
+            inputs, outputs = raw.get("input_tokens_details"), raw.get("output_tokens_details")
+            inputs = cast(dict[str, object], inputs) if isinstance(inputs, dict) else {}
+            outputs = cast(dict[str, object], outputs) if isinstance(outputs, dict) else {}
+            raw = {**raw, "cached_input_tokens": inputs.get("cached_tokens"),
+                   "cache_write_input_tokens": inputs.get("cache_write_tokens"),
+                   "reasoning_output_tokens": outputs.get("reasoning_tokens")}
+        return {key: value for key in REPORTED_FIELDS[kind] | FACTOR_FIELDS[kind]
+                if type(value := raw.get(key)) is int and 0 <= value <= USAGE_COUNTER_MAX}
+
+    def _provider_telemetry(self, outcome: Outcome) -> dict[str, Any]:
+        kind = self.runtime_kind
+        reported = {key: value for key, value in outcome.usage.items() if key in REPORTED_FIELDS[kind]}
+        telemetry: dict[str, Any] = unknown_usage("usage_absent") if not reported else {
+            "schema_version": 1, "scope": "delivery", "source": self._usage_source, "reported": reported,
+            "normalized": normalize_provider_usage(kind, reported), "coverage": {"state": "MEASURED", "reason": None}}
+        if reported or outcome.request_evidence is not None:
+            extra = {key: value for key, value in outcome.usage.items() if key in FACTOR_FIELDS[kind]} if reported else {}
+            telemetry["factors"] = {"schema_version": 2,
+                                    "reported": extra,
+                                    "request": outcome.request_evidence}
+        return telemetry
 
     def _reply(self, text: str, usage: object, *, complete: bool, truncated: bool, why: str) -> Outcome:
         counters = self._usage_counters(usage)
@@ -526,16 +594,19 @@ class HttpRuntimeTarget(ApiRuntimeTarget):
         san = reply_san.with_prompt(prompt)
         request = self._request(prompt, key)
         per_operation = min(self._timeout_s, self._silence_timeout_s or self._timeout_s)
-        answers: list[tuple[float, tuple[int, bytes] | Exception]] = []
+        answers: list[tuple[float, tuple[int, bytes, dict[str, int]] | Exception]] = []
 
         def exchange() -> None:
             try:
                 try:
                     with http_opener().open(request, timeout=per_operation) as response:
-                        answer: tuple[int, bytes] | Exception = (int(response.status), cast(bytes, response.read(self._max_bytes + 1)))
+                        rate = _rate_evidence(getattr(response, "headers", None), self.runtime_kind)
+                        answer: tuple[int, bytes, dict[str, int]] | Exception = (
+                            int(response.status), cast(bytes, response.read(self._max_bytes + 1)), rate)
                 except urllib.error.HTTPError as e:
                     with e:
-                        answer = (int(e.code), e.read(self._max_bytes + 1))
+                        rate = _rate_evidence(e.headers, self.runtime_kind)
+                        answer = (int(e.code), e.read(self._max_bytes + 1), rate)
             except Exception as e:
                 answer = e
             answers.append((time.monotonic(), answer))
@@ -555,8 +626,10 @@ class HttpRuntimeTarget(ApiRuntimeTarget):
                 return Outcome("timeout", timeout_kind="silence" if per_operation < self._timeout_s else "total",
                                local_invocation_finished=True)
             return Outcome("uncertain", detail=f"{self.runtime_kind} request failed")
-        outcome = self._classify(*answer, san)
-        return replace(outcome, text=reply_san.clean(outcome.text))
+        status, raw, rate = answer
+        outcome = self._classify(status, raw, san)
+        return replace(outcome, text=reply_san.clean(outcome.text),
+                       request_evidence={"http_status": status, "state": "response_received", "rate": rate})
 
     # ---- the hooks
     def _request(self, prompt: str, key: str) -> urllib.request.Request:

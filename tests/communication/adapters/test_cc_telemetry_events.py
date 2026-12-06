@@ -149,7 +149,12 @@ def _stream(*events: dict[str, object]) -> str:
 def test_the_recorded_cc_stream_gives_the_context_of_its_last_message():
     facts = parse_provider_usage("cc", REAL_CC_STREAM)
     assert facts["context"] == {"tokens": 2 + 14180 + 11666, "window": 1_000_000}
-    assert set(facts) == {"schema_version", "scope", "source", "reported", "normalized", "coverage", "context"}
+    assert set(facts) == {"schema_version", "scope", "source", "reported", "normalized", "coverage", "context", "factors"}
+    assert facts["factors"] == {
+        "schema_version": 2,
+        "reported": {"ephemeral_1h_input_tokens": 11_666, "ephemeral_5m_input_tokens": 0},
+        "request": None,
+    }
 
 
 def test_the_last_main_chain_message_and_the_exact_model_key_give_the_context():
@@ -194,7 +199,11 @@ def test_explicit_zero_context_survives_parser_and_receipt_validation():
 def test_a_stream_without_an_exact_reading_gives_no_context(events: list[dict[str, object]]):
     facts = parse_provider_usage("cc", _stream(*events))
     assert "context" not in facts
-    assert set(facts) == {"schema_version", "scope", "source", "reported", "normalized", "coverage"}
+    expected_keys = {"schema_version", "scope", "source", "reported", "normalized", "coverage"}
+    if facts["coverage"]["state"] == "MEASURED":
+        expected_keys.add("factors")
+        assert facts["factors"] == {"schema_version": 2, "reported": {}, "request": None}
+    assert set(facts) == expected_keys
 
 
 def test_an_oversized_or_other_provider_stream_gives_no_context():
