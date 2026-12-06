@@ -680,9 +680,10 @@ def test_batch_recovery_keeps_disposition_after_callback(tmp_path, kind):
     assert recovered is not None and recovered["status"] == first["status"] and recovered["response"] is None
 
 
-@pytest.mark.parametrize("cancellation", ["committed", "legacy-ack-only", "during-replay"])
+@pytest.mark.parametrize("cancellation", ["committed", "legacy-ack-only", "during-replay", "missing-evidence", "foreign-evidence"])
 def test_cancelled_ask_replay_leaves_later_prompt_queued(tmp_path, monkeypatch, cancellation):
-    from peerhub.core.store import CoreStore
+    from peerhub.core.store import CoreStore, StorageCorruptError
+    from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.ask import ask, read_batch_terminal, read_replay_counts
     from peerhub.extensions.bridge import Bridge
     from peerhub.extensions.bridge_claims import ClaimStore
@@ -691,6 +692,7 @@ def test_cancelled_ask_replay_leaves_later_prompt_queued(tmp_path, monkeypatch, 
 
     db = tmp_path / "core.db"
     runtime = FakeRuntimeTarget()
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda *args, **kwargs: runtime)
     batch_id, task_id = "audit", "cancelled-task"
     stream, request = batch.derive_ids(batch_id, task_id)
     cancel_id = "cancel-fixture"
@@ -698,18 +700,24 @@ def test_cancelled_ask_replay_leaves_later_prompt_queued(tmp_path, monkeypatch, 
     def prepare_attempt(bridge, token, target):
         record, = bridge.store.read_records(stream)
         delivery = bridge.begin_attempt(token, record)
-        if cancellation == "legacy-ack-only":
-            bridge._note(token, delivery, "cancelled_before_invoke", record_id=record.record_id,
+        if cancellation in {"legacy-ack-only", "foreign-evidence"}:
+            evidence_record = "foreign" if cancellation == "foreign-evidence" else record.record_id
+            bridge._note(token, delivery, "cancelled_before_invoke", record_id=evidence_record,
                          cancel_record_id=cancel_id)
+        if cancellation in {"legacy-ack-only", "missing-evidence"}:
             with bridge.claims.fenced(token) as conn:
                 conn.execute("UPDATE bridge_deliveries SET acked=1 WHERE delivery_id=?", (delivery,))
-        elif cancellation == "committed":
+            if cancellation == "missing-evidence":
+                offset = bridge.store.get_offset("cx", stream)
+                bridge.store.advance_offset_cas("cx", stream, record.position, offset.revision)
+        elif cancellation != "during-replay":
             bridge._cancel_attempt(token, record, delivery, cancel_id)
         status = "paused" if cancellation == "during-replay" else "cancelled"
         return CycleResult(status, record.record_id, delivery, "NOT_STARTED")
 
     def ask_a(**options):
-        return ask(db, "cx", "Prompt A", stream_id=stream, request_id=request, runtime=runtime, **options)
+        return ask(db, "cx", "Prompt A", stream_id=stream, request_id=request, workspace=tmp_path,
+                   writable=True, expect_paths=["src/**"], **options)
 
     with monkeypatch.context() as patch:
         patch.setattr(Bridge, "run_cycle", prepare_attempt)
@@ -729,15 +737,26 @@ def test_cancelled_ask_replay_leaves_later_prompt_queued(tmp_path, monkeypatch, 
         finally:
             claims.release(token)
 
+    if cancellation in {"missing-evidence", "foreign-evidence"}:
+        with pytest.raises(StorageCorruptError, match="no result or matching cancellation evidence"):
+            ask_a()
+        assert not runtime.calls
+        assert store.get_offset("cx", stream).read_through_position == first_prompt.position < queued.position
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("SELECT 1 FROM bridge_deliveries WHERE record_id=?", (queued.record_id,)).fetchone() is None
+        return
+
     replay = ask_a(before_claim=commit_cancellation if cancellation == "during-replay" else None)
     assert not runtime.calls, replay
     assert (replay["status"], replay["certainty"], replay["record_id"], replay["delivery_id"]) == (
         "cancelled", "NOT_STARTED", first_prompt.record_id, first["delivery_id"])
     assert replay["detail"]["cancel_record_id"] == cancel_id
+    assert replay["workspace_changes"] == {"status": "unavailable", "reason": "replay"}
+    assert replay["scope_breach"] == {"status": "unavailable", "expected": ["src/**"]}
     assert read_replay_counts(db, [(stream, "cx", request)]) == {"settled": 1, "uncertain": 0}
 
     recovered = read_batch_terminal(db, "cx", stream, request, "Prompt A", None,
-                                    runtime.binding(), runtime.fingerprint(), writable=False)
+                                    runtime.binding(), runtime.fingerprint())
     assert recovered is not None and recovered["status"] == "cancelled"
     assert recovered["requested_record_id"] == first_prompt.record_id
     assert batch.classify_worker(1, json.dumps(recovered)) == ("FAILED", "cancelled_before_invoke")

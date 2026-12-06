@@ -762,6 +762,16 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if downstream_of is not None:
             lineage_receipt = {"from_stream": downstream_of,
                                "downstream": dict(from_stream=downstream_of, suggested_stream=None, reason="recorded_lineage")}
+
+        def replay_receipt(conn: sqlite3.Connection, delivery: sqlite3.Row, record_id: str) -> dict[str, Any]:
+            replay = _read_delivery_result(conn, delivery, peer_id, kind)
+            replay.update(lineage_receipt)
+            replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=record_id)
+            if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+                replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
+            _add_scope_breach(replay, expect_paths)
+            return replay
+
         settled: sqlite3.Row | None = None
         previous: sqlite3.Row | None = None
         # Validate immutable scoped request identity before inspecting cached execution,
@@ -807,13 +817,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     ):
                         raise IdempotencyConflictError(f"request {rid!r} conflicts with its stored identity")
                     if settled is not None and not dry_run:
-                        replay = _read_delivery_result(conn, settled, peer_id, kind)
-                        replay.update(lineage_receipt)
-                        replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=previous["record_id"])
-                        if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
-                            replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
-                        _add_scope_breach(replay, expect_paths)
-                        return replay
+                        return replay_receipt(conn, settled, previous["record_id"])
         elif downstream_of is not None:
             raise DownstreamReservationError(f"stream {downstream_of!r} has no blocked or tainted evidence")
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
@@ -1013,18 +1017,22 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             return failure
         finish_storage_admission()
         ev = bridge.execution_evidence(rec.record_id, peer_id)
+        latest = ev["deliveries"][-1] if ev["deliveries"] else None
         # Cancellation or closure can commit between the read-only replay check and acquiring this claim.
         operator_closed = any(BridgeLedger.operator_closed(d) for d in ev["deliveries"])
         if operator_closed or any(d["acked"] and d["certainty"] == NOT_STARTED and d["result_json"] is None
                                   for d in ev["deliveries"]):
             with read_snapshot(db) as conn:
                 closed = _settled_delivery(conn, sid, peer_id, rec.record_id)
+                if (latest is not None and latest["acked"] and latest["certainty"] == NOT_STARTED
+                        and latest["result_json"] is None
+                        and (closed is None or closed["delivery_id"] != latest["delivery_id"])):
+                    raise StorageCorruptError(f"Acknowledged delivery {latest['delivery_id']!r} has no result or matching cancellation evidence.")
                 assert closed is not None or not operator_closed
                 if closed is not None:
-                    disposition = _read_delivery_result(conn, closed, peer_id, kind)
+                    disposition = replay_receipt(conn, closed, rec.record_id)
                     if operator_closed or disposition["status"] == "cancelled":
-                        return {**disposition, "request_id": rid, "stream_id": sid, "peer_id": peer_id,
-                                "requested_record_id": rec.record_id, **lineage_receipt}
+                        return disposition
         terminal = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "TERMINAL" and d["acked"]), None)
         refused = next((d for d in reversed(ev["deliveries"]) if d["certainty"] == "STARTED" and d["acked"]
                         and bridge.delivery_details(d["delivery_id"]).get("task_outcome") == "NOT_EXECUTED"), None)
