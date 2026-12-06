@@ -1,6 +1,7 @@
 """One-peer ask over the durable Session Bridge, independent of v0 dispatch."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -232,7 +233,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
 
 
 def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: str,
-                        task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None) -> dict[str, Any] | None:
+                        task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None,
+                        session_selector: str = "latest", chain_attempt: str | None = None) -> dict[str, Any] | None:
     """Recover a committed batch disposition after the worker died before sending its receipt."""
     with closing(open_ask_snapshot(db)) as conn:
         conn.row_factory = sqlite3.Row
@@ -248,7 +250,9 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         generation = db.parent / "workspace.generation"
         if not generation.is_file() or metadata.get("workspace_generation") != generation.read_text(encoding="utf-8"):
             return None
-        if writable is not None and (metadata.get("session_selector") != "latest" or any(
+        if chain_attempt is not None and metadata.get("chain_attempt") != chain_attempt:
+            return None
+        if writable is not None and (metadata.get("session_selector") != session_selector or any(
                 metadata.get(key) for key in ("downstream_of", "add_dirs", "expect_paths", "allow_heavy"))):
             return None
         settled = _settled_delivery(conn, stream, peer, row["record_id"])
@@ -615,7 +619,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         launch_gate: Callable[[Callable[[bool], ClaimToken | None]], ClaimToken] | None = None,
         before_dispatch: Callable[[Path, str], None] | None = None,
         query_file: str | Path | None = None, notice_alias: bool = False,
-        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None) -> dict[str, Any]:
+        dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None,
+        _chain_binding: str | None = None) -> dict[str, Any]:
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     if not prompt.strip():
@@ -710,12 +715,29 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             target = runtime
             # An injected runtime names its provider kind even when the peer id is unregistered (fail closed).
             check_dispatch(peer_id, getattr(target, "runtime_kind", None), exclusions)
+        chain_attempt: str | None = None
+        if _chain_binding is not None:
+            try:
+                expected, digest, attempt = json.loads(_chain_binding)
+                if not isinstance(attempt, str) or uuid.UUID(hex=attempt).hex != attempt:
+                    raise ValueError("invalid chain attempt")
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise PrespawnError("invalid chain binding payload") from exc
+            if not isinstance(target, CliRuntimeTarget) or not fresh or runtime is not None or allow_heavy:
+                raise PrespawnError("chain binding changed since preflight")
+            binding = target.read_only_chain_binding()
+            if expected != list(binding) or digest != hashlib.sha256(prompt.encode("utf-8")).hexdigest():
+                raise PrespawnError("chain binding changed since preflight")
+            target.require_chain_workspace(binding[1])
+            chain_attempt = attempt
         applied_policy = timeout_policy_payload(policy, getattr(target, "silence_mode", None), runtime=runtime)
         rid = request_id or uuid.uuid4().hex
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
         key = f"{_ASK_KEY_PREFIX}{rid}"
         prompt_metadata: dict[str, Any] = {"runtime_kind": target.runtime_kind, "binding": target.binding(),
                                            "session_selector": selector}
+        if chain_attempt is not None:
+            prompt_metadata["chain_attempt"] = chain_attempt
         if downstream_of is not None:
             prompt_metadata["downstream_of"] = downstream_of
         added: list[str] = list(cast("tuple[str, ...]", getattr(target, "add_dirs", ())))
@@ -748,6 +770,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             with storage_errors(), read_store() as conn:
                 conn.row_factory = sqlite3.Row
                 previous = _request_record(conn, sid, author, key)
+                if chain_attempt is not None and previous is not None:
+                    raise PrespawnError("chain request already exists; inspect saved evidence")
                 if lineage_facts := downstream_lineage(conn, sid):
                     lineage_receipt = dict(from_stream=lineage_facts["from_stream"], downstream=lineage_facts)
                 if previous is None:
@@ -955,6 +979,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if scope["stream_id"] != token.stream_id:
                 raise ClaimScopeError("prompt and delivery claim must share a Stream")
             claims.check(conn, token)
+            if chain_attempt is not None and _request_record(conn, sid, author, key) is not None:
+                raise PrespawnError("chain request already exists; inspect saved evidence")
             _check_downstream_reservation(conn, db, sid, downstream_of, reservation_digest(token.workspace_generation),
                                           request_stored=previous is not None, generation=token.workspace_generation)
             _refuse_second_ask(conn, target, sid, author, key)  # again under the claim: the stream is reserved before anything is sent

@@ -140,6 +140,21 @@ def batch_receipt_only_effect(e):
     assert code == 2 and not out and "--receipt-only requires execution" in err
 
 
+def batch_chain_effect(e):
+    db = e.tmp / "chain.db"
+    manifest = e.tmp / "chain.json"
+    manifest.write_text(json.dumps({"tasks": [
+        {"task_id": "first", "peer": "cx", "prompt": "Find facts", "class": "lookup"},
+        {"task_id": "second", "peer": "cx", "prompt": "Review facts", "class": "review", "after": "first"},
+    ]}), encoding="utf-8")
+    argv = ("batch", "run", str(manifest), "--batch-id", "proof", "--max-parallel=1", "--dry-run")
+    code, _, err = e.run(db, *argv)
+    assert code == 1 and "unknown keys" in err and "after" in err
+    code, out, err = e.run(db, *argv, "--chain")
+    assert code == 0 and "first cx chain-" in out and "second cx chain-" in out
+    assert not db.exists() and not db.with_suffix(".db.chains").exists()
+
+
 def ask_role_file_effect(e):
     db = e.fresh(False)
     role, task = e.tmp / "role.md", e.tmp / "task.md"
@@ -951,6 +966,7 @@ EFFECT["ask --final-only"] = ask_final_only_effect
 EFFECT["ask --receipt-only"] = ask_receipt_only_effect
 EFFECT["ask --role-file"] = ask_role_file_effect
 EFFECT["batch run --receipt-only"] = batch_receipt_only_effect
+EFFECT["batch run --chain"] = batch_chain_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
 for _option in ("--instructions", "--workspace", "--cc-account", "--cx-account"):
