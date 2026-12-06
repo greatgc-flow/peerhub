@@ -410,7 +410,7 @@ When read-only history is available, sample the latest ten PR and ten main runs 
 
 ### B19 wait
 
-**B19a · P1 · S · standard review.** Close #588 item 1 as not planned. A host-background ask wakes its launcher. For a parallel wave the guide uses one host-background `peerhub batch run tasks.json --batch-id ID --max-parallel 3 --receipt-only`. A separate observer in the sample had only a file path. ASK-RESULT exposes the prompt ID at completion (ask_cmd.py:351–365). Use `show ask PROMPT_ID --full` for retained evidence.
+**B19a · P1 · S · standard review.** Close #588 item 1 as not planned. A host-background ask wakes its launcher. For a parallel wave the guide uses one host-background `peerhub batch run tasks.json --batch-id ID --max-parallel n --receipt-only`. A separate observer in the sample had only a file path. ASK-RESULT exposes the prompt ID at completion (ask_cmd.py:351–365). Use `show ask PROMPT_ID --full` for retained evidence.
 
 **Ownership.** job_views.py and terminal_marker.py are new. B19 owns peerhub/cli/{guide,job_views,terminal_marker,batch_cmd}.py and tests/communication/e2e/test_wait_job_views.py. After durable settlement the formatter appends one human log line, `DONE` or `STOP: <reason>`. I00 connects it in cli/ask_cmd.py and registers scoped show. B19 connects it in cli/batch_cmd.py after committed final.json. The wrapper forwards the producer marker once. Machine stdout keeps its existing contract. Show opens the selected store read-only, checks caller scope, generation and requested prompt kind, and returns only its linked response. A foreign ID yields rc 1 / unknown_id. Show performs zero provider starts, sweeps and writes.
 
