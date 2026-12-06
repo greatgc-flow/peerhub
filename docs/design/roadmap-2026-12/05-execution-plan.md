@@ -219,7 +219,7 @@ For each pytest command use the project interpreter. A test node present in the 
 
 **Quota and context.** Q/U allocation: X ≤ 9 asks (8.1 pp at the illustrative 0.9 pp rate), G ≤ 4 asks in U, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. C/F/3P planned spend is zero. Lead allowance 35.2 kB Q / 34.0 kB U.
 
-**[Characterization](03-design.md#characterization)** · cx.effort. Replay each captured module before touching expectations. Compare ordered effects, bytes, argv and claim state; preserve the missing-name strict xfail. Report each PR separately. V replays each draft on its own head. Send one combined independent review with four head-to-file mappings after G-5H opens.
+**[Characterization](03-design.md#characterization)** · cx.effort. Replay each captured module before touching expectations. Compare ordered effects, bytes, argv and claim state. Preserve the test pinning false release when the Job Object is missing. Report each PR separately. V replays each draft on its own head. Send one combined independent review with four head-to-file mappings after G-5H opens.
 
 - Own draft `tests/communication/package/test_ask_refactor_contract.py`, draft `tests/communication/adapters/test_native_delivery_characterization.py`, draft `tests/communication/package/test_release_flow_characterization.py`, draft `tests/communication/bridge/test_orphan_settlement_characterization.py`, `changelog.d/b24.md`.
 - Verify: `python -m pytest tests/communication/package/test_ask_refactor_contract.py tests/communication/adapters/test_native_delivery_characterization.py tests/communication/package/test_release_flow_characterization.py tests/communication/bridge/test_orphan_settlement_characterization.py -q -p no:cacheprovider` On each individual draft run that same command with only its owned module. Run the four-path form on the assembled candidate.
@@ -248,7 +248,7 @@ For each pytest command use the project interpreter. A test node present in the 
 
 **Exit.** Report the first verified output, capture replays, marked quota samples and grant evidence.
 
-**Rollback.** Hold the affected capture or grant and its dependents. Preserve the strict xfail and retain the original four heads.
+**Rollback.** Hold the affected capture or grant and its dependents. Preserve the false-release characterization and retain the original four heads.
 
 ### Batch 2 · Replay, permission facts and provenance
 
@@ -284,7 +284,7 @@ For each pytest command use the project interpreter. A test node present in the 
 
 ### Batch 3 · Release refs and orphan safety
 
-**Entry.** Require B13 and the December release gate for B14. Require B02 and the characterization xfail for B07. Book native V and independent reviews.
+**Entry.** Require B13 and the December release gate for B14. Require B02 and the false-release characterization for B07. Book native V and independent reviews.
 
 **Quota and context.** Q/U allocation: X ≤ 8/9 asks (7.2/8.1 pp at the illustrative 0.9 pp rate), G ≤ 2/3 asks, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. An approved C review can substitute for the B09i G review; F/3P planned spend is zero. Lead allowance 16.8 kB Q / 23.4 kB U.
 
@@ -293,7 +293,7 @@ For each pytest command use the project interpreter. A test node present in the 
 - Own `tools/release_flow.py`, `docs/m1_spec/tools/validate_package.py`, `docs/m1_spec/MANIFEST.json`, `docs/m1_spec/SHA256SUMS.txt`, `docs/m1_spec/PACKAGE_VALIDATION.txt`, `tests/communication/package/test_release_flow.py`, `tests/communication/package/test_rel_validator_evidence.py`, new `tests/communication/package/test_candidate_ref_lifecycle.py`.
 - Verify: `python -m pytest tests/communication/package/test_candidate_ref_lifecycle.py -q -p no:cacheprovider` Run `python docs/m1_spec/tools/seal_package.py` after the validator edit, then `python -m pytest tests/communication/package/test_release_flow.py tests/communication/package/test_rel_validator_evidence.py tests/communication/package/test_release_flow_characterization.py -q -p no:cacheprovider`.
 
-**[B07](03-design.md#b07-orphan-proof)** · cx.effort. Reproduce false release, then replace the characterization xfail with the hold. Deliver a1.1 tri-state and same-handle zero proof, a1.2 receipt, a1.3 fenced preview/apply and one health count. Supply native gate and loss-of-handle evidence.
+**[B07](03-design.md#b07-orphan-proof)** · cx.effort. Reproduce false release, then flip the characterization test to require a durable hold. Deliver a1.1 tri-state and same-handle zero proof, a1.2 receipt, a1.3 fenced preview/apply and one health count. Supply native gate and loss-of-handle evidence.
 
 - Own `peerhub/extensions/bridge_ledger.py`, `peerhub/extensions/liveness.py`, `peerhub/extensions/bridge_recovery.py`, `peerhub/extensions/ask.py`, `peerhub/extensions/win_job.py`, new `peerhub/cli/ask_hold.py`, `peerhub/cli/monitor.py`, `peerhub/cli/diag_cmd.py`, draft `tests/communication/bridge/test_orphan_settlement_characterization.py`, `tests/communication/package/test_orphan_deadline.py`, new `tests/communication/package/test_orphan_operator_exit.py`.
 - Verify: `python -m pytest tests/communication/package/test_orphan_deadline.py tests/communication/package/test_orphan_operator_exit.py -q -p no:cacheprovider` Also rerun `python -m pytest tests/communication/bridge/test_orphan_settlement_characterization.py -q -p no:cacheprovider`. V runs the native last-handle, still-open gate, restore and concurrent sweep/override cases on capable Windows.
@@ -388,7 +388,7 @@ Use the owner's PR numbers and the locally retained branch tips below. At kickof
 |---|---|
 | #677 B24 · 2b562e50 | Keep and rebase the native tape and its existing changelog.d/b24.md. Recheck argv, drains, terminal proof and process-call order. |
 | #678 B25 · 68d81e67 | Keep and rebase the release tape. Compare state bytes and ordered remote effects; select_ci is stubbed in its publish trace. B14 changes the separate real dispatch pin. |
-| #679 B29 · fef6153b | Keep and rebase the ledger tape. Require the strict missing-name xfail on the parent. B07 owns its reviewed transition to a passing hold. |
+| #679 B29 · fef6153b | Keep and rebase the ledger tape. Require the passing test pinning false release on the parent when the Job Object is missing. B07 owns its reviewed transition to requiring a durable hold. |
 | #680 B23 · 2ce38fc3 | Keep and rebase the ask tape. Assert replay, output bytes and start counts against normal entry before B02 edits ask.py. |
 
 Merge drafts in the listed order after checks on their actual heads. A changed upstream observation requires a red replay and a named semantic difference reviewed with the owning feature. Redo only the case whose fixture is proven obsolete. Do not silently bless the new bytes.

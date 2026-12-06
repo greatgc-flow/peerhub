@@ -186,7 +186,7 @@ B06a regenerates the packaged profile views with `python -m tools.render_model_p
 
 **B07a1 · P1 · XL · 4–6 lane-days across the three readers, native fixtures, blocked receipt, operator CLI and gauge · independent safety review.** Ship the tri-state change after the baseline tapes, offline regressions and one native Windows last-handle fixture. Preserve the detached reaper, pre-dispatch gate, existing POSIX identity checks and original launch policy. Own `peerhub/extensions/{bridge_ledger,liveness,bridge_recovery,ask,win_job}.py`, `peerhub/cli/{ask_hold,monitor,diag_cmd}.py` and their integration pins. Sweep, liveness and abandon consult the same active/empty/unknown verdict. An inaccessible or missing job gives unknown even when the wrapper died; an unacknowledged legacy death marker alone cannot bypass it. An observer with a witness handle on the reserved UUID job, closed admission and zero members settles job_active_zero directly under the reservation fence. Scope the zero check to a dead wrapper and the gate/provider tree; retain the handle through commit. If observation or commit is lost, a later sweep needs fresh proof. A second durable witness from that same observer adds no resolvable history. `peerhub/extensions/bridge_ledger.py:543–586`, `peerhub/extensions/liveness.py:106`, `peerhub/extensions/bridge_recovery.py:69`.
 
-**Delivery units.** Land a1.1–a1.3 as one release under one shared safety review. The release gate exercises the public routes together. The reader correction ships with the tested admission barrier and actionable receipt. B29 retains the zero-start characterization.
+**Delivery units.** Land a1.1–a1.3 as one release under one shared safety review. The release gate exercises the public routes together. The reader correction ships with the tested admission barrier and actionable receipt. B29 retains the zero-start characterization. B07 flips B29's missing-job test from pinning false release to requiring a durable hold.
 
 | Slice | Exclusive writer(s) | Done at the real entry point |
 |---|---|---|
@@ -424,7 +424,9 @@ When read-only history is available, sample the latest ten PR and ten main runs 
 
 ### B19 wait
 
-**B19a · P1 · S · standard review.** Close #588 item 1 as not planned. A host-background ask wakes its launcher. For a parallel wave the guide uses one host-background `peerhub batch run tasks.json --batch-id ID --max-parallel 3 --receipt-only`. A separate observer in the sample had only a file path. ASK-RESULT exposes the prompt ID at completion (ask_cmd.py:351–365). Use `show ask PROMPT_ID --full` for retained evidence.
+**B19a · P1 · S · standard review.** Close #588 item 1 as not planned. A host-background ask wakes its launcher. For a parallel wave the guide uses one host-background `peerhub batch run <manifest> --batch-id ID --max-parallel n --receipt-only`. A separate observer in the sample had only a file path. ASK-RESULT exposes the prompt ID at completion (ask_cmd.py:351–365).
+
+**I00 guide item.** After registering scoped show, add `peerhub show ask PROMPT_ID --full` to the guide for retrieving retained evidence by the ID in ASK-RESULT. Update `test_wait_guide` to require the example and verify that it parses with the public CLI.
 
 **Ownership.** job_views.py and terminal_marker.py are new. B19 owns peerhub/cli/{guide,job_views,terminal_marker,batch_cmd}.py and tests/communication/e2e/test_wait_job_views.py. After durable settlement the formatter appends one human log line, `DONE` or `STOP: <reason>`. I00 connects it in cli/ask_cmd.py and registers scoped show. B19 connects it in cli/batch_cmd.py after committed final.json. The wrapper forwards the producer marker once. Machine stdout keeps its existing contract. Show opens the selected store read-only, checks caller scope, generation and requested prompt kind, and returns only its linked response. A foreign ID yields rc 1 / unknown_id. Show performs zero provider starts, sweeps and writes.
 
@@ -489,7 +491,7 @@ One test-only package replays four in-flight modules against a2641ecd. Each feat
 | package/test_ask_refactor_contract.py | lane/b23, 2ce38fc3 | Preserve request replay, output bytes and provider start count. |
 | adapters/test_native_delivery_characterization.py | lane/b24, 2b562e50 | Preserve launch argv, event order, terminal proof and drain errors. |
 | package/test_release_flow_characterization.py | lane/b25, 68d81e67 | Preserve ordered remote effects, state bytes and publish count. |
-| bridge/test_orphan_settlement_characterization.py | lane/b29, fef6153b | Preserve the strict missing-name xfail until B07, then require the hold. The 16 post-TTL variants started zero providers. |
+| bridge/test_orphan_settlement_characterization.py | lane/b29, fef6153b | Pin false release when the Job Object is missing until B07, then require the durable hold. The 16 post-TTL variants started zero providers. |
 
 ### B27 test-isolation
 

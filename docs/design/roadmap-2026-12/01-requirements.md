@@ -626,7 +626,7 @@ The 516 baseline contracts above describe the pinned tree. Each funded outcome b
 | TB-wait-base | #588 items 2–4 | One host-background batch wake, terminal markers and scoped full reply retrieval. | [B19a](03-design.md#b19-wait) |
 | TB-receipt-budget | #577, #572 | At most 1,000 UTF-8 bytes including LF, retained evidence and actionable failures. Hand-back target 2,000 bytes. | [B18](03-design.md#b18-receipt-budget) |
 | TB-lead-output | #584 | One ordered line per review, zero partial output on malformed input. Direct calls to parse_tool_summary classify captured pytest and pyright output. | [B20](03-design.md#b20-lead-output) |
-| TB-characterization | Four in-flight captures | Replay ask, native, release and ledger modules. Review every changed observable and preserve the documented initial xfail. | [Characterization](03-design.md#characterization) |
+| TB-characterization | Four in-flight captures | Replay ask, native, release and ledger modules. Review every changed observable and preserve the pinned missing-hold case until B07 flips it. | [Characterization](03-design.md#characterization) |
 | TB-library-freeze | Scope subtraction | Freeze discretionary features in the 26 modules outside the four lead roots. | [B30](03-design.md#b30-library-freeze) |
 | TB-integration | CLI entry points | Only approved help, inventory, registration and pin changes pass integration. | [I00](03-design.md#i00-public-integration) |
 
