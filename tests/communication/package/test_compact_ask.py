@@ -328,7 +328,7 @@ def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatc
     assert main(argv) == 0
     captured = capsys.readouterr()
     row, = json.loads(captured.out)["rows"]
-    assert "Résumé." in captured.out and len(captured.out.encode("utf-8")) <= 1000
+    assert captured.out.isascii() and len(captured.out) <= 1024
     assert row["evidence_ref"] == prompt_id
     assert (row["verdict"], row["score"], row["report"], row["inspect"]) == ("AGREE", 90, "Résumé.", False)
     assert (row["stream"], row["response_record_id"], row["response_position"]) == ("s", "exact", 51)

@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 
 from peerhub.cli import app, store_select
+from peerhub.core.shell import format_shell_command
 from peerhub.extensions import ask, bridge_recovery, delivery_reads
+from peerhub.extensions.adapters.profiles import DispatchConfigError
 from peerhub.extensions.quota_refusal import QuotaBlockedError
 from tests.communication.e2e.test_wait_job_views import PROMPT, RESPONSE, _seed_show
 from tests.communication.package.test_lead_output_contract import _review
@@ -251,6 +253,7 @@ def test_receipt_names_pre_store_failure(missing_store, capsysbinary):
 
 
 def test_receipt_keeps_quota_action(monkeypatch, capsysbinary):
+    monkeypatch.setenv("PEERHUB_TERMINAL_MARKER", "1")
     def blocked(*args, **kwargs):
         raise QuotaBlockedError("Cached plan blocks this ask")
 
@@ -258,7 +261,7 @@ def test_receipt_keeps_quota_action(monkeypatch, capsysbinary):
     assert app.main(["--db", str(Path(__file__)), "ask", "worker", "fixture", "--receipt-only"]) == 2
     out, err = capsysbinary.readouterr()
     assert out == FAILURE
-    assert b"quota_blocked" in err
+    assert b"quota_blocked" in err and b"STOP:" not in err
 
 
 @pytest.mark.parametrize("status, reason", [("uncertain", "reply_incomplete"), ("delivered", None)])
@@ -288,6 +291,10 @@ def test_compact_hold_has_action(blocked_ask, monkeypatch, capsys):
     assert app.main([*args, "--receipt-only"]) == 1
     row, = json.loads(capsys.readouterr().out)["rows"]
     assert row["evidence_ref"] is None and row["next_action"] == "fresh_stream_for_independent_work"
+    assert app.main([*args, "--json"]) == 1
+    full = json.loads(capsys.readouterr().out)
+    assert full["recovery_command"] == format_shell_command(
+        ["peerhub", "monitor", "orphan-override", "--delivery", "d", "--invocation", "1"])
     provider.assert_not_called()
 
 
@@ -311,3 +318,55 @@ def test_compact_rules_fact_and_denial_recipe(monkeypatch, capsys):
     assert app.main([*args, "--quiet"]) == 1
     out = capsys.readouterr().out
     assert "cc_allow_rules=unchecked" in out and "copy_cc_rules" not in out
+
+
+@pytest.mark.parametrize("result", [{"status": "unexpected"}, {}, {"status": ["preview"]}])
+def test_override_unexpected_status_fails_closed(result, monkeypatch, capsys):
+    monkeypatch.setattr(bridge_recovery, "orphan_override", lambda *a, **kw: result)
+    assert app.main(["--db", __file__, "monitor", "orphan-override",
+                     "--delivery", "d", "--invocation", "1", "--json"]) == 2
+    assert json.loads(capsys.readouterr().out) == result
+
+
+@pytest.mark.parametrize("command", [
+    ["show", "ask", PROMPT, "--full"],
+    ["monitor", "orphan-override", "--delivery", "d", "--invocation", "1"],
+])
+def test_empty_explicit_store_is_reported_missing(command, capsys):
+    assert app.main(["--db", "", *command, "--json"]) == 5
+    out, err = capsys.readouterr()
+    assert "(source: explicit)" in err
+    assert json.loads(out) == {"status": "UNAVAILABLE", "error": f"database not found: {Path.cwd()}"}
+
+
+@pytest.mark.parametrize("mode", [[], ["--quiet"], ["--verbose"]])
+@pytest.mark.parametrize("failure, rc, reason", [
+    ("store", 5, "store_missing"), ("quota", 2, "quota_blocked"),
+    ("dispatch", 1, "profile_config_error"), ("query", 2, "invalid_arguments"),
+    ("prompt", 2, "invalid_arguments"),
+])
+def test_enabled_ask_log_marks_early_failure(failure, rc, reason, mode, missing_store, monkeypatch, capsys):
+    monkeypatch.setenv("PEERHUB_TERMINAL_MARKER", "1")
+    prefix = [] if failure == "store" else ["--db", __file__]
+    if failure == "query":
+        prompt = ["--query-file", str(missing_store)]
+    else:
+        prompt = [] if failure == "prompt" else ["fixture"]
+
+    def fail(*args, **kwargs):
+        if failure == "quota":
+            raise QuotaBlockedError("Cached plan blocks this ask")
+        if failure == "dispatch":
+            raise DispatchConfigError("Bad dispatch configuration")
+        pytest.fail("unexpected ask dispatch")
+
+    monkeypatch.setattr(ask, "ask", fail)
+    try:
+        result = app.main([*prefix, "ask", "worker", *prompt, *mode])
+    except SystemExit as exc:
+        result = exc.code
+    assert result == rc
+    out, err = capsys.readouterr()
+    assert "STOP:" not in out
+    assert [line for line in err.splitlines() if line.startswith("STOP:")] == [f"STOP: {reason}"]
+    assert err.splitlines()[-1] == f"STOP: {reason}"

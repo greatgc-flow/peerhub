@@ -138,7 +138,8 @@ def _report_command_missing_store(args: argparse.Namespace) -> bool:
         "ask", "account", "session", "observation",
         "peer", "stream", "record", "offset", "collection",
     } or (args.subcommand == "monitor" and monitor_action in (None, "repair"))
-    selected = getattr(args, "db_source", None) in ("explicit", "env")
+    source = getattr(args, "db_source", None)
+    selected = source in ("explicit", "env")
     if not store_command or (selected and not check_selected_store):
         return False
     ask = args.subcommand == "ask"
@@ -146,7 +147,7 @@ def _report_command_missing_store(args: argparse.Namespace) -> bool:
         return True
     receipt_only = ask and args.receipt_only
     json_output = not receipt_only and (getattr(args, "json", False) or getattr(args, "format", None) == "json")
-    if not report_missing_store(args.db, json_output=json_output, selected=selected, source=args.db_source):
+    if not report_missing_store(args.db, json_output=json_output, selected=selected, source=source):
         return False
     if receipt_only:
         ask_cmd.emit_receipt(args, {"status": "error", "reason": "store_missing"}, 5)
@@ -201,16 +202,19 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
             ask_cmd.validate_ask_args(args, parser)
             args.prompt = ask_cmd.read_ask_prompt(args)
             if args.prompt is None:
+                ask_cmd.mark_ask_terminal(args, INVALID_ARGUMENTS_EXIT, "invalid_arguments")
                 return INVALID_ARGUMENTS_EXIT
         if args.subcommand == "update":
             validate_update_args(args, parser)
         if args.subcommand == "diag":
             diag_cmd.validate_health_args(args, parser)
-        if args.subcommand != "review" and args.db and not getattr(args, "update_check", False):
+        if args.subcommand != "review" and (explicit_db or args.db) and not getattr(args, "update_check", False):
             _select_command_store(args, explicit_db)
         if getattr(args, "json", False) and hasattr(args, "format"):
             args.format = "json"
         if _report_command_missing_store(args):
+            if args.subcommand == "ask":
+                ask_cmd.mark_ask_terminal(args, 5, "store_missing")
             return 5
         if args.subcommand == "monitor":
             args._provided_options = {item.split("=", 1)[0] for item in actual if item.startswith("--")}
@@ -238,8 +242,10 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         error_output(code, message, rc, exception=e)
         return rc
     except SystemExit as e:
-        if args.subcommand == "ask" and args.json and e.code == INVALID_ARGUMENTS_EXIT:
-            return ask_cmd.report_ask_validation_error(e)
+        if args.subcommand == "ask" and e.code == INVALID_ARGUMENTS_EXIT:
+            if args.json:
+                return ask_cmd.report_ask_validation_error(e)
+            ask_cmd.mark_ask_terminal(args, INVALID_ARGUMENTS_EXIT, "invalid_arguments")
         raise
     except BrokenPipeError:
         return 1

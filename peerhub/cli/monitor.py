@@ -659,7 +659,7 @@ def run_monitor_command(args: argparse.Namespace, parser: argparse.ArgumentParse
                 return 5
             raise
         print(json.dumps(result, ensure_ascii=True, indent=None if args.json else 2))
-        return 2 if result["status"] == "refused" else 0
+        return 0 if result.get("status") in ("preview", "applied") else 2
     if args.monitor_action == "abandon":
         from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
         from peerhub.extensions.ask import open_ask_snapshot

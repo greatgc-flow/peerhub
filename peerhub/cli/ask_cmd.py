@@ -185,6 +185,7 @@ def report_ask_error(
         _print_ask_result(args, result, facts, rc, hint)
     elif _compact(args):
         _print_ask_result(args, result, facts, rc, hint)
+        mark_ask_terminal(args, rc, code)
         return
     if args.receipt_only:
         emit_receipt(args, {**result, "reason": code}, rc)
@@ -204,6 +205,7 @@ def report_ask_error(
     if not (args.json or args.final_only or args.receipt_only or _summary(args)):
         if session is not None:
             print(_session_trailer(session))
+    mark_ask_terminal(args, rc, code)
 
 
 def with_writable(argv: list[str]) -> list[str]:
@@ -274,6 +276,15 @@ def _summary(args: argparse.Namespace) -> bool:
     """The default caller output: one result line instead of the reply and success detail; errors, warnings and
     recovery advice still print as in --verbose."""
     return not (args.verbose or args.dry_run or args.json or args.final_only or args.receipt_only or args.quiet or args.response_out)
+
+
+def mark_ask_terminal(args: argparse.Namespace, rc: int, reason: str | None) -> None:
+    if os.environ.get("PEERHUB_TERMINAL_MARKER") != "1" or (
+        args.json or args.final_only or args.receipt_only or args.dry_run
+    ):
+        return
+    sys.stdout.flush()
+    emit_terminal_marker(completed=rc == 0, reason=reason)
 
 
 def report_compact_missing_store(args: argparse.Namespace) -> bool:
@@ -607,6 +618,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if compact or summary:
             _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")
         if compact:
+            mark_ask_terminal(args, exc.exit_code, exc.code)
             return exc.exit_code
         if args.receipt_only:
             emit_receipt(args, {"status": "error", "reason": exc.code}, exc.exit_code)
@@ -618,6 +630,7 @@ def run_ask(args: argparse.Namespace) -> int:
                                   guidance=make_guidance_payload(exc.code, db_path=_explicit_db(args)),
                                   stderr=getattr(args, "ask_stderr", ""))))
         error_line(exc.code, str(exc), f"peerhub explain {exc.code}")
+        mark_ask_terminal(args, exc.exit_code, exc.code)
         return exc.exit_code
     except Exception:
         if has_streamed and not output_has_newline:
@@ -737,11 +750,7 @@ def run_ask(args: argparse.Namespace) -> int:
             and isinstance(source := result.get("rules_source"), str) and isinstance(target := result.get("rules_target"), str)):
         action_hint = f"copy_cc_rules | Copy {source!r} to {target!r}, then retry manually"
 
-    def mark_terminal() -> None:
-        if os.environ.get("PEERHUB_TERMINAL_MARKER") != "1":
-            return
-        reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
-        emit_terminal_marker(completed=rc == 0, reason=reason)
+    terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
 
     if compact:
         hint = action_hint or ("retry with the same request ID and a writable --response-out path"
@@ -752,7 +761,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if output is None and settled_response:
             print(settled_response, end="" if settled_response.endswith("\n") else "\n")
         sys.stdout.flush()
-        mark_terminal()
+        mark_ask_terminal(args, rc, terminal_reason)
         return rc
     if args.receipt_only:
         rc = emit_receipt(args, result, rc)
@@ -847,8 +856,7 @@ def run_ask(args: argparse.Namespace) -> int:
         print(_session_trailer(session))
     show_receipt(result)
     sys.stdout.flush()  # a closed pipe after settlement is an output failure, not a delivery failure
-    if text_output or summary:
-        mark_terminal()
+    mark_ask_terminal(args, rc, terminal_reason)
     return rc
 
 
