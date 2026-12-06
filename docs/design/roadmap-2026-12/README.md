@@ -1,0 +1,39 @@
+# PeerHub baseline and phase B roadmap · 6 December 2026
+
+PeerHub aims to let equally capable peers collaborate efficiently and return work the lead can verify. The [outcome measures](02-analysis.md#north-star-baseline) track both delivery cost and whether the work arrived intact. Resolve line anchors with `git show a2641ecd:PATH`. The design branch is at `269ef612`. The two trees differ in 104 files, including docs/adapters/cc.md, AGENTS.md and peerhub/cli/app.py (git diff --shortstat). Earlier measurements name their own revision.
+
+This set pairs the phase A baseline at `a2641ecd` with the phase B design for the 26-ticket snapshot and the owner's 6 December peer tool parity requirement. This revision includes the 0.30.7 release preparation (#683), documentation consolidation (#682), bounded cx reply capture (#675) and onboarding (#674). The issue export predates those merges. Measurements from the older store snapshot retain their dates and cutoffs. Planned contracts and proposed test names describe future work.
+
+One characterization package consumes four in-flight captures. Their inline characterizations were captured against `42e14649` on `lane/b23` (2ce38fc3), `lane/b24` (2b562e50), `lane/b25` (68d81e67) and `lane/b29` (fef6153b). The package owner reruns each module on `a2641ecd` before feature integration, including the expected B29 xfail. #682 and #683 postdate the captures.
+
+## Reading order
+
+1. [Requirements](01-requirements.md) assigns each existing contract ID to one capability and pairs it with a concrete test or an explicit evidence gap.
+2. [Analysis](02-analysis.md) follows a request through the package, runs the shared-store acceptance baseline, measures library reachability, and identifies where the documentation and implementation diverge.
+   The [package funding table](02-analysis.md#package-funding-decisions) gives the expected outcome, effort and activation decision for each package.
+3. [Design](03-design.md) records current state transitions, then gives each planned requirement a lane, a decision and named acceptance tests.
+4. [Plan](04-plan.md) orders those lanes, reserves shared files and identifies the decisions that need owner input.
+5. [Active lane contracts](05-contracts.md) contain the installed-binding observations, current control results, operator recovery protocol, capture fixtures and receipt bytes. The [conditional register](appendix-conditional.md) lists the evidence needed to open deferred work; the active lanes do not implement speculative schemas.
+
+## Relationship to canonical sources
+
+| Source | Authority and use |
+|---|---|
+| [Requirements registry](../../requirements.md) | Maintains regression pins for durable product behavior. Numbered owner IDs and topic-slug IDs retain their identity here. The catalog summarizes each row and points back to its complete conditions. |
+| [Documentation index](../../index.md) | Navigates user procedures, configuration, frozen contracts, catalogs and verification evidence. The [M1](../../m1_spec/06_GUIDES/TEST_SET/requirements.json), [M2](../../m2/requirements.m2.json) and [M3](../../m3/requirements.m3.json) requirement IDs are preserved individually, including library-only functionality. |
+| [NOW](../../../NOW.md) and [changelog](../../../CHANGELOG.md) | NOW is the operating handoff. The changelog identifies releases. Fragments and checked-in code establish what subsequently reached main. |
+| [Status register](../../STATUS.md) and local issue snapshot | Supply evidence of limitations and deferred use. An external harness request, draft or held measurement has no bearing on a locally implemented guarantee unless it changes the observed contract. |
+
+## Status and evidence
+
+| Status | Meaning at `a2641ecd` |
+|---|---|
+| implemented | The current implementation and a collected regression support the stated scope. For library APIs the scope ends at the API. |
+| partial | An identified case falls outside the current implementation or evidence. The source column names the exception. A listed test covers the implemented subset or exposes the boundary. |
+| missing | The named, sourced behavior has no implementation on the relevant surface and no positive regression pin. |
+| planned | The tranche funds the named phase B work. An in-flight or held label gives its scheduling constraint. |
+| in flight | A lane branch already contains characterization work for this package. Its owner verifies the capture on the integration base. |
+| parked | Funding is zero until the package’s stated trigger is met and the owner allocates a window. |
+| conditional | Only the specified evidence and approval can activate this design. The base package can ship independently. |
+
+`ASIS-` identifies additional requirements observed in code, tests or an open request. Original IDs sometimes describe different layers of the same operation (e.g. Core CAS and Bridge acknowledgement). Counts refer to distinct source contracts. Full paths and test function names are relative to the repository root. A resolving pin is evidence of regression coverage, not a test execution result. Collection, measurements and limitations are recorded in the [analysis](02-analysis.md).
