@@ -84,6 +84,7 @@ def _quota_parents(rows: list[dict[str, Any]]) -> dict[int, int]:
         window = windows[child]
         eligible = [name for name in by_name if name != child and profiles <= members[name]
                     and window <= windows[name] < UNKNOWN_WINDOW_SECONDS
+                    and {pool_family(child), pool_family(name)} != {"G", "3P"}
                     and (profiles < members[name] or window < windows[name])]
         minimal = [name for name in eligible if not any(members[other] < members[name] for other in eligible)]
         if not minimal:
