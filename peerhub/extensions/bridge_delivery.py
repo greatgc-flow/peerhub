@@ -21,7 +21,7 @@ from peerhub.extensions.bridge_ledger import CycleResult, arm_ask_reaper
 from peerhub.extensions.bridge_sessions import BridgeSessions
 from peerhub._reply_completeness import managed_reply, projected_reply_omission, unresolved_reply_lifecycle
 from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
-from peerhub.extensions.usage_normalization import validate_provider_usage
+from peerhub.extensions.usage_normalization import usage_candidate_from_receipt, validate_provider_usage
 
 
 class BridgeDelivery(BridgeSessions):
@@ -420,7 +420,9 @@ class BridgeDelivery(BridgeSessions):
                 else:
                     self._mark_lost(token, "tainted")
                 return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=detail)
-            self._resolve_invocation(token, did, "prespawn_failure", str(e), "prespawn_failure")
+            usage = (validate_provider_usage(e.provider_telemetry, runtime.runtime_kind)
+                     if runtime.runtime_kind in API_PEER_KINDS and e.provider_telemetry is not None else None)
+            self._resolve_invocation(token, did, "prespawn_failure", str(e), "prespawn_failure", usage=usage)
             if isinstance(e, ContextLostError):  # explicit pre-run loss: safe retry on a fresh generation (catch-up, not blind replay)
                 self._mark_lost(token, "context_lost")
             return CycleResult("failed_not_started", rec.record_id, did, NOT_STARTED, session_generation=gen, detail=detail)
@@ -453,6 +455,8 @@ class BridgeDelivery(BridgeSessions):
                 detail["resets_at"] = reset_time
             if term_conf is not None:
                 detail["termination_confirmed"] = term_conf
+            if runtime.runtime_kind in API_PEER_KINDS and "provider_telemetry" in refusal_payload:
+                detail["usage"] = validate_provider_usage(refusal_payload["provider_telemetry"], runtime.runtime_kind)
             self._note(token, did, "refusal_detected", STARTED, **detail)
             self._fire("bridge.after_refusal_evidence")
             return self._settle_refusal(token, rec, did, gen, detail)
@@ -487,7 +491,8 @@ class BridgeDelivery(BridgeSessions):
 
     def _settle_refusal(self, token: ClaimToken, rec: Record, did: str, gen: int,
                         detail: dict[str, Any]) -> CycleResult:
-        self._settle_without_response(token, rec, did, detail, "refused")
+        candidate = usage_candidate_from_receipt(detail["usage"]) if isinstance(detail.get("usage"), dict) else None
+        self._settle_without_response(token, rec, did, detail, "refused", candidate)
         return CycleResult("not_executed", rec.record_id, did, STARTED, session_generation=gen, detail=detail)
 
     @staticmethod

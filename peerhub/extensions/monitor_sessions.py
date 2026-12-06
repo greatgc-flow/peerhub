@@ -64,7 +64,7 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
         return value if isinstance(value, str) and SAFE_MODEL.fullmatch(value) else None
     from peerhub.extensions.adapters import SPECS
     from peerhub.extensions.session_receipts import AG_CONTEXT_SOURCE, CONTEXT_SOURCE, CONTEXT_TOKENS_MAX, context_estimate
-    from peerhub.extensions.usage_normalization import validate_provider_usage
+    from peerhub.extensions.usage_normalization import usage_candidate_from_receipt, validate_provider_usage
     stored_binding = detail.get("configured_binding")
     binding_matches = binding is None or (
         isinstance(stored_binding, dict) and all(cast(dict[str, Any], stored_binding).get(key) == binding.get(key)
@@ -73,10 +73,12 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
     public_usage: dict[str, Any] | None = None
     if binding_matches and isinstance(usage_raw, dict):
         usage = cast(dict[str, Any], usage_raw)
-        candidate = {key: usage.get(key) for key in ("schema_version", "scope", "source", "reported", "normalized", "coverage")}
+        candidate = usage_candidate_from_receipt(usage)
         checked = validate_provider_usage(candidate, provider)
         if checked == usage:
             public_usage = {key: usage.get(key) for key in ("schema_version", "scope", "attribution", "reported", "normalized", "coverage")}
+            if "factors" in usage:
+                public_usage["factors"] = usage["factors"]
     occupancy, window, pct = detail.get("last_input_tokens"), detail.get("context_window"), detail.get("context_pct")
     sample_at, window_at = detail.get("observed_at"), detail.get("window_reported_at")
     estimate = context_estimate(occupancy, window) if provider == "cc" and detail.get("source") == CONTEXT_SOURCE else None
