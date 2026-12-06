@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from peerhub._reply_completeness import reply_evidence
+from peerhub.cli import ask_receipts
 from peerhub.cli.app import build_parser
 from peerhub.cli.ask_receipts import emit_receipt
 from tests.communication.e2e.test_wait_job_views import PROMPT, RESPONSE, _seed_show, _show
@@ -123,6 +124,27 @@ def test_timed_out_receipt(monkeypatch, capsysbinary):
     row, = json.loads(_render(capsysbinary, result, 1))["rows"]
     assert row["evidence_ref"] == PROMPT and row["inspect"] is True
     assert row["timeout_event"]["termination_confirmed"] is None
+
+
+@pytest.mark.parametrize("field", ["timeout_event", "extra_detail"])
+def test_overflow_drops_extra_receipt_fields(monkeypatch, capsysbinary, field):
+    format_receipt = ask_receipts.format_receipt
+
+    def format_with_extra(results):
+        receipt = json.loads(format_receipt(results))
+        receipt["rows"][0][field] = {"kind": "é" * 1_000}
+        return json.dumps(receipt)
+
+    monkeypatch.setattr(ask_receipts, "format_receipt", format_with_extra)
+    result = _result(status="uncertain", certainty="STARTED", response=None,
+                     cause="timeout_total", next_action="resume_report_only")
+    receipt = _render(capsysbinary, result, 1)
+    assert len(receipt) <= 1_000
+    row, = json.loads(receipt)["rows"]
+    assert field not in row
+    assert (row["status"], row["reason"], row["evidence_ref"], row["next_action"], row["inspect"]) == (
+        "uncertain", "timeout_total", PROMPT, "resume_report_only", True,
+    )
 
 
 @pytest.mark.parametrize("scope", ["owner", "generation"])

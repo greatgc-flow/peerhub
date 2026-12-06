@@ -11,6 +11,10 @@ from peerhub.extensions.batch import format_receipt, receipt_scope
 from peerhub.extensions.runtime_contract import reply_verification
 
 _MAX_RECEIPT_BYTES = 1000
+_CORE_ROW_FIELDS = frozenset({
+    "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
+    "response_position", "reply_verification", "reason", "evidence_ref", "next_action",
+})
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _ACTIONS = ("copy_cc_rules", "check_quota", "resume_report_only", "fresh_stream_for_independent_work", "fetch")
@@ -74,7 +78,16 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
 
     if "reason" in row:
         row["reason"] = cause_code
-    return _encode(receipt)
+    data = _encode(receipt)
+    if len(data) <= _MAX_RECEIPT_BYTES:
+        return data
+
+    core_row = {key: value for key, value in row.items() if key in _CORE_ROW_FIELDS}
+    data = _encode({"batch_id": None, "rows": [core_row]})
+    if len(data) <= _MAX_RECEIPT_BYTES:
+        return data
+
+    return _encode({"batch_id": None, "rows": [{"status": "error", "inspect": True}]})
 
 
 def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int) -> int:
