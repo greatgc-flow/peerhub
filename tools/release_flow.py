@@ -912,8 +912,6 @@ class ReleaseFlow:
         return self._sharded
 
     def required_jobs(self) -> set[str]:
-        if not self.sharded():
-            return REQUIRED_JOBS
         return release_ci.required_jobs(self.candidate_topology().plan)
 
     def candidate_topology(self) -> release_ci.CandidateTopology:
@@ -1099,6 +1097,7 @@ class ReleaseFlow:
         return self.dispatched_candidate()
 
     def jobs(self, run_id: int, attempt: int, *, attempts: dict[str, int] | None = None) -> dict[str, str]:
+        required = self.required_jobs()
         latest: dict[str, str] = {}
         # A failed-only rerun keeps successful jobs from previous attempts.
         for number in range(attempt, 0, -1):
@@ -1116,7 +1115,7 @@ class ReleaseFlow:
                     latest.setdefault(name, conclusion)
                     if attempts is not None:
                         attempts.setdefault(name, int(job.get("run_attempt") or number))
-            if self.required_jobs() <= latest.keys():
+            if required <= latest.keys():
                 break
         return latest
 

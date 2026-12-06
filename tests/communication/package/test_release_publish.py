@@ -239,6 +239,15 @@ def _make_receipt(*, base: str, head: str, integration_base: str, diff_digest: s
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _report_receipt(*, head, run_id, reports, source=None):
+    base = "f" * 40
+    receipt = json.loads(_make_receipt(base=base, head=head, integration_base=base, diff_digest="1" * 64))
+    receipt["candidate"].update(run_id=run_id, reports=reports)
+    if source is not None:
+        receipt["candidate"]["tree_source"] = source
+    return receipt
+
+
 @pytest.mark.parametrize(("prepared_attempt", "attempt", "has_files", "download_ok", "result"), [
     pytest.param(1, 1, "true", False, "blocked", id="first-plan-download-fails"),
     pytest.param(1, 2, "true", True, "blocked", id="publish-only-retry"),
@@ -774,7 +783,7 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
     with pytest.raises(ValueError if route != "local" else release_flow.FlowError,
                        match=r"missing passing required release cases: .*\[xfail\]"):
         if route == "hosted":
-            release_ci.verify_ci_reports(ci_dir, head=head, receipt={"candidate": {"reports": reports, "run_id": run_id}},
+            release_ci.verify_ci_reports(ci_dir, head=head, receipt=_report_receipt(head=head, run_id=run_id, reports=reports),
                                          job_attempts=attempts,
                                          topology=release_ci.resolve_candidate_topology(candidate_root=REPO),
                                          required_cases=ci_platform.REQUIRED_RELEASE_CASES)
@@ -809,7 +818,12 @@ def test_hosted_candidate_requires_provenance_in_every_cell_and_suite(tmp_path, 
     plan = json.loads((REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8"))
     attempts = {cell["merge"]: attempt for attempt, cell in enumerate(plan["cells"], start=1)}
     reports = _write_matrix_reports(tmp_path, head=tested, run_id=run_id, attempts=attempts)
-    receipt = {"candidate": {"reports": reports, "run_id": run_id, "tree_source": {"tested": tested}}}
+    source = {
+        "tested": tested, "push_run_id": 99, "push_attempt": 1,
+        "artifacts": {name: number for number, name in enumerate(reports, start=1)},
+        "artifact_digests": dict.fromkeys(reports, "2" * 64),
+    }
+    receipt = _report_receipt(head=head, run_id=run_id, reports=reports, source=source)
     plan_path = tmp_path / release_ci.SHARD_PLAN_REL
     plan_path.parent.mkdir()
 
@@ -886,7 +900,7 @@ def test_hosted_rel005_uses_the_candidate_manifest(tmp_path, monkeypatch, capsys
     ci_dir = tmp_path / "ci-junit"
     digests = _write_matrix_reports(ci_dir, head=head, run_id=run_id, attempts=attempts, omit_case=omit_case)
     state = tmp_path / "state.json"
-    state.write_text(json.dumps(dict(receipt={"head": head, "candidate": {"reports": digests, "run_id": run_id}},
+    state.write_text(json.dumps(dict(receipt=_report_receipt(head=head, run_id=run_id, reports=digests),
                                      job_attempts=attempts)), encoding="utf-8")
     candidate_manifest = tmp_path / "candidate-cases.txt"
     candidate_manifest.write_bytes(ci_platform.REQUIRED_RELEASE_CASES.read_bytes())
@@ -896,10 +910,11 @@ def test_hosted_rel005_uses_the_candidate_manifest(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(ci_platform, "verify_required_cases",
                         lambda root, manifest=verifier_manifest: verify_required_cases(root, manifest))
     protected = {
-        f"{head}^{{commit}}:{release_ci.SHARD_PLAN_REL}": (REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8"),
-        f"{head}^{{commit}}:{release_ci.REQUIRED_CASES_REL}": candidate_manifest.read_text(encoding="utf-8"),
+        release_ci.SHARD_PLAN_REL: (REPO / release_ci.SHARD_PLAN_REL).read_bytes(),
+        release_ci.REQUIRED_CASES_REL: candidate_manifest.read_bytes(),
     }
-    monkeypatch.setattr(release_ci, "git_output", lambda *args: protected[args[-1]])
+    monkeypatch.setattr(release_ci, "_protected_candidate_digest",
+                        lambda root, sha, path: hashlib.sha256(protected[path]).hexdigest())
     monkeypatch.setattr("sys.argv", ["release_ci", "--verify-ci-reports", str(ci_dir), "--commit", head,
                                     "--candidate-state", str(state), "--shard-plan", str(REPO / release_ci.SHARD_PLAN_REL),
                                     "--required-cases", str(candidate_manifest)])

@@ -327,12 +327,11 @@ def resolve_candidate_topology(
                                          "Candidate report verification requires a bound shard plan.")
     try:
         raw = plan.read_bytes()
-        if protected is not None and plan != protected:
-            plan_sha256 = hashlib.sha256(protected.read_bytes()).hexdigest()
+        protected_raw = protected.read_bytes() if protected is not None and plan != protected else raw
     except FileNotFoundError as exc:
         raise CandidateVerificationError("candidate_topology_required",
                                          "Candidate report verification requires a bound shard plan.") from exc
-    if plan_sha256 is not None and hashlib.sha256(raw).hexdigest() != plan_sha256:
+    if raw != protected_raw or (plan_sha256 is not None and hashlib.sha256(raw).hexdigest() != plan_sha256):
         raise CandidateVerificationError("candidate_topology_mismatch", "Shard plan differs from the protected candidate plan.")
     try:
         data = json.loads(raw)
@@ -353,7 +352,9 @@ def resolve_candidate_topology(
 
 def _protected_candidate_digest(root: Path, head: str, path: str) -> str:
     try:
-        raw = git_output(root, *git_show_args(head, path)).encode("utf-8")
+        raw = subprocess.run(
+            ["git", *git_show_args(head, path)], cwd=root, check=True, capture_output=True, timeout=30,
+        ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise CandidateVerificationError("candidate_topology_required", f"Missing protected candidate input {path}.") from exc
     return hashlib.sha256(raw).hexdigest()
@@ -965,6 +966,8 @@ def select_receipt_candidate(
     draft_snapshot: DraftReleaseSnapshot | None = None,
 ) -> dict[str, Any]:
     """Select and verify the exact CI run named by the staged release receipt."""
+    if topology is None:
+        topology = _resolve_commit_topology(root, head, plan if plan is not None else root / SHARD_PLAN_REL)
     release = draft_snapshot.release if draft_snapshot is not None else fetch_release_by_id(repo, release_id)
     if release.get("target_commitish") != head:
         raise ValueError(f"Release {release_id} target_commitish {release.get('target_commitish')!r} != {head!r}")
@@ -1003,8 +1006,6 @@ def select_receipt_candidate(
     cand = cast(CandidateRef, receipt["candidate"])
     run_id = int(cand["run_id"])
     attempt = int(cand["attempt"])
-    if topology is None:
-        topology = _resolve_commit_topology(root, head, plan if plan is not None else root / SHARD_PLAN_REL)
     if source := receipt["candidate"].get("tree_source"):
         job_attempts = revalidate_tree_candidate(repo, head, source, run_id, attempt, root=root)
         return {"run_id": run_id, "attempt": attempt, "receipt": receipt, "job_attempts": job_attempts,
@@ -1066,10 +1067,15 @@ def verify_candidate_reports(
 
     if not is_commit_sha(tested) or type(run_id) is not int or run_id < 1:
         raise CandidateVerificationError("report_provenance_mismatch", "Invalid candidate tested SHA or run ID.")
+    names = {path.name for path in paths}
+    expected_names = {f"g2-rc-matrix-{cell}.xml" for cell in merge_cells}
+    if not merge_cells or len(paths) != len(merge_cells) or names != expected_names:
+        raise CandidateVerificationError("report_provenance_mismatch",
+                                         "Candidate reports must cover every protected cell exactly once.")
     if not required_cases.is_file():
         raise CandidateVerificationError("candidate_topology_required", "Missing protected required release cases.")
     mismatch = "Candidate CI report digests differ from staged receipt"
-    if expected_reports is not None and expected_reports.keys() != {path.name for path in paths}:
+    if expected_reports is not None and expected_reports.keys() != names:
         raise CandidateVerificationError("report_digest_mismatch", mismatch)
     digests: dict[str, str] = {}
     for path in paths:
@@ -1099,20 +1105,32 @@ def verify_ci_reports(
     ci_dir: Path,
     *,
     head: str,
-    receipt: dict[str, Any],
-    job_attempts: dict[str, int],
+    receipt: object,
+    job_attempts: object,
     required_cases: Path,
     topology: CandidateTopology,
 ) -> None:
     """Verify downloaded reports against the selected receipt and protected topology."""
-    candidate = receipt["candidate"]
-    expected_reports = candidate.get("reports")
-    if not isinstance(expected_reports, dict):
+    if not isinstance(receipt, dict) or receipt.get("head") != head:
+        raise CandidateVerificationError("report_provenance_mismatch", "Selected receipt must name the candidate SHA.")
+    raw_candidate = receipt.get("candidate")
+    if not isinstance(raw_candidate, dict):
+        raise CandidateVerificationError("report_provenance_mismatch", "Selected receipt must name a candidate.")
+    if not isinstance(raw_candidate.get("reports"), dict):
         raise CandidateVerificationError("report_digest_mismatch", "Selected receipt must bind candidate report digests.")
+    try:
+        candidate = decode_receipt(canonical_json(receipt))["candidate"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CandidateVerificationError("report_provenance_mismatch", f"Invalid selected receipt: {exc}") from exc
+    if not isinstance(job_attempts, dict) or any(
+        not isinstance(job, str) or type(attempt) is not int or attempt < 1 for job, attempt in job_attempts.items()
+    ):
+        raise CandidateVerificationError("report_provenance_mismatch", "Invalid selected candidate job attempts.")
+    source = candidate.get("tree_source")
     verify_candidate_reports(
-        matrix_junit_paths(ci_dir), tested=candidate.get("tree_source", {}).get("tested", head),
+        matrix_junit_paths(ci_dir), tested=source["tested"] if source is not None else head,
         run_id=candidate["run_id"], job_attempts=job_attempts, required_cases=required_cases,
-        merge_cells=topology.merge_cells, expected_reports=expected_reports,
+        merge_cells=topology.merge_cells, expected_reports=candidate["reports"],
     )
 
 
@@ -1309,14 +1327,17 @@ def main() -> None:
             if hashlib.sha256(args.required_cases.read_bytes()).hexdigest() != cases_sha256:
                 raise CandidateVerificationError("candidate_topology_mismatch",
                                                  "Required release cases differ from the protected candidate manifest.")
-            state = json.loads(args.candidate_state.read_text(encoding="utf-8"))
-            if state["receipt"].get("head") != args.commit:
-                raise CandidateVerificationError("report_provenance_mismatch", "Selected receipt names a different candidate SHA.")
+            try:
+                state = json.loads(args.candidate_state.read_bytes())
+            except ValueError as exc:
+                raise CandidateVerificationError("report_provenance_mismatch", "Invalid candidate state JSON.") from exc
+            if not isinstance(state, dict):
+                raise CandidateVerificationError("report_provenance_mismatch", "Candidate state must be a JSON object.")
             verify_ci_reports(
                 args.verify_ci_reports,
                 head=args.commit,
-                receipt=state["receipt"],
-                job_attempts=state["job_attempts"],
+                receipt=state.get("receipt"),
+                job_attempts=state.get("job_attempts"),
                 required_cases=args.required_cases,
                 topology=topology,
             )

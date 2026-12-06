@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from tests.communication.package.test_release_publish import _write_matrix_reports
+from tests.communication.package.test_release_publish import _report_receipt, _write_matrix_reports
 from tools import ci_platform, release_ci, release_flow
 from tools.release_receipt import TreeSource
 
@@ -39,10 +39,10 @@ def candidate(monkeypatch):
         version_file.parent.mkdir()
         version_file.write_text(f'__version__ = "{VERSION}"\n', encoding="utf-8")
         protected = {
-            f"{HEAD}^{{commit}}:{path.relative_to(root).as_posix()}": path.read_text(encoding="utf-8")
+            (HEAD, path.relative_to(root).as_posix()): release_flow.sha256(path.read_bytes())
             for path in (plan_path, manifest)
         }
-        monkeypatch.setattr(release_ci, "git_output", lambda *args: protected[args[-1]])
+        monkeypatch.setattr(release_ci, "_protected_candidate_digest", lambda root, sha, path: protected[sha, path])
         plan = json.loads(plan_path.read_bytes())
         attempts = {cell["merge"]: number for number, cell in enumerate(plan["cells"], start=1)}
         yield root, manifest, attempts
@@ -50,11 +50,8 @@ def candidate(monkeypatch):
 
 def _direct(monkeypatch, root, manifest, attempts, reports, *, topology=(), source=None):
     state = root / "selected.json"
-    candidate = {"reports": reports, "run_id": RUN}
-    if source is not None:
-        candidate["tree_source"] = source
     state.write_text(json.dumps({
-        "receipt": {"head": HEAD, "candidate": candidate},
+        "receipt": _report_receipt(head=HEAD, run_id=RUN, reports=reports, source=source),
         "job_attempts": attempts,
     }), encoding="utf-8")
     monkeypatch.setattr("sys.argv", [
@@ -138,18 +135,18 @@ def test_reuse_second_suite(candidate, monkeypatch, capsys, route):
 
     source: TreeSource = {"tested": TESTED, "push_run_id": 99, "push_attempt": 1,
                           "artifacts": {}, "artifact_digests": {}}
+    archives = {}
+    for artifact_id, path in enumerate(paths, start=1):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr(path.name, path.read_bytes())
+        archives[artifact_id] = buffer.getvalue()
+        source["artifacts"][path.name] = artifact_id
+        source["artifact_digests"][path.name] = release_flow.sha256(archives[artifact_id])
     if route == "direct":
         assert _direct(monkeypatch, root, manifest, attempts, reports,
                        topology=("--candidate-root", str(root)), source=source) == 1
     else:
-        archives = {}
-        for artifact_id, path in enumerate(paths, start=1):
-            buffer = io.BytesIO()
-            with ZipFile(buffer, "w") as archive:
-                archive.writestr(path.name, path.read_bytes())
-            archives[artifact_id] = buffer.getvalue()
-            source["artifacts"][path.name] = artifact_id
-            source["artifact_digests"][path.name] = release_flow.sha256(archives[artifact_id])
         assert _local(monkeypatch, root, attempts, source=source, archives=archives, reports=reports) == (1, 0)
     assert "report_provenance_mismatch" in (error := capsys.readouterr().err)
     assert "shard.run_id '43' != '42'" in error
@@ -214,3 +211,107 @@ def test_bound_all_cells(candidate, monkeypatch, capsys, route):
     else:
         assert _local(monkeypatch, root, attempts) == (0, 1)
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("defect", ["no-cells", "no-reports", "partial", "duplicate", "wrong-filename"])
+def test_report_set_must_match_topology(candidate, defect):
+    root, manifest, attempts = candidate
+    ci_dir = root / "reports"
+    _write_matrix_reports(ci_dir, head=HEAD, run_id=RUN, attempts=attempts)
+    topology = release_ci.resolve_candidate_topology(candidate_root=root)
+    paths = release_ci.matrix_junit_paths(ci_dir)
+    merge_cells = topology.merge_cells
+    if defect == "no-cells":
+        merge_cells, paths = {}, []
+    elif defect == "no-reports":
+        paths = []
+    elif defect == "partial":
+        paths = paths[:1]
+    elif defect == "duplicate":
+        paths = paths[:1] * 2
+    else:
+        paths[0] = paths[0].rename(paths[0].with_suffix(".junit"))
+    with pytest.raises(release_ci.CandidateVerificationError, match="report_provenance_mismatch"):
+        release_ci.verify_candidate_reports(
+            paths, tested=HEAD, run_id=RUN, job_attempts=attempts, required_cases=manifest,
+            merge_cells=merge_cells,
+        )
+
+
+def test_required_jobs_reject_missing_topology(candidate):
+    root, _, _ = candidate
+    (root / release_ci.SHARD_PLAN_REL).unlink()
+    flow = release_flow.ReleaseFlow(VERSION, root, release_flow.run, lambda _: None)
+    with pytest.raises(release_flow.FlowError, match="candidate_topology_required"):
+        flow.required_jobs()
+
+
+@pytest.mark.parametrize("defect", ["null-state", "missing-receipt", "wrong-head", "null-tree", "empty-tree", "bad-jobs"])
+def test_malformed_selection_is_rejected(candidate, monkeypatch, capsys, defect):
+    root, manifest, attempts = candidate
+    digests = _write_matrix_reports(root / "reports", head=HEAD, run_id=RUN, attempts=attempts)
+    state = {"receipt": _report_receipt(head=HEAD, run_id=RUN, reports=digests),
+             "job_attempts": attempts}
+    receipt = state["receipt"]
+    if defect == "null-state":
+        state = None
+    elif defect == "missing-receipt":
+        del state["receipt"]
+    elif defect == "wrong-head":
+        receipt["head"] = TESTED
+        topology = release_ci.resolve_candidate_topology(candidate_root=root)
+        with pytest.raises(release_ci.CandidateVerificationError, match="report_provenance_mismatch"):
+            release_ci.verify_ci_reports(root / "reports", head=HEAD, receipt=receipt, job_attempts=attempts,
+                                         required_cases=manifest, topology=topology)
+    elif defect == "bad-jobs":
+        state["job_attempts"] = None
+    else:
+        receipt["candidate"]["tree_source"] = None if defect == "null-tree" else {}
+    state_path = root / "selected.json"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", [
+        "release_ci", "--verify-ci-reports", str(root / "reports"), "--commit", HEAD,
+        "--candidate-state", str(state_path), "--required-cases", str(manifest), "--candidate-root", str(root),
+    ])
+    with pytest.raises(SystemExit, match="^1$"):
+        release_ci.main()
+    assert "report_provenance_mismatch" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("wrong_binding", ["checkout", "expected"])
+def test_topology_checks_both_digests(candidate, wrong_binding):
+    root, _, _ = candidate
+    protected = root / release_ci.SHARD_PLAN_REL
+    explicit = root / "explicit.json"
+    explicit.write_bytes(protected.read_bytes())
+    if wrong_binding == "checkout":
+        protected.write_bytes(protected.read_bytes() + b"\n")
+    expected = "0" * 64 if wrong_binding == "expected" else release_flow.sha256(explicit.read_bytes())
+    with pytest.raises(release_ci.CandidateVerificationError, match="candidate_topology_mismatch"):
+        release_ci.resolve_candidate_topology(candidate_root=root, plan=explicit, plan_sha256=expected)
+
+
+def test_protected_digest_hashes_raw_git_bytes(monkeypatch):
+    raw = b"first\r\nsecond\r\n"
+
+    def git_show(cmd, **kwargs):
+        assert cmd == ["git", *release_ci.git_show_args(HEAD, release_ci.SHARD_PLAN_REL)]
+        stdout = raw.decode("utf-8").replace("\r\n", "\n") if "encoding" in kwargs else raw
+        return subprocess.CompletedProcess(cmd, 0, stdout)
+
+    monkeypatch.setattr(subprocess, "run", git_show)
+    assert release_ci._protected_candidate_digest(Path.cwd(), HEAD, release_ci.SHARD_PLAN_REL) == release_flow.sha256(raw)
+
+
+def test_receipt_selection_rejects_topology_before_reading_release(candidate, monkeypatch):
+    root, _, _ = candidate
+    plan = root / release_ci.SHARD_PLAN_REL
+    alternate = root / "alternate.json"
+    alternate.write_bytes(plan.read_bytes() + b"\n")
+
+    def fetch_release(*args):
+        pytest.fail("read the release before verifying the topology")
+
+    monkeypatch.setattr(release_ci, "fetch_release_by_id", fetch_release)
+    with pytest.raises(release_ci.CandidateVerificationError, match="candidate_topology_mismatch"):
+        release_ci.select_receipt_candidate(repo="owner/repo", release_id=42, head=HEAD, root=root, plan=alternate)
