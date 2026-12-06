@@ -1,1 +1,0 @@
-- Record the tested merge parent in the PR tree receipt, so a reopened PR whose event base is stale still passes `ci-pass`.

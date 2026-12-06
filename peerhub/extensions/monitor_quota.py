@@ -173,7 +173,6 @@ def _superseded(item: dict[str, Any], newest_success_us: int) -> bool:
             and newest_success_us > int(item["effective_at_us"]))
 
 
-_ACCOUNT_TRI = {"reported", "n/a", "UNKNOWN"}
 _ACCOUNT_ORDER = {"cc": 0, "cx": 1, "ag": 2}  # builtin peers first in the documented order, then the rest by id
 
 

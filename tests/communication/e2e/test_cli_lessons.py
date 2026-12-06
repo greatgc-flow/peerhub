@@ -153,7 +153,7 @@ def test_review_recipe_links_the_pr_gates_and_runs_snapshot_check():
     (lesson,) = lesson_by_id("review-recipe")
     fix = lesson["fix"]
     assert "CONTRIBUTING.md#releasing" in fix
-    release = Path("CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Releasing\n", 1)[1].split("\n## ", 1)[0]
+    release = Path("docs/release-workflow.md").read_text(encoding="utf-8").split("\n## ", 1)[0]
     (command,) = re.findall(r"`(python -m tools\.cli_snapshot [^`]+)`", fix)
     assert f"`{command}`" in release
     assert cli_snapshot.main(command.split()[3:]) == 0

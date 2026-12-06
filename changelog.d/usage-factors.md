@@ -1,1 +1,0 @@
-- Preserve provider token partitions, exact zeros, and validated HTTP rate evidence alongside legacy usage counters (#657).
