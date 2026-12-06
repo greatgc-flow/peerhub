@@ -19,7 +19,7 @@ from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionE
 from peerhub.core.read_only_probe import probe_table_roots
 from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions.billing_port import billing_consumer
-from peerhub.extensions.delivery_reads import running_delivery_rows
+from peerhub.extensions.delivery_reads import running_delivery_rows, running_progress_evidence
 from peerhub.extensions.quota_restarts import read_early_restarts
 from peerhub.extensions.observation_model import (
     INCONCLUSIVE_QUOTA_STATES,
@@ -449,7 +449,7 @@ class ReadonlyDiag:
                 conn.close()
 
     def running(self, *, read_at: float, limit: int | None, workspace_generation: str | None = None,
-                peer: str | None = None) -> dict[str, Any]:
+                peer: str | None = None, include_progress: bool = False) -> dict[str, Any]:
         """Lease-active, unacknowledged deliveries from one read-only snapshot; None reads all rows.
 
         A lease is not proof of a live process. Read the newest session_call/STARTED and caller evidence per delivery.
@@ -462,7 +462,10 @@ class ReadonlyDiag:
             conn = self._open()
             rows = [dict(row) for row in running_delivery_rows(
                 conn, read_at=read_at, limit=limit, workspace_generation=workspace_generation, peer=peer)]
-            return dict(out, rows=rows[:limit], truncated=limit is not None and len(rows) > limit)
+            shown = rows[:limit]
+            if include_progress:
+                running_progress_evidence(conn, shown)
+            return dict(out, rows=shown, truncated=limit is not None and len(rows) > limit)
         except SchemaVersionError as exc:
             return dict(out, status="SCHEMA_VERSION", error=f"{type(exc).__name__}: {exc}")
         except (sqlite3.Error, OSError, DiagReadOnlyError, ValueError) as exc:
