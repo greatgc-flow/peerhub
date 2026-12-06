@@ -1,12 +1,12 @@
 """Default tests are hermetic; live provider access requires an explicit marker."""
 import itertools
 import os
-import shutil
+import re
 import stat
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Mapping, cast
+from typing import Mapping
 from uuid import uuid4
 
 import pytest
@@ -18,6 +18,12 @@ from peerhub.extensions.adapters.registry import SPECS
 
 _CHECKOUT = Path(__file__).resolve().parents[1]
 _SCRATCH_ENV = "PEERHUB_TEST_SCRATCH"
+
+
+def _is_reparse(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def _test_scratch_parent(env: Mapping[str, str]) -> tuple[Path | None, str | None]:
@@ -35,7 +41,7 @@ def _test_scratch_parent(env: Mapping[str, str]) -> tuple[Path | None, str | Non
         # Inspect the original components before resolve() can hide a junction or symlink.
         for component in (*reversed(parent.parents), parent):
             info = component.lstat()
-            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            if _is_reparse(info):
                 return None, "scratch_reparse"
             if not stat.S_ISDIR(info.st_mode):
                 return None, "scratch_invalid"
@@ -49,39 +55,67 @@ def _test_scratch_parent(env: Mapping[str, str]) -> tuple[Path | None, str | Non
     return parent, None
 
 
-def _make_scratch_child(parent: Path, request: pytest.FixtureRequest) -> Path:
-    child = parent / f"peerhub-test-{uuid4().hex}"
-    # The grant comes from the caller. A plain mkdir inherits the parent's ACL.
-    os.mkdir(child)
-    request.addfinalizer(lambda: shutil.rmtree(child))
+def _remove_scratch_child(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if _is_reparse(info):
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_DIRECTORY:
+            path.rmdir()
+        else:
+            path.unlink()
+        return
+    if stat.S_ISDIR(info.st_mode):
+        for entry in path.iterdir():
+            _remove_scratch_child(entry)
+        path.rmdir()
+    else:
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+            path.chmod(info.st_mode | stat.S_IWRITE)
+        path.unlink()
+
+
+def _make_scratch_child(
+    parent: Path, request: pytest.FixtureRequest, name: str = "test", *, create: bool = True,
+) -> Path:
+    child = parent / f"peerhub-{name}-{uuid4().hex}"
+    if create:
+        # A plain mkdir inherits the granted parent's ACL.
+        os.mkdir(child)
+    else:
+        # Config-home tests expect an absent path until they write to it.
+        try:
+            child.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(child)
+    request.addfinalizer(lambda: _remove_scratch_child(child))
     return child
 
 
 @pytest.fixture
-def _scratch_test_path(request: pytest.FixtureRequest) -> Path | None:
+def _scratch_parent(request: pytest.FixtureRequest) -> Path | None:
     if request.node.get_closest_marker("native_tmp_path") is not None:
         return None
     parent, _ = _test_scratch_parent(os.environ)
-    return None if parent is None else _make_scratch_child(parent, request)
-
-
-def _test_tmp_path(request: pytest.FixtureRequest, scratch: Path | None) -> Path:
-    if scratch is not None:
-        return scratch
-    return cast(Path, request.getfixturevalue("tmp_path"))
+    return parent
 
 
 @pytest.fixture
-def tmp_path(request: pytest.FixtureRequest, _scratch_test_path: Path | None) -> Path:
-    return _test_tmp_path(request, _scratch_test_path)
+def tmp_path(request: pytest.FixtureRequest, _scratch_parent: Path | None) -> Path:
+    if _scratch_parent is not None:
+        return _make_scratch_child(_scratch_parent, request)
+    factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
+    name = re.sub(r"\W", "_", request.node.name)[:30]
+    return factory.mktemp(name)
 
 
 def _make_fixture_temp_dir(request: pytest.FixtureRequest, name: str) -> Path:
-    scratch: Path | None = request.getfixturevalue("_scratch_test_path")
-    if scratch is not None:
-        child = scratch / name
-        os.mkdir(child)
-        return child
+    parent: Path | None = request.getfixturevalue("_scratch_parent")
+    if parent is not None:
+        return _make_scratch_child(parent, request, name)
     factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
     return factory.mktemp(name)
 
@@ -164,9 +198,9 @@ def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     )
     if real_home and any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
         return
-    scratch = request.getfixturevalue("_scratch_test_path") if "tmp_path" in request.fixturenames else None
-    if scratch is not None:
-        home = scratch / "config-home"
+    parent: Path | None = request.getfixturevalue("_scratch_parent") if "tmp_path" in request.fixturenames else None
+    if parent is not None:
+        home = _make_scratch_child(parent, request, "config-home", create=False)
     elif any(name in request.fixturenames for name in ("tmp_path", "tmp_path_factory", "tmpdir_factory")):
         factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
         home = factory.getbasetemp() / f"config-home-{next(_CONFIG_HOMES)}"
