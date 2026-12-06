@@ -599,3 +599,18 @@ def test_merge_accepts_shards_from_their_effective_attempts(tmp_path: Path):
             cell="windows-latest-py3.14",
             effective_attempts={"shard-1.xml": "2", "shard-2.xml": "2"},
         )
+
+
+@pytest.mark.parametrize("env, raw, match", [
+    ({"PEERHUB_SHARD_INDEX": "x"}, '{"schema_version": 1, "shard_count": 2}', "PEERHUB_SHARD_INDEX must be an integer"),
+    ({"PEERHUB_SHARD_INDEX": "1", "PEERHUB_SHARD_COUNT": "two"}, '{"schema_version": 1, "shard_count": 2}',
+     "PEERHUB_SHARD_COUNT must be an integer"),
+    ({"PEERHUB_SHARD_INDEX": "1"}, "{not json", r"plan\.json: invalid JSON"),
+])
+def test_shard_plugin_reports_bad_env_and_plan_json_as_usage_errors(monkeypatch, request, env, raw, match):
+    """#660: malformed shard env values and plan JSON name the culprit instead of raising raw errors."""
+    for key, value in {"PEERHUB_SHARD_PLAN": "plan.json", **env}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: raw)
+    with pytest.raises(pytest.UsageError, match=match):
+        ci_shard_plugin.pytest_collection_modifyitems(request.session, [])

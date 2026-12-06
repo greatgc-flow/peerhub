@@ -9,6 +9,13 @@ import pytest
 from tools.ci_platform import load_shard_plan, pack_shards
 
 
+def _shard_int(name: str, raw: str) -> int:
+    try:
+        return int(raw)
+    except ValueError:
+        raise pytest.UsageError(f"{name} must be an integer, got {raw!r}") from None
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
     index_raw = os.environ.get("PEERHUB_SHARD_INDEX")
@@ -23,9 +30,9 @@ def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.It
         raise pytest.UsageError(f"Invalid shard plan: {exc}") from exc
     shard_count = plan_data["shard_count"]
     count_raw = os.environ.get("PEERHUB_SHARD_COUNT")
-    if count_raw and int(count_raw) != shard_count:
+    if count_raw and _shard_int("PEERHUB_SHARD_COUNT", count_raw) != shard_count:
         raise pytest.UsageError(f"PEERHUB_SHARD_COUNT {count_raw} != plan shard_count {shard_count}")
-    shard_index = int(index_raw)
+    shard_index = _shard_int("PEERHUB_SHARD_INDEX", index_raw)
     if not 1 <= shard_index <= shard_count:
         raise pytest.UsageError(f"PEERHUB_SHARD_INDEX {shard_index} out of range 1..{shard_count}")
 
