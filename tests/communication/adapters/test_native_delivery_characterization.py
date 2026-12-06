@@ -1,0 +1,128 @@
+"""B24 batch 0: native delivery tape. Frozen observations of CliRuntimeTarget.deliver (cc/cx/ag) before extraction."""
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters.process import ProcessResult, SpawnFailure
+from peerhub.extensions.adapters.registry import SPECS
+from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, reply_evidence
+
+pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
+
+CC = '{"type":"result","subtype":"success","is_error":false,"result":"OK","session_id":"s1"}\n'
+CX = ('{"type":"thread.started","thread_id":"s1"}\n'
+      '{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\n'
+      '{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":150,"output_tokens":10}}\n')
+AG = '{"response":"OK","conversation_id":"s1","usage":{"input_tokens":200,"cache_read_tokens":150,"output_tokens":10}}'
+USAGE = {"input_tokens": 200, "cached_input_tokens": 150, "output_tokens": 10}
+
+
+class Tape:
+    """BoundedProcess double (start/feed/wait): records ordered calls, feeds fixed chunks, returns a typed ProcessResult."""
+
+    def __init__(self, stdout: bytes, chunks: list[bytes] | None = None, **result: object) -> None:
+        self.stdout, self.chunks, self.result, self.calls, self.launches = stdout, chunks, result, [], []
+
+    def __call__(self, argv, **kw):
+        self.launches.append((list(argv), kw["stdin"]))
+        self.calls.append("construct")
+        feed = kw["on_stdout"]
+
+        def start(*, suspended=False):
+            self.calls.append("start")
+
+        def wait(**_):
+            self.calls.append("wait")
+            for chunk in self.chunks if self.chunks is not None else [self.stdout]:
+                self.calls.append(f"feed:{len(chunk)}")
+                if feed is not None:
+                    feed(chunk)
+            stdin = kw["stdin"]
+            fields = dict(stdin_state="none" if stdin is None else "complete", stdin_bytes_written=len(stdin or b""))
+            return ProcessResult(**{"pid": 123, "returncode": 0, "stdout": self.stdout, "stderr": b"", "timed_out": False,
+                                    "output_exceeded": False, "duration_s": 0.1, **fields, **self.result})
+
+        return SimpleNamespace(pid=123, start=start, cancel_launch=lambda: self.calls.append("cancel_launch"), wait=wait,
+                               abort=lambda: self.calls.append("abort"))
+
+
+def deliver(kind, tape, monkeypatch):
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", tape)
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
+    return adapter.deliver("session", SimpleNamespace(body="question"), [])
+
+
+def run(kind, tape, monkeypatch):
+    return list(deliver(kind, tape, monkeypatch))
+
+
+@pytest.mark.parametrize("kind,sample,usage", [("cc", CC, None), ("cx", CX, USAGE), ("ag", AG, USAGE)])
+def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
+    tape = Tape(sample.encode())
+    events = run(kind, tape, monkeypatch)
+    assert [e[0] for e in events] == ["started", "terminal"]
+    assert events[0][1].startswith(f"{kind}:123:")
+    payload = events[1][1]
+    assert payload.pop("provider_telemetry")["schema_version"] == 1
+    sources = {"cc": "cc.result.session_id", "cx": "cx.thread.started", "ag": "ag.conversation_id"}
+    assert payload == {"response": "OK", **reply_evidence(terminal=True, answer_loss=False), **({"usage": usage} if usage else {}),
+                       "vendor_session": {"id": "s1", "source": sources[kind]}}
+    argv, stdin = tape.launches[0]
+    own = SPECS[kind].argv(None, None, "question", kind == "ag")
+    assert argv[0] == "fake.exe" and all(a in argv for a in own)  # launch options may add flags per provider
+    assert stdin == (None if kind == "ag" else b"question")
+    assert tape.calls == ["construct", "start", "wait", f"feed:{len(sample)}", "cancel_launch"]
+
+
+def test_terminal_before_eof(monkeypatch):
+    """Terminal event seen but the pipe never closed: no terminal payload is yielded; the drain failure is raised."""
+    events = []
+    with pytest.raises(RuntimeTargetError, match="output drain timed out; outcome indeterminate"):
+        for event in deliver("cx", Tape(CX.encode(), stdout_eof=False), monkeypatch):
+            events.append(event[0])
+    assert events == ["started"]
+
+
+@pytest.mark.parametrize("kind,template", [("cc", CC), ("cx", CX)])
+def test_utf8_split(kind, template, monkeypatch):
+    raw = template.replace("OK", "é").encode()
+    cut = raw.index("é".encode()) + 1  # inside the two-byte sequence
+    payload = run(kind, Tape(raw, [raw[:cut], raw[cut:]]), monkeypatch)[-1][1]
+    assert payload["response"] == "é"
+    assert payload["reply_complete"] is True
+
+
+@pytest.mark.parametrize("kind,sample", [("cc", CC), ("cx", CX)])
+def test_chunk_invariance(kind, sample, monkeypatch):
+    raw = sample.encode()
+    whole = run(kind, Tape(raw), monkeypatch)[-1][1]
+    pieces = run(kind, Tape(raw, [raw[i:i + 7] for i in range(0, len(raw), 7)]), monkeypatch)[-1][1]
+    assert whole == pieces
+
+
+def test_transport_error(monkeypatch):
+    starts = []
+
+    def refuse(argv, **kw):
+        def start(*, suspended=False):
+            starts.append(argv)
+            raise SpawnFailure("refused")
+        return SimpleNamespace(pid=0, start=start, cancel_launch=lambda: None)
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", refuse)
+    adapter = CliRuntimeTarget("cx", Path(__file__).parent, command=["fake.exe"])
+    with pytest.raises(PrespawnError, match="cannot spawn"):  # PrespawnError is the NOT_STARTED class
+        list(adapter.deliver("session", SimpleNamespace(body="question"), []))
+    assert len(starts) == 1
+    assert not adapter._active
+
+
+def test_nonzero_exit_timeout_and_parser_failure(monkeypatch):
+    with pytest.raises(RuntimeTargetError, match="cx exited 3"):
+        run("cx", Tape(b"", returncode=3), monkeypatch)
+    ev = run("cx", Tape(b"", timed_out=True, returncode=None, termination_confirmed=True), monkeypatch)
+    assert ev[-1][0] == "timeout" and ev[-1][3]["kind"] == "total"
+    with pytest.raises(RuntimeTargetError, match="parser failed"):
+        run("cx", Tape(CX.encode(), parser_failed=True), monkeypatch)
