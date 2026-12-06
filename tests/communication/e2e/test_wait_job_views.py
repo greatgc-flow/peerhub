@@ -47,7 +47,8 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
     assert not db.exists()
 
 
-def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True):
+def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
+               stream="s", reply="complete answer"):
     db = Path(__file__)
     monkeypatch.setenv("PEERHUB_OWNER", "fixture-reader")
     trace = []
@@ -62,22 +63,22 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         proof = reply_evidence(terminal=True, answer_loss=not verified)
         for record_id, author, position, kind, body, parent, metadata in (
             (PROMPT, "user", 1, "prompt", "private prompt", None, {"workspace_generation": generation}),
-            (RESPONSE, "cx", 2, "response", "complete answer", PROMPT, dict(proof, delivery_id="d", execution_id="e")),
+            (RESPONSE, "cx", 2, "response", reply, PROMPT, dict(proof, delivery_id="d", execution_id="e")),
             ("rec-000000000003", "cx", 3, "response", "unlinked answer", PROMPT, {}),
         ):
             conn.execute(
                 "INSERT INTO records(record_id,stream_id,author_peer_id,position,kind,body_json,reply_to,"
-                "metadata_json,idempotency_key,payload_digest,created_at,appended_at) VALUES (?,'s',?,?,?,?,?,?,?,'','','')",
-                (record_id, author, position, kind, json.dumps(body), parent, json.dumps(metadata), record_id),
+                "metadata_json,idempotency_key,payload_digest,created_at,appended_at) VALUES (?,?,?,?,?,?,?,?,?,'','','')",
+                (record_id, stream, author, position, kind, json.dumps(body), parent, json.dumps(metadata), record_id),
             )
         conn.execute(
             "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
             "attempt,certainty,claim_generation,execution_id,result_json,response_record_id,acked) "
-            "VALUES ('d',1,'s','cx',?,1,1,'TERMINAL',1,'e',?,?,1)",
-            (PROMPT, json.dumps(dict(proof, response="complete answer")), RESPONSE),
+            "VALUES ('d',1,?,'cx',?,1,1,'TERMINAL',1,'e',?,?,1)",
+            (stream, PROMPT, json.dumps(dict(proof, response=reply)), RESPONSE),
         )
-        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d','s','cx','caller',?)",
-                     (json.dumps(dict(v=1, owner=owner)),))
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
+                     (stream, json.dumps(dict(v=1, owner=owner))))
         conn.commit()
         conn.execute("PRAGMA query_only=ON")
         conn.set_trace_callback(trace.append)
@@ -116,6 +117,15 @@ def test_show_requires_reply_proof(monkeypatch, capsys):
     db, _ = _seed_show(monkeypatch, verified=False)
     assert _show(db) == 1
     assert json.loads(capsys.readouterr().out)["records_returned"] == 0
+
+
+def test_show_full_recovers_reply_locator(monkeypatch, capsys):
+    monkeypatch.setattr("peerhub.extensions.caller.host_id", lambda: "fixture-host")
+    stream = "x" * 1024
+    db, _ = _seed_show(monkeypatch, stream=stream)
+    assert _show(db) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert (output["stream"], output["response_record_id"], output["response_position"]) == (stream, RESPONSE, 2)
 
 
 def test_show_generation_changes_during_read(monkeypatch, capsys):

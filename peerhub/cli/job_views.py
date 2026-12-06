@@ -34,7 +34,7 @@ def _verified_response(conn: sqlite3.Connection, record_id: str, generation: str
                     "AND name IN ('records','bridge_deliveries','bridge_evidence')").fetchone()[0] != 3:
         return None
     return conn.execute(
-        "SELECT r.record_id, r.body_json, " + invocation_process_fields("d.delivery_id")
+        "SELECT r.record_id, r.body_json, r.stream_id, r.position, " + invocation_process_fields("d.delivery_id")
         + "FROM records p JOIN bridge_deliveries d ON d.record_id=p.record_id AND d.stream_id=p.stream_id "
         "JOIN records r ON r.record_id=d.response_record_id "
         + invocation_marker_join("d.delivery_id")
@@ -86,5 +86,6 @@ def run_show(args: argparse.Namespace) -> int:
     if row is None or caller_relation(reader, caller_facts(row["caller_detail"]) or {})[0] != MINE:
         return _unavailable("unknown_id")
     print(json.dumps({"requested_record_id": args.record_id, "response_record_id": row["record_id"],
-                      "response": json.loads(row["body_json"])}))
+                      "response": json.loads(row["body_json"]), "stream": row["stream_id"],
+                      "response_position": row["position"]}))
     return 0

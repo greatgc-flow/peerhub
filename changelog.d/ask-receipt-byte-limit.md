@@ -1,0 +1,1 @@
+- Keep `ask --receipt-only` within 1,000 bytes by omitting oversized optional receipt details when needed.

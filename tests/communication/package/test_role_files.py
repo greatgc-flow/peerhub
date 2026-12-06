@@ -44,8 +44,8 @@ def test_collaboration_doc_has_routing_brief_sync_handoff_and_tiers() -> None:
     for needle in ("## Route by task class", "**Brief card**", "## Sync before work", "SCOPE: NONE | WRITE:",
                    "**Handoff**", "| T0 |", "| T1 |", "| T2 |", "| T3 |", "--expect-paths", "mark if unusable:"):
         assert needle in doc, needle
-    assert "Each verdict is at most 1.5 KB" in doc
-    assert "Writable peers put it in a separate\n`VERDICT.md` file." in doc
+    assert "Review verdicts are at most 1.5 KB" in doc
+    assert "Writable peers put their hand-back or verdict in a separate\n`VERDICT.md` file." in doc
     assert "A read-only peer's reply is its verdict." in doc
 
 
