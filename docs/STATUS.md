@@ -8,6 +8,48 @@
 
 The [issue resolution note](history/design/issue-resolution-2026-10-18.md) records deferred top-level `peerhub readiness` (#145), lazy imports, the queue/provider timing split, and arbitrary-model monitor/readiness integration (#194). Reopen deferred [review trade-offs](history/design/audit-0.26.0-regressions.md) (#424) when a trigger or user report appears.
 
+### M2/M3 library feature freeze
+
+New feature work is frozen in the 26 modules below. They are outside the
+transitive import closure of `ask`, `batch`, `diag`, and `monitor_read_model`,
+including deferred imports. The five reached M2 modules stay active
+(`accounts`, `batch`, `billing`, `billing_secret`, and `chain_storage`).
+
+Existing consumers, public imports, compatibility, stored formats, tests,
+and release checks remain supported. Reopen a frozen module only to address
+a named consumer's failing acceptance case, fulfill a compatibility
+obligation, or fix a security or correctness defect. Speculative features
+and module deletion have no release slot.
+
+<!-- frozen-modules:start -->
+- `a2a`
+- `a2a_http`
+- `a2a_journal`
+- `approval`
+- `artifact`
+- `authoritative`
+- `backup`
+- `boundary`
+- `eval`
+- `host`
+- `manifest`
+- `mcp`
+- `memory`
+- `orchestration`
+- `orchestration_deadline`
+- `orchestration_journal`
+- `orchestration_model`
+- `routing`
+- `runtime_port`
+- `search`
+- `skill_models`
+- `skill_projection`
+- `skill_source`
+- `skills`
+- `sqlite_tx`
+- `work`
+<!-- frozen-modules:end -->
+
 ### Deferred backlog (start triggers)
 
 | Item | Start trigger / decision |
