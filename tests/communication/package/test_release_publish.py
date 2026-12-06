@@ -6,10 +6,12 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import yaml
@@ -237,6 +239,15 @@ def _make_receipt(*, base: str, head: str, integration_base: str, diff_digest: s
         },
     }
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _report_receipt(*, head, run_id, reports, source=None):
+    base = "f" * 40
+    receipt = json.loads(_make_receipt(base=base, head=head, integration_base=base, diff_digest="1" * 64))
+    receipt["candidate"].update(run_id=run_id, reports=reports)
+    if source is not None:
+        receipt["candidate"]["tree_source"] = source
+    return receipt
 
 
 @pytest.mark.parametrize(("prepared_attempt", "attempt", "has_files", "download_ok", "result"), [
@@ -723,18 +734,9 @@ def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
         "payload": ["peerhub/**", "tests/**"],
     }
     (repo / "ci/release-protected-paths.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (repo / "ci/release-shard-plan.json").write_text(
-        json.dumps({
-            "schema_version": 1,
-            "cells": [
-                {"os": "windows-latest", "python": "3.14", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.14)"},
-                {"os": "windows-latest", "python": "3.15", "shards": [], "serial": [], "merge": "candidate-merge (windows-latest, 3.15)"},
-            ],
-            "inventory": "candidate-inventory",
-            "aggregate": "ci-pass",
-        }),
-        encoding="utf-8",
-    )
+    plan = (REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8")
+    # Keep the fixture's plan byte-identical to its Git blob when core.autocrlf is enabled.
+    (repo / release_ci.SHARD_PLAN_REL).write_text(plan, encoding="utf-8", newline="\n")
     (repo / "peerhub").mkdir()
     (repo / "peerhub/_version.py").write_text('__version__ = "0.30.4"\n', encoding="utf-8")
     _git(repo, "add", ".")
@@ -748,6 +750,26 @@ def _seed_release_repo(tmp_path: Path) -> tuple[Path, str, str]:
     head = _git(repo, "rev-parse", "HEAD")
     _git(repo, "update-ref", "refs/remotes/origin/main", head)
     return repo, base, head
+
+
+def test_release_repo_fixture_binds_plan_from_crlf_checkout(monkeypatch):
+    plan = (REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8")
+    with TemporaryDirectory(prefix="peerhub-release-plan-") as directory:
+        root = Path(directory)
+        checkout = root / "checkout"
+        source = checkout / release_ci.SHARD_PLAN_REL
+        source.parent.mkdir(parents=True)
+        source.write_text(plan, encoding="utf-8", newline="\r\n")
+        monkeypatch.setenv("CI", "true")
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+        monkeypatch.setattr(sys.modules[__name__], "REPO", checkout)
+        monkeypatch.setattr(sys.modules[__name__], "_git", lambda *args: "a" * 40)
+
+        repo, _, _ = _seed_release_repo(root)
+        # Git's text clean filter stores this plan with LF on the Windows runner.
+        digest = hashlib.sha256(plan.encode("utf-8")).hexdigest()
+        release_ci.resolve_candidate_topology(plan=repo / release_ci.SHARD_PLAN_REL, plan_sha256=digest)
 
 
 def _write_matrix_reports(ci_dir: Path, *, head: str, run_id: int, attempts: dict[str, int],
@@ -778,7 +800,6 @@ def _write_matrix_reports(ci_dir: Path, *, head: str, run_id: int, attempts: dic
 @pytest.mark.parametrize("route", ["hosted", "reuse", "local"])
 def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, route):
     head, base, run_id = "a" * 40, "b" * 40, 42
-    plan_path = REPO / "ci/release-shard-plan.json"
     attempts = {f"candidate-merge ({os_name}, {py})": 1 for os_name, py in release_ci.CELLS}
     ci_dir = tmp_path / "ci-junit"
     reports = _write_matrix_reports(ci_dir, head=head, run_id=run_id, attempts=attempts, omit_case="xfail")
@@ -786,8 +807,9 @@ def test_candidate_verifiers_require_all_rel005_cases(tmp_path, monkeypatch, rou
     with pytest.raises(ValueError if route != "local" else release_flow.FlowError,
                        match=r"missing passing required release cases: .*\[xfail\]"):
         if route == "hosted":
-            release_ci.verify_ci_reports(ci_dir, head=head, receipt={"candidate": {"reports": reports, "run_id": run_id}},
-                                         job_attempts=attempts, plan=plan_path,
+            release_ci.verify_ci_reports(ci_dir, head=head, receipt=_report_receipt(head=head, run_id=run_id, reports=reports),
+                                         job_attempts=attempts,
+                                         topology=release_ci.resolve_candidate_topology(candidate_root=REPO),
                                          required_cases=ci_platform.REQUIRED_RELEASE_CASES)
         elif route == "reuse":
             monkeypatch.setattr(ci_platform, "_protected_equal", lambda *a: True)
@@ -820,16 +842,25 @@ def test_hosted_candidate_requires_provenance_in_every_cell_and_suite(tmp_path, 
     plan = json.loads((REPO / release_ci.SHARD_PLAN_REL).read_text(encoding="utf-8"))
     attempts = {cell["merge"]: attempt for attempt, cell in enumerate(plan["cells"], start=1)}
     reports = _write_matrix_reports(tmp_path, head=tested, run_id=run_id, attempts=attempts)
-    receipt = {"candidate": {"reports": reports, "run_id": run_id, "tree_source": {"tested": tested}}}
+    source = {
+        "tested": tested, "push_run_id": 99, "push_attempt": 1,
+        "artifacts": {name: number for number, name in enumerate(reports, start=1)},
+        "artifact_digests": dict.fromkeys(reports, "2" * 64),
+    }
+    receipt = _report_receipt(head=head, run_id=run_id, reports=reports, source=source)
+    plan_path = tmp_path / release_ci.SHARD_PLAN_REL
+    plan_path.parent.mkdir()
 
     def verify():
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
         release_ci.verify_ci_reports(tmp_path, head=head, receipt=receipt, job_attempts=attempts,
-                                     plan=plan, required_cases=ci_platform.REQUIRED_RELEASE_CASES)
+                                     topology=release_ci.resolve_candidate_topology(candidate_root=tmp_path),
+                                     required_cases=ci_platform.REQUIRED_RELEASE_CASES)
 
     verify()
     if defect == "unmapped":
         plan["cells"].pop()
-        error = "missing effective candidate merge"
+        error = "candidate_topology_mismatch"
     else:
         path = release_ci.matrix_junit_paths(tmp_path)[-1]
         suite = ET.parse(path).getroot()
@@ -869,7 +900,10 @@ def test_local_candidate_binds_every_suite_to_the_effective_merge(monkeypatch, f
     add_required_release_cases(suite)
     report = ET.Element("testsuites")
     report.extend([suite, second])
-    monkeypatch.setattr(release_flow, "parse", lambda _: ET.ElementTree(report))
+    is_file = Path.is_file
+    read_bytes = Path.read_bytes
+    monkeypatch.setattr(Path, "is_file", lambda self: self == path or is_file(self))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: ET.tostring(report) if self == path else read_bytes(self))
 
     flow.check_report_provenance([path], run_id, {lane: 1}, tested=tested)
     with pytest.raises(release_flow.FlowError, match="missing effective candidate merge"):
@@ -890,7 +924,7 @@ def test_hosted_rel005_uses_the_candidate_manifest(tmp_path, monkeypatch, capsys
     ci_dir = tmp_path / "ci-junit"
     digests = _write_matrix_reports(ci_dir, head=head, run_id=run_id, attempts=attempts, omit_case=omit_case)
     state = tmp_path / "state.json"
-    state.write_text(json.dumps(dict(receipt={"candidate": {"reports": digests, "run_id": run_id}},
+    state.write_text(json.dumps(dict(receipt=_report_receipt(head=head, run_id=run_id, reports=digests),
                                      job_attempts=attempts)), encoding="utf-8")
     candidate_manifest = tmp_path / "candidate-cases.txt"
     candidate_manifest.write_bytes(ci_platform.REQUIRED_RELEASE_CASES.read_bytes())
@@ -899,6 +933,12 @@ def test_hosted_rel005_uses_the_candidate_manifest(tmp_path, monkeypatch, capsys
     verify_required_cases = ci_platform.verify_required_cases
     monkeypatch.setattr(ci_platform, "verify_required_cases",
                         lambda root, manifest=verifier_manifest: verify_required_cases(root, manifest))
+    protected = {
+        release_ci.SHARD_PLAN_REL: (REPO / release_ci.SHARD_PLAN_REL).read_bytes(),
+        release_ci.REQUIRED_CASES_REL: candidate_manifest.read_bytes(),
+    }
+    monkeypatch.setattr(release_ci, "_protected_candidate_digest",
+                        lambda root, sha, path: hashlib.sha256(protected[path]).hexdigest())
     monkeypatch.setattr("sys.argv", ["release_ci", "--verify-ci-reports", str(ci_dir), "--commit", head,
                                     "--candidate-state", str(state), "--shard-plan", str(REPO / release_ci.SHARD_PLAN_REL),
                                     "--required-cases", str(candidate_manifest)])
@@ -975,7 +1015,8 @@ def test_publish_rejects_receipt_for_superseded_attempt(tmp_path: Path, monkeypa
     )
     assert selected["run_id"] == 42
     release_ci.verify_ci_reports(ci_dir, head=head, receipt=selected["receipt"], job_attempts=selected["job_attempts"],
-                                 plan=plan_path, required_cases=ci_platform.REQUIRED_RELEASE_CASES)
+                                 topology=release_ci.resolve_candidate_topology(candidate_root=repo),
+                                 required_cases=ci_platform.REQUIRED_RELEASE_CASES)
 
     # Attempt 1 superseded by run_attempt == 2 -> rejected!
     run_obj["run_attempt"] = 2
@@ -1078,7 +1119,8 @@ def test_publish_rejects_receipt_with_forged_base_labels_or_parent(tmp_path: Pat
     )
     with pytest.raises(ValueError, match="digest|receipt"):
         release_ci.verify_ci_reports(ci_dir, head=real_head, receipt=selected["receipt"], job_attempts=selected["job_attempts"],
-                                     plan=plan_path, required_cases=ci_platform.REQUIRED_RELEASE_CASES)
+                                     topology=release_ci.resolve_candidate_topology(candidate_root=repo),
+                                     required_cases=ci_platform.REQUIRED_RELEASE_CASES)
 
 
 @pytest.mark.parametrize("pinned_dispatch", [False, True])

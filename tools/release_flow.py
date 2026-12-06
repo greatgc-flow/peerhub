@@ -20,13 +20,13 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, Literal, Protocol
 from urllib.parse import quote
 from uuid import uuid4
-from xml.etree.ElementTree import ParseError, parse
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
 import psutil
 from filelock import FileLock
 
-from tools.ci_platform import verify_candidate_report, version_changed
+from tools.ci_platform import version_changed
 from tools import release_ci, release_classify, release_receipt
 from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
@@ -188,10 +188,6 @@ class Runner(Protocol):
 
 
 PREPARED_KEEP = 4
-
-
-def file_digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def run(cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult:
@@ -916,9 +912,13 @@ class ReleaseFlow:
         return self._sharded
 
     def required_jobs(self) -> set[str]:
-        if not self.sharded():
-            return REQUIRED_JOBS
-        return release_ci.required_jobs(self.root / release_ci.SHARD_PLAN_REL)
+        return release_ci.required_jobs(self.candidate_topology().plan)
+
+    def candidate_topology(self) -> release_ci.CandidateTopology:
+        try:
+            return release_ci.resolve_candidate_topology(candidate_root=self.root)
+        except release_ci.CandidateVerificationError as exc:
+            raise FlowError(str(exc)) from exc
 
     def workflow_run(self, run_id: int, *, retry_404: bool = False) -> dict[str, Any]:
         polls = DISPATCH_READ_POLLS if retry_404 else 1
@@ -1043,6 +1043,7 @@ class ReleaseFlow:
         return run
 
     def select_ci(self, explicit_run: int | None) -> State:
+        self.candidate_topology()
         if explicit_run is not None:
             run = self.ci_run(explicit_run, branch=None)
             branch = run["head_branch"]
@@ -1096,6 +1097,7 @@ class ReleaseFlow:
         return self.dispatched_candidate()
 
     def jobs(self, run_id: int, attempt: int, *, attempts: dict[str, int] | None = None) -> dict[str, str]:
+        required = self.required_jobs()
         latest: dict[str, str] = {}
         # A failed-only rerun keeps successful jobs from previous attempts.
         for number in range(attempt, 0, -1):
@@ -1113,15 +1115,14 @@ class ReleaseFlow:
                     latest.setdefault(name, conclusion)
                     if attempts is not None:
                         attempts.setdefault(name, int(job.get("run_attempt") or number))
-            if self.required_jobs() <= latest.keys():
+            if required <= latest.keys():
                 break
         return latest
 
     def wait_for_ci(self, state: State) -> int:
+        self.candidate_topology()
         if state.tree_source is not None:
             reports = self.verify_tree_reports(state)
-            if state.report_sha256 and state.report_sha256 != reports:
-                raise FlowError("tree candidate report bytes changed since verification")
             state.report_sha256 = reports
             self.save_state(state)
             return state.initial_ci_attempt
@@ -1159,10 +1160,9 @@ class ReleaseFlow:
                 if self.sharded():
                     self.record_ci_timing(state, row, attempt)
                 if row["conclusion"] == "success" and green:
-                    reports = self.verify_ci_reports(run_id, attempts=job_attempts)
-                    if self.sharded():
-                        state.report_sha256 = reports
-                        self.save_state(state)
+                    reports = self.verify_ci_reports(run_id, attempts=job_attempts, expected_reports=state.report_sha256 or None)
+                    state.report_sha256 = reports
+                    self.save_state(state)
                     print(f"CI run {run_id} is green on {self.head}.", flush=True)
                     return attempt
                 problems = [f"{name}={conclusion}" for name, conclusion in sorted(jobs.items())
@@ -1204,24 +1204,29 @@ class ReleaseFlow:
                                   run_id=state.ci_run_id, head=self.head))
         self.save_state(state)
 
-    def verify_ci_reports(self, run_id: int, *, attempts: dict[str, int] | None = None) -> dict[str, str]:
+    def verify_ci_reports(
+        self, run_id: int, *, attempts: dict[str, int] | None = None, expected_reports: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        topology = self.candidate_topology()
         parent = self.state_path.parent.resolve()
         directory = parent / f"candidate-ci-{run_id}-{uuid4().hex}"
         directory.mkdir(mode=0o750)
         try:
             self.checked(self.gh("run", "download", str(run_id), "--pattern", REPORT_PATTERN, "--dir", str(directory)))
+            digests = self.check_report_provenance(
+                release_ci.matrix_junit_paths(directory), run_id, attempts or {},
+                topology=topology, expected_reports=expected_reports,
+            )
             errors = candidate_ci_errors(directory, self.head, self.root / RELEASE_POLICY_REL, repo_root=self.root)
             if errors:
                 raise FlowError(f"CI run {run_id} has invalid candidate evidence:\n" + "\n".join(errors))
-            reports = release_ci.matrix_junit_paths(directory)
-            if self.sharded():
-                self.check_report_provenance(reports, run_id, attempts or {})
-            return {path.name: file_digest(path) for path in reports}
+            return digests
         finally:
             if directory.resolve() == directory:
                 rmtree(directory)
 
     def verify_tree_reports(self, state: State) -> dict[str, str]:
+        topology = self.candidate_topology()
         source = state.tree_source
         if source is None or state.retry_requested:
             raise FlowError("tree candidate must name an original CI attempt")
@@ -1241,30 +1246,37 @@ class ReleaseFlow:
                         raise FlowError(f"unexpected contents of tree artifact {artifact_id}")
                     path.parent.mkdir()
                     path.write_bytes(archive.read(path.name))
+            digests = self.check_report_provenance(
+                reports, run_id, attempts, tested=source["tested"],
+                topology=topology, expected_reports=state.report_sha256 or None,
+            )
             errors = candidate_ci_errors(directory, source["tested"], self.root / RELEASE_POLICY_REL, repo_root=self.root)
             if errors:
                 raise FlowError(f"CI run {run_id} has invalid tree evidence:\n" + "\n".join(errors))
-            self.check_report_provenance(reports, run_id, attempts, tested=source["tested"])
             release_ci.revalidate_tree_candidate(self.repo, self.head, source, run_id, attempt, root=self.root)
-            return {path.name: file_digest(path) for path in reports}
+            return digests
         finally:
             rmtree(directory)
 
     def check_report_provenance(
         self, reports: list[Path], run_id: int, attempts: dict[str, int], *, tested: str | None = None,
-    ) -> None:
-        for path in reports:
-            cell = path.stem.removeprefix("g2-rc-matrix-")
-            os_name, _, version = cell.rpartition("-py")
-            attempt = attempts.get(f"candidate-merge ({os_name}, {version})")
-            root = parse(path).getroot()
-            try:
-                verify_candidate_report(
-                    root, path, tested=tested or self.head, run_id=run_id, attempt=attempt,
-                    cell=cell, required_cases=self.root / release_ci.REQUIRED_CASES_REL,
-                )
-            except ValueError as exc:
-                raise FlowError(str(exc)) from exc
+        topology: release_ci.CandidateTopology | None = None, expected_reports: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        if topology is None:
+            # Standalone cell checks take the conventional job names. Both release routes pass the protected mapping.
+            cells = [path.stem.removeprefix("g2-rc-matrix-") for path in reports]
+            merge_cells = {cell: f"candidate-merge ({cell.rpartition('-py')[0]}, {cell.rpartition('-py')[2]})"
+                           for cell in cells}
+        else:
+            merge_cells = topology.merge_cells
+        try:
+            return release_ci.verify_candidate_reports(
+                reports, tested=tested or self.head, run_id=run_id, job_attempts=attempts,
+                required_cases=self.root / release_ci.REQUIRED_CASES_REL, merge_cells=merge_cells,
+                expected_reports=expected_reports,
+            )
+        except release_ci.CandidateVerificationError as exc:
+            raise FlowError(str(exc)) from exc
 
     def resume_state(self, *, allow_stale: bool = False) -> State:
         stored = json.loads(self.state_path.read_bytes())
@@ -1437,7 +1449,7 @@ class ReleaseFlow:
             if (run["status"] != "completed" or run["conclusion"] != "success" or run["run_attempt"] != attempt
                     or any(jobs.get(name) != "success" for name in self.required_jobs())):
                 raise FlowError("recorded candidate attempt is no longer green")
-            reports = self.verify_ci_reports(state.ci_run_id, attempts=job_attempts)
+            reports = self.verify_ci_reports(state.ci_run_id, attempts=job_attempts, expected_reports=state.report_sha256 or None)
             if state.candidate_path == "post_merge" and release_ci.is_post_merge_branch(state.candidate_branch, self.head):
                 pushes = [run] if run["event"] == "push" else self.main_pushes()
                 self.check_push_record(pushes, base)
