@@ -8,37 +8,13 @@ from typing import Any, cast
 
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
-from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES, cc_main_event, cx_event_ids
+from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES, CX_TOOL_ITEMS, cc_main_event, cx_event_ids
+from peerhub.extensions.adapters.telemetry import tool_item_event as _tool_event
 from peerhub.extensions.runtime_contract import unique_json_object
 
 MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
-CX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list",
-                           "collab_tool_call", "dynamic_tool_call"})
-_CX_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
 MAX_CLASSIFIED_EVENT_BYTES = 8 * 1024 * 1024  # a longer discarded record stays an unclassified gap
-
-
-class _Pairs(list[tuple[str, Any]]):
-    """A JSON object with every key reading kept in order."""
-
-
-def _tool_event(line: bytes, tool_items: frozenset[str]) -> dict[str, Any] | None:
-    """Name the tool item event a whole record holds, or None when any reading could hide a reply (#642)."""
-    try:
-        top: object = json.loads(line.decode("utf-8"), object_pairs_hook=_Pairs)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(top, _Pairs) or sorted(key for key, _ in top) != ["item", "type"]:
-        return None
-    fields = dict(top)
-    event, item = fields["type"], fields["item"]
-    kinds = [value for key, value in item if key == "type"] if isinstance(item, _Pairs) else []
-    if not (isinstance(event, str) and event in _CX_ITEM_EVENTS and kinds
-            and all(isinstance(kind, str) and kind in tool_items for kind in kinds)
-            and not any(key in ("thread_id", "turn_id") for key, _ in cast(_Pairs, item))):
-        return None
-    return {"type": event, "item": {"type": kinds[0]}}
 
 
 class IncrementalEventParser:

@@ -113,3 +113,18 @@ def test_usm_usage_07_cc_normalized_fields_keep_native_input_buckets_distinct():
         "cache_creation_input_tokens": 100,
         "output_tokens": 589,
     }
+
+
+@pytest.mark.parametrize("item, state", [
+    ('{"id":"ws_1","type":"web_search","id":"ws_1","query":"q"}', "MEASURED"),
+    ('{"id":"m_1","type":"agent_message","id":"m_1","text":"x"}', "UNKNOWN"),
+    ('{"type":"web_search","thread_id":"t","thread_id":"t"}', "UNKNOWN"),
+])
+def test_usm_usage_cx_tool_item_duplicate_key_keeps_usage(item, state):
+    """#653: a cx tool item record that repeats a key carries no usage; any other duplicate stays UNKNOWN."""
+    raw = ('{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n'
+           f'{{"type":"item.completed","item":{item}}}\n'
+           '{"type":"turn.completed","usage":{"input_tokens":5,"cached_input_tokens":1,"output_tokens":2}}')
+    facts = parse_provider_usage("cx", raw)
+    assert facts["coverage"]["state"] == state
+    assert (facts["coverage"].get("reason") == "duplicate_json_key") is (state == "UNKNOWN")
