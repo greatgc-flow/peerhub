@@ -13,3 +13,22 @@ You edit and test in your own worktree. The lead stages, commits, merges and upd
 - Follow the [sync procedure](../collaboration.md#sync-before-work) when the brief requests it.
 - Follow [peer output](../collaboration.md#peer-output) for the handoff. Include files changed,
   test results, tests NOT RUN and why, pinned tests edited, and open questions.
+
+### Hand-back
+
+Use these four plain-text lines with a final LF. Escape embedded newlines as `\n` and carriage returns as `\r`.
+After escaping, the value limits in UTF-8 bytes are 96 for status, 840 for verification, 600 for next_action and
+240 for evidence_ref. The entire hand-back fits in 2,000 UTF-8 bytes. Put any overflow in a scoped record and
+keep its full locator in evidence_ref. Include test commands, exit codes, counts and NOT RUN nodes with reasons
+in verification. Include changed paths, pin changes, blockers and the next action in the hand-back or its evidence.
+
+For `evidence_ref`, use `peerhub monitor open PROMPT_ID --json` to read your retained prompt from the selected store.
+
+<!-- hand-back template -->
+
+```text
+status: {status}
+verification: {verification}
+next_action: {next_action}
+evidence_ref: {evidence_ref}
+```

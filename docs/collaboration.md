@@ -172,9 +172,12 @@ can be read half-written or after the part it affects.
 
 ## Peer output
 
-Each verdict is at most 1.5 KB. Writable peers put it in a separate
+Route repository work to a peer with the required grant. Use a native seat when no qualified peer is available, and record the reason.
+
+Writable implementers use the [hand-back template](roles/implementer.md#hand-back), with a 2,000-byte limit.
+Review verdicts are at most 1.5 KB. Writable peers put their hand-back or verdict in a separate
 `VERDICT.md` file. A read-only peer's reply is its verdict. Include the result,
-changed files if any, checks and open risks. The lead reads only the verdict.
+changed files if any, checks and open risks. The lead reads the hand-back or verdict.
 
 ## Reviews and votes
 

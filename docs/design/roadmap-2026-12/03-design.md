@@ -394,6 +394,8 @@ When read-only history is available, sample the latest ten PR and ten main runs 
 
 **Seam** · `emit_receipt(args, result, rc)` appends evidence_ref to the single-result projection and includes next_action only when actionable.
 
+**I00 hand-off** · After registering scoped show and delegating the ask receipt branches, replace the single evidence_ref command line in the [implementer hand-back](../../roles/implementer.md#hand-back) with the scoped full lookup. Pass pre-store failure codes as the receipt reason. The interim command opens the retained prompt and the receipt's evidence_ref stays the same prompt ID.
+
 **Done** · The implementer hand-back also fits ≤2,000 UTF-8 bytes including LF. B18 owns the marked hand-back template in `docs/roles/implementer.md` alongside its CLI files. Keep the existing verification/NOT RUN and evidence requirements. Render four labelled plain-text lines (status, verification, next_action, evidence_ref). Budget field values after escaping newlines at 96/840/600/240 UTF-8 bytes respectively; overflow points to a scoped record with full details. A reference must resolve intact. The single ask receipt fits ≤1,000 UTF-8 bytes including LF, original rc and scope, one scoped lookup for retained detail. Test exact success/failure bytes, overflow, timing and opaque foreign IDs. [Receipt contract](05-contracts.md#b18-compact-outcome)
 
 | Proposed test | Given | When | Then |
