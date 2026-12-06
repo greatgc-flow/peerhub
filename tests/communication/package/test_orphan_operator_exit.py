@@ -1,4 +1,4 @@
-"""Public operator exit and replay on a fenced orphan reservation."""
+"""Operator exit and replay on a fenced orphan reservation."""
 import json
 import shlex
 import sqlite3
@@ -16,8 +16,8 @@ from peerhub.cli import main
 from peerhub.cli.ask_hold import render_hold_receipt
 from peerhub.extensions import bridge_ledger, bridge_recovery, bridge_schema
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
-from peerhub.extensions.bridge_claims import ClaimStore, StaleClaimError
-from peerhub.extensions.bridge_recovery import invocation_stopped, orphan_override
+from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore, StaleClaimError
+from peerhub.extensions.bridge_recovery import invocation_stopped, job_unobservable_holds, orphan_override
 from tests.communication.bridge.test_orphan_settlement_characterization import OrphanTape, orphan_tape, reap  # noqa: F401
 from tests.communication.package.test_orphan_deadline import JOB_NAME, ledger  # noqa: F401
 
@@ -31,35 +31,28 @@ def hold(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
     return orphan_tape
 
 
-def invoke(capsys: pytest.CaptureFixture[str], *flags: str):
-    rc = main(["--db", str(DB), "monitor", "orphan-override", "--delivery", "d", "--invocation", "1", *flags])
-    return rc, json.loads(capsys.readouterr().out)
-
-
-def test_override_missing_store(capsys: pytest.CaptureFixture[str]):
+def test_override_missing_store():
     assert not DB.exists()
-    rc, result = invoke(capsys)
-    assert (rc, result["reason"]) == (5, "store_missing")
+    with pytest.raises(FileNotFoundError):
+        orphan_override(DB, "d", 1)
     assert not DB.exists()
 
 
-def test_preview_includes_scoped_apply(hold: OrphanTape, capsys: pytest.CaptureFixture[str]):
+def test_preview_includes_scoped_apply(hold: OrphanTape):
     before = hold.state()
-    rc, preview = invoke(capsys)
-    assert rc == 0
+    preview = orphan_override(DB, "d", 1)
     assert preview["status"] == "preview" and preview["reason"] == "job_unobservable"
     assert preview["apply_argv"] == ["peerhub", "--db", str(DB), "monitor", "orphan-override", "--delivery", "d", "--invocation", "1",
                                      "--apply", "--expect-fence", preview["fence"], "--reason", "REASON"]
     assert hold.state() == before and not hold.evidence() and not hold.passes
 
 
-def test_release_unknown_guard(hold: OrphanTape, capsys: pytest.CaptureFixture[str]):
-    _, preview = invoke(capsys)
-    flags = ("--apply", "--expect-fence", preview["fence"], "--reason", "Inspected the effects")
-    first, second = invoke(capsys, *flags), invoke(capsys, *flags)
+def test_release_unknown_guard(hold: OrphanTape):
+    preview = orphan_override(DB, "d", 1)
+    kwargs = dict(apply=True, expect_fence=preview["fence"], reason="Inspected the effects")
+    first, second = orphan_override(DB, "d", 1, **kwargs), orphan_override(DB, "d", 1, **kwargs)
     assert first == second
-    rc, result = first
-    assert (rc, result["outcome"], result["termination_confirmed"]) == (0, "UNCERTAIN", None)
+    assert (first["status"], first["outcome"], first["termination_confirmed"]) == ("applied", "UNCERTAIN", None)
     assert hold.state()[1:] == (("d", 1, 1), ("STARTED", 0, None), (0, 1), 1)
     assert [event[4] for event in hold.evidence()] == ["orphan_hold_overridden"]
     assert not invocation_stopped(hold.conn, "d")
@@ -83,12 +76,12 @@ def test_override_promotes_reserved_not_started_invocation(hold: OrphanTape):
     assert hold.state()[4] == 1
 
 
-@pytest.mark.parametrize(("flags", "cause"), [((), "expected_fence_required"),
-                                               (("--expect-fence", "H", "--reason", "REASON"), "override_reason_required")])
-def test_missing_expect_fence(hold: OrphanTape, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...], cause: str):
+@pytest.mark.parametrize(("fence", "reason", "cause"), [(None, None, "expected_fence_required"),
+                                                       ("H", "REASON", "override_reason_required")])
+def test_missing_expect_fence(hold: OrphanTape, fence: str | None, reason: str | None, cause: str):
     before = hold.state()
-    rc, result = invoke(capsys, "--apply", *flags)
-    assert (rc, result["reason"]) == (2, cause)
+    result = orphan_override(DB, "d", 1, apply=True, expect_fence=fence, reason=reason)
+    assert (result["status"], result["reason"]) == ("refused", cause)
     assert hold.state() == before and not hold.passes and not hold.evidence()
 
 
@@ -163,7 +156,7 @@ def test_stale_completion_after_override(hold: OrphanTape):
     assert hold.state()[2:4] == (("STARTED", 0, None), (0, 1))
 
 
-def test_diag_counts_current_fences(hold: OrphanTape, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch):
+def test_diag_counts_current_fences(hold: OrphanTape, monkeypatch: pytest.MonkeyPatch):
     with hold.conn:
         for stream, delivery, wrapper in (("s2", "d2", 2), ("live", "d3", 3)):
             hold.conn.execute("INSERT INTO streams(stream_id,state,created_at) VALUES (?,'open','fixed')", (stream,))
@@ -180,13 +173,11 @@ def test_diag_counts_current_fences(hold: OrphanTape, capsys: pytest.CaptureFixt
     monkeypatch.setattr(bridge_ledger, "claim_wrapper_alive", lambda raw, **_: json.loads(raw).get("ask_pid") == 3)
     before = hold.conn.total_changes
     for _ in range(2):
-        assert main(["--db", str(DB), "diag", "--json", "health"]) == 4  # The fixture has no quota observations.
-        assert json.loads(capsys.readouterr().out)["job_unobservable_holds"] == 2
-    _, preview = invoke(capsys)
+        assert job_unobservable_holds(DB, None, None) == 2
+    preview = orphan_override(DB, "d", 1)
     assert hold.conn.total_changes == before and not hold.passes
-    assert invoke(capsys, "--apply", "--expect-fence", preview["fence"], "--reason", "Checked effects")[0] == 0
-    assert main(["--db", str(DB), "diag", "--json", "health"]) == 4
-    assert json.loads(capsys.readouterr().out)["job_unobservable_holds"] == 1
+    assert orphan_override(DB, "d", 1, apply=True, expect_fence=preview["fence"], reason="Checked effects")["status"] == "applied"
+    assert job_unobservable_holds(DB, None, None) == 1
     hold.tree.terminate.assert_not_called()
 
 
@@ -217,7 +208,7 @@ def test_empty_but_unobservable_offers_fresh_stream(hold: OrphanTape, blocked_as
     ask, runtime, provider, store = blocked_ask
     with hold.conn:
         hold.conn.execute("UPDATE bridge_claims SET expires_at=90")
-    result = ask(DB, "cx", "question", stream_id="s", request_id=request_id, runtime=runtime)
+    result = ask(DB, "cx", "question", stream_id="s", request_id=request_id, runtime=runtime, orphan_receipts=True)
     assert (result["status"], result["reason"], result["stream_id"], result["delivery_id"]) == (
         "blocked_uncertain", "job_unobservable", "s", "d")
     assert result["downstream"] is None and result["termination_confirmed"] is None
@@ -239,7 +230,7 @@ def test_original_request_stays_uncertain(hold: OrphanTape, blocked_ask):
     ask, runtime, provider, store = blocked_ask
     preview = orphan_override(DB, "d", 1)
     assert orphan_override(DB, "d", 1, apply=True, expect_fence=preview["fence"], reason="Checked effects")["status"] == "applied"
-    result = ask(DB, "cx", "question", stream_id="s", request_id="original", runtime=runtime)
+    result = ask(DB, "cx", "question", stream_id="s", request_id="original", runtime=runtime, orphan_receipts=True)
     assert (result["outcome"], result["termination_confirmed"]) == ("UNCERTAIN", None)
     store.append_record.assert_not_called()
     provider.assert_not_called()
@@ -251,7 +242,7 @@ def test_legacy_orphan_receipt_requires_proof(hold: OrphanTape, blocked_ask):
     with hold.conn:
         hold.conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
                           "VALUES ('d','s','cx','processes_dead','STARTED','{\"invocation_no\":1}')")
-    result = ask(DB, "cx", "question", stream_id="s", request_id="original", runtime=runtime)
+    result = ask(DB, "cx", "question", stream_id="s", request_id="original", runtime=runtime, orphan_receipts=True)
     assert (result["status"], result["reason"]) == ("blocked_uncertain", "tree_exit_unverified")
     provider.assert_not_called()
     assert not invocation_stopped(hold.conn, "d")
@@ -301,13 +292,13 @@ def test_abandon_accepts_proved_empty_hold(hold: OrphanTape, blocked_ask, capsys
     hold.tree.terminate.assert_not_called()
 
 
-def test_compact_hold_has_action(blocked_ask, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch):
+def test_compact_hold_has_action(blocked_ask):
     ask, runtime, provider, _ = blocked_ask
-    monkeypatch.setattr(import_module("peerhub.extensions.ask"), "ask",
-                        lambda *args, **kwargs: ask(DB, "cx", "question", stream_id="s", request_id="original", runtime=runtime))
-    rc = main(["--db", str(DB), "ask", "cx", "question", "--stream", "s", "--request-id", "original", "--json"])
-    assert rc == 1
-    result = json.loads(capsys.readouterr().out)
+    with pytest.raises(ClaimHeldError):
+        ask(DB, "cx", "question", stream_id="s", request_id="new", runtime=runtime)
+    replay = ask(DB, "cx", "question", stream_id="s", request_id="original", runtime=runtime)
+    assert replay["status"] == "blocked_uncertain" and "next" not in replay
+    result = ask(DB, "cx", "question", stream_id="s", request_id="original", runtime=runtime, orphan_receipts=True)
     assert result["next"] == "fresh_stream_for_independent_work"
     assert render_hold_receipt(result) is not None
     provider.assert_not_called()

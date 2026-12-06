@@ -164,7 +164,10 @@ def stranded(conn: sqlite3.Connection, stream: str, peer: str, generation: str) 
     claim = ClaimStore.read_claim(conn, peer, stream)
     now = time.time()
     if claim is not None and claim["workspace_generation"] == generation:
-        activity = BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(stream, peer)).fetchall()
+        has_invocations = conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                                       "AND name IN ('bridge_invocations','bridge_invocation_resolutions')").fetchone()[0] == 2
+        activity = (BridgeLedger.claim_activity(conn, generation, now, include_expired=True, scope=(stream, peer)).fetchall()
+                    if has_invocations else [])
         for fence in activity:
             if fence["delivery_id"] == row["delivery_id"] and (launch := BridgeLedger.reserved_job(fence)) is not None:
                 return row if launch.hold_reason(fence["caller_detail"]) == "tree_exit_observed" else None

@@ -11,7 +11,7 @@ import pytest
 
 from peerhub.core import migrations
 from peerhub.extensions import bridge_ledger, bridge_registry, delivery_projections
-from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore, InvocationHeldError
+from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore
 from tests.communication.package import test_orphan_deadline
 
 ledger = test_orphan_deadline.ledger
@@ -231,8 +231,9 @@ def test_expired_started_job_keeps_fence(orphan_tape: OrphanTape, numbered: bool
         orphan_tape.conn.execute("INSERT INTO bridge_evidence (delivery_id,stream_id,peer_id,kind,certainty,detail) "
                                  "VALUES ('d','s','cx','started','STARTED',?)", (dumps(evidence),))
     claims = ClaimStore(Path("orphan-tape.db").resolve(), lambda: "workspace", clock=lambda: 100)
-    with pytest.raises(InvocationHeldError):
+    with pytest.raises(ClaimHeldError) as blocked:
         claims.acquire("cx", "s", "replacement", 60)
+    assert blocked.value.invocation is not None and blocked.value.invocation["delivery_id"] == "d"
     assert orphan_tape.state()[0] == ("workspace", "s", "cx", "owner", 1, 90)
 
 
@@ -241,10 +242,11 @@ def test_live_other_owner_keeps_claim_contention(orphan_tape: OrphanTape):
     claims = ClaimStore(Path("orphan-tape.db").resolve(), lambda: "workspace", clock=lambda: 100)
     with pytest.raises(ClaimHeldError) as blocked:
         claims.acquire("cx", "s", "replacement", 60)
-    assert type(blocked.value) is ClaimHeldError
+    assert blocked.value.invocation is None
     assert blocked.value.owner_id == "owner"
-    with pytest.raises(InvocationHeldError):
+    with pytest.raises(ClaimHeldError) as blocked:
         claims.acquire("cx", "s", "owner", 60)
+    assert blocked.value.invocation is not None
     assert orphan_tape.state() == UNSETTLED
 
 

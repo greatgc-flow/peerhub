@@ -42,20 +42,10 @@ def serialize_terminal_result(result: dict[str, Any]) -> str:
 class ClaimHeldError(RuntimeError):
     """An existing owner still holds the claim fence."""
 
-    def __init__(self, message: str, *, owner_id: str | None = None) -> None:
+    def __init__(self, message: str, *, owner_id: str | None = None, invocation: sqlite3.Row | None = None) -> None:
         super().__init__(message)
         self.owner_id = owner_id
-
-
-class InvocationHeldError(ClaimHeldError):
-    """The current launch reservation still owns the invocation fence."""
-
-    def __init__(self, held: sqlite3.Row, owner_id: str) -> None:
-        super().__init__("The reserved invocation has no verified exit", owner_id=owner_id)
-        self.delivery_id: str = held["delivery_id"]
-        self.record_id: str = held["record_id"]
-        self.certainty: str = held["certainty"]
-        self.invocation_no: int = held["invocation_no"]
+        self.invocation = invocation
 
 
 class LaunchBusyError(RuntimeError):
@@ -280,7 +270,7 @@ class ClaimStore:
                 if self._generation() != gen:
                     raise StaleClaimError("workspace generation changed")
                 if (held := self.reserved_job_hold(conn, row)) is not None:
-                    raise InvocationHeldError(held, row["owner_id"])
+                    raise ClaimHeldError("The reserved invocation has no verified exit", owner_id=row["owner_id"], invocation=held)
             if row is None:
                 claim_gen = 1
                 conn.execute("INSERT INTO bridge_claims VALUES (?,?,?,?,?,?,?)",
