@@ -1,0 +1,1 @@
+- Reuse an existing candidate ref only when it targets the expected commit, including when GitHub reports a multiline 422 error (#707).

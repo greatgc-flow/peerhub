@@ -1,0 +1,1 @@
+- Pin the single STOP marker emitted when an ask ends with a generic exception or ValueError (#710).

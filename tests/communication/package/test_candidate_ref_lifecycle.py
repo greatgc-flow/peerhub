@@ -21,7 +21,8 @@ REF = f"refs/heads/{BRANCH}"
 
 @pytest.fixture
 def dispatch(monkeypatch):
-    def invoke(*, post_status=201, lookup_status=200, identity=None, lookup_body=None):
+    def invoke(*, post_status=201, lookup_status=200, identity=None, lookup_body=None,
+               post_detail="", post_newline="\n"):
         effects = []
         write = Mock()
 
@@ -38,7 +39,9 @@ def dispatch(monkeypatch):
                 if post_status == 201:
                     return subprocess.CompletedProcess(cmd, 0, b"{}")
                 message = "Reference already exists" if post_status == 422 else "Forbidden"
-                return subprocess.CompletedProcess(cmd, 1, b"", f"gh: {message} (HTTP {post_status})\n".encode())
+                status = f" (HTTP {post_status})" if post_status is not None else ""
+                detail = f"gh: {message}{status}{post_newline}{post_detail}"
+                return subprocess.CompletedProcess(cmd, 1, b"", detail.encode())
             if cmd[-1] == f"repos/{REPO}/git/ref/heads/{BRANCH}":
                 effects.append("lookup")
                 assert "--method" not in cmd
@@ -67,14 +70,17 @@ def test_created_ref(dispatch):
     assert effects == ["create", "dispatch"]
 
 
-def test_same_ref_on_422(dispatch):
-    run, effects = dispatch(post_status=422, identity={"ref": REF, "object": {"sha": "aB" * 20}})
+@pytest.mark.parametrize("post_newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("post_detail", ["", "Additional diagnostic"], ids=["single-line", "multiline"])
+def test_same_ref_on_422(dispatch, post_detail, post_newline):
+    identity = {"ref": REF, "object": {"sha": "aB" * 20, "type": "commit"}}
+    run, effects = dispatch(post_status=422, identity=identity, post_detail=post_detail, post_newline=post_newline)
     assert run() == RUN_ID
     assert effects == ["create", "lookup", "dispatch"]
 
 
 def test_different_ref_on_422(dispatch):
-    run, effects = dispatch(post_status=422, identity={"ref": REF, "object": {"sha": "b" * 40}})
+    run, effects = dispatch(post_status=422, identity={"ref": REF, "object": {"sha": "b" * 40, "type": "commit"}})
     with pytest.raises(release_flow.FlowError, match="identity mismatch"):
         run()
     assert effects == ["create", "lookup"]
@@ -89,17 +95,25 @@ def test_422_lookup_fails(dispatch, status):
 
 
 @pytest.mark.parametrize("identity", [
-    {"ref": REF.upper(), "object": {"sha": SHA}},
-    {"ref": REF, "object": {"sha": SHA[:7]}},
-    {"ref": REF, "object": {"sha": "z" * 40}},
-    {"object": {"sha": SHA}},
+    {"ref": REF.upper(), "object": {"sha": SHA, "type": "commit"}},
+    {"ref": REF, "object": {"sha": SHA[:7], "type": "commit"}},
+    {"ref": REF, "object": {"sha": "z" * 40, "type": "commit"}},
+    {"object": {"sha": SHA, "type": "commit"}},
     {"ref": REF},
-    {"ref": REF, "object": {"sha": None}},
+    {"ref": REF, "object": {"sha": None, "type": "commit"}},
     {"ref": REF, "object": []},
     [],
 ], ids=["wrong-ref", "short-sha", "nonhex-sha", "missing-ref", "missing-object", "null-sha", "bad-object", "bad-root"])
 def test_422_wrong_identity(dispatch, identity):
     run, effects = dispatch(post_status=422, identity=identity)
+    with pytest.raises(release_flow.FlowError, match="identity mismatch"):
+        run()
+    assert effects == ["create", "lookup"]
+
+
+@pytest.mark.parametrize("target", [{"sha": SHA}, {"sha": SHA, "type": "tag"}], ids=["missing", "tag"])
+def test_422_requires_commit_target(dispatch, target):
+    run, effects = dispatch(post_status=422, identity={"ref": REF, "object": target})
     with pytest.raises(release_flow.FlowError, match="identity mismatch"):
         run()
     assert effects == ["create", "lookup"]
@@ -115,6 +129,22 @@ def test_422_invalid_json(dispatch):
 def test_other_error_propagates(dispatch):
     run, effects = dispatch(post_status=403)
     with pytest.raises(release_flow.FlowError, match=r"gh: Forbidden \(HTTP 403\)$"):
+        run()
+    assert effects == ["create"]
+
+
+def test_forbidden_with_spoofed_422_does_not_look_up_ref(dispatch):
+    identity = {"ref": REF, "object": {"sha": SHA, "type": "commit"}}
+    run, effects = dispatch(post_status=403, identity=identity, post_detail="x (HTTP 422)")
+    with pytest.raises(release_flow.FlowError, match=r"gh: Forbidden \(HTTP 403\)"):
+        run()
+    assert effects == ["create"]
+
+
+def test_statusless_error_with_spoofed_422_does_not_look_up_ref(dispatch):
+    identity = {"ref": REF, "object": {"sha": SHA, "type": "commit"}}
+    run, effects = dispatch(post_status=None, identity=identity, post_detail="x (HTTP 422)")
+    with pytest.raises(release_flow.FlowError, match=r"gh: Forbidden\nx \(HTTP 422\)$"):
         run()
     assert effects == ["create"]
 
@@ -142,13 +172,14 @@ def live_gate(*, blocking=False, on_fail="OBSERVE"):
                 evidence=["live observation"], depends_on=["G2"])
 
 
-def test_blocking_live_gate(gate_errors):
+@pytest.mark.parametrize("blocking", [True, False])
+def test_blocking_live_gate(gate_errors, blocking):
     gates, errors = gate_errors
-    gates["G8"] = live_gate(blocking=True, on_fail="HOLD")
+    gates["G8"] = live_gate(blocking=blocking, on_fail="HOLD")
     assert errors() == ["Live gate must be non-blocking and OBSERVE: G8"]
 
 
-@pytest.mark.parametrize("dependent", ["G5", "G4"])
+@pytest.mark.parametrize("dependent", ["G5", "G4", "G7"])
 def test_live_ancestor(gate_errors, dependent):
     gates, errors = gate_errors
     gates["G8"] = live_gate()

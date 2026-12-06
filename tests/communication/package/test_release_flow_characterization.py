@@ -259,10 +259,12 @@ def test_changed_cell_attempt(tmp_path: Path) -> None:
     flow.head = HEAD_B
     flow.repo = REPO
 
+    lane = "candidate-merge (windows, 3.14)"
+    topology = release_ci.CandidateTopology({}, {"windows-py3.14": lane})
     accepted = True
     with pytest.raises(release_flow.FlowError, match="differs from its effective run, attempt or cell"):
         try:
-            flow.check_report_provenance([report_path], RUN_ID, {"candidate-merge (windows, 3.14)": 2})
+            flow.check_report_provenance([report_path], RUN_ID, {lane: 2}, topology=topology)
         except release_flow.FlowError:
             accepted = False
             raise

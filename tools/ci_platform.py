@@ -74,7 +74,8 @@ def _find_reusable_candidate(
     try:
         plan_file = plan_path or (root / DEFAULT_SHARD_PLAN)
         ver = version if version is not None else _head_version(head, repo=root)
-        return release_ci.find_reusable_candidate(repo_slug, head, root=root, plan=plan_file, version=ver)
+        topology = release_ci.resolve_candidate_topology(candidate_root=root, plan=plan_file)
+        return release_ci.find_reusable_candidate(repo_slug, head, root=root, topology=topology, version=ver)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 

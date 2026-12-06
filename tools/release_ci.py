@@ -638,14 +638,20 @@ def find_reusable_candidate(
     *,
     root: Path,
     plan: dict[str, Any] | Path | None = None,
+    topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
 ) -> CandidateRef | None:
     if not is_commit_sha(head):
         raise ValueError("The candidate commit must be a full Git SHA")
-    if not isinstance(plan, dict):
-        plan = resolve_candidate_topology(candidate_root=root, plan=plan).plan
-    required = required_jobs(plan)
+    if plan is not None and not isinstance(plan, (dict, Path)):
+        raise TypeError("plan must be a dict, Path or None")
+    resolved = resolve_candidate_topology(candidate_root=root)
+    if (isinstance(plan, dict) and plan != resolved.plan
+            or isinstance(plan, Path) and resolve_candidate_topology(candidate_root=root, plan=plan) != resolved
+            or topology is not None and topology != resolved):
+        raise CandidateVerificationError("candidate_topology_mismatch", "Shard plan differs from the protected candidate plan.")
+    required = required_jobs(resolved.plan)
     runs = github_rows(f"repos/{repo}/{candidate_runs_endpoint(head)}", "workflow_runs")
     for run in runs:
         if not is_candidate_run(run, repo, head, version=version) or run["status"] != "completed" or run["conclusion"] != "success":
@@ -665,10 +671,12 @@ def find_candidate_run(
     commit: str,
     *,
     plan: dict[str, Any] | Path | None = None,
+    topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
 ) -> int:
-    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, version=version, expected_before=expected_before)
+    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, topology=topology,
+                                  version=version, expected_before=expected_before)
     if ref is not None:
         return ref["run_id"]
     raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all required shard jobs; "
@@ -1421,7 +1429,7 @@ def main() -> None:
             receipt_sha256 = str(selected["receipt_sha256"])
             source = selected["receipt"]["candidate"].get("tree_source")
         else:
-            run_id = find_candidate_run(args.repo, args.commit, plan=topology.plan, version=args.version,
+            run_id = find_candidate_run(args.repo, args.commit, topology=topology, version=args.version,
                                         expected_before=args.expected_before)
             receipt_sha256 = None
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
