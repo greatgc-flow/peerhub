@@ -27,6 +27,7 @@ class CxSpec(ProviderSpec):
     # R-cli-no-self-update: the startup update check is a config key; `-c` overrides it for this launch only.
     launch_args = ("-c", "check_for_update_on_startup=false")
     option_launch_args = {"disable_analytics": ("-c", "analytics.enabled=false")}
+    chain_launch_args = ("-c", 'approval_policy="never"')
     nonpersistent_option = "ephemeral"
     tool_item_types = CX_TOOL_ITEMS
     option_turn_args = {
@@ -90,6 +91,13 @@ class CxSpec(ProviderSpec):
                 for directory in add_dirs:
                     a += ["--add-dir", directory]
         return [*a, *self.model_turn_args(options), "--json", "-"]
+
+    def enforces_read_only(self, argv: list[str]) -> bool:
+        return (argv[:4] == ["exec", "--skip-git-repo-check", "-s", "read-only"]
+                and argv.count("-s") == 1
+                and not any(arg.startswith(("--sandbox", "--add-dir", "--yolo", "--full-auto", "--dangerously",
+                                            "--ask-for-approval", "-a", "approval_policy=", "sandbox_mode=",
+                                            "sandbox_workspace_write.")) for arg in argv))
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
         if res.returncode is None or res.returncode <= 0 or res.output_truncated or res.stdout_truncated:

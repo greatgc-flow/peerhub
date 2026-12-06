@@ -15,12 +15,13 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, cast
 
-from peerhub._model_config import (BATCH_TIMEOUT_ENV, UNSET, AskTimeouts, SilenceInput, TotalInput,
+from peerhub._model_config import (BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, UNSET, AskTimeouts, SilenceInput, TotalInput,
                                    batch_timeout_scope, batch_worker_seconds, encode_batch_timeouts, format_timeout_event, format_timeout_policy,
                                    packaged_total_seconds, positive_seconds, resolve_ask_timeouts, silence_seconds,
                                    timeout_policy_payload, without_batch_timeout)
@@ -30,6 +31,7 @@ from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, Provider
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import CAUSE_CHARS as CAUSE_CHARS, one_line_cause
 from peerhub.core.workspace import store_scratch_dir
+from peerhub.extensions.chain_storage import ChainAlreadyUsed as ChainAlreadyUsed, claim_chain
 from peerhub.extensions.process_tree import creation_ticks, descendants_stopped, kill_process_tree, snapshot_descendants
 from peerhub.extensions.runtime_contract import reply_verification, unique_json_object
 from peerhub._reply_completeness import unresolved_reply_lifecycle
@@ -99,6 +101,9 @@ class Task:
     timeout_policy: AskTimeouts | None = None
     silence_mode: str | None = None
     role: str | None = None
+    after: str | None = None
+    chain_binding: tuple[str, str, str | None, str, str, str] | None = None
+    chain_attempt: str | None = None
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -110,10 +115,15 @@ def _check_id(label: str, value: object) -> str:
     return value
 
 
-def derive_ids(batch_id: str, task_id: str) -> tuple[str, str]:
+def derive_ids(batch_id: str, task_id: str, *, chain: bool = False) -> tuple[str, str]:
     """(stream, request_id): pure functions of (batch_id, task_id); NUL-separated so tuples cannot collide."""
     _check_id("batch_id", batch_id)
     _check_id("task_id", task_id)
+    if chain:
+        identity = f"{batch_id}\0{task_id}".encode("ascii")
+        stream = hashlib.sha256(b"peerhub:chain:stream:v1\0" + identity).hexdigest()[:20]
+        request = hashlib.sha256(b"peerhub:chain:request:v1\0" + identity).hexdigest()[:20]
+        return f"chain-{stream}", f"c-{request}"
     stream = hashlib.sha256(f"s\0{batch_id}\0{task_id}".encode()).hexdigest()[:20]
     request = hashlib.sha256(f"r\0{batch_id}\0{task_id}".encode()).hexdigest()[:20]
     return f"batch-{stream}", f"b-{request}"
@@ -181,13 +191,13 @@ def targets_manifest(prompt_file: str | Path, targets: Sequence[str], *, batch_i
     return tasks
 
 
-def load_manifest(path: str | Path, *, batch_id: str) -> list[Task]:
+def load_manifest(path: str | Path, *, batch_id: str, chain: bool = False) -> list[Task]:
     path = Path(path)
     try:
-        doc: Any = json.loads(path.read_text(encoding="utf-8-sig"))
+        doc: Any = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_json_object if chain else None)
     except (OSError, ValueError) as exc:
         raise ManifestError(f"cannot read manifest {path}: {_os_reason(exc)}") from exc
-    return parse_manifest(doc, base=path.parent, batch_id=batch_id)
+    return parse_manifest(doc, base=path.parent, batch_id=batch_id, chain=chain)
 
 
 def _read_brief_file(value: object, *, base: Path, task: str, field: str) -> str:
@@ -202,7 +212,7 @@ def _read_brief_file(value: object, *, base: Path, task: str, field: str) -> str
         raise ManifestError(f"task {task}: cannot read {field}: {_os_reason(exc)}") from exc
 
 
-def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
+def parse_manifest(doc: Any, *, base: Path, batch_id: str, chain: bool = False) -> list[Task]:
     """Validate a manifest document; relative prompt files resolve against `base`."""
     if not isinstance(doc, dict) or set(cast(dict[str, Any], doc)) != {"tasks"} or not isinstance(doc["tasks"], list):
         raise ManifestError('manifest must be {"tasks": [...]}')
@@ -211,9 +221,10 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
         raise ManifestError("manifest needs at least one task")
     tasks: list[Task] = []
     seen: set[str] = set()
+    keys = _KEYS | {"after"} if chain else _KEYS
     for row in rows:
-        if not isinstance(row, dict) or not set(cast(dict[str, Any], row)) <= _KEYS:
-            raise ManifestError(f"task has unknown keys: {sorted(set(cast(dict[str, Any], row)) - _KEYS) if isinstance(row, dict) else row!r}")
+        if not isinstance(row, dict) or not set(cast(dict[str, Any], row)) <= keys:
+            raise ManifestError(f"task has unknown keys: {sorted(set(cast(dict[str, Any], row)) - keys) if isinstance(row, dict) else row!r}")
         row = cast(dict[str, Any], row)
         tid = _check_id("task_id", row.get("task_id"))
         derive_ids(batch_id, tid)
@@ -254,7 +265,11 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str) -> list[Task]:
         overlap = row.get("overlap")
         if "overlap" in row and (overlap != OVERLAP_READ or writable):
             raise ManifestError(f'task {tid}: overlap must be "{OVERLAP_READ}", and only for a task that is not writable')
-        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap, silence, role=role))
+        after = _check_id("after", row["after"]) if "after" in row else None
+        tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap,
+                          silence, role=role, after=after))
+    if chain:
+        validate_chain(tasks)
     return tasks
 
 
@@ -273,16 +288,21 @@ def _related(a: str, b: str) -> bool:
 
 def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None],
                    traits_of: Callable[[str | None], ProviderTraits | None],
-                   warnings: list[str] | None = None, create_workspaces: bool = False) -> dict[str, str]:
+                   warnings: list[str] | None = None, create_workspaces: bool = False,
+                   chain: bool = False) -> dict[str, str]:
     """Validate the entire manifest and return the workspace paths used for overlap checks.
     `traits_of(kind)` gives a provider's workspace facts (composed by the CLI, which knows the adapters)."""
     spaces: list[tuple[Task, str, bool]] = []
     workspaces: dict[str, str] = {}
+    if chain:
+        validate_chain(tasks)
     for t in tasks:
         kind = kind_of(t.peer)
         traits = traits_of(kind)
         if kind is None or traits is None:
             raise ManifestError(f"task {t.task_id}: unknown peer {t.peer!r} (register it with --adapter {BUILTIN_PEER_CHOICES})")
+        if chain and (traits.workspace_access == "none" or traits.read_only_isolation != "os_sandbox"):
+            raise ManifestError(f"task {t.task_id}: a chain requires an OS-enforced read-only seat")
         if t.writable and traits.workspace_access == "none":
             raise ManifestError(f"task {t.task_id}: {kind} has no workspace access; remove writable")
         if t.workspace is not None and not t.workspace.is_dir() and (not create_workspaces or t.workspace.exists()):
@@ -316,6 +336,20 @@ def validate_tasks(tasks: Sequence[Task], *, kind_of: Callable[[str], str | None
     if first_overlap is not None:
         raise ManifestError(first_overlap)
     return workspaces
+
+
+def validate_chain(tasks: Sequence[Task]) -> None:
+    if not 2 <= len(tasks) <= RECEIPT_MAX_TASKS:
+        raise ManifestError("a chain requires two to eight tasks")
+    if len({task.task_id for task in tasks}) != len(tasks):
+        raise ManifestError("a chain requires unique task IDs")
+    previous = None
+    for task in tasks:
+        if task.writable or task.task_class not in ("lookup", "review", "vote"):
+            raise ManifestError(f"task {task.task_id}: a chain requires a read-only lookup, review or vote")
+        if task.after != previous:
+            raise ManifestError(f"task {task.task_id}: after must name the immediately preceding task")
+        previous = task.task_id
 
 
 def _parse_result(stdout: str | bytes) -> dict[str, Any] | None:
@@ -491,7 +525,7 @@ def _launch_flags() -> dict[str, Any]:
 
 def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: str, argv_builder: ArgvBuilder = default_argv_builder,
               cancel: threading.Event | None = None, grace_s: float = 30.0, responses: bool = False,
-              receipt_only: bool = False, summary_only: bool = False,
+              receipt_only: bool = False, summary_only: bool = False, chain: bool = False,
               resource_reader: Callable[[], ResourceSample] | None = None,
               read_terminal: Callable[[Task, str, str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     check_max_parallel(max_parallel)
@@ -499,7 +533,7 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
              for t in tasks]
     payloads: dict[str, str] = {}
     for t in tasks:
-        stream, request = derive_ids(batch_id, t.task_id)
+        stream, request = derive_ids(batch_id, t.task_id, chain=chain)
         assert t.timeout_policy is not None
         scope = batch_timeout_scope(batch_id, t.task_id, db, stream, request, t.peer, t.workspace)
         payloads[t.task_id] = encode_batch_timeouts(scope, t.timeout_policy)
@@ -508,14 +542,14 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
     rows: dict[str, dict[str, Any]] = {}
 
     def blocked(t: Task, reason: str) -> dict[str, Any]:
-        stream, request = derive_ids(batch_id, t.task_id)
+        stream, request = derive_ids(batch_id, t.task_id, chain=chain)
         assert t.timeout_policy is not None
         return {"task_id": t.task_id, "peer": t.peer, "stream": stream, "status": "BLOCKED", "request_id": request,
                 "elapsed_s": 0.0, "reason": reason, "timeout_event": None,
                 "timeout_policy": timeout_policy_payload(t.timeout_policy, t.silence_mode)}
 
     def work(t: Task, tmp: Path, launched: list[subprocess.Popen[Any]]) -> dict[str, Any]:
-        stream, request = derive_ids(batch_id, t.task_id)
+        stream, request = derive_ids(batch_id, t.task_id, chain=chain)
         assert t.timeout_policy is not None
         row = {"task_id": t.task_id, "peer": t.peer, "stream": stream, "request_id": request,
                "timeout_policy": timeout_policy_payload(t.timeout_policy, t.silence_mode), "timeout_event": None}
@@ -532,6 +566,12 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
             # #374: the child ask records which batch task started it (caller evidence); raw ids as the user gave them.
             env = {**without_batch_timeout(os.environ), "PEERHUB_BATCH_ID": batch_id, "PEERHUB_BATCH_TASK": t.task_id,
                    BATCH_TIMEOUT_ENV: payloads[t.task_id]}
+            if chain:
+                env[BATCH_CHAIN_ENV] = _compact_json(
+                    [t.chain_binding, hashlib.sha256(t.prompt.encode("utf-8")).hexdigest(), t.chain_attempt])
+                argv.append("--fresh")
+                if cancel.is_set():
+                    return blocked(t, "cancelled")
             started = time.monotonic()
             proc = subprocess.Popen(argv, env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_launch_flags())
@@ -577,7 +617,9 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
                 result = None
                 if not (killed or unconfirmed or timed_out or overflow.is_set()):
                     status, reason = "UNVERIFIED", "reply_identity_mismatch"
-        if not (unconfirmed or killed or open_pipe or read_failed or identity_failed) and (timed_out or result is None) and read_terminal is not None:
+        if (not (unconfirmed or killed or open_pipe or read_failed or identity_failed)
+                and (not chain or not (timed_out or overflow.is_set() or cancel.is_set()))
+                and (timed_out or result is None) and read_terminal is not None):
             try:
                 settled = read_terminal(t, stream, request)
             except Exception:  # unavailable durable proof leaves the watchdog outcome uncertain
@@ -820,6 +862,70 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
             }
             rows[-1].update({key: value for key, value in recovery.items() if value is not None})
     return _compact_json(dict(batch_id=_bounded_receipt_field(batch_id), rows=rows))
+
+
+CHAIN_REVIEW_FRAME = ("\n\nReturn exactly this report frame, with your verdict, score and review in place of the placeholders.\n"
+                      "VERDICT: AGREE or OBJECT\nSCORE: N/100\nREPORT\n<review>\nEND REPORT")
+
+
+def run_chain(tasks: Sequence[Task], *, batch_id: str, db: str, cancel: threading.Event,
+              read_terminal: Callable[[Task, str, str], dict[str, Any] | None] | None = None,
+              raw_db: str | None = None) -> bytes:
+    """Claim once, commit each serial gate before starting its successor, then commit the final receipt."""
+    validate_chain(tasks)
+    _check_id("batch_id", batch_id)
+    frozen: list[dict[str, Any]] = []
+    prepared: list[Task] = []
+    for task in tasks:
+        derive_ids(batch_id, task.task_id, chain=True)
+        if task.chain_binding is None:
+            raise ManifestError(f"task {task.task_id}: missing preflight chain binding")
+        policy = task.timeout_policy or task_timeouts(task, task.chain_binding[0])
+        prepared.append(replace(task, timeout_policy=policy, chain_attempt=uuid.uuid4().hex))
+        frozen.append({"task_id": task.task_id, "peer": task.peer, "binding": task.chain_binding,
+                       "class": task.task_class, "prompt": task.prompt, "after": task.after,
+                       "timeouts": timeout_policy_payload(policy, task.silence_mode)})
+    digest = hashlib.sha256(b"peerhub:chain:claim:v1\0" + batch_id.encode("ascii")).hexdigest()
+    task_digest = hashlib.sha256(_compact_json(frozen).encode("ascii")).hexdigest()
+    rows: list[dict[str, Any]] = []
+    completed = False
+    if raw_db is not None and os.path.normcase(os.path.abspath(raw_db)) != os.path.normcase(db):
+        raise ManifestError("chain store path resolves through an alias")
+    with claim_chain(raw_db or db, digest) as evidence:
+        claim = dict(schema_version=1, batch_id=batch_id, tasks_sha256=task_digest)
+        evidence.publish("claim.json", (_compact_json(claim) + "\n").encode("ascii"))
+        for step, task in enumerate(prepared, 1):
+            if cancel.is_set():
+                break
+            result: dict[str, Any]
+            try:
+                report = run_batch([task], batch_id=batch_id, max_parallel=1, db=db, cancel=cancel,
+                                   receipt_only=True, chain=True, read_terminal=read_terminal)
+                result, = report["tasks"]
+            except OSError as exc:
+                stream, request = derive_ids(batch_id, task.task_id, chain=True)
+                result = dict(task_id=task.task_id, stream=stream, request_id=request, status="UNCERTAIN",
+                              reason=f"worker_error:{type(exc).__name__}")
+            if cancel.is_set() or result["status"] != "COMPLETED":
+                result = {**result, "certainty": "UNCERTAIN"}
+                if cancel.is_set():
+                    result.update(ask_status="uncertain", reason="cancelled")
+            result["class"] = task.task_class
+            row, = json.loads(format_receipt([result], batch_id=batch_id))["rows"]
+            advance = (not cancel.is_set() and result["status"] == "COMPLETED" and not row["inspect"]
+                       and (task.task_class == "lookup" or row["verdict"] == "AGREE"))
+            evidence.publish(f"step-{step}.json", (_compact_json({**row, "decision": "advance" if advance else "block"})
+                                                  + "\n").encode("ascii"))
+            rows.append(row)
+            if not advance:
+                break
+        else:
+            completed = not cancel.is_set()
+        final = _compact_json(dict(batch_id=batch_id, rows=rows, event="chain_completed",
+                                   status="completed" if completed else "blocked"))
+        raw = (final + "\n").encode("ascii")
+        evidence.publish("final.json", raw)
+    return raw
 
 
 def render_summary(report: Mapping[str, Any]) -> str:

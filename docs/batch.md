@@ -173,6 +173,34 @@ and failover are outside the manifest contract. The caller sizes the wave from q
 evidence. Each ask applies its usual quota checks and a quota refusal affects only that task.
 COMPLETED describes delivery.
 
+## Dependent read-only tasks
+
+```powershell
+peerhub batch run MANIFEST --chain --batch-id ID --max-parallel 1
+```
+
+A chain has two to eight `lookup`, `review` or `vote` tasks in manifest order.
+Each task after the first sets `after` to the preceding task's `task_id`. Use
+an existing workspace and a `cx` seat. Each task starts a fresh session with
+the read-only sandbox and approvals disabled. `--dry-run` validates
+the chain and displays its derived stream and request IDs without claiming
+the ID or starting a task.
+
+A lookup advances on a clean, attributable reply. A review or vote advances
+on a complete `AGREE` report with clean evidence. Review and vote prompts
+include the required report frame. An objection, incomplete evidence, binding
+drift or cancellation stops execution. Start any writes in a separate ask.
+PeerHub uses `PEERHUB_BATCH_CHAIN_BINDING` internally to verify each worker's
+seat and prompt and match any recovered reply to the same attempt.
+
+Each chain ID is single-use for its store. Under `<store>.chains`, the chain's
+hashed directory holds `claim.json`, one `step-N.json` per attempted task and
+`final.json` after completion or a block. Execution requires a local Windows
+store path. The CLI prints the committed JSON receipt with the default output
+options and exits 0 for `completed` or 1 for `blocked`. A reused ID or evidence
+storage failure exits 4. If the process stops before emitting a receipt,
+inspect the saved evidence and use the exact reply locator in the original store.
+
 ## Choosing profiles and concurrency (manual)
 
 The caller selects the profile and decides how many tasks to run based on quota and machine resources.

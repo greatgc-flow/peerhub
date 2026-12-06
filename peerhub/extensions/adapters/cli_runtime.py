@@ -9,6 +9,7 @@ interrupt/steer are unsupported.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sys
@@ -19,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
-from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_TIMEOUT_ENV, positive_seconds
+from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
@@ -96,6 +97,7 @@ class CliRuntimeTarget:
         self._resume_sessions: dict[str, str] = {}  # Bridge-provided bindings only, never inferred from output
         self.runtime_kind = kind
         self._workspace = str(workspace)
+        self._chain_workspace: str | None = None
         self._model, self._effort = model, effort
         self._profile, self._silence_timeout_s = profile, silence_timeout_s
         self._writable = writable  # peers are read-only unless the caller explicitly asks for write access
@@ -111,7 +113,9 @@ class CliRuntimeTarget:
         self._extra_secrets = tuple(extra_secrets)
         # #374: batch ids describe the ask process only; a nested ask made by the provider is not a task of that batch.
         # #514: the peer markers are set per delivery; probes and nested asks never inherit the caller's.
-        unset = {name.upper() for name in env_unset} | {"PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK", BATCH_TIMEOUT_ENV, PEER_ENV, STREAM_ENV}
+        unset = {name.upper() for name in env_unset} | {
+            "PEERHUB_BATCH_ID", "PEERHUB_BATCH_TASK", BATCH_TIMEOUT_ENV, BATCH_CHAIN_ENV, PEER_ENV, STREAM_ENV,
+        }
         self._env_unset = unset
         merged = {**self._parent_env, **self._env_extra}
         self._child_env: dict[str, str] | None = (
@@ -264,6 +268,19 @@ class CliRuntimeTarget:
         """Effective creation metadata; no cwd, credentials or vendor identity."""
         return dict(profile=self._profile, model=self._model, effort=self._effort, writable=self._writable)
 
+    def read_only_chain_binding(self) -> tuple[str, str, str | None, str, str, str]:
+        argv = self._spec.argv(self._model, self._effort, "", self._writable,
+                               options=self._launch_options, add_dirs=self.add_dirs)
+        if (self._writable or self.add_dirs or not self._spec.chain_launch_args or self._spec.workspace_access == "none"
+                or self._spec.read_only_isolation != "os_sandbox" or not self._spec.enforces_read_only(argv)):
+            raise PrespawnError("chain requires an OS-enforced read-only invocation without extra roots")
+        flags = (*self._spec.launch_prefix(options=self._launch_options), *self._spec.chain_launch_args, *argv)
+        return (self.runtime_kind, str(Path(self._workspace).resolve(strict=True)), self._profile, self.binding(),
+                self.fingerprint(), hashlib.sha256(json.dumps(flags).encode("ascii")).hexdigest())
+
+    def require_chain_workspace(self, workspace: str) -> None:
+        self._chain_workspace = workspace
+
     def quota_pools(self) -> list[str] | None:
         """Store quota is observed for the default account and known model pools."""
         if self._account is not None:
@@ -351,6 +368,8 @@ class CliRuntimeTarget:
         base = self._launch_base()
         if base is None:
             raise PrespawnError(common.executable_not_found(self._spec.binary))
+        if self._chain_workspace is not None:
+            base.extend(self._spec.chain_launch_args)
         with self._active_lock:
             requested_vendor_session = self._resume_sessions.get(external_session_id)
         if stream:
@@ -411,6 +430,11 @@ class CliRuntimeTarget:
             else:
                 argv = instrumented
         try:
+            if self._chain_workspace is not None and (
+                str(Path(self._workspace).resolve(strict=True)) != self._chain_workspace
+                or not self._spec.enforces_read_only(argv[len(base):])
+            ):
+                raise PrespawnError("chain workspace or sandbox changed before launch")
             proc = BoundedProcess(argv, stdin=stdin_payload, cwd=self._workspace,
                                   env=peer_env, timeout_s=self._timeout_s, max_bytes=self._max_bytes,
                                   silence_timeout_s=self._silence_timeout_s,
