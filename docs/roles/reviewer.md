@@ -22,6 +22,25 @@ You are read-only: you review, vote, give a design opinion or establish facts. Y
 - Give a score from 0 to 100 and tie every deduction to a concrete defect, with its file and line when you can.
 - Weigh materiality: say what does not pay for itself and should be cut.
 
+For a review summary, put the entire UTF-8 review in this frame. The final LF is optional.
+
+```text
+VERDICT: AGREE
+SCORE: 95/100
+REPORT
+SAFETY: none
+PRE-EXISTING: none
+EDGE: none
+END REPORT
+```
+
+Use `AGREE` or `OBJECT` and an integer score from 0 to 100. Include each category
+once in the order shown. When a category has findings, put its heading alone
+with the colon, then start each nonempty finding with `- ` or a decimal number
+followed by a period and a space. Indent continuation lines under their findings.
+Put any finding details inside the appropriate item so that the entire report
+body belongs to the three categories.
+
 ## Design consult
 
 - Answer in the format and length the brief asks for. Give a recommendation, its cost and its main risk.
