@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from contextlib import closing
 from itertools import islice
@@ -10,7 +11,6 @@ from statistics import median
 from typing import Any, Callable, cast
 
 from peerhub.core.peer_kinds import TASK_CLASSES
-from peerhub.core.scalars import finite_number
 
 _MAX_CLASS_SAMPLES = 100
 
@@ -133,9 +133,10 @@ def running_progress_evidence(conn: sqlite3.Connection, rows: list[dict[str, Any
             "AND seq>COALESCE((SELECT MAX(seq) FROM bridge_evidence WHERE delivery_id=? AND kind='about_to_invoke'),0) "
             "ORDER BY seq DESC LIMIT 1", (row["delivery_id"], row["delivery_id"])
         ).fetchone()
+        observed_at: int | float | None = activity[0] if activity else None
         row["progress"] = {
             "task_class": task_class, "sample_count": count, "median_elapsed_s": middle,
-            "last_provider_activity_at": finite_number(activity[0]) if activity else None,
+            "last_provider_activity_at": float(observed_at) if observed_at is not None and math.isfinite(observed_at) else None,
         }
         row["progress_workspace"] = meta.get("ask_workspace")
         row["progress_head"] = meta.get("ask_workspace_head")
