@@ -1,0 +1,1 @@
+- Report stale release state and let maintainers archive it and remove a verified abandoned draft with `--abandon-stale` (#583).

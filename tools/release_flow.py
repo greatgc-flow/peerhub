@@ -223,6 +223,7 @@ class ReleaseFlow:
         self.root = root
         self._sharded = (root / release_ci.SHARD_PLAN_REL).is_file() and source_version(root) == version
         self.state_path = root / ".peerhub" / "work" / "release-flow" / f"state-{version}.json"
+        self.live_path = self.state_path.with_name(f"live-{version}.json")
         self.evidence_dir = self.state_path.with_name(f"evidence-{version}")
         self.lock_path = self.state_path.with_name(f"lock-{version}")
         self.intake_path = self.state_path.with_name(f"intake-{version}.json")
@@ -456,8 +457,8 @@ class ReleaseFlow:
                     or any(before.get(path) != data for path, data in fragments.items())):
                 raise FlowError("preparation commit contains conflicting edits")
 
-    def prepare_cut(self) -> None:
-        state, release = self.release_state()
+    def prepare_cut(self, *, abandon_stale: bool = False) -> None:
+        state, release = self.release_state(abandon_stale=abandon_stale)
         if state is not None or release is not None:
             raise FlowError("release preparation conflicts with existing release state or a GitHub release")
         self.check_remote_tag()
@@ -1280,33 +1281,63 @@ class ReleaseFlow:
             raise FlowError("state initial_ci_attempt must be a positive integer")
         return state
 
-    def release_state(self) -> tuple[State | None, dict[str, Any] | None]:
+    def release_state(self, *, abandon_stale: bool = False) -> tuple[State | None, dict[str, Any] | None]:
         state = self.resume_state(allow_stale=True) if self.state_path.is_file() else None
         if state is None:
             return None, self.release()
-        stale = state.head != self.head
+        if state.head == self.head:
+            return state, self.release(state.release_id)
+        if not abandon_stale:
+            paths = ", ".join(map(str, (self.state_path, self.live_path, self.evidence_dir)))
+            draft_id = "unrecorded" if state.release_id is None else state.release_id
+            raise StaleRelease(f"state binds {state.head} (draft ID {draft_id}); checkout HEAD is {self.head}. "
+                               f"Resume on {state.head}, or run `python -m tools.release_flow run "
+                               f"--version {self.version} --abandon-stale` to archive {paths} "
+                               "and remove any verified abandoned draft.")
+        self.abandon_stale_state(state)
+        return None, None
+
+    def abandon_stale_state(self, state: State) -> None:
+        if state.create_sent is not False:
+            raise FlowError(f"draft creation may be pending for {self.tag}; resolve it in {self.state_path} before retrying")
+        self.check_checkout()
+        release_ci.require_on_main(self.root, self.head)
+        self.check_remote_tag()
+        release_id = None if state.release_id is None else positive_id(state.release_id, "recorded release")
         try:
-            draft = self.release(state.release_id)
+            draft = self.release(release_id)
         except ReleaseNotFound:
-            if not stale or state.release_id is None or state.create_sent:
+            if release_id is None:
                 raise
             draft = self.release()
-        if stale:
-            if draft is not None or state.create_sent:
-                raise StaleRelease(f"state {self.state_path} binds {state.head}; checkout HEAD is {self.head}; "
-                                   f"run `git checkout --detach {state.head}` and rerun")
+            if draft is not None:
+                raise FlowError(f"recorded draft ID {release_id} is unreadable and discovery still finds a release for {self.tag}")
+        draft_id = None
+        if draft is not None:
+            draft_id = positive_id(draft["id"], "GitHub release")
+            if draft_id != release_id:
+                raise FlowError(f"release ID {draft_id} for {self.tag} does not match a recorded draft ID in {self.state_path}")
+            if (draft.get("draft") is not True or "published_at" not in draft or draft["published_at"] is not None
+                    or draft.get("target_commitish") != state.head):
+                raise FlowError(f"release ID {draft_id} for {self.tag} must be an unpublished draft "
+                                f"targeting {state.head} to use --abandon-stale")
+
+        archive = self.state_path.with_name(f"archive-{self.version}-{state.head}-{uuid4().hex}")
+        archive.mkdir()
+        # Keep the active state as the recovery marker until draft absence is verified.
+        self.write_atomic(archive / self.state_path.name, self.state_path.read_bytes())
+        for path in (self.live_path, self.evidence_dir):
             try:
-                release_ci.require_on_main(self.root, state.head)
-            except ValueError as exc:
-                raise FlowError(f"stale state {self.state_path} binds {state.head}, which is not on main; "
-                                f"move the state file aside by hand and rerun ({exc})") from exc
-            archive = self.state_path.with_suffix(f".{state.head}.old")
-            if archive.exists():
-                archive = self.state_path.with_suffix(f".{state.head}.{uuid4().hex}.old")
-            self.state_path.rename(archive)
-            print(f"Archived stale release state at {archive}.", flush=True)
-            state = None
-        return state, draft
+                path.rename(archive / path.name)
+            except FileNotFoundError:
+                if path.exists() or path.is_symlink():
+                    raise
+        print(f"Archived stale release files at {archive}.", flush=True)
+        if draft_id is not None:
+            self.api_bytes(f"releases/{draft_id}", "--method", "DELETE")
+            if self.release() is not None:
+                raise FlowError(f"a release for {self.tag} is still visible after deleting draft ID {draft_id}; retry discovery")
+        self.state_path.unlink()
 
     def asset_mismatch(self, asset: dict[str, Any], digest: str, *, size: int | None = None) -> str | None:
         name = asset["name"]
@@ -1647,16 +1678,17 @@ class ReleaseFlow:
             raise FlowError("release receipt changed during the flip")
         self.wait_for_pypi(release_id, rerun_failed=False)
 
-    def release_run(self, *, authorized: bool, number: int | None = None, explicit_ci: int | None = None) -> None:
+    def release_run(self, *, authorized: bool, number: int | None = None, explicit_ci: int | None = None,
+                    abandon_stale: bool = False) -> None:
         try:
             self.checkout()
         except UnpreparedCut:
             if number is not None or explicit_ci is not None:
                 raise FlowError("prepare the release before selecting recovery evidence")
-            self.prepare_cut()
+            self.prepare_cut(abandon_stale=abandon_stale)
             self.checkout()
         release_ci.require_on_main(self.root, self.head)
-        state, draft = self.release_state()
+        state, draft = self.release_state(abandon_stale=abandon_stale)
         if draft is not None:
             release_id = positive_id(draft["id"], "GitHub release")
             if draft.get("target_commitish") != self.head:
@@ -1692,6 +1724,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     common.add_argument("--version", required=True, metavar="X.Y.Z")
     command = commands.add_parser("run", parents=[common])
     command.add_argument("--publish", action="store_true", help="publish after the hosted dry run passes")
+    command.add_argument("--abandon-stale", action="store_true", help="archive stale files and remove their verified draft")
     command.add_argument("--pr", type=int, help="select the PR when merge lookup is ambiguous")
     command.add_argument("--ci-run-id", type=int, help="select an exact-HEAD recovery CI run")
     prepare = commands.add_parser("prepare", parents=[common])
@@ -1728,7 +1761,8 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
                                                pypi=args.pypi_at.timestamp()), indent=2))
             else:
                 flow.release_run(authorized=args.publish, number=getattr(args, "pr", None),
-                                 explicit_ci=getattr(args, "ci_run_id", None))
+                                 explicit_ci=getattr(args, "ci_run_id", None),
+                                 abandon_stale=getattr(args, "abandon_stale", False))
     except (KeyboardInterrupt, FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError, BadZipFile,
             subprocess.SubprocessError) as exc:
         message = "Release flow interrupted." if isinstance(exc, KeyboardInterrupt) else f"Release flow stopped: {exc}"
