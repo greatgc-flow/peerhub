@@ -257,6 +257,7 @@ def poll_claude_usage(
                                    extra={"reason": "claude_usage_unparseable"}),)
 
     results: list[UsageObserved] = []
+    captured_at = max(observed_at, int(clock_fn()))
     for q in quotas:
         reset_at_dt = q["reset_at"]
         reset_at_ts = int(reset_at_dt.timestamp())
@@ -278,7 +279,7 @@ def poll_claude_usage(
             provider_id="peerhub.telemetry.cc",
             provider_version="1.0",
             observed_at=observed_at,
-            captured_at=observed_at,
+            captured_at=captured_at,
             freshness_ttl=freshness_ttl,
             evidence_ref=EvidenceRef("probe:cc:usage"),
             value=measurement,
@@ -290,6 +291,7 @@ def poll_claude_usage(
                 instance_id=instance_id,
                 profile_id=profile_id,
                 evidence=evidence,
+                extra={"capture_complete": run_ok and complete},
             )
         )
 
@@ -298,9 +300,9 @@ def poll_claude_usage(
         if pool_scope in reported:
             continue
         if run_ok and complete:
-            results.append(common.absent_pool(ids, instance_id, profile_id, "cc", observed_at, freshness_ttl, pool_scope))
+            results.append(common.absent_pool(ids, instance_id, profile_id, "cc", captured_at, freshness_ttl, pool_scope))
         else:
-            results.append(common.fail_closed(ids, instance_id, profile_id, EvidenceState.UNKNOWN, observed_at, freshness_ttl,
+            results.append(common.fail_closed(ids, instance_id, profile_id, EvidenceState.UNKNOWN, captured_at, freshness_ttl,
                                               extra={"pool_scope": pool_scope, "reason": "claude_usage_partial"}))
 
     return tuple(results)

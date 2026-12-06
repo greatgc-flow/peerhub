@@ -4,12 +4,13 @@ import os
 import re
 import subprocess
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, cast
 
 import peerhub.extensions.win_job as win_job
-from peerhub.extensions.observation_model import DISABLED_REASON, EvidenceState
+from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON, EvidenceState
 from peerhub.extensions.quota_types import (
     EvidenceRef,
     EvidenceValue,
@@ -237,6 +238,7 @@ def _agy_report_is_clean(text: str) -> bool:
     groups = cast(dict[str, Any], data).get("groups") if isinstance(data, dict) else None
     if not isinstance(groups, list):
         return False
+    seen: set[str] = set()
     for group in cast(list[Any], groups):
         buckets = cast(dict[str, Any], group).get("buckets") if isinstance(group, dict) else None
         if not isinstance(buckets, list):
@@ -246,9 +248,12 @@ def _agy_report_is_clean(text: str) -> bool:
                 return False
             b = cast(dict[str, Any], bucket)
             bucket_id = b.get("id")
-            if b.get("disabled") is True and isinstance(bucket_id, str) and bucket_id in dict(AGY_QUOTA_FAMILIES):
+            if not isinstance(bucket_id, str) or bucket_id in seen:
+                return False
+            seen.add(bucket_id)
+            if b.get("disabled") is True and bucket_id in dict(AGY_QUOTA_FAMILIES):
                 continue  # a well-formed "switched off" bucket carries no fraction or reset
-            if not isinstance(b.get("id"), str) or not common.valid_fraction(b.get("remaining_fraction")) or not isinstance(b.get("reset_time"), str):
+            if not common.valid_fraction(b.get("remaining_fraction")) or not isinstance(b.get("reset_time"), str):
                 return False
     return True
 
@@ -372,7 +377,9 @@ def poll_agy_usage(
                     parsed = _parse_agy_usage_output(completed.stdout)
                     if parsed:
                         quota_dict_typed = parsed
-                        report_clean = _agy_report_is_clean(completed.stdout)
+                        envelope = common.json_object_from_output(completed.stdout)
+                        report_clean = (envelope is not None and envelope.get("status") == "SUCCESS"
+                                        and _agy_report_is_clean(completed.stdout))
             except subprocess.TimeoutExpired:
                 timed_out = True
             except win_job.ProbeResumeError:
@@ -397,14 +404,15 @@ def poll_agy_usage(
             return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at_now, freshness_ttl, peer="ag"),)
 
         if observed_at_now - mtime > freshness_ttl:
-            return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.STALE, mtime, freshness_ttl, peer="ag"),)
+            stale = common.fail_closed(ids, instance_id, profile_id, EvidenceState.STALE, mtime, freshness_ttl, peer="ag")
+            return (replace(stale, evidence=replace(stale.evidence, captured_at=observed_at_now)),)
 
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, mtime, freshness_ttl, peer="ag"),)
 
-        quota_dict = data.get("quota")
+        quota_dict: object = cast(dict[str, Any], data).get("quota") if isinstance(data, dict) else None
         if not isinstance(quota_dict, dict):
             return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, mtime, freshness_ttl, peer="ag"),)
         quota_dict_typed = cast(dict[str, Any], quota_dict)
@@ -424,6 +432,7 @@ def poll_agy_usage(
     results: list[UsageObserved] = []
     malformed = False
     disabled_pools: set[str] = set()
+    captured_at = max(observed_at_now, int(clock_fn()))
 
     for key, label in _AG_QUOTA_LABELS.items():
         q_raw = quota_dict_typed.get(key)
@@ -516,14 +525,17 @@ def poll_agy_usage(
             source_tag=source_tag,
             provider_id="peerhub.telemetry.ag",
             provider_version="1.0",
-            observed_at=evidence_observed_at,
-            captured_at=observed_at_now,
+            observed_at=min(evidence_observed_at, captured_at),
+            captured_at=captured_at,
             freshness_ttl=freshness_ttl,
             evidence_ref=evidence_ref,
             value=measurement,
         )
 
         obs_extra: dict[str, Any] = {}
+        if evidence_observed_at > captured_at:
+            # The probe DTO disallows skew; carry the original source time to the observation writer.
+            obs_extra["source_observed_at"] = evidence_observed_at
         if unknown_buckets:
             obs_extra["unknown_pools"] = list(unknown_buckets)
         results.append(
@@ -543,15 +555,21 @@ def poll_agy_usage(
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, evidence_observed_at, freshness_ttl, peer="ag", extra=extra_err),)
 
     # An unknown bucket id / drift means the vocabulary changed (a "missing" pool may only be renamed): infer nothing.
-    if (source_tag == "agy_cli_usage" and report_clean and not malformed and not unknown_buckets
-            and all(r.evidence.state == EvidenceState.MEASURED or r.extra.get("pool_scope") in disabled_pools for r in results)):
+    complete = (source_tag == "agy_cli_usage" and report_clean and not malformed and not unknown_buckets
+                and all(r.evidence.state == EvidenceState.MEASURED or r.extra.get("pool_scope") in disabled_pools for r in results))
+    for row in results:
+        if row.evidence.state == EvidenceState.MEASURED:
+            row.extra["capture_complete"] = complete
+    if complete:
         reported = {r.evidence.value.quota_pool_scope for r in results if r.evidence.value is not None} | disabled_pools
         # Clear past Argon weekly evidence even when no current profile uses the legacy bucket.
         expected = (_AG_QUOTA_LABELS.values() if configured_pools is None
                     else dict.fromkeys((*configured_pools, _AGY_ARGON_WEEKLY_POOL)))
         for pool_scope in expected:
             if pool_scope not in reported:
-                results.append(common.absent_pool(ids, instance_id, profile_id, "ag", observed_at_now, freshness_ttl, pool_scope))
+                results.append(common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, captured_at, freshness_ttl,
+                                                  peer="ag", source_tag_override=source_tag,
+                                                  extra={"pool_scope": pool_scope, "reason": f"{NOT_REPORTED_REASON}; plan=unknown"}))
 
     return tuple(results)
 

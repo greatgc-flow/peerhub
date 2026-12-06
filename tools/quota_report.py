@@ -64,6 +64,8 @@ def read_samples(db: Path) -> list[dict[str, Any]]:
                 continue
             remaining = _number(payload.get("remaining_fraction"))
             samples.append(dict(pool=pool, state=state, measured_at=measured.timestamp(),
+                                account_scope=payload.get("account_scope"),
+                                capture_complete=payload.get("capture_complete"),
                                 remaining_fraction=remaining,
                                 used_fraction=quota_used_fraction(remaining),
                                 window_start=payload.get("window_started_at"),
@@ -73,6 +75,15 @@ def read_samples(db: Path) -> list[dict[str, Any]]:
     return samples
 
 
+def _account_pool(sample: dict[str, Any]) -> tuple[str, str]:
+    scope = sample.get("account_scope")
+    return str(sample["pool"]), scope if isinstance(scope, str) else ""
+
+
+def _pool_label(pool: str, scope: str) -> str:
+    return f"{pool} [{scope}]" if scope else pool
+
+
 def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
     """Score observed outcomes, not unobserved consumption between samples.
 
@@ -80,7 +91,7 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
     already exhausted sample is outcome evidence, never a successful prediction.
     Each exact pool/reset group is a window; moving idle anchors are not merged.
     """
-    groups: dict[tuple[str, float], dict[float, dict[str, Any]]] = {}
+    groups: dict[tuple[tuple[str, str], float], dict[float, dict[str, Any]]] = {}
     invalid = 0
     for sample in samples:
         reset = _number(sample.get("resets_at"))
@@ -89,14 +100,15 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
         remaining = _number(sample.get("remaining_fraction"))
         if (reset is None or measured is None or used is None or not 0 <= used <= 1
                 or remaining is None or not 0 <= remaining <= 1
-                or measured >= reset or measured > now or sample.get("state") != "MEASURED"):
+                or measured >= reset or measured > now or sample.get("state") != "MEASURED"
+                or sample.get("capture_complete") is False):
             invalid += 1
             continue
-        groups.setdefault((str(sample["pool"]), reset), {})[measured] = sample
+        groups.setdefault((_account_pool(sample), reset), {})[measured] = sample
     counts: Counter[str] = Counter({label: 0 for label in CLASSES})
     windows: list[dict[str, Any]] = []
     skipped = 0
-    for (pool, reset), unique in sorted(groups.items()):
+    for ((pool, scope), reset), unique in sorted(groups.items()):
         series = [unique[t] for t in sorted(unique)]
         maximum = max(s["used_fraction"] for s in series)
         if len(series) < 5 or maximum < 0.05:
@@ -120,7 +132,7 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
         lost = any(s["used_fraction"] == 1 and s["remaining_fraction"] != 0 for s in series)
         usage = ({"min_remaining_fraction": min(s["remaining_fraction"] for s in series)} if lost
                  else {"max_used_fraction": maximum})
-        windows.append(dict(pool=pool, resets_at=reset, samples=len(series), **usage,
+        windows.append(dict(pool=pool, account_scope=scope or None, resets_at=reset, samples=len(series), **usage,
                             threat=threat, exhausted=exhausted_at is not None if completed else None,
                             scored=completed, classification=label,
                             projection_states=dict(Counter(p["state"] for p in replay))))
@@ -141,19 +153,20 @@ def _window_seconds(pool: str) -> float:
 def _valid(sample: dict[str, Any], now: float) -> bool:
     used, t, reset = sample.get("used_fraction"), sample.get("measured_at"), sample.get("resets_at")
     remaining = _number(sample.get("remaining_fraction"))
-    return (sample.get("state") == "MEASURED" and isinstance(used, (int, float)) and 0 <= used <= 1
+    return (sample.get("state") == "MEASURED" and sample.get("capture_complete") is not False
+            and isinstance(used, (int, float)) and 0 <= used <= 1
             and remaining is not None and 0 <= remaining <= 1
             and isinstance(t, (int, float)) and isinstance(reset, (int, float)) and t <= now and t < reset)
 
 
-def _windows(samples: list[dict[str, Any]]) -> dict[str, list[list[dict[str, Any]]]]:
+def _windows(samples: list[dict[str, Any]]) -> dict[tuple[str, str], list[list[dict[str, Any]]]]:
     """Cluster samples per pool by reset time: a reset within 10% of the window of the cluster's FIRST reset
     joins it (bounded, so slowly drifting idle anchors cannot chain distinct windows together)."""
-    by_pool: dict[str, list[dict[str, Any]]] = {}
+    by_pool: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for sample in samples:
-        by_pool.setdefault(str(sample["pool"]), []).append(sample)
-    out: dict[str, list[list[dict[str, Any]]]] = {}
-    for pool, items in by_pool.items():
+        by_pool.setdefault(_account_pool(sample), []).append(sample)
+    out: dict[tuple[str, str], list[list[dict[str, Any]]]] = {}
+    for (pool, scope), items in by_pool.items():
         tolerance = 0.1 * _window_seconds(pool)
         clusters: list[list[dict[str, Any]]] = []
         for sample in sorted(items, key=lambda x: (x["resets_at"], x["measured_at"])):
@@ -161,7 +174,7 @@ def _windows(samples: list[dict[str, Any]]) -> dict[str, list[list[dict[str, Any
                 clusters[-1].append(sample)
             else:
                 clusters.append([sample])
-        out[pool] = [sorted(c, key=lambda x: x["measured_at"]) for c in clusters]
+        out[pool, scope] = [sorted(c, key=lambda x: x["measured_at"]) for c in clusters]
     return out
 
 
@@ -213,16 +226,17 @@ def build_report(samples: list[dict[str, Any]], *, now: float, since: float | No
     closed: list[dict[str, Any]] = []
     opened: list[dict[str, Any]] = []
     five: dict[str, dict[str, int]] = {}
-    for pool, windows in sorted(_windows(valid).items()):
+    for (pool, scope), windows in sorted(_windows(valid).items()):
         if pool.endswith("5H"):
-            five[pool] = {"observed_windows": len(windows),
-                          "observed_exhausted_windows": sum(any(x["remaining_fraction"] == 0 for x in w) for w in windows)}
+            key = _pool_label(pool, scope)
+            five[key] = {"observed_windows": len(windows),
+                         "observed_exhausted_windows": sum(any(x["remaining_fraction"] == 0 for x in w) for w in windows)}
             continue
         for series in windows:
             if max(x["resets_at"] for x in series) <= now:
-                closed.append(_closed(pool, series, since))
+                closed.append({**_closed(pool, series, since), "account_scope": scope or None})
             else:
-                opened.append(_open(pool, series, now))
+                opened.append({**_open(pool, series, now), "account_scope": scope or None})
     return dict(generated_at=now, since=since, invalid_samples=invalid, closed_7d=closed, open_7d=opened, five_hour=five,
                 thresholds=dict(exhausted_used=EXHAUSTED, early_hours=EARLY_HOURS, near_reset_hours=NEAR_RESET_HOURS,
                                 unused_left=UNUSED_LEFT, fresh_hours=FRESH_HOURS, pace_pp=PACE_PP))
@@ -248,12 +262,12 @@ def render_markdown(report: dict[str, Any]) -> str:
         else:
             ev = f"{w['left_at_last_sample']:.0%} left {w['hours_before_reset']:.1f}h before reset"
         ev += " (window cut by --since)" if w["incomplete"] else ""
-        lines.append(f"| {w['pool']} | {_ts(w['resets_at'])} | {w['samples']} | {w['verdict']} | {ev} |")
+        lines.append(f"| {_pool_label(*_account_pool(w))} | {_ts(w['resets_at'])} | {w['samples']} | {w['verdict']} | {ev} |")
     lines += ["", "## Open 7D windows", "", "| Pool | Resets | Left | PACE pp | State | Note |", "|---|---|---|---|---|---|"]
     for w in report["open_7d"]:
         note = w.get("reason") or f"sample age {w['age_hours']:.1f}h"
         pace = f"{w['pace_pp']:.1f}" if "pace_pp" in w else "-"
-        lines.append(f"| {w['pool']} | {_ts(w['resets_at'])} | {w['left']:.1%} | {pace} | {w['pace_state']} | {note} |")
+        lines.append(f"| {_pool_label(*_account_pool(w))} | {_ts(w['resets_at'])} | {w['left']:.1%} | {pace} | {w['pace_state']} | {note} |")
     lines += ["", "## 5H windows", "", "| Pool | Observed windows | Observed exhausted windows |", "|---|---|---|"]
     for pool, c in report["five_hour"].items():
         lines.append(f"| {pool} | {c['observed_windows']} | {c['observed_exhausted_windows']} |")
@@ -270,7 +284,7 @@ def _backtest_main(db: Path, as_json: bool) -> int:
         print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
         for window in report["windows"]:
-            print(f"{window['pool']} reset={window['resets_at']:g} samples={window['samples']}: {window['classification']}")
+            print(f"{_pool_label(*_account_pool(window))} reset={window['resets_at']:g} samples={window['samples']}: {window['classification']}")
         for label, count in report["summary"].items():
             print(f"{label}: {count}")
         print(f"Open: {report['open_windows']}; skipped: {report['skipped_windows']}; invalid samples: {report['invalid_samples']}")

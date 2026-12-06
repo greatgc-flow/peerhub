@@ -1,0 +1,214 @@
+import argparse
+import json
+import sqlite3
+import subprocess
+from contextlib import closing, nullcontext
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+
+from peerhub.extensions import diag_quota, quota_refusal
+from peerhub.extensions.diag import DiagnosticReport, Section
+from peerhub.extensions import quota_capture
+from peerhub.extensions.quota_probes import agy, claude, common
+from tools import live_gate, quota_report as utilization
+
+NOW = datetime(2026, 12, 6, tzinfo=UTC)
+SCOPE = "fixture-account"
+
+
+def capture(*, source_age=0, capture_age=0, scope=SCOPE, complete=True):
+    return {
+        "source": "agy_cli_usage",
+        "observed_at": (NOW - timedelta(seconds=source_age)).isoformat(),
+        "captured_at": (NOW - timedelta(seconds=capture_age)).isoformat(),
+        "state": "MEASURED",
+        "account_scope": scope,
+        "capture_complete": complete,
+        "remaining_fraction": 0.0,
+        "resets_at": NOW.timestamp() + 600,
+    }
+
+
+@pytest.mark.parametrize(("changes", "state", "reason"), [
+    ({"source_age": 61}, "unknown", "source_stale"),
+    ({"source_age": 60}, "blocked", None),
+    ({"source_age": -2}, "blocked", None),
+    ({"source_age": -3}, "unknown", "source_future"),
+    ({"source_age": -86400}, "unknown", "source_future"),
+    ({"capture_age": 61}, "unknown", "capture_stale"),
+    ({"capture_age": -1}, "unknown", "capture_future"),
+    ({"complete": False}, "unknown", "incomplete_capture"),
+    ({"scope": "fixture-foreign"}, "unknown", "scope_mismatch"),
+    ({"scope": None}, "unknown", "scope_unverified"),
+])
+def test_bound_verdict(changes, state, reason):
+    verdict = getattr(diag_quota, "quota_verdict", None)
+    assert callable(verdict), "zero must be evaluated with bound scope and both timestamps"
+    assert verdict(capture(**changes), account_scope=SCOPE, now=NOW, max_age_s=60) == (state, reason)
+
+
+@pytest.mark.parametrize(("account_scope", "evidence", "blocked"), [
+    (None, {}, True),
+    (None, {"account_scope": SCOPE, "capture_complete": True}, False),
+    (None, {"quota_capture_id": "legacy-probe"}, False),
+    (SCOPE, {}, False),
+    (SCOPE, {"account_scope": SCOPE, "capture_complete": True}, True),
+    (SCOPE, {"account_scope": "foreign", "capture_complete": True}, False),
+    (SCOPE, {"account_scope": SCOPE, "capture_complete": False}, False),
+])
+@pytest.mark.parametrize("source_age", [0, 301])
+def test_dispatch_gate(monkeypatch, account_scope, evidence, blocked, source_age):
+    row = capture(source_age=source_age)
+    blocked = blocked and (not evidence or source_age == 0)
+    observation = {
+        **row,
+        "kind": "quota",
+        "subject_ref": "ag",
+        "resource_pool_ref": "quota:ag:3P-7D",
+        "state": "MEASURED",
+        "payload": {"remaining_fraction": 0, "resets_at": row["resets_at"], **evidence},
+    }
+    report = DiagnosticReport(
+        "OK", NOW.timestamp(), {},
+        {"observations": Section("observations", "OK", {"items": [observation]})},
+    )
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **kw: report)
+    monkeypatch.setattr(Path, "is_file", lambda _: True)
+    starts = []
+    try:
+        kwargs = {} if account_scope is None else {"account_scope": account_scope}
+        quota_refusal.refuse_blocked_pool("unused.db", "ag", ["3P-7D"], **kwargs)
+        starts.append("provider")
+        rc, code = 0, None
+    except quota_refusal.QuotaBlockedError as exc:
+        rc, code = 2, exc.code
+    assert (rc, code, len(starts)) == ((2, "quota_blocked", 0) if blocked else (0, None, 1))
+
+
+def _probe(monkeypatch, provider, *, rc=0, malformed=False):
+    monkeypatch.setattr(common, "launch_command", lambda *a: ["fake"])
+    monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
+    if provider == "claude":
+        text = "Current week (all models): 100% used resets 12:00pm"
+        if malformed:
+            text += "\nCurrent session:\n100% used"
+        monkeypatch.setattr(claude, "_parse_claude_usage_reset", lambda *a, **kw: NOW + timedelta(hours=1))
+        proc = SimpleNamespace(returncode=rc, communicate=lambda **kw: (text, ""))
+        monkeypatch.setattr(common, "spawn_probe", lambda *a, **kw: proc)
+        monkeypatch.setattr(common, "finish_probe", lambda *a, **kw: None)
+        return claude.poll_claude_usage(quota_capture._Ids(), "cc", "default", clock=NOW.timestamp)
+
+    buckets = [{"id": "gemini-weekly", "remaining_fraction": 0,
+                "reset_time": (NOW + timedelta(hours=1)).isoformat()}]
+    if malformed:
+        buckets.append({"id": "gemini-5h", "remaining_fraction": 0})
+    text = json.dumps({"status": "SUCCESS", "usage": {"total_tokens": 0}, "num_turns": 0,
+                       "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": buckets}]}}})
+    monkeypatch.setattr(agy, "_agy_cwd_refusal", lambda cwd: None)
+    monkeypatch.setattr(common, "run_text_probe", lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, text, ""))
+    return agy.poll_agy_usage(quota_capture._Ids(), "ag", "default", clock=NOW.timestamp)
+
+
+def _project_probe(monkeypatch, provider, **kwargs):
+    rows = _probe(monkeypatch, provider, **kwargs)
+    kind = "cc" if provider == "claude" else "ag"
+    store = Mock()
+    store.read_tx.side_effect = OSError
+    store.write_tx.return_value = nullcontext()
+    report = quota_capture._commit_quota(store, [(kind, kind, rows)], {}, {}, busy=False, cancellation=None,
+                                         account_scopes={kind: SCOPE})
+    return report["observations"]
+
+
+@pytest.mark.parametrize("provider", ["claude", "agy"])
+def test_incomplete_probe(monkeypatch, provider):
+    rows = _project_probe(monkeypatch, provider, rc=1)
+    assert rows and all(row["payload"]["capture_complete"] is False for row in rows)
+
+
+@pytest.mark.parametrize("provider", ["claude", "agy"])
+def test_malformed_report(monkeypatch, provider):
+    rows = _project_probe(monkeypatch, provider, malformed=True)
+    zero = next(row for row in rows if row["payload"].get("remaining_fraction") == 0)
+    assert zero["payload"]["capture_complete"] is False
+    assert diag_quota.quota_verdict(diag_quota.quota_capture_row(zero), account_scope=SCOPE,
+                                   now=NOW, max_age_s=60) == ("unknown", "incomplete_capture")
+
+
+def test_different_claude_root(monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "fixture-root-b")
+    monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", "fixture-root-a")
+    captured = quota_capture._probe_account_scope("cc")
+    assert captured == diag_quota.runtime_quota_scope("cc", config_root="fixture-root-a")
+    scope = diag_quota.runtime_quota_scope("cc")
+    assert captured != scope
+    assert diag_quota.quota_verdict(capture(scope=captured), account_scope=scope,
+                                   now=NOW, max_age_s=60) == ("unknown", "scope_mismatch")
+
+
+@pytest.mark.parametrize("source_age,expected_rc,expected_starts", [(301, 0, 1), (0, 1, 0)])
+def test_g3_deferral_requires_bound_capture(monkeypatch, capsys, source_age, expected_rc, expected_starts):
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    row = capture(source_age=source_age)
+    observation = {**row, "kind": "quota", "subject_ref": "ag", "resource_pool_ref": "quota:ag:G-7D", "payload": row}
+    report = DiagnosticReport("OK", NOW.timestamp(), {},
+                              {"observations": Section("observations", "OK", {"items": [observation]})})
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **kw: report)
+    monkeypatch.setattr(diag_quota, "runtime_quota_scope", lambda peer: SCOPE)
+    monkeypatch.setattr(live_gate, "datetime", FrozenClock)
+    monkeypatch.setattr(live_gate, "select_store", lambda *a, **kw: SimpleNamespace(path=__file__))
+    report_file = Mock()
+    out = MagicMock(spec=Path)
+    out.__truediv__.return_value = report_file
+    args = argparse.Namespace(out=out, only="live", peer="ag", yes=True)
+    starts = []
+
+    def start(*args, **kwargs):
+        report_file.unlink.assert_called_once_with(missing_ok=True)
+        starts.append("pytest")
+        return 0
+
+    monkeypatch.setattr(live_gate.subprocess, "call", start)
+    assert live_gate.run_stages(args) == expected_rc
+    assert len(starts) == expected_starts
+    report_file.unlink.assert_called_once_with(missing_ok=True)
+    assert ("source_stale" if source_age else "confirmed_zero") in capsys.readouterr().err
+
+
+def test_schema_version_unchanged(tmp_path, monkeypatch):
+    from peerhub.core.store import CoreStore
+
+    db = tmp_path / "core.db"
+    CoreStore(db)
+    rows = _probe(monkeypatch, "claude")
+    report = quota_capture.refresh_quota(db, ["cc"], pollers={"cc": lambda **kw: rows},
+                                         version_checker=lambda _: None)
+    assert report["schema_version"] == "1.0"
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
+    diag = diag_quota.quota_report(db, peer="cc", pool="quota:cc:C-7D", read_at=NOW.timestamp())
+    row = diag["pools"][0]["items"][0]
+    assert row["observed_at"] == row["captured_at"]
+    assert row["source"] == "claude_cli_usage"
+    assert row["capture_complete"] is True
+    assert row["account_scope"] == diag_quota.runtime_quota_scope("cc")
+    assert row["quota_state"] == "blocked"
+
+
+def test_quota_report_keeps_accounts_separate():
+    reset = NOW.timestamp() + 3600
+    samples = [{"pool": "quota:cc:C-7D", "state": "MEASURED", "account_scope": scope, "capture_complete": complete,
+                "used_fraction": 1 - left, "remaining_fraction": left, "measured_at": NOW.timestamp(),
+                "window_start": reset - 7 * 86400, "resets_at": reset}
+               for scope, left, complete in (("account-a", 0, True), ("account-b", .5, True), ("account-c", 0, False))]
+    report = utilization.build_report(samples, now=NOW.timestamp())
+    assert report["invalid_samples"] == 1
+    assert {r["account_scope"]: r["left"] for r in report["open_7d"]} == {"account-a": 0, "account-b": .5}

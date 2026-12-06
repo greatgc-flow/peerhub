@@ -297,6 +297,10 @@ Persist `source,account_scope,observed_at,captured_at,capture_complete` in the e
 
 Proposed capture/reader seam: `quota_verdict(capture: Mapping, *, account_scope: str, now: datetime, max_age_s: int) -> tuple[str, str | None]`. Return (quota_state, quota_reason) to both preflight and diag; capture writes remain with the provider probe.
 
+**Implementation split.** B09 owns capture and probe parsing, the read model and reports, diag, the quota gate, and peer-selected G3. The gate accepts an optional keyword-only `account_scope` and preserves compatibility with `refuse_blocked_pool(db, peer, pools, *, now=None)`. With scope omitted, fresh pool-level plan exhaustion still blocks, scope-bound probe evidence is unknown, and independent provider refusals retain their precedence. Exercise the gate with explicit scope and pools in offline fixtures. Plan U applies to both steps, with X-authored implementation and offline checks using fake providers and subprocesses.
+
+**Ask integration after B07 closes.** The follow-up X writer owns `peerhub/extensions/ask.py` and the normal-entry regression in `tests/communication/observation/test_bound_quota_capture.py`. Resolve the account scope from the selected runtime configuration, including overrides, and pass that scope and the applicable pools for that runtime to `refuse_blocked_pool`. The red reproduction in the B09 lane at `.peerhub/work/B09.log` shows the registered Claude account reaching the gate as `cc` with empty pools and no scope. `test_confirmed_zero_through_ask_entry` pins rc=2, `quota_blocked`, and zero provider starts for a matched, complete, current zero at normal ask entry.
+
 **G3 consumer.** Add `g3_quota_deferral(capture, account_scope, now, max_age_s)` in `tools/live_gate.py`. In `run_stages` (`tools/live_gate.py:47`), after explicit opt-in and removal of stale stage reports, call it before launching a peer-selected live stage. Resolve the selected peer’s current bound account and consume the same read-only `quota_verdict` as preflight. Only a confirmed zero for that scope permits deferral. Report the reason, skip that subprocess and return observationally deferred (nonpassing rc 1, no passing JUnit). Missing capture, stale evidence, mixed-peer selection or unavailable scope runs the selected stage normally. Keep publish eligibility independent. Wire the stale-zero fixture through this caller with a fake subprocess and assert one start.
 
 Parameterize the incomplete and malformed report cases independently over claude and agy. Compute each UTC age as now − timestamp. For the provider source allow a proposed SOURCE_FUTURE_TOLERANCE_S=2: age in [−2, max_age_s] passes and age below −2 gives source_future. Capture time is from the local clock and must be in [0, max_age_s]. Older timestamps give source_stale or capture_stale. Keep observed_at and captured_at intact so ObservationView.skew_seconds (observed_at − captured_at, observation_model.py:211) remains available for diagnosis.
@@ -304,6 +308,8 @@ Parameterize the incomplete and malformed report cases independently over claude
 **Rejected alternative.** Treating the log reread time or a missing percentage as a new zero changes dispatch decisions.
 
 **Done.** A bound, current zero blocks the neutral provider before dispatch. Unknown and stale reports allow the fake start and cannot defer G3. The reader reports coverage and preserves schema version 4.
+
+The ask cases below exercise the quota gate through a fake dispatch fixture in B09. The normal-entry regression belongs to the post-B07 follow-up.
 
 | Proposed test | Given | When | Then |
 |---|---|---|---|
