@@ -922,8 +922,24 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         quota_pools = [ref.rsplit(":", 1)[-1] for ref in (quota_refs() or [])] if (
             settled is None and runtime is None and kind in SPECS and callable(quota_refs)) else []
         if not dry_run and not probe_quota:
-            from peerhub.extensions.quota_refusal import refuse_blocked_pool
-            refuse_blocked_pool(db, kind or peer_id, quota_pools)
+            from peerhub.extensions.quota_refusal import refuse_blocked_pool, resolve_ask_quota_scope
+
+            gate_pools = quota_pools
+            # Injected runtimes can use the gate without recording pool-wide refusals.
+            if (settled is None and runtime is not None and kind in SPECS
+                    and target.runtime_kind == kind and callable(quota_refs)):
+                gate_pools = [ref.rsplit(":", 1)[-1] for ref in (quota_refs() or [])]
+            account_scope = None
+            if gate_pools and kind is not None and isinstance(target, CliRuntimeTarget):
+                account_scope = resolve_ask_quota_scope(
+                    kind,
+                    env=target._env,  # pyright: ignore[reportPrivateUsage]
+                    workspace=target._workspace,  # pyright: ignore[reportPrivateUsage]
+                )
+            if account_scope is None:
+                refuse_blocked_pool(db, kind or peer_id, gate_pools)
+            else:
+                refuse_blocked_pool(db, kind or peer_id, gate_pools, account_scope=account_scope)
         if dry_run:
             session_handle = None
             stream_exists = False

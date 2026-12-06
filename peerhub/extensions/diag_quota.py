@@ -56,15 +56,25 @@ POOL_KINDS = ("QUOTA", "RATE_LIMIT")  # registered pools of these kinds without 
 SOURCE_FUTURE_TOLERANCE_S = 2
 
 
-def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None) -> str | None:
+def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None,
+                        env: Mapping[str, str] | None = None) -> str | None:
     """Fingerprint the selected runtime config root without exposing its path."""
     kind = ALIASES.get(peer)
-    default_root = quota_config_root(kind, os.environ)
+    default_root = quota_config_root(kind, os.environ if env is None else env)
     if default_root is None:
         return None
     try:
-        root = config_root or default_root
-        return json_digest([kind, os.path.normcase(str(Path(root).expanduser().resolve()))])
+        root = Path(config_root or default_root)
+        home = None
+        if env is not None and root.parts[:1] == ("~",):
+            if os.name == "nt":
+                home = {name.upper(): value for name, value in env.items()}.get("USERPROFILE")
+            else:
+                home = env.get("HOME")
+        if home == "":
+            return None
+        root = root.expanduser() if home is None else Path(home).joinpath(*root.parts[1:])
+        return json_digest([kind, os.path.normcase(str(root.resolve()))])
     except (OSError, RuntimeError, ValueError):
         return None
 

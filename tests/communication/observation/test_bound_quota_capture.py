@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sqlite3
 import subprocess
 from contextlib import closing, nullcontext
@@ -180,6 +181,124 @@ def test_different_claude_root(monkeypatch):
     assert captured != scope
     assert diag_quota.quota_verdict(capture(scope=captured), account_scope=scope,
                                    now=NOW, max_age_s=60) == ("unknown", "scope_mismatch")
+
+
+@pytest.fixture
+def ask_entry(tmp_path, monkeypatch):
+    from peerhub.cli.app import main
+    from peerhub.core.models import Peer
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+
+    db = tmp_path / "core.db"
+    CoreStore(db).register_peer(Peer(peer_id="quota-worker", adapter_ref="cc"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "default"))
+    override_root = tmp_path / "override"
+    real_ask = ask.ask
+    starts = Mock()
+    monkeypatch.setattr(CliRuntimeTarget, "deliver", starts)
+
+    def run(*, use_override=True, env_extra=None):
+        def ask_with_runtime(*args, **kwargs):
+            override = CliRuntimeTarget("cc", tmp_path, command=["unused"], env_extra=(
+                {"CLAUDE_CONFIG_DIR": override_root.name} if env_extra is None else env_extra))
+            return real_ask(*args, runtime=override, **kwargs)
+
+        monkeypatch.setattr(ask, "ask", ask_with_runtime if use_override else real_ask)
+        return main(["--db", str(db), "ask", "quota-worker", "question", "--fresh", "--json"])
+
+    return db, override_root, run, starts
+
+
+def test_confirmed_zero_through_ask_entry(ask_entry, monkeypatch, capsys):
+    db, override_root, run, starts = ask_entry
+    scope = diag_quota.runtime_quota_scope("cc", config_root=override_root)
+    _persist_ask_zero(db, scope)
+    gate = quota_refusal.refuse_blocked_pool
+
+    def checked_gate(path, peer, pools, **kwargs):
+        assert peer == "cc"
+        assert pools == ["C-7D", "C-5H"]
+        assert kwargs == {"account_scope": scope}
+        gate(path, peer, pools, **kwargs)
+
+    monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", checked_gate)
+    assert run() == 2
+    assert "quota_blocked" in capsys.readouterr().err
+    starts.assert_not_called()
+
+
+def test_override_refusal_not_recorded(ask_entry, capsys):
+    from peerhub.extensions.observation import ObservationStore
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    db, _, run, starts = ask_entry
+    ObservationStore(str(db))
+    starts.side_effect = [
+        [("started", "override-execution"),
+         ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted",
+                      "reset_time": "10m", "termination_confirmed": True})],
+        [("started", "default-execution"),
+         ("terminal", {"response": "ok", **reply_evidence(terminal=True, answer_loss=False)})],
+    ]
+
+    assert run() != 0
+    assert json.loads(capsys.readouterr().out)["reason"] == "quota_exhausted"
+    starts.assert_called_once()
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM observations WHERE source=?",
+                            (quota_refusal.REFUSAL_SOURCE,)).fetchone() == (0,)
+    starts.reset_mock()
+    assert run(use_override=False) == 0
+    starts.assert_called_once()
+
+
+def test_unresolved_scope_through_ask_entry(ask_entry, monkeypatch, capsys):
+    db, _, run, starts = ask_entry
+    _persist_ask_zero(db, SCOPE)
+    monkeypatch.setattr(diag_quota, "runtime_quota_scope", Mock(return_value=None))
+    gate = Mock(wraps=quota_refusal.refuse_blocked_pool)
+    monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", gate)
+
+    assert run() == 2
+    gate.assert_called_once_with(db, "cc", ["C-7D", "C-5H"])
+    assert "quota_blocked" in capsys.readouterr().err
+    starts.assert_not_called()
+
+
+def test_child_home_through_ask_entry(ask_entry, monkeypatch, capsys):
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    db, override_root, run, starts = ask_entry
+    home_var = "USERPROFILE" if os.name == "nt" else "HOME"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    monkeypatch.setenv(home_var, str(db.parent / "parent"))
+    _persist_ask_zero(db, diag_quota.runtime_quota_scope("cc"))
+    starts.return_value = [
+        ("started", "child-execution"),
+        ("terminal", {"response": "ok", **reply_evidence(terminal=True, answer_loss=False)}),
+    ]
+
+    assert run(env_extra={home_var: str(override_root)}) == 0, capsys.readouterr().err
+    starts.assert_called_once()
+
+
+def _persist_ask_zero(db, scope):
+    from peerhub.extensions.observation import ObservationStore
+    from peerhub.extensions.observation_model import Observation, ResourcePool
+
+    store = ObservationStore(str(db))
+    pool = "quota:cc:C-7D"
+    now = datetime.now(UTC)
+    store.register_resource_pool(ResourcePool(resource_pool_id=pool, provider="cc", kind="QUOTA"))
+    store.persist(Observation(
+        observation_id="fixture-zero", kind="quota", subject_ref="cc", resource_pool_ref=pool,
+        source="claude_cli_usage", state=EvidenceState.MEASURED, observed_at=now.isoformat(),
+        captured_at=now.isoformat(),
+        payload={"remaining_fraction": 0, "resets_at": now.timestamp() + 600,
+                 "account_scope": scope, "capture_complete": True},
+    ))
 
 
 @pytest.mark.parametrize("source_age,expected_rc,expected_starts", [(301, 0, 1), (0, 1, 0)])

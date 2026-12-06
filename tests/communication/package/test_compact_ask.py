@@ -698,7 +698,7 @@ def test_cached_quota_receipt_and_probe_override(monkeypatch: pytest.MonkeyPatch
         reached.append(db)
         raise AssertionError("dispatch reached")
 
-    def block(_: object, peer: str, pools: list[str]) -> None:
+    def block(_db: object, peer: str, pools: list[str], **_) -> None:
         assert "X-7D" in pools
         raise quota_refusal.QuotaBlockedError("cached pool exhausted", pool=f"quota:{peer}:X-7D", reset_in="2h00m")
 
