@@ -1,19 +1,128 @@
 """Default tests are hermetic; live provider access requires an explicit marker."""
 import itertools
 import os
+import re
+import stat
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Mapping
+from uuid import uuid4
 
 import pytest
 from xdist import is_xdist_worker
 
 from peerhub.core import load_limits
+from peerhub.extensions.adapters.cli_runtime import PEER_ENV
+from peerhub.extensions.adapters.registry import SPECS
+
+_CHECKOUT = Path(__file__).resolve().parents[1]
+_SCRATCH_ENV = "PEERHUB_TEST_SCRATCH"
+
+
+def _is_reparse(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _test_scratch_parent(env: Mapping[str, str]) -> tuple[Path | None, str | None]:
+    value = env.get(_SCRATCH_ENV)
+    if not value:
+        return None, "scratch_unset"
+    spec = SPECS.get(env.get(PEER_ENV, ""))
+    if spec is None or spec.workspace_access != "write" or spec.read_only_isolation != "os_sandbox":
+        return None, "scratch_inapplicable"
+
+    parent = Path(value)
+    if not parent.is_absolute() or ".." in parent.parts:
+        return None, "scratch_invalid"
+    try:
+        # Inspect the original components before resolve() can hide a junction or symlink.
+        for component in (*reversed(parent.parents), parent):
+            info = component.lstat()
+            if _is_reparse(info):
+                return None, "scratch_reparse"
+            if not stat.S_ISDIR(info.st_mode):
+                return None, "scratch_invalid"
+        parent = parent.resolve(strict=True)
+    except FileNotFoundError:
+        return None, "scratch_missing"
+    except (OSError, ValueError):
+        return None, "scratch_invalid"
+    if parent.is_relative_to(_CHECKOUT):
+        return None, "scratch_in_repo"
+    return parent, None
+
+
+def _remove_scratch_child(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if _is_reparse(info):
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_DIRECTORY:
+            path.rmdir()
+        else:
+            path.unlink()
+        return
+    if stat.S_ISDIR(info.st_mode):
+        for entry in path.iterdir():
+            _remove_scratch_child(entry)
+        path.rmdir()
+    else:
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+            path.chmod(info.st_mode | stat.S_IWRITE)
+        path.unlink()
+
+
+def _make_scratch_child(
+    parent: Path, request: pytest.FixtureRequest, name: str = "test", *, create: bool = True,
+) -> Path:
+    child = parent / f"peerhub-{name}-{uuid4().hex}"
+    if create:
+        # A plain mkdir inherits the granted parent's ACL.
+        os.mkdir(child)
+    else:
+        # Config-home tests expect an absent path until they write to it.
+        try:
+            child.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(child)
+    request.addfinalizer(lambda: _remove_scratch_child(child))
+    return child
+
+
+@pytest.fixture
+def _scratch_parent(request: pytest.FixtureRequest) -> Path | None:
+    if request.node.get_closest_marker("native_tmp_path") is not None:
+        return None
+    parent, _ = _test_scratch_parent(os.environ)
+    return parent
+
+
+@pytest.fixture
+def tmp_path(request: pytest.FixtureRequest, _scratch_parent: Path | None) -> Path:
+    if _scratch_parent is not None:
+        return _make_scratch_child(_scratch_parent, request)
+    factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
+    name = re.sub(r"\W", "_", request.node.name)[:30]
+    return factory.mktemp(name)
+
+
+def _make_fixture_temp_dir(request: pytest.FixtureRequest, name: str) -> Path:
+    parent: Path | None = request.getfixturevalue("_scratch_parent")
+    if parent is not None:
+        return _make_scratch_child(parent, request, name)
+    factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
+    return factory.mktemp(name)
 
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "real_home: use the native provider's home during an opt-in local live test")
+    config.addinivalue_line("markers", "native_tmp_path: use pytest's native temporary directory behavior")
 
 
 def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
@@ -47,8 +156,7 @@ def _isolate_probe_cache(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     def isolated_cache_path(namespace: str, identity: common.CommandIdentity, env: Mapping[str, str]) -> Path:
         nonlocal root
         if root is None:
-            factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
-            root = factory.mktemp("provider-probes")
+            root = _make_fixture_temp_dir(request, "provider-probes")
         return cache_path(namespace, identity, {**env, "PEERHUB_CONFIG_HOME": str(root)})
 
     monkeypatch.setattr(common, "probe_cache_path", isolated_cache_path)
@@ -90,7 +198,10 @@ def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     )
     if real_home and any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
         return
-    if any(name in request.fixturenames for name in ("tmp_path", "tmp_path_factory", "tmpdir_factory")):
+    parent: Path | None = request.getfixturevalue("_scratch_parent") if "tmp_path" in request.fixturenames else None
+    if parent is not None:
+        home = _make_scratch_child(parent, request, "config-home", create=False)
+    elif any(name in request.fixturenames for name in ("tmp_path", "tmp_path_factory", "tmpdir_factory")):
         factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
         home = factory.getbasetemp() / f"config-home-{next(_CONFIG_HOMES)}"
     else:
@@ -124,8 +235,7 @@ def _isolate_lead_dirs(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
 
     def empty_lead_dirs(env: object) -> list[str]:
         if not made:
-            factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
-            made.append(str(factory.mktemp("lead-dirs")))
+            made.append(str(_make_fixture_temp_dir(request, "lead-dirs")))
         return list(made)
 
     monkeypatch.setattr("peerhub.extensions.lead_sessions.lead_dirs", empty_lead_dirs)
