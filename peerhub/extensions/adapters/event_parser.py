@@ -14,6 +14,7 @@ from peerhub.extensions.runtime_contract import unique_json_object
 
 MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
+MAX_RETIRED_REPLY_ITEMS = 65_536  # settled item ids kept only as 8-byte digests (#667)
 MAX_CLASSIFIED_EVENT_BYTES = 8 * 1024 * 1024  # a longer discarded record stays an unclassified gap
 
 
@@ -66,6 +67,7 @@ class IncrementalEventParser:
         self._cx_open_reply_items: set[str] = set()
         self._cx_phases: dict[str, str] = {}
         self._cx_completions: dict[str, tuple[str, bytes]] = {}
+        self._cx_retired: set[bytes] = set()
         self._cx_final_messages_head: list[str] = []
         self._cx_final_messages_tail: deque[str] = deque()
         self._cx_final_head_bytes: int = 0
@@ -560,7 +562,10 @@ class IncrementalEventParser:
             return
         if item_id is not None:
             prior = self._cx_phases.get(item_id)
-            if prior is None and len(self._cx_phases) >= MAX_OPEN_REPLY_ITEMS:
+            if prior is None and self._cx_retired and self._retired_key(item_id) in self._cx_retired:
+                self._answer_gap = True  # a settled item id came back: its earlier text can no longer be compared
+                return
+            if prior is None and len(self._cx_phases) >= MAX_OPEN_REPLY_ITEMS and not self._retire_settled_item():
                 self._answer_gap = True
                 return
             explicit = item.get("phase")
@@ -599,6 +604,22 @@ class IncrementalEventParser:
                 self._add_cx_final_message(text)
             else:
                 self._add_cx_agent_message(text)
+
+    @staticmethod
+    def _retired_key(item_id: str) -> bytes:
+        return sha256(item_id.encode("utf-8", "surrogatepass")).digest()[:8]
+
+    def _retire_settled_item(self) -> bool:
+        """Free the oldest settled item so a long run's many progress messages stay bounded, not a gap (#667)."""
+        if len(self._cx_retired) >= MAX_RETIRED_REPLY_ITEMS:
+            return False
+        oldest = next((key for key in self._cx_phases if key not in self._cx_open_reply_items), None)
+        if oldest is None:
+            return False
+        self._cx_retired.add(self._retired_key(oldest))
+        del self._cx_phases[oldest]
+        self._cx_completions.pop(oldest, None)
+        return True
 
     def parse(self) -> str:
         if self.parser_failed:
