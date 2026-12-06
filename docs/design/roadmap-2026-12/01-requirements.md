@@ -619,7 +619,7 @@ The 516 baseline contracts above describe the pinned tree. Each funded outcome b
 | TB-cx-scratch | Owner parity | Use fixture-only scratch under an already-granted external parent only on a writable cx grant with a real passing tmp_path node and child reopen. | [B03](03-design.md#b03-cx-scratch) |
 | TB-orphan-proof | #563, #572 | Zero missing-name releases or duplicate starts. A scoped receipt and fenced operator exit preserve uncertainty. Hold incidence unknown until target-shell observation. | [B07](03-design.md#b07-orphan-proof) |
 | TB-capture | #667 after #675 | Incomplete reply carries a report-only hint. Replayed verified answer starts zero additional providers. | [B08](03-design.md#b08-capture) |
-| TB-quota-source | #592 | Only complete current evidence from the bound account can defer a peer-selected stage. | [B09](03-design.md#b09-quota-source) |
+| TB-quota-source | #592 | Only complete current evidence from the bound account can defer a peer-selected stage. Normal ask entry passes the resolved runtime scope and pools to the quota gate. | [B09 and B09i](03-design.md#b09-quota-source) |
 | TB-release-provenance | #629 | Both unbound-topology routes refuse before publish. Check every suite. | [B13](03-design.md#b13-release-provenance) |
 | TB-release-ref | #620 | Accept existing ref on 422 only at exact SHA. Reject a blocking live gate or one in publish ancestry. | [B14](03-design.md#b14-release-resume) |
 | TB-hosted-budget | #571, #562 | Read eligible PR/main history and report 900 s budget results or unknown. | [B16](03-design.md#b16-hosted-budget) |

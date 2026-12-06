@@ -116,7 +116,7 @@ def record_refusal(db: str | Path, peer: str, pools: Sequence[str], result: dict
 def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now: float | None = None,
                         account_scope: str | None = None) -> None:
     """Refuse current plan exhaustion and a recorded provider refusal that has yet to reset."""
-    from peerhub.extensions.diag_quota import current_probe_captures, probe_capture, quota_capture_row, quota_verdict, read_quota_snapshot
+    from peerhub.extensions.diag_quota import current_probe_captures, quota_capture_row, quota_verdict, read_quota_snapshot
     from peerhub.extensions.diag_read_model import plan_observations
     from peerhub.extensions.observation_model import FreshnessPolicy
     from peerhub.extensions.pool_health import pool_health
@@ -156,7 +156,7 @@ def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now:
         return
     for item in plan_observations(report):
         ref = item.get("resource_pool_ref")
-        if not isinstance(ref, str) or ref not in refs or probe_capture(item):
+        if not isinstance(ref, str) or ref not in refs:
             continue
         health = pool_health(item, None, now)
         if health["state"] == "out":

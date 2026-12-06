@@ -53,8 +53,8 @@ def test_bound_verdict(changes, state, reason):
 
 @pytest.mark.parametrize(("account_scope", "evidence", "blocked"), [
     (None, {}, True),
-    (None, {"account_scope": SCOPE, "capture_complete": True}, False),
-    (None, {"quota_capture_id": "legacy-probe"}, False),
+    (None, {"account_scope": SCOPE, "capture_complete": True}, True),
+    (None, {"quota_capture_id": "legacy-probe"}, True),
     (SCOPE, {}, False),
     (SCOPE, {"account_scope": SCOPE, "capture_complete": True}, True),
     (SCOPE, {"account_scope": "foreign", "capture_complete": True}, False),
@@ -62,14 +62,15 @@ def test_bound_verdict(changes, state, reason):
 ])
 @pytest.mark.parametrize("source_age", [0, 301])
 def test_dispatch_gate(monkeypatch, account_scope, evidence, blocked, source_age):
-    row = capture(source_age=source_age)
-    blocked = blocked and (not evidence or source_age == 0)
+    row = capture(source_age=source_age, capture_age=source_age)
+    blocked = blocked and source_age == 0
     observation = {
         **row,
         "kind": "quota",
         "subject_ref": "ag",
         "resource_pool_ref": "quota:ag:3P-7D",
-        "state": "MEASURED",
+        "state": "STALE" if source_age else "MEASURED",
+        "stored_state": "MEASURED",
         "payload": {"remaining_fraction": 0, "resets_at": row["resets_at"], **evidence},
     }
     report = DiagnosticReport(
