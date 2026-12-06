@@ -186,7 +186,7 @@ B06a regenerates the packaged profile views with `python -m tools.render_model_p
 
 **B07a1 · P1 · XL · 4–6 lane-days across the three readers, native fixtures, blocked receipt, operator CLI and gauge · independent safety review.** Ship the tri-state change after the baseline tapes, offline regressions and one native Windows last-handle fixture. Preserve the detached reaper, pre-dispatch gate, existing POSIX identity checks and original launch policy. Own `peerhub/extensions/{bridge_ledger,liveness,bridge_recovery,ask,win_job}.py`, `peerhub/cli/{ask_hold,monitor,diag_cmd}.py` and their integration pins. Sweep, liveness and abandon consult the same active/empty/unknown verdict. An inaccessible or missing job gives unknown even when the wrapper died; an unacknowledged legacy death marker alone cannot bypass it. An observer with a witness handle on the reserved UUID job, closed admission and zero members settles job_active_zero directly under the reservation fence. Scope the zero check to a dead wrapper and the gate/provider tree; retain the handle through commit. If observation or commit is lost, a later sweep needs fresh proof. A second durable witness from that same observer adds no resolvable history. `peerhub/extensions/bridge_ledger.py:543–586`, `peerhub/extensions/liveness.py:106`, `peerhub/extensions/bridge_recovery.py:69`.
 
-**Delivery units.** Land a1.1–a1.3 as one release under one shared safety review. The release gate exercises the public routes together. The reader correction ships with the tested admission barrier and actionable receipt. B29 retains the zero-start characterization.
+**Delivery units.** Land a1.1–a1.3 as one release under one shared safety review. The release gate exercises the public routes together. The reader correction ships with the tested admission barrier and actionable receipt. B29 retains the zero-start characterization. B07 flips B29's missing-job test from pinning false release to requiring a durable hold.
 
 | Slice | Exclusive writer(s) | Done at the real entry point |
 |---|---|---|
@@ -475,7 +475,7 @@ One test-only package replays four in-flight modules against a2641ecd. Each feat
 | package/test_ask_refactor_contract.py | lane/b23, 2ce38fc3 | Preserve request replay, output bytes and provider start count. |
 | adapters/test_native_delivery_characterization.py | lane/b24, 2b562e50 | Preserve launch argv, event order, terminal proof and drain errors. |
 | package/test_release_flow_characterization.py | lane/b25, 68d81e67 | Preserve ordered remote effects, state bytes and publish count. |
-| bridge/test_orphan_settlement_characterization.py | lane/b29, fef6153b | Preserve the strict missing-name xfail until B07, then require the hold. The 16 post-TTL variants started zero providers. |
+| bridge/test_orphan_settlement_characterization.py | lane/b29, fef6153b | Pin false release when the Job Object is missing until B07, then require the durable hold. The 16 post-TTL variants started zero providers. |
 
 ### B27 test-isolation
 

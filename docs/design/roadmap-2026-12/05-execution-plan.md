@@ -7,7 +7,7 @@ Build the 18 funded packages in six rolling batches. **Reserve cc for blockers a
 - The lead refreshes origin/main, verifies it contains a2641ecd and creates a separate branch/worktree per package from that base. The lead alone stages, commits, rebases, pushes and merges. Writers receive only their own writable checkout. B16 is an evidence read. Characterization retains its four existing PRs under one writer.
 - Use one lead-owned train branch. Before each dependent starts, incorporate the accepted prerequisite. At a2641ecd, ci.yml automatically checks PRs targeting main. For an intermediate PR, the lead materializes its cumulative merge tree on a candidate branch, runs `gh workflow run ci.yml --ref BRANCH -f full_matrix=true`, and checks the run ID, SHA/tree and ci-pass. Recheck a changed candidate. Promote the tested train through a protected PR to main.
 - Keep a unique PEERHUB_OWNER and readable PEERHUB_LEAD, with PEERHUB_BATCH_ID and PEERHUB_BATCH_TASK per wave and package. Keep raw transcripts and account identifiers out of receipts.
-- **Test first.** Record the parent’s wrong result at the entry point or seam in [the design](03-design.md). Exercise the failing assertion, implement, rerun the focused and adjacent pins, then clean up. Characterization starts with the four shipped controls and one strict xfail. B16 fixes its sample predicate before reading history. A design conflict stops dependents before code changes.
+- **Test first.** Record the parent’s wrong result at the entry point or seam in [the design](03-design.md). Exercise the failing assertion, implement, rerun the focused and adjacent pins, then clean up. Characterization starts with the four shipped controls and one passing test pinning false release when the Job Object is missing. B16 fixes its sample predicate before reading history. A design conflict stops dependents before code changes.
 - **V executor — lead, local Windows host, no model pool.** The lead launches one local job at a time in a separate checkout pinned to the candidate, captures its exit and logs, and records the verification receipt. Pytest can run unattended while the lead merges another package. Schedule hands-on setup and receipt checks around merge appointments. Across 17 verified packages there are 20 local receipts (four draft heads, one each for 16 other packages). V consumes zero peer asks. B16 has no local run.
 - V checks platform-sensitive cases on Python 3.14 and 3.15. Grant qualification runs on the actual grant. Independent review goes to a fresh, different family for safety, release and data-loss paths. A changed candidate needs fresh evidence. [PR gates](../../../CONTRIBUTING.md#releasing)
 - One writer per file. The lead adds each required package-specific changelog fragment before cutting the head for verification and review. Preserve the B24 fragment in its draft. I00 alone changes the shared registry, help and app/ask CLI wiring. Keep unwired public checks pending until I00 tests the real parser; stack a draft that cannot pass independently. No partial B07 publication. [Receipt and fence contracts](05-contracts.md)
@@ -215,7 +215,7 @@ For each pytest command use the project interpreter. A test node present in the 
 
 **Quota and context.** Q/U allocation: X ≤ 9 asks (8.1 pp at the illustrative 0.9 pp rate), G ≤ 6 asks, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. C/F/3P planned spend is zero. Lead allowance 35.2 kB.
 
-**[Characterization](03-design.md#characterization)** · cx.effort. Replay each captured module before touching expectations. Compare ordered effects, bytes, argv and claim state; preserve the missing-name strict xfail. Report each PR separately. V replays each draft on its own head. Send one combined independent review with four head-to-file mappings after G-5H opens.
+**[Characterization](03-design.md#characterization)** · cx.effort. Replay each captured module before touching expectations. Compare ordered effects, bytes, argv and claim state. Preserve the test pinning false release when the Job Object is missing. Report each PR separately. V replays each draft on its own head. Send one combined independent review with four head-to-file mappings after G-5H opens.
 
 - Own draft `tests/communication/package/test_ask_refactor_contract.py`, draft `tests/communication/adapters/test_native_delivery_characterization.py`, draft `tests/communication/package/test_release_flow_characterization.py`, draft `tests/communication/bridge/test_orphan_settlement_characterization.py`, `changelog.d/b24.md`.
 - Verify: `python -m pytest tests/communication/package/test_ask_refactor_contract.py tests/communication/adapters/test_native_delivery_characterization.py tests/communication/package/test_release_flow_characterization.py tests/communication/bridge/test_orphan_settlement_characterization.py -q -p no:cacheprovider` On each individual draft run that same command with only its owned module. Run the four-path form on the assembled candidate.
@@ -244,7 +244,7 @@ For each pytest command use the project interpreter. A test node present in the 
 
 **Exit.** Report the first verified output, capture replays, marked quota samples and grant evidence.
 
-**Rollback.** Hold the affected capture or grant and its dependents. Preserve the strict xfail and retain the original four heads.
+**Rollback.** Hold the affected capture or grant and its dependents. Preserve the false-release characterization and retain the original four heads.
 
 ### Batch 2 · Replay, permission facts and provenance
 
@@ -280,7 +280,7 @@ For each pytest command use the project interpreter. A test node present in the 
 
 ### Batch 3 · Release refs and orphan safety
 
-**Entry.** Require B13 and the December release gate for B14. Require B02 and the characterization xfail for B07. Book native V and independent reviews.
+**Entry.** Require B13 and the December release gate for B14. Require B02 and the false-release characterization for B07. Book native V and independent reviews.
 
 **Quota and context.** Q/U allocation: X ≤ 8 asks (7.2 pp at the illustrative 0.9 pp rate), G ≤ 2 asks, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. C/F/3P planned spend is zero. Lead allowance 16.8 kB.
 
@@ -289,7 +289,7 @@ For each pytest command use the project interpreter. A test node present in the 
 - Own `tools/release_flow.py`, `docs/m1_spec/tools/validate_package.py`, `docs/m1_spec/MANIFEST.json`, `docs/m1_spec/SHA256SUMS.txt`, `docs/m1_spec/PACKAGE_VALIDATION.txt`, `tests/communication/package/test_release_flow.py`, `tests/communication/package/test_rel_validator_evidence.py`, new `tests/communication/package/test_candidate_ref_lifecycle.py`.
 - Verify: `python -m pytest tests/communication/package/test_candidate_ref_lifecycle.py -q -p no:cacheprovider` Run `python docs/m1_spec/tools/seal_package.py` after the validator edit, then `python -m pytest tests/communication/package/test_release_flow.py tests/communication/package/test_rel_validator_evidence.py tests/communication/package/test_release_flow_characterization.py -q -p no:cacheprovider`.
 
-**[B07](03-design.md#b07-orphan-proof)** · cx.effort. Reproduce false release, then replace the characterization xfail with the hold. Deliver a1.1 tri-state and same-handle zero proof, a1.2 receipt, a1.3 fenced preview/apply and one health count. Supply native gate and loss-of-handle evidence.
+**[B07](03-design.md#b07-orphan-proof)** · cx.effort. Reproduce false release, then flip the characterization test to require a durable hold. Deliver a1.1 tri-state and same-handle zero proof, a1.2 receipt, a1.3 fenced preview/apply and one health count. Supply native gate and loss-of-handle evidence.
 
 - Own `peerhub/extensions/bridge_ledger.py`, `peerhub/extensions/liveness.py`, `peerhub/extensions/bridge_recovery.py`, `peerhub/extensions/ask.py`, `peerhub/extensions/win_job.py`, new `peerhub/cli/ask_hold.py`, `peerhub/cli/monitor.py`, `peerhub/cli/diag_cmd.py`, draft `tests/communication/bridge/test_orphan_settlement_characterization.py`, `tests/communication/package/test_orphan_deadline.py`, new `tests/communication/package/test_orphan_operator_exit.py`.
 - Verify: `python -m pytest tests/communication/package/test_orphan_deadline.py tests/communication/package/test_orphan_operator_exit.py -q -p no:cacheprovider` Also rerun `python -m pytest tests/communication/bridge/test_orphan_settlement_characterization.py -q -p no:cacheprovider`. V runs the native last-handle, still-open gate, restore and concurrent sweep/override cases on capable Windows.
@@ -379,7 +379,7 @@ Use the owner's PR numbers and the locally retained branch tips below. At kickof
 |---|---|
 | #677 B24 · 2b562e50 | Keep and rebase the native tape and its existing changelog.d/b24.md. Recheck argv, drains, terminal proof and process-call order. |
 | #678 B25 · 68d81e67 | Keep and rebase the release tape. Compare state bytes and ordered remote effects; select_ci is stubbed in its publish trace. B14 changes the separate real dispatch pin. |
-| #679 B29 · fef6153b | Keep and rebase the ledger tape. Require the strict missing-name xfail on the parent. B07 owns its reviewed transition to a passing hold. |
+| #679 B29 · fef6153b | Keep and rebase the ledger tape. Require the passing test pinning false release on the parent when the Job Object is missing. B07 owns its reviewed transition to requiring a durable hold. |
 | #680 B23 · 2ce38fc3 | Keep and rebase the ask tape. Assert replay, output bytes and start counts against normal entry before B02 edits ask.py. |
 
 Merge drafts in the listed order after checks on their actual heads. A changed upstream observation requires a red replay and a named semantic difference reviewed with the owning feature. Redo only the case whose fixture is proven obsolete. Do not silently bless the new bytes.

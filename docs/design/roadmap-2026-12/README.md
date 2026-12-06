@@ -4,7 +4,7 @@ PeerHub aims to let equally capable peers collaborate efficiently and return wor
 
 This set pairs the phase A baseline at `a2641ecd` with the phase B design for the 26-ticket snapshot and the owner's 6 December peer tool parity requirement. This revision includes the 0.30.7 release preparation (#683), documentation consolidation (#682), bounded cx reply capture (#675) and onboarding (#674). The issue export predates those merges. Measurements from the older store snapshot retain their dates and cutoffs. Planned contracts and proposed test names describe future work.
 
-One characterization package consumes four in-flight captures. Their inline characterizations were captured against `42e14649` on `lane/b23` (2ce38fc3), `lane/b24` (2b562e50), `lane/b25` (68d81e67) and `lane/b29` (fef6153b). The package owner reruns each module on `a2641ecd` before feature integration, including the expected B29 xfail. #682 and #683 postdate the captures.
+One characterization package consumes four in-flight captures. Their inline characterizations were captured against `42e14649` on `lane/b23` (2ce38fc3), `lane/b24` (2b562e50), `lane/b25` (68d81e67) and `lane/b29` (fef6153b). The package owner reruns each module on `a2641ecd` before feature integration, including the B29 pin of the missing durable hold (`test_missing_job_leaves_no_durable_hold`, which B07 flips; hosted CI rejects xfail). #682 and #683 postdate the captures.
 
 ## Reading order
 

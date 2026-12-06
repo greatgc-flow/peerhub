@@ -193,10 +193,10 @@ def test_missing_job_baseline(orphan_tape: OrphanTape, monkeypatch: pytest.Monke
     tape.tree.terminate.assert_not_called()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B07: missing Job Object must leave a durable hold")
-def test_unknown_hold(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
+def test_missing_job_leaves_no_durable_hold(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
+    """Pin today's false release. B07 flips this test to require a durable hold."""
     tape = orphan_tape
     result = missing_job_takeover(tape, monkeypatch)
     if tape.state()[3] != (0, 1):
         pytest.fail("takeover changed the offset")
-    assert result == (0, False)
+    assert result == (1, True)
