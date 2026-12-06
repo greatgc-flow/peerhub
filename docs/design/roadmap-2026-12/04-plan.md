@@ -15,6 +15,7 @@ Use the [forward/backward pass and resource-constrained schedule](05-execution-p
 
 ## Decision log · round 21
 
+- Owner decision, 2026-12-06. Execute Plan U with all implementation authored on X. Defer live qualification probes to [#686](https://github.com/greatgc-flow/peerhub/issues/686), removing their two starts and the B01a/probe slot.
 - Drop lead-turn token cost, status-read matching, wake classification, automated restructure_trigger, parallelism scoring and pool-overlap classification. Manual review may reopen restructuring after two corroborated post-fix failures in 100 comparable asks.
 - Drop token-payback scenarios and crossover estimates. No measured saving supports the conversion. Acceptance and the fresh/resume comparison are observe-only.
 - Drop writer-window labels and the separate B26 predicate-cleanup project. Production moves require a recorded boundary cost.

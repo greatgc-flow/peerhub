@@ -16,15 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from queue import Queue
 from threading import Thread
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, Sequence, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, Mapping, Sequence, cast
 
 from peerhub.core.load_limits import ResourceSample, probe_timeout_factor
-from peerhub.core.models import utc_now_iso
-from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS
+from peerhub.core.models import json_digest, utc_now_iso
+from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_config_root
 from peerhub.core.workspace import store_scratch_dir
 from peerhub.extensions.observation import ObservationStore
 from peerhub.extensions.observation_model import (
-    QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, EvidenceState, Observation,
+    ABSENT_FACT_REASONS, QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, EvidenceState, Observation,
     ResourcePool, changed_account_plan, epoch_to_iso, quota_probe_timed_out,
 )
 from peerhub.extensions.quota_types import ResetCreditObserved, UsageObserved
@@ -266,6 +266,37 @@ class _ProviderResult:
     version: str | None
     readings: dict[int, _QuotaReadings]
     accounts: dict[str, AccountObserved]
+    account_scope: str | None
+
+
+def _probe_account_scope(kind: str) -> str | None:
+    """Fingerprint the actual probe config, including any probe-only override."""
+    root = quota_config_root(kind, os.environ, probe=True)
+    if root is None:
+        return None
+    try:
+        # Keep this fingerprint compatible with diag_quota.runtime_quota_scope.
+        return json_digest([kind, os.path.normcase(str(Path(root).expanduser().resolve()))])
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _complete_capture(readings: Sequence[UsageObserved | ResetCreditObserved]) -> bool:
+    measured: set[str] = set()
+    for row in readings:
+        if isinstance(row, ResetCreditObserved):
+            continue
+        annotations: dict[str, Any] | None = getattr(row, "extra", None)
+        extra = annotations or {}
+        if row.evidence.state == EvidenceState.ABSENT and str(extra.get("reason")).startswith(ABSENT_FACT_REASONS):
+            continue
+        value = row.evidence.value
+        if (row.evidence.state != EvidenceState.MEASURED or value is None
+                or value.quota_pool_scope in measured
+                or extra.get("capture_complete", annotations is not None) is not True):
+            return False
+        measured.add(value.quota_pool_scope)
+    return bool(measured)
 
 
 def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None = None,
@@ -314,6 +345,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
             _check_cancelled(cancellation)
+            account_scope = _probe_account_scope(kind)
             timeout = VERSION_PROBE_TIMEOUT_SECONDS * timeout_factor
             if cancellation is not None and not owns_cancellation:
                 timeout = min(deadline_sec, timeout)
@@ -336,7 +368,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 except Exception as exc:
                     readings[i] = exc
             _check_cancelled(cancellation)
-            return _ProviderResult(version, readings, accounts.finish(kind))
+            return _ProviderResult(version, readings, accounts.finish(kind), account_scope)
 
         def commit(results: dict[str, _ProviderResult]) -> dict[str, Any]:
             readings = {i: reading for result in results.values() for i, reading in result.readings.items()}
@@ -344,7 +376,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 store, [(peers[i], kinds[i], readings[i]) for i in sorted(readings)],
                 {peer: account for result in results.values() for peer, account in result.accounts.items()},
                 {kind: result.version for kind, result in results.items()}, busy=timeout_factor > 1,
-                cancellation=cancellation)
+                cancellation=cancellation, account_scopes={kind: result.account_scope for kind, result in results.items()})
 
         def commit_provider(kind: str, result: _ProviderResult) -> dict[str, Any]:
             try:
@@ -405,7 +437,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
 
 def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _QuotaReadings]],
                   accounts: dict[str, AccountObserved], probed_versions: dict[str, str | None], *,
-                  busy: bool, cancellation: ProbeCancellation | None) -> dict[str, Any]:
+                  busy: bool, cancellation: ProbeCancellation | None,
+                  account_scopes: Mapping[str, str | None] | None = None) -> dict[str, Any]:
     _check_cancelled(cancellation)
     kinds = probed_versions.keys()
 
@@ -428,6 +461,8 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
     for peer, kind, readings in targets:
         _check_cancelled(cancellation)
         capture_id = uuid.uuid4().hex
+        scope = (account_scopes or {}).get(kind)
+        complete = False
         try:
             if isinstance(readings, Exception):
                 raise readings
@@ -449,7 +484,8 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                     if isinstance(raw_pools, list):
                         ag_unknown_pools.extend(str(p) for p in cast(list[object], raw_pools))
         except Exception as exc:
-            details = {"condition": "probe_failed", "error_type": type(exc).__name__, "quota_capture_id": capture_id}
+            details: dict[str, Any] = {"condition": "probe_failed", "error_type": type(exc).__name__,
+                                       "quota_capture_id": capture_id, "account_scope": scope, "capture_complete": complete}
             if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
                 if busy:
                     report_load_delay(peer, details)
@@ -460,6 +496,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 utc_now_iso(), utc_now_iso(), "quota",
             ))
             continue
+        complete = _complete_capture(readings)
         for reading in readings:
             if isinstance(reading, ResetCreditObserved):
                 pool_ref = f"credit:{kind}:reset"
@@ -473,9 +510,12 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 ))
                 continue
             evidence = reading.evidence
+            extra: dict[str, Any] = getattr(reading, "extra", None) or {}
             state = EvidenceState(evidence.state.value)
             measurement = evidence.value
-            payload: dict[str, Any] = {"evidence_ref": str(evidence.evidence_ref), "quota_capture_id": capture_id}
+            payload: dict[str, Any] = {"evidence_ref": str(evidence.evidence_ref), "quota_capture_id": capture_id,
+                                       "account_scope": None if evidence.source_tag == "agy_statusline" else scope,
+                                       "capture_complete": complete}
             pool_ref = None
             if measurement is not None and state == EvidenceState.MEASURED:
                 pool_ref = f"quota:{kind}:{measurement.quota_pool_scope}"
@@ -485,25 +525,24 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 if (step := getattr(measurement, "remaining_step", None)) is not None:
                     payload["remaining_step"] = step
             elif state in (EvidenceState.ABSENT, EvidenceState.UNKNOWN):
-                pool_extra: dict[str, Any] = getattr(reading, "extra", None) or {}
-                scope, reason = pool_extra.get("pool_scope"), pool_extra.get("reason")
-                if isinstance(scope, str) and scope and isinstance(reason, str):  # configured pool without a measurement
-                    pool_ref = f"quota:{kind}:{scope}"
+                pool_scope, reason = extra.get("pool_scope"), extra.get("reason")
+                if isinstance(pool_scope, str) and pool_scope and isinstance(reason, str):
+                    pool_ref = f"quota:{kind}:{pool_scope}"
                     store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider=kind, kind="QUOTA"))
                     payload["reason"] = reason
             elif state in (EvidenceState.ERROR, EvidenceState.UNAVAILABLE):
                 payload["condition"] = "provider_probe_" + state.value.lower()
-                extra_data: dict[str, Any] = getattr(reading, "extra", None) or {}
                 for key in ("reason", "consumed_tokens", "num_turns"):
-                    if key in extra_data:
-                        payload[key] = extra_data[key]
+                    if key in extra:
+                        payload[key] = extra[key]
                 if busy and quota_probe_timed_out(payload.get("reason")):
                     report_load_delay(peer, payload)
-                elif extra_data.get("warning"):
-                    warnings.append(f"{peer}: {extra_data.get('reason', 'probe_warning')}: {extra_data['warning']}")
+                elif extra.get("warning"):
+                    warnings.append(f"{peer}: {extra.get('reason', 'probe_warning')}: {extra['warning']}")
+            source_at = extra.get("source_observed_at", evidence.observed_at)
             pending_obs.append((
                 peer, pool_ref, evidence.source_tag, state, payload,
-                epoch_to_iso(evidence.captured_at if evidence.observed_at is None else evidence.observed_at),
+                epoch_to_iso(evidence.captured_at if source_at is None else source_at),
                 epoch_to_iso(evidence.captured_at), "quota",
             ))
 
@@ -587,7 +626,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
         "checked_at": report_checked_at,
     }
 
-    written: list[dict[str, Any]] = []
+    captures: dict[str, list[Observation]] = {}
     for peer_id, pool_ref, src, st, pld, obs_at, cap_at, kind_name in pending_obs:
         _check_cancelled(cancellation)
         if kind_name == "quota":
@@ -603,8 +642,19 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
             observed_at=obs_at,
             captured_at=cap_at,
         )
-        store.persist(obs)
-        written.append(obs.model_dump(mode="json"))
+        captures.setdefault(pld.get("quota_capture_id", obs.observation_id), []).append(obs)
+
+    written: list[dict[str, Any]] = []
+    for observations in captures.values():
+        _check_cancelled(cancellation)
+        if len(observations) == 1:
+            store.persist(observations[0])
+        else:
+            # Publish complete captures in one transaction so a partial write cannot gate dispatch.
+            with store.write_tx() as conn:
+                for obs in observations:
+                    store.append(conn, obs)
+        written.extend(obs.model_dump(mode="json") for obs in observations)
 
     return {"schema_version": "1.0", "status": "PARTIAL" if any(o["state"] == "ERROR" and o["kind"] != "account" for o in written) else "OK",  # account evidence never degrades quota status
             "observations": written, "warnings": warnings}

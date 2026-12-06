@@ -6,7 +6,14 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+from peerhub.cli.store_select import DEFAULT_DB_PATH, select_store
+from peerhub.extensions import diag_quota
+from peerhub.extensions.observation_model import FreshnessPolicy
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = (("live", "runtime canaries", "g3.xml"), ("slow", "real adapter and quota probes", "g3-slow.xml"),
@@ -15,6 +22,41 @@ STAGE_SELECTIONS = {"live": "live and not slow and not e2e", "slow": "slow and n
 CANARY_STAGE = ("canary", "optional public ask measurements", "canary.xml")
 EVIDENCE_DIR = ROOT / ".peerhub" / "work" / "live-gate"  # the canaries write <date>-v<version>.json here (git-ignored)
 PROVIDER_CLIS = ("agy", "claude", "codex")
+
+
+def g3_quota_deferral(capture: Mapping[str, Any], account_scope: str | None, now: datetime,
+                      max_age_s: float) -> tuple[bool, str | None]:
+    state, reason = diag_quota.quota_verdict(capture, account_scope=account_scope, now=now, max_age_s=max_age_s)
+    return state == "blocked", "confirmed_zero" if state == "blocked" else reason
+
+
+def _selected_peer_deferred(peer: str) -> bool:
+    from peerhub.core.peer_kinds import ALIASES
+
+    scope = diag_quota.runtime_quota_scope(peer)
+    if scope is None:
+        return False
+    db = select_store(DEFAULT_DB_PATH, cwd=ROOT, allow_process=False).path
+    if not Path(db).is_file():
+        return False
+    now = datetime.now(UTC)
+    ttl = FreshnessPolicy().ttl_for("quota")
+    report = diag_quota.read_quota_snapshot(db, read_at=now.timestamp())
+    section = report.sections.get("observations")
+    if section is None:
+        return False
+    reasons: set[str] = set()
+    by_subject = ({**row, "subject_ref": peer} for row in section.data.get("items", []) if ALIASES.get(row.get("subject_ref")) == peer)
+    for row in diag_quota.current_probe_captures(by_subject):
+        defer, reason = g3_quota_deferral(diag_quota.quota_capture_row(row), scope, now, ttl)
+        if defer:
+            print(f"G3 observationally deferred for {peer} ({reason}, {row['resource_pool_ref']})", file=sys.stderr)
+            return True
+        if reason:
+            reasons.add(reason)
+    if reasons:
+        print(f"G3 quota for {peer} is unknown ({', '.join(sorted(reasons))})", file=sys.stderr)
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run_stages(args: argparse.Namespace) -> int:
+    if not args.yes:
+        return 2
     args.out.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PEERHUB_LIVE": "1"}
     stages = (CANARY_STAGE,) if args.only == "canary" else STAGES
@@ -52,6 +96,8 @@ def run_stages(args: argparse.Namespace) -> int:
     for _, _, name in stages:
         (args.out / name).unlink(missing_ok=True)
     for marker, label, name in stages:
+        if marker == "live" and args.peer and _selected_peer_deferred(args.peer):
+            return 1
         selection = "canary" if marker == "canary" else STAGE_SELECTIONS[marker]
         if args.peer:
             selection = f"({selection}) and {args.peer}"

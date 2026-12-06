@@ -113,10 +113,12 @@ def record_refusal(db: str | Path, peer: str, pools: Sequence[str], result: dict
     return ref
 
 
-def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now: float | None = None) -> None:
+def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now: float | None = None,
+                        account_scope: str | None = None) -> None:
     """Refuse current plan exhaustion and a recorded provider refusal that has yet to reset."""
-    from peerhub.extensions.diag_quota import read_quota_snapshot
+    from peerhub.extensions.diag_quota import current_probe_captures, quota_capture_row, quota_verdict, read_quota_snapshot
     from peerhub.extensions.diag_read_model import plan_observations
+    from peerhub.extensions.observation_model import FreshnessPolicy
     from peerhub.extensions.pool_health import pool_health
 
     path = Path(db)
@@ -141,6 +143,17 @@ def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now:
                     raise _quota_block(peer, pool, resets_at - now, provider_refusal=True)
     except sqlite3.Error:
         pass  # A store that cannot be read here reports its own error later.
+    if account_scope:
+        frame = datetime.fromtimestamp(now, timezone.utc)
+        ttl = FreshnessPolicy().ttl_for("quota")
+        candidates = (item for item in plan_observations(report, current_only=True) if item.get("subject_ref") == peer)
+        for item in current_probe_captures(candidates):
+            ref = item.get("resource_pool_ref")
+            if isinstance(ref, str) and ref in refs:
+                state, _ = quota_verdict(quota_capture_row(item), account_scope=account_scope, now=frame, max_age_s=ttl)
+                if state == "blocked":
+                    raise _quota_block(peer, refs[ref], item["payload"]["resets_at"] - now)
+        return
     for item in plan_observations(report):
         ref = item.get("resource_pool_ref")
         if not isinstance(ref, str) or ref not in refs:

@@ -8,16 +8,20 @@ an explicit UNKNOWN entry, never "unlimited"; only keys of MEASUREMENT_KEYS are 
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import time
 from collections.abc import Iterable, Mapping
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from peerhub.core.models import iso_timestamp
+from peerhub.core.models import iso_timestamp, json_digest
+from peerhub.core.peer_kinds import ALIASES, quota_config_root
 from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.schema_version import SchemaVersionError
+from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
 from peerhub.extensions.diag import DiagnosticReport, DiagReadOnlyError, ReadonlyDiag
 from peerhub.extensions.observation_model import (
@@ -49,6 +53,89 @@ _SECONDS_PER_HOUR = 60 * 60
 _SECONDS_PER_DAY = 24 * _SECONDS_PER_HOUR
 RESET_CREDIT_WARN_SECONDS = 72 * _SECONDS_PER_HOUR  # an available credit expiring in strictly less than this is flagged WARN
 POOL_KINDS = ("QUOTA", "RATE_LIMIT")  # registered pools of these kinds without evidence are listed as UNKNOWN
+SOURCE_FUTURE_TOLERANCE_S = 2
+
+
+def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None) -> str | None:
+    """Fingerprint the selected runtime config root without exposing its path."""
+    kind = ALIASES.get(peer)
+    default_root = quota_config_root(kind, os.environ)
+    if default_root is None:
+        return None
+    try:
+        root = config_root or default_root
+        return json_digest([kind, os.path.normcase(str(Path(root).expanduser().resolve()))])
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def quota_capture_fields(row: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Project provenance from one row. The observation columns own both clocks and the source."""
+    complete = payload.get("capture_complete")
+    return {"source": row.get("source"), "observed_at": row.get("observed_at"), "captured_at": row.get("captured_at"),
+            "account_scope": payload.get("account_scope"), "capture_complete": complete if isinstance(complete, bool) else None}
+
+
+def quota_verdict(capture: Mapping[str, Any], *, account_scope: str | None, now: datetime,
+                  max_age_s: float) -> tuple[str, str | None]:
+    scope = capture.get("account_scope")
+    if not account_scope or not isinstance(scope, str) or not scope:
+        return "unknown", "scope_unverified"
+    if scope != account_scope:
+        return "unknown", "scope_mismatch"
+    if capture.get("capture_complete") is not True:
+        return "unknown", "incomplete_capture"
+    if capture.get("source") not in ("claude_cli_usage", "agy_cli_usage", "codex_app_server"):
+        return "unknown", "source_unverified"
+    for field, label, tolerance in (("observed_at", "source", SOURCE_FUTURE_TOLERANCE_S), ("captured_at", "capture", 0)):
+        stamp = capture.get(field)
+        try:
+            if not isinstance(stamp, str) or datetime.fromisoformat(stamp.replace("z", "Z")).tzinfo is None:
+                raise ValueError(field)
+            age = (round(now.timestamp() * 1e6) - instant_us(stamp)) / 1e6
+        except (ValueError, OverflowError):
+            return "unknown", f"{label}_time_invalid"
+        if age < -tolerance:
+            return "unknown", f"{label}_future"
+        if age > max_age_s:
+            return "unknown", f"{label}_stale"
+    if capture.get("state") != "MEASURED":
+        return "unknown", "unmeasured"
+    left = finite_number(capture.get("remaining_fraction"), overflow_is_missing=True)
+    if left is None or not 0 <= left <= 1:
+        return "unknown", "invalid_remaining"
+    reset = finite_number(capture.get("resets_at"), overflow_is_missing=True)
+    if reset is None:
+        return "unknown", "invalid_reset"
+    if reset <= now.timestamp():
+        return "unknown", "reset_elapsed"
+    return ("blocked" if left == 0 else "available"), None
+
+
+def probe_capture(row: Mapping[str, Any]) -> bool:
+    payload: Mapping[str, Any] = row["payload"]
+    return any(key in payload for key in ("quota_capture_id", "account_scope", "capture_complete"))
+
+
+def current_probe_captures(rows: Iterable[Mapping[str, Any]]) -> Iterable[Mapping[str, Any]]:
+    """A newer attempt supersedes the earlier report, including omitted pools."""
+    probes = [row for row in rows if row.get("kind") == "quota" and probe_capture(row)]
+    latest: dict[str, Mapping[str, Any]] = {}
+    for row in probes:
+        subject = row["subject_ref"]
+        if subject not in latest or _obs_order_key(row) > _obs_order_key(latest[subject]):
+            latest[subject] = row
+    for row in probes:
+        newest = latest[row["subject_ref"]]
+        capture_id = row["payload"].get("quota_capture_id")
+        if row is newest or (capture_id and capture_id == newest["payload"].get("quota_capture_id")):
+            yield row
+
+
+def quota_capture_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    payload = row["payload"]
+    return {**quota_capture_fields(row, payload), "state": row.get("stored_state", row.get("state")),
+            "remaining_fraction": payload.get("remaining_fraction"), "resets_at": payload.get("resets_at")}
 
 
 def _classify(rep: DiagnosticReport, db: str) -> tuple[str, str | None]:
@@ -77,7 +164,7 @@ def _derived(meas: dict[str, Any]) -> dict[str, Any]:
     return {"used_fraction": used} if used is not None else {}
 
 
-def _obs_order_key(it: dict[str, Any]) -> tuple[int, int]:
+def _obs_order_key(it: Mapping[str, Any]) -> tuple[int, int]:
     stamp = it.get("captured_at") if it.get("captured_at") is not None else it.get("observed_at")
     try:
         us = instant_us(stamp) if isinstance(stamp, str) and stamp else 0
@@ -152,7 +239,8 @@ def read_quota_snapshot(db_path: str | Path, *, read_at: float | None = None, po
 
 
 def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | None = None, max_age_seconds: int | None = None,
-                 read_at: float | None = None, policy: FreshnessPolicy | None = None) -> dict[str, Any]:
+                 read_at: float | None = None, policy: FreshnessPolicy | None = None,
+                 account_scope: str | None = None) -> dict[str, Any]:
     now = time.time() if read_at is None else read_at
     db = str(db_path)
     out: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "status": "OK", "source_db": db, "read_at": now,
@@ -171,6 +259,9 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
     groups: dict[str | None, list[dict[str, Any]]] = {}
     resets: list[dict[str, Any]] = []
     obs = rep.sections["observations"]
+    current_probes = {id(row) for row in current_probe_captures(obs.data.get("items", []))}
+    frame_time = datetime.fromtimestamp(now, UTC)
+    ttl = (policy or FreshnessPolicy()).ttl_for("quota")
     readings = [*obs.data.get("items", []), *obs.data.get("conclusive_priors", [])]
     retired = {(item.get("subject_ref"), item.get("resource_pool_ref")) for item in quota_observations(readings)
                if item.get("display_retired")}
@@ -195,11 +286,22 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
         meas = _measurements(it["payload"])
         der = _derived(meas)
         proj = projection(it, now)
+        provenance: dict[str, Any] = {}
+        if it["kind"] == "quota":
+            provenance = quota_capture_fields(it, it["payload"])
+        if provenance and probe_capture(it):
+            scope = account_scope or runtime_quota_scope(it["subject_ref"])
+            state, reason = quota_verdict(quota_capture_row(it), account_scope=scope, now=frame_time, max_age_s=ttl)
+            if probe_capture(it) and id(it) not in current_probes:
+                state, reason = "unknown", "capture_superseded"
+            provenance.update(quota_state=state, quota_reason=reason,
+                              account_match=(scope == provenance["account_scope"] if scope and provenance["account_scope"] else None))
         items.append({
             "subject_ref": it["subject_ref"], "resource_pool_ref": it["resource_pool_ref"], "kind": it["kind"], "state": it["state"],
             "age_seconds": it["age_seconds"], "source": it["source"], "measurements": meas, "derived": der,
             "window": {k: it["payload"][k] for k in ("window_started_at", "resets_at") if k in it["payload"]},
             "projection": proj,
+            **provenance,
             **({"historical_only": True} if (it["subject_ref"], it["resource_pool_ref"]) in retired else {}),
             **({"reason": it["payload"]["reason"]} if it["payload"].get("reason") == QUOTA_PROBE_LOAD_DELAY
                or (it["state"] == "ABSENT" and it["payload"].get("reason")) else {})})
@@ -276,7 +378,8 @@ def _limit_scoped(groups: dict[str | None, list[dict[str, Any]]]) -> None:
         parent_ref = scoped_parent_ref(ref) if ref else None
         for item in items:
             parent = next((p for p in groups.get(parent_ref, []) if p["subject_ref"] == item["subject_ref"]), None)
-            if parent is None or item["state"] != "MEASURED" or parent["state"] != "MEASURED":
+            if (parent is None or item["state"] != "MEASURED" or parent["state"] != "MEASURED"
+                    or parent.get("account_scope") != item.get("account_scope")):
                 continue
             left, reset = _num(item["measurements"].get("remaining_fraction")), _num(item["window"].get("resets_at"))
             parent_left = _num(parent["measurements"].get("remaining_fraction"))
@@ -338,7 +441,10 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
                 meas = clean_text(i["reason"])
             if state == "STALE" and i.get("subject_ref") and not i.get("historical_only"):
                 meas += f" | refresh: peerhub observation refresh --peers {i['subject_ref']}"
-            lines.append(f"  {i['subject_ref'] or '-':<16} {i['kind']:<10} {state:<11} age={age:<8} src={i['source'] or '-'}  {meas} {der}{limit}".rstrip())
+            verdict = f" | quota={i['quota_state']}" if i.get("account_scope") and "quota_state" in i else ""
+            if verdict and i.get("quota_reason"):
+                verdict += f" ({i['quota_reason']})"
+            lines.append(f"  {i['subject_ref'] or '-':<16} {i['kind']:<10} {state:<11} age={age:<8} src={i['source'] or '-'}  {meas} {der}{limit}{verdict}".rstrip())
     lines.extend(_reset_credit_lines(rep["reset_credits"], "reset credits (read-only; durations computed at read time)", "  "))
     return "\n".join(lines)
 
