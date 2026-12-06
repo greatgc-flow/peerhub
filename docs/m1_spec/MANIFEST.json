@@ -657,8 +657,8 @@
     },
     {
       "path": "tools/validate_package.py",
-      "bytes": 36542,
-      "sha256": "24bc7bf1e13cd1119fb184c571afce0c2481bf6a874b03b770a88f7febafe3c3"
+      "bytes": 37159,
+      "sha256": "e553387f26299af2f935639739b4fe7f84121a18f4d01f498bd927c6c69e0347"
     },
     {
       "path": "tools/validate_unified_conformance.py",

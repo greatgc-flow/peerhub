@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
@@ -210,7 +210,7 @@ def test_dispatch_retries_only_http_404(monkeypatch, failure, expected_sleeps):
     flow.head, flow.repo = SHA, REPO
     monkeypatch.setattr(flow, "fetch_main", lambda: None)
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *_: None)
-    monkeypatch.setattr(flow, "git", lambda *_: "")
+    monkeypatch.setattr(flow, "post_json", Mock())
     dispatches = []
     monkeypatch.setattr(flow, "dispatch_workflow", lambda *args: dispatches.append(args) or RUN_ID)
     if failure == "Not Found (HTTP 404)":
@@ -232,8 +232,10 @@ def test_dispatch_pins_candidate_after_main_advances(monkeypatch, on_main):
     monkeypatch.setattr(flow, "git", git)
     branch = f"rel/ci-{SHA}"
     ref = f"refs/heads/{branch}"
-    dispatch = Mock(return_value=RUN_ID)
-    monkeypatch.setattr(flow, "dispatch_workflow", dispatch)
+    effects = Mock()
+    effects.dispatch.return_value = RUN_ID
+    monkeypatch.setattr(flow, "post_json", effects.post)
+    monkeypatch.setattr(flow, "dispatch_workflow", effects.dispatch)
     repo = {"full_name": REPO}
     row = dict(id=RUN_ID, run_attempt=1, head_sha=SHA, head_branch=branch, event="workflow_dispatch",
                path=".github/workflows/ci.yml", repository=repo, head_repository=repo)
@@ -252,14 +254,16 @@ def test_dispatch_pins_candidate_after_main_advances(monkeypatch, on_main):
         state = flow.dispatched_candidate()
         assert state == release_flow.State(SHA, RUN_ID, candidate_branch=branch)
         assert flow.state_ci_run(state) == row
-        assert flow.dispatched_candidate() == state  # Recover the dispatched run without pushing again.
-        git.assert_called_once_with("push", f"--force-with-lease={ref}:", "origin", f"{SHA}:{ref}")
-        dispatch.assert_called_once_with("ci.yml", branch, "full_matrix=true")
+        assert flow.dispatched_candidate() == state
+        assert effects.mock_calls == [
+            call.post("git/refs", {"ref": ref, "sha": SHA}),
+            call.dispatch("ci.yml", branch, "full_matrix=true"),
+        ]
     else:
         with pytest.raises(ValueError, match="not on the first-parent history"):
             flow.dispatched_candidate()
-        git.assert_not_called()
-        dispatch.assert_not_called()
+        assert effects.mock_calls == []
+    git.assert_not_called()
 
 
 def test_cli_capture_real_help_and_offline_views():
