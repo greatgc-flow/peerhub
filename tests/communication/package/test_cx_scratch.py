@@ -1,4 +1,4 @@
-"""Pin scratch selection, isolation and cleanup, and qualify an explicit grant."""
+"""Pin scratch selection, isolation, cleanup and fresh process access."""
 from __future__ import annotations
 
 import os
@@ -122,12 +122,16 @@ def test_worker_paths_disjoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert children == {}
 
 
-def test_isolation_paths_are_siblings(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
-) -> None:
+@pytest.fixture
+def external_scratch_parent(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
     parent = tmp_path_factory.mktemp("scratch-parent")
     monkeypatch.setenv(PEER_ENV, CX_SPEC.kind)
     monkeypatch.setenv(_SCRATCH_ENV, str(parent))
+    return parent
+
+
+def test_isolation_paths_are_siblings(request: pytest.FixtureRequest, external_scratch_parent: Path) -> None:
+    parent = external_scratch_parent
     scratch: Path = request.getfixturevalue("tmp_path")
     probes = test_fixtures._make_fixture_temp_dir(request, "provider-probes")
     leads = test_fixtures._make_fixture_temp_dir(request, "lead-dirs")
@@ -138,10 +142,7 @@ def test_isolation_paths_are_siblings(
     assert not home.exists()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="exercises Windows junctions and read-only attributes")
 def test_cleanup_preserves_junction_target_and_removes_readonly_file(tmp_path: Path) -> None:
-    import _winapi
-
     child = tmp_path / "scratch"
     child.mkdir()
     outside = tmp_path / "outside"
@@ -149,7 +150,12 @@ def test_cleanup_preserves_junction_target_and_removes_readonly_file(tmp_path: P
     sentinel = outside / "sentinel"
     sentinel.write_bytes(b"outside")
     junction = child / "junction"
-    _winapi.CreateJunction(str(outside), str(junction))  # pyright: ignore[reportUnknownMemberType]
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(junction))  # pyright: ignore[reportUnknownMemberType]
+    else:
+        junction.symlink_to(outside, target_is_directory=True)
     readonly = child / "readonly"
     readonly.write_bytes(b"scratch")
     readonly.chmod(stat.S_IREAD)
@@ -162,17 +168,20 @@ def test_cleanup_preserves_junction_target_and_removes_readonly_file(tmp_path: P
             readonly.chmod(stat.S_IREAD | stat.S_IWRITE)
         if junction.is_junction():
             junction.rmdir()
+        elif junction.is_symlink():
+            junction.unlink()
 
 
-@pytest.mark.skipif(
-    not os.environ.get(_SCRATCH_ENV) or os.environ.get(PEER_ENV) != CX_SPEC.kind,
-    reason="requires an explicitly granted external scratch parent on the writable lane",
-)
-def test_fixture_uses_scratch_child(tmp_path: Path) -> None:
-    parent = Path(os.environ[_SCRATCH_ENV]).resolve(strict=True)
+def test_fixture_uses_scratch_child(request: pytest.FixtureRequest, external_scratch_parent: Path) -> None:
+    parent = external_scratch_parent
+    existing = parent / "existing"
+    existing.mkdir()
+    sentinel = existing / "sentinel"
+    sentinel.write_bytes(b"existing child")
+    # Resolve the actual fixture after the synthetic grant has been set.
+    tmp_path: Path = request.getfixturevalue("tmp_path")
     assert tmp_path.parent == parent
-    home = Path(os.environ["PEERHUB_CONFIG_HOME"])
-    assert home.parent == parent and home != tmp_path and not home.exists()
+    assert tmp_path != existing and set(parent.iterdir()) == {existing, tmp_path}
     assert list(tmp_path.iterdir()) == []
     nonce = os.urandom(32)
     path = tmp_path / "nonce"
@@ -184,3 +193,4 @@ def test_fixture_uses_scratch_child(tmp_path: Path) -> None:
         capture_output=True, check=True, timeout=15,
     )
     assert result.stdout == nonce
+    assert sentinel.read_bytes() == b"existing child"
