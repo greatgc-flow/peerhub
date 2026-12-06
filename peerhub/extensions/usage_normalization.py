@@ -35,15 +35,18 @@ class _UsageLayout:
     split_output: bool = False
     rate: set[str] | None = None
     inapplicable: tuple[str, ...] = ()
+    cumulative_input_components: tuple[str, ...] = ()
 
 
 _USAGE_LAYOUTS = {
     "cc": _UsageLayout({"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"},
-                       _TTL_FIELDS, disjoint=("cache_read_input_tokens", "cache_creation_input_tokens")),
+                       _TTL_FIELDS, disjoint=("cache_read_input_tokens", "cache_creation_input_tokens"),
+                       cumulative_input_components=("uncached_input_tokens", "cache_read_input_tokens",
+                                                    "cache_creation_input_tokens")),
     "cx": _UsageLayout({"input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens",
                         "reasoning_output_tokens"}),
     "ag": _UsageLayout({"input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"},
-                       disjoint=("cache_read_tokens",)),
+                       disjoint=("cache_read_tokens",), cumulative_input_components=("cached_input_tokens",)),
     "ca": _UsageLayout({"input_tokens", "output_tokens"}, _TTL_FIELDS | {"cache_read_input_tokens", "cache_creation_input_tokens"},
                        disjoint=("cache_read_input_tokens", "cache_creation_input_tokens"), inapplicable=("explicit_cache_control",)),
     "oa": _UsageLayout({"input_tokens", "output_tokens", "total_tokens"},
@@ -55,6 +58,12 @@ _USAGE_LAYOUTS = {
 }
 REPORTED_FIELDS = {provider: spec.reported for provider, spec in _USAGE_LAYOUTS.items()}
 FACTOR_FIELDS = {provider: spec.extra for provider, spec in _USAGE_LAYOUTS.items()}
+
+
+def cumulative_input_components(provider_kind: str) -> tuple[str, ...]:
+    """Normalized counters whose resets can be hidden by growth in another input component."""
+    layout = _USAGE_LAYOUTS.get(provider_kind)
+    return layout.cumulative_input_components if layout is not None else ()
 
 
 def _object(value: object) -> dict[str, Any]:

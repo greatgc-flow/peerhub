@@ -23,15 +23,18 @@ def db():
         yield conn
 
 
-def deliver(db, n, counts=None, *, epoch="first", handle="h", generation=1, scope="session_cumulative"):
+def deliver(db, n, counts=None, *, epoch="first", handle="h", generation=1, scope="session_cumulative",
+            provider="cx", components=None):
     db.execute("INSERT INTO records VALUES (?, 'task:3', 'lead', ?)",
                (f"p{n}", json.dumps({"workspace_generation": epoch})))
     db.execute("INSERT INTO bridge_deliveries VALUES (?, ?, ?, 'task:3', 'cx', 'h', 1, 'TERMINAL')",
                (f"d{n}", n, f"p{n}"))
     if counts is not None:
-        telemetry = dict(handle=handle, generation=generation, provider_kind="cx", observed_at=n,
+        normalized = dict(zip(("provider_input_tokens", "output_tokens"), counts))
+        normalized.update(components or {})
+        telemetry = dict(handle=handle, generation=generation, provider_kind=provider, observed_at=n,
                          usage=dict(scope=scope, coverage={"state": "MEASURED"},
-                                    normalized=dict(zip(("provider_input_tokens", "output_tokens"), counts))))
+                                    normalized=normalized))
         db.execute("INSERT INTO bridge_evidence VALUES (?, ?, 'task:3', 'cx', 'session_telemetry', 'TERMINAL', ?)",
                    (n, f"d{n}", json.dumps(telemetry)))
 
@@ -51,6 +54,18 @@ def test_first_in_session_unknown(db):
 def test_counter_reset(db, counts):
     deliver(db, 1, (100, 10))
     deliver(db, 2, counts)
+    assert ask_budgets.cohort_delivery_delta(db, "d2", "first") == (None, None, "meter_regressed")
+
+
+@pytest.mark.parametrize(("provider", "before", "after"), [
+    ("cc", {"uncached_input_tokens": 50, "cache_read_input_tokens": 40, "cache_creation_input_tokens": 10},
+     {"uncached_input_tokens": 120, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10}),
+    ("ag", {"cached_input_tokens": 40}, {"cached_input_tokens": 30}),
+])
+def test_input_component_reset(db, provider, before, after):
+    db.execute("UPDATE bridge_session_history SET runtime_kind=?", (provider,))
+    deliver(db, 1, (100, 10), provider=provider, components=before)
+    deliver(db, 2, (160, 25), provider=provider, components=after)
     assert ask_budgets.cohort_delivery_delta(db, "d2", "first") == (None, None, "meter_regressed")
 
 

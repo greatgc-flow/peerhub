@@ -13,7 +13,11 @@ import uuid
 from typing import Any, Mapping, TypeGuard, cast
 
 from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
-from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT, validate_provider_usage
+from peerhub.extensions.usage_normalization import (
+    PROVIDER_USAGE_CONTRACT,
+    cumulative_input_components,
+    validate_provider_usage,
+)
 
 
 _SAFE_BINDING_VALUE = re.compile(r"[A-Za-z0-9._+-]{1,128}\Z")
@@ -42,6 +46,16 @@ def dumps(value: Any) -> str:
 
 def valid_observed_at(value: object) -> TypeGuard[int | float]:
     return type(value) in (int, float) and math.isfinite(cast(float, value))
+
+
+def cumulative_meter_regressed(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """Compare measured normalized counters in two bound cumulative receipts."""
+    baseline, observed = (receipt["usage"]["normalized"] for receipt in (previous, current))
+    for field in ("provider_input_tokens", "output_tokens", *cumulative_input_components(current["provider_kind"])):
+        before, after = baseline.get(field), observed.get(field)
+        if type(before) is int and type(after) is int and 0 <= after < before:
+            return True
+    return False
 
 
 def valid_tick(value: object) -> TypeGuard[int]:

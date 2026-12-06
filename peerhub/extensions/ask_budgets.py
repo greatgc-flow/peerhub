@@ -8,7 +8,7 @@ from typing import Any, Mapping, cast
 
 from peerhub.core.models import iso_timestamp
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES
-from peerhub.extensions.session_receipts import json_object, valid_observed_at
+from peerhub.extensions.session_receipts import cumulative_meter_regressed, json_object, valid_observed_at
 
 
 ASK_METRIC_DDL = (
@@ -256,16 +256,8 @@ def cohort_delivery_delta(
         if not (valid_observed_at(start) and valid_observed_at(end) and 0 <= start <= end
                 and prior["meter_seq"] < current["meter_seq"]):
             return None, None, "unknown_order"
-        baseline, observed = _token_counts(previous), _token_counts(telemetry)
-        keys = ["prompt_tokens", "output_tokens"]
-        if telemetry["provider_kind"] in ("ag", "cc"):
-            keys.extend(("input_tokens", "cache_read_tokens"))
-        if telemetry["provider_kind"] == "cc":
-            keys.append("cache_write_tokens")
-        for key in keys:
-            before, after = baseline[key], observed[key]
-            if before is not None and after is not None and after < before:
-                return None, None, "meter_regressed"
+        if cumulative_meter_regressed(previous, telemetry):
+            return None, None, "meter_regressed"
         counts = ask_tokens(telemetry, previous)
     input_tokens, output_tokens = counts["input_tokens"], counts["output_tokens"]
     if input_tokens is None or output_tokens is None:
