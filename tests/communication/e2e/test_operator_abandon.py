@@ -158,14 +158,16 @@ def test_expired_or_superseded_claim_checks_original_processes(monkeypatch, proc
 
 
 def test_ask_replays_closure_committed_between_preflight_and_claim(tmp_path, monkeypatch):
+    from peerhub.extensions import ask as ask_mod
     from peerhub.extensions.ask import open_ask_snapshot
     from peerhub.extensions.bridge_claims import ClaimStore
     from peerhub.extensions.bridge_recovery import apply_abandon, preview, read_abandon_generation
 
     db = tmp_path / "core.db"
     runtime = FakeRuntimeTarget().script_deliver(("started", "first"), ("timeout", 1, True))
-    opts = dict(db_path=db, peer_id="worker", prompt="question", stream_id="work", request_id="same",
-                workspace=tmp_path, runtime=runtime)
+    monkeypatch.setattr(ask_mod, "build_ask_target", lambda *args, **kwargs: runtime)
+    opts = dict(db_path=db, peer_id="cx", prompt="question", stream_id="work", request_id="same",
+                workspace=tmp_path, writable=True, expect_paths=["src/**"])
     first = ask(**opts)
     assert first["status"] == "uncertain"
     runtime.calls.clear()
@@ -186,6 +188,9 @@ def test_ask_replays_closure_committed_between_preflight_and_claim(tmp_path, mon
     assert acquisitions == ["abandon", "ask"]
     assert (replay["status"], replay["cause"], replay["requested_record_id"], replay["delivery_id"]) == (
         "abandoned", "stopped caller", first["record_id"], first["delivery_id"])
+    assert replay["workspace_changes"] == {"status": "unavailable", "reason": "replay"}
+    assert replay["scope_breach"] == {"status": "unavailable", "expected": ["src/**"]}
+    assert ask(**opts) == replay
     assert runtime.calls == []
 
 
