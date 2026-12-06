@@ -16,8 +16,11 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._model_config import (ASK_ADMISSION_SECONDS, UNSET, WRITABLE_EFFORT_TOTAL_SECONDS, batch_timeout_scope, decode_batch_timeouts,
                                    format_timeout_event, format_timeout_policy, packaged_total_seconds, positive_seconds)
 from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
+from peerhub.cli.ask_capture_hint import incomplete_hint
+from peerhub.cli.ask_hold import render_hold_receipt
 from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
+from peerhub.cli.terminal_marker import emit_terminal_marker
 from peerhub.core import load_limits
 from peerhub.core.peer_kinds import BUILTIN_PEER_LABELS, TASK_CLASSES
 
@@ -182,9 +185,10 @@ def report_ask_error(
         _print_ask_result(args, result, facts, rc, hint)
     elif _compact(args):
         _print_ask_result(args, result, facts, rc, hint)
+        mark_ask_terminal(args, rc, code)
         return
     if args.receipt_only:
-        print_bounded_receipt(args, result)
+        emit_receipt(args, {**result, "reason": code}, rc)
     elif args.final_only:
         _print_final_result({"status": "error", "session": session})
     elif args.json:
@@ -201,6 +205,7 @@ def report_ask_error(
     if not (args.json or args.final_only or args.receipt_only or _summary(args)):
         if session is not None:
             print(_session_trailer(session))
+    mark_ask_terminal(args, rc, code)
 
 
 def with_writable(argv: list[str]) -> list[str]:
@@ -273,6 +278,15 @@ def _summary(args: argparse.Namespace) -> bool:
     return not (args.verbose or args.dry_run or args.json or args.final_only or args.receipt_only or args.quiet or args.response_out)
 
 
+def mark_ask_terminal(args: argparse.Namespace, rc: int, reason: str | None) -> None:
+    if os.environ.get("PEERHUB_TERMINAL_MARKER") != "1" or (
+        args.json or args.final_only or args.receipt_only or args.dry_run
+    ):
+        return
+    sys.stdout.flush()
+    emit_terminal_marker(completed=rc == 0, reason=reason)
+
+
 def report_compact_missing_store(args: argparse.Namespace) -> bool:
     """Print the result line for a missing store; True when that is the whole report (the default mode also
     prints the missing-store error)."""
@@ -341,6 +355,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         if args.expect_paths and breach.get("status") == "observed" and type(count) is int and count > 0:
             detail += f" breach={count}"
         status = failure if failure == "response_output_failed" else result.get("status") or "error"
+        if (rules := result.get("cc_allow_rules")) is not None:
+            detail += f" cc_allow_rules={value(rules)}"
         print(f"ASK-RESULT id={value(job)} status={value(status)} {detail}")
         return
 
@@ -356,7 +372,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "ms": round((time.monotonic() - timing) * 1000) if timing is not None else 0,
               "chars": reply_chars, "out": result.get("response_out"),
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
-              "denied": ",".join(result.get("denied_actions") or []) or None,
+              "denied": ",".join(result.get("denied_actions") or []) or None, "cc_allow_rules": result.get("cc_allow_rules"),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None, "next": hint}
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
@@ -396,15 +412,14 @@ def _print_final_result(result: dict[str, Any]) -> None:
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
 
 
-def print_bounded_receipt(args: argparse.Namespace, result: dict[str, Any]) -> None:
-    from peerhub.extensions.batch import format_receipt, receipt_scope
-
-    print(format_receipt([{**result, "class": args.task_class,
-                           "scope": receipt_scope(result, expected=bool(args.expect_paths))}]))
-
-
 ASK_RESOURCE_WAIT_SECONDS = ASK_ADMISSION_SECONDS
 ASK_RESOURCE_POLL_SECONDS = load_limits.RESOURCE_POLL_SECONDS
+
+
+def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int) -> int:
+    from peerhub.cli.ask_receipts import emit_receipt as render
+
+    return render(args, result, rc)
 
 
 def _wait_for_ask_resources(
@@ -470,7 +485,7 @@ def read_ask_prompt(args: argparse.Namespace) -> str | None:
                 if _compact(args):
                     return None
                 if args.receipt_only:
-                    print_bounded_receipt(args, {"status": "error"})
+                    emit_receipt(args, {"status": "error", "reason": "invalid_arguments"}, INVALID_ARGUMENTS_EXIT)
                 elif args.final_only:
                     _print_final_result({"status": "error", "session": None})
                 elif args.json:
@@ -598,14 +613,15 @@ def run_ask(args: argparse.Namespace) -> int:
                      on_timeout_checkpoint=lambda remaining: notice(
                          f"Ask checkpoint: {remaining:.0f}s until the total limit. Keep the request ID for recovery.",
                          checkpoint=True),
-                     dry_run=bool(args.dry_run), **worker_options)
+                     dry_run=bool(args.dry_run), orphan_receipts=True, **worker_options)
     except (DispatchConfigError, DispatchExcluded) as exc:
         if compact or summary:
             _print_ask_result(args, {}, {"class": exc.code}, exc.exit_code, f"peerhub explain {exc.code}")
         if compact:
+            mark_ask_terminal(args, exc.exit_code, exc.code)
             return exc.exit_code
         if args.receipt_only:
-            print_bounded_receipt(args, {"status": "error"})
+            emit_receipt(args, {"status": "error", "reason": exc.code}, exc.exit_code)
         elif args.final_only:
             _print_final_result({"status": "error", "session": None})
         elif args.json:
@@ -614,6 +630,7 @@ def run_ask(args: argparse.Namespace) -> int:
                                   guidance=make_guidance_payload(exc.code, db_path=_explicit_db(args)),
                                   stderr=getattr(args, "ask_stderr", ""))))
         error_line(exc.code, str(exc), f"peerhub explain {exc.code}")
+        mark_ask_terminal(args, exc.exit_code, exc.code)
         return exc.exit_code
     except Exception:
         if has_streamed and not output_has_newline:
@@ -723,8 +740,20 @@ def run_ask(args: argparse.Namespace) -> int:
             notice(f"Cannot write response file {output}: {cause or type(exc).__name__}")
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
+    action_hint = render_hold_receipt(result)
+    if result.get("reason") == "reply_incomplete" or facts.get("cause") == "reply_incomplete":
+        result["next_action"] = "resume_report_only"
+        stream = result.get("stream_id") or args.stream_id
+        if isinstance(stream, str):
+            action_hint = incomplete_hint(args.peer, stream)
+    if (facts["class"] == "tool_denied" and result.get("next_action") == "copy_cc_rules"
+            and isinstance(source := result.get("rules_source"), str) and isinstance(target := result.get("rules_target"), str)):
+        action_hint = f"copy_cc_rules | Copy {source!r} to {target!r}, then retry manually"
+
+    terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
+
     if compact:
-        hint = ("retry with the same request ID and a writable --response-out path"
+        hint = action_hint or ("retry with the same request ID and a writable --response-out path"
                 if facts["class"] == "response_output_failed" and settled_response is not None
                 else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
                 else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
@@ -732,9 +761,10 @@ def run_ask(args: argparse.Namespace) -> int:
         if output is None and settled_response:
             print(settled_response, end="" if settled_response.endswith("\n") else "\n")
         sys.stdout.flush()
+        mark_ask_terminal(args, rc, terminal_reason)
         return rc
     if args.receipt_only:
-        print_bounded_receipt(args, result)
+        rc = emit_receipt(args, result, rc)
     elif args.final_only:
         final = {**result, "response": display_response}
         if facts["class"] == "response_output_failed":
@@ -795,7 +825,7 @@ def run_ask(args: argparse.Namespace) -> int:
         print(f"denied: {', '.join(ag_denied)}", file=sys.stderr)
     if not is_success:
         code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
-        hint = render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}"
+        hint = action_hint or (render_guidance_hint(guidance_entry) if guidance_entry is not None else f"peerhub explain {code}")
         error_obj: Any = result.get("error")
         detail: object = (cast(dict[str, object], error_obj).get("message") if isinstance(error_obj, dict) else error_obj) or detail_error \
             or result.get("reason") or result.get("status")
@@ -826,6 +856,7 @@ def run_ask(args: argparse.Namespace) -> int:
         print(_session_trailer(session))
     show_receipt(result)
     sys.stdout.flush()  # a closed pipe after settlement is an output failure, not a delivery failure
+    mark_ask_terminal(args, rc, terminal_reason)
     return rc
 
 

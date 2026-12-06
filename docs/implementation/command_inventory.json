@@ -927,6 +927,71 @@
       ]
     },
     {
+      "command": "monitor orphan-override",
+      "options": [
+        {
+          "default": false,
+          "dest": "apply",
+          "flags": [
+            "--apply"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "delivery",
+          "flags": [
+            "--delivery"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "expect_fence",
+          "flags": [
+            "--expect-fence"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "invocation",
+          "flags": [
+            "--invocation"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "reason",
+          "flags": [
+            "--reason"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "monitor repair",
       "options": [
         {
@@ -1494,6 +1559,31 @@
       ]
     },
     {
+      "command": "review summary",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "paths",
+          "flags": [
+            "paths"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "session list",
       "options": [
         {
@@ -1566,6 +1656,41 @@
           "dest": "handle",
           "flags": [
             "handle"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "show ask",
+      "options": [
+        {
+          "default": false,
+          "dest": "full",
+          "flags": [
+            "--full"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "record_id",
+          "flags": [
+            "record_id"
           ],
           "positional": true,
           "required": true,
@@ -2132,7 +2257,37 @@
       ]
     },
     {
+      "command": "review",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
       "command": "session",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "show",
       "options": [
         {
           "default": "==SUPPRESS==",

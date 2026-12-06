@@ -1,0 +1,13 @@
+usage: peerhub monitor orphan-override [-h] --delivery DELIVERY --invocation INVOCATION [--apply]
+                                       [--expect-fence DIGEST] [--reason TEXT] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --delivery DELIVERY   Delivery holding the stream
+  --invocation INVOCATION
+                        Held invocation number
+  --apply               Release the hold after inspecting the preview
+  --expect-fence DIGEST
+                        Fence digest returned by the preview
+  --reason TEXT         Reason for releasing the hold with --apply
+  --json                Machine-readable JSON output

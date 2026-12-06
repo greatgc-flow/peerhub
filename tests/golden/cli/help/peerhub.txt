@@ -1,10 +1,10 @@
 usage: peerhub [-h] [--version] [--db DB] [--json]
-               {peer,stream,record,offset,ask,account,batch,profile,outcome,session,observation,monitor,diag,update,explain,guide} ...
+               {peer,stream,record,offset,ask,account,batch,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,review} ...
 
 PeerHub CLI
 
 positional arguments:
-  {peer,stream,record,offset,ask,account,batch,profile,outcome,session,observation,monitor,diag,update,explain,guide}
+  {peer,stream,record,offset,ask,account,batch,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,review}
     peer                Peer commands
     ask                 Deliver one prompt through the durable Session Bridge
     account             Manage account-bound cc/cx peers
@@ -19,6 +19,8 @@ positional arguments:
     update              Check versions or print an upgrade plan (read-only)
     explain             Explain outcome codes or look up operational lessons
     guide               Print the offline quick reference
+    show                Show retained job evidence
+    review              Inspect framed scoring reviews
 
 options:
   -h, --help            show this help message and exit

@@ -28,7 +28,7 @@ _ACTION_FOR_REASON = {
 
 
 def _encode(receipt: dict[str, Any]) -> bytes:
-    line = json.dumps(receipt, ensure_ascii=False, separators=(",", ":")) + "\n"
+    line = json.dumps(receipt, ensure_ascii=True, separators=(",", ":")) + "\n"
     return line.encode("utf-8", errors="backslashreplace")
 
 

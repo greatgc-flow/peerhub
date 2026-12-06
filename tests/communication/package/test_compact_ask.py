@@ -314,9 +314,10 @@ def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatc
     from peerhub.extensions.runtime_contract import REPLY_COMPLETENESS_VERSION
 
     reply = "VERDICT: AGREE\r\nSCORE: 90/100\r\nREPORT\r\nRésumé.\r\nEND REPORT\r\n"
-    stored = dict(status="delivered", certainty="TERMINAL", stream_id="s", record_id="ask",
+    prompt_id = "rec-000000000001"
+    stored = dict(status="delivered", certainty="TERMINAL", stream_id="s", record_id=prompt_id,
                   **COMPLETE,
-                  requested_record_id="ask", response_record_id="exact", response_position=51, response=reply)
+                  requested_record_id=prompt_id, response_record_id="exact", response_position=51, response=reply)
 
     def deliver(*_: object, **options: Any) -> dict[str, Any]:
         assert options["on_output"] is None
@@ -328,6 +329,7 @@ def test_receipt_only_preserves_evidence_and_exit(monkeypatch: pytest.MonkeyPatc
     captured = capsys.readouterr()
     row, = json.loads(captured.out)["rows"]
     assert captured.out.isascii() and len(captured.out) <= 1024
+    assert row["evidence_ref"] == prompt_id
     assert (row["verdict"], row["score"], row["report"], row["inspect"]) == ("AGREE", 90, "Résumé.", False)
     assert (row["stream"], row["response_record_id"], row["response_position"]) == ("s", "exact", 51)
     assert captured.err == ""

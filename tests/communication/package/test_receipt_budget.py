@@ -42,7 +42,7 @@ def _review_at_size(size):
     row, = model["rows"]
     suffix = 'é\n"\\'
     row.update(verdict="AGREE", score=90, report=suffix)
-    initial = json.dumps(model, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+    initial = json.dumps(model, ensure_ascii=True, separators=(",", ":")).encode("utf-8") + b"\n"
     report = "x" * (size - len(initial)) + suffix
     return report, f"VERDICT: AGREE\nSCORE: 90/100\nREPORT\n{report}\nEND REPORT\n"
 

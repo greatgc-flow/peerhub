@@ -1,0 +1,9 @@
+usage: peerhub show [-h] [--json] {ask} ...
+
+positional arguments:
+  {ask}
+    ask       Show the verified response to an ask prompt
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

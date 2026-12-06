@@ -1,0 +1,8 @@
+usage: peerhub review summary [-h] [--json] PATH [PATH ...]
+
+positional arguments:
+  PATH        UTF-8 review file paths in output order
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output
