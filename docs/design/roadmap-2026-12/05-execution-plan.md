@@ -96,15 +96,15 @@ Start the forecast at 09:00 KST Monday 7 December, eight working hours per weekd
 | B19a | — | B18, I00 | 2 × 0.75 | 0 | 2 | 0.5 | 0.25 + 0.25 | 4.5 |
 | B02 | Characterization | B07, I00 | 2 × 0.75 | 0 | 2 | 0.5 | 0.25 + 0.25 | 4.5 |
 | B13 | Characterization | B14 | 3 × 0.75 | 0 | 3 | 1 | 0.25 + 0.25 | 6.75 |
-| B07 | Characterization, B02 | B09i, I00 | 6 × 0.75 | 0 | 6 | 2 | 0.25 + 0.25 | 13 |
+| B07 | Characterization, B02 | I00, B09i (U) | 6 × 0.75 | 0 | 6 | 2 | 0.25 + 0.25 | 13 |
 | B14 | B13 | B20a/B20b | 2 × 0.75 | 0 | 2 | 1 | 0.25 + 0.25 | 5 |
 | B20a/B20b | B14 | I00 | 3 × 0.75 | 0 | 2 | 0.5 | 0.25 + 0.25 | 5.25 |
 | B08 | Characterization | I00 | 2 × 0.75 | 0 | 2 | 0.5 | 0.25 + 0.25 | 4.5 |
 | B18 | B19a | I00 | 2 × 0.75 | 0 | 2 | 0.5 | 0.25 + 0.25 | 4.5 |
-| B09 | — | B09i | 3 × 0.75 | 0 | 3 | 0.75 | 0.25 + 0.25 | 6.5 |
-| B09i (U) | B07, B09 | I00 | 1 × 0.75 | 0 | 1 | 0.5 | 0.25 + 0.25 | 2.75 |
+| B09 | — | finish (Q), B09i (U) | 3 × 0.75 | 0 | 3 | 0.75 | 0.25 + 0.25 | 6.5 |
+| B09i (U) | B07, B09 | finish | 1 × 0.75 | 0 | 1 | 0.5 | 0.25 + 0.25 | 2.75 |
 | B27 | B01a | B03a | 2 × 0.5/0.75 | 0 | 3/5 | 0.5 | 0.25 + 0.25 | 5/7.5 |
-| I00 | B02, B07, B08, B18, B19a, B20a/B20b, B09i (U) | finish | 3 × 0.75 | 0 | 5 | 1 | 0.25 + 0.25 | 8.75 |
+| I00 | B02, B07, B08, B18, B19a, B20a/B20b | finish | 3 × 0.75 | 0 | 5 | 1 | 0.25 + 0.25 | 8.75 |
 | B00/B31 | — | finish | 3 × 0.75 | 0 | 2 | 0 | 0.25 + 0.25 | 4.75 |
 | B30 | B01a | finish | 1 × 0.5/0.75 | 0 | 1.5/2 | 0 | 0.25 + 0.25 | 2.5/3.25 |
 | B03a | B27, B01a | B06a | 1 × 0.5/0.75 | 0 | 2/3 | 0.5 | 0.25 + 0.25 | 3.5/4.75 |
@@ -138,14 +138,14 @@ V hours = checkout/setup + 2 × timed run (parent and head) + additional native,
 
 **Reading the schedule**
 
-- Pairs are Q/U. ES/EF use the latest predecessor finish and phase release. The existing LS/LF, TF and RF columns are baseline figures. The bookings and resource witness give the amended U order. Total dependency float (TF) is LS − ES.
-- The bookings add edges between successive users of each seat, V and the lead. The baseline backward pass used 47.5/51 to calculate resource float (RF), the allowable writer-start delay with those phase orders and the same finish. Downstream phases can move.
+- Pairs are Q/U. ES/EF use the latest predecessor finish and phase release. LS/LF come from a backward pass from the 33.75 h dependency finish in both scenarios. Total dependency float (TF) is LS − ES.
+- The bookings add edges between successive users of each seat, V and the lead. The resource backward pass uses 47.5 h in Q and 52 h in U to calculate resource float (RF), the allowable writer-start delay with those phase orders and the same finish. Downstream phases can move.
 - Float across packages cannot be added. The project buffer is held separately.
 
 | Package | ES | EF | LS | LF | TF | Booked W start–L finish (Q; U) | RF Q/U |
 |---|---:|---:|---:|---:|---:|---|---:|
 | Characterization | 0 | 7 | 0.5 | 7.5 | 0.5 | 0–7 | 0 |
-| B01a | 0 | 8.5 | 14.75/11 | 20.75/17 | 14.75/11 | 5.25–24 | 1 |
+| B01a | 0 | 8.5/5 | 14.75/12 | 20.75/17 | 14.75/12 | 5.25–24 | 1 |
 | B16 | 4 | 4.75 | 33 | 33.75 | 29 | 4–4.75 | 0.75 |
 | B19a | 0 | 5 | 16 | 20.5 | 16 | 3.75–10.5 | 1 |
 | B02 | 7 | 11.5 | 7.5 | 12 | 0.5 | 10.75–17.5 | 2.25 |
@@ -155,16 +155,16 @@ V hours = checkout/setup + 2 × timed run (parent and head) + additional native,
 | B20a/B20b | 19.75 | 25 | 19.75 | 25 | 0 | 22–35.5; 22–38.5 | 8.25/3.75 |
 | B08 | 7 | 11.5 | 20.5 | 25 | 13.5 | 7–12.5 | 0.75 |
 | B18 | 5 | 9.5 | 20.5 | 25 | 15.5 | 12.25–19.5 | 2.75 |
-| B09 | 0 | 6.5 | 27.25 | 33.75 | 27.25 | 1.5–9 | 0.75 |
-| B09i (U) | 24.5 | 27.25 | — | — | — | —; 32–36.5 | — |
-| B27 | 8.5 | 13.5/16 | 20.75/17 | 25.75/24.5 | 12.25/8.5 | 24–33.5; 24.25–35.5 | 4.5/3.75 |
-| I00 | 25/27.25 | 33.75/36 | 25 | 33.75 | 0 | 35.5–44.5; 38.5–49 | 0.25/1.75 |
+| B09 | 0 | 6.5 | 27.25/24.5 | 33.75/31 | 27.25/24.5 | 1.5–9 | 0.75 |
+| B09i (U) | 24.5 | 27.25 | 31 | 33.75 | 6.5 | —; 32–36.5 | 1.75 |
+| B27 | 8.5/5 | 13.5/12.5 | 20.75/17 | 25.75/24.5 | 12.25/12 | 24–33.5; 24.25–35.5 | 4.5/3.75 |
+| I00 | 25 | 33.75 | 25 | 33.75 | 0 | 35.5–44.5; 38.5–49 | 0.25/1.75 |
 | B00/B31 | 0 | 4.75 | 29 | 33.75 | 29 | 38.25–47.5; 40.75–52 | 1/3 |
-| B30 | 8.5 | 11/11.75 | 31.25/30.5 | 33.75 | 22.75/22 | 25–38.5; 25.75–43 | 5.75/9.25 |
-| B03a | 13.5/16 | 17/20.75 | 25.75/24.5 | 29.25 | 12.25/8.5 | 33.5–38.75; 35.5–41.5 | 0.5/0.25 |
-| B06a | 17/20.75 | 21.5/25.25 | 29.25 | 33.75 | 12.25/8.5 | 40.5–46; 43–50.5 | 1/3 |
+| B30 | 8.5/5 | 11/8.25 | 31.25/30.5 | 33.75 | 22.75/25.5 | 25–38.5; 25.75–43 | 5.75/7.25 |
+| B03a | 13.5/12.5 | 17/17.25 | 25.75/24.5 | 29.25 | 12.25/12 | 33.5–38.75; 35.5–41.5 | 0.5/1.25 |
+| B06a | 17/17.25 | 21.5/21.75 | 29.25 | 33.75 | 12.25/12 | 40.5–46; 43–50.5 | 1/3 |
 
-The Q dependency-critical chain is the **8 December release gate → B13 → B14 → B20b → I00** (8 + 6.75 + 5 + 5.25 + 8.75 = 33.75 h, B20a/b delivered together). Under U the chain runs Characterization → B02 → B07 → B09i → I00 (36 h). Characterization also feeds B13. I00 takes the X seat before B00/B31 in both cases; the scorer uses it during I00 verification. Public integration and native B07 remain the largest uncertainty.
+The dependency-critical chain in both scenarios is the **8 December release gate → B13 → B14 → B20b → I00** (8 + 6.75 + 5 + 5.25 + 8.75 = 33.75 h, B20a/b delivered together). Characterization also feeds B13. I00 takes the X seat before B00/B31 in both cases; the scorer uses it during I00 verification. Public integration and native B07 remain the largest uncertainty.
 
 **Resource witness.** For Plan U use the U intervals in the table, then run W → V → R → CI → L. Use the reservations below to resolve ties. Entries give start hours; durations come from the service table. CI begins immediately after R (or V when no review); serialize lead closeouts at booked finish minus L. B16 goes straight from its read to closeout. Q intervals are the unselected comparison. In U the B09i review uses the 35.5 slot on G or the reserved C seat.
 
@@ -189,7 +189,7 @@ U V  1.5 Char  →  4.5 B09  →  7.5 B19a  →  9.5 B08  →  11.5 B13  →  14
      37.5 B03a  →  40.5 B30  →  42.5 I00  →  47.5 B06a  →  49.5 B00/B31
 ```
 
-**Makespan and contingency.** At the assumed admissions, V has 45.5 h of work in Q and 50 h in U. The first eligible fixture arrives at hour 1.5. The final verified package needs at least 0.25 CI + 0.25 merge. Continuous V bookings attain those lower bounds: **47.5 h Q, 52 h U** before buffer. The binding chain is the continuous V sequence above, 13.75 h Q / 16 h U beyond the dependency-only finish. That gap measures contention across the train.
+**Makespan and contingency.** At the assumed admissions, V has 45.5 h of work in Q and 50 h in U. The first eligible fixture arrives at hour 1.5. The final verified package needs at least 0.25 CI + 0.25 merge. Continuous V bookings attain those lower bounds: **47.5 h Q, 52 h U** before buffer. The binding chain is the continuous V sequence above, 13.75 h Q / 18.25 h U beyond the dependency-only finish. That gap measures contention across the train.
 
 **Shortening the binding chain**
 
@@ -211,13 +211,13 @@ The **exact brief** is the following envelope with the row’s ID, scope, write 
 
 For each pytest command use the project interpreter. A test node present in the design but absent from the base is a proposed red test. In existing test modules select eligible nodes on restricted seats and send the full module to V. V repeats affected cases on supported runners; run `python -m pyright` for code changes and required hosted CI on the proposed head. Dispatch only the row and envelope, never the entire schedule. The following batches are release windows, **not global barriers**. A lane starts at its booked time once its listed predecessors are green. Overlapping batches have disjoint active writers.
 
-**Lead context allowance.** Per package reserve 600 bytes per writer turn, 1,000 bytes per V report (four for characterization, zero for B16), 2,000 bytes per independent review and 3,000 bytes for closeout. The baseline comparison includes a 7,000-byte Q / 5,000-byte U promotion allowance. Reserve the standard writer, V, review and closeout receipts for B09i. Plan U has no live-probe receipts. The baseline six-batch ceilings total 135,400 bytes Q / 133,400 U. Review attachments go from disk to the peer without entering lead context. Record paths, hashes and byte counts in closeout and charge packet bytes to reviewer input. These byte ceilings exclude tool transcripts and do not convert directly to context tokens. Check the actual context meter at each exit.
+**Lead context allowance.** Per package reserve 600 bytes per writer turn, 1,000 bytes per V report (four for characterization, zero for B16), 2,000 bytes per independent review and 3,000 bytes for closeout. Include a 7,000-byte Q / 5,000-byte U promotion allowance. The six-batch ceilings total 135,400 bytes Q / 138,800 U. The U total removes two 600-byte probe receipts from the prior 133,400 bytes and adds 6,600 bytes for B09i (600 writer, 1,000 V, 2,000 review and 3,000 closeout). Review attachments go from disk to the peer without entering lead context. Record paths, hashes and byte counts in closeout and charge packet bytes to reviewer input. These byte ceilings exclude tool transcripts and do not convert directly to context tokens. Check the actual context meter at each exit.
 
 ### Batch 1 · Calibrate and establish controls
 
 **Entry.** Confirm main contains the baseline and pin all four draft heads. Start the two X samples first. B16 and the combined draft review wait for measured G-5H headroom.
 
-**Quota and context.** Q/U allocation: X ≤ 9 asks (8.1 pp at the illustrative 0.9 pp rate), G ≤ 4 asks in U, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. C/F/3P planned spend is zero. Lead allowance 35.2 kB.
+**Quota and context.** Q/U allocation: X ≤ 9 asks (8.1 pp at the illustrative 0.9 pp rate), G ≤ 4 asks in U, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. C/F/3P planned spend is zero. Lead allowance 35.2 kB Q / 34.0 kB U.
 
 **[Characterization](03-design.md#characterization)** · cx.effort. Replay each captured module before touching expectations. Compare ordered effects, bytes, argv and claim state; preserve the missing-name strict xfail. Report each PR separately. V replays each draft on its own head. Send one combined independent review with four head-to-file mappings after G-5H opens.
 
@@ -286,7 +286,7 @@ For each pytest command use the project interpreter. A test node present in the 
 
 **Entry.** Require B13 and the December release gate for B14. Require B02 and the characterization xfail for B07. Book native V and independent reviews.
 
-**Quota and context.** Q/U allocation: X ≤ 8/9 asks (7.2/8.1 pp at the illustrative 0.9 pp rate), G ≤ 2/3 asks, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. An approved C review can substitute for the B09i G review; F/3P planned spend is zero. Baseline lead allowance 16.8 kB, plus the standard B09i receipts.
+**Quota and context.** Q/U allocation: X ≤ 8/9 asks (7.2/8.1 pp at the illustrative 0.9 pp rate), G ≤ 2/3 asks, at most five per rolling five hours across all batches. Apply the measured per-ask weekly cap and short-window margin at every start. An approved C review can substitute for the B09i G review; F/3P planned spend is zero. Lead allowance 16.8 kB Q / 23.4 kB U.
 
 **[B14](03-design.md#b14-release-resume)** · cx.effort. Make the G8 ancestry/evidence and blocking cases red on the shipped validator. Replace the empty-lease push with POST and exact ref/SHA verification on HTTP 422. Preserve both G3 diagnostics and regenerate the seal.
 
@@ -298,9 +298,9 @@ For each pytest command use the project interpreter. A test node present in the 
 - Own `peerhub/extensions/bridge_ledger.py`, `peerhub/extensions/liveness.py`, `peerhub/extensions/bridge_recovery.py`, `peerhub/extensions/ask.py`, `peerhub/extensions/win_job.py`, new `peerhub/cli/ask_hold.py`, `peerhub/cli/monitor.py`, `peerhub/cli/diag_cmd.py`, draft `tests/communication/bridge/test_orphan_settlement_characterization.py`, `tests/communication/package/test_orphan_deadline.py`, new `tests/communication/package/test_orphan_operator_exit.py`.
 - Verify: `python -m pytest tests/communication/package/test_orphan_deadline.py tests/communication/package/test_orphan_operator_exit.py -q -p no:cacheprovider` Also rerun `python -m pytest tests/communication/bridge/test_orphan_settlement_characterization.py -q -p no:cacheprovider`. V runs the native last-handle, still-open gate, restore and concurrent sweep/override cases on capable Windows.
 
-**[B09i](03-design.md#b09-quota-source)** · cx.effort · Plan U. Dispatch after B07 and B09 close. Replay the registered-account red case from the B09 lane's `../B09-red.log`. Pass the resolved runtime account scope and applicable pools to `refuse_blocked_pool`. V verifies normal `main ask` with a runtime override, matched complete current zero, rc=2, `quota_blocked` and zero provider starts. Request a fresh independent safety review from any available family, with ag preferred and cc when ag is out.
+**[B09i](03-design.md#b09-quota-source)** · cx.effort · Plan U. Dispatch after B07 and B09 close. Reproduce the red case offline through `main ask` with a registered Claude runtime override. At the quota gate the call supplies `cc`, `[]` and no account scope, so the matched, complete, current zero cannot be evaluated. The red fixture intercepts the gate call and fails on the empty pool list. Pass resolved scope and a separate gate-only pool list to `refuse_blocked_pool`. Preserve the refusal recording inputs and apply the omitted-scope rule if resolution fails. V runs the three B09i entry regressions in the design. Request a fresh independent safety review from any available family, with ag preferred and cc when ag is out.
 
-- Own `peerhub/extensions/ask.py`, `test_confirmed_zero_through_ask_entry` in `tests/communication/observation/test_bound_quota_capture.py`, and the one-line `**_` signature addition to the `block` fake in `tests/communication/package/test_compact_ask.py`. Keep the fresh plan exhaustion pin unchanged.
+- Own `peerhub/extensions/ask.py`, the three B09i tests (`test_confirmed_zero_through_ask_entry`, `test_override_refusal_not_recorded`, `test_unresolved_scope_through_ask_entry`) in `tests/communication/observation/test_bound_quota_capture.py`, and the one-line `**_` signature addition to the `block` fake in `tests/communication/package/test_compact_ask.py`. Keep the fresh plan exhaustion pin unchanged.
 - Verify: `python -m pytest tests/communication/observation/test_bound_quota_capture.py tests/communication/package/test_compact_ask.py -q -p no:cacheprovider`
 
 **Lead closeout order.** B14 → B07 → B09i. Use the booked finish hours for ordering across batches.

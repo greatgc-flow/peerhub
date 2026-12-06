@@ -299,7 +299,12 @@ Proposed capture/reader seam: `quota_verdict(capture: Mapping, *, account_scope:
 
 **Implementation split.** B09 owns capture and probe parsing, the read model and reports, diag, the quota gate, and peer-selected G3. The gate accepts an optional keyword-only `account_scope` and preserves compatibility with `refuse_blocked_pool(db, peer, pools, *, now=None)`. With scope omitted, any fresh MEASURED zero for an applicable pool blocks as before, including a bound probe row. Keep `test_quota_preflight_uses_fresh_plan_exhaustion` (R-ask-quota-preflight) unchanged. Independent provider refusals retain their precedence. Exercise the gate with explicit scope and pools in offline fixtures. Plan U applies to both steps, with X-authored implementation and offline checks using fake providers and subprocesses.
 
-**B09i: Ask integration after B07 closes.** The B09i X writer owns `peerhub/extensions/ask.py` and the normal-entry regression in `tests/communication/observation/test_bound_quota_capture.py`. Resolve the account scope from the selected runtime configuration, including overrides, and pass that scope and the applicable pools for that runtime to `refuse_blocked_pool`. The B09 lane red reproduction (`../B09-red.log` from its worktree) shows the registered Claude account reaching the gate as `cc` with empty pools and no scope. **B09i done.** A matched, complete, current zero blocks the provider before dispatch through the normal ask entry.
+**B09i · Ask integration after B07 closes.**
+**Lane** · P1 · S · independent safety review · prerequisites B07, B09.
+
+The B09i X writer owns `peerhub/extensions/ask.py` and the three normal-entry regressions in `tests/communication/observation/test_bound_quota_capture.py`. Resolve the account scope from the selected runtime configuration, including overrides. Pass the scope and a separate list of applicable pools to `refuse_blocked_pool` for preflight only. Keep the existing `quota_pools` assignment and `record_refusal` call (`ask.py:837` and `ask.py:1062`) unchanged. Refusal rows are pool-scoped, so recording an override's refusal through that path would block the default account. If scope cannot be resolved, omit `account_scope` and apply the omitted-scope rule to the applicable pools.
+
+**B09i done.** Through normal ask entry a matched, complete, current zero blocks dispatch. An unresolved scope with fresh measured pool exhaustion also blocks. An override provider refusal leaves the default account free to start.
 
 **G3 consumer.** Add `g3_quota_deferral(capture, account_scope, now, max_age_s)` in `tools/live_gate.py`. In `run_stages` (`tools/live_gate.py:47`), after explicit opt-in and removal of stale stage reports, call it before launching a peer-selected live stage. Resolve the selected peer’s current bound account and consume the same read-only `quota_verdict` as preflight. Only a confirmed zero for that scope permits deferral. Report the reason, skip that subprocess and return observationally deferred (nonpassing rc 1, no passing JUnit). Missing capture, stale evidence, mixed-peer selection or unavailable scope runs the selected stage normally. Keep publish eligibility independent. Wire the stale-zero fixture through this caller with a fake subprocess and assert one start.
 
@@ -309,28 +314,30 @@ Parameterize the incomplete and malformed report cases independently over claude
 
 **B09 done.** The scoped gate recognizes a bound, current zero. Unknown and stale reports allow the fake start and cannot defer G3. The reader reports coverage and preserves schema version 4.
 
-The ask cases below exercise the quota gate through a fake dispatch fixture in B09. The normal-entry regression belongs to the post-B07 follow-up.
+B09 exercises the verdict and the quota gate with offline fixtures. B09i owns the three normal-entry tests marked below.
 
 | Proposed test | Given | When | Then |
 |---|---|---|---|
-| `tests/communication/observation/test_bound_quota_capture.py::test_different_claude_root` | runtime override B and complete zero from root A | fake ask | rc=0, account_match=false, provider_starts=1 |
-| `tests/communication/observation/test_bound_quota_capture.py::test_expired_source` | fresh capture of expired ag zero | fake ask | rc=0, quota_state=unknown, quota_reason=source_stale |
-| `tests/communication/observation/test_bound_quota_capture.py::test_source_exactly_max_age` | matched complete zero, source age 60 s, fresh capture, max_age_s=60 | ask | rc=2, error.code=quota_blocked, provider_starts=0 |
-| `tests/communication/observation/test_bound_quota_capture.py::test_source_max_age_plus_one` | same inputs except age 61 s | ask | rc=0, quota_reason=source_stale, provider_starts=1 |
+| `tests/communication/observation/test_bound_quota_capture.py::test_different_claude_root` | runtime override B and complete zero from root A | evaluate the bound verdict | quota_state=unknown, quota_reason=scope_mismatch |
+| `tests/communication/observation/test_bound_quota_capture.py::test_dispatch_gate[301-fixture-account-evidence4-True]` | matched zero with stale source and capture | fake dispatch | rc=0, provider_starts=1 |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes1-blocked-None]` | matched complete zero, source age 60 s, fresh capture, max_age_s=60 | evaluate the bound verdict | quota_state=blocked |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes0-unknown-source_stale]` | matched complete zero, source age 61 s, fresh capture, max_age_s=60 | evaluate the bound verdict | quota_state=unknown, quota_reason=source_stale |
 | `tests/communication/observation/test_bound_quota_capture.py::test_schema_version_unchanged` | v4 store, scoped capture | write and reopen | five fields round-trip, PRAGMA user_version=4, envelope schema_version="1.0" |
-| `tests/communication/observation/test_bound_quota_capture.py::test_capture_stale` | fresh source, capture age 61 s, max 60 | ask | quota_reason=capture_stale, provider_starts=1 |
-| `tests/communication/observation/test_bound_quota_capture.py::test_capture_future` | fresh source, capture 1 s ahead | ask | quota_reason=capture_future, provider_starts=1 |
-| `tests/communication/observation/test_bound_quota_capture.py::test_source_future_within_tolerance` | matched complete zero, source now+2 s, capture now | ask | rc=2, error.code=quota_blocked, provider_starts=0 |
-| `tests/communication/observation/test_bound_quota_capture.py::test_source_future_within_tolerance_plus_one` | same fixture with source now+3 s | ask | rc=0, quota_reason=source_future, provider_starts=1 |
-| `tests/communication/observation/test_bound_quota_capture.py::test_future_source` | observation tomorrow | fake ask | rc=0, quota_reason=source_future |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes5-unknown-capture_stale]` | fresh source, capture age 61 s, max 60 | evaluate the bound verdict | quota_state=unknown, quota_reason=capture_stale |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes6-unknown-capture_future]` | fresh source, capture 1 s ahead | evaluate the bound verdict | quota_state=unknown, quota_reason=capture_future |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes2-blocked-None]` | matched complete zero, source now+2 s, capture now | evaluate the bound verdict | quota_state=blocked |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes3-unknown-source_future]` | matched complete zero, source now+3 s, capture now | evaluate the bound verdict | quota_state=unknown, quota_reason=source_future |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes4-unknown-source_future]` | observation tomorrow | evaluate the bound verdict | quota_state=unknown, quota_reason=source_future |
 | `tests/communication/observation/test_bound_quota_capture.py::test_incomplete_probe[claude]` | unsuccessful exit plus all-zero rows | project | capture_complete=false, quota_state=unknown |
 | `tests/communication/observation/test_bound_quota_capture.py::test_incomplete_probe[agy]` | unsuccessful exit plus all-zero rows | project | capture_complete=false, quota_state=unknown |
 | `tests/communication/observation/test_bound_quota_capture.py::test_malformed_report[claude]` | successful exit missing required pool fields | project | capture_complete=false, quota_reason=incomplete_capture |
 | `tests/communication/observation/test_bound_quota_capture.py::test_malformed_report[agy]` | successful exit missing required pool fields | project | capture_complete=false, quota_reason=incomplete_capture |
-| `tests/communication/observation/test_bound_quota_capture.py::test_confirmed_zero` | matched current complete zero | ask | rc=2, class=quota, error.code=quota_blocked, provider_starts=0 |
+| `tests/communication/observation/test_bound_quota_capture.py::test_dispatch_gate[0-fixture-account-evidence4-True]` | matched current complete zero | fake dispatch | rc=2, quota_blocked, provider_starts=0 |
 | `tests/communication/observation/test_bound_quota_capture.py::test_confirmed_zero_through_ask_entry` (B09i) | override runtime with a matched, complete, current zero | `main ask` | rc=2, `quota_blocked`, provider_starts=0 |
-| `tests/communication/observation/test_bound_quota_capture.py::test_old_capture` | legacy row lacking account_scope | read | quota_state=unknown, quota_reason=scope_unverified |
-| tests/communication/observation/test_bound_quota_capture.py::test_g3_deferral_requires_bound_capture | successful probe reports stale zero for bound account | call tools/live_gate.py::run_stages for the selected peer with a fake subprocess | deferral=false, reason=source_stale, subprocess_starts=1; publish eligibility unchanged |
+| `tests/communication/observation/test_bound_quota_capture.py::test_override_refusal_not_recorded` (B09i) | override reaches a fake provider that returns a quota refusal | `main ask` with override, then with the default account | no new refusal row, default ask provider_starts=1 |
+| `tests/communication/observation/test_bound_quota_capture.py::test_unresolved_scope_through_ask_entry` (B09i) | scope unresolved and an applicable pool has a fresh MEASURED zero | `main ask` | rc=2, quota_blocked, provider_starts=0 |
+| `tests/communication/observation/test_bound_quota_capture.py::test_bound_verdict[changes9-unknown-scope_unverified]` | legacy row lacking account_scope | evaluate the bound verdict | quota_state=unknown, quota_reason=scope_unverified |
+| `tests/communication/observation/test_bound_quota_capture.py::test_g3_deferral_requires_bound_capture[301-0-1]` | successful probe reports stale zero for bound account | `run_stages` for the selected peer with a fake subprocess | rc=0, subprocess_starts=1 |
 
 ### B13 release-provenance
 
