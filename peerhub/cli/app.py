@@ -35,7 +35,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     description = "PeerHub CLI"
     parser = ArgumentParser(
         prog=prog, description=description,
-        epilog='Start with peerhub guide and peerhub explain setup. Advanced: stream, record, offset. '
+        epilog='Advanced: stream, record, offset. Start with peerhub guide and peerhub explain setup. '
                'First ask: peerhub --db DB ask <peer> "prompt" --profile <profile> '
                '--stream ID --request-id R1 --verbose',
     )
