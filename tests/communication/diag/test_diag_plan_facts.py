@@ -33,6 +33,22 @@ def _rows(report, profiles=None):
     return {r["resource_pool_ref"]: r for r in plan_data(report, {}, profiles_by_pool=profiles)["pools"]}
 
 
+def test_pace_inputs_keep_the_measured_pool_and_effective_parent_separate():
+    parent = _item("cc", "C-7D", 0.7, span=WEEK, elapsed=0.4 * WEEK, age=0)
+    child = _item("cc", "F-7D", 0.9, span=WEEK, elapsed=0.5 * WEEK, age=0)
+    row = _rows(_report(parent, child), WEEKLY_PROFILES)[child["resource_pool_ref"]]
+    own, effective = row["pace_inputs"]["own"], row["pace_inputs"]["effective"]
+    assert own["remaining_fraction"] == 0.9
+    assert effective["resource_pool_ref"] == parent["resource_pool_ref"]
+    assert effective["remaining_fraction"] == 0.7
+    assert (effective["measured_at"] - effective["window_started_at"]) / (effective["resets_at"] - effective["window_started_at"]) == 0.4
+    assert row["health"]["effective_pace_pt"] == -10
+    weekly = _item("cx", "X-7D", 0.9, span=WEEK, elapsed=5.5 * HOUR, age=0)
+    row = _rows(_report(weekly))[weekly["resource_pool_ref"]]
+    assert row["pace_inputs"]["own"] == row["pace_inputs"]["effective"]
+    assert row["target_pct_per_hour"] == pytest.approx(90 / 162.5)
+
+
 def test_dashboard_ignores_a_weekly_cap_after_a_relative_reset():
     parent = _item("cc", "C-7D", 0, span=WEEK, elapsed=WEEK - 30, age=60)
     parent["payload"].pop("resets_at")

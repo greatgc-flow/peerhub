@@ -1,0 +1,1 @@
+- Show the remaining fraction, sample time and window anchors behind each own and effective PACE in `diag --plan` JSON; keep ag G and 3P quota families apart in the monitor; keep the Claude edit-diff override valid when its setting is demoted (#658).
