@@ -56,16 +56,36 @@ POOL_KINDS = ("QUOTA", "RATE_LIMIT")  # registered pools of these kinds without 
 SOURCE_FUTURE_TOLERANCE_S = 2
 
 
-def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None) -> str | None:
+def runtime_quota_scope(peer: str, *, config_root: str | Path | None = None,
+                        env: Mapping[str, str] | None = None) -> str | None:
     """Fingerprint the selected runtime config root without exposing its path."""
-    kind = ALIASES.get(peer)
-    default_root = quota_config_root(kind, os.environ)
-    if default_root is None:
-        return None
     try:
-        root = config_root or default_root
-        return json_digest([kind, os.path.normcase(str(Path(root).expanduser().resolve()))])
-    except (OSError, RuntimeError, ValueError):
+        kind = ALIASES.get(peer)
+        default_root = quota_config_root(kind, os.environ if env is None else env)
+        if default_root is None:
+            return None
+        root = Path(config_root or default_root)
+        if env is None:
+            root = root.expanduser()
+        elif root.parts[:1] == ("~",):
+            if os.name == "nt":
+                windows_env = {name.upper(): value for name, value in env.items()}
+                home = windows_env.get("USERPROFILE")
+                if home is None:
+                    drive, path = windows_env.get("HOMEDRIVE"), windows_env.get("HOMEPATH")
+                    home = drive + path if drive and path else windows_env.get("HOME")
+            else:
+                home = env.get("HOME")
+            if home is None:
+                return None
+            home_root = Path(home)
+            if not home_root.is_absolute():
+                return None
+            root = home_root.joinpath(*root.parts[1:])
+        if env is not None and not root.is_absolute():
+            return None
+        return json_digest([kind, os.path.normcase(str(root.resolve()))])
+    except (OSError, RuntimeError, ValueError, TypeError):
         return None
 
 

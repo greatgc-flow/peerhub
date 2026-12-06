@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sqlite3
 import subprocess
 from contextlib import closing, nullcontext
@@ -180,6 +181,251 @@ def test_different_claude_root(monkeypatch):
     assert captured != scope
     assert diag_quota.quota_verdict(capture(scope=captured), account_scope=scope,
                                    now=NOW, max_age_s=60) == ("unknown", "scope_mismatch")
+
+
+@pytest.fixture
+def ask_entry(tmp_path, monkeypatch):
+    from peerhub.cli.app import main
+    from peerhub.core.models import Peer
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import ask
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+
+    db = tmp_path / "core.db"
+    CoreStore(db).register_peer(Peer(peer_id="quota-worker", adapter_ref="cc"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "default"))
+    override_root = tmp_path / "override"
+    real_ask = ask.ask
+    starts = Mock()
+    monkeypatch.setattr(CliRuntimeTarget, "deliver", starts)
+
+    def run(*, use_override=True, env_extra=None):
+        def ask_with_runtime(*args, **kwargs):
+            override = CliRuntimeTarget("cc", tmp_path, command=["unused"], env_extra=(
+                {"CLAUDE_CONFIG_DIR": override_root.name} if env_extra is None else env_extra))
+            return real_ask(*args, runtime=override, **kwargs)
+
+        monkeypatch.setattr(ask, "ask", ask_with_runtime if use_override else real_ask)
+        return main(["--db", str(db), "ask", "quota-worker", "question", "--fresh", "--json"])
+
+    return db, override_root, run, starts
+
+
+def test_confirmed_zero_through_ask_entry(ask_entry, monkeypatch, capsys):
+    db, override_root, run, starts = ask_entry
+    scope = diag_quota.runtime_quota_scope("cc", config_root=override_root)
+    _persist_ask_zero(db, scope)
+    gate = quota_refusal.refuse_blocked_pool
+
+    def checked_gate(path, peer, pools, **kwargs):
+        assert peer == "cc"
+        assert pools == ["C-7D", "C-5H"]
+        assert kwargs == {"account_scope": scope}
+        gate(path, peer, pools, **kwargs)
+
+    monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", checked_gate)
+    assert run() == 2
+    assert "quota_blocked" in capsys.readouterr().err
+    starts.assert_not_called()
+
+
+def test_override_refusal_not_recorded(ask_entry, capsys):
+    from peerhub.extensions.observation import ObservationStore
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    db, _, run, starts = ask_entry
+    ObservationStore(str(db))
+    starts.side_effect = [
+        [("started", "override-execution"),
+         ("refusal", {"outcome": "NOT_EXECUTED", "reason": "quota_exhausted",
+                      "reset_time": "10m", "termination_confirmed": True})],
+        [("started", "default-execution"),
+         ("terminal", {"response": "ok", **reply_evidence(terminal=True, answer_loss=False)})],
+    ]
+
+    assert run() != 0
+    assert json.loads(capsys.readouterr().out)["reason"] == "quota_exhausted"
+    starts.assert_called_once()
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM observations WHERE source=?",
+                            (quota_refusal.REFUSAL_SOURCE,)).fetchone() == (0,)
+    starts.reset_mock()
+    assert run(use_override=False) == 0
+    starts.assert_called_once()
+
+
+def test_unresolved_scope_through_ask_entry(ask_entry, monkeypatch, capsys):
+    db, _, run, starts = ask_entry
+    _persist_ask_zero(db, SCOPE)
+    monkeypatch.setattr(diag_quota, "runtime_quota_scope", Mock(return_value=None))
+    gate = Mock(wraps=quota_refusal.refuse_blocked_pool)
+    monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", gate)
+
+    assert run() == 2
+    gate.assert_called_once_with(db, "cc", ["C-7D", "C-5H"])
+    assert "quota_blocked" in capsys.readouterr().err
+    starts.assert_not_called()
+
+
+def test_runtime_without_launch_context_omits_quota_scope(ask_entry, monkeypatch, capsys):
+    from peerhub.extensions import ask
+
+    db, _, run, starts = ask_entry
+    target = Mock(spec=["runtime_kind", "binding", "fingerprint", "quota_pools"])
+    target.runtime_kind = "cc"
+    target.binding.return_value = {}
+    target.fingerprint.return_value = "fixture"
+    target.quota_pools.return_value = ["quota:cc:C-7D", "quota:cc:C-5H"]
+    monkeypatch.setattr(ask, "CliRuntimeTarget", lambda *args, **kwargs: target)
+    _persist_ask_zero(db, SCOPE)
+    gate = Mock(wraps=quota_refusal.refuse_blocked_pool)
+    monkeypatch.setattr(quota_refusal, "refuse_blocked_pool", gate)
+
+    assert run(use_override=False) == 2, capsys.readouterr().err
+    gate.assert_called_once_with(db, "cc", ["C-7D", "C-5H"])
+    assert "quota_blocked" in capsys.readouterr().err
+    starts.assert_not_called()
+
+
+def test_child_home_through_ask_entry(ask_entry, monkeypatch, capsys):
+    from peerhub.extensions.runtime_contract import reply_evidence
+
+    db, override_root, run, starts = ask_entry
+    home_var = "USERPROFILE" if os.name == "nt" else "HOME"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    monkeypatch.setenv(home_var, str(db.parent / "parent"))
+    _persist_ask_zero(db, diag_quota.runtime_quota_scope("cc"))
+    starts.return_value = [
+        ("started", "child-execution"),
+        ("terminal", {"response": "ok", **reply_evidence(terminal=True, answer_loss=False)}),
+    ]
+
+    assert run(env_extra={home_var: str(override_root)}) == 0, capsys.readouterr().err
+    starts.assert_called_once()
+
+
+@pytest.mark.parametrize("config_root", ["~dir/settings", "~user/settings"])
+@pytest.mark.parametrize("workspace", [Path("fixture-workspace"), Path(".")])
+def test_tilde_prefixed_config_root_is_workspace_relative(config_root, workspace):
+    expected = diag_quota.runtime_quota_scope("cc", config_root=Path.cwd() / workspace / config_root)
+    assert expected is not None
+    assert quota_refusal.resolve_ask_quota_scope(
+        "cc", env={"CLAUDE_CONFIG_DIR": config_root}, workspace=workspace,
+    ) == expected
+
+
+@pytest.mark.parametrize(("os_name", "home_var"), [("posix", "HOME"), ("nt", "USERPROFILE")])
+def test_relative_child_home_leaves_scope_unresolved(monkeypatch, os_name, home_var):
+    monkeypatch.setattr(diag_quota, "os", SimpleNamespace(name=os_name, path=os.path))
+    assert quota_refusal.resolve_ask_quota_scope(
+        "cc", env={home_var: "relative-home"}, workspace=Path.cwd(),
+    ) is None
+
+
+@pytest.mark.parametrize("config_root", [None, "fixture-relative", "~fixture-user/.claude"])
+def test_child_scope_does_not_resolve_against_parent(monkeypatch, config_root):
+    parent_home = Path.cwd() / "fixture-parent-home"
+    monkeypatch.setenv("HOME", str(parent_home))
+    monkeypatch.setenv("USERPROFILE", str(parent_home))
+    expanduser = Path.expanduser
+
+    def expand_named_home(path):
+        if path.parts[:1] == ("~fixture-user",):
+            return parent_home.joinpath(*path.parts[1:])
+        return expanduser(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand_named_home)
+    assert diag_quota.runtime_quota_scope("cc", config_root=config_root, env={}) is None
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError, TypeError])
+def test_quota_scope_omits_config_lookup_errors(error):
+    env = Mock()
+    env.get.side_effect = error
+    assert quota_refusal.resolve_ask_quota_scope("cc", env=env, workspace=Path.cwd()) is None
+    assert diag_quota.runtime_quota_scope("cc", env=env) is None
+
+
+def test_quota_scope_omits_invalid_paths():
+    assert quota_refusal.resolve_ask_quota_scope("cc", env={"CLAUDE_CONFIG_DIR": "fixture"}, workspace=42) is None
+    assert diag_quota.runtime_quota_scope("cc", env={"CLAUDE_CONFIG_DIR": 42}) is None
+
+
+@pytest.mark.parametrize("source", ["USERPROFILE", "drive-path", "HOME", "incomplete-drive-path"])
+def test_windows_child_home_precedence(monkeypatch, source):
+    parent_home = Path.cwd() / "fixture-parent-home"
+    child_home = Path.cwd() / "fixture-child-home"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(parent_home))
+    monkeypatch.setenv("USERPROFILE", str(parent_home))
+    drive = str(child_home.drive or child_home.parent)
+    home_path = str(child_home)[len(drive):]
+    env = {
+        "USERPROFILE": {"userprofile": str(child_home), "HOMEDRIVE": str(parent_home), "HOMEPATH": os.sep,
+                        "HOME": str(parent_home)},
+        "drive-path": {"homedrive": drive, "homepath": home_path, "HOME": str(parent_home)},
+        "HOME": {"home": str(child_home)},
+        "incomplete-drive-path": {"HOMEDRIVE": drive, "HOME": str(child_home)},
+    }[source]
+    parent_scope = diag_quota.runtime_quota_scope("cc", env=None)
+    child_scope = diag_quota.runtime_quota_scope("cc", config_root=child_home / ".claude", env={})
+    assert parent_scope is not None and child_scope is not None and parent_scope != child_scope
+    monkeypatch.setattr(diag_quota, "os", SimpleNamespace(name="nt", path=os.path))
+    assert quota_refusal.resolve_ask_quota_scope("cc", env=env, workspace=Path.cwd()) == child_scope
+
+
+def test_cli_runtime_exposes_read_only_launch_context():
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+
+    workspace = Path.cwd()
+    target = CliRuntimeTarget("cc", workspace, command=["unused"], env_extra={"CLAUDE_CONFIG_DIR": "fixture"})
+    assert target.workspace == str(workspace)
+    assert target.env["CLAUDE_CONFIG_DIR"] == "fixture"
+    with pytest.raises(AttributeError):
+        target.workspace = "other"
+    with pytest.raises(AttributeError):
+        target.env = {}
+    with pytest.raises(TypeError):
+        target.env["CLAUDE_CONFIG_DIR"] = "other"
+
+
+def test_cli_runtime_env_uses_bound_account_environment(monkeypatch):
+    from peerhub.extensions.accounts import AccountRef, AccountSnapshot
+    from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget, PrespawnError
+
+    workspace = Path.cwd()
+    account = AccountRef("fixture-slot")
+    parent_root = workspace / "fixture-parent-root"
+    bound_root = workspace / "fixture-bound-root"
+    target = CliRuntimeTarget("cc", workspace, command=["unused"], account=account,
+                              env_extra={"CLAUDE_CONFIG_DIR": str(parent_root)})
+    with pytest.raises(PrespawnError):
+        _ = target.env
+    target.bind_account_env(AccountSnapshot(account.slot_id, "cc", bound_root))
+    assert target.env["CLAUDE_CONFIG_DIR"] == str(bound_root)
+
+    # Pin the bound lookup independently of any future changes to the fallback accessor.
+    monkeypatch.setattr(CliRuntimeTarget, "_env", property(lambda _: {"CLAUDE_CONFIG_DIR": str(parent_root)}))
+    assert target.env["CLAUDE_CONFIG_DIR"] == str(bound_root)
+    with pytest.raises(TypeError):
+        target.env["CLAUDE_CONFIG_DIR"] = str(parent_root)
+
+
+def _persist_ask_zero(db, scope):
+    from peerhub.extensions.observation import ObservationStore
+    from peerhub.extensions.observation_model import Observation, ResourcePool
+
+    store = ObservationStore(str(db))
+    pool = "quota:cc:C-7D"
+    now = datetime.now(UTC)
+    store.register_resource_pool(ResourcePool(resource_pool_id=pool, provider="cc", kind="QUOTA"))
+    store.persist(Observation(
+        observation_id="fixture-zero", kind="quota", subject_ref="cc", resource_pool_ref=pool,
+        source="claude_cli_usage", state=EvidenceState.MEASURED, observed_at=now.isoformat(),
+        captured_at=now.isoformat(),
+        payload={"remaining_fraction": 0, "resets_at": now.timestamp() + 600,
+                 "account_scope": scope, "capture_complete": True},
+    ))
 
 
 @pytest.mark.parametrize("source_age,expected_rc,expected_starts", [(301, 0, 1), (0, 1, 0)])
