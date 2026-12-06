@@ -70,8 +70,6 @@ def _components(path: str) -> tuple[str, tuple[str, ...]]:
 
 class _Handles:
     def __init__(self, stack: ExitStack) -> None:
-        if sys.platform != "win32":
-            raise OSError("chain storage requires Windows")
         self.stack = stack
         self.kernel = c.WinDLL("kernel32", use_last_error=True)
         self.nt = c.WinDLL("ntdll")
@@ -191,6 +189,8 @@ class ChainEvidence:
 
 @contextmanager
 def claim_chain(db: str, digest: str) -> Generator[ChainEvidence]:
+    if sys.platform != "win32":
+        raise ValueError("batch --chain execution requires Windows")
     # Only relative paths are expanded. Validate names before a resolve could hide aliases or `..`.
     path = PureWindowsPath(db)
     anchor, parts = _components(str(Path.cwd() / db) if not path.anchor else db)

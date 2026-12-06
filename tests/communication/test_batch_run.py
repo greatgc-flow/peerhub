@@ -75,7 +75,8 @@ def test_ids_are_stable_prefixed_and_collision_free():
 
 @pytest.mark.parametrize("stop, stopped_after", [(None, 3), ("middle-object", 2), ("final-object", 3),
                                                   ("cancelled", 2), ("unconfirmed", 2), ("before-gate", 1),
-                                                  ("after-gate", 1), ("after-final", 3)])
+                                                  ("after-gate", 1), ("after-final", 3), ("worker-error", 2),
+                                                  ("worker-interrupt", 2)])
 def test_chain_orders_gates_and_completes_once(monkeypatch, stop, stopped_after):
     batch_id = "CON"
     db = Path.cwd() / "chain-store.db"
@@ -111,6 +112,10 @@ def test_chain_orders_gates_and_completes_once(monkeypatch, stop, stopped_after)
         if step > 1:
             gate = json.loads(files[f"step-{step - 1}.json"])
             assert gate["decision"] == "advance" and gate["verdict"] == "AGREE"
+        if step == 2 and stop == "worker-error":
+            raise ValueError("unexpected worker failure")
+        if step == 2 and stop == "worker-interrupt":
+            raise KeyboardInterrupt
         stream, _ = batch.derive_ids(batch_id, t.task_id, chain=True)
         verdict = "OBJECT" if (stop, step) in {("middle-object", 2), ("final-object", 3)} else "AGREE"
         response = f"VERDICT: {verdict}\nSCORE: 100/100\nREPORT\nChecked.\nEND REPORT"
@@ -129,7 +134,14 @@ def test_chain_orders_gates_and_completes_once(monkeypatch, stop, stopped_after)
         with pytest.raises(OSError, match="interrupted"):
             run_once()
         assert ("step-1.json" in files) == (stop != "before-gate")
-        assert ("final.json" in files) == (stop == "after-final")
+        assert json.loads(files["final.json"])["status"] == ("completed" if stop == "after-final" else "blocked")
+    elif stop in {"worker-error", "worker-interrupt"}:
+        error = ValueError if stop == "worker-error" else KeyboardInterrupt
+        with pytest.raises(error):
+            run_once()
+        final = json.loads(files["final.json"])
+        assert final["status"] == "blocked"
+        assert [row["task_id"] for row in final["rows"]] == ["1"]
     else:
         receipt = run_once()
         assert receipt == files["final.json"]
@@ -140,6 +152,14 @@ def test_chain_orders_gates_and_completes_once(monkeypatch, stop, stopped_after)
     with pytest.raises(batch.ChainAlreadyUsed, match="chain ID already used; inspect saved evidence"):
         batch.run_chain([replace(tasks[0], prompt="Changed"), *tasks[1:]], batch_id=batch_id, db=str(db), cancel=cancel)
     assert len(launches) == stopped_after
+
+
+def test_chain_claim_requires_windows(monkeypatch):
+    from peerhub.extensions import chain_storage
+
+    monkeypatch.setattr(chain_storage, "sys", SimpleNamespace(platform="linux"))
+    with pytest.raises(ValueError, match="execution requires Windows"), chain_storage.claim_chain("/store.db", "claim"):
+        pytest.fail("unexpected chain claim")
 
 
 @pytest.mark.parametrize("batch_id", [".", "..", "CON", "trailing."])

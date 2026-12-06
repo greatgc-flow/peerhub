@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, cast
@@ -892,40 +893,49 @@ def run_chain(tasks: Sequence[Task], *, batch_id: str, db: str, cancel: threadin
     if raw_db is not None and os.path.normcase(os.path.abspath(raw_db)) != os.path.normcase(db):
         raise ManifestError("chain store path resolves through an alias")
     with claim_chain(raw_db or db, digest) as evidence:
-        claim = dict(schema_version=1, batch_id=batch_id, tasks_sha256=task_digest)
-        evidence.publish("claim.json", (_compact_json(claim) + "\n").encode("ascii"))
-        for step, task in enumerate(prepared, 1):
-            if cancel.is_set():
-                break
-            result: dict[str, Any]
-            try:
-                report = run_batch([task], batch_id=batch_id, max_parallel=1, db=db, cancel=cancel,
-                                   receipt_only=True, chain=True, read_terminal=read_terminal)
-                result, = report["tasks"]
-            except OSError as exc:
-                stream, request = derive_ids(batch_id, task.task_id, chain=True)
-                result = dict(task_id=task.task_id, stream=stream, request_id=request, status="UNCERTAIN",
-                              reason=f"worker_error:{type(exc).__name__}")
-            if cancel.is_set() or result["status"] != "COMPLETED":
-                result = {**result, "certainty": "UNCERTAIN"}
+        def publish_final(*, completed: bool) -> bytes:
+            final = _compact_json(dict(batch_id=batch_id, rows=rows, event="chain_completed",
+                                       status="completed" if completed else "blocked"))
+            raw = (final + "\n").encode("ascii")
+            evidence.publish("final.json", raw)
+            return raw
+
+        try:
+            claim = dict(schema_version=1, batch_id=batch_id, tasks_sha256=task_digest)
+            evidence.publish("claim.json", (_compact_json(claim) + "\n").encode("ascii"))
+            for step, task in enumerate(prepared, 1):
                 if cancel.is_set():
-                    result.update(ask_status="uncertain", reason="cancelled")
-            result["class"] = task.task_class
-            row, = json.loads(format_receipt([result], batch_id=batch_id))["rows"]
-            advance = (not cancel.is_set() and result["status"] == "COMPLETED" and not row["inspect"]
-                       and (task.task_class == "lookup" or row["verdict"] == "AGREE"))
-            evidence.publish(f"step-{step}.json", (_compact_json({**row, "decision": "advance" if advance else "block"})
-                                                  + "\n").encode("ascii"))
-            rows.append(row)
-            if not advance:
-                break
-        else:
-            completed = not cancel.is_set()
-        final = _compact_json(dict(batch_id=batch_id, rows=rows, event="chain_completed",
-                                   status="completed" if completed else "blocked"))
-        raw = (final + "\n").encode("ascii")
-        evidence.publish("final.json", raw)
-    return raw
+                    break
+                result: dict[str, Any]
+                try:
+                    report = run_batch([task], batch_id=batch_id, max_parallel=1, db=db, cancel=cancel,
+                                       receipt_only=True, chain=True, read_terminal=read_terminal)
+                    result, = report["tasks"]
+                except OSError as exc:
+                    stream, request = derive_ids(batch_id, task.task_id, chain=True)
+                    result = dict(task_id=task.task_id, stream=stream, request_id=request, status="UNCERTAIN",
+                                  reason=f"worker_error:{type(exc).__name__}")
+                if cancel.is_set() or result["status"] != "COMPLETED":
+                    result = {**result, "certainty": "UNCERTAIN"}
+                    if cancel.is_set():
+                        result.update(ask_status="uncertain", reason="cancelled")
+                result["class"] = task.task_class
+                row, = json.loads(format_receipt([result], batch_id=batch_id))["rows"]
+                advance = (not cancel.is_set() and result["status"] == "COMPLETED" and not row["inspect"]
+                           and (task.task_class == "lookup" or row["verdict"] == "AGREE"))
+                evidence.publish(f"step-{step}.json", (_compact_json({**row, "decision": "advance" if advance else "block"})
+                                                      + "\n").encode("ascii"))
+                rows.append(row)
+                if not advance:
+                    break
+            else:
+                completed = not cancel.is_set()
+        except BaseException:
+            # Keep the original error if the evidence store also fails.
+            with suppress(BaseException):
+                publish_final(completed=False)
+            raise
+        return publish_final(completed=completed)
 
 
 def render_summary(report: Mapping[str, Any]) -> str:
