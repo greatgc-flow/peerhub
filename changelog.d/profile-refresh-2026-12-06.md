@@ -1,0 +1,1 @@
+- Re-verify the packaged cc, cx and ag profiles on `claude` 2.1.337, `codex` 0.174.0 and `agy` 1.5.25 (defaults revision `2026-12-06.1`); bindings are unchanged. `ag.opus` and `ag.sonnet` are `PONG pending` while the 3P pool is out.

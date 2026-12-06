@@ -149,7 +149,7 @@ promotion.
 
 <!-- BEGIN GENERATED bindings -->
 
-Defaults revision `2026-12-03.1`.
+Defaults revision `2026-12-06.1`.
 
 | Profile | Model | Effort | Pools | Alias of | Fallback | Top tier |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -188,24 +188,24 @@ details recorded at the time. A dash means the source has no value for that fiel
 
 | Profile | Checked | CLI version | Observed | Probe | Cause | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| ag.deepthink | 2026-12-02 | 1.5.22 | gemini-4-neon-medium | PONG | - | [b2ffba387c6f](live-check-2026-12-02.md#packaged-binding-evidence) |
-| ag.effort | 2026-12-02 | 1.5.22 | gemini-4-hydrogen-medium | PONG | - | [7480ce14e96a](live-check-2026-12-02.md#packaged-binding-evidence) |
-| ag.hydrogen | 2026-12-03 | 1.5.22 | gemini-4-hydrogen-high | PONG | - | 75f77434428d |
-| ag.neon | 2026-12-03 | 1.5.22 | gemini-4-neon-high | PONG | - | c0bb87882a74 |
-| ag.opus | 2026-12-03 | 1.5.22 | claude-opus-5-5-medium | PONG | - | eab2ce88e854 |
-| ag.sonnet | 2026-12-03 | 1.5.22 | claude-sonnet-5-5-medium | PONG | - | e84fc255cd9b |
-| ag.standard | 2026-12-02 | 1.5.22 | gemini-4-hydrogen-low | PONG | - | [5f0e71bd865d](live-check-2026-12-02.md#packaged-binding-evidence) |
+| ag.deepthink | 2026-12-06 | 1.5.25 | gemini-4-neon-medium | PONG | - | cd3921e847f9 |
+| ag.effort | 2026-12-06 | 1.5.25 | gemini-4-hydrogen-medium | PONG | - | ab2c34c1464e |
+| ag.hydrogen | 2026-12-06 | 1.5.25 | gemini-4-hydrogen-high | PONG | - | 3e2954cef530 |
+| ag.neon | 2026-12-06 | 1.5.25 | gemini-4-neon-high | PONG | - | a9deeceee6db |
+| ag.opus | 2026-12-06 | 1.5.25 | claude-opus-5-5-medium | PONG pending | Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 73h38m52s. | 4d9dcde2e2c6 |
+| ag.sonnet | 2026-12-06 | 1.5.25 | claude-sonnet-5-5-medium | PONG pending | Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 73h38m47s. | aa517e3d637c |
+| ag.standard | 2026-12-06 | 1.5.25 | gemini-4-hydrogen-low | PONG | - | 3757e50a0e7d |
 | ca.deepthink | 2026-11-15 | - | - | PONG pending | - | [96993dec3072](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.effort | 2026-11-15 | - | - | PONG pending | - | [33f82b1bf58d](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ca.standard | 2026-11-15 | - | - | PONG pending | - | [955ad97e0671](live-check-2026-11-16.md#packaged-binding-evidence) |
-| cc.deepthink | 2026-12-03 | 2.1.335 | claude-opus-5-5 | PONG | - | c84cefcbd126 |
-| cc.effort | 2026-12-03 | 2.1.335 | claude-sonnet-5-5 | PONG | - | c7219db1526f |
-| cc.fable | 2026-12-03 | 2.1.335 | claude-fable-5-2 | PONG | - | 443fd9b52768 |
-| cc.standard | 2026-12-03 | 2.1.335 | claude-haiku-5-5 | PONG | - | e3d3f08a3986 |
-| cx.astra | 2026-12-02 | 0.173.0 | gpt-6.2-astra/medium | PONG | - | [a7444fac2405](live-check-2026-12-02.md#packaged-binding-evidence) |
-| cx.deepthink | 2026-12-02 | 0.173.0 | gpt-6.2-sol/high | PONG | - | [6f844dfb54d9](live-check-2026-12-02.md#packaged-binding-evidence) |
-| cx.effort | 2026-12-02 | 0.173.0 | gpt-6.2-sol/medium | PONG | - | [256c7c0746a0](live-check-2026-12-02.md#packaged-binding-evidence) |
-| cx.standard | 2026-12-02 | 0.173.0 | gpt-6-luna/low | PONG | - | [fc8fb5da2059](live-check-2026-12-02.md#packaged-binding-evidence) |
+| cc.deepthink | 2026-12-06 | 2.1.337 | claude-opus-5-5 | PONG | - | 37e8511dda97 |
+| cc.effort | 2026-12-06 | 2.1.337 | claude-sonnet-5-5 | PONG | - | d18b560e06d0 |
+| cc.fable | 2026-12-06 | 2.1.337 | claude-fable-5-2 | PONG | - | 296feff0b372 |
+| cc.standard | 2026-12-06 | 2.1.337 | claude-haiku-5-5 | PONG | - | 656365b62e65 |
+| cx.astra | 2026-12-06 | 0.174.0 | gpt-6.2-astra/medium | PONG | - | d021b9340cb5 |
+| cx.deepthink | 2026-12-06 | 0.174.0 | gpt-6.2-sol/high | PONG | - | 86d0a13886f0 |
+| cx.effort | 2026-12-06 | 0.174.0 | gpt-6.2-sol/medium | PONG | - | dd73ab34b919 |
+| cx.standard | 2026-12-06 | 0.174.0 | gpt-6-luna/low | PONG | - | 2cd7378eaa9c |
 | ga.effort | 2026-11-16 | - | - | PONG pending | - | [e04e4182f2a1](live-check-2026-11-16.md#packaged-binding-evidence) |
 | ga.standard | 2026-11-16 | - | - | PONG pending | - | [238ab84140dd](live-check-2026-11-16.md#packaged-binding-evidence) |
 | oa.deepthink | 2026-11-15 | - | - | PONG pending | - | [fe7cd6a3bdba](live-check-2026-11-16.md#packaged-binding-evidence) |
