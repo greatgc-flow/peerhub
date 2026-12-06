@@ -12,6 +12,7 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.catalog_id("LIVE-008")
+@pytest.mark.real_home
 @pytest.mark.parametrize("provider", ["cx", "cc", "ag"])
 def test_live_008_public_ask_live_returns_a_durable_response(tmp_path, provider):
     profile = lowest_profile(provider)

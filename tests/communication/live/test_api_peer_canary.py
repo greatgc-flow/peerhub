@@ -28,6 +28,7 @@ def _delivered(result: dict) -> dict:
 
 
 @pytest.mark.ca
+@pytest.mark.real_home
 def test_ca_standard_replies_ok(tmp_path, ant):
     result = _delivered(ask(tmp_path / "core.db", "ca", "Reply with OK only.", workspace=tmp_path, profile="ca.standard",
                             timeout_s=240))
@@ -35,6 +36,7 @@ def test_ca_standard_replies_ok(tmp_path, ant):
 
 
 @pytest.mark.ca
+@pytest.mark.real_home
 def test_ca_sends_a_leading_at_path_as_literal_text(tmp_path, ant):
     """`ant` inlines a file for a string that starts with `@`; the fixed first line keeps the prompt literal."""
     marker = "marker_" + uuid.uuid4().hex

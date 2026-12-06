@@ -12,6 +12,10 @@ from xdist import is_xdist_worker
 from peerhub.core import load_limits
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_home: use the native provider's home during an opt-in local live test")
+
+
 def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
     if os.environ.get("PEERHUB_CI_SERIAL_TIMING") != "1":
         return
@@ -78,11 +82,15 @@ _CONFIG_HOMES = itertools.count()
 
 @pytest.fixture(autouse=True)
 def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test reads the owner's real config home (models.toml, launch-option probe results).
-    Tests that write to this home must declare a real pytest temporary fixture."""
-    if any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
+    """Tests that write to their home must declare a real pytest temporary fixture."""
+    real_home = (
+        request.node.get_closest_marker("real_home") is not None
+        and os.environ.get("PEERHUB_LIVE") == "1"
+        and not os.environ.get("CI")
+    )
+    if real_home and any(request.node.get_closest_marker(mark) for mark in ("live", "canary")):
         return
-    if "tmp_path" in request.fixturenames or "tmp_path_factory" in request.fixturenames:
+    if any(name in request.fixturenames for name in ("tmp_path", "tmp_path_factory", "tmpdir_factory")):
         factory: pytest.TempPathFactory = request.getfixturevalue("tmp_path_factory")
         home = factory.getbasetemp() / f"config-home-{next(_CONFIG_HOMES)}"
     else:
@@ -90,10 +98,22 @@ def _isolate_config_home(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
         while True:
             home = root / f"peerhub-absent-{os.getpid()}-{next(_CONFIG_HOMES)}"
             try:
-                home.lstat()
+                os.lstat(home)
             except FileNotFoundError:
                 break
+
+        def check_home_absent() -> None:
+            try:
+                os.lstat(home)
+            except FileNotFoundError:
+                return
+            pytest.fail(f"Test created {home}; declare a temporary fixture")
+
+        request.addfinalizer(check_home_absent)
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(home))
+    if not real_home:
+        for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+            monkeypatch.setenv(name, str(home))
 
 
 @pytest.fixture(autouse=True)
