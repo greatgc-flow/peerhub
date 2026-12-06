@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from peerhub.cli.arguments import WORKSPACE_OPTIONS
 from peerhub.cli.ask_cmd import ASK_QUERY_FILE_OPTIONS
+from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.observation_model import EvidenceState
 from peerhub.core.store import CoreStore
 from tests.communication.fakes import FakeRuntimeTarget
@@ -167,7 +168,7 @@ def ask_role_file_effect(e):
     with patch("peerhub.extensions.ask.ask", return_value=result) as ask:
         code, _, _ = e.run(db, "ask", "codex", "--role-file", str(role), "--query-file", str(task))
     assert code == 0
-    assert ask.call_args.args[2] == "Reviewer\n\nTOOLS: Use granted shell reads and named tests only.\n\nReview the change"
+    assert ask.call_args.args[2] == f"Reviewer\n\nTOOLS: {CxSpec.brief_tools}\n\nReview the change"
 
 
 def ask_compact_effect(e, option):

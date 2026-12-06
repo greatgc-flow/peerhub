@@ -15,6 +15,7 @@ from peerhub.cli import ask_cmd
 from peerhub.cli.app import build_parser, main
 from peerhub.extensions import ask as ask_module
 from peerhub.extensions.adapters import ag_transport, common
+from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.runtime_contract import reply_evidence
 
 REAL_DETECT = ag_transport._detect_ag_transport  # captured before the communication conftest forces argv
@@ -520,7 +521,7 @@ def test_role_brief_matches_resolved_seat(monkeypatch: pytest.MonkeyPatch, capsy
     argv = ["--db", "unused.db", "ask", "codex", "--verbose", "--role-file", "role file.md",
             "--query-file", "brief.md", "--query-file", "delta.md"]
     assert main(argv) == 0
-    assert calls == ["Reviewer\nGrant: named checks only\n\nTOOLS: Use granted shell reads and named tests only.\n\nRésumé\n\nDelta"]
+    assert calls == [f"Reviewer\nGrant: named checks only\n\nTOOLS: {CxSpec.brief_tools}\n\nRésumé\n\nDelta"]
     capsys.readouterr()
     files["delta.md"] = b" \ttoOls: unsigned"
     assert main(argv) == 2
@@ -569,7 +570,7 @@ def test_manifest_assembles_briefs_before_launch(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(batch, "run_batch", run)
     argv = ["--db", "unused.db", "batch", "run", str(manifest), "--batch-id", "briefs", "--max-parallel", "2"]
     assert main(argv) == 1
-    base = "Reviewer\nGrant: reads only\n\nTOOLS: Use granted shell reads and named tests only.\n\n"
+    base = f"Reviewer\nGrant: reads only\n\nTOOLS: {CxSpec.brief_tools}\n\n"
     assert launches == [[base + "Résumé", base + "Read the sibling"]]
     captured = capsys.readouterr()
     assert captured.out.splitlines() == ["first COMPLETED reply=batch:briefs:first@4", "second FAILED class=worker_failure"]

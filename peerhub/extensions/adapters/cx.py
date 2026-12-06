@@ -18,7 +18,12 @@ _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
 
 
 class CxSpec(ProviderSpec):
-    brief_tools = "Use granted shell reads and named tests only."
+    brief_tools = (
+        "Read workspace files and run the read/test commands authorized for this ask. "
+        "Use git status and the named python -m pytest node within the workspace. "
+        "Run python -m pyright only when granted. "
+        "Keep read-only asks offline and report any unavailable operation."
+    )
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
