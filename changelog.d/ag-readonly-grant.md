@@ -1,0 +1,3 @@
+- Supply search and Git display allow rules to read-only ag asks, and block ripgrep preprocessor options in both ag modes.
+- List the exact shell commands and denial rules for each ag ask before its task (#759).
+- Defer the Windows host upgrade when a running PeerHub launcher blocks pip, print the retry command, and document when to retry in the upgrade plan (#759).

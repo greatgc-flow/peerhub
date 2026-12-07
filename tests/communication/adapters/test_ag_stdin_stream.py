@@ -156,7 +156,7 @@ def test_02_unicode_round_trips_and_lone_surrogate_is_refused_before_launch(kit)
     assert json.loads(encode_user_line(UNICODE))["message"]["content"] == UNICODE
     events = _drain(kit.target(), UNICODE)
     assert events[-1][0] == "terminal"
-    assert [m["message"]["message"]["content"] for m in kit.messages] == [UNICODE]
+    assert [m["message"]["message"]["content"] for m in kit.messages] == [_ag_brief(UNICODE)]
     assert kit.messages[0]["raw_newlines"] == 1 and kit.messages[0]["raw_ascii"] is True
     assert kit.launches == 1
     for stream in (True, False):
@@ -487,7 +487,7 @@ def test_07a_env_argv_forces_argv_without_probe(kit):
         _drain(target, "x" * (AgSpec.max_prompt_bytes + 1))
     assert _drain(target, "short prompt")[-1][0] == "terminal"
     (launch,) = _lines(kit.launch_log)
-    assert launch["argv"][:4] == ["-p", "short prompt", "--output-format", "json"]
+    assert launch["argv"][:4] == ["-p", _ag_brief("short prompt"), "--output-format", "json"]
     assert kit.probes == []
 
 
@@ -515,6 +515,10 @@ def test_08_undetermined_is_failed_not_started(kit, bridge_h):
 
 # ---- 9: happy path
 
+def _ag_brief(task: str) -> str:
+    return f"TOOLS: {AgSpec().brief_tools_for(writable=True)}\n\n{task}"
+
+
 def test_09_happy_path_73kb_unicode_over_stdin(kit, tmp_path, monkeypatch, capsys):
     unit = "Grüße 漢字 😀 שלום   needle-free filler line\n"
     prompt = unit * (73_000 // len(unit.encode("utf-8"))) + "NEEDLE-AT-THE-END"
@@ -530,7 +534,7 @@ def test_09_happy_path_73kb_unicode_over_stdin(kit, tmp_path, monkeypatch, capsy
     assert (out["status"], out["response"]) == ("delivered", "OK")
     assert (out["ag_transport"], out["ag_transport_source"], out["ag_cli_version"]) == ("stream", "help", "9.8.7")
     (message,) = kit.messages
-    assert message["message"]["message"]["content"] == prompt
+    assert message["message"]["message"]["content"] == _ag_brief(prompt)
     assert message["raw_newlines"] == 1 and message["raw_ascii"] is True
     assert _lines(kit.msgs)[-1] == {"eof_seen": True}
     assert kit.launches == 1
@@ -545,12 +549,13 @@ def test_09_happy_path_73kb_unicode_over_stdin(kit, tmp_path, monkeypatch, capsy
 
 
 def test_09b_stream_cap_is_exactly_1_000_000_bytes(kit):
+    task_limit = 1_000_000 - len(_ag_brief("").encode("utf-8"))
     with pytest.raises(PrespawnError, match="exceeding the ag inline limit of 1000000 bytes"):
-        _drain(kit.target(), "x" * 1_000_001)
+        _drain(kit.target(), "x" * (task_limit + 1))
     assert kit.launches == 0
-    assert _drain(kit.target(), "x" * 1_000_000)[-1][0] == "terminal"
+    assert _drain(kit.target(), "x" * task_limit)[-1][0] == "terminal"
     (message,) = kit.messages
-    assert message["message"]["message"]["content"] == "x" * 1_000_000
+    assert message["message"]["message"]["content"] == _ag_brief("x" * task_limit)
     assert kit.launches == 1
 
 
@@ -630,7 +635,7 @@ def _short_writer(failure):
 @pytest.mark.parametrize("failure,state", [(0, "short"), (None, "short"), (BrokenPipeError(), "broken")])
 def test_11_short_parent_write_next_to_a_valid_success_stream(kit, bridge_h, monkeypatch, failure, state):
     monkeypatch.setattr(process, "_write_some", _short_writer(failure))
-    n = len(encode_user_line("m0"))
+    n = len(encode_user_line(_ag_brief("m0")))
     result = _cycle(bridge_h, kit.replay(RECORDED))
     assert result.status == "uncertain"
     assert _error(result) == f"ag stdin write incomplete ({state}, {n // 2}/{n}) (exit 0); stderr: "
@@ -1269,12 +1274,23 @@ def _command_denial_events(command: str) -> list[dict]:
 @pytest.mark.parametrize(("command", "writable", "reason"), [
     ("gh issue view 1", True, "outside the writable grant"),
     ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
-    ("rg -n pattern", False, "outside the read-only grant"),
+    ("  git diff HEAD  ", True, "user deny rule or unknown"),
+    ("  rg -n pattern  ", False, "user deny rule or unknown"),
+    ("python -m pytest --version", False, "outside the read-only grant"),
+    ("rg --pre=helper pattern", True, "outside the writable grant"),
 ])
 def test_ag_stream_classifies_denied_command(command, writable, reason):
     observed = terminal_result(_nd(_command_denial_events(command)).encode(),
                                denial_sanitizer=Sanitizer(), writable=writable)
-    assert observed["ag_command_denial"] == f"{command} ({reason})"
+    assert observed["ag_command_denial"] == f"{command.strip()} ({reason})"
+
+
+def test_ag_stream_names_denied_command_with_unknown_step_type():
+    events = _command_denial_events("rg -n pattern")
+    events[2]["step_update"]["step_type"] = "future_step"
+    observed = terminal_result(_nd(events).encode(), denial_sanitizer=Sanitizer())
+    assert observed["validation"]["unknown_step_types"] == ["future_step"]
+    assert observed["ag_command_denial"] == "rg -n pattern (user deny rule or unknown)"
 
 
 def test_ag_stream_redacts_and_bounds_denied_command():
@@ -1340,9 +1356,8 @@ def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tm
             assert "agy allow rule" in message
             assert "edits may already have landed" in message.lower()
             assert "workspace_changes" in message and "scope_breach" in message
-            assert "If the ask ran without `--writable`, agy was in plan mode:" in message
+            assert "Read-only asks run in plan mode with search and Git display rules" in message
             assert "only if the brief grants WRITE" in message
-            assert "use only your file read tool" not in message
 
 
 def test_e_b_a_failed_tool_step_validates_and_keeps_measured_usage(kit):

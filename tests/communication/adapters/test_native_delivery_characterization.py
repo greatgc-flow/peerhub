@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.process import ProcessResult, SpawnFailure
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, reply_evidence
 
@@ -31,7 +32,8 @@ ARGV = {
         "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
         "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
     ],
-    "ag": ["fake.exe", "-p", "question", "--output-format", "json", "--disable-slash-commands", "--mode", "accept-edits"],
+    "ag": ["fake.exe", "-p", f"TOOLS: {AgSpec().brief_tools_for(writable=True)}\n\nquestion",
+           "--output-format", "json", "--disable-slash-commands", "--mode", "accept-edits"],
 }
 
 

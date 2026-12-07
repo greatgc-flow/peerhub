@@ -21,8 +21,48 @@ _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
 # Arguments are bare words or double-quoted strings (#746: `rg -n "a|b"` and `"def f\("` ended writable asks empty).
 # Inside double quotes cmd and PowerShell treat | ; & < > ( ) ^ literally; $, backtick, % and ! still expand there,
 # so they stay excluded. A bare single quote would start a PowerShell string that can swallow a double quote.
-_QUOTED_ARG = r'"[^"$`%!\r\n]*"'
-_COMMAND_ARGS = rf"""( +([^{_SHELL_METACHARACTERS}"' \t]|{_QUOTED_ARG})+)* *"""
+_BARE_EXCLUDED = rf"""{_SHELL_METACHARACTERS}"' \t"""
+_QUOTED_EXCLUDED = r'"$`%!\r\n'
+_QUOTED_ARG = f'"[^{_QUOTED_EXCLUDED}]*"'
+_ARG_PART = f"([^{_BARE_EXCLUDED}]|{_QUOTED_ARG})"
+_COMMAND_ARGS = rf"( +{_ARG_PART}+)* *"
+_RG_PREPROCESSOR = "--pre"
+_RG_PREPROCESSOR_GLOB = "--pre-glob"
+
+
+def _rg_safe_prefix(excluded: str) -> str:
+    """Match a prefix that rules out --pre or --pre-glob, including their = forms."""
+    alternatives = [f"{_RG_PREPROCESSOR_GLOB}[^{excluded}=]"]
+    for index, char in enumerate(_RG_PREPROCESSOR_GLOB):
+        prefix = _RG_PREPROCESSOR_GLOB[:index]
+        blocked = re.escape(char) + ("=" if prefix == _RG_PREPROCESSOR else "")
+        alternatives.append(f"{prefix}[^{excluded}{blocked}]")
+    return "|".join(alternatives)
+
+
+# Use positive regex syntax for agy's command rules. Require a safe prefix before
+# accepting mixed bare and quoted parts so that e.g. --"pre" cannot bypass the check.
+# Quotes after an odd number of backslashes can be literal. Match those quotes
+# conservatively so an apparent quoted argument cannot hide another option.
+_RG_BARE_EXCLUDED = _BARE_EXCLUDED + r"\\"
+_RG_QUOTED_EXCLUDED = _QUOTED_EXCLUDED + r"\\"
+_RG_BARE_CHAR = f"[^{_RG_BARE_EXCLUDED}]"
+_RG_QUOTED_CHAR = f"[^{_RG_QUOTED_EXCLUDED}]"
+_RG_BARE_BODY = rf"(\\*{_RG_BARE_CHAR})*"
+_RG_QUOTED_BODY = rf"(\\*{_RG_QUOTED_CHAR})*"
+_RG_PAIRED_BACKSLASHES = r"(\\\\)*"
+_RG_ARG_TAIL = rf'({_RG_BARE_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}")*{_RG_BARE_BODY}\\*'
+_RG_SHORT_PREFIX = "(" + "|".join(
+    _RG_PREPROCESSOR_GLOB[:index] for index in range(1, len(_RG_PREPROCESSOR_GLOB))
+    if index != len(_RG_PREPROCESSOR)
+) + ")"
+_RG_ARG = (
+    rf'("")*(({_rg_safe_prefix(_RG_BARE_EXCLUDED)}|\\\\|\\[^{_RG_BARE_EXCLUDED}-]){_RG_ARG_TAIL}'
+    rf'|"({_rg_safe_prefix(_RG_QUOTED_EXCLUDED)}|\\+{_RG_QUOTED_CHAR})'
+    rf'{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_ARG_TAIL}'
+    rf'|{_RG_SHORT_PREFIX}("")*|"{_RG_SHORT_PREFIX}?"("")*)'
+)
+_RG_ARGS = rf"( +{_RG_ARG})* *"
 # Some Git display commands accept flags that write files or invoke external helpers.
 _GIT_EXCLUDED = rf""" {_SHELL_METACHARACTERS}\t'"\\*?\[\]"""
 _GIT_ARGS = (
@@ -31,11 +71,21 @@ _GIT_ARGS = (
     r"|--untracked-files=(no|normal|all)|-[0-9]+|-sb|-s|-b|-n|-uno"
     rf"|[^{_GIT_EXCLUDED}-][^{_GIT_EXCLUDED}]*))*"
 )
-_WRITABLE_COMMAND_RULES = (
-    *(f"command(regex:^{command}{_COMMAND_ARGS}$)"
-      for command in ("python -m pytest", "python -m pyright", "rg", "grep", "findstr")),
-    f"command(regex:^git (status|diff|log|show|ls-files){_GIT_ARGS}$)",
+_SEARCH_COMMANDS = ("grep", "findstr")
+_GIT_COMMANDS = ("status", "diff", "log", "show", "ls-files")
+_CHECK_COMMANDS = ("python -m pytest", "python -m pyright")
+_READ_ONLY_COMMANDS = ("rg", *_SEARCH_COMMANDS, *(f"git {command}" for command in _GIT_COMMANDS))
+_READ_ONLY_COMMAND_RULES = (
+    f"command(regex:^rg{_RG_ARGS}$)",
+    *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _SEARCH_COMMANDS),
+    f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}){_GIT_ARGS}$)",
 )
+_WRITABLE_COMMAND_RULES = (
+    *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _CHECK_COMMANDS),
+    *_READ_ONLY_COMMAND_RULES,
+)
+_READ_ONLY_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
+                                    for rule in _READ_ONLY_COMMAND_RULES)
 _WRITABLE_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
                                    for rule in _WRITABLE_COMMAND_RULES)
 COMMAND_DENIAL_UNKNOWN = "command text unavailable (user deny rule or unknown)"
@@ -67,11 +117,11 @@ def _cause_part(text: str) -> str:
 
 class AgSpec(common.ProviderSpec):
     supports_web = True
+    include_tools_in_prompt = True
     brief_tools = (
-        "In plan mode, use the file reader for workspace reads. Read-only asks get no command or scratch grant. "
-        "Writable asks allow python -m pytest, python -m pyright, rg, grep, findstr and the Git display "
-        "commands status, diff, log, show and ls-files with limited arguments. User deny rules still apply. "
-        "gh is unavailable in normal asks."
+        "Use the file reader for workspace reads. Run one plain command per shell call. "
+        "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only supported arguments and skip rg --pre and --pre-glob. "
+        "User deny rules still apply. A denied command ends the ask."
     )
     can_resume = True
     reports_last_call_context = True
@@ -84,6 +134,12 @@ class AgSpec(common.ProviderSpec):
     turn_args = ("--disable-slash-commands",)
     option_turn_args = {"sandbox_read_only": ("--sandbox",), "sandbox_writable": ("--sandbox",)}
     max_prompt_bytes = 30_000 if sys.platform == "win32" else 120_000  # prompt travels in argv: CreateProcess ~32k chars / MAX_ARG_STRLEN
+
+    def brief_tools_for(self, *, writable: bool) -> str:
+        commands = (*_CHECK_COMMANDS, *_READ_ONLY_COMMANDS) if writable else _READ_ONLY_COMMANDS
+        mode = "writable" if writable else "read-only"
+        scratch = "" if writable else " Read-only asks get no scratch grant."
+        return f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}"
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
         for text in (stdout, stderr):
@@ -143,9 +199,8 @@ class AgSpec(common.ProviderSpec):
             a += ["--conversation", vendor_session_id]
         for directory in add_dirs:
             a += ["--add-dir", directory]
-        allow = [*(_WRITABLE_COMMAND_RULES if writable else ()), *(_WEB_RULES if web else ())]
-        if allow:
-            a += ["--settings", json.dumps({"permissions": {"allow": allow}}, separators=(",", ":"))]
+        allow = [*(_WRITABLE_COMMAND_RULES if writable else _READ_ONLY_COMMAND_RULES), *(_WEB_RULES if web else ())]
+        a += ["--settings", json.dumps({"permissions": {"allow": allow}}, separators=(",", ":"))]
         return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:
@@ -515,6 +570,7 @@ def _unknown_step_types(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _command_denial(events: list[dict[str, Any]], san: Sanitizer, *, writable: bool) -> str:
+    patterns = _WRITABLE_COMMAND_PATTERNS if writable else _READ_ONLY_COMMAND_PATTERNS
     for event in events:
         update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
         if (update is None or update.get("step_type") != "tool" or update.get("state") != "ERROR"
@@ -528,9 +584,9 @@ def _command_denial(events: list[dict[str, Any]], san: Sanitizer, *, writable: b
                 or not isinstance(message, str) or _PERMISSION_ERROR.match(message) is None
                 or not isinstance(command, str) or not command.strip()):
             continue
-        reason = ("outside the read-only grant" if not writable else
-                  "user deny rule or unknown" if any(rule.fullmatch(command) for rule in _WRITABLE_COMMAND_PATTERNS)
-                  else "outside the writable grant")
+        mode = "writable" if writable else "read-only"
+        reason = ("user deny rule or unknown" if any(rule.fullmatch(command.strip()) for rule in patterns)
+                  else f"outside the {mode} grant")
         detail = common.provider_text(command, san, None)
         detail = " ".join(detail.encode("utf-8", errors="replace").decode().splitlines()).strip()
         detail = san.clean(detail)
@@ -570,7 +626,7 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
     answer = _last_answer(checked["steps"]) if checked["complete"] else None
     validation = None if checked["complete"] else {"reason": checked["reason"], **_unknown_step_types(events)}
     denial = None
-    if (denial_sanitizer is not None and validation is None and facts["status"] == "SUCCESS"
+    if (denial_sanitizer is not None and facts["status"] == "SUCCESS"
             and not result["response"].strip() and "command" in denied_actions_from_result(result)):
         denial = _command_denial(events, denial_sanitizer, writable=writable)
     return {**observed, "observation": "complete", "status": facts["status"], "usage": facts.get("usage"),

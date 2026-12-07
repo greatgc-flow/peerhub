@@ -116,9 +116,8 @@ def test_ag_fresh_and_resume_argv(writable, model, effort):
         fresh += ["--model", model, "--effort", effort]
     fresh += ["--mode", "accept-edits" if writable else "plan"]  # #512: read-only asks use agy's plan mode
     argv = spec.argv(model, effort, "question", writable)
-    settings = argv[-2:] if writable else []
-    if writable:
-        assert settings[0] == "--settings"
+    settings = argv[-2:]
+    assert settings[0] == "--settings"
     assert argv == fresh + settings
     assert spec.argv(model, effort, "question", writable, "opaque.A_1:-") == (
         fresh + ["--conversation", "opaque.A_1:-"] + settings)
@@ -130,7 +129,10 @@ def test_ag_stream_fresh_and_resume_argv(session):
                 "--model", "m-test", "--effort", "high", "--mode", "plan"]
     if session is not None:
         expected += ["--conversation", session]
-    assert AgSpec.stream_argv("m-test", "high", vendor_session_id=session) == [*expected, "-p="]
+    argv = AgSpec.stream_argv("m-test", "high", vendor_session_id=session)
+    settings = AgSpec().argv("m-test", "high", "question", vendor_session_id=session)[-2:]
+    assert settings[0] == "--settings"
+    assert argv == [*expected, *settings, "-p="]
 
 
 @pytest.mark.parametrize("kind,sample,source", [("cc", CC, "cc.result.session_id"), ("cx", CX, "cx.thread.started"),
@@ -168,7 +170,8 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     options = frozenset({"cc": {"no_chrome"}, "cx": {"disable_analytics"}}.get(kind, ()))
     spec = SPECS[kind]
     prefix = ["fake.exe", *spec.launch_prefix(options=options)]
-    assert invocations[-1][0] == [*prefix, *spec.argv(None, None, "question", writable=(kind == "ag"), options=options)]
+    prompt = f"TOOLS: {spec.brief_tools_for(writable=True)}\n\nquestion" if kind == "ag" else "question"
+    assert invocations[-1][0] == [*prefix, *spec.argv(None, None, prompt, writable=(kind == "ag"), options=options)]
     assert adapter.can_resume is True and adapter.resumable is True
     assert SPECS[kind].can_resume is True
     assert adapter.resume_session(session) == "missing"
@@ -178,7 +181,7 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     assert resumed.pop("provider_telemetry") == telemetry
     assert resumed == expected
     assert invocations[-1][0] == [*prefix, *spec.argv(
-        None, None, "question", writable=(kind == "ag"), vendor_session_id="opaque.A_1:-", options=options)]
+        None, None, prompt, writable=(kind == "ag"), vendor_session_id="opaque.A_1:-", options=options)]
     assert invocations[-1][1]["stdin"] == (None if kind == "ag" else b"question")
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))

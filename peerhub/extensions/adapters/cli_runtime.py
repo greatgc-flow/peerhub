@@ -364,7 +364,9 @@ class CliRuntimeTarget:
 
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any], *,
                 publish_launch: Callable[[dict[str, Any]], None] | None = None) -> Iterable[RuntimeEvent]:
-        prompt = common.render_prompt(record, catch_up)
+        tools = self._spec.brief_tools_for(writable=self._writable) if self._spec.include_tools_in_prompt else None
+        original_prompt = common.render_prompt(record, catch_up)
+        prompt = common.render_prompt(record, catch_up, tools=tools) if tools is not None else original_prompt
         # A cycle may pick up an earlier queued prompt. Apply web only to its own grant.
         web = getattr(record, "metadata", {}).get("web") is True
         if web and not self._web:
@@ -373,22 +375,24 @@ class CliRuntimeTarget:
         self.validate_execution_policy()
         stream = False
         if self.runtime_kind == "ag":
-            surrogate = next((i for i, ch in enumerate(prompt) if "\ud800" <= ch <= "\udfff"), None)
+            surrogate = next((i for i, ch in enumerate(original_prompt) if "\ud800" <= ch <= "\udfff"), None)
             if surrogate is not None:
                 raise PrespawnError(f"prompt contains a lone surrogate at index {surrogate}")
             decision, self._ag_transport = self._ag_transport or self._ag_transport_decision(), None
             if decision.transport not in ("stream", "argv"):
-                raise PrespawnError(self._san.with_prompt(prompt).clean(decision.error or "cannot determine agy stdin support", common.EXCERPT_CHARS))
+                raise PrespawnError(self._san.with_prompt(original_prompt).clean(decision.error or "cannot determine agy stdin support", common.EXCERPT_CHARS))
             stream = decision.transport == "stream"
         n_bytes = len(prompt.encode("utf-8"))
         limit = common.MAX_PROMPT_BYTES if stream else min(common.MAX_PROMPT_BYTES, self._spec.max_prompt_bytes)
         if n_bytes > limit:
-            prompt = common.render_prompt(record, catch_up, limit=limit)
+            prompt = common.render_prompt(record, catch_up, limit=limit, tools=tools)
             n_bytes = len(prompt.encode("utf-8"))
         if n_bytes > limit:
             raise PrespawnError(f"prompt is {n_bytes} bytes, exceeding the {self.runtime_kind} inline limit of {limit} bytes "
                                 f"(catch-up history is never truncated silently; lower the catch-up budget)")
         san = self._san.with_prompt(prompt)
+        if tools is not None:
+            san = san.with_prompt(original_prompt)
         if not Path(self._workspace).is_dir():
             raise PrespawnError(common.WORKSPACE_NOT_A_DIRECTORY)
         base = self._launch_base()

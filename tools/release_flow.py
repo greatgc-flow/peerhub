@@ -26,6 +26,7 @@ from zipfile import BadZipFile, ZipFile
 import psutil
 from filelock import FileLock
 
+from peerhub.cli import update
 from peerhub.core.shell import format_shell_command
 from tools.ci_platform import version_changed
 from tools import release_ci, release_classify, release_receipt
@@ -237,6 +238,13 @@ PREPARED_KEEP = 4
 
 def run(cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandResult:
     return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+
+
+def _host_upgrade_blocked(launcher: Path, command: str, processes: list[dict[str, Any]]) -> HostUpgradePending:
+    blockers = ", ".join(f"PID {proc['pid']} {proc['command']}" for proc in processes)
+    detail = f"blocking processes: {blockers}" if blockers else f"{launcher.name} is locked (WinError 32)"
+    return HostUpgradePending(f"host upgrade pending ({detail}). Once no {launcher.name} processes are running "
+                              f"from this install, rerun the publish command or run:\n{command}")
 
 
 @dataclass
@@ -1778,15 +1786,27 @@ class ReleaseFlow:
         if current != expected:
             report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"],
                                                       cwd=self.root, timeout=30)))
+            if not isinstance(report, dict):
+                raise FlowError("peerhub diag running returned a non-object report")
             if (report.get("status") != "OK" or report.get("basis") != "lease"
                     or not isinstance(report.get("rows"), list) or type(report.get("truncated")) is not bool):
                 raise FlowError("could not verify lease-active asks with peerhub diag running")
             pip = [str(python), "-m", "pip", "install", "-U", f"peerhub=={self.version}"]
+            command = ("& " if windows else "") + format_shell_command(pip)
             if report["rows"] or report["truncated"]:
-                command = ("& " if windows else "") + format_shell_command(pip)
                 raise HostUpgradePending(f"host upgrade pending (lease-active asks). After they finish, rerun "
                                          f"the publish command to check leases again, or run:\n{command}")
-            self.checked(self.run(pip, cwd=python.parent, timeout=300))
+            if windows and (processes := update.blocking_processes(cli)):
+                raise _host_upgrade_blocked(cli, command, processes)
+            try:
+                result = self.run(pip, cwd=python.parent, timeout=300)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 32:
+                    raise
+                raise _host_upgrade_blocked(cli, command, update.blocking_processes(cli)) from None
+            if result.returncode and any(b"WinError 32" in output for output in (result.stderr, result.stdout) if output):
+                raise _host_upgrade_blocked(cli, command, update.blocking_processes(cli))
+            self.checked(result)
             actual = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
             if actual != expected:
                 raise FlowError(f"host peerhub --version returned {actual!r}; expected {expected!r}")

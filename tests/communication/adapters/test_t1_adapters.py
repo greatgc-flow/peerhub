@@ -69,7 +69,8 @@ def test_t1_success_events_and_invocation_shape(mk, kind):
     assert os.path.samefile(c["cwd"], mk.ws)
     assert "Reply with OK" in c["prompt"]
     if kind == "ag":
-        assert c["argv"][:2] == ["-p", "Reply with OK"] and "--model" in c["argv"]
+        tools = SPECS["ag"].brief_tools_for(writable=True)
+        assert c["argv"][:2] == ["-p", f"TOOLS: {tools}\n\nReply with OK"] and "--model" in c["argv"]
     else:
         assert "Reply with OK" not in " ".join(c["argv"])  # prompt travels on stdin, never in argv
     assert a.binding().split("#")[0] == ("m-test/low" if kind != "ag" else "m-test/default")
@@ -101,7 +102,8 @@ def test_t1_ask_keeps_internal_provider_telemetry_out_of_public_result(tmp_path,
 def test_t1_prompt_is_passed_literally_without_shell(mk):
     nasty = "a & b; $(whoami) `x` | > out.txt \"q\" %PATH%"
     drain(mk("ag").deliver("s", rec(nasty), []))
-    assert calls(mk.log)[0]["argv"][1] == nasty
+    tools = SPECS["ag"].brief_tools_for(writable=True)
+    assert calls(mk.log)[0]["argv"][1] == f"TOOLS: {tools}\n\n{nasty}"
     assert not (mk.ws / "out.txt").exists()
 
 

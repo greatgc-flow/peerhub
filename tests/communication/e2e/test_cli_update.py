@@ -206,11 +206,26 @@ def test_process_scan_classifies_invocations():
     assert _process_command("node", ["node", "/usr/bin/codex.js", "exec"]) == "codex"
 
 
+def test_process_scan_finds_the_target_launcher(monkeypatch):
+    from peerhub.cli import update
+
+    launcher = Path("host") / "Scripts" / "peerhub.exe"
+    other = Path("other") / "Scripts" / "peerhub.exe"
+    processes = [
+        SimpleNamespace(pid=17, name=lambda: "peerhub.exe", exe=lambda: str(other)),
+        SimpleNamespace(pid=22, name=lambda: "peerhub.exe", exe=lambda: str(launcher),
+                        cmdline=lambda: [str(launcher), "--version"]),
+        SimpleNamespace(pid=33, name=lambda: "agy.exe"),
+    ]
+    monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(processes))
+    assert update.blocking_processes(launcher) == [{"pid": 22, "command": "peerhub.exe"}]
+
+
 @pytest.mark.parametrize("active", [True, False])
 def test_plan_selected_store(tmp_path, monkeypatch, capsys, active):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "_blocking_processes", lambda: [{"pid": 321, "command": "peerhub monitor"}])
+    monkeypatch.setattr(update, "blocking_processes", lambda: [{"pid": 321, "command": "peerhub monitor"}])
     db = tmp_path / "spaced store.db"
     with closing(sqlite3.connect(db)) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -266,6 +281,8 @@ def test_plan_prints_restore_after_backup(shell, monkeypatch, capsys):
 
     assert main(argv) == 0
     out = capsys.readouterr().out
+    if shell == "nt":
+        assert "retry the upgrade once no peerhub.exe processes are running" in out
     lines = [line.strip() for line in out.splitlines()]
     idx = lines.index(backup["command"])
     assert lines[idx + 1:idx + 3] == [restore["step"], restore["command"]]
@@ -307,7 +324,7 @@ def _run_printed_python(command: str) -> subprocess.CompletedProcess[str]:
 def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeypatch, capsys, db_name):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "_blocking_processes", lambda: [])
+    monkeypatch.setattr(update, "blocking_processes", lambda: [])
     workspace = Workspace(tmp_path / "workspace [with 'quotes' and ’quotes’]")
     db = workspace.root / db_name
     store = CoreStore(db)
@@ -344,7 +361,7 @@ def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeyp
 def test_plan_reads_committed_wal(tmp_path, monkeypatch, capsys):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "_blocking_processes", lambda: [])
+    monkeypatch.setattr(update, "blocking_processes", lambda: [])
     db = tmp_path / "core.db"
     with closing(sqlite3.connect(db)) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
@@ -357,7 +374,7 @@ def test_plan_reads_committed_wal(tmp_path, monkeypatch, capsys):
 def test_the_plan_checks_store_health_before_the_monitor_restart(tmp_path, monkeypatch, capsys):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "_blocking_processes", lambda: [])
+    monkeypatch.setattr(update, "blocking_processes", lambda: [])
     db = Path(Workspace(tmp_path / "ws").root) / "core.db"
     CoreStore(db)
     assert main(["--db", str(db), "update", "--plan", "--json"]) == 0

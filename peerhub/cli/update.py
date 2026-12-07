@@ -175,11 +175,21 @@ def _process_command(name: str, argv: list[str]) -> str | None:
     return base if base in _PROVIDERS else None
 
 
-def _blocking_processes() -> list[dict[str, Any]]:
+def blocking_processes(launcher: Path | None = None) -> list[dict[str, Any]]:
+    """Find plan blockers, or processes holding a specific Windows launcher open."""
     blockers: list[dict[str, Any]] = []
     for proc in psutil.process_iter():
         try:
             name = proc.name()
+            if launcher is not None:
+                if name.lower() != launcher.name.lower():
+                    continue
+                try:
+                    if (exe := proc.exe()) and Path(exe) != launcher:
+                        continue
+                except psutil.AccessDenied:
+                    # Treat an unreadable peerhub.exe as a possible holder.
+                    pass
             try:
                 argv = proc.cmdline()
             except psutil.AccessDenied:
@@ -187,6 +197,8 @@ def _blocking_processes() -> list[dict[str, Any]]:
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
         command = _process_command(name, argv)
+        if launcher is not None and (command is None or not command.startswith("peerhub")):
+            command = name
         if command:
             blockers.append(dict(pid=proc.pid, command=command))
     return sorted(blockers, key=lambda row: row["pid"])
@@ -325,7 +337,8 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
         dict(step="Copy the selected store. Continue after the copy succeeds.",
              command=_python("-c", backup, db_path, backup_path),
              restore=dict(step="To restore, stop all clients first.", command=restore)),
-        dict(step="Upgrade PeerHub with the installer you originally used. Choose one.",
+        dict(step="Upgrade PeerHub with the installer you originally used. Choose one."
+                  + (" On Windows, retry the upgrade once no peerhub.exe processes are running." if os.name == "nt" else ""),
              command="pipx upgrade peerhub", alternatives=["uv tool upgrade peerhub", "python -m pip install -U peerhub"]),
         dict(step="Verify the upgraded CLI.", command="peerhub --version"),
         dict(step="Check the upgraded store.", command=_shell("peerhub", "--db", db_path, "diag", "health")),
@@ -341,7 +354,7 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
 
 
 def _plan(db: Path) -> tuple[dict[str, Any], int]:
-    processes = _blocking_processes()
+    processes = blocking_processes()
     report: dict[str, Any] = dict(status="BLOCKED", db=str(db), running_asks=[], processes=processes, commands=[], resume=[])
     try:
         if not db.is_file():

@@ -13,7 +13,7 @@ records later measurements.
 |---|---|---|---|---|
 | `cc` | headless `-p` with the applicable Claude Code rules | `--permission-mode acceptEdits` | `--allowedTools WebSearch WebFetch` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
-| `ag` | `--mode plan` with no PeerHub shell grant | `--mode accept-edits` and the per-ask command grant below | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
+| `ag` | `--mode plan` with the per-ask search and Git display grant below | `--mode accept-edits` with search, Git display and Python checks | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
 Fresh and resumed ag asks use the same mode selection. A write request in the
@@ -81,17 +81,21 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 - **Where:** `~/.gemini/antigravity-cli/settings.json` (agy ignores `GEMINI_DIR`). Keys: `trustedWorkspaces` (folders
   whose files the file reader may open; use the project root, not a scratch folder), `permissions.allow` and
   `permissions.deny` with entries `read_file(PATH)`, `write_file(PATH)` and `command(regex:...)`.
-### Writable command grant
+<a id="writable-command-grant"></a>
 
-Writable ag asks pass one `--settings` payload with anchored `command(regex:...)` allow rules for
-`python -m pytest`, `python -m pyright`, `rg`, `grep`, `findstr` and
-`git status|diff|log|show|ls-files`. Arguments are bare words or double-quoted strings. Bare words exclude shell chaining, substitution,
+### Ag command grants
+
+Both ag modes pass one `--settings` payload with anchored `command(regex:...)` allow rules for
+`rg`, `grep`, `findstr` and `git status|diff|log|show|ls-files`. Writable asks also allow
+`python -m pytest` and `python -m pyright`. Arguments are bare words or double-quoted strings. Bare words exclude shell chaining, substitution,
 redirection, quotes and line breaks. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
-`--output` and `--ext-diff` are outside the grant. The grant assumes the caller trusts the workspace's code
+`--output` and `--ext-diff` are outside the grant. The `rg` rules exclude `--pre` and `--pre-glob` to block preprocessors.
+The grant assumes the caller trusts the workspace's code
 and CLI configuration. Agy merges the payload with user settings and user deny rules take precedence, as
-verified on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode and receive no command grant.
+verified in writable mode on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode, and whether agy honors
+the allow rules in that mode is unverified.
 
 Use agy's native executable on Windows. PeerHub's Windows `.cmd` wrapper guard rejects the JSON settings argument
 if only a shell wrapper can be resolved.

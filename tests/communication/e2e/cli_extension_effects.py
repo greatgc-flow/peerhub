@@ -281,13 +281,15 @@ def diag_plan(e):
          patch("subprocess.Popen", side_effect=AssertionError("diag --plan must not spawn providers")):
         result = e.j(db, "diag", "--plan", "--json")
         code, table, err = e.run(db, "diag", "--plan")
+    with patch("peerhub.cli.diag_cmd._instruction_section", return_value=({}, "")):
         dash = e.j(db, "diag", "--json")
+        _, dashboard, _ = e.run(db, "diag")
     assert result["schema_version"] == "1.0" and [p["pool"] for p in result["pools"]] == ["view-5H"]
     assert result["pools"][0]["action"] in {"spend", "hold", "rest", "blocked"} and "pools" not in dash
     counts = result["load"]["active_by_relation"]
     assert result["load"]["active"] == counts["other"] == 1
     assert "asks owned by another caller 1" in table
-    assert code == 0 and not err and "ACTION " in table and PLAN_BUDGET_COLUMN not in e.run(db, "diag")[1]
+    assert code == 0 and not err and "ACTION " in table and PLAN_BUDGET_COLUMN not in dashboard
     assert db.read_bytes() == before
 
 
@@ -296,6 +298,20 @@ def diag_pick_effect(e):
     seed_view_pool(db)
     code, out, err = e.run(db, "diag", "--plan", "--pick")
     assert code == 0 and not err and len(out.splitlines()) == 1 and out.startswith("PICK profile=- pool=- ")
+
+
+def diag_monitor_effect(e):
+    db = e.fresh()
+    seed_view_pool(db)
+    before = db.read_bytes()
+    frame = {"schema_version": "2.0", "status": "PARTIAL"}
+    with patch("peerhub.extensions.monitor_read_model.render_monitor_frame", return_value=frame) as render:
+        assert "monitor" not in e.j(db, "diag", "--plan")
+        render.assert_not_called()
+        snapshot = e.j(db, "diag", "--plan", "--monitor")["monitor"]
+        render.assert_called_once()
+    assert {key: snapshot[key] for key in frame} == frame
+    assert db.read_bytes() == before
 
 
 def diag_brief_effect(e):
@@ -588,6 +604,18 @@ def monitor_management_effect(e, argv, *, needs_bridge=False):
 
 def monitor_snapshot_effect(e, option):
     monitor_management_effect(e, ["monitor", "--snapshot", "--group", "usage", "--json"], needs_bridge=True)
+
+
+def monitor_session_cursor_effect(e, option):
+    db = e.fresh()
+    args = ("monitor", "--snapshot", "--group", "activity", "--group", "context")
+    keyword = option.removeprefix("--").replace("-", "_")
+    with patch("peerhub.extensions.monitor_read_model.render_monitor_frame", return_value={"status": "OK"}) as render:
+        e.j(db, *args)
+        assert render.call_args.kwargs.get(keyword) is None
+        e.j(db, *args, option, "next-page")
+        assert render.call_args.kwargs[keyword] == "next-page"
+        assert render.call_args.args[1] == ["activity", "context"]
 
 
 def monitor_no_probe_effect(e):
@@ -978,6 +1006,7 @@ EFFECT["batch run --receipt-only"] = batch_receipt_only_effect
 EFFECT["batch run --chain"] = batch_chain_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
+EFFECT["diag --monitor"] = diag_monitor_effect
 for _option in ("--instructions", "--workspace", "--cc-account", "--cx-account"):
     EFFECT[f"diag {_option}"] = lambda e, option=_option: diag_instruction_effect(e, option)
 EFFECT["diag --pick"] = diag_pick_effect
@@ -998,6 +1027,8 @@ EFFECT.update({"monitor --snapshot": lambda e: monitor_management_effect(e, ["mo
                "monitor --compact": lambda e: monitor_display_effect(e, "--compact"),
                "monitor repair --chunk-size": lambda e: monitor_management_effect(e, ["monitor", "repair", "--chunk-size", "1", "--json"], needs_bridge=True),
                "monitor repair --json": lambda e: monitor_management_effect(e, ["monitor", "repair", "--json"], needs_bridge=True)})
+EFFECT.update({f"monitor {option}": (lambda e, option=option: monitor_session_cursor_effect(e, option))
+               for option in ("--session-after", "--session-before")})
 def monitor_efficiency_effect(e):
     from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime
     from tests.communication.bridge_helpers import bseed

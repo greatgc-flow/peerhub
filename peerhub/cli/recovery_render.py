@@ -77,8 +77,8 @@ def get_guidance(
             purpose += (
                 ". The accept-edits mode does not approve shell commands, so commands need an agy allow rule. "
                 "Edits may already have landed. Check the workspace_changes and scope_breach in the receipt. "
-                "If the ask ran without `--writable`, agy was in plan mode: edits and commands are denied; "
-                "re-run with `--writable` only if the brief grants WRITE. See docs/permissions.md for the command grant"
+                "Read-only asks run in plan mode with search and Git display rules. "
+                "Re-run with `--writable` only if the brief grants WRITE. See docs/permissions.md for both command grants"
             )
         if ag_read_denied:
             purpose += (

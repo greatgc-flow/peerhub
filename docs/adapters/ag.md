@@ -93,7 +93,8 @@ pass it on every turn of a writing task, including resumed turns. Set ag's `-w`
 to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
 
-See [writable command grants](../permissions.md#writable-command-grant) and
+PeerHub supplies search and Git display allow rules in both modes. The pytest and pyright rules require
+`--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
 [read-only web access](../permissions.md#web-access).
 
 `gh` is unavailable in normal ag asks. The probe set `GH_CONFIG_DIR` to an empty
