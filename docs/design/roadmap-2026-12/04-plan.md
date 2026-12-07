@@ -127,14 +127,14 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 
 ## Decision log · round 23
 
-This is the r12 update on 7 December 2026 after PR #721 (#686 / D9b), the round 8–11 reviews (cx.astra: 83, 87, 86, 87/100), the owner-directed scope cut and the passing of the `m = 3.5` cutoff.
+This is the r13 update on 7 December 2026 after PR #721 (#686 / D9b), PR #724 (#722 `cc` cells), the round 8–12 reviews (cx.astra: 83, 87, 86, 87, 89/100), the owner-directed scope cut and the passing of the `m = 3.5` cutoff.
 
 - **D9b closed out (2 G starts incurred).** On agy 1.5.25 (`ag.standard`): 2026-12-06 rows in `ag-writable.json` and `ag-plan.json` were observed on peerhub 0.30.7, and the 2026-12-07 `scratch` and `gh_executable` reruns (PR #721) were on peerhub 0.31.0; `ag-writable` passed 7/7 (`scratch` via `python -m pytest test_probe_scratch.py`, `gh_executable` rc 0 with workspace `GH_CONFIG_DIR`) and `ag-plan` passed 6/7 (`scratch` `child_failed` errno 2, expected for read-only; `gh` rc 0). Every passing row names `ag.standard` (`gemini-4-hydrogen-low`). The 3P cells remain parked under E4 waiting for `3P-7D` (reset 10 Dec 09:23 KST), with grant-specific B01a restart and acceptance criteria in [the parked register](appendix-conditional.md).
-- **r11 owner-directed exclusions.** Ex-D13 (`cc` tool cells + `cx` read-only disposition) moved to `#722`; ex-D12 (deferred B06a `ag` wording + its round 23 owner question) moved to `#723`; `#620 item 4` (`B14b`) remains parked in `appendix-conditional.md` with its detailed Phase D design dropped. `#676` closes only when D3, `#722`, `#723` and the `#686` 3P cells have evidence.
+- **r11 owner-directed exclusions & PR #724.** Ex-D13 (`cc` tool cells + `cx` read-only disposition) moved to `#722`; PR #724 merged `#722`'s `cc` cells (`cc` read-only 7/7, `cc` writable 7/7), so `#722` stays open only for the `cx` read-only scratch disposition and `ga`/`oa`/`ca` transport-limitation acceptance. Ex-D12 (deferred B06a `ag` wording + its round 23 owner question) moved to `#723`; `#620 item 4` (`B14b`) remains parked in `appendix-conditional.md` with its detailed Phase D design dropped. `#676` closes only when D3, `#722`, `#723` and the `#686` 3P cells have evidence.
 - **Routing re-evaluation.** B27 (#698), B30 (#697), B03a (#700) and B06a (#701) already merged with X authors, so none is re-routed. For Phase D, D1–D11 stay on X: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11/D9a to G would contend with G's critical-path probe/review chain while X-7D (41%) needs only ~16% of headroom.
 - **Updated totals.**
   - **Approved (11 packages: D0–D5, D7, D8, D9a, D10, D11):** 26.0 likely service hours (17.0 / 26.0 / 53.5 h = 3.25 lane-days; PERT 29.1 h = 3.64 lane-days), 18 X starts + 5 G starts + 0 `cc` starts (plus incurred: 4 `cx.astra` r8–r11 X starts, 2 D9b `ag.standard` G starts, 5 `ag.effort` r8–r12 G starts; balance date 7 Dec 2026 13:42 KST; 1 contingent `cc.deepthink` fallback).
-  - **Plan score:** **24/30 (80) Band A** (Critical-path 4 at 8.7 h D9a / 9.7 h D1→D10 P85; Owner gates 5) and **23/30 (77) Band B** (Critical-path 3 at 22.8 h P85 / 16.75 h likely).
+  - **Plan score:** **23/30 (77, provisional) Band A** (Critical-path 4 provisional at 8.7 h D9a / 9.7 h D1→D10 per-path P85; Kickoff 2 with 3 open gaps including the New World pact "done" notice; Owner gates 5) and **23/30 (77) Band B** (Critical-path 3 at 22.8 h P85 / 16.75 h likely; Kickoff 3).
 
 No open owner question remains in round 23 (the `ag-plan` scratch question moved to `#723`).
 
@@ -175,3 +175,13 @@ No open owner question remains in round 23 (the `ag-plan` scratch question moved
 | 2 D10 atomic delete (Finding 2) | Required atomic expected-SHA ref delete and added `::test_ref_moved_between_inspection_and_delete_survives`. |
 | 3 D11 extension gates (Finding 4) | Reserved `tests/continuity/test_m2_m3_exit_gates.py` and `tests/communication/architecture/test_arch_extension_graph.py` to D11 and added classification and permitted-imports acceptance. |
 | 4 Incurred ledger (Finding 5) | Booked incurred `cx.astra` r8–r11 (4 X starts) and `ag.effort` r8–r12 (5 G starts), dated 7 Dec 2026, with balance date **7 Dec 2026 13:42 KST** (`13.8 GB`, X 41%, C 17%, 3P 0%). |
+
+**r13 changes** (round 12 required fixes + PR #724 merge):
+
+| Fix | Change |
+|---|---|
+| 1 Calendar & critical path (Finding 1) | Set service hours to `09:00–18:00 KST` (`M1` fixed at `Tue 8 Dec 09:00 = 3.0 h`, quota resets fixed if K moves). Stated once that peer asks run unattended and may complete outside service hours (actual finish from the receipt) while the lead merges in service hours. Booked every live ask in one contiguous wall-clock interval (`D11 W` Mon 16:30–18:45, `D3 qual` Mon 18:00–19:00, `D7 W` Mon 19:00–20:30); recomputed finish (`K + 7.25` service h = **Tue 8 Dec 13:15 KST**), float (`D0` 1.5 h, all others 0 h) and PERT P85 calendars (`Tue 15:42` D1→D10, `Tue 14:42` M1→D9a, `Thu 10:48` Band B). |
+| 2 RAM admission & Band A score (Finding 2) | Removed the 7.5 GB Band B exception: every new peer start requires ≥ 8 GB free (Band B `8–12 GB`, Band C `< 8 GB`; `13:26` `7.9 GB` marked Band C). Kept the two-sample promotion rule and counted the open New World pact "done" notice as a third Band A kickoff gap (`Kickoff feasibility` `2` Band A / `3` Band B). |
+| 3 D11 golden acceptance (Finding 3) | Replaced order-only golden review with pinned intended additions (line-1 version, `SYSTEM`, `TOKENS`), byte-identical unrelated rows, and negative test `test_golden_rejects_unrelated_pools_change`. |
+| 4 Funding ranks (Finding 4) | Regenerated consecutive, consistent tie ranks (`1, 1, 3, 4, 5, 6, 6, 8, 9, 9, 9, 12, 13`) from surviving scores; funding decisions unchanged. |
+| 5 P85 confidence & PR #724 (Finding 5 + status) | Marked Band A per-path P85 and total score provisional (`23/30 (77, provisional) Band A · 23/30 (77) Band B`), naming joint two-path + resource-wait simulation as the replacement. Updated `#676`/`#722` and the parity matrix for merged PR #724 (`cc` read-only 7/7, `cc` writable 7/7; `#722` open only for `cx` read-only scratch and `ga`/`oa`/`ca` transport acceptance). |

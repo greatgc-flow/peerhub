@@ -683,14 +683,14 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 | Peer × grant | Status | Owning issue / disposition |
 |---|---|---|
-| `cc` writable | Partial (`scratch`, `gh` denied at `cc-writable.json:82,100`) | **#722** (ex-D13; fixed scratch probe in disposable workspace, passing controls, writable scratch/gh or owner acceptance) |
-| `cc` read-only | Missing (no probe artifact) | **#722** (ex-D13; `cc-read-only.json` + sentinel/digest check) |
+| `cc` writable | Qualified 7/7 (PR #724) | **#722** (`cc` cells done in PR #724) |
+| `cc` read-only | Qualified 7/7 (PR #724) | **#722** (`cc` cells done in PR #724) |
 | `cx` writable | Partial (`scratch` errno 13; `tests/conftest.py:206` `getbasetemp()`) | **D3** (plus `B03b` parked) |
 | `cx` read-only | Partial (`scratch` WinError 5 / `CreateRestrictedToken` error 87; `05-contracts.md:25`) | **#722** (own disposition; `B03b` covers writable `cx` only) |
 | `ag` writable (`ag.standard`) | Qualified 7/7 (`0.30.7` baseline + PR #721 `0.31.0` rerun) | **D9b** (closed out; unlocks **#723**) |
 | `ag` plan (`ag.standard`) | 6/7 (`scratch` `child_failed` errno 2, expected read-only) | **D9b** (closed out; **#723** owner-gated on `"scratch unavailable"`) |
 | `ag` 3P (`ag.sonnet`, `ag.opus` writable & plan) | Missing (`3P-7D` at 0%, reset 10 Dec 09:23 KST) | **#686 / E4** (`appendix-conditional.md`) |
-| `ga`, `oa`, `ca` | No mapped pool; API text transports only | **Transport limitations** pending owner acceptance under row 102 (`02-analysis.md:297`) |
+| `ga`, `oa`, `ca` | No mapped pool; API text transports only | **#722** (transport limitations pending owner acceptance under row 102; `02-analysis.md:297`) |
 
 ### D10 release follow-ups (#620 items 1 and 5, #629 item 3, from M1)
 
@@ -755,7 +755,7 @@ Mockup, rich style (`●` and `·`; `--style plain` swaps in ASCII), at most 100
 | `::test_sections_cut_by_priority` | A 24-row terminal | The verdict, ALERTS, POOLS, SYSTEM and RUNNING stay; TOKENS drops first, then LEADS |
 | `::test_json_all_includes_system` | `--group all --json` | `groups.system.data` has `version`, `ram_free_gb`, `ram_total_gb`, `cpu_busy_pct`, `disk_free_gb`, `disk_total_gb` |
 
-`test_monitor_frame_golden.py` and the fixture JSONs are regenerated once. The golden churn is reviewed as an order-only diff, and any other byte change fails the review. Acceptance also registers `peerhub/extensions/monitor_system.py` in `tests/continuity/test_m2_m3_exit_gates.py` and registers its module classification and permitted imports in `tests/communication/architecture/test_arch_extension_graph.py`, with both extension-boundary gates passing.
+`test_monitor_frame_golden.py` and the fixture JSONs are regenerated once. Golden acceptance pins the intended additions (version on line 1, `SYSTEM` band, and `TOKENS` text) in the full-frame fixture, requires unrelated rows (including `POOLS`) to remain byte-identical, and adds a negative case (`tests/communication/diag/test_monitor_frame_golden.py::test_golden_rejects_unrelated_pools_change`) where an unrelated `POOLS` value change fails. Acceptance also registers `peerhub/extensions/monitor_system.py` in `tests/continuity/test_m2_m3_exit_gates.py` and registers its module classification and permitted imports in `tests/communication/architecture/test_arch_extension_graph.py`, with both extension-boundary gates passing.
 
 ### #681 follow-up queue (owner gate)
 

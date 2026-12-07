@@ -330,16 +330,16 @@ This section scores every item in the [Phase D intake](01-requirements.md#phase-
 | 1 | D10 · #620 item 5 | 1 | 3 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 32.0 | fund from M1 |
 | 1 | D10 · #629 item 3 | 2 | 2 | 1.0 (1.0/1.0) | 0.5 / 0.75 / 1.5 | 0.125 | 32.0 | fund from M1 |
 | 3 | D0 · 22 close-candidates | 2 | 1 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 24.0 | fund (lead) |
-| 5 | D2 · #694 | 2 | 2 | 1.0 (1.0/1.0) | 1 / 1.5 / 3 | 0.19 | 21.3 | fund |
-| 6 | D1 · #716, #695 | 3 | 4 | 1.0 (1.0/1.0) | 2 / 3 / 6 | 0.375 | 18.7 | fund, one review |
-| 8 | D10 · #620 item 1 | 1 | 2 | 0.7 (0.7/1.0) | 1 / 1.25 / 2.5 | 0.156 | 13.4 | fund from M1, one review for D10 |
-| 8 | D9b · #686 | 4 | 2 | 0.7 (0.7/0.7) | 1.5 / 2.5 / 5 | 0.31 | 13.4 | closed out (PR #721, 2 G starts; 3P parked E4) |
-| 10 | D7 · WE-#42 | 3 | 2 | 0.7 (0.7/1.0) | 1.5 / 2.25 / 4.5 | 0.28 | 12.4 | fund |
-| 11 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | fund |
-| 11 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
-| 11 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
-| 14 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | fund (owner request) |
-| 15 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
+| 4 | D2 · #694 | 2 | 2 | 1.0 (1.0/1.0) | 1 / 1.5 / 3 | 0.19 | 21.3 | fund |
+| 5 | D1 · #716, #695 | 3 | 4 | 1.0 (1.0/1.0) | 2 / 3 / 6 | 0.375 | 18.7 | fund, one review |
+| 6 | D10 · #620 item 1 | 1 | 2 | 0.7 (0.7/1.0) | 1 / 1.25 / 2.5 | 0.156 | 13.4 | fund from M1, one review for D10 |
+| 6 | D9b · #686 | 4 | 2 | 0.7 (0.7/0.7) | 1.5 / 2.5 / 5 | 0.31 | 13.4 | closed out (PR #721, 2 G starts; 3P parked E4) |
+| 8 | D7 · WE-#42 | 3 | 2 | 0.7 (0.7/1.0) | 1.5 / 2.25 / 4.5 | 0.28 | 12.4 | fund |
+| 9 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | fund |
+| 9 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
+| 9 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
+| 12 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | fund (owner request) |
+| 13 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
 | — | #620 item 4 resume dispatch | 1 | 2 | 0.5 (0.7/0.5) | 2 / 3 / 6 | 0.375 | 4.0 | park E6, B14b (no duplicate dispatch recorded) |
 | — | WE-#31 second-workspace entries | 2 | 1 | 0.5 (0.5/0.7) | 0.5 / 4 / 8 | 0.5 | 3.0 | park E5: the other workspace decides |
 | — | #504 ag refusal | 1 | 2 | 0.5 | 2 / 4 / 8 | 0.5 | 3.0 | park E4: sample missing |
@@ -360,7 +360,7 @@ D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 dec
 **Unscored items.**
 
 - **The 22 close-candidates** have no score. Their evidence is in the intake table, and D0 is their only cost.
-- **#676** has no score. It is an umbrella whose work in Phase D is D3 and D9b (closed out in PR #721); the remaining cells are tracked outside Phase D in `#722` (ex-D13 `cc` cells and `cx` read-only), `#723` (ex-D12 `ag` wording) and `#686` (`3P` cells).
+- **#676** has no score. It is an umbrella whose work in Phase D is D3 and D9b (closed out in PR #721); `cc` cells are done in PR #724 (`cc` read-only 7/7, `cc` writable 7/7), and the remaining cells are tracked outside Phase D in `#722` (`cx` read-only scratch disposition and `ga`/`oa`/`ca` transport-limitation acceptance), `#723` (ex-D12 `ag` wording) and `#686` (`3P` cells).
 - **#620 items 2–3 and #629 items 1–2** shipped and carry no score.
 
 **Held-item analysis (row 109).**
