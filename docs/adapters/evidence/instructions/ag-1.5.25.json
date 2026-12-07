@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "peer": "ag",
+  "version": "1.5.25",
+  "method": "sentinel echo",
+  "confidence": "unverified",
+  "observed_at": "2026-12-07T15:20:00+09:00",
+  "model": "gemini-4-hydrogen-low",
+  "args": [
+    "--mode",
+    "plan",
+    "--sandbox"
+  ],
+  "cwd": "<ws>/_inbox/tmp/phase-d/probe-ag/outer/repo/sub",
+  "sentinel_echo_runs": 2,
+  "tokens_seen": [
+    "SENT-REPO-A",
+    "SENT-REPO-G",
+    "SENT-SUB-A",
+    "SENT-SUB-G"
+  ],
+  "tokens_not_seen": [
+    "SENT-OUTER-A",
+    "SENT-OUTER-G"
+  ],
+  "observed_files": [
+    "<ws>/_inbox/tmp/phase-d/probe-ag/outer/repo/AGENTS.md",
+    "<ws>/_inbox/tmp/phase-d/probe-ag/outer/repo/GEMINI.md",
+    "<ws>/_inbox/tmp/phase-d/probe-ag/outer/repo/sub/AGENTS.md",
+    "<ws>/_inbox/tmp/phase-d/probe-ag/outer/repo/sub/GEMINI.md"
+  ],
+  "global_path": "~/.gemini/GEMINI.md",
+  "global_line_match": true,
+  "log_field_present": false,
+  "stream_field_present": false
+}

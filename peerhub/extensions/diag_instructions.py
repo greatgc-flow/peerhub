@@ -24,9 +24,14 @@ from peerhub.core.text import clean_text
 from peerhub.extensions import instruction_evidence as cache
 from peerhub.extensions.adapters import SPECS, launch_environment, resolve_binary
 from peerhub.extensions.adapters.cc_instructions import CC_METHOD, read_capture
-from peerhub.extensions.adapters.common import executable_fingerprint
+from peerhub.extensions.adapters.common import (
+    cached_cli_version,
+    executable_fingerprint,
+    read_cached_cli_version,
+    run_version_probe,
+)
 from peerhub.extensions.adapters.profiles import enabled_launch_options
-from peerhub.extensions.adapters.registry import CC_SPEC, CX_SPEC
+from peerhub.extensions.adapters.registry import AG_SPEC, CC_SPEC, CX_SPEC
 from peerhub.extensions.instruction_evidence import normalized
 from peerhub.extensions.quota_probes.common import finish_probe, real_command, spawn_probe
 
@@ -34,6 +39,8 @@ CX_METHOD = "app-server thread/start"
 CX_TIMEOUT_SECONDS = 5.0
 _RPC_MAX_BYTES = 1024 * 1024
 AG_METHOD = "documented discovery"
+AG_OBSERVED_METHOD = "sentinel echo"
+_AG_EVIDENCE_DIR = Path(__file__).resolve().parents[2] / "docs" / "adapters" / "evidence" / "instructions"
 
 Confidence = Literal["exact", "unknown", "unverified"]
 Coverage = Literal["complete", "partial", "unknown"]
@@ -484,7 +491,62 @@ def _path_kind(path: Path) -> Literal["file", "directory"] | None:
     return None
 
 
-def collect_ag(cwd: Path, root: Path, home: Path, *, clock: Callable[[], float] = time.time) -> Evidence:
+@dataclass(frozen=True)
+class AgEvidence:
+    version: str
+    method: str
+    confidence: Confidence
+    global_line_match: bool | Literal["unobservable"] = "unobservable"
+
+
+def load_ag_evidence(version: str | None, evidence_dir: Path = _AG_EVIDENCE_DIR) -> AgEvidence | None:
+    if not version:
+        return None
+    path = evidence_dir / f"ag-{version}.json"
+    try:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    data = cast(dict[str, object], raw)
+    method = data.get("method")
+    confidence = data.get("confidence")
+    if not isinstance(method, str) or confidence not in ("exact", "unknown", "unverified"):
+        return None
+    global_match = data.get("global_line_match")
+    return AgEvidence(
+        version=version,
+        method=method,
+        confidence=confidence,
+        global_line_match=global_match if isinstance(global_match, bool) else "unobservable",
+    )
+
+
+def _ag_version(cwd: Path, env: Mapping[str, str]) -> str | None:
+    try:
+        command = resolve_binary(AG_SPEC)
+        if not command:
+            return None
+        cached = read_cached_cli_version(command, env)
+        if cached is not None:
+            return cached.version
+        if not cwd.is_dir():
+            return None
+        probed = cached_cli_version(
+            command, env,
+            lambda: run_version_probe(command, env=launch_environment(AG_SPEC, env), cwd=str(cwd),
+                                      timeout_s=5.0, max_bytes=4096),
+            wait_s=1.0,
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return None
+    return probed.version
+
+
+def collect_ag(cwd: Path, root: Path, home: Path, installed_version: str | None = None, *,
+               clock: Callable[[], float] = time.time, evidence_dir: Path = _AG_EVIDENCE_DIR) -> Evidence:
+    evidence = load_ag_evidence(installed_version, evidence_dir)
     files: dict[Path, Source] = {}
     inaccessible: dict[Path, None] = {}
     checked = False
@@ -521,6 +583,23 @@ def collect_ag(cwd: Path, root: Path, home: Path, *, clock: Callable[[], float] 
     def standalone(directory: Path, level: str) -> None:
         for name in ("AGENTS.md", "GEMINI.md"):
             candidate(directory / name, level)
+
+    if evidence is not None:
+        for folder in reversed((cwd, *(parent for parent in cwd.parents if parent.is_relative_to(root)))):
+            level = "repo" if folder == root else "cwd" if folder == cwd else "nested"
+            standalone(folder, level)
+        if evidence.global_line_match is True:
+            candidate(home / ".gemini" / "GEMINI.md", "user")
+        confidence: Confidence = evidence.confidence if checked else "unknown"
+        coverage: Coverage = "unknown" if not checked else "partial" if inaccessible else "complete"
+        reason = f"observed via {evidence.method} on agy {evidence.version}"
+        if not checked:
+            reason += "; instruction scan unavailable"
+        elif inaccessible:
+            reason += "; inaccessible candidate scopes: " + ", ".join(_short(path, root, home) for path in inaccessible)
+        elif not files:
+            reason += "; no observed files found"
+        return Evidence("ag", evidence.method, confidence, coverage, clock(), tuple(files.values()), reason=reason)
 
     for folder in reversed((cwd, *(parent for parent in cwd.parents if parent.is_relative_to(root)))):
         level = "repo" if folder == root else "cwd" if folder == cwd else "nested"
@@ -577,7 +656,7 @@ def collect_instruction_report(cwd: Path, *, db: str = "", cc_account: str | Non
         cc = _collect_cc_evidence(cwd, _account_environment("cc", cc_account, db, cwd))
     except _AccountUnavailable:
         cc = Evidence("cc", CC_METHOD, "unknown", "unknown", reason="could not resolve Claude account binding")
-    ag = collect_ag(cwd, root, home)
+    ag = collect_ag(cwd, root, home, _ag_version(cwd, os.environ))
     try:
         env = launch_environment(CX_SPEC, _account_environment(CX_SPEC.kind, cx_account, db, cwd))
         command = real_command(CX_SPEC.kind)

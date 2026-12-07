@@ -412,3 +412,98 @@ def test_instruction_report_uses_bound_account_and_isolates_a_bad_binding(monkey
     assert rows[0]["confidence"] == "unknown" and "binding" in rows[0]["reason"]
     assert rows[1]["confidence"] == "exact"
     assert calls[0]["CODEX_HOME"] == str(root) and "CODEX_CONFIG_FIXTURE" not in calls[0]
+
+
+@pytest.mark.parametrize("cwd_exists", [False, True])
+def test_ag_version_falls_back_if_probe_cannot_start(monkeypatch, cwd_exists):
+    monkeypatch.setattr(diag, "resolve_binary", lambda spec: ["agy"])
+    monkeypatch.setattr(diag, "read_cached_cli_version", lambda command, env: None)
+    monkeypatch.setattr(diag, "cached_cli_version", lambda command, env, probe, **kwargs: probe())
+    monkeypatch.setattr(Path, "is_dir", lambda path: cwd_exists)
+    calls = []
+
+    def fail_probe(command, *, cwd, **kwargs):
+        calls.append(cwd)
+        raise NotADirectoryError
+
+    monkeypatch.setattr(diag, "run_version_probe", fail_probe)
+    version = diag._ag_version(CWD, {})
+    assert version is None
+    assert calls == ([str(CWD)] if cwd_exists else [])
+    assert diag.collect_ag(CWD, ROOT, HOME, version).method == diag.AG_METHOD
+
+
+def test_ag_method_follows_evidence_for_installed_version(monkeypatch):
+    files = {
+        ROOT.parent / "AGENTS.md",
+        ROOT / "AGENTS.md",
+        ROOT / ".agents" / "rules" / "wide.md",
+        CWD / "GEMINI.md",
+        HOME / ".gemini" / "GEMINI.md",
+    }
+
+    def kind(path):
+        if path in files:
+            return "file"
+        return "directory" if any(path in p.parents for p in files) else None
+
+    def children(path):
+        return tuple({p.parents[list(p.parents).index(path) - 1] if p.parent != path else p
+                      for p in files if path in p.parents})
+
+    monkeypatch.setattr(diag, "_path_kind", kind)
+    monkeypatch.setattr(Path, "iterdir", children)
+
+    observed = diag.collect_ag(CWD, ROOT, HOME, "1.5.25", clock=lambda: 100)
+    assert observed.method == diag.AG_OBSERVED_METHOD == "sentinel echo"
+    assert observed.confidence == "unverified"
+    assert {source.path for source in observed.files} == {
+        ROOT / "AGENTS.md",
+        CWD / "GEMINI.md",
+        HOME / ".gemini" / "GEMINI.md",
+    }
+    formatted = diag.format_instructions(diag.instruction_report(CWD, ROOT, HOME, (observed,)))
+    assert "observed 1970-01-01T00:01:40Z" in formatted
+    assert "candidates" not in formatted
+
+    fallback = diag.collect_ag(CWD, ROOT, HOME, "1.5.26", clock=lambda: 100)
+    assert fallback.method == diag.AG_METHOD == "documented discovery"
+    assert fallback.confidence == "unverified"
+    missing = diag.collect_ag(CWD, ROOT, HOME, "1.5.25", evidence_dir=CWD)
+    assert missing.method == diag.AG_METHOD and missing.confidence == "unverified"
+
+    def inaccessible(_path):
+        raise PermissionError
+
+    monkeypatch.setattr(diag, "_path_kind", inaccessible)
+    unavailable = diag.collect_ag(CWD, ROOT, HOME, "1.5.26", clock=lambda: 100)
+    assert unavailable.method == diag.AG_METHOD
+    assert unavailable.confidence == "unknown"
+
+
+def test_evidence_stores_no_global_file_text():
+    repo = Path(__file__).resolve().parents[3]
+    evidence_path = repo / "docs/adapters/evidence/instructions/ag-1.5.25.json"
+    data = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert data["method"] == diag.AG_OBSERVED_METHOD
+    assert data["confidence"] == "unverified"
+    assert data["global_path"] == "~/.gemini/GEMINI.md"
+    assert isinstance(data["global_line_match"], bool) and data["global_line_match"] is True
+    probe_root = "<ws>/_inbox/tmp/phase-d/probe-ag/outer/repo"
+    assert data["cwd"] == f"{probe_root}/sub"
+    assert data["observed_files"] == [
+        f"{folder}/{name}"
+        for folder in (probe_root, f"{probe_root}/sub")
+        for name in ("AGENTS.md", "GEMINI.md")
+    ]
+    assert data["sentinel_echo_runs"] == 2
+    assert data["tokens_seen"] == ["SENT-REPO-A", "SENT-REPO-G", "SENT-SUB-A", "SENT-SUB-G"]
+    assert data["tokens_not_seen"] == ["SENT-OUTER-A", "SENT-OUTER-G"]
+    assert data["log_field_present"] is data["stream_field_present"] is False
+    assert set(data) == {
+        "schema_version", "peer", "version", "method", "confidence", "observed_at", "model", "args",
+        "cwd", "sentinel_echo_runs", "tokens_seen", "tokens_not_seen", "observed_files", "global_path",
+        "global_line_match", "log_field_present", "stream_field_present",
+    }
+    loaded = diag.load_ag_evidence("1.5.25")
+    assert loaded is not None and loaded.method == "sentinel echo" and loaded.global_line_match is True
