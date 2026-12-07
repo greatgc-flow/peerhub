@@ -1,1 +1,0 @@
-- Add a Windows host qualification tool for supervised runs, with durable submission and a hold after worker loss following fake provider start.

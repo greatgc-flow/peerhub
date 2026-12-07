@@ -1,1 +1,0 @@
-- The continuous terminal monitor watch reads keys between ticks: Tab, arrows and paging move a read-only focus over ATTN, DB, POOLS help, Tokens, Guide, groups, rows and the Result locator, Enter or Space opens the detail, Esc closes it and Ctrl-C exits with the terminal restored; optional mouse clicks via `PEERHUB_MONITOR_MOUSE=1`.
