@@ -784,7 +784,7 @@ def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls
             return next(sizes)
         return real_get_terminal_size(_fd)
 
-    monkeypatch.setattr("peerhub._console.os.get_terminal_size", geometry)
+    monkeypatch.setattr("peerhub._console.get_terminal_size", geometry)
     now = [0.0]
     reads = []
     refreshes = []

@@ -148,8 +148,8 @@ def test_resize_relayouts_grouped_frame_and_erases_shrunken_frame(monkeypatch):
     monkeypatch.setattr("sys.stdout", output)
     monkeypatch.setattr("peerhub._console.enable_vt", lambda: True)
     monkeypatch.setenv("TERM", "xterm")
-    sizes = iter([os.terminal_size((120, 24)), os.terminal_size((80, 20))])
-    monkeypatch.setattr("peerhub._console.os.get_terminal_size", lambda fd: next(sizes))
+    sizes = iter([os.terminal_size((120, 24)), os.terminal_size((80, 5))])
+    monkeypatch.setattr("peerhub._console.get_terminal_size", lambda fd: next(sizes))
     payload = {"status": "OK", "selected_groups": ["store"],
                "groups": {"store": {"status": "OK", "data": {"schema_version": 7,
                                                                   "database_size_bytes": 10}}}}
@@ -160,9 +160,11 @@ def test_resize_relayouts_grouped_frame_and_erases_shrunken_frame(monkeypatch):
             sink.write(render_grouped_frame(payload, view="rich", width=width, height=height))
     finally:
         sink.close()
-    assert "STORE [OK]" in output.getvalue()
-    assert "\x1b[H" in output.getvalue() and "\x1b[K\x1b[J" in output.getvalue()
-    assert output.getvalue().endswith("\x1b[0m\x1b[?25h")
+    _, full, resized = output.getvalue().split("\x1b[H")
+    assert "DB read OK; schema 7; size 10 bytes" in full
+    assert "rows hidden" in resized
+    assert "DB read OK" not in resized
+    assert resized.endswith("\x1b[K\x1b[J\x1b[0m\x1b[?25h")
 
 
 @pytest.mark.platform_sensitive
@@ -243,7 +245,7 @@ def test_frame_output_uses_stable_geometry_when_stdout_is_not_a_tty(monkeypatch)
     monkeypatch.setattr("sys.stdout", Pipe())
     monkeypatch.setenv("COLUMNS", "15")
     monkeypatch.setenv("LINES", "2")
-    monkeypatch.setattr("peerhub._console.os.get_terminal_size",
+    monkeypatch.setattr("peerhub._console.get_terminal_size",
                         lambda _fd: pytest.fail("must not use another terminal's geometry"))
 
     assert FrameOutput.geometry() == (100, 24)
@@ -265,7 +267,7 @@ def test_frame_output_reads_live_geometry_instead_of_stale_size_environment(monk
     monkeypatch.setattr("sys.stdout", Output())
     monkeypatch.setenv("COLUMNS", "20")
     monkeypatch.setenv("LINES", "3")
-    monkeypatch.setattr("peerhub._console.os.get_terminal_size",
+    monkeypatch.setattr("peerhub._console.get_terminal_size",
                         lambda fd: os.terminal_size((91, 27)))
 
     assert FrameOutput.geometry() == (91, 27)
