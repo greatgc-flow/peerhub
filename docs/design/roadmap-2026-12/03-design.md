@@ -559,7 +559,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
 | `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b (merged in PR #721) |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
-| `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_leads_view.py`, `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
+| `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_leads_view.py`, `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/continuity/test_m2_m3_exit_gates.py`, `tests/communication/architecture/test_arch_extension_graph.py`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
 | `changelog.d/<package>.md` | Each package owns its own fragment. |
 | `docs/design/roadmap-2026-12/*.md` | lead (D8) |
 
@@ -698,15 +698,16 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 **Decision.**
 
-- **Item 1.** After the receipt is bound, `release_flow` deletes `refs/heads/rel/ci-<sha>` only when the ref's SHA equals the recorded head. A failed delete warns and never blocks publish.
+- **Item 1.** After the receipt is bound, `release_flow` performs an atomic expected-SHA delete of `refs/heads/rel/ci-<sha>` so the ref is retired only if its SHA still equals the recorded head at deletion time. A failed or mismatched delete warns and never blocks publish.
 - **Item 5.** A test pins that `expected_before=None` accepts a dispatch run only for main-push callers.
 - **#629 item 3.** Add the route tests in `test_release_provenance_routes.py` (14 at `93cc9113`) to R-release-candidate-report-provenance. Nit 3 is checked and needs no change: `verify_required_cases` is live (`tools/ci_platform.py:785`, `:835`, `:1095`).
 - **Tape.** Re-pin the release tape for the new delete call.
 
 | Proposed test | Then |
 |---|---|
-| `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
+| `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One atomic expected-SHA DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
 | `::test_ref_kept_when_sha_differs` | No DELETE |
+| `::test_ref_moved_between_inspection_and_delete_survives` | When the ref moves to a newer SHA between inspection and deletion, the atomic DELETE does not remove the newer ref and publish still completes with rc 0 |
 | `tests/communication/package/test_release_ci.py::test_expected_before_none_is_main_push_only` | A dispatch run is accepted without a push record only on the main-push path |
 
 ### D11 monitor dashboard (#720)
@@ -754,7 +755,7 @@ Mockup, rich style (`●` and `·`; `--style plain` swaps in ASCII), at most 100
 | `::test_sections_cut_by_priority` | A 24-row terminal | The verdict, ALERTS, POOLS, SYSTEM and RUNNING stay; TOKENS drops first, then LEADS |
 | `::test_json_all_includes_system` | `--group all --json` | `groups.system.data` has `version`, `ram_free_gb`, `ram_total_gb`, `cpu_busy_pct`, `disk_free_gb`, `disk_total_gb` |
 
-`test_monitor_frame_golden.py` and the fixture JSONs are regenerated once. The golden churn is reviewed as an order-only diff, and any other byte change fails the review.
+`test_monitor_frame_golden.py` and the fixture JSONs are regenerated once. The golden churn is reviewed as an order-only diff, and any other byte change fails the review. Acceptance also registers `peerhub/extensions/monitor_system.py` in `tests/continuity/test_m2_m3_exit_gates.py` and registers its module classification and permitted imports in `tests/communication/architecture/test_arch_extension_graph.py`, with both extension-boundary gates passing.
 
 ### #681 follow-up queue (owner gate)
 

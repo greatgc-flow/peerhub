@@ -6,7 +6,7 @@ This set pairs the phase A baseline at `a2641ecd` with the phase B design for th
 
 One characterization package consumes four in-flight captures. Their inline characterizations were captured against `42e14649` on `lane/b23` (2ce38fc3), `lane/b24` (2b562e50), `lane/b25` (68d81e67) and `lane/b29` (fef6153b). The package owner reruns each module on `a2641ecd` before feature integration, including the B29 pin of the missing durable hold (`test_missing_job_leaves_no_durable_hold`, which B07 flips; hosted CI rejects xfail). #682 and #683 postdate the captures.
 
-**Phase D revision · 7 December 2026 (r11).** At v0.31.0 (`93cc9113`), each document has a Phase D section, revised after PR #721 (#686 / D9b), rounds 8–10 reviews and the r11 owner-directed scope cut. They cover the [intake of 47 open items](01-requirements.md#phase-d-intake--7-december-2026), [scoring](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages), the [schedule and cost](05-execution-plan.md#phase-d-execution-plan) and [round 23 decisions](04-plan.md#decision-log--round-23).
+**Phase D revision · 7 December 2026 (r12).** At v0.31.0 (`93cc9113`), each document has a Phase D section, revised after PR #721 (#686 / D9b), rounds 8–11 reviews and the r11 owner-directed scope cut. They cover the [intake of 47 open items](01-requirements.md#phase-d-intake--7-december-2026), [scoring](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages), the [schedule and cost](05-execution-plan.md#phase-d-execution-plan) and [round 23 decisions](04-plan.md#decision-log--round-23).
 
 ## Reading order
 
