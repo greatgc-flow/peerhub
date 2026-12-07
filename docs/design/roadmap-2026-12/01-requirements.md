@@ -687,3 +687,67 @@ The 17 funded or parked issue dispositions cover #504, #551, #562, #563, #571, #
 | account show --peer cc-a, synthetic cc alias a and slot slot-a | 45 / 2 | cli/account_cmd.py:40 |
 
 Library adoption remains subject to the gates for REQ-EXT-006, REQ-SKL-002, REQ-APP-004 and REQ-A2A-007. The closed, trigger-dependent defects and other conditional work retain their recorded dispositions. [Deferred defects and activation criteria in the status register](../../STATUS.md)
+
+## Phase D intake · 7 December 2026
+
+Intake of every open item after v0.31.0 at `93cc9113`: 34 PeerHub issues, 11 workspace-env issues (`WE-`) and draft PR #506. One external guide-repository lesson (#60, rules hold only when in context and guarded) has no PeerHub action; it informs WE-#28 and is not counted. [Scores](02-analysis.md#phase-d-scoring), [design](03-design.md#phase-d-packages), [schedule](05-execution-plan.md#phase-d-execution-plan) and [decisions](04-plan.md#decision-log--round-22) use the package IDs below.
+
+**Exclusion rules.** Apply in order; the first match decides. An excluded item gets a close-candidate or park entry, never silent removal.
+
+- **E1 fixed, superseded or applied.** Main or a merged control already meets the request. Name the commit, test or file.
+- **E2 duplicate.** Another open or closed item carries the same requirement. Name the survivor.
+- **E3 owner drop.** The request contradicts a drop in the [round 21 log](04-plan.md#decision-log--round-21) or the owner ledger.
+- **E4 unavailable evidence or quota.** It needs a sample, receipt or pool that is not available. Park with one trigger.
+- **E5 no named consumer.** Park with the consumer as the trigger.
+- **E6 speculative.** A hypothesis without a reproduction. Park with the reproduction as the trigger.
+
+**46 items** · 8 included · 27 close-candidates · 11 parked. Two parked items (#605, #686) are conditional on D9. The holds on #605, #620 and #629 last until 8 December; their dispositions take effect after that.
+
+| ID | Repo | Capability | Requirement | Status | Decision | Reason and evidence |
+|---|---|---|---|---|---|---|
+| #716 | PH | Release, CI | TB-release-provenance: candidate-run selection validates topology against the candidate root, not the cwd. | planned | include D1 | `tools/release_ci.py:678` passes `root=Path.cwd()` inside `find_candidate_run`. |
+| #695 | PH | Release, CI | R-release-live-observation: an alias peer matches its rows' `subject_ref`. | planned | include D1 | `tools/live_gate.py:49` maps the row, not the peer. |
+| #694 | PH | cc adapter | TB-cc-rules: an existing (including dangling) symlink at `.claude/settings.local.json` counts as present. | planned | include D2 | `peerhub/extensions/ask.py:316` calls `stat()`. |
+| #714 | PH | cx adapter | TB-cx-scratch: the scratch set passes on a real writable cx grant. | partial | include D3 | `tests/conftest.py:206` calls `getbasetemp()` under the system temp before the scratch fixture. |
+| #689 | PH | Characterization | TB-characterization: tapes pin literal argv and whole event tuples, not code-under-test constants. | partial | include D4 | `test_native_delivery_characterization.py:73` reads `SPECS`; `test_release_flow_characterization.py:331` pins `cmd[:2]`. |
+| #705 | PH | Ask, permissions | TB-plan-mode-ask (new): decide whether a store-free read-only ask can run inside Claude Code plan mode. | missing | include D5 (evaluation) | Owner request, 7 December. [Plan mode](../../collaboration.md#plan-mode-claude-code) allows stored-only commands. |
+| #681 | PH | Ask, sessions | TB-followup-queue (new): stage a follow-up on a busy stream and deliver it as the next turn. | missing | include D6a (design only); build parked | Build scores below the funding line. Item 5 (delivery without any PeerHub process) needs the parked supervisor direction. |
+| WE-#42 | WE | Lead workflow | A SessionStart `clear` hook injects the saved lead handoff once. | missing | include D7 | The workspace SessionStart hooks print hygiene and run envsync only. |
+| #676 | PH | Tool parity | Every peer reads, runs read/test commands and edits when writable. | partial | close-candidate after D3 | E1: B01a #685, B02 #693, B03a #700, B06a #701, evidence #691. The cx remainder is D3; the ag remainder is #686. |
+| #671 | PH | cc adapter | Writable cc lanes report or provide missing allow rules. | implemented | close-candidate | E1: B02 #693, `tests/communication/adapters/test_cc_rules.py`. #694 is the follow-up. |
+| #629 | PH | Release, CI | Provenance checks cannot be skipped without a shard plan. | implemented | close-candidate (hold to 8 Dec) | E1: B13 #702, #715; `test_release_provenance_routes.py::test_direct_without_plan`, `::test_unsharded_local`. |
+| #620 | PH | Release, CI | Follow-ups from the #619 review. | implemented | close-candidate (hold to 8 Dec) | E1: items 2 and 3 in B14 #706 and #715. Items 1 and 4 stay parked as B14b, item 5 as B14c. |
+| #598 | PH | Batch | Windows overflow test tolerates the kill race. | implemented | close-candidate | E1: `tests/communication/test_batch_run.py:710` accepts both bounded outcomes. |
+| #592 | PH | Quota | Probes bind account, keep source timestamps and require complete captures. | implemented | close-candidate | E1: B09 #688 (`tests/communication/observation/test_bound_quota_capture.py`), B09i #712. |
+| #588 | PH | Lead output | One wait, terminal markers, bounded status. | implemented | close-candidate | E1 for items 2–4 (B19a #687); E3 for item 1 (round 21). Observer trigger stays parked as B19b. |
+| #585 | PH | Review records | Record the quota-limited orchestrator review. | missing | close-candidate | E5: no runtime or release consumer (Phase B disposition). |
+| #584 | PH | Lead output | Plain reply files, review summary, brief plan, bounded logs. | implemented | close-candidate | E1: item 1 `--response-out`; items 2–4 and 6 B20a, item 5 parser B20b (#708). B20c and B20d stay parked. |
+| #577 | PH | Receipts | Bounded receipts and hand-backs. | implemented | close-candidate | E1: B18 #690; sub-items closed in the Phase B dispositions. |
+| #576 | PH | Release trust | Isolate the OIDC job; bind the draft handoff. | implemented | close-candidate | E1: `docs/requirements.md:8`, `:22` (Phase B disposition). |
+| #573 | PH | Ask | Writable effort cap, scope globs, compact outcomes. | implemented | close-candidate | E1: `docs/requirements.md:281`, `:295`, `:296`. |
+| #572 | PH | Ask | Ask outcomes cost callers less context. | implemented | close-candidate | E1: B18 #690 owns the umbrella; item 4 is B07 #699. |
+| #571 | PH | CI | PR/main wall clock within budget. | implemented | close-candidate | E1: B16 evidence (issue comment, 7 Dec): 17 of 18 eligible runs ≤900 s; one 1,023 s main push. Remediation stays parked. |
+| #568 | PH | Release, CI | Candidate deselection cannot shrink required cases. | implemented | close-candidate | E1: `docs/requirements.md:56`, `:58`. |
+| #567 | PH | Release, CI | Verifier reads the candidate source catalog. | implemented | close-candidate | E1: `docs/requirements.md:55`. |
+| #563 | PH | Ask safety | Orphaned ask deadline. | implemented | close-candidate | E1: B07 #699 holds, fence and operator exit (`test_orphan_operator_exit.py`). B07a1.5, B07b and B07c stay parked. |
+| #562 | PH | Release, CI | 0.30.4 release-path design findings. | implemented | close-candidate | E1: superseded by the 0.30.5–0.31.0 path; `require_on_main` at `tools/release_ci.py:1412`. Rehearsal stays parked (B16). |
+| #559 | PH | Lead loop | Prose classifier, short temp root, close-out inventory. | implemented | close-candidate | E1: `docs/requirements.md:23`–`25`. |
+| #686 | PH | Tool parity | Live installed-grant controls for ag. | conditional | park B01c; conditional D9 | E4 has lifted for G: G-5H was 93% and G-7D 50% on 7 Dec at 10:44. The 3P cells stay unattempted. Live cost needs owner approval (open round 21 question). |
+| #605 | PH | ag adapter | Measure agy loaded instruction files. | conditional | park B10; conditional D9 (hold to 8 Dec) | E4: G quota is restored, and the owner hold ends on 8 December. |
+| #551 | PH | Profiles | Profile measurement gaps. | parked | park B12 | E5: no routing choice needs the comparison. Item 5 shipped. |
+| #504 | PH | ag adapter | agy refusal reason field. | parked | park B11 | E4: needs a versioned terminal sample. Items 2–4 shipped. |
+| #591 | PH | Release trust | Authenticate G3 evidence origin. | parked | park B32 | E5: G3 is observational; no audit consumer is named (owner default, round 21). |
+| #589 | PH | Receipts | Bounded terminal receipts and phase accounting. | parked | park B21a/B21m | E6: the warning-merge hypothesis has no reproduction. |
+| #587 | PH | Release, CI | Stable pinned hashes across line endings. | parked | park B15 | E6: no gate has failed on a supported checkout. |
+| #586 | PH | Tests | Local test scheduling under concurrent work. | parked | park B17 | E5: no maintainer needs a worker limit. |
+| PR #506 | PH | Activity export | Export bounded collaboration evidence. | parked | park B34 | E4: the Engram receiver does not exist yet. Five review defects stay on the draft. |
+| WE-#33 | WE | Data-loss safety | Deletion tools never follow reparse points. | implemented | close-candidate | E1: workspace-env `tests/test_safety.py::test_symlink_or_junction_member_is_refused`, `::test_reparse_in_chain_reports_the_offending_component`. |
+| WE-#31 | WE | Hooks | Hook inventory after the 4 December cleanup. | implemented | close-candidate | E1: a record with no open requirement; settings live in the synced workspace files. |
+| WE-#28 | WE | Lead budgets | Budgets, stopping rules and retention. | implemented | close-candidate | E1: context hook (warn 150K, stop 180K, ledger row 103) and the lead rules; E2 with #27. |
+| WE-#27 | WE | Lead budgets | Token and context bloat tracking. | implemented | close-candidate | E1: controls applied 4 December; it already supersedes #6–#14. |
+| WE-#26 | WE | Process | Process overhead audit and relaxations. | implemented | close-candidate | E1: approved relaxations applied (ledger rows 94–96). |
+| WE-#24 | WE | Process | Propagate relaxed progress friction. | implemented | close-candidate | E1: ledger row 94 propagated through workspace PR #23. |
+| WE-#18 | WE | Lead budgets | Enforced guard against session bloat. | implemented | close-candidate | E1, E2: the guard hook is live; #27 is the survivor. |
+| WE-#15 | WE | Intake | Durable periodic repository intake. | missing | close-candidate | E3: the owner dropped the two-hour intake cadence on 4 December (workspace-env `docs/design/intake-2026-12-04.md:3`). |
+| WE-#25 | WE | Scratch | Scratch retention and inventory controls. | parked | park WE-retention | E6: no growth has been measured since the 4 December cleanup. |
+| WE-#19 | WE | Hooks | Bound hook output and report the effective environment. | parked | park WE-hook-output | E6: duplicate delivery and amplification are hypotheses. |

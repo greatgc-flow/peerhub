@@ -309,3 +309,39 @@ Packaged guidance itself recommends inlining material or avoiding tools for spec
 | The 0.30.7 changelog includes usage factors and verified draft cleanup under --abandon-stale. | `CHANGELOG.md:26,30`, `peerhub/extensions/usage_normalization.py:136`, `tools/release_flow.py:1300`. |
 
 At a2641ecd, all 776 distinct test file/function pairs in the As-Is table resolved to definitions. The shipped retired-ID reuse node passed through pytest on a2641ecd (1 passed, 0.32 s). An earlier restricted run stopped at tests/conftest.py:84. Direct parser feed/close with 65,536 retired and 64 settled IDs selected OK with answer_loss=false, and one further distinct commentary ID changed answer_loss to true. Roadmap validation used Git tree a2641ecd for catalog links, headings and function references; the revised 18 funded requirements map to 18 packages. The 291 canonical rows contained 690 pin references (636 distinct) before this audit, all resolvable. The sharded-provenance row now also identifies its existing local test. The As-Is catalog flags inadequate scope separately from stale function names. `docs/requirements.md:20`, `tests/communication/package/test_release_publish.py:854`.
+
+## Phase D scoring
+
+This section extends the [package funding table](#package-funding-decisions) to the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026). It adds three columns, so a package can be compared with its effort. Scores rank admission when quota or seats are short. They do not order dependent work.
+
+**Formula.** Score = (V + R) × C ÷ E.
+
+- **V** is the collaboration or owner value, from 1 to 5.
+- **R** is the risk reduction for release, safety or lost work, from 1 to 5.
+- **C** is the confidence in the estimate and the fix, from 0.5 to 1.0.
+- **E** is the likely effort in lane-days, where 1 lane-day is 8 service hours. It covers W, V, R, CI and L as in the [Phase D schedule](05-execution-plan.md#phase-d-execution-plan).
+
+Fund a package when its score is at least 2.0 or an owner rule mandates it. Effort columns are optimistic/likely/pessimistic service hours. They are estimates, not measurements.
+
+| Rank | Package | Items | V | R | C | Effort h, o/m/p | E (lane-days) | Score | Decision |
+|---:|---|---|---:|---:|---:|---|---:|---:|---|
+| 1 | D7 handoff hook | WE-#42 | 3 | 2 | 0.85 | 1 / 1.5 / 3 | 0.19 | 22.7 | fund |
+| 2 | D2 cc rules lstat | #694 | 2 | 2 | 0.95 | 1 / 1.5 / 3 | 0.19 | 20.3 | fund |
+| 3 | D0 tracker hygiene | 27 close-candidates | 2 | 1 | 1.0 | 0.75 / 1.25 / 2.5 | 0.16 | 19.2 | fund (lead) |
+| 4 | D1 release fixes | #716, #695 | 3 | 4 | 0.9 | 2 / 3 / 6 | 0.38 | 16.8 | fund, one independent review |
+| 5 | D5 plan-mode evaluation | #705 | 3 | 1 | 0.7 | 1.1 / 1.5 / 3 | 0.19 | 14.9 | fund (owner request) |
+| 6 | D4 tape hardening | #689 | 2 | 3 | 0.9 | 1.5 / 2.5 / 5 | 0.31 | 14.4 | fund |
+| 7 | D6a follow-up queue design | #681 | 2 | 1 | 0.8 | 1.1 / 1.5 / 3 | 0.19 | 12.8 | fund design only |
+| 8 | D3 cx scratch qualification | #714 | 4 | 3 | 0.7 | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (owner rule row 102) |
+| — | D6 follow-up queue build | #681 | 4 | 2 | 0.5 | 16 / 28 / 48 | 3.5 | 0.86 | park B33 |
+| | **Funded total** | | | | | **10.5 / 16.25 / 33.5** | **2.03** | | PERT 18.2 h = 2.27 lane-days |
+
+D5 and D6a include half of the lead's D8 docs merge each. D0 includes the post-hold D0b closures.
+
+**Reading the ranks.**
+
+- **D3 ranks last but stays funded.** It has the highest value and widest range. The pessimistic 8 h assumes the fixture qualification fails once and B03b's park trigger is evaluated.
+- **D1 carries the only release-tooling review.** It bundles both live-gate and candidate-root defects, so one independent review covers both.
+- **D6 build is excluded.** Durable staging and delivery cost 2–6 lane-days. Delivery with no PeerHub process would reopen the parked supervisor direction at 25–45 lane-days. Claude Code's message-to-running-agent feature covers the lead's own subagents today. D6a records the reduced scope, which delivers a staged turn on the next PeerHub call, and gives an estimate for the owner.
+- **Close-candidates carry no score.** Their evidence is in the intake table; D0 is the only cost. Parked items cost 0 until their trigger is met.
+- **Cut order if X quota is short:** D6a, then D4. D3 and D5 are owner-mandated, so they move instead of being cut.

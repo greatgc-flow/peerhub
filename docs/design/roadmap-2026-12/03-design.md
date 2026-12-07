@@ -534,3 +534,103 @@ Characterize injected config, environment, default markers and real store isolat
 
 **Done per slot** · Capture parent help and inventory, integrate the public hook, regenerate, compare against the manifest, run normal CLI, both architecture/continuity gates and changed pins. Record candidate hash, pass/unrun status and actual diff; hand files to next owner after review. A broad help-golden refresh could mask removal of a public option.
 **TDD** · `tests/communication/package/test_integration_manifest.py::test_help_golden_diff_contains_only_listed_flags`: given --full approved for show ask and an unlisted --debug added to show ask, compare parsed parent/candidate help by command path; unexpected=[("show ask","--debug")], missing=[], gate_rc=1. `tests/communication/package/test_integration_manifest.py::test_declared_help_delta_passes`: given only the approved show ask flag, compare both versions; unexpected=[], missing=[], gate_rc=0.
+
+## Phase D packages
+
+The included rows of the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026) are grouped into packages. The base is `93cc9113` (v0.31.0). Proposed test names describe future work. Every PeerHub package adds its own `changelog.d/<id>.md` fragment. CI-only packages merge on green exact-SHA CI. D1 also needs one independent review from a different family than its writer.
+
+**Shared-file reservations.** No two packages write the same file. The lead is the only writer of the roadmap set.
+
+| File | Owner |
+|---|---|
+| `tools/release_ci.py`, `tools/live_gate.py` | D1 |
+| `peerhub/extensions/ask.py` (cc-rules preflight) | D2 |
+| `tests/conftest.py`, `tests/communication/package/test_cx_scratch.py`, `tests/communication/package/test_compact_ask.py` | D3 |
+| `tests/communication/adapters/test_native_delivery_characterization.py`, `tests/communication/package/test_release_flow_characterization.py`, `tests/communication/bridge/test_orphan_settlement_characterization.py` | D4 |
+| workspace-env `workspace/.claude/settings.json` and `workspace/.claude/hooks/` | D7, with envsync propagating the synced copy |
+| `docs/design/roadmap-2026-12/*.md` | lead (D8) |
+
+### D0 tracker hygiene
+
+**Lane** · lead · no peer start. Close each close-candidate with a comment that names its evidence from the intake table. Close #620 and #629 after the 8 December hold (D0b), and #676 after D3 merges. **Acceptance** · each closed issue links its evidence row. Every parked item points to its register entry.
+
+### D1 release fixes
+
+**Lane** · P1 · S · cx.effort writer · one independent review (release tooling). Reviewer: ag.neon when G is admissible, otherwise cc.deepthink.
+
+**Decision.** `find_candidate_run` takes `root: Path | None = None`, defaults to `Path.cwd()` and forwards it to `find_reusable_candidate`. `main()` passes the root it used to resolve the topology. `tools/live_gate.py:49` compares against `ALIASES.get(peer)`, so an alias selects its rows.
+
+| Proposed test | Given | When | Then |
+|---|---|---|---|
+| `tests/communication/package/test_release_ci.py::test_find_candidate_run_uses_candidate_root` | the candidate root has the topology, and the cwd is another directory without it | `find_candidate_run(root=candidate)` | the topology is checked against the candidate, and the run is returned |
+| `tests/tools/test_live_gate.py::test_alias_peer_matches_subject_ref` (new file) | a row whose `subject_ref` is canonical, and the peer given as its alias | select the rows | the row is selected |
+| `tests/tools/test_live_gate.py::test_canonical_peer_still_matches` | the same row, and the canonical peer | select the rows | the row is selected |
+
+### D2 cc rules lstat
+
+**Lane** · P2 · XS · cx.effort · CI only. **Decision.** `ask.py:316` uses `lstat()`, so an existing or dangling symlink is present. **Test** · `tests/communication/adapters/test_cc_rules.py::test_dangling_symlink_counts_as_present`. It skips when the host cannot create a symlink and runs on Linux CI.
+
+### D3 cx scratch qualification
+
+**Lane** · P1 · S · cx.effort writer plus one cx.effort writable-grant qualification ask · CI only.
+
+**Decision.** When `PEERHUB_TEST_SCRATCH` is set, `pytest_configure` points the basetemp at the scratch child before any `getbasetemp()`. Batch temp directories in `test_compact_ask.py` use `tmp_path`. The rejected alternative is adapter provisioning, which stays parked as B03b.
+
+**Tests.**
+
+- `tests/communication/package/test_cx_scratch.py::test_basetemp_is_under_scratch_child` (new).
+- The scratch set and `::test_fixture_uses_scratch_child` must return rc 0 on the real cx grant, with the external parent passed through `--add-dir`.
+
+A failed qualification evaluates the B03b trigger and does not loop.
+
+### D4 tape hardening
+
+**Lane** · P2 · S · cx.effort · CI only (tests only). It follows D1, so the release tape pins the fixed tree.
+
+**Decision.** Fix #689 items 1–3: literal ordered argv per kind, the whole timeout event tuple, and full release argv using `return_bytes` and `fail_at_ordinal`. Recheck item 4 against the B07 flip in #699. Drop the duplicate only if `test_missing_job_baseline` still pins the same case.
+
+**Tests.** The existing node IDs stay. Add `test_native_delivery_characterization.py::test_timeout_event_tuple` and `test_release_flow_characterization.py::test_release_tape_full_argv`. Neither imports `SPECS`.
+
+### D5 plan-mode evaluation
+
+**Lane** · P2 · read-only cx.effort evaluation, at most 2 KB, then a lead decision under this heading (D8).
+
+**Questions.**
+
+- Which store writes an ask needs: delivery, claims and evidence.
+- Whether a scratch-store or store-free variant keeps the receipt, the replay and duplicate-start protection.
+- The read-only mode of each peer: cx `-s read-only`, agy plan mode and cc read-only tools.
+- Whether Claude Code plan mode can admit the command without widening its allowlist.
+
+**Acceptance.** The decision is either a build estimate with named tests or a close reason. If built, the first test is `tests/communication/package/test_plan_mode_ask.py::test_store_free_ask_writes_no_store_rows`.
+
+### D6a follow-up queue design
+
+**Lane** · P3 · read-only cx.effort design, at most 2 KB, then a lead decision (D8). The build stays parked as B33.
+
+**Reduced scope.**
+
+- `ask --queue` stages a follow-up in the store and spends no quota.
+- The next PeerHub call on that stream delivers the staged messages as one turn, in order, after a clean terminal.
+- A tainted or uncertain turn delivers nothing, and the receipt says so.
+- Staged messages can be listed and cancelled.
+
+Out of scope: delivery with no PeerHub process.
+
+**Proposed tests.**
+
+- `tests/communication/package/test_followup_queue.py::test_staging_spends_no_quota`
+- `::test_delivered_once_after_terminal`
+- `::test_not_delivered_after_uncertain`
+
+### D7 handoff hook (workspace-env)
+
+**Lane** · P2 · XS · cx.effort · CI only.
+
+**Decision.** A SessionStart hook with matcher `clear` prints the saved lead handoff once, up to 2 KB, and then marks it consumed. Claude Code's limit is 10,000 characters. The owner still types `/clear` and one resume word.
+
+**Tests** (beside `test_context_budget.py`):
+
+- `workspace/.claude/hooks/test_handoff_inject.py::test_clear_injects_handoff_once`
+- `::test_missing_handoff_prints_nothing`
+- `::test_oversized_handoff_is_truncated_with_marker`
