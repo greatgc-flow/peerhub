@@ -10,6 +10,12 @@ You edit and test in your own worktree. The lead stages, commits, merges and upd
   change in your report. Do not rewrite a test pinned there unless the task changes that requirement, and list any
   pinned test you edited.
 - Record user-facing changes in one new `changelog.d/<short-slug>.md` file per PR, using `- ` bullet lines.
+- Run `python -m tools.ci_local pre-pr --base origin/main` with a repeated `--test NODE` for the brief's focused tests.
+  Follow the [local pre-PR checks](../../CONTRIBUTING.md#local-pre-pr-checks-and-close-out).
+  Record unavailable checks as NOT RUN with reasons for the lead's host run before PR.
+  When changing the command, run `python -m pytest tests/tools/test_pre_pr.py` for the
+  `test_pre_pr_regenerates_idempotently`, `test_pre_pr_rejects_unregistered_recovery_and_extension`,
+  `test_pre_pr_reports_pyright_and_manifest_failure` and `test_incomplete_sandbox_run_requires_host_completion` pins.
 - Follow the [sync procedure](../collaboration.md#sync-before-work) when the brief requests it.
 - Follow [peer output](../collaboration.md#peer-output) for the handoff. Include files changed,
   test results, tests NOT RUN and why, pinned tests edited, and open questions.

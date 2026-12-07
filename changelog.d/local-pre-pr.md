@@ -1,0 +1,1 @@
+- Add a local pre-PR command that reports changed paths, refreshes generated files, and runs repository gates and focused tests. It flags unavailable checks for the lead's host run.

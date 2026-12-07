@@ -17,10 +17,9 @@ The shared Python environment may lack development tools. Create a disposable ve
 with `python -m virtualenv <dir>`, activate it, then run
 `python -m pip install -e ".[dev]"` from this checkout.
 
-Before opening a pull request, run focused local tests for the changed paths
-and `python -m pyright` for code changes. Run the full local suite when
-investigating a broader regression. Hosted CI supplies full deterministic
-coverage and Pyright evidence for release preparation.
+Before opening a pull request, [run the local pre-PR checks](#local-pre-pr-checks-and-close-out).
+Run the full local suite when investigating a broader regression. Hosted CI
+supplies full deterministic coverage and Pyright evidence for release preparation.
 
 Code and requirements registry changes run the full deterministic Windows
 suite on Python 3.14 and 3.15, with the reviewed platform-sensitive inventory
@@ -34,12 +33,29 @@ references or references to the repository docs directory. Changes under
 The [platform support decision](docs/design/windows-python-support.md)
 records the temporary scope and restoration criteria.
 
-### Local prose checks and close-out
+### Local pre-PR checks and close-out
 
-Run `python -m tools.ci_local prose --base origin/main` before local verification.
-It classifies the committed, staged, unstaged and untracked changes against the
-given local base. When it prints `docs`, it checks relative links. Check
-changed claims against source or recorded evidence.
+Run `python -m tools.ci_local pre-pr --base origin/main` and repeat `--test NODE`
+for each focused pytest node in the brief. The command reports committed, staged,
+unstaged and untracked paths against the local base. For ordinary prose it checks
+relative links. Check changed prose claims against source or recorded evidence
+and get one fresh reader.
+
+The normal route checks recovery and extension registrations, architecture and
+the provider-branch ratchet. It regenerates CLI help and explain snapshots, the
+command inventory, guidance and lessons references and model profile views.
+Monitor changes also refresh monitor snapshots, and spec changes refresh the
+M1 seal. Review the reported generated paths and
+any intended API or integration hash changes against their sources before
+accepting a new baseline. The command checks generated outputs and integration
+hashes, runs strict Pyright for code changes and runs the supplied pytest nodes.
+
+The command exits 1 on a failed check, reports the failure and lists the pending
+checks. In a restricted writer session, repeat `--not-run CHECK` using the printed
+check names for checks the session cannot run. Report each unavailable check and
+its reason in the handoff. An incomplete run without a failed check exits 2.
+The lead reruns the command with the same focused nodes and completes all checks
+on the host before opening the PR.
 
 Record the worktree paths and local branch names created for the delivery, the
 lane worker PIDs and the test roots printed by the launcher. After delivery,

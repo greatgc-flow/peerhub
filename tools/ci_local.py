@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
@@ -20,26 +21,181 @@ PYTEST = ["python", "-u", "-m", "pytest"]
 RECEIPT = "completed.json"
 CHECKED_DOCS = {
     "readme.md", "contributing.md", "changelog.md", "now.md", "docs/collaboration.md", "docs/commands.md",
-    "docs/permissions.md", "docs/release-workflow.md",
+    "docs/guidance-reference.md", "docs/permissions.md", "docs/release-workflow.md",
 }
 CHECKED_PREFIXES = ("docs/m2/", "docs/m3/", "docs/roles/", "docs/design/release-path-")
+RECOVERY = "tests/communication/e2e/test_cli_recovery.py"
+LESSONS = "tests/communication/e2e/test_cli_lessons.py"
+PACKAGE_TESTS = "tests/communication/package"
+M1 = "docs/m1_spec"
+M1_VIEWS = (f"{M1}/03_STANDARDS/STANDARDS_DECISION_TABLE.md", f"{M1}/03_STANDARDS/ORIGINAL_LINKS.md")
+MONITOR_FIXTURES = "tests/communication/fixtures/monitor"
+MONITOR_SOURCES = ("peerhub/cli/monitor", "peerhub/extensions/monitor", "tests/communication/diag/test_monitor",
+                   f"{MONITOR_FIXTURES}/")
+REFERENCES = ("docs/guidance-reference.md", "docs/lessons.md")
+REFERENCE_RENDER = """\
+from pathlib import Path
+from peerhub.cli.explain_cmd import render_guidance_reference
+from peerhub.cli.lessons import render_lessons_reference
+
+for name, render in (("docs/guidance-reference.md", render_guidance_reference),
+                     ("docs/lessons.md", render_lessons_reference)):
+    path = Path(name)
+    text = render()
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8", newline="\\n")
+"""
+
+
+def changed_paths(root: Path, base: str) -> dict[str, set[str]]:
+    commit = git_output(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
+    diff = ("diff", "--no-renames", "--name-only", "-z")
+    return {
+        label: set(git_output(root, *args).split("\0")) - {""}
+        for label, args in (
+            ("committed", (*diff, commit, "HEAD", "--")),
+            ("staged", (*diff, "--cached", "HEAD", "--")),
+            ("unstaged", (*diff, "--")),
+            ("untracked", ("ls-files", "--others", "--exclude-standard", "-z")),
+        )
+    }
+
+
+def verification_suite(root: Path, paths: set[str]) -> str:
+    if any(path.lower() in CHECKED_DOCS or path.lower().startswith(CHECKED_PREFIXES)
+           or (root / path).is_symlink() for path in paths):
+        return "full"
+    return prose_suite(paths)
 
 
 def local_suite(root: Path, base: str) -> str:
     try:
-        commit = git_output(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
-        diff = ("diff", "--no-renames", "--name-only", "-z")
-        paths = set((
-            git_output(root, *diff, "--cached", commit, "--")
-            + git_output(root, *diff, "--")
-            + git_output(root, "ls-files", "--others", "--exclude-standard", "-z")
-        ).split("\0")) - {""}
-        if any(path.lower() in CHECKED_DOCS or path.lower().startswith(CHECKED_PREFIXES)
-               or (root / path).is_symlink() for path in paths):
-            return "full"
-        return prose_suite(paths)
+        return verification_suite(root, set().union(*changed_paths(root, base).values()))
     except (OSError, subprocess.SubprocessError, ValueError):
         return "full"
+
+
+@dataclass(frozen=True)
+class PrePRCheck:
+    name: str
+    args: tuple[str, ...]
+    outputs: tuple[str, ...] = ()
+
+
+def pytest_check(name: str, *nodes: str) -> PrePRCheck:
+    return PrePRCheck(name, ("-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "--", *nodes))
+
+
+def pre_pr_checks(root: Path, paths: set[str], tests: list[str]) -> list[PrePRCheck]:
+    focused = [pytest_check("focused-tests", *tests)] if tests else []
+    if verification_suite(root, paths) == "docs":
+        return [PrePRCheck("prose-links", ("-m", "tools.check_doc_links")), *focused]
+
+    checks = [
+        pytest_check("recovery-registry", f"{RECOVERY}::test_registry_well_formedness",
+                     f"{RECOVERY}::test_inventory_driven_ask_path_outcomes_cover_entire_registry",
+                     f"{RECOVERY}::test_recovery_actions_parse_with_real_parser"),
+        pytest_check("extension-registration", "tests/continuity/test_m2_m3_exit_gates.py"
+                     "::test_the_gate_module_lists_name_only_real_extension_modules_and_never_the_m1_modules"),
+        pytest_check("architecture", "tests/communication/architecture"),
+        pytest_check("provider-branch-ratchet", f"{PACKAGE_TESTS}/test_provider_branch_ratchet.py"),
+        PrePRCheck("generate-cli-snapshots", ("-m", "tools.cli_snapshot", "--update"), ("tests/golden/cli/**/*.txt",)),
+        PrePRCheck("generate-command-inventory", ("-m", "tools.command_inventory", "--write"),
+                   ("docs/implementation/command_inventory.json",)),
+        PrePRCheck("generate-references", ("-c", REFERENCE_RENDER), REFERENCES),
+        PrePRCheck("generate-model-profiles", ("-m", "tools.render_model_profiles"), ("docs/model-profiles/*.md",)),
+    ]
+    if paths.intersection({"peerhub/cli/app.py", "peerhub/cli/diag_cmd.py", "peerhub/_console.py"}) or any(
+        path.startswith(MONITOR_SOURCES) for path in paths
+    ):
+        checks.extend((
+            PrePRCheck("generate-monitor-snapshots",
+                       ("-m", "tests.communication.fixtures.monitor.regenerate_plain_sections", "--all"),
+                       (f"{MONITOR_FIXTURES}/*.json",)),
+            pytest_check("monitor-goldens", "tests/communication/diag/test_monitor_frame_golden.py",
+                         "tests/communication/diag/test_monitor_plain_golden.py",
+                         "tests/communication/diag/test_monitor_expand_rich.py"),
+        ))
+    if any(path.startswith(f"{M1}/") for path in paths):
+        if paths.intersection((*M1_VIEWS, f"{M1}/03_STANDARDS/standards_registry.json",
+                               f"{M1}/tools/generate_docs.py")):
+            checks.append(PrePRCheck("generate-m1-standards", (f"{M1}/tools/generate_docs.py",), M1_VIEWS))
+        checks.append(PrePRCheck("seal-m1", (f"{M1}/tools/seal_package.py",),
+                                 tuple(f"{M1}/{name}" for name in
+                                       ("MANIFEST.json", "SHA256SUMS.txt", "PACKAGE_VALIDATION.txt"))))
+    checks.extend((
+        PrePRCheck("help-golden", ("-m", "tools.cli_snapshot", "--check")),
+        PrePRCheck("command-inventory", ("-m", "tools.command_inventory", "--check")),
+        PrePRCheck("model-profile-freshness", ("-m", "tools.render_model_profiles", "--check")),
+        pytest_check("generated-doc-freshness", f"{RECOVERY}::test_guidance_reference_doc_parity",
+                     f"{LESSONS}::test_lessons_generation_drift"),
+        pytest_check("integration-manifest", f"{PACKAGE_TESTS}/test_integration_manifest.py"
+                     "::test_public_integration_manifest"),
+    ))
+    code = {path for path in paths if path.lower().endswith((".py", ".pyi"))}
+    if code or paths.intersection({"pyrightconfig.json", "pyproject.toml"}):
+        extra = sorted(path for path in code if not path.startswith("peerhub/") and (root / path).is_file())
+        checks.append(PrePRCheck("pyright", ("-m", "pyright", *(("peerhub", *extra) if extra else ()))))
+    return checks + focused
+
+
+def output_bytes(root: Path, patterns: tuple[str, ...]) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for pattern in patterns for path in root.glob(pattern) if path.is_file()}
+
+
+def run_pre_pr_check(root: Path, check: PrePRCheck) -> int:
+    before = output_bytes(root, check.outputs)
+    try:
+        return subprocess.run([sys.executable, *check.args], cwd=root, check=False, timeout=600).returncode
+    finally:
+        after = output_bytes(root, check.outputs)
+        if check.name in {"generate-m1-standards", "generate-monitor-snapshots"}:
+            for path, data in after.items():
+                if data != before.get(path) and b"\r\n" in data:
+                    after[path] = data.replace(b"\r\n", b"\n")
+                    path.write_bytes(after[path])
+        for path in sorted(before.keys() | after.keys()):
+            if before.get(path) != after.get(path):
+                print(f"Regenerated {path.relative_to(root).as_posix()}", flush=True)
+
+
+def pre_pr(root: Path, base: str, tests: list[str], not_run: list[str]) -> int:
+    changes = changed_paths(root, base)
+    paths = set().union(*changes.values())
+    for scope, names in changes.items():
+        print(f"{scope}: {', '.join(sorted(names)) or '(none)'}")
+    checks = pre_pr_checks(root, paths, tests)
+    skips = set(not_run)
+    if unknown := skips - {check.name for check in checks}:
+        raise ValueError(f"unknown or inapplicable checks: {', '.join(sorted(unknown))}")
+    if verification_suite(root, paths) == "docs":
+        print("docs: check changed claims against source and get one fresh reader")
+    incomplete = False
+    failed = False
+    for check in checks:
+        if check.name in skips:
+            print(f"NOT RUN {check.name}: unavailable in this environment")
+            incomplete = True
+        elif failed:
+            print(f"NOT RUN {check.name}: pending after failure")
+        else:
+            print(f"Running {check.name}", flush=True)
+            try:
+                status = run_pre_pr_check(root, check)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(f"NOT RUN {check.name}: {exc}")
+                incomplete = True
+                continue
+            if status:
+                hint = ("; review CLI/API and hash changes against their sources"
+                        if check.name == "integration-manifest" else "")
+                print(f"FAIL {check.name} (exit {status}){hint}")
+                failed = True
+            else:
+                print(f"PASS {check.name}")
+    if incomplete:
+        print("Host completion required: rerun without --not-run on the lead's host before opening the PR.")
+    return 1 if failed else 2 if incomplete else 0
 
 
 def run_tests(root: Path, args: list[str], *, temp_parent: Path | None = None) -> int:
@@ -142,6 +298,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     prose = commands.add_parser("prose")
     prose.add_argument("--base", required=True)
+    pre = commands.add_parser("pre-pr", help="regenerate outputs and run local PR gates")
+    pre.add_argument("--base", required=True)
+    pre.add_argument("--test", action="append", default=[], metavar="NODE", help="brief's focused pytest node")
+    pre.add_argument("--not-run", action="append", default=[], metavar="CHECK",
+                     help="record a check unavailable in the current environment")
     test = commands.add_parser("test")
     test.add_argument("--temp-parent", type=Path)
     test.add_argument("pytest_command", nargs=argparse.REMAINDER)
@@ -153,6 +314,10 @@ def main(argv: list[str] | None = None) -> int:
     cleanup.add_argument("--worker-pid", action="append", type=int, default=[])
     args = parser.parse_args(argv)
     try:
+        if args.command == "pre-pr":
+            if any(not node.strip() or node.startswith("-") for node in args.test):
+                pre.error("--test requires a pytest node")
+            return pre_pr(ROOT, args.base, args.test, args.not_run)
         if args.command == "prose":
             if local_suite(ROOT, args.base) == "full":
                 print("full: follow the normal gates for the changed paths")
