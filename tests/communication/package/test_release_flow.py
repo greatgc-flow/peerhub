@@ -759,7 +759,7 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, change):
     monkeypatch.setattr(flow, "receipt_asset", lambda *a: 99)
     monkeypatch.setattr(flow, "publication_receipt", lambda s: b"receipt")
     for method in ("check_publish_ancestry", "check_main_health_for_publish", "check_remote_tag",
-                   "persist_receipt", "save_state", "wait_for_publish_run", "wait_for_pypi", "gh"):
+                   "persist_receipt", "save_state", "wait_for_publish_run", "wait_for_pypi", "retire_candidate_ref", "gh"):
         monkeypatch.setattr(flow, method, lambda *a, **kw: subprocess.CompletedProcess([], 0, b""))
     def patch(*args):
         assert change == "none", "changed draft reached PATCH"
@@ -774,6 +774,90 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, change):
     else:
         with pytest.raises(release_flow.FlowError, match="verified draft|current.*staged-verification|must be a draft targeting"):
             flow.publish(state, authorized=True)
+
+
+@pytest.fixture
+def publish_with_candidate_ref(monkeypatch):
+    ref = f"refs/heads/rel/ci-{SHA}"
+    url = f"https://github.com/{REPO}.git"
+    release = draft(names=())
+    remote = {"sha": SHA, "move": False, "reject": False}
+    commands = []
+    events = []
+
+    def runner(cmd, **kwargs):
+        commands.append(cmd)
+        if cmd == ["git", "ls-remote", "--refs", url, ref]:
+            assert events == ["bound"]
+            observed = remote["sha"]
+            if remote["move"]:
+                remote["sha"] = OTHER_SHA
+            return subprocess.CompletedProcess(cmd, 0, f"{observed}\t{ref}\n".encode())
+        assert cmd == ["git", "push", "--no-follow-tags", f"--force-with-lease={ref}:{SHA}", url, f":{ref}"]
+        if remote["reject"] or remote["sha"] != SHA:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"ref deletion rejected")
+        remote["sha"] = ""
+        return subprocess.CompletedProcess(cmd, 0, b"")
+
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), runner, lambda _: None)
+    flow.head, flow.repo = SHA, REPO
+    state = release_flow.State(SHA, RUN_ID, release_id=RELEASE_ID, staged_asset_id=99, dry_run_id=51)
+
+    def read_receipt(draft_row, raw):
+        if not draft_row["draft"]:
+            events.append("bound")
+        return 99
+
+    def flip(*args):
+        release["draft"] = False
+        return subprocess.CompletedProcess(args, 0, b"")
+
+    for method in ("check_publish_ancestry", "check_main_health_for_publish", "check_remote_tag",
+                   "wait_for_publish_run", "verify_dry_run", "check_verified_draft"):
+        monkeypatch.setattr(flow, method, lambda *a, **kw: None)
+    monkeypatch.setattr(flow, "wait_for_pypi", lambda *a, **kw: events.append("pypi"))
+    monkeypatch.setattr(flow, "release_by_id", lambda _: release)
+    monkeypatch.setattr(flow, "publication_receipt", lambda _: b"receipt")
+    monkeypatch.setattr(flow, "receipt_asset", read_receipt)
+    monkeypatch.setattr(flow, "api_request", flip)
+    monkeypatch.setattr(flow, "release_run", lambda **kw: flow.publish(state, authorized=kw["authorized"]))
+    monkeypatch.setattr(flow, "lock", nullcontext)
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *a: flow)
+
+    def publish():
+        rc = release_flow.main(["run", "--version", VERSION, "--publish"])
+        assert events == ["bound", "pypi"]
+        return rc
+
+    return publish, remote, commands
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_ref_retired_after_bound_receipt(publish_with_candidate_ref, capsys, reject):
+    publish, remote, commands = publish_with_candidate_ref
+    remote["reject"] = reject
+    assert publish() == 0
+    assert [cmd[1] for cmd in commands] == ["ls-remote", "push"]
+    assert remote["sha"] == (SHA if reject else "")
+    assert ("ref deletion rejected" in capsys.readouterr().err) == reject
+
+
+def test_ref_kept_when_sha_differs(publish_with_candidate_ref, capsys):
+    publish, remote, commands = publish_with_candidate_ref
+    remote["sha"] = OTHER_SHA
+    assert publish() == 0
+    assert [cmd[1] for cmd in commands] == ["ls-remote"]
+    assert remote["sha"] == OTHER_SHA
+    assert "changed" in capsys.readouterr().err
+
+
+def test_ref_moved_between_inspection_and_delete_survives(publish_with_candidate_ref, capsys):
+    publish, remote, commands = publish_with_candidate_ref
+    remote["move"] = True
+    assert publish() == 0
+    assert [cmd[1] for cmd in commands] == ["ls-remote", "push"]
+    assert remote["sha"] == OTHER_SHA
+    assert "ref deletion rejected" in capsys.readouterr().err
 
 
 def test_candidate_report_requires_topology(monkeypatch):
@@ -1198,7 +1282,7 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
         )
         monkeypatch.setattr(flow, "lock", nullcontext)
         for method in ("checkout", "check_publish_ancestry", "check_remote_tag",
-                       "check_main_health_for_publish", "persist_receipt", "write_atomic"):
+                       "check_main_health_for_publish", "persist_receipt", "write_atomic", "retire_candidate_ref"):
             monkeypatch.setattr(flow, method, lambda *a: None)
         monkeypatch.setattr(flow, "notes", NOTES.decode)
         monkeypatch.setattr(flow, "prepared", lambda **kw: actions.append("prepare"))

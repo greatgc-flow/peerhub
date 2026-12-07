@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools import release_ci
+from tools import ci_platform, release_ci
 
 pytestmark = [pytest.mark.package, pytest.mark.ci]
 REPO = "greatgc-flow/peerhub"
@@ -108,7 +108,7 @@ def actions_api(monkeypatch):
 
 
 def test_successful_candidate_dispatch_and_exact_reports(actions_api):
-    assert release_ci.find_candidate_run(REPO, SHA) == 42
+    assert release_ci.find_candidate_run(REPO, SHA, main_push=True) == 42
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     matrix = ci["jobs"]["candidate-shard"]["strategy"]["matrix"]
     cells = [(os_name, py) for os_name in matrix["os"] for py in matrix["python-version"]]
@@ -128,7 +128,7 @@ def test_successful_main_push_can_supply_candidate_reports(actions_api):
 def test_non_main_dispatch_cannot_supply_candidate_reports(actions_api, branch):
     actions_api[RUNS] = [run(head_branch=branch)]
     with pytest.raises(ValueError, match="No successful ci.yml candidate run"):
-        release_ci.find_candidate_run(REPO, SHA)
+        release_ci.find_candidate_run(REPO, SHA, main_push=True)
 
 
 def git(root: Path, *args: str) -> str:
@@ -269,17 +269,17 @@ def test_failed_only_rerun_uses_latest_result_per_job(actions_api):
     first_attempt[0]["conclusion"] = "failure"
     rerun = [job(merge_job["name"]), job("ci-pass")]
     actions_api[f"{JOBS}/2/jobs"] = rerun
-    assert release_ci.find_candidate_run(REPO, SHA) == 42
+    assert release_ci.find_candidate_run(REPO, SHA, main_push=True) == 42
 
     merge_job["conclusion"] = "success"
     rerun[0]["conclusion"] = "skipped"
     with pytest.raises(ValueError, match="No successful ci.yml candidate run"):
-        release_ci.find_candidate_run(REPO, SHA)
+        release_ci.find_candidate_run(REPO, SHA, main_push=True)
 
     first_attempt.remove(merge_job)
     rerun.pop(0)
     with pytest.raises(ValueError, match="No successful ci.yml candidate run"):
-        release_ci.find_candidate_run(REPO, SHA)
+        release_ci.find_candidate_run(REPO, SHA, main_push=True)
 
 
 def test_carried_over_job_keeps_its_own_attempt(actions_api):
@@ -415,15 +415,15 @@ def test_hosted_rejects_wrong_ancestry_or_controls(release_repo: Path):
 
 @pytest.mark.parametrize("plan", [PLAN, ROOT / release_ci.SHARD_PLAN_REL], ids=["dict", "path"])
 def test_selection_accepts_protected_plan(actions_api, plan):
-    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan)
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan=plan, main_push=True)
     assert selected is not None and selected["run_id"] == 42
-    assert release_ci.find_candidate_run(REPO, SHA, plan=plan) == 42
+    assert release_ci.find_candidate_run(REPO, SHA, plan=plan, main_push=True) == 42
 
 
 def test_find_candidate_run_uses_candidate_root(actions_api, monkeypatch):
     monkeypatch.chdir(ROOT / "tools")
     topology = release_ci.resolve_candidate_topology(candidate_root=ROOT)
-    assert release_ci.find_candidate_run(REPO, SHA, root=ROOT, topology=topology) == 42
+    assert release_ci.find_candidate_run(REPO, SHA, root=ROOT, topology=topology, main_push=True) == 42
 
 
 def test_selection_rejects_unbound_plan(actions_api):
@@ -554,10 +554,20 @@ def test_r17_dispatch_needs_matching_push_record(actions_api, monkeypatch, branc
         release_ci.find_candidate_run(REPO, SHA, expected_before=parent)
 
 
+def test_expected_before_none_is_main_push_only(actions_api, monkeypatch):
+    monkeypatch.setattr(release_ci, "fetch_push_record", lambda *args, **kwargs: pytest.fail("unexpected push record lookup"))
+
+    with pytest.raises(ValueError, match="No successful"):
+        release_ci.find_candidate_run(REPO, SHA, root=ROOT, expected_before=None)
+
+    selected = ci_platform._find_reusable_candidate(REPO, SHA, root=ROOT, version="0.30.6")
+    assert selected is not None and selected["run_id"] == 42
+
+
 def test_selection_accepts_frozen_branch_dispatch_only(actions_api):
     # Frozen branch workflow_dispatch at exact head for the released version -> accepted as pre_merge.
     actions_api[RUNS] = [run(event="workflow_dispatch", head_branch="rel/0.30.6-ff1")]
-    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, version="0.30.6")
+    selected = release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, version="0.30.6", main_push=True)
     assert selected is not None
     assert selected["run_id"] == 42
     assert selected["path"] == "pre_merge"
@@ -571,7 +581,7 @@ def test_selection_accepts_frozen_branch_dispatch_only(actions_api):
         run(event="push", head_branch="rel/0.30.6-ff1"),
     ):
         actions_api[RUNS] = [bad_run]
-        assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, version="0.30.6") is None
+        assert release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, version="0.30.6", main_push=True) is None
 
 
 def test_skipped_reuse_job_does_not_disqualify_candidate(actions_api):
