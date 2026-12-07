@@ -557,6 +557,71 @@ def test_merge_allows_only_listed_skips(tmp_path: Path):
         )
 
 
+@pytest.mark.parametrize(("shard_properties", "job_changes", "rerun_changes", "error"), [
+    ({}, {}, {}, ""),
+    ({}, {}, {"run_attempt": 2}, ""),
+    ({"shard.attempt": "3"}, {}, {}, "provenance mismatch for shard.attempt"),
+    ({"shard.run_id": "1002"}, {}, {}, "provenance mismatch for shard.run_id"),
+    ({"shard.commit": "c" * 40}, {}, {}, "provenance mismatch for shard.commit"),
+    ({}, {"conclusion": "failure"}, {}, "not a successful completed job"),
+    ({}, {}, {"id": 4, "conclusion": "failure"}, "not a successful completed job"),
+    ({}, {}, {"id": 4}, "provenance mismatch for shard.attempt"),
+    ({"shard.attempt": "3"}, {}, {"run_attempt": 3}, "invalid producing attempt"),
+])
+def test_merge_cli_partial_rerun(monkeypatch, capsys, shard_properties, job_changes, rerun_changes, error):
+    merge_sha, pr_head = "a" * 40, "b" * 40
+    os_name, py = release_ci.CELLS[0]
+    cell, run_id = f"{os_name}-py{py}", "1001"
+    node_ids = ["tests/mod.py::test_a", "tests/mod.py::test_b"]
+    reports = {}
+    jobs = []
+    for index, node_id in enumerate(node_ids, 1):
+        suite = ET.Element("testsuite")
+        props = {
+            "shard.commit": merge_sha, "shard.run_id": run_id,
+            "shard.attempt": str(index), "shard.cell": cell,
+        }
+        if index == 1:
+            props.update(shard_properties)
+        properties = ET.SubElement(suite, "properties")
+        for key, value in props.items():
+            ET.SubElement(properties, "property", name=key, value=value)
+        case = ET.SubElement(suite, "testcase")
+        ET.SubElement(ET.SubElement(case, "properties"), "property", name="node_id", value=node_id)
+        reports[Path(f"shard-{index}.xml")] = ET.ElementTree(suite)
+        jobs.append({
+            "id": index, "name": release_ci.shard_job_name(os_name, py, index),
+            "head_sha": pr_head, "run_id": int(run_id), "status": "completed", "conclusion": "success",
+        })
+    jobs[0].update(job_changes)
+    attempt_one_jobs = [jobs[0], {**jobs[1], "id": 3, "conclusion": "failure"}]
+    attempt_two_jobs = [{**jobs[0], **rerun_changes}, jobs[1]]
+    endpoint = f"repos/o/r/actions/runs/{run_id}/attempts"
+    rows = {f"{endpoint}/1/jobs": attempt_one_jobs, f"{endpoint}/2/jobs": attempt_two_jobs}
+    monkeypatch.setattr(release_ci, "github_rows", lambda endpoint, _key: rows[endpoint])
+    monkeypatch.setattr(ci_platform.ET, "parse", reports.__getitem__)
+    monkeypatch.setattr(ci_platform, "collect_node_ids", lambda *_a, **_kw: node_ids)
+    monkeypatch.setattr(ci_platform, "verify_required_cases", lambda *_a: None)
+    written = []
+    monkeypatch.setattr(ET.ElementTree, "write", lambda tree, *_a, **_kw: written.append(tree))
+    monkeypatch.setattr(Path, "mkdir", lambda *_a, **_kw: None)
+    monkeypatch.setattr(Path, "replace", lambda _source, target: target)
+
+    assert ci_platform.main([
+        "verify-and-merge-shards", *(str(path) for path in reports), "--repo", "o/r",
+        "--commit", merge_sha, "--job-head", pr_head, "--run-id", run_id,
+        "--attempt", "2", "--cell", cell, "--out", "merged.xml",
+    ]) == (1 if error else 0)
+    if error:
+        assert error in capsys.readouterr().err
+        assert not written
+    else:
+        (merged,) = written
+        assert [prop.get("value") for prop in merged.findall(
+            "testsuite/properties/property[@name='shard.attempt']"
+        )] == ["2", "2"]
+
+
 def test_merge_accepts_shards_from_their_effective_attempts(tmp_path: Path):
     s1 = tmp_path / "shard-1.xml"
     s2 = tmp_path / "shard-2.xml"

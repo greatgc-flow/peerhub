@@ -719,13 +719,7 @@ def _effective_shard_attempts(
 ) -> dict[str, str]:
     os_name, _, py_ver = cell.rpartition("-py")
     job_shas = {commit, job_head} if job_head else {commit}
-    latest: dict[str, tuple[int, dict[str, Any]]] = {}
-    for att in range(max_attempt, 0, -1):
-        jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
-        for job in jobs:
-            name = str(job.get("name", ""))
-            latest.setdefault(name, (int(job.get("run_attempt") or att), job))
-    attempts: dict[str, str] = {}
+    report_jobs: dict[str, str] = {}
     for path in report_paths:
         if path.name == "monitor-timing.xml":
             job_name = f"candidate-serial ({os_name}, {py_ver})"
@@ -733,6 +727,33 @@ def _effective_shard_attempts(
             job_name = release_ci.shard_job_name(os_name, py_ver, m.group(1))
         else:
             raise ValueError(f"unrecognized shard report filename {path.name}")
+        report_jobs[path.name] = job_name
+
+    required_jobs = set(report_jobs.values())
+    latest: dict[str, tuple[int, dict[str, Any]]] = {}
+    first_attempt_by_id: dict[int, int] = {}
+    for att in range(1, max_attempt + 1):
+        jobs = release_ci.github_rows(f"repos/{repo}/actions/runs/{run_id}/attempts/{att}/jobs", "jobs")
+        for job in jobs:
+            name = str(job.get("name", ""))
+            if name not in required_jobs:
+                continue
+            reported = job.get("run_attempt")
+            producing_attempt = att if reported is None else int(str(reported))
+            if not 1 <= producing_attempt <= att:
+                raise ValueError(f"job {name!r} has invalid producing attempt {producing_attempt} in attempt {att}")
+            job_id = job.get("id")
+            if isinstance(job_id, int):
+                # A carried-over job keeps its ID across attempt listings.
+                producing_attempt = first_attempt_by_id.setdefault(job_id, producing_attempt)
+            elif reported is None:
+                raise ValueError(f"job {name!r} is missing its ID and producing attempt")
+            previous = latest.get(name)
+            if previous is None or producing_attempt > previous[0]:
+                latest[name] = producing_attempt, job
+
+    attempts: dict[str, str] = {}
+    for filename, job_name in report_jobs.items():
         entry = latest.get(job_name)
         if entry is None:
             raise ValueError(f"missing effective job {job_name!r} in run {run_id}")
@@ -744,7 +765,7 @@ def _effective_shard_attempts(
             or job.get("conclusion") != "success"
         ):
             raise ValueError(f"job {job_name!r} in attempt {att} is not a successful completed job for {commit}")
-        attempts[path.name] = str(att)
+        attempts[filename] = str(att)
     return attempts
 
 
@@ -811,6 +832,8 @@ def verify_and_merge_shards(
         if effective_attempts is not None and path.name not in effective_attempts:
             raise ValueError(f"{path}: missing effective attempt for {path.name}")
         expected_attempt = effective_attempts[path.name] if effective_attempts is not None else attempt
+        if not 1 <= int(expected_attempt) <= int(attempt):
+            raise ValueError(f"{path}: invalid producing attempt {expected_attempt} for merge attempt {attempt}")
         expected_props = _shard_bindings(commit, run_id, expected_attempt, cell)
         root = ET.parse(path).getroot()
         props = _suite_properties(root)
