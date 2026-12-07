@@ -34,6 +34,7 @@ def samples(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     monkeypatch.setattr(monitor_system.psutil, "virtual_memory",
                         lambda: SimpleNamespace(available=round(6.6 * gb), total=32 * gb))
     monkeypatch.setattr(monitor_system.shutil, "disk_usage", disk_usage)
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: None)
     return intervals
 
 
@@ -145,6 +146,7 @@ def test_json_all_includes_system(samples, monitor_cli):
     assert frame["groups"]["system"]["data"] == {
         "version": "0.31.0", "ram_free_gb": pytest.approx(6.6), "ram_total_gb": 32, "cpu_busy_pct": 33,
         "disk_free_gb": 260, "disk_total_gb": 1900,
+        "gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": "utility_unavailable", "gpus": [],
     }
 
 
@@ -252,3 +254,218 @@ def test_sections_cut_by_priority(samples, token_rows, adaptive):
         render_grouped_frame(payload, width=100, height=height, expand=not adaptive, adaptive=adaptive)))
                for section in ("LEADS", "TOKENS")}
     assert heights["LEADS"] < heights["TOKENS"]
+
+
+
+def test_gpu_two_cards_reordered_and_zero_load(samples, monitor_cli, monkeypatch):
+    import subprocess
+    seen_calls: list[tuple[list[str], int]] = []
+
+    class FakeProc:
+        returncode = 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            return (
+                b"1, NVIDIA RTX\x07 4090, 0, 2048, 16384\n0, NVIDIA RTX 3080, 72, 8192, 12288\n",
+                b"",
+            )
+
+        def kill(self) -> None:
+            pass
+
+    def fake_popen(argv: list[str], **kwargs: object) -> FakeProc:
+        seen_calls.append((argv, int(kwargs.get("creationflags", 0))))  # type: ignore[arg-type]
+        return FakeProc()
+
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: r"C:\Windows\System32\nvidia-smi.exe")
+    monkeypatch.setattr(monitor_system.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(monitor_system.time, "time", lambda: 1700000000.0)
+    code, raw = monitor_cli("--snapshot", "--group", "system", "--json")
+    assert code == 0
+    assert seen_calls == [(
+        [r"C:\Windows\System32\nvidia-smi.exe",
+         "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
+         "--format=csv,noheader,nounits"],
+        int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
+    )]
+    data = json.loads(raw)["groups"]["system"]["data"]
+    assert data["gpu_status"] == "ok"
+    assert data["gpu_observed_at"] == 1700000000.0
+    assert data["gpu_reason"] is None
+    assert data["gpus"] == [
+        {"index": 0, "name": "NVIDIA RTX 3080", "utilization_pct": 72, "vram_used_mib": 8192, "vram_total_mib": 12288},
+        {"index": 1, "name": "NVIDIA RTX\ufffd 4090", "utilization_pct": 0, "vram_used_mib": 2048, "vram_total_mib": 16384},
+    ]
+    payload = {"groups": {"system": {"status": "OK", "data": data}}}
+    wide = render_grouped_frame(payload, width=100)
+    assert " GPU 0  72%  [#######...]   VRAM 8/12 GiB       GPU 1  0%  [..........]   VRAM 2/16 GiB" in wide
+    narrow = render_grouped_frame(payload, width=40)
+    assert "GPU0 72%  8/12GiB   GPU1 0%  2/16GiB" in narrow
+
+
+def test_gpu_partial_wddm_and_malformed_rows(samples, monkeypatch):
+    class FakeProc:
+        returncode = 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            return (
+                b"bad,row\n0, RTX WDDM, [N/A], 4096, [N/A]\n1, RTX BadPct, 150, -5, 8192\n",
+                b"",
+            )
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: r"C:\Windows\System32\nvidia-smi.exe")
+    monkeypatch.setattr(monitor_system.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(monitor_system.time, "time", lambda: 1700000001.0)
+    group = monitor_system.system_group("fixture.db")
+    data = group["data"]
+    assert data["ram_free_gb"] == pytest.approx(6.6)
+    assert data["cpu_busy_pct"] == 33
+    assert data["gpu_status"] == "partial"
+    assert data["gpu_reason"] == "partial_fields"
+    assert data["gpus"] == [
+        {"index": 0, "name": "RTX WDDM", "utilization_pct": None, "vram_used_mib": 4096, "vram_total_mib": None},
+        {"index": 1, "name": "RTX BadPct", "utilization_pct": None, "vram_used_mib": None, "vram_total_mib": 8192},
+    ]
+    rendered = render_grouped_frame({"groups": {"system": group}}, width=100)
+    assert "GPU 0  n/a   VRAM 4/? GiB" in rendered
+
+
+def test_gpu_missing_utility_access_denial_and_timeout_reap(samples, monkeypatch):
+    import subprocess
+    group_missing = monitor_system.system_group("fixture.db")
+    assert group_missing["data"]["gpu_status"] == "unavailable"
+    assert group_missing["data"]["gpu_reason"] == "utility_unavailable"
+    assert group_missing["data"]["ram_free_gb"] == pytest.approx(6.6)
+    assert " GPU n/a (utility_unavailable)" in render_grouped_frame({"groups": {"system": group_missing}}, width=100)
+
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: r"C:\Windows\System32\nvidia-smi.exe")
+
+    def deny(*_a: object, **_kw: object) -> object:
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(monitor_system.subprocess, "Popen", deny)
+    assert monitor_system.system_group("fixture.db")["data"]["gpu_reason"] == "permission_denied"
+
+    killed: list[bool] = []
+    drained: list[bool] = []
+
+    class HangingProc:
+        returncode = -9
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            if timeout == monitor_system.GPU_PROBE_TIMEOUT_SECONDS:
+                raise subprocess.TimeoutExpired("nvidia-smi", timeout)
+            drained.append(True)
+            return b"", b""
+
+        def kill(self) -> None:
+            killed.append(True)
+
+    monkeypatch.setattr(monitor_system.subprocess, "Popen", lambda *a, **kw: HangingProc())
+    group_timeout = monitor_system.system_group("fixture.db")
+    assert killed == [True] and drained == [True]
+    assert group_timeout["data"]["gpu_status"] == "unavailable"
+    assert group_timeout["data"]["gpu_reason"] == "timeout"
+
+    class BadCsvProc:
+        returncode = 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            return b"not-csv-fields\n", b""
+
+    monkeypatch.setattr(monitor_system.subprocess, "Popen", lambda *a, **kw: BadCsvProc())
+    assert monitor_system.system_group("fixture.db")["data"]["gpu_reason"] == "invalid_output"
+
+    class EmptyProc:
+        returncode = 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            return b"", b""
+
+    monkeypatch.setattr(monitor_system.subprocess, "Popen", lambda *a, **kw: EmptyProc())
+    assert monitor_system.system_group("fixture.db")["data"]["gpu_reason"] == "no_devices"
+
+
+def test_gpu_watch_cache_refresh_and_retry():
+    import threading
+    now_mono = 100.0
+    calls = 0
+    gate = threading.Event()
+    gate.set()
+    responses: list[dict[str, object]] = [
+        {
+            "gpu_status": "ok",
+            "gpu_observed_at": 1000.0,
+            "gpu_reason": None,
+            "gpus": [{"index": 0, "name": "GPU0", "utilization_pct": 50, "vram_used_mib": 4096, "vram_total_mib": 8192}],
+        },
+        {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": "timeout", "gpus": []},
+        {
+            "gpu_status": "ok",
+            "gpu_observed_at": 1040.0,
+            "gpu_reason": None,
+            "gpus": [{"index": 0, "name": "GPU0", "utilization_pct": 10, "vram_used_mib": 1024, "vram_total_mib": 8192}],
+        },
+    ]
+
+    def probe() -> dict[str, object]:
+        nonlocal calls
+        gate.wait(timeout=2.0)
+        idx = min(calls, len(responses) - 1)
+        calls += 1
+        return dict(responses[idx])
+
+    sampler = monitor_system.GpuWatchSampler(probe_fn=probe, monotonic_fn=lambda: now_mono)
+    first = sampler.sample()
+    assert first["gpu_refreshing"] is True and first["gpus"] == []
+    while sampler._in_flight is not None:  # pyright: ignore[reportPrivateUsage]
+        pass
+    cached = sampler.sample()
+    assert cached["gpu_status"] == "ok" and cached["gpu_observed_at"] == 1000.0 and calls == 1
+
+    now_mono = 104.0
+    assert sampler.sample()["gpu_observed_at"] == 1000.0 and calls == 1
+
+    gate.clear()
+    now_mono = 106.0
+    refreshing = sampler.sample()
+    assert refreshing["gpu_refreshing"] is True
+    assert refreshing["gpu_age_seconds"] == pytest.approx(6.0)
+    assert refreshing["gpus"] == responses[0]["gpus"]
+    rendered = render_grouped_frame({"groups": {"system": {"status": "OK", "data": refreshing}}}, width=100)
+    assert "(age 6s)" in rendered
+
+    gate.set()
+    while sampler._in_flight is not None:  # pyright: ignore[reportPrivateUsage]
+        pass
+    failed = sampler.sample()
+    assert failed["gpu_status"] == "unavailable"
+    assert failed["gpu_reason"] == "timeout"
+    assert failed["gpus"] == []
+    assert failed["gpu_observed_at"] == 1000.0
+
+    now_mono = 120.0
+    assert sampler.sample()["gpu_status"] == "unavailable" and calls == 2
+
+    now_mono = 136.1
+    sampler.sample()
+    while sampler._in_flight is not None:  # pyright: ignore[reportPrivateUsage]
+        pass
+    recovered = sampler.sample()
+    assert recovered["gpu_status"] == "ok" and recovered["gpu_observed_at"] == 1040.0 and calls == 3
+
+
+def test_gpu_probe_skipped_when_system_not_selected(samples, monitor_cli, monkeypatch):
+    called = False
+
+    def fail_if_called() -> str | None:
+        nonlocal called
+        called = True
+        return None
+
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", fail_if_called)
+    code, _ = monitor_cli("--snapshot", "--group", "activity", "--json")
+    assert code == 0 and not called

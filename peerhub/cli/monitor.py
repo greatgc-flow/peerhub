@@ -269,12 +269,13 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         return nearest_store
     from peerhub.extensions.monitor_read_model import render_monitor_frame
     from peerhub.extensions.monitor_alerts import merge_activity_frame
-    from peerhub.extensions.monitor_system import system_group
+    from peerhub.extensions.monitor_system import GpuWatchSampler, system_group
     from peerhub.core.schema_version import SchemaVersionError
     from peerhub.core.store import storage_errors
     from peerhub._console import FrameOutput, use_color
     output = FrameOutput(interactive=not args.json, anchor_rows=True, alternate=args.cycles == 0)
     watch_system = not args.json and args.cycles != 1 and "system" in selected
+    gpu_sampler = GpuWatchSampler() if watch_system else None
     cpu_primed = False
     auto_probe = monitor_auto_probe(args)
     effective_view = ("rich" if output.live else "plain") if args.view == "auto" else args.view
@@ -319,7 +320,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     def write_frame(payload: dict[str, Any]) -> None:
         nonlocal cpu_primed
         if watch_system and "schema" not in payload.get("errors", {}):
-            group = system_group(args.db, cpu_interval=None, cpu_primed=cpu_primed)
+            group = system_group(args.db, cpu_interval=None, cpu_primed=cpu_primed, gpu_sampler=gpu_sampler)
             cpu_primed = True
             payload = {**payload, "groups": {**payload["groups"], "system": group}}
         bounded = output.live or adaptive
