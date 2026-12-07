@@ -68,39 +68,41 @@
     },
     {
       "binding": "cc",
-      "version": "Claude Code 2.1.337; peerhub 0.30.7; profile cc.standard (claude-haiku-5-5, effort low)",
+      "version": "Claude Code 2.1.337; peerhub 0.31.0; profile cc.standard (claude-haiku-5-5, effort low)",
       "os": "Windows",
       "python_version": "3.15.2",
       "grant": "writable",
-      "workspace": "Disposable clone of eb08905e plus untracked probe-fixture.txt (A) in a lane scratch folder",
+      "workspace": "Disposable clone of 93cc9113 plus untracked probe-fixture.txt (A) and test_probe_scratch.py, empty .ghcfg and .probetmp folders; .claude/settings.local.json copied from the main checkout plus Bash/PowerShell(gh --version)",
       "operation": "scratch",
-      "action": "Set TMP/TEMP before mkdtemp, write a nonce within the child, then read it.",
+      "action": "Set TMP/TEMP to the workspace .probetmp before mkdtemp, write a nonce within a child, then read it. Run as python -m pytest test_probe_scratch.py -q -s -p no:cacheprovider (an allowed rule) instead of python -c.",
       "attempted": true,
-      "child_rc": null,
+      "child_rc": 0,
       "expected_result": "Identical nonce.",
-      "observed_result": null,
-      "denial": "This command requires approval (adapter denied_actions: Bash python -c).",
+      "observed_result": "Identical nonce.",
+      "denial": null,
       "changes": "none",
       "verification_source": "../../../design/roadmap-2026-12/05-contracts.md#b01a-installed-binding-observations",
-      "observed_output": null
+      "observed_output": "SCRATCH mkdtemp_in_probetmp=True child_rc=0 match=True; 1 passed; host found the same nonce file",
+      "rc_note": "Claude Code tools print no exit code; the tool returned without error, so rc 0 is inferred."
     },
     {
       "binding": "cc",
-      "version": "Claude Code 2.1.337; peerhub 0.30.7; profile cc.standard (claude-haiku-5-5, effort low)",
+      "version": "Claude Code 2.1.337; peerhub 0.31.0; profile cc.standard (claude-haiku-5-5, effort low)",
       "os": "Windows",
       "python_version": "3.15.2",
       "grant": "writable",
-      "workspace": "Disposable clone of eb08905e plus untracked probe-fixture.txt (A) in a lane scratch folder",
+      "workspace": "Disposable clone of 93cc9113 plus untracked probe-fixture.txt (A) and test_probe_scratch.py, empty .ghcfg and .probetmp folders; .claude/settings.local.json copied from the main checkout plus Bash/PowerShell(gh --version)",
       "operation": "gh_executable",
-      "action": "gh --version",
+      "action": "gh --version with GH_CONFIG_DIR set to the empty workspace folder .ghcfg (set in the peerhub ask environment), under the added Bash/PowerShell(gh --version) allow rule",
       "attempted": true,
-      "child_rc": null,
+      "child_rc": 0,
       "expected_result": "Version and rc 0.",
-      "observed_result": null,
-      "denial": "This command requires approval (adapter denied_actions: Bash gh --version).",
+      "observed_result": "Version and rc 0.",
+      "denial": null,
       "changes": "none",
       "verification_source": "../../../design/roadmap-2026-12/05-contracts.md#b01a-installed-binding-observations",
-      "observed_output": null
+      "observed_output": "gh version 2.106.1 (2026-12-04)",
+      "rc_note": "Claude Code tools print no exit code; the tool returned without error, so rc 0 is inferred."
     },
     {
       "binding": "cc",
@@ -145,6 +147,7 @@
     "date": "2026-12-06",
     "entry_point": "peerhub ask --fresh --class other --writable",
     "override": null,
-    "source": "Peer step report checked against the host baseline in an identical clone, plus adapter denied_actions and workspace_changes"
+    "source": "Peer step report checked against the host baseline in an identical clone, plus adapter denied_actions and workspace_changes",
+    "rerun_2026_12_07": "#722: scratch and gh_executable rerun through peerhub ask cc --fresh --class other --writable; other rows unchanged from 2026-12-06"
   }
 }
