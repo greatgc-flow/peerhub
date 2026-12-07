@@ -68,7 +68,7 @@ def test_rules_preflight_stat_only(monkeypatch, error):
     worker = Path(__file__).resolve().parent
     source, target = (root / RULES for root in (primary, worker))
     calls = []
-    stat, open_file = Path.stat, Path.open
+    lstat, open_file = Path.lstat, Path.open
 
     def git(argv, **kwargs):
         if argv[3:] == ["rev-parse", "--show-toplevel"]:
@@ -76,13 +76,13 @@ def test_rules_preflight_stat_only(monkeypatch, error):
         assert argv[3:] == ["worktree", "list", "--porcelain", "-z"]
         return subprocess.CompletedProcess(argv, 0, stdout=f"worktree {primary}\0HEAD test\0\0".encode())
 
-    def rules_stat(path, **kwargs):
+    def rules_lstat(path):
         if path in (source, target):
             calls.append(path)
             if error is not None:
                 raise error(path)
-            return stat(worker, **kwargs)
-        return stat(path, **kwargs)
+            return lstat(worker)
+        return lstat(path)
 
     def rules_open(path, *args, **kwargs):
         if path in (source, target):
@@ -90,7 +90,7 @@ def test_rules_preflight_stat_only(monkeypatch, error):
         return open_file(path, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", git)
-    monkeypatch.setattr(Path, "stat", rules_stat)
+    monkeypatch.setattr(Path, "lstat", rules_lstat)
     monkeypatch.setattr(Path, "open", rules_open)
     paths = ask_module._missing_cc_rules(worker)
     assert paths == ((source, target) if error is FileNotFoundError else None)
@@ -110,7 +110,7 @@ def lane(tmp_path, monkeypatch, capsys):
     runtime = FakeRuntimeTarget()
     state = SimpleNamespace(mode="linked", stat_calls=[], git_calls=[], content_reads=[],
                             source=source, target=target, db=db, worker=worker, runtime=runtime)
-    run, stat, open_file = subprocess.run, Path.stat, Path.open
+    run, lstat, open_file = subprocess.run, Path.lstat, Path.open
 
     def git(argv, *args, **kwargs):
         if isinstance(argv, list) and argv[:3] == ["git", "-C", str(workspace)]:
@@ -126,12 +126,12 @@ def lane(tmp_path, monkeypatch, capsys):
                 return subprocess.CompletedProcess(argv, 0, stdout=f"worktree {primary}{marker}\0\0".encode())
         return run(argv, *args, **kwargs)
 
-    def rules_stat(path, *args, **kwargs):
+    def rules_lstat(path):
         if path in (source, target):
             state.stat_calls.append(path)
             if state.mode == "inaccessible":
                 raise PermissionError(path)
-        return stat(path, *args, **kwargs)
+        return lstat(path)
 
     def rules_open(path, *args, **kwargs):
         if path in (source, target):
@@ -153,7 +153,7 @@ def lane(tmp_path, monkeypatch, capsys):
                                              "denied_actions": ["Bash: python -m pytest"]}))
 
     monkeypatch.setattr(subprocess, "run", git)
-    monkeypatch.setattr(Path, "stat", rules_stat)
+    monkeypatch.setattr(Path, "lstat", rules_lstat)
     monkeypatch.setattr(Path, "open", rules_open)
     monkeypatch.setattr(ask_module, "build_ask_target", lambda *args, **kwargs: runtime)
     state.invoke, state.deny = invoke, deny
@@ -225,6 +225,17 @@ def test_denied_present_target_has_no_copy_action(lane):
     lane.deny()
     rc, result = lane.invoke()
     assert (rc, result["class"], result["cc_allow_rules"], lane.runtime.count("deliver")) == (1, "tool_denied", "unchecked", 1)
+    assert RECIPE_FIELDS.isdisjoint(result)
+
+
+def test_dangling_symlink_counts_as_present(lane):
+    try:
+        lane.target.symlink_to("missing-rules.json")
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"cannot create a symlink: {exc}")
+    lane.deny()
+    rc, result = lane.invoke()
+    assert (rc, result["class"], result["cc_allow_rules"]) == (1, "tool_denied", "unchecked")
     assert RECIPE_FIELDS.isdisjoint(result)
 
 

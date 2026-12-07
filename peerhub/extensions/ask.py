@@ -313,7 +313,7 @@ def _missing_cc_rules(workspace: str | Path) -> tuple[Path, Path] | None:
     relative = Path(".claude/settings.local.json")
     target = worker / relative
     try:
-        target.stat()
+        target.lstat()
     except FileNotFoundError:
         return main / relative, target
     except OSError:
