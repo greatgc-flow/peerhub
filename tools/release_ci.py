@@ -301,6 +301,23 @@ CELLS = [(cell["os"], cell["python"]) for cell in _CHECKOUT_PLAN["cells"]]
 if not CELLS or len(set(CELLS)) != len(CELLS):
     raise ValueError("shard plan: cells must be non-empty and unique")
 REPORT_NAMES = [f"g2-rc-matrix-{os_name}-py{version}" for os_name, version in CELLS]
+# The protected legacy CI matrix used these report-producing jobs.
+UNSHARDED_REPORT_JOBS = {
+    "windows-latest-py3.14": "full-matrix (windows-latest, 3.14)",
+    "windows-latest-py3.15": "full-matrix (windows-latest, 3.15)",
+}
+
+
+def unsharded_report_artifact_names(workflow: str) -> dict[str, str]:
+    """Read the legacy upload namespace from the protected full-matrix job."""
+    job = re.search(r"^  full-matrix:\n(.*?)(?=^  \S|\Z)", workflow, re.MULTILINE | re.DOTALL)
+    uploads = re.findall(
+        r"^ +name: (junit-(?:legacy-)?g2-rc-matrix-)\$\{\{ matrix\.os \}\}-py"
+        r"\$\{\{ matrix\.python-version \}\}$", job[1] if job else "", re.MULTILINE,
+    )
+    if len(uploads) != 1:
+        raise CandidateVerificationError("candidate_topology_required", "Missing protected unsharded report upload.")
+    return {f"g2-rc-matrix-{cell}.xml": f"{uploads[0]}{cell}" for cell in UNSHARDED_REPORT_JOBS}
 
 
 class CandidateVerificationError(ValueError):
@@ -569,17 +586,23 @@ def verify_push_tree_binding(
 
 def matrix_report_artifacts(repo: str, run_id: int) -> tuple[dict[str, int], dict[str, str]] | None:
     rows = github_rows(f"repos/{repo}/actions/runs/{run_id}/artifacts", "artifacts")
+    return report_artifacts(rows, {f"{name}.xml": f"junit-{name}" for name in REPORT_NAMES})
+
+
+def report_artifacts(
+    rows: list[dict[str, Any]], names: dict[str, str],
+) -> tuple[dict[str, int], dict[str, str]] | None:
     artifacts: dict[str, int] = {}
     digests: dict[str, str] = {}
-    for name in REPORT_NAMES:
-        matches = [row for row in rows if row.get("name") == f"junit-{name}" and row.get("expired") is False]
+    for filename, name in names.items():
+        matches = [row for row in rows if row.get("name") == name and row.get("expired") is False]
         if not matches:
             return None
         if (len(matches) != 1 or type(matches[0].get("id")) is not int or matches[0]["id"] < 1
                 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0].get("digest", ""))):
             raise ValueError(f"invalid candidate artifact for {name}")
-        artifacts[f"{name}.xml"] = matches[0]["id"]
-        digests[f"{name}.xml"] = matches[0]["digest"].removeprefix("sha256:")
+        artifacts[filename] = matches[0]["id"]
+        digests[filename] = matches[0]["digest"].removeprefix("sha256:")
     return artifacts, digests
 
 
