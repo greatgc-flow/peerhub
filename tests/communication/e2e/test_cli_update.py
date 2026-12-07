@@ -209,23 +209,75 @@ def test_process_scan_classifies_invocations():
 def test_process_scan_finds_the_target_launcher(monkeypatch):
     from peerhub.cli import update
 
-    launcher = Path("host") / "Scripts" / "peerhub.exe"
-    other = Path("other") / "Scripts" / "peerhub.exe"
+    launcher = Path.cwd() / "host" / "Scripts" / "peerhub.exe"
+    other = Path.cwd() / "host-other" / "Scripts" / "peerhub.exe"
+    python = launcher.with_name("python.exe")
+    base_python = Path.cwd() / "Python" / "python.exe"
+
+    def unreadable():
+        raise update.psutil.AccessDenied()
+
     processes = [
-        SimpleNamespace(pid=17, name=lambda: "peerhub.exe", exe=lambda: str(other)),
+        SimpleNamespace(pid=17, name=lambda: "peerhub.exe", exe=lambda: str(other), cmdline=lambda: [str(other), "ask"]),
         SimpleNamespace(pid=22, name=lambda: "peerhub.exe", exe=lambda: str(launcher),
                         cmdline=lambda: [str(launcher), "--version"]),
-        SimpleNamespace(pid=33, name=lambda: "agy.exe"),
+        SimpleNamespace(pid=23, name=lambda: "python.exe", exe=lambda: str(base_python),
+                        cmdline=lambda: [str(python), "-m", "peerhub.cli", "ask"]),
+        SimpleNamespace(pid=24, name=lambda: "python.exe", exe=lambda: str(python),
+                        cmdline=lambda: [str(python), "-m", "http.server", "peerhub"]),
+        SimpleNamespace(pid=25, name=lambda: "peerhub.exe", exe=unreadable, cmdline=unreadable),
+        SimpleNamespace(pid=26, name=lambda: "python.exe", exe=lambda: str(python),
+                        cmdline=lambda: [str(python), str(launcher.with_name("peerhub-script.py")), "monitor"]),
     ]
     monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(processes))
-    assert update.blocking_processes(launcher) == [{"pid": 22, "command": "peerhub.exe"}]
+    assert update.blocking_processes(launcher) == [
+        {"pid": 22, "command": "peerhub.exe"}, {"pid": 23, "command": "peerhub ask"},
+        {"pid": 26, "command": "peerhub monitor"},
+    ]
+
+
+def test_plan_scopes_processes_to_its_installation(monkeypatch, capsys):
+    from peerhub.cli import update
+
+    target = Path.cwd() / "target"
+    scripts = target / ("Scripts" if os.name == "nt" else "bin")
+    foreign = scripts.parent.with_name("target-other") / scripts.name
+    launcher = scripts / "peerhub.exe"
+    db = Path.cwd() / "core.db"
+
+    def process(pid, image, *args):
+        return SimpleNamespace(pid=pid, name=lambda: image.name, exe=lambda: str(image),
+                               cmdline=lambda: [str(image), *args])
+
+    processes = [process(17, foreign / launcher.name, "ask"), process(18, foreign / "codex.exe"),
+                 process(19, foreign / "claude.exe")]
+    monkeypatch.setattr(update.sys, "prefix", str(target))
+    ancestors = [SimpleNamespace(pid=18), SimpleNamespace(pid=20)]
+    monkeypatch.setattr(update.psutil, "Process", lambda: SimpleNamespace(parents=lambda: ancestors))
+    monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(processes))
+    monkeypatch.setattr(Path, "is_file", lambda path: path == db)
+    monkeypatch.setattr(update, "_read_store_plan", lambda *_: ([], []))
+    processes.append(process(20, launcher, "update", "--plan"))
+    argv = ["--db", str(db), "update", "--plan"]
+    assert main([*argv, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["processes"] == []
+    assert report["informational_processes"] == [
+        {"pid": 17, "command": "peerhub ask"}, {"pid": 18, "command": "codex"}, {"pid": 19, "command": "claude"},
+    ]
+
+    processes.append(process(22, launcher, "ask"))
+    assert main(argv) == 1
+    out = capsys.readouterr().out
+    assert "Blocking process: PID 22 peerhub ask" in out
+    assert "Other process: PID 17 peerhub ask" in out
 
 
 @pytest.mark.parametrize("active", [True, False])
 def test_plan_selected_store(tmp_path, monkeypatch, capsys, active):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "blocking_processes", lambda: [{"pid": 321, "command": "peerhub monitor"}])
+    monkeypatch.setattr(update, "_scan_upgrade_processes", lambda: ([{"pid": 321, "command": "peerhub monitor"}], []))
     db = tmp_path / "spaced store.db"
     with closing(sqlite3.connect(db)) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -260,7 +312,7 @@ def test_plan_prints_restore_after_backup(shell, monkeypatch, capsys):
     clock = SimpleNamespace(time=_PLAN_TIME.timestamp)
     monkeypatch.setattr(update, "time", clock)
     monkeypatch.setattr(update, "_plan", lambda _: (
-        dict(status="READY", db=str(db), running_asks=[], processes=[], commands=update._upgrade_commands(db),
+        dict(status="READY", db=str(db), running_asks=[], processes=[], informational_processes=[], commands=update._upgrade_commands(db),
              resume=[], next="Ready"), 0,
     ))
     argv = ["--db", str(db), "update", "--plan"]
@@ -282,7 +334,7 @@ def test_plan_prints_restore_after_backup(shell, monkeypatch, capsys):
     assert main(argv) == 0
     out = capsys.readouterr().out
     if shell == "nt":
-        assert "retry the upgrade once no peerhub.exe processes are running" in out
+        assert "retry the upgrade after closing blockers from this installation" in out
     lines = [line.strip() for line in out.splitlines()]
     idx = lines.index(backup["command"])
     assert lines[idx + 1:idx + 3] == [restore["step"], restore["command"]]
@@ -324,7 +376,7 @@ def _run_printed_python(command: str) -> subprocess.CompletedProcess[str]:
 def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeypatch, capsys, db_name):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "blocking_processes", lambda: [])
+    monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(()))
     workspace = Workspace(tmp_path / "workspace [with 'quotes' and ’quotes’]")
     db = workspace.root / db_name
     store = CoreStore(db)
@@ -361,7 +413,7 @@ def test_printed_backup_and_restore_replace_the_selected_store(tmp_path, monkeyp
 def test_plan_reads_committed_wal(tmp_path, monkeypatch, capsys):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "blocking_processes", lambda: [])
+    monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(()))
     db = tmp_path / "core.db"
     with closing(sqlite3.connect(db)) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
@@ -374,7 +426,7 @@ def test_plan_reads_committed_wal(tmp_path, monkeypatch, capsys):
 def test_the_plan_checks_store_health_before_the_monitor_restart(tmp_path, monkeypatch, capsys):
     from peerhub.cli import update
 
-    monkeypatch.setattr(update, "blocking_processes", lambda: [])
+    monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(()))
     db = Path(Workspace(tmp_path / "ws").root) / "core.db"
     CoreStore(db)
     assert main(["--db", str(db), "update", "--plan", "--json"]) == 0

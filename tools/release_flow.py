@@ -242,11 +242,11 @@ def run(cmd: list[str], *, cwd: Path, timeout: float | None = None) -> CommandRe
     return subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
 
-def _host_upgrade_blocked(launcher: Path, command: str, processes: list[dict[str, Any]]) -> HostUpgradePending:
+def _host_upgrade_blocked(command: str, processes: list[dict[str, Any]]) -> HostUpgradePending:
     blockers = ", ".join(f"PID {proc['pid']} {proc['command']}" for proc in processes)
-    detail = f"blocking processes: {blockers}" if blockers else f"{launcher.name} is locked (WinError 32)"
-    return HostUpgradePending(f"host upgrade pending ({detail}). Once no {launcher.name} processes are running "
-                              f"from this install, rerun the publish command or run:\n{command}")
+    detail = f"blocking processes: {blockers}" if blockers else "Windows reported a sharing violation (WinError 32)"
+    return HostUpgradePending(f"host upgrade pending ({detail}). After closing blockers from this installation, "
+                              f"rerun the publish command or run:\n{command}")
 
 
 @dataclass
@@ -1804,15 +1804,15 @@ class ReleaseFlow:
                 raise HostUpgradePending(f"host upgrade pending (lease-active asks). After they finish, rerun "
                                          f"the publish command to check leases again, or run:\n{command}")
             if windows and (processes := update.blocking_processes(cli)):
-                raise _host_upgrade_blocked(cli, command, processes)
+                raise _host_upgrade_blocked(command, processes)
             try:
                 result = self.run(pip, cwd=python.parent, timeout=300)
             except OSError as exc:
                 if getattr(exc, "winerror", None) != 32:
                     raise
-                raise _host_upgrade_blocked(cli, command, update.blocking_processes(cli)) from None
+                raise _host_upgrade_blocked(command, update.blocking_processes(cli)) from None
             if result.returncode and any(b"WinError 32" in output for output in (result.stderr, result.stdout) if output):
-                raise _host_upgrade_blocked(cli, command, update.blocking_processes(cli))
+                raise _host_upgrade_blocked(command, update.blocking_processes(cli))
             self.checked(result)
             actual = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
             if actual != expected:
