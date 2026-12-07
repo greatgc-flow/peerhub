@@ -1,0 +1,1 @@
+- Record agy 1.5.25 instruction-loading evidence (sentinel echo, unverified) and use version-matched evidence in `diag --instructions`.
