@@ -228,15 +228,22 @@ def run_session(args: argparse.Namespace) -> int:
 
 
 def _session_public_row(row: sqlite3.Row, *, now: float) -> dict[str, Any]:
+    import os
+
+    from peerhub.core.peer_kinds import quota_config_root
+    from peerhub.extensions.adapters import SPECS
+    from peerhub.extensions.lead_sessions import agy_windows
     from peerhub.extensions.monitor_sessions import context_estimate_age, public_telemetry
 
     binding: dict[str, Any] = {"profile": None, "model": None, "effort": None, "writable": None}
+    stored_binding: dict[str, Any] = {}
     binding_json = row["binding_json"] if "binding_json" in row.keys() else None
     if isinstance(binding_json, str):
         try:
             parsed = json.loads(binding_json)
             if isinstance(parsed, dict):
                 parsed = cast("dict[str, Any]", parsed)
+                stored_binding = parsed
                 for key in binding:
                     value = parsed.get(key)
                     if value is None or isinstance(value, (str, bool)):
@@ -250,9 +257,14 @@ def _session_public_row(row: sqlite3.Row, *, now: float) -> dict[str, Any]:
     latest: dict[str, Any] | None = None
     raw_telemetry = row["telemetry_detail"] if "telemetry_detail" in row.keys() else None
     if isinstance(raw_telemetry, str):
+        provider = str(row["runtime_kind"])
+        spec = SPECS.get(provider)
+        ag_root = quota_config_root("ag", os.environ)
+        catalog = agy_windows(ag_root) if spec is not None and spec.reports_last_call_context and ag_root is not None else None
         latest = {"schema_version": 3, **public_telemetry(
             raw_telemetry, handle=str(row["session_handle"]),
-            generation=int(row["session_generation"]), provider=str(row["runtime_kind"]))}
+            generation=int(row["session_generation"]), provider=provider,
+            binding=stored_binding or None, catalog=catalog)}
     context: dict[str, Any] = latest["context"] if latest is not None else {}
     state = str(row["state"])
     resumable = bool(row["resumable"]) and state not in _NON_RESUMABLE_STATES
@@ -267,7 +279,8 @@ def _session_public_row(row: sqlite3.Row, *, now: float) -> dict[str, Any]:
         "configured_binding": binding,
         "ctx_est_pct": context.get("percent"),
         "ctx_est_tokens": context.get("occupancy_tokens"),
-        "ctx_age_seconds": context_estimate_age(context.get("observed_at"), now),
+        "ctx_age_seconds": (context_estimate_age(context.get("observed_at"), now)
+                            if context.get("occupancy_tokens") is not None else None),
     }
     if calls is not None:
         result["call_counts"] = calls
