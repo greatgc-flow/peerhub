@@ -132,7 +132,8 @@ def test_a_refusal_before_any_work_settles_as_not_executed_with_its_reason(tmp_p
 ], ids=["capacity_after_tool", "unsupported_after_tool", "rate_limit_after_tool"])
 def test_a_refusal_text_after_a_tool_step_stays_uncertain(tmp_path, kind, stdout):
     result, detail = _cycle(tmp_path, _cli(tmp_path / "p", kind, stdout))
-    assert result.status == "uncertain" and "reason" not in detail
+    assert (result.status, result.certainty, detail["reason"]) == ("uncertain", "STARTED", "worker_exit_error")
+    assert detail["worker_exit"]["exit_code"] == 1
 
 
 # ---- transport breaks and content stops ---------------------------------------------------------------------------
@@ -278,7 +279,9 @@ def test_an_ag_stream_that_never_opened_a_conversation_and_exits_on_a_quota_is_n
 ])
 def test_an_ag_limit_on_stderr_stays_uncertain_without_proof_of_no_work(tmp_path, name, stdout, stderr, exit_code, stream):
     result, detail = _cycle(tmp_path, Kit(tmp_path).replay(stdout, exit_code=exit_code, stderr=stderr, stream=stream, writable=False))
-    assert result.status == "uncertain" and detail.get("reason") is None
+    assert (result.status, result.certainty) == ("uncertain", "STARTED")
+    assert detail.get("reason") == (None if stream else "worker_exit_error")
+    assert detail["worker_exit"]["exit_code"] == exit_code
 
 
 # ---- the shared classifier ----------------------------------------------------------------------------------------

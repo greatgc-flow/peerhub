@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
-from peerhub._model_config import (ASK_ADMISSION_SECONDS, UNSET, WRITABLE_EFFORT_TOTAL_SECONDS, batch_timeout_scope, decode_batch_timeouts,
+from peerhub._model_config import (ASK_ADMISSION_SECONDS, ASK_USAGE_PHASES, UNSET, WRITABLE_EFFORT_TOTAL_SECONDS, batch_timeout_scope, decode_batch_timeouts,
                                    format_timeout_event, format_timeout_policy, packaged_total_seconds, positive_seconds)
 from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
 from peerhub.cli.ask_capture_hint import incomplete_hint
@@ -68,8 +68,6 @@ def register_ask_parser(subparsers: Subparsers) -> None:
                             help="add an existing workspace directory (repeatable; cc/ag or cx with --writable)")
     ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                             help="Task class recorded with the ask, so profile stats compare like with like")
-    from peerhub.extensions.ask_budgets import ASK_USAGE_PHASES
-
     ask_parser.add_argument("--usage-phase", choices=ASK_USAGE_PHASES,
                             help="Attribute usage to a readiness or work attempt in ask JSON")
     ask_parser.add_argument("--expect-paths", "--expect-glob", action="append", default=[], metavar="GLOB",

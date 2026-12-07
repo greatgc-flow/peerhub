@@ -6,12 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, cast
 
+from peerhub._model_config import ASK_USAGE_PHASES
 from peerhub.core.models import iso_timestamp
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES
 from peerhub.extensions.session_receipts import cumulative_meter_regressed, json_object, valid_observed_at
 
-
-ASK_USAGE_PHASES = ("readiness", "work")
 
 ASK_METRIC_DDL = (
     """CREATE TABLE IF NOT EXISTS bridge_ask_outcomes (
