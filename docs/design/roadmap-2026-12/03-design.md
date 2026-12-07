@@ -557,7 +557,8 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tests/communication/package/test_release_flow_characterization.py` | D4, then D10 |
 | `tools/release_flow.py`, `tests/communication/package/test_release_flow.py` | D10 |
 | `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
-| `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b |
+| `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b (merged in PR #721) |
+| `peerhub/extensions/adapters/ag.py`, `AGENTS.md`, `peerhub/config_data/model-defaults.toml`, `docs/model-profiles/`, `tests/communication/package/test_tool_routing.py` | D12 |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
 | `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_leads_view.py`, `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
 | `changelog.d/<package>.md` | Each package owns its own fragment. |
@@ -660,13 +661,30 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 - `::test_ag_method_follows_evidence_for_installed_version`. Given evidence for 1.5.25 with 1.5.25 installed, the method comes from the evidence. With 1.5.26 installed, the row falls back to `documented discovery`: `unverified` when the scan ran, `unknown` when it could not.
 - `::test_evidence_stores_no_global_file_text`. For the global path, the evidence file holds only the match boolean and the redacted path.
 
-### D9b ag tool cells (#686, owner gate)
+### D9b ag tool cells (#686, closed out for G)
 
-**Lane** · P2 · XS · two G starts, one per ag grant · CI only.
+**Lane** · P2 · XS · two G starts, one per ag grant · merged in PR #721.
 
-**Decision.** Rerun the `scratch` cell, which has no observation, and the `gh_executable` cell with `GH_CONFIG_DIR` set to an empty directory inside the workspace. Validate with `tools/tool_probe_evidence.py`, and update `ag-plan.json` and `ag-writable.json`. Then record the routing re-evaluation for B27, B30 and B03a under this heading.
+**Result (2026-12-07, agy 1.5.25, peerhub 0.31.0, `tools/tool_probe_evidence.py`).**
 
-**Test.** The existing `tests/tools/test_tool_probe_evidence.py` validator nodes pass on the updated files. The 3P cells wait for 3P-7D.
+- `ag-writable`: **7/7 qualified**. `scratch` passed via `python -m pytest test_probe_scratch.py` (nonce read back, host saw the same file; agy allow list denies `python -c` and plain script runs; no allow rule changed). `gh_executable` returned rc 0 with `GH_CONFIG_DIR` set to an empty workspace folder.
+- `ag-plan` (read-only): **6/7**. `scratch` `child_failed` (`mkdtemp` raised `FileNotFoundError` errno 2, expected for a read-only grant); `gh` returned rc 0. Compare: cx-read-only and cx-writable scratch were denied; cc-writable scratch and `gh` were denied.
+- The 3P cells remain open, waiting for `3P-7D` (resets 10 Dec 09:23 KST).
+
+**Routing re-evaluation.** B27 (#698), B30 (#697), B03a (#700) and B06a (#701) already merged with X authors, so none is re-routed.
+
+**What qualification unlocks.**
+
+- **(a) Deferred B06a ag wording (D12).** Unlocks `peerhub/extensions/adapters/ag.py:43` (`AgSpec.brief_tools`), `AGENTS.md:33`, and the 7 ag cards in `peerhub/config_data/model-defaults.toml`, which B06a gated on both ag observations. **Gate decision (recommended):** the `ag-plan` scratch failure does **not** block that gate, because a read-only grant must not write and the cx read-only cell is also unqualified on scratch. The ag plan brief must then state that scratch is unavailable.
+- **(b) Qualified G writer seats.** `ag.effort` (writable) is qualified for Phase D packages inside `-w`.
+
+### D12 deferred B06a ag wording (#676 / #701 follow-up)
+
+**Lane** · P2 · XS · `ag.effort` (G) writer, 2 starts · V runs `render_model_profiles --check` · CI only.
+
+**Decision.** Apply the static ag replacements specified under [B06 tool-routing](#b06-tool-routing): `AgSpec.brief_tools` at `peerhub/extensions/adapters/ag.py:43`, `AGENTS.md:33`, and the 7 ag cards in `peerhub/config_data/model-defaults.toml`, with the ag plan brief noting that scratch is unavailable. Regenerate `docs/model-profiles/`.
+
+**Tests.** Update `tests/communication/package/test_tool_routing.py` to expect the qualified ag literal and cards (`test_ag_card_has_no_toolless_override`, `test_ag_brief_literal`, `test_ag_brief_reads_no_files`), and verify `python -m tools.render_model_profiles --check`.
 
 ### D10 release follow-ups (#620 items 1 and 5, #629 item 3, from M1)
 

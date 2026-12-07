@@ -709,7 +709,7 @@ Intake of every open item after v0.31.0 at `93cc9113`: 35 PeerHub issues (r5 add
 - **E6 speculative.** A hypothesis without a reproduction.
 - **Below the funding line.** An admissible item can also be excluded by its [score](02-analysis.md#phase-d-scoring).
 
-**47 items** · 12 I · 3 G · 22 C · 10 P. Registry citations use row IDs in `docs/requirements.md`. Every cited node exists in the tree (all 37 nodes in the cited rows were checked statically). All of them ran green in the v0.31.0 release-candidate CI on `dda02e70`, and `93cc9113` differs from that commit only in NOW.md.
+**47 items** · 12 I · 2 G · 22 C · 11 P. Registry citations use row IDs in `docs/requirements.md`. Every cited node exists in the tree (all 37 nodes in the cited rows were checked statically). All of them ran green in the v0.31.0 release-candidate CI on `dda02e70`, and `93cc9113` differs from that commit only in NOW.md.
 
 | ID | Repo | Capability | Requirement | Status | Disp. | Reason and evidence |
 |---|---|---|---|---|---|---|
@@ -728,8 +728,8 @@ Intake of every open item after v0.31.0 at `93cc9113`: 35 PeerHub issues (r5 add
 | #620 item 5 | PH | Release, CI | `expected_before=None` is pinned as main-push-only. | missing | I · D10, from M1 | `tools/release_ci.py:643-662` skips the push-record check when it is None. |
 | #629 items 1–2 | PH | Release, CI | Both unbound routes refuse. | implemented | — | B13 #702, #715: `test_release_provenance_routes.py:107`, `:114` (`candidate_topology_required`). |
 | #629 item 3 | PH | Release, CI | R-release-candidate-report-provenance pins the route tests; nits closed. | partial | I · D10, from M1 | The registry row lists only `test_release_publish.py` nodes. `test_reuse_second_suite` (`:123`) closes nit 2. Nit 3 is checked: `verify_required_cases` is defined at `tools/ci_platform.py:748` and live at `:785`, `:835` and `:1095`. |
-| #676 | PH | Tool parity | Owner row 102: every peer reads, runs read/test commands and edits when writable. | partial | I · umbrella | Stays open until D3 (cx) and #686 (ag) have evidence. Delivered so far: B01a #685, B02 #693, B03a #700, B06a #701 and the #691 evidence. |
-| #686 | PH | Tool parity | The ag G-grant cells are complete: scratch was not observed, and gh was denied (config outside the workspace). | partial | G · D9b | Recorded in #691 on agy 1.5.25 with 5 of 7 operations passing. E4 has lifted for G; live cost needs owner approval. The 3P cells wait for 3P-7D (reset 10 Dec 09:23 KST). |
+| #676 | PH | Tool parity | Owner row 102: every peer reads, runs read/test commands and edits when writable. | partial | I · umbrella (D3, D12) | Stays open until D3 (cx scratch), D12 (deferred B06a ag wording) and the #686 3P cells (waiting for 3P-7D) have evidence. Delivered so far: B01a #685, B02 #693, B03a #700, B06a #701 (cx), #691 and D9b PR #721 (ag G grants). |
+| #686 | PH | Tool parity | The ag G-grant cells are complete (PR #721); the 3P cells remain open. | partial | P · E4 (G done via D9b) | On agy 1.5.25 (peerhub 0.31.0): ag writable 7/7 qualified (scratch passed via `python -m pytest test_probe_scratch.py`, `gh` rc 0 with workspace `GH_CONFIG_DIR`); ag plan 6/7 (scratch `child_failed` errno 2, expected for read-only; `gh` rc 0). Only the 3P cells remain open, waiting for 3P-7D (reset 10 Dec 09:23 KST). |
 | #681 | PH | Ask, sessions | TB-followup-queue (new): stage a follow-up on a busy stream. | missing | G · B33 | Reduced scope is designed in [03-design](03-design.md#681-follow-up-queue-owner-gate). The build scores 0.86. |
 | #571 | PH | CI | PR/main wall clock ≤ 900 s. | partial | G · B16 | The trigger has fired: 1,023 s on run 47669544909, plus PR overruns of 1,253, 1,189 and 966 s in the 6 Dec sample. |
 | #671 | PH | cc adapter | Writable cc lanes report or provide allow rules. | implemented | C · E1 | B02 #693, `tests/communication/adapters/test_cc_rules.py`; #694 is the follow-up. |

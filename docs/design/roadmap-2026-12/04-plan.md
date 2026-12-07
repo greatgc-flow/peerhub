@@ -124,3 +124,16 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 | 5 Cost rows | C/F lists five incurred cc.fable rounds (1–3, 5, 6). The 12:05 RAM sample (4.4 GB) is added. |
 | 6 Leveling | For 2.5 < m < 3.25, D10 W yields to the first probe inside its float, so the probe is not cut off and the finish stays at max(K + 7.0, M1 + 3.75). |
 | Trivial | The mockup is labeled rich style, hit reads 47/52 against 52 asks, and the slipped PERT row uses the D9a-path pessimistic (10.25 h) and names the 12.75 h D1 → D10 path. |
+
+## Decision log · round 23
+
+This is the r8 update on 7 December 2026 after PR #721 (#686 / D9b).
+
+- **D9b closed out (2 G starts incurred).** On agy 1.5.25 (peerhub 0.31.0), `ag-writable` passed 7/7 (`scratch` via `python -m pytest test_probe_scratch.py`, `gh_executable` rc 0 with workspace `GH_CONFIG_DIR`) and `ag-plan` passed 6/7 (`scratch` `child_failed` errno 2, expected for read-only; `gh` rc 0). The 3P cells remain parked under E4 waiting for `3P-7D` (reset 10 Dec 09:23 KST).
+- **Routing re-evaluation.** B27 (#698), B30 (#697), B03a (#700) and B06a (#701) already merged with X authors, so none is re-routed. For Phase D, D1–D11 stay on X: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11/D9a to G would contend with G's critical-path probe/review chain while X-7D (41%) needs only 16% of headroom.
+- **D12 funded (new package).** Qualification unlocks the deferred B06a `ag.py:43` literal, `AGENTS.md:33`, and 7 ag cards as **D12** on `ag.effort` (G, 2 starts, 1/2/4 h, score 24.0), with V running `render_model_profiles --check`. Plan-grant scratch failure does not block the B06a gate; the ag plan brief must state scratch is unavailable.
+- **Updated totals.** 13 funded packages (D0–D5, D7, D8, D9a, D10–D12): 28.0 likely service hours (3.50 lane-days; PERT 31.3 h = 3.91 lane-days), 18 X starts + 7 G starts (plus 2 incurred D9b G starts), plan score **24/30 (80)** (`Owner gates` 5/5).
+
+| Open owner question | Default (recommended) | Alternative |
+|---|---|---|
+| Confirm `ag-plan` scratch `child_failed` (errno 2) does not block B06a's ag-wording gate, authorizing D12 with `scratch unavailable` in the plan brief, and park #686 3P cells under E4? | Authorize D12 and park 3P cells under E4. | Hold D12 until `ag-plan` scratch is re-tested or waived separately. |
