@@ -92,6 +92,7 @@ allow rule is denied and the review reports NOT RUN. For a project, add
       "Bash(git ls-tree:*)",
       "Bash(gh pr diff:*)",
       "Bash(gh pr checks:*)",
+      "Bash(gh --version)",
       "PowerShell(python -m pytest:*)",
       "PowerShell(python -m pyright:*)",
       "PowerShell(git status:*)",
@@ -100,7 +101,8 @@ allow rule is denied and the review reports NOT RUN. For a project, add
       "PowerShell(git show:*)",
       "PowerShell(gh issue view:*)",
       "PowerShell(gh pr view:*)",
-      "PowerShell(gh run view:*)"
+      "PowerShell(gh run view:*)",
+      "PowerShell(gh --version)"
     ]
   }
 }
