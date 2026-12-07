@@ -119,6 +119,136 @@ def test_unsharded_local(candidate, monkeypatch, capsys):
     assert "candidate_topology_required" in capsys.readouterr().err
 
 
+@pytest.fixture
+def unsharded_reports(candidate):
+    root, _, _ = candidate
+    reports = _write_matrix_reports(root / "reports", head=HEAD, run_id=RUN, attempts={
+        "candidate-merge (windows-latest, 3.14)": 3,
+        "candidate-merge (windows-latest, 3.15)": 1,
+    })
+    return root, reports
+
+
+def _verify_local(root, *, run_head=HEAD, retained=True, omit_report=False, corrupt_archive=False):
+    repo = "owner/repo"
+    actions = f"repos/{repo}/actions"
+    run = f"{actions}/runs/{RUN}"
+    workflow = ".github/workflows/ci.yml"
+    first_job = "full-matrix (windows-latest, 3.14)"
+    second_job = "full-matrix (windows-latest, 3.15)"
+    job = {"run_id": RUN, "head_sha": HEAD, "status": "completed", "conclusion": "success"}
+    responses = {
+        run: {"id": RUN, "head_sha": run_head, "run_attempt": 3, "repository": {"full_name": repo},
+              "path": workflow, "status": "completed"},
+        f"{run}/attempts/3/jobs": [{"jobs": [dict(job, name=first_job, run_attempt=3)]},
+                                   {"jobs": [dict(job, name=second_job, run_attempt=3, conclusion="skipped")]}],
+        f"{run}/attempts/2/jobs": [{"jobs": [dict(job, name=first_job, run_attempt=2, conclusion="failure")]}],
+        f"{run}/attempts/1/jobs": [{"jobs": [dict(job, name=second_job, run_attempt=1)] if retained else []}],
+    }
+    artifacts = []
+    archives = {}
+    paths = release_ci.matrix_junit_paths(root / "reports")
+    for artifact_id, path in enumerate(paths[:1] if omit_report else paths, start=1):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr(path.name, path.read_bytes())
+        raw = buffer.getvalue()
+        artifacts.append({"id": artifact_id, "name": f"junit-legacy-{path.stem}", "expired": False,
+                          "digest": f"sha256:{release_flow.sha256(raw)}"})
+        archives[f"{actions}/artifacts/{artifact_id}/zip"] = raw + b"changed" if corrupt_archive else raw
+    responses[f"{run}/artifacts"] = [{"artifacts": artifacts}]
+    calls = []
+    git = {
+        ("rev-parse", "--verify", "HEAD^{commit}"): HEAD.encode(),
+        ("remote", "get-url", "origin"): f"https://github.com/{repo}.git".encode(),
+        release_ci.git_show_args(HEAD, release_flow.VERSION_FILE): (root / release_flow.VERSION_FILE).read_bytes(),
+        release_ci.git_show_args(HEAD, release_ci.REQUIRED_CASES_REL): (root / release_ci.REQUIRED_CASES_REL).read_bytes(),
+        release_ci.git_show_args(HEAD, workflow): (
+            b"jobs:\n  full-matrix:\n    steps:\n      - with:\n"
+            b"          name: junit-legacy-g2-rc-matrix-${{ matrix.os }}-py${{ matrix.python-version }}\n"
+        ),
+    }
+
+    def runner(cmd, *, cwd, timeout=None):
+        assert cwd == root
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 0, git[tuple(cmd[1:])])
+        assert cmd[:4] == ["gh", "api", "--hostname", "github.com"]
+        endpoint = cmd[6] if cmd[4:6] == ["--paginate", "--slurp"] else cmd[4]
+        calls.append(endpoint.removeprefix(actions + "/"))
+        raw = archives[endpoint] if endpoint in archives else json.dumps(responses[endpoint]).encode()
+        return subprocess.CompletedProcess(cmd, 0, raw)
+
+    rc = release_flow.main(["verify-local", "--version", VERSION, "--ci-run-id", str(RUN)], root=root, runner=runner)
+    return rc, calls
+
+
+@pytest.mark.parametrize("defect", ["valid", "wrong-run-sha", "missing-job"])
+def test_verify_local_cli_builds_topology_from_actions_before_reading_reports(unsharded_reports, capsys, defect):
+    root, digests = unsharded_reports
+    (root / release_ci.SHARD_PLAN_REL).unlink()
+    rc, calls = _verify_local(root, run_head=TESTED if defect == "wrong-run-sha" else HEAD,
+                              retained=defect != "missing-job")
+    output = capsys.readouterr()
+    run = f"runs/{RUN}"
+    assert calls[0] == run
+    if defect == "wrong-run-sha":
+        assert rc == 1 and "differs from HEAD" in output.err
+        assert calls == [run]
+        return
+    assert calls[1:4] == [f"{run}/attempts/{attempt}/jobs" for attempt in (3, 2, 1)]
+    if defect == "missing-job":
+        assert rc == 1 and "missing effective jobs" in output.err
+        assert len(calls) == 4
+        return
+    assert rc == 0 and output.err == ""
+    assert calls[4:] == [f"{run}/artifacts", "artifacts/1/zip", "artifacts/2/zip"]
+    assert json.loads(output.out) == {"head": HEAD, "ci_run_id": RUN, "report_sha256": digests}
+    assert not (root / ".peerhub").exists()
+
+
+@pytest.mark.parametrize(("defect", "error"), [
+    ("valid", ""), ("commit", "shard.commit"), ("attempt", "shard.attempt"),
+    ("missing-cell", "missing unsharded report artifacts"), ("digest", "digest mismatch"),
+    ("missing-case", "required_case_missing"),
+])
+def test_explicit_local_unsharded_checks_every_report(unsharded_reports, capsys, defect, error):
+    root, _ = unsharded_reports
+    if defect in ("commit", "attempt"):
+        target = release_ci.matrix_junit_paths(root / "reports")[-1]
+        suite = ET.parse(target).getroot()
+        second = ET.fromstring(ET.tostring(suite))
+        prop = second.find(f"properties/property[@name='shard.{defect}']")
+        assert prop is not None
+        prop.set("value", TESTED if defect == "commit" else "3")
+        document = ET.Element("testsuites")
+        document.extend([suite, second])
+        ET.ElementTree(document).write(target, encoding="utf-8")
+    elif defect == "missing-case":
+        _write_matrix_reports(root / "reports", head=HEAD, run_id=RUN, attempts={
+            "candidate-merge (windows-latest, 3.14)": 3,
+            "candidate-merge (windows-latest, 3.15)": 1,
+        }, omit_case="xfail")
+    rc, _ = _verify_local(root, omit_report=defect == "missing-cell", corrupt_archive=defect == "digest")
+    stderr = capsys.readouterr().err
+    if error:
+        assert rc == 1 and error in stderr
+    else:
+        assert rc == 0 and stderr == ""
+
+
+def test_publish_rejects_local_unsharded_evidence(unsharded_reports, monkeypatch, capsys):
+    root, reports = unsharded_reports
+    assert _verify_local(root)[0] == 0
+    assert not (root / ".peerhub").exists()
+    attempts = {"full-matrix (windows-latest, 3.14)": 3, "full-matrix (windows-latest, 3.15)": 1}
+    assert _direct(monkeypatch, root, root / release_ci.REQUIRED_CASES_REL, attempts, reports,
+                   topology=("--candidate-root", str(root))) == 1
+    assert "missing effective candidate merge" in capsys.readouterr().err
+    assert _local(monkeypatch, root, attempts) == (1, 0)
+    assert "missing effective candidate merge" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("route", ["direct", "local"])
 def test_reuse_second_suite(candidate, monkeypatch, capsys, route):
     root, manifest, attempts = candidate

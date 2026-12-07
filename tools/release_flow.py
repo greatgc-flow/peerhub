@@ -436,16 +436,19 @@ class ReleaseFlow:
         if not release_receipt.is_commit_sha(self.head):
             raise FlowError(f"expected a full HEAD SHA, got {self.head!r}")
         self.check_checkout()
+        self.repo = self.origin_repo()
+        files = self.cut_files_at(self.head)
+        if preparation_files(files, self.version, datetime.now(timezone.utc).date().isoformat()):
+            raise UnpreparedCut(f"v{self.version} needs a release preparation PR")
+        self._sharded = (self.root / release_ci.SHARD_PLAN_REL).is_file()
+
+    def origin_repo(self) -> str:
         remote = self.git("remote", "get-url", "origin")
         match = re.fullmatch(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
                              r"([\w.-]+/[\w.-]+?)(?:\.git)?/?", remote)
         if not match:
             raise FlowError("origin must point to a GitHub repository")
-        self.repo = match[1]
-        files = self.cut_files_at(self.head)
-        if preparation_files(files, self.version, datetime.now(timezone.utc).date().isoformat()):
-            raise UnpreparedCut(f"v{self.version} needs a release preparation PR")
-        self._sharded = (self.root / release_ci.SHARD_PLAN_REL).is_file()
+        return match[1]
 
     def cut_files_at(self, commit: str) -> dict[str, str]:
         names = self.git("ls-tree", "--name-only", "-z", "--end-of-options", f"{commit}^{{commit}}", "--", f"{FRAGMENT_DIR}/").split("\0")
@@ -1281,6 +1284,78 @@ class ReleaseFlow:
             if directory.resolve() == directory:
                 rmtree(directory)
 
+    def local_report_attempts(self, run_id: int, required: set[str]) -> dict[str, int]:
+        run = self.workflow_run(run_id)
+        if run["head_sha"] != self.head:
+            raise FlowError(f"CI run {run_id} head SHA {run['head_sha']} differs from HEAD {self.head}")
+        if (run["id"] != run_id or run["repository"]["full_name"].casefold() != self.repo.casefold()
+                or run["path"].partition("@")[0] != f".github/workflows/{WORKFLOW}" or run["status"] != "completed"):
+            raise FlowError(f"CI run {run_id} must be a completed {self.repo} {WORKFLOW} run")
+        latest: dict[str, int] = {}
+        for attempt in range(positive_id(run["run_attempt"], "CI attempt"), 0, -1):
+            pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
+            seen: set[str] = set()
+            for page in pages:
+                for job in page["jobs"]:
+                    name = job["name"]
+                    if name not in required or name in latest:
+                        continue
+                    if name in seen or job["run_id"] != run_id or job["head_sha"] != self.head:
+                        raise FlowError(f"ambiguous result for CI job {name!r} in run {run_id} attempt {attempt}")
+                    seen.add(name)
+                    recorded = positive_id(job.get("run_attempt", attempt), "CI job attempt")
+                    if recorded > attempt or job["status"] != "completed":
+                        raise FlowError(f"invalid result for CI job {name!r} in run {run_id} attempt {attempt}")
+                    if recorded < attempt or job["conclusion"] == "skipped":
+                        continue
+                    if job["conclusion"] != "success":
+                        raise FlowError(f"CI job {name!r} did not succeed in run {run_id} attempt {attempt}")
+                    latest[name] = attempt
+            if latest.keys() == required:
+                return latest
+        raise FlowError(f"CI run {run_id} is missing effective jobs: {', '.join(sorted(required - latest.keys()))}")
+
+    def verify_local(self, run_id: int) -> dict[str, str]:
+        self.head = self.git("rev-parse", "--verify", "HEAD^{commit}")
+        if not release_receipt.is_commit_sha(self.head):
+            raise FlowError(f"expected a full HEAD SHA, got {self.head!r}")
+        self.repo = self.origin_repo()
+        if parse_source_version(self.git(*release_ci.git_show_args(self.head, VERSION_FILE))) != self.version:
+            raise FlowError(f"checkout HEAD does not have version {self.version}")
+        manifest = self.checked(self.run(
+            ["git", *release_ci.git_show_args(self.head, release_ci.REQUIRED_CASES_REL)], cwd=self.root,
+        ))
+        workflow = self.git(*release_ci.git_show_args(self.head, f".github/workflows/{WORKFLOW}"))
+        cells = release_ci.UNSHARDED_REPORT_JOBS
+        names = release_ci.unsharded_report_artifact_names(workflow)
+        attempts = self.local_report_attempts(run_id, set(cells.values()))
+        pages = self.api(f"actions/runs/{run_id}/artifacts", "--paginate", "--slurp")
+        artifacts = release_ci.report_artifacts([row for page in pages for row in page["artifacts"]], names)
+        if artifacts is None:
+            raise FlowError(f"CI run {run_id} is missing unsharded report artifacts")
+        ids, archive_digests = artifacts
+        with TemporaryDirectory(prefix="peerhub-verify-local-") as work:
+            directory = Path(work)
+            required_cases = directory / Path(release_ci.REQUIRED_CASES_REL).name
+            required_cases.write_bytes(manifest)
+            paths = [directory / name for name in names]
+            for path in paths:
+                artifact_id = ids[path.name]
+                raw = self.api_bytes(f"actions/artifacts/{artifact_id}/zip")
+                if sha256(raw) != archive_digests[path.name]:
+                    raise FlowError(f"unsharded artifact {artifact_id} digest mismatch")
+                with ZipFile(io.BytesIO(raw)) as archive:
+                    if archive.namelist() != [path.name]:
+                        raise FlowError(f"unexpected contents of unsharded artifact {artifact_id}")
+                    path.write_bytes(archive.read(path.name))
+            digests = release_ci.verify_candidate_reports(
+                paths, tested=self.head, run_id=run_id, job_attempts=attempts,
+                required_cases=required_cases, merge_cells=cells,
+            )
+        if self.git("rev-parse", "--verify", "HEAD^{commit}") != self.head:
+            raise FlowError(f"checkout HEAD changed from {self.head} during verification")
+        return digests
+
     def verify_tree_reports(self, state: State) -> dict[str, str]:
         topology = self.candidate_topology()
         source = state.tree_source
@@ -1796,7 +1871,7 @@ class ReleaseFlow:
         self.publish(state, authorized=authorized)
 
 
-def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = ROOT,
+def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | None = None,
          sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1807,6 +1882,8 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
     command.add_argument("--abandon-stale", action="store_true", help="archive stale files and remove their verified draft")
     command.add_argument("--pr", type=int, help="select the PR when merge lookup is ambiguous")
     command.add_argument("--ci-run-id", type=int, help="select an exact-HEAD recovery CI run")
+    verify_local = commands.add_parser("verify-local", parents=[common], help="diagnose unsharded CI report provenance")
+    verify_local.add_argument("--ci-run-id", required=True, type=int)
     prepare = commands.add_parser("prepare", parents=[common])
     prepare.add_argument("--pr", type=int, help="release PR number (inferred for a merged head)")
     prepare.add_argument("--evidence", type=Path, help="head-bound profile promotion approval")
@@ -1820,8 +1897,15 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path = RO
         parser.error("--version must be X.Y.Z")
     if args.command == "run" and args.ci_run_id is not None and args.ci_run_id < 1:
         command.error("--ci-run-id must be positive")
-    flow = ReleaseFlow(args.version, root, runner, sleep, clock)
+    if args.command == "verify-local" and args.ci_run_id < 1:
+        verify_local.error("--ci-run-id must be positive")
     try:
+        checkout = root or (Path.cwd() if args.command == "verify-local" else ROOT)
+        flow = ReleaseFlow(args.version, checkout, runner, sleep, clock)
+        if args.command == "verify-local":
+            digests = flow.verify_local(args.ci_run_id)
+            print(json.dumps({"head": flow.head, "ci_run_id": args.ci_run_id, "report_sha256": digests}, indent=2))
+            return 0
         with flow.lock():
             if args.command == "freeze":
                 print(json.dumps(flow.freeze(), indent=2))
