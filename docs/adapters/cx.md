@@ -59,12 +59,12 @@ For a writable cx grant, the lead can set `PEERHUB_TEST_SCRATCH` before pytest
 starts. Use an existing, absolute directory outside the checkout that the grant
 can write, with inherited permissions and no symlinks or junctions in its path.
 PeerHub's fixtures create and clean up test directories there using the
-parent's ACL. Native pytest temporary directories may still fail on restricted
-Windows grants. The default pytest setup, including `--basetemp` alone, can
-create directories the restricted token cannot enter. On a restricted grant
-without usable scratch, run the other targeted tests and report `tmp_path`
-tests as NOT RUN for the moderator. Never add shims or temporary folders to the
-repository.
+parent's ACL. Tests that use `tmp_path` cannot run on a restricted grant
+without usable scratch when native pytest creates directories with an
+owner-only ACL. The restricted token cannot enter those directories, including
+with `--basetemp` alone (measured 2026-11-14 on Python 3.15). On such a grant,
+run the other targeted tests and report `tmp_path` tests as NOT RUN for the
+moderator. Never add shims or temporary folders to the repository.
 
 `git clone` fails in this sandbox (exit 128, Git `sh.exe`: `CreateFileMapping ... access denied`, also from a Python `subprocess`; observed with peerhub 0.30.1 on Windows 11 and Git for Windows, #547). The same command works outside the sandbox, including `--no-hardlinks` and `--shared`. A check that needs a fresh Git-backed clone, an installer drill or a hook therefore stays UNKNOWN in cx until it runs where the clone works.
 
