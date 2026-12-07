@@ -172,19 +172,8 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
                                          generation=int(row["session_generation"]), provider=provider,
                                          binding=binding, catalog=catalog)
             if spec is not None and spec.has_rollout_context:
-                root = _bound_codex_root(conn, str(row["peer_id"]), binding.get("codex_root_key"), cx_root)
-                evidence = codex_context(root, row["vendor_session_id"], binding.get("model")) if root is not None else {}
-                legacy_reason = telemetry["context"]["reason"]
-                telemetry["context"] = {
-                    "last_input_tokens": evidence.get("tokens"), "occupancy_tokens": None,
-                    "window_tokens": evidence.get("window"), "percent": evidence.get("percent"),
-                    "source": evidence.get("source"), "observed_at": evidence.get("at"),
-                    "window_reported_at": evidence.get("at") if evidence.get("window") is not None else None,
-                    "window_source": evidence.get("window_source"),
-                    "state": "MEASURED" if evidence.get("tokens") is not None else "UNKNOWN",
-                    "reason": evidence.get("reason", "unvalidated_context_source"
-                                           if legacy_reason == "unvalidated_context_source" else "missing_registration"),
-                }
+                telemetry["context"] = rollout_context(conn, str(row["peer_id"]), row["binding_json"],
+                                                       row["vendor_session_id"], cx_root, telemetry["context"]["reason"])
             rc, fc = row["reuse_count"], row["fresh_count"]
             exec_mode = ("reused" if rc and rc > 0 else "fresh" if fc and fc > 0 else None)
             sessions.append({"handle": str(row["session_handle"]), "stream_id": str(row["stream_id"]),
@@ -242,6 +231,24 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
         output["runtime"] = {"status": "ERROR" if "sessions" in errors else "OK",
                               "data": {"sessions": runtime_sessions}}
     return sessions, truncated
+
+
+def rollout_context(conn: sqlite3.Connection, peer: str, raw_binding: object, thread: object,
+                    default_root: str | None, receipt_reason: object) -> dict[str, Any]:
+    """Project context from the rollout bound to this retained session."""
+    binding = _safe_object(raw_binding)
+    root = _bound_codex_root(conn, peer, binding.get("codex_root_key"), default_root)
+    evidence = codex_context(root, thread, binding.get("model")) if root is not None else {}
+    return {
+        "last_input_tokens": evidence.get("tokens"), "occupancy_tokens": None,
+        "window_tokens": evidence.get("window"), "percent": evidence.get("percent"),
+        "source": evidence.get("source"), "observed_at": evidence.get("at"),
+        "window_reported_at": evidence.get("at") if evidence.get("window") is not None else None,
+        "window_source": evidence.get("window_source"),
+        "state": "MEASURED" if evidence.get("tokens") is not None else "UNKNOWN",
+        "reason": evidence.get("reason", "unvalidated_context_source"
+                               if receipt_reason == "unvalidated_context_source" else "missing_registration"),
+    }
 
 
 def _bound_codex_root(conn: sqlite3.Connection, peer: str, key: object, default: str | None) -> str | None:

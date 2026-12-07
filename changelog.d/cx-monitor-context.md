@@ -1,0 +1,1 @@
+- Show the reported Codex context window for registered leads and recent ask sessions. Use the finished ask's last-call input in monitor JSON and retain the reported usage for cache share.

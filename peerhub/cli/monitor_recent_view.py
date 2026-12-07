@@ -114,7 +114,8 @@ def _whole(value: object, high: float | None = None) -> int | None:
 
 def _recent_context(context: dict[str, Any]) -> bool:
     return (context.get("state") in {"ESTIMATED", "MEASURED"}
-            and (_whole(context.get("occupancy_tokens")) is not None or _whole(context.get("percent"), 100) is not None))
+            and (_whole(context.get("last_input_tokens", context.get("occupancy_tokens"))) is not None
+                 or _whole(context.get("percent"), 100) is not None))
 
 
 def _recent_facts(row: dict[str, Any]) -> dict[str, Any]:
@@ -126,14 +127,16 @@ def _recent_facts(row: dict[str, Any]) -> dict[str, Any]:
     usable = _recent_context(context)
     tokens = as_dict(row.get("tokens"))
     read, total = _whole(tokens.get("cache_read")), _whole(tokens.get("input"))
+    turn_input = _whole(tokens.get("turn_input", total))
     return {"mode": "R" if mode_raw in {"reused", "reuse", "resume"} else "F" if mode_raw == "fresh" else None,
             "uses": _whole(session.get("uses")), "generation": _whole(session.get("generation")),
-            "ctx_tokens": _whole(context.get("occupancy_tokens")) if usable else None,
+            "ctx_tokens": _whole(context.get("last_input_tokens", context.get("occupancy_tokens"))) if usable else None,
             "ctx_window": _whole(context.get("window_tokens")) if usable else None,
             "ctx_pct": _whole(context.get("percent"), 100) if usable else None, "ctx_estimate": bool(estimate),
             "input": total, "output": _whole(tokens.get("output")), "cache_read": read,
             "cache_write": _whole(tokens.get("cache_write")),
-            "cache_pct": (int(read / total * 100 + 0.5) if read is not None and total and read <= total else None)}
+            "cache_pct": (int(read / turn_input * 100 + 0.5)
+                          if read is not None and turn_input and read <= turn_input else None)}
 
 
 def _recent_text(row: dict[str, Any]) -> object:
