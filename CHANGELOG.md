@@ -8,6 +8,11 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-07
+
+- Add an opt-in web grant for read-only cx, cc and ag asks and batch tasks. Record it in asks and receipts.
+- Allow focused test, type-check, search and Git display commands in writable ag asks, subject to the user's deny rules.
+
 ## [0.32.1] - 2026-12-07
 
 - Document the tool limits for normal ag and cc asks, including read-only scratch restrictions and file-only writable ag asks (#726).

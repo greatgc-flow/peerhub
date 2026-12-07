@@ -1,2 +1,0 @@
-- Add an opt-in web grant for read-only cx, cc and ag asks and batch tasks. Record it in asks and receipts.
-- Allow focused test, type-check, search and Git display commands in writable ag asks, subject to the user's deny rules.
