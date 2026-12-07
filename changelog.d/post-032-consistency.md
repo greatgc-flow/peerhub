@@ -1,3 +1,0 @@
-- Ship agy instruction probe evidence in the wheel and show the fixture timestamp separately from current instruction candidates.
-- Keep the RAM status ahead of the rich monitor clock when SYSTEM is hidden, and explain LEADS and TOKENS measurements in monitor help.
-- Clarify normal cc permissions and writable cx test scratch, and centralize shared adapter troubleshooting.

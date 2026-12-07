@@ -8,6 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-07
+
+- Document the tool limits for normal ag and cc asks, including read-only scratch restrictions and file-only writable ag asks (#726).
+- Ship agy instruction probe evidence in the wheel and show the fixture timestamp separately from current instruction candidates.
+- Keep the RAM status ahead of the rich monitor clock when SYSTEM is hidden, and explain LEADS and TOKENS measurements in monitor help.
+- Clarify normal cc permissions and writable cx test scratch, and centralize shared adapter troubleshooting.
+
 ## [0.32.0] - 2026-12-07
 
 - Select candidate CI runs using the candidate checkout's protected topology and match G3 quota observations when the selected peer is given by alias (#716, #695).
