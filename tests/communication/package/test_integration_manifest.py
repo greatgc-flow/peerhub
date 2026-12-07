@@ -127,22 +127,34 @@ def test_raw_pin_rejects_line_endings_and_byte_edits(monkeypatch: pytest.MonkeyP
 def test_tracked_text_lf_guard(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     entries = (
         b"i/lf    w/crlf  attr/text=auto eol=lf\tworktree name.txt\0"
-        b"i/mixed w/lf    attr/text=auto eol=lf\tindex.txt\0"
+        b"i/mixed w/lf    attr/text=auto eol=lf\tindex name.txt\0"
         b"i/lf    w/lf    attr/text=auto eol=lf\tclean.txt\0"
         b"i/crlf  w/crlf  attr/-text            \tfrozen.csv\0"
         b"i/-text w/-text attr/text=auto eol=lf\tbinary.dat\0"
     )
 
-    def git(cmd: list[str]) -> bytes:
+    def git(cmd: list[str], *, timeout: int) -> bytes:
         assert cmd == ["git", "ls-files", "--eol", "-z"]
+        assert timeout > 0
         return entries
 
     monkeypatch.setattr(ci_check_tracked_text.subprocess, "check_output", git)
-    assert ci_check_tracked_text.main() == 1
+    assert ci_check_tracked_text.main([]) == 1
     assert capsys.readouterr().out.splitlines() == [
-        "Tracked text must use LF: worktree name.txt",
-        "Tracked text must use LF: index.txt",
+        "Tracked text must use LF (worktree): worktree name.txt",
+        "Tracked text must use LF (index): index name.txt",
+        "Fix worktree: python -m tools.ci_check_tracked_text --fix",
+        "Fix index: git --literal-pathspecs add --renormalize -- 'index name.txt'",
     ]
+
+
+def test_tracked_text_lf_guard_fails_closed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def git(cmd: list[str], *, timeout: int) -> bytes:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(ci_check_tracked_text.subprocess, "check_output", git)
+    assert ci_check_tracked_text.main([]) == 1
+    assert "Tracked text LF check failed" in capsys.readouterr().err
 
 
 def test_public_integration_manifest():

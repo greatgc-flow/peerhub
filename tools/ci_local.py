@@ -87,13 +87,15 @@ def pytest_check(name: str, *nodes: str) -> PrePRCheck:
 
 
 def pre_pr_checks(root: Path, paths: set[str], tests: list[str]) -> list[PrePRCheck]:
+    tracked_text = PrePRCheck("tracked-text-lf", ("-m", "tools.ci_check_tracked_text"))
     focused = [pytest_check("focused-tests", *tests)] if tests else []
     # #751 E: a hand-edited CHANGELOG.md instead of a changelog.d fragment failed only in CI.
     changelog = [pytest_check("changelog-fragments", "tests/communication/meta/test_changelog_tags.py")]
     if verification_suite(root, paths) == "docs":
-        return [PrePRCheck("prose-links", ("-m", "tools.check_doc_links")), *changelog, *focused]
+        return [tracked_text, PrePRCheck("prose-links", ("-m", "tools.check_doc_links")), *changelog, *focused]
 
     checks = [
+        tracked_text,
         pytest_check("recovery-registry", f"{RECOVERY}::test_registry_well_formedness",
                      f"{RECOVERY}::test_inventory_driven_ask_path_outcomes_cover_entire_registry",
                      f"{RECOVERY}::test_recovery_actions_parse_with_real_parser"),

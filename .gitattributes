@@ -1,5 +1,22 @@
 * text=auto eol=lf
 
+# Binary assets and archives keep their original bytes.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.whl binary
+*.gz binary
+*.exe binary
+*.dll binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary
+
 # The M1 seal and packaged schema copies bind exact bytes, including any
 # frozen CRLF CSVs. Preserve their Git blobs on every checkout.
 docs/m1_spec/** -text

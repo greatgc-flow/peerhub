@@ -81,7 +81,7 @@ def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None,
     return prompt
 
 
-def assemble_brief(role: str, task: str, tools: str | None) -> str:
+def assemble_brief(role: str, task: str, tools: str | None, *, writable: bool = False) -> str:
     """Assemble the caller's grant and task with the resolved adapter's tools line."""
     if tools is None:
         raise ValueError("this adapter does not support role-file briefs")
@@ -92,7 +92,9 @@ def assemble_brief(role: str, task: str, tools: str | None) -> str:
             raise ValueError("role and task files must contain nonempty text")
         if re.search(r"^\s*TOOLS:", text, re.IGNORECASE | re.MULTILINE):
             raise ValueError("role and task files must leave the TOOLS line to the adapter")
-    brief = f"{role}\n\nTOOLS: {tools}\n\n{task}"
+    writer_rule = ("Write LF line endings only. Include this rule in every writable subagent prompt.\n\n"
+                   if writable else "")
+    brief = f"{role}\n\nTOOLS: {tools}\n\n{writer_rule}{task}"
     if len(brief.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise ValueError(f"assembled brief exceeds {MAX_PROMPT_BYTES} bytes")
     return brief

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.adapters.cc import CcSpec
 from peerhub.extensions.adapters.common import assemble_brief, render_prompt
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.profiles import packaged_profile_layer
@@ -27,6 +28,16 @@ CX_TOOLS = (
     "Run python -m pyright only when granted. "
     "Use web tools when the ask grants them. Report any unavailable operation."
 )
+
+
+@pytest.mark.parametrize("spec", [CxSpec(), AgSpec(), CcSpec()])
+def test_writable_brief_requires_lf(spec: CxSpec | AgSpec | CcSpec) -> None:
+    rule = "Write LF line endings only. Include this rule in every writable subagent prompt."
+    tools = spec.brief_tools_for(writable=True)
+    brief = assemble_brief(ROLE, TASK, tools, writable=True)
+    assert brief.endswith(f"\n\n{rule}\n\n{TASK}")
+    assert render_prompt(SimpleNamespace(body=brief), [], tools=tools) == brief
+    assert rule not in assemble_brief(ROLE, TASK, spec.brief_tools_for(writable=False))
 
 
 @pytest.mark.parametrize(("writable", "mode", "commands"), [

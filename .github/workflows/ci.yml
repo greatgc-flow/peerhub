@@ -398,13 +398,17 @@ jobs:
             try {
               python -m tools.ci_check_tracked_text
               $paths = @(
+                'README.md',
                 'tests/golden/cli/help/peerhub.txt',
                 'ci/release-shard-plan.json',
                 'docs/m1_spec/07_AUDIT/final_audit.csv',
                 'peerhub/core/schemas/offset.schema.json'
               )
               python -c "from pathlib import Path; p = Path('tests/golden/cli/help/peerhub.txt'); p.write_bytes(p.read_bytes().replace(b'\n', b'\r\n'))"
-              python -c "import subprocess, sys; result = subprocess.run([sys.executable, '-m', 'tools.ci_check_tracked_text'], capture_output=True); assert result.returncode == 1 and b'tests/golden/cli/help/peerhub.txt' in result.stdout, result"
+              python -c "from pathlib import Path; p = Path('README.md'); p.write_bytes(p.read_bytes().replace(b'\n', b'\r\n'))"
+              python -c "import subprocess, sys; result = subprocess.run([sys.executable, '-m', 'tools.ci_check_tracked_text'], capture_output=True); assert result.returncode == 1 and all(path in result.stdout for path in (b'README.md', b'tests/golden/cli/help/peerhub.txt')), result"
+              python -m tools.ci_check_tracked_text --fix
+              python -m tools.ci_check_tracked_text
               Remove-Item -LiteralPath $paths
               git -c "core.autocrlf=$autocrlf" restore -- $paths
               python -m tools.ci_check_tracked_text

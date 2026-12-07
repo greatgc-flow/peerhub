@@ -25,7 +25,10 @@ supplies full deterministic coverage and Pyright evidence for release preparatio
 
 Git stores and checks out tracked text with LF through `.gitattributes`, including
 on Windows with `core.autocrlf` enabled. Run
-`python -m tools.ci_check_tracked_text` to check the index and checkout.
+`python -m tools.ci_check_tracked_text` to check the index and checkout. Use
+`python -m tools.ci_check_tracked_text --fix` to convert flagged checkout files
+to LF. For a flagged index entry, stage its normalized file with
+`git add --renormalize -- <path>`.
 
 - **Logical text.** Hash UTF-8 bytes after replacing CRLF with LF at pin
   generation and verification. The I00 CLI inventory and help pins use this
@@ -57,7 +60,8 @@ unstaged and untracked paths against the local base. For ordinary prose it check
 relative links. Check changed prose claims against source or recorded evidence
 and get one fresh reader.
 
-The normal route checks recovery and extension registrations, architecture and
+Both routes check tracked text for LF first. The normal route checks recovery
+and extension registrations, architecture and
 the provider-branch ratchet. It regenerates CLI help and explain snapshots, the
 command inventory, guidance and lessons references and model profile views.
 Monitor changes also refresh monitor snapshots, and spec changes refresh the
