@@ -53,7 +53,7 @@ _RG_QUOTED_BODY = rf"(\\*{_RG_QUOTED_CHAR})*"
 _RG_PAIRED_BACKSLASHES = r"(\\\\)*"
 _RG_ARG_TAIL = rf'({_RG_BARE_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}")*{_RG_BARE_BODY}\\*'
 _RG_SHORT_PREFIX = "(" + "|".join(
-    _RG_PREPROCESSOR_GLOB[:index] for index in range(1, len(_RG_PREPROCESSOR_GLOB))
+    _RG_PREPROCESSOR_GLOB[:index] for index in range(1, len("--pre-g"))
     if index != len(_RG_PREPROCESSOR)
 ) + ")"
 _RG_ARG = (
@@ -130,7 +130,10 @@ class AgSpec(common.ProviderSpec):
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
     catalog_args = ("models",)
     optional_profile_pools = frozenset({"3P-5H", "3P-7D"})
-    launch_env = {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"}  # R-cli-no-self-update (string in the agy binary beside its update check)
+    launch_env = {
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "1",  # R-cli-no-self-update
+        "RIPGREP_CONFIG_PATH": "",  # rg ignores an empty path, so config cannot add preprocessor flags.
+    }
     turn_args = ("--disable-slash-commands",)
     option_turn_args = {"sandbox_read_only": ("--sandbox",), "sandbox_writable": ("--sandbox",)}
     max_prompt_bytes = 30_000 if sys.platform == "win32" else 120_000  # prompt travels in argv: CreateProcess ~32k chars / MAX_ARG_STRLEN

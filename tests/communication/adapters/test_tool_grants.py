@@ -122,10 +122,17 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                     'rg "$(whoami)" f', 'rg "%COMSPEC%" f', 'rg "!V!" f', 'rg "a`" f', 'rg "a|b',
                     'rg "a" "|" b"', "rg '\"'|calc'\"'", "rg 'a|b' f", 'rg "a"|calc',
                     "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name",
+                    "rg --pre-g name", "rg --pre-gl name", "rg --pre-glo name", 'rg "--pre-gl" name',
                     "rg --pre-glob=*.txt name", 'rg "--pre=helper" name', 'rg --"pre" helper name',
                     'rg ""--pre-glob=*.txt name', 'rg "--pre"-glob=*.txt name',
                     r'rg \--pre=helper name', r'rg pattern\" --pre=helper \" file'):
         assert all(not pattern.fullmatch(command) for pattern in patterns)
+
+
+def test_ag_child_env_disables_ripgrep_config(monkeypatch):
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", "parent-rg-config")
+    target = CliRuntimeTarget("ag", WORKSPACE, command=["fake.exe"])
+    assert not target.env.get("RIPGREP_CONFIG_PATH")
 
 
 def test_batch_web_reaches_worker_argv(monkeypatch, capsys):
