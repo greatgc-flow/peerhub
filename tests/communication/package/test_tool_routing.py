@@ -13,9 +13,12 @@ from peerhub.extensions.adapters.profiles import packaged_profile_layer
 ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
 AG_TOOLS = (
-    "TOOLS: Use the file reader for workspace reads. When the brief authorizes them, "
+    "TOOLS: In plan mode, use the file reader for workspace reads. When the brief authorizes them, "
     "run git status --short and the named python -m pytest node only. "
-    "In plan mode, scratch and temp writes are unavailable; report them as unavailable."
+    "Read-only grants have no scratch or temp writes. "
+    "For writable asks, use file tools only; the lead runs tests. "
+    "Under the shipped allow list, scratch works only through an allowed pytest node. "
+    "gh is unavailable in normal asks."
 )
 CX_TOOLS = (
     "TOOLS: Read workspace files and run the read/test commands authorized for this ask. "
@@ -28,7 +31,6 @@ CX_TOOLS = (
 def test_ag_brief_literal():
     brief = assemble_brief(ROLE, TASK, AgSpec.brief_tools)
     assert brief.split("\n\n")[1] == AG_TOOLS
-    assert "plan mode" in brief and "scratch" in brief and "unavailable" in brief
 
 
 def test_ag_card_has_no_toolless_override():

@@ -1,0 +1,1 @@
+- Document the tool limits for normal ag and cc asks, including read-only scratch restrictions and file-only writable ag asks (#726).
