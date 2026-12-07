@@ -670,12 +670,14 @@ def find_candidate_run(
     repo: str,
     commit: str,
     *,
+    root: Path | None = None,
     plan: dict[str, Any] | Path | None = None,
     topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
 ) -> int:
-    ref = find_reusable_candidate(repo, commit, root=Path.cwd(), plan=plan, topology=topology,
+    ref = find_reusable_candidate(repo, commit, root=root if root is not None else Path.cwd(),
+                                  plan=plan, topology=topology,
                                   version=version, expected_before=expected_before)
     if ref is not None:
         return ref["run_id"]
@@ -1429,8 +1431,8 @@ def main() -> None:
             receipt_sha256 = str(selected["receipt_sha256"])
             source = selected["receipt"]["candidate"].get("tree_source")
         else:
-            run_id = find_candidate_run(args.repo, args.commit, topology=topology, version=args.version,
-                                        expected_before=args.expected_before)
+            run_id = find_candidate_run(args.repo, args.commit, root=args.candidate_root or Path.cwd(),
+                                        topology=topology, version=args.version, expected_before=args.expected_before)
             receipt_sha256 = None
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"{exc}\n")
