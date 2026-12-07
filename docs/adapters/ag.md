@@ -93,7 +93,9 @@ pass it on every turn of a writing task, including resumed turns. Set ag's `-w`
 to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
 
-PeerHub supplies search and Git display allow rules in both modes. The pytest and pyright rules require
+PeerHub supplies search, file listing and Git display allow rules in both modes. Use
+`rg --files -g PATTERN` to list files and `rg -g PATTERN TERM` to search with a glob.
+Keep `*` and `?` out of Git and grep arguments. The pytest and pyright rules require
 `--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
 [read-only web access](../permissions.md#web-access).
 

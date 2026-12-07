@@ -28,16 +28,19 @@ _ARG_PART = f"([^{_BARE_EXCLUDED}]|{_QUOTED_ARG})"
 _COMMAND_ARGS = rf"( +{_ARG_PART}+)* *"
 _RG_PREPROCESSOR = "--pre"
 _RG_PREPROCESSOR_GLOB = "--pre-glob"
+_RG_FILES = "--files"
 
 
 def _rg_safe_prefix(excluded: str) -> str:
-    """Match a prefix that rules out --pre or --pre-glob, including their = forms."""
-    alternatives = [f"{_RG_PREPROCESSOR_GLOB}[^{excluded}=]"]
-    for index, char in enumerate(_RG_PREPROCESSOR_GLOB):
-        prefix = _RG_PREPROCESSOR_GLOB[:index]
-        blocked = re.escape(char) + ("=" if prefix == _RG_PREPROCESSOR else "")
-        alternatives.append(f"{prefix}[^{excluded}{blocked}]")
-    return "|".join(alternatives)
+    """Keep preprocessors out of rg and reserve --files for its listing rule."""
+    blocked_next = {_RG_PREPROCESSOR: "=", _RG_PREPROCESSOR_GLOB: "=", _RG_FILES: "="}
+    for option in (_RG_PREPROCESSOR_GLOB, _RG_FILES):
+        for index, char in enumerate(option):
+            prefix = option[:index]
+            chars = blocked_next.get(prefix, "")
+            if char not in chars:
+                blocked_next[prefix] = chars + char
+    return "|".join(f"{prefix}[^{excluded}{re.escape(chars)}]" for prefix, chars in blocked_next.items())
 
 
 # Use positive regex syntax for agy's command rules. Require a safe prefix before
@@ -52,10 +55,7 @@ _RG_BARE_BODY = rf"(\\*{_RG_BARE_CHAR})*"
 _RG_QUOTED_BODY = rf"(\\*{_RG_QUOTED_CHAR})*"
 _RG_PAIRED_BACKSLASHES = r"(\\\\)*"
 _RG_ARG_TAIL = rf'({_RG_BARE_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}")*{_RG_BARE_BODY}\\*'
-_RG_SHORT_PREFIX = "(" + "|".join(
-    _RG_PREPROCESSOR_GLOB[:index] for index in range(1, len("--pre-g"))
-    if index != len(_RG_PREPROCESSOR)
-) + ")"
+_RG_SHORT_PREFIX = "(-|--|--p|--pr|--pre-|--f|--fi|--fil|--file)"
 _RG_ARG = (
     rf'("")*(({_rg_safe_prefix(_RG_BARE_EXCLUDED)}|\\\\|\\[^{_RG_BARE_EXCLUDED}-]){_RG_ARG_TAIL}'
     rf'|"({_rg_safe_prefix(_RG_QUOTED_EXCLUDED)}|\\+{_RG_QUOTED_CHAR})'
@@ -63,6 +63,10 @@ _RG_ARG = (
     rf'|{_RG_SHORT_PREFIX}("")*|"{_RG_SHORT_PREFIX}?"("")*)'
 )
 _RG_ARGS = rf"( +{_RG_ARG})* *"
+# A single ! supports negation without forming a cmd delayed-expansion pair.
+_RG_GLOB_CHAR = r"[a-zA-Z0-9*?\[\]{},./_-]"
+_RG_GLOB = rf"({_RG_GLOB_CHAR}+|{_RG_GLOB_CHAR}*!{_RG_GLOB_CHAR}*)"
+_RG_FILE_ARGS = rf' +{_RG_FILES}( +((-g|--glob) +|--glob=)({_RG_GLOB}|"{_RG_GLOB}"))? *'
 # Some Git display commands accept flags that write files or invoke external helpers.
 _GIT_EXCLUDED = rf""" {_SHELL_METACHARACTERS}\t'"\\*?\[\]"""
 _GIT_ARGS = (
@@ -76,7 +80,7 @@ _GIT_COMMANDS = ("status", "diff", "log", "show", "ls-files")
 _CHECK_COMMANDS = ("python -m pytest", "python -m pyright")
 _READ_ONLY_COMMANDS = ("rg", *_SEARCH_COMMANDS, *(f"git {command}" for command in _GIT_COMMANDS))
 _READ_ONLY_COMMAND_RULES = (
-    f"command(regex:^rg{_RG_ARGS}$)",
+    f"command(regex:^rg({_RG_FILE_ARGS}|{_RG_ARGS})$)",
     *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _SEARCH_COMMANDS),
     f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}){_GIT_ARGS}$)",
 )
@@ -142,7 +146,10 @@ class AgSpec(common.ProviderSpec):
         commands = (*_CHECK_COMMANDS, *_READ_ONLY_COMMANDS) if writable else _READ_ONLY_COMMANDS
         mode = "writable" if writable else "read-only"
         scratch = "" if writable else " Read-only asks get no scratch grant."
-        return f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}"
+        return (
+            f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
+            "No * or ? in git or grep arguments; list files with rg --files -g PATTERN; search with rg -g PATTERN TERM."
+        )
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
         for text in (stdout, stderr):

@@ -38,6 +38,7 @@ def test_ag_brief_literal(writable, mode, commands):
     line = f"TOOLS: Shell commands granted for this {mode} ask: {commands}. {AG_RULES}"
     if not writable:
         line += " Read-only asks get no scratch grant."
+    line += "\nNo * or ? in git or grep arguments; list files with rg --files -g PATTERN; search with rg -g PATTERN TERM."
     brief = assemble_brief(ROLE, TASK, tools)
     assert brief == f"{ROLE}\n\n{line}\n\n{TASK}"
     assert render_prompt(SimpleNamespace(body=brief), [], tools=tools) == brief

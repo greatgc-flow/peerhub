@@ -92,6 +92,9 @@ redirection, quotes and line breaks. Double-quoted strings may contain `|`, `;`,
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
 `--output` and `--ext-diff` are outside the grant. The `rg` rules exclude `--pre` and `--pre-glob` to block preprocessors.
+Use `rg --files` with an optional `-g PATTERN`, `--glob PATTERN` or `--glob=PATTERN` to list files.
+Listing patterns allow ASCII letters, digits and `* ? [ ] { } , . / - _`, plus a single `!` for negation.
+Use `rg -g PATTERN TERM` to search with a glob. Keep `*` and `?` out of Git and grep arguments.
 The grant assumes the caller trusts the workspace's code
 and CLI configuration. Agy merges the payload with user settings and user deny rules take precedence, as
 verified in writable mode on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode, and whether agy honors

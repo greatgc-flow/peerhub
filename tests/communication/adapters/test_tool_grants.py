@@ -77,6 +77,8 @@ def test_web_refused_before_launch(monkeypatch, capsys, peer, options, hint):
 def test_ag_writable_command_grant():
     ag = AgSpec()
     commands = (
+        "rg -g *.py term", "rg --files", "rg --files -g tests/*update*",
+        "rg --files --glob tests/file[0-9]?.py", 'rg --files --glob="!tests/{old,new}_*.py"',
         "rg -n name peerhub", "rg --pretty -g\"*.py\" name", 'rg -F "--pre text" file',
         'rg "name" .\\peerhub\\', r'rg "C:\path with spaces\\"',
         "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
@@ -117,6 +119,9 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                        " %COMSPEC%", " ^echo", " !VAR!"):
             assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
     for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
+                    "git ls-files tests/*update*", "rg --files -g x --pre=y", "rg --files -g x --pre-glob=y",
+                    'rg --"files" -g x --pre=y', "rg --files -g x --hidden", 'rg --files -g "x y"',
+                    'rg --files -g "!V!"',
                     "git diff \"--output=out\"", "gh pr view", "curl --version",
                     # quoted strings that still expand, unbalanced quotes, PowerShell single-quote escapes
                     'rg "$(whoami)" f', 'rg "%COMSPEC%" f', 'rg "!V!" f', 'rg "a`" f', 'rg "a|b',
@@ -127,6 +132,10 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                     'rg ""--pre-glob=*.txt name', 'rg "--pre"-glob=*.txt name',
                     r'rg \--pre=helper name', r'rg pattern\" --pre=helper \" file'):
         assert all(not pattern.fullmatch(command) for pattern in patterns)
+
+    for char in "|;&<>$`()":
+        for glob in (f"x{char}y", f'"x{char}y"'):
+            assert all(not pattern.fullmatch(f"rg --files -g {glob}") for pattern in patterns)
 
 
 def test_ag_child_env_disables_ripgrep_config(monkeypatch):
