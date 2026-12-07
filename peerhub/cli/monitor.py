@@ -266,6 +266,12 @@ def run_monitor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     return _run_monitor_grouped_watch(args, selected, preference)
 
 
+def _open_keys() -> Any:
+    """Key input for the live watch; None for pipes, dumb terminals and anything but a console. Mouse is opt-in."""
+    from peerhub._console import KeyReader
+    return KeyReader.open(mouse=os.environ.get("PEERHUB_MONITOR_MOUSE", "").strip().lower() in {"1", "true", "yes", "on"})
+
+
 def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], preference: dict[str, Any]) -> int:
     """Emit selected grouped snapshots while retaining quota refresh cadence and safety stops."""
     from peerhub.cli.store_select import report_missing_store
@@ -302,6 +308,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     adaptive = sys.stdout.isatty() and not (expand or getattr(args, "compact", False) or args.json)
     last_payload: dict[str, Any] | None = None
     last_frame_monotonic = 0.0
+    focus: Any = None  # FocusState while the live loop reads keys
 
     def read_groups(groups: list[str]) -> dict[str, Any]:
         try:
@@ -342,10 +349,14 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             payload = {**payload, "groups": {**payload["groups"], "system": group}}
         bounded = output.live or adaptive
         width, height = output.geometry() if bounded else (output.width(), 24)
-        output.write(_render_human_frame(payload, view=effective_view, width=width,
-                                         height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
-                                         color=color, expand=expand, adaptive=adaptive, links=links,
-                                         nearest_store=get_nearest_store()))
+        text = _render_human_frame(payload, view=effective_view, width=width,
+                                   height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
+                                   color=color, expand=expand, adaptive=adaptive, links=links,
+                                   nearest_store=get_nearest_store())
+        if focus is not None:
+            focus.update(text, rows=height, columns=width)
+            text = focus.paint()
+        output.write(text)
 
     def emit(cycle: int, phase: str, refresh: dict[str, Any]) -> int:
         payload = read_frame()
@@ -376,7 +387,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         write_frame(display)
 
     def watch_live() -> int:
-        nonlocal last_payload
+        nonlocal last_payload, focus
         from peerhub.cli.monitor_refresh import RefreshJob, RefreshSchedule, read_quota_readings, required_quota_pools
 
         collect = auto_probe
@@ -390,6 +401,20 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         next_activity = next_tick if "activity" in selected else math.inf
         heartbeat = 0
         warnings: list[str] = []
+        keys = _open_keys()
+        if keys is not None:
+            from peerhub.cli.monitor_focus import FocusState
+            focus = FocusState()
+
+        def pause(until: float) -> None:
+            """Sleep to the deadline; input repaints the cached frame and never moves the deadline."""
+            while (remaining := until - monotonic()) > 0:
+                if keys is None:
+                    sleep(remaining)
+                    return
+                if sum([focus.handle(key) for key in keys.wait(remaining)]):
+                    output.write(focus.paint())
+
         try:
             while True:
                 tick = monotonic()
@@ -415,7 +440,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                         last_payload = merge_activity_frame(last_payload, activity)
                     next_activity = tick + activity_interval
                 if not redraw_due:
-                    sleep(max(0.0, min(next_tick, next_activity) - monotonic()))
+                    pause(min(next_tick, next_activity))
                     continue
                 now = monotonic()
                 stop = False
@@ -446,8 +471,10 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     return 6
                 heartbeat += 1
                 next_tick = tick + MONITOR_TICK_SECONDS
-                sleep(max(0.0, min(next_tick, next_activity) - monotonic()))
+                pause(min(next_tick, next_activity))
         finally:
+            if keys is not None:
+                keys.close()
             if job is not None:
                 job.stop()
 
