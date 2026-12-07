@@ -378,38 +378,41 @@ D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 dec
 
 ### #720 data sources
 
-D11 adds no new data collection. Each datum requested in #720 is classified as follows:
+D11 adds no new collection. Each datum is classified as available (the monitor reads it), derivable (a PeerHub or standard-library source exists but is not shown) or unavailable (no provider reports it; parked, never estimated). Importance runs from 1 (gates the next dispatch) to 5 (JSON only).
 
-- **Available.** The monitor already reads it.
-- **Derivable.** A PeerHub or standard-library source exists but is not shown.
-- **Unavailable.** No provider reports it. These are parked, not estimated.
+| Datum | Imp. | Status | Provider · file · field |
+|---|---:|---|---|
+| Quota | 1 | available | POOLS (`extensions/monitor_quota.py`); `diag quota --json` `pools[].items[]` LEFT, `window.resets_at` |
+| Memory | 1 | derivable | `core/load_limits.py` `free_ram_bytes()` → `ram_free_gb`, floor `ram_min_gb`; total from `psutil.virtual_memory().total` |
+| CPU | 2 | derivable | `load_limits.read_resources().cpu_busy_pct` (psutil; 0.25 s sample `CPU_SAMPLE_SECONDS`), used by `diag --plan` and `diag running`, not the monitor |
+| Lead context | 2 | available (Claude leads) | LEADS `ctx` from `extensions/lead_sessions.py` (`_CONTEXT_COMPONENTS`: input, cache read, cache creation). cx/ag leads: **unavailable** → B37 |
+| Lead cache read/write | 3 | derivable | Same parse (`lead_sessions.py:50`); today summed into `ctx`, kept separate in D11 |
+| Lead output and session-start tokens | 4 | derivable | Same transcript usage records: `output_tokens`; session start = usage of the first assistant turn |
+| Model in use | 3 | available | Lead: LEADS `model`. Peer: the ask's binding in `extensions/profile_stats.py` `ask_measurements` `model` (not the current profile) |
+| Input/output tokens | 3 | available | `ask_measurements` `input_tokens`, `output_tokens`, `prompt_tokens` (normalized in `usage_normalization.py`) |
+| Cache facts | 3 | available | `ask_measurements` `cache_read_tokens`, `cache_write_tokens`, `cache_read_pct`; RECENT `c91%` from `cli/monitor_recent_view.py` `_recent_facts` |
+| Prompt-cache hit | 3 | derivable | Per profile: asks in the window with `cache_read_tokens > 0` over asks with a measured prompt; `?` where the provider omits the field (oa/ga optional) |
+| Reuse count | 3 | available | `extensions/monitor_sessions.py` `reuse_count + fresh_count` → `uses` (RECENT `u<n>`) |
+| Onboarding tokens | 4 | derivable proxy | Median `prompt_tokens` of asks with `ask_measurements` `mode == fresh` ("fresh-in", includes the brief). The RECENT `R`/`F` mark is the session's current mode (`monitor_activity.py:346`) and cannot be used. The instruction share is **unavailable** → B35 |
+| Disk | 4 | derivable | `shutil.disk_usage` on the store's volume; no PeerHub source |
+| PeerHub version | 4 | derivable | `peerhub/_version.py` `__version__`, imported by `cli/monitor_links.py:46`, not printed |
+| cc cache TTL fields | 5 | available | `usage_normalization.py` `_TTL_FIELDS` for cc; JSON only. cx/ag TTL **unavailable** → B36 |
 
-| Datum | Status | Provider · file · field |
-|---|---|---|
-| PeerHub version | derivable | PeerHub · `peerhub/_version.py` `__version__`. The monitor already imports it for the Guide link (`cli/monitor_links.py:46`) but never prints it. |
-| CPU | derivable | psutil · `peerhub/core/load_limits.py` `read_resources().cpu_busy_pct`. It is used by `diag --plan` and `diag running`, not the monitor. The sample blocks for `CPU_SAMPLE_SECONDS` (0.25 s), so the monitor needs a non-blocking sample. |
-| Memory | derivable | `load_limits.free_ram_bytes()` gives `ram_free_gb`, with the 6 GB floor in `ram_min_gb`. Total RAM is not read yet (`psutil.virtual_memory().total`). |
-| Disk | derivable | No PeerHub source. Standard library `shutil.disk_usage` on the store's volume. |
-| Quota | available | POOLS (`extensions/monitor_quota.py`), `diag quota --json` `pools[].items[]` LEFT and `window.resets_at` |
-| Lead context | available for Claude Code leads | LEADS `ctx` from `extensions/lead_sessions.py` (Claude session files). **Unavailable** for cx or ag leads, which write no context count: park B37. |
-| Input and output tokens | available | `extensions/usage_normalization.py`: `provider_input_tokens` and `output_tokens`. The fields are cc `input_tokens`/`output_tokens`, cx `input_tokens`/`output_tokens` and ag `input_tokens`/`output_tokens`. RECENT shows input only; output is derivable. |
-| Onboarding tokens | derivable as a proxy | The input tokens of fresh (`F`) asks, from RECENT `R`/`F` and `provider_input_tokens`. The label is "fresh-turn input", because it includes the brief. The instruction or system-prompt share is **unavailable**: no provider reports it (park B35). |
-| Model in use | available / derivable | LEADS `model` for leads. For peers, the profile binding (`peerhub profile show`, packaged model profiles) keyed by the ask's profile. |
-| Reuse count | available | `extensions/monitor_sessions.py` `reuse_count` + `fresh_count` → `uses` (RECENT `u<n>`) |
-| Cache facts | available | cc `cache_read_input_tokens`, `cache_creation_input_tokens` and TTL fields; cx `cached_input_tokens`, `cache_write_input_tokens`; ag `cache_read_tokens`. Cache TTL and expiry for cx and ag are **unavailable**: park B36. |
-| Prompt-cache hit | derivable | Hit means cache-read tokens > 0 on the ask. RECENT already shows the cache-read share `c91%` (`cli/monitor_sections.py` `_usage_values`). For oa and ga the cached field is optional, so they show `?`. |
+**Window.** TOKENS uses `RELIABILITY_WINDOW_HOURS` (24 h, `profile_stats.py:36`), read through the once-a-minute `_usable_rows_cached` (`cli/monitor.py:136`). The activity read model holds one latest delivery per stream (`monitor_queries.py:156`) and is not a source for sums.
 
-**Priority ranking.** Sections are ranked by how directly they gate the lead's next dispatch. This extends the decided direction of [monitor-view-structure §6](../monitor-view-structure-0.30.md): height is claimed by decision value.
+**TOKENS vs existing lines.** The usable line gives reliability and input per usable reply. USAGE (`--expand`) gives per-peer session totals. TOKENS adds, per profile and window: output, cache read/write, hit rate, uses and fresh-in.
 
-1. The verdict line, with the version at its right end. It is static, so it costs no row.
-2. ALERTS, when any.
-3. POOLS: quota gates every start and the row 107 pact.
-4. SYSTEM (RAM, CPU, disk): it gates local starts. The memory hold blocked Phase D today.
-5. RUNNING: ask IDs stay visible.
-6. LEADS, with a context bar: the handoff threshold at 150K/180K.
-7. TOKENS: input, output, cache share, hit, uses and fresh-turn input. This explains cost but gates nothing.
-8. RECENT.
+**Priority order** (extends [monitor-view-structure §6](../monitor-view-structure-0.30.md); the height cut drops from the bottom):
 
-The height cut removes sections from the bottom.
+1. Verdict, with the version at its right end.
+2. ALERTS.
+3. POOLS.
+4. SYSTEM. It gates local starts, as the memory hold showed.
+5. RUNNING.
+6. RECENT. It is second tier in §6 and carries the usable line (R-monitor-usable-line).
+7. LEADS. This keeps the order from #430.
+8. TOKENS. It explains cost and gates nothing.
+
+**D11 estimate analog (Ce 0.7):** #668. It added busy-lane fields to `diag running` with read-model, view and test changes of similar size.
 
 **Cut order if X quota or RAM is short:** D4, then D5's evaluation ask (the D8 decision record waits). D3, D9a and D10 are mandated (rows 102 and 109) and move instead of being cut.

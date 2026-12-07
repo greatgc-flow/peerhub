@@ -25,11 +25,11 @@ Use the [forward/backward pass and resource-constrained schedule](05-execution-p
 
 ## Decision log · round 22
 
-This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109, as r3 after round 2 (84/100), as r4 after round 3 (92/100), and as r5 to add the owner's #720. It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
+This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109, as r3 after round 2 (84/100), as r4 after round 3 (92/100), as r5 to add the owner's #720, and as r6 after a fresh round 5 review (88/100). It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
 
 - **Funding.** D0–D5, D7, D8, D9a, D10 and D11 are funded: 26.0 likely service hours, 3.25 lane-days (PERT 3.64).
-  - Critical path with an on-time kickoff (by 14:00 Monday): M1 → D9a, finishing Tue 12:45.
-  - Critical path with a slipped kickoff, which is expected: D1 → D10 and the merge queue, finishing kickoff + 6.75 h (Tue 15:45 for a Tuesday 09:00 start).
+  - Critical path with an on-time kickoff (by 13:45 Monday): M1 → D9a, finishing Tue 12:45.
+  - Critical path with a slipped kickoff, which is expected: D1 review → cap-held D9a probes → D9a, finishing kickoff + 7.0 h (Tue 16:00 for a Tuesday 09:00 start).
   - Band B serialized finish: Thu 10 Dec 09:45.
 - **Dispositions.** 47 items: 12 included, 3 owner-gated, 22 close-candidates and 10 parked.
   - Holds are schedule constraints only (row 109): #605 is D9a, and #620 items 1 and 5 plus #629 item 3 are D10. All of these execute from M1.
@@ -100,3 +100,15 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 | Schedule | D11 runs on X3 from hour 1.5. The slipped critical path becomes D1 → D10 plus the merge queue, at K + 6.75 h, with the switch at 14:00 Monday. The on-time finish stays Tue 12:45. Band B finishes Thu 09:45. |
 | Cost | X rises to 18 starts and 4.5–5.4 pp. Funded work is 26.0 h, 3.25 lane-days. |
 | Plan score | 24/30 (80). The critical-path criterion falls to 4, because the slipped P85 is 8.4 h. |
+
+**r6 changes** (round 5 required fixes):
+
+| Fix | Change |
+|---|---|
+| 1 Witness | G now starts nothing while X1–X3 are all busy, and D1's review takes the first G slot. With that, peer processes stay at three or fewer. The slipped finish is K + 7.0 h (Tue 16:00), with D9a critical behind the cap. The switch point is 13:45 Monday. Floats were recomputed, and PERT P85 is 8.2 h. |
+| 2 Token sources | TOKENS comes from `profile_stats.ask_measurements` (mode, binding model, prompt, cache read/write) through `_usable_rows_cached` over the 24 h window. Fresh-in uses `mode == fresh`. The hit rate is defined per profile. The RECENT `R`/`F` mark and the per-stream activity rows are no longer cited as sources. |
+| 3 Missing parts | Lead cache read/write, output and session-start tokens are added. Cache write is shown, and cc TTL is JSON only. An importance column was added. B35 and B36 are E4; B37 is E5. |
+| 4 Order | RUNNING, then RECENT, then LEADS, then TOKENS. The text says how TOKENS differs from the usable line and from USAGE. |
+| 5 Files | The reservation now names `monitor_legend.py`, `monitor_compact.py`, `monitor_groups.py`, `monitor_alert_view.py`, `profile_stats.py`, `lead_sessions.py` and the fixture JSONs. Decision: `system` joins `all` in JSON (additive; the schema stays at 2.0) and renders only when the height budget admits it. The Ce analog is #668. |
+| 6 Mockup and tests | No `!` above the floor. Lines stay within 100 columns. POOLS is stated as unchanged. One-shot and `--json` frames take the 0.25 s CPU sample. The test uses `psutil.Error`. |
+| 7 Plan score | D11 golden churn is added as a risk gap. The score is 23/30 (77). |

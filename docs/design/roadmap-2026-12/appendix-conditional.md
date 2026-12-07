@@ -46,6 +46,6 @@ Each entry has zero immediate lane-days. Re-estimate only when its trigger is ob
 | #488 item 4 · TUI backlog | A maintainer funds a TUI change. |
 | Role-file templates | A second repository uses the role files. |
 | NOW.md and lane rules in other repositories | One accurate PeerHub release ships with the current lane rules. |
-| B35 · onboarding-token split (#720) | A provider reports per-turn system or instruction tokens. |
-| B36 · cache TTL for cx and ag (#720) | cx or ag reports cache expiry or TTL in its usage events. |
-| B37 · lead context for non-Claude leads (#720) | A cx or ag lead writes a readable session file with a context count. |
+| B35 · onboarding-token split (#720; E4) | A provider reports per-turn system or instruction tokens. |
+| B36 · cache TTL for cx and ag (#720; E4) | cx or ag reports cache expiry or TTL in its usage events. |
+| B37 · lead context for non-Claude leads (#720; E5, not yet verified whether they record a count) | A cx or ag lead writes a readable session file with a context count. |
