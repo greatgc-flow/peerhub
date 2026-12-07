@@ -8,6 +8,28 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-07
+
+- Upgrade and verify the host PeerHub virtual environment after publishing to PyPI, with a resumable pending exit while asks hold leases.
+- Show redacted denied commands and grant classification in empty ag ask results and receipts when stream evidence identifies the command.
+- Writable ag asks accept double-quoted command arguments, so search patterns with `|`, `(` or `;` no longer end the ask empty; expanding characters (`$`, backtick, `%`, `!`) and bare single quotes stay outside the grant (#746).
+- Supply search and Git display allow rules to read-only ag asks, and block ripgrep preprocessor options in both ag modes.
+- List the exact shell commands and denial rules for each ag ask before its task (#759).
+- Defer the Windows host upgrade when a running PeerHub launcher blocks pip, print the retry command, and document when to retry in the upgrade plan (#759).
+- Disable inherited ripgrep configuration for ag asks so searches stay within the command grant.
+- Provision per-ask test scratch for writable Windows cx launches and resumes when the lead sets `PEERHUB_TEST_SCRATCH_PARENT` to an approved external directory.
+- Add a local pre-PR command that reports changed paths, refreshes generated files, and runs repository gates and focused tests. It flags unavailable checks for the lead's host run.
+- The continuous terminal monitor watch reads keys between ticks: Tab, arrows and paging move a read-only focus over ATTN, DB, POOLS help, Tokens, Guide, groups, rows and the Result locator, Enter or Space opens the detail, Esc closes it and Ctrl-C exits with the terminal restored; optional mouse clicks via `PEERHUB_MONITOR_MOUSE=1`.
+- Add per-GPU utilization and VRAM readings to the monitor `SYSTEM` group via `nvidia-smi` (trusted path, `CREATE_NO_WINDOW`, 2s timeout, `[N/A]` WDDM handling, and 5s/30s watch caching).
+- Share numeric session context between monitor detail and JSON. Prioritize active sessions, page retained sessions within the selected store, and show the source of reported and catalog window limits.
+- Show last-call input from registered Codex lead and peer rollouts and preserve unknown context when the session evidence is incomplete.
+- Keep the monitor header to two lines, place expanded alerts and database details below it, and reserve space for session context. Pool help is available through the Guide.
+- Add context actors and session paging to monitor JSON. Use `diag --plan --json --monitor` to include the monitor snapshot, including GPU readings, in a diagnostic plan.
+- `python -m tools.ci_local pre-pr` also runs the changelog fragment check and the library freeze-doc check, which previously failed only in CI (#751).
+- Verify unsharded release reports against the producing attempt when GitHub Actions lists a retained job under a later rerun. Reject ambiguous or future job evidence before downloading reports (#629).
+- Add a Windows host qualification tool for supervised runs, with durable submission and a hold after worker loss following fake provider start.
+- Add `python -m tools.release_flow verify-local --version V --ci-run-id N` to diagnose unsharded release reports against the checkout and their effective GitHub Actions job attempts. Diagnostic only: hosted and publish verification still require sharded evidence (#629).
+
 ## [0.33.0] - 2026-12-07
 
 - Add an opt-in web grant for read-only cx, cc and ag asks and batch tasks. Record it in asks and receipts.
