@@ -40,7 +40,11 @@ def _cause_part(text: str) -> str:
 
 
 class AgSpec(common.ProviderSpec):
-    brief_tools = "Use granted file tools and explicitly granted tests only."
+    brief_tools = (
+        "Use the file reader for workspace reads. When the brief authorizes them, "
+        "run git status --short and the named python -m pytest node only. "
+        "In plan mode, scratch and temp writes are unavailable; report them as unavailable."
+    )
     can_resume = True
     reports_last_call_context = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox

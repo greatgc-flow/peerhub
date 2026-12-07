@@ -30,4 +30,4 @@ Your role file (the brief names it; read only that one):
 Peer tool limits:
 
 - cx: read workspace files and run the read/test commands authorized for this ask. Use `git status` and the named `python -m pytest` node within the workspace. Run `python -m pyright` only when granted. Keep read-only asks offline and report any unavailable operation.
-- ag: read files with your file reader (no shell fallbacks); the only shell command is `python -m pytest <paths> -q -p no:cacheprovider`; every file you need is inside your `-w`.
+- ag: read files with your file reader; shell commands are limited to those your brief lists for this grant; every file you need is inside your `-w`.

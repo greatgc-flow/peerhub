@@ -28,7 +28,7 @@ def test_hydrogen_is_opt_in_with_unverified_gemini_pools_and_benchmark_evidence(
     assert hydrogen["pools"] == ["G-5H", "G-7D"] and hydrogen["pools_source"] == "unverified"
     assert PACKAGED["exact_model_pools"][hydrogen["model"]]["pools_source"] == "unverified"
     assert hydrogen["top_tier"] is True and "hard read-only analysis, design or review" in hydrogen["use_for"]
-    assert "routine work" in hydrogen["avoid_for"] and "inline content, no tools" in hydrogen["avoid_for"]
+    assert "routine work" in hydrogen["avoid_for"] and "operations outside the qualified grant" in hydrogen["avoid_for"]
     assert "hard 2026-12-02: 100/100, ~1 min (1 run)" in hydrogen["traits"]
     assert "top regex 18/115 (2026-11-13, 1 run)" in hydrogen["traits"]  # the card names its adverse evidence too
     assert main(["profile", "show", "ag.hydrogen"]) == 0

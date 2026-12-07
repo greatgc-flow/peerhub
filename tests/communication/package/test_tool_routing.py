@@ -12,7 +12,11 @@ from peerhub.extensions.adapters.profiles import packaged_profile_layer
 
 ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
-AG_TOOLS = "TOOLS: Use granted file tools and explicitly granted tests only."
+AG_TOOLS = (
+    "TOOLS: Use the file reader for workspace reads. When the brief authorizes them, "
+    "run git status --short and the named python -m pytest node only. "
+    "In plan mode, scratch and temp writes are unavailable; report them as unavailable."
+)
 CX_TOOLS = (
     "TOOLS: Read workspace files and run the read/test commands authorized for this ask. "
     "Use git status and the named python -m pytest node within the workspace. "
@@ -21,8 +25,27 @@ CX_TOOLS = (
 )
 
 
-def test_ag_brief_unqualified_literal():
-    assert assemble_brief(ROLE, TASK, AgSpec.brief_tools).split("\n\n")[1] == AG_TOOLS
+def test_ag_brief_literal():
+    brief = assemble_brief(ROLE, TASK, AgSpec.brief_tools)
+    assert brief.split("\n\n")[1] == AG_TOOLS
+    assert "plan mode" in brief and "scratch" in brief and "unavailable" in brief
+
+
+def test_ag_card_has_no_toolless_override():
+    profiles = packaged_profile_layer()["profiles"]
+    agents = (Path(__file__).resolve().parents[3] / "AGENTS.md").read_text(encoding="utf-8")
+    lane_rule = next(line for line in agents.splitlines() if line.startswith("- ag: "))
+    prohibitions = (
+        "no tools", "no shell command", "material inlined", "material is inlined", "tool use",
+        "tool-heavy work", "tasks requiring shell commands", "no shell fallbacks",
+    )
+    ag_brief = assemble_brief(ROLE, TASK, AgSpec.brief_tools)
+    for name in ("ag.standard", "ag.effort", "ag.deepthink", "ag.neon", "ag.sonnet", "ag.opus", "ag.hydrogen"):
+        card = profiles[name]
+        fields = (ag_brief, lane_rule, card["use_for"], card["avoid_for"])
+        instruction = " ".join(" ".join(fields).casefold().split())
+        assert [phrase for phrase in prohibitions if phrase in instruction] == [], name
+        assert "shell commands" not in " ".join(card["avoid_for"].casefold().split()), name
 
 
 def test_cx_brief_literal():
