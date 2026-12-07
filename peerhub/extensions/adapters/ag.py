@@ -18,7 +18,11 @@ from peerhub.extensions.runtime_contract import RuntimeTargetError, unique_json_
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
 _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
-_COMMAND_ARGS = rf"( [^{_SHELL_METACHARACTERS}]*)?"
+# Arguments are bare words or double-quoted strings (#746: `rg -n "a|b"` and `"def f\("` ended writable asks empty).
+# Inside double quotes cmd and PowerShell treat | ; & < > ( ) ^ literally; $, backtick, % and ! still expand there,
+# so they stay excluded. A bare single quote would start a PowerShell string that can swallow a double quote.
+_QUOTED_ARG = r'"[^"$`%!\r\n]*"'
+_COMMAND_ARGS = rf"""( +([^{_SHELL_METACHARACTERS}"' \t]|{_QUOTED_ARG})+)* *"""
 # Some Git display commands accept flags that write files or invoke external helpers.
 _GIT_EXCLUDED = rf""" {_SHELL_METACHARACTERS}\t'"\\*?\[\]"""
 _GIT_ARGS = (

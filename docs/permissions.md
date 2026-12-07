@@ -85,8 +85,10 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 
 Writable ag asks pass one `--settings` payload with anchored `command(regex:...)` allow rules for
 `python -m pytest`, `python -m pyright`, `rg`, `grep`, `findstr` and
-`git status|diff|log|show|ls-files`. The argument patterns exclude shell chaining, substitution, redirection
-and line breaks. Git accepts common display options such as `--short` and `--oneline`. Options such as
+`git status|diff|log|show|ls-files`. Arguments are bare words or double-quoted strings. Bare words exclude shell chaining, substitution,
+redirection, quotes and line breaks. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
+(literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
+`%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
 `--output` and `--ext-diff` are outside the grant. The grant assumes the caller trusts the workspace's code
 and CLI configuration. Agy merges the payload with user settings and user deny rules take precedence, as
 verified on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode and receive no command grant.
