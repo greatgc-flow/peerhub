@@ -1,1 +1,0 @@
-- Provision per-ask test scratch for writable Windows cx launches and resumes when the lead sets `PEERHUB_TEST_SCRATCH_PARENT` to an approved external directory.

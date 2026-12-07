@@ -1,2 +1,0 @@
-- Upgrade and verify the host PeerHub virtual environment after publishing to PyPI, with a resumable pending exit while asks hold leases.
-- Show redacted denied commands and grant classification in empty ag ask results and receipts when stream evidence identifies the command.
