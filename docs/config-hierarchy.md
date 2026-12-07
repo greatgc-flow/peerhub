@@ -40,6 +40,7 @@ If the workspace and its parents have no file, a linked Git worktree also search
 `diag --plan --json` lists the global and workspace candidates in `config_files`, with each layer, path and existence.
 
 Quota probes read `PEERHUB_CLAUDE_CONFIG_DIR` (the Claude configuration directory for the cc usage probe; else `CLAUDE_CONFIG_DIR`), `PEERHUB_SYS_DIR` (a portable installation directory, as `--system-dir`), `PEERHUB_NPM_GLOBAL_DIR` (where npm installed `claude` and `codex`), `PEERHUB_AG_BINARY`, `PEERHUB_CC_BINARY` and `PEERHUB_CX_BINARY` (the exact provider executable a probe runs) and `PEERHUB_AG_STATUSLINE_LOG` (an agy status-line log to read instead of starting agy).
+`PEERHUB_WORKSPACE_PACT` (path to an opt-in workspace pact file that limits cross-workspace starts) and `PEERHUB_WORKSPACE_ID` (this workspace's identifier in that pact); with neither set the pact is inactive.
 
 `PEERHUB_CONFIG_HOME` replaces the global config directory. A missing file in
 that directory contributes no values; it does not select another global root.

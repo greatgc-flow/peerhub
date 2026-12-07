@@ -239,6 +239,7 @@ STATUS_TERMINAL_SUCCESS: dict[str, str] = {
 STATUS_FALLBACK_ALLOWLIST: dict[str, str] = {
     "ack_failed": "Internal bridge acknowledgment failure during execution loop falls back to generic unexpected failure.",
     "cancelled": "Bridge cycle cancellation falls back to generic unexpected failure.",
+    "deferred": "Workspace pact start-limit deferral (opt-in) falls back to generic unexpected failure.",
     "fenced": "Bridge cycle fencing token conflict falls back to generic unexpected failure.",
     "idle": "Bridge loop idle tick without dispatch falls back to generic unexpected failure.",
     "paused": "Bridge loop pause state falls back to generic unexpected failure.",
