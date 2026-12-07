@@ -1,0 +1,1 @@
+- Verify unsharded release reports against the producing attempt when GitHub Actions lists a retained job under a later rerun. Reject ambiguous or future job evidence before downloading reports (#629).
