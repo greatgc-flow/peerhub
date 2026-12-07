@@ -4,10 +4,12 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import TypedDict
 from unittest.mock import patch
 
 import pytest
 
+from peerhub import __version__
 from peerhub.cli.app import main
 from peerhub._console import ANSI_ESCAPE
 from tests.communication.e2e.cli_extension_effects import lead_isolated_env
@@ -209,8 +211,8 @@ def test_monitor_bare_watch_uses_default_grouped_view(tmp_path, monkeypatch, cap
     monkeypatch.setattr(monitor, "_run_monitor_grouped_watch",
                         lambda args, selected, preference: calls.append((selected, preference["source"])) or 0)
     assert main(["--db", str(db), "monitor", "--json", "--cycles", "1"]) == 0
-    assert calls == [(["overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity", "coverage"],
-                      "packaged")]
+    assert calls == [(["overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity",
+                       "coverage", "system"], "packaged")]
 
 
 @pytest.mark.parametrize("json_output", [False, True])
@@ -232,7 +234,8 @@ def test_bare_monitor_renders_default_session_and_execution_groups(tmp_path, mon
         for frame in frames:
             from peerhub.core.monitor_groups import GROUP_IDS
             assert frame["snapshot"]["selected_groups"] == [
-                "overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity", "coverage"
+                "overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity", "coverage",
+                "system"
             ]
             assert frame["snapshot"]["available_groups"] == list(GROUP_IDS)
             assert {"sessions", "execution"} <= set(frame["snapshot"]["groups"])
@@ -484,7 +487,8 @@ def test_monitor_snapshot_group_all_deduplicates(tmp_path, capsys):
     db = _db(tmp_path)
     assert _run(db, "--snapshot", "--group", "all", "--group", "all", "--json") in (0, 4)
     assert json.loads(capsys.readouterr().out)["selected_groups"] == [
-        "overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity", "runtime", "coverage", "store"
+        "overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity", "runtime", "coverage",
+        "store", "system"
     ]
 
 
@@ -1274,9 +1278,15 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
         def isatty(self):
             return True
 
+    class Frame(TypedDict):
+        state: str | None
+        elapsed: float | None
+        read: int
+        text: str
+
     clock = [1000.0]
     reads: list[float] = []
-    frames: list[dict] = []
+    frames: list[Frame] = []
     render = monitor._render_human_frame
 
     def read(db, groups, **kw):  # the store's clock follows the monitor's; the evidence is 200 s old at the first read
@@ -1309,21 +1319,28 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
     countdown = [frame for frame in frames if frame["state"] != "REFRESHING" and frame["elapsed"] is not None]  # not the frames of a read
     refreshing = [frame for frame in frames if frame["state"] == "REFRESHING"]
     assert len(countdown) >= 140 and len(refreshing) == 2 and len(frames) == len(countdown) + len(refreshing) + 3
+
+    def verdict(frame: Frame) -> str:
+        line = frame["text"].splitlines()[0]
+        text, suffix = line.rsplit("  ", 1)
+        assert suffix == f"PeerHub {__version__}", frame
+        return text.rstrip()
+
     for frame in frames:  # one payload, one moment: line 1 names the pool with the state its POOLS row shows
         lines = frame["text"].splitlines()
         if expand:  # the QUOTA table of --expand has no display state (a stale row has no REM); line 1 is ok or aged
             assert any(" X-7D " in line for line in lines[2:]), frame
-            assert lines[0].endswith(("min quota 12% cx X-7D ok", "min quota 12% cx X-7D aged")), frame
+            assert verdict(frame).endswith(("min quota 12% cx X-7D ok", "min quota 12% cx X-7D aged")), frame
             continue
         state = next(line for line in lines[2:] if " cx X-7D " in line).split()[2]
-        assert state in ("ok", "aged") and lines[0].endswith(f"min quota 12% cx X-7D {state}"), frame
+        assert state in ("ok", "aged") and verdict(frame).endswith(f"min quota 12% cx X-7D {state}"), frame
     # the pool passes its TTL (300 s) during the countdown: both lines turn to `aged` in the same redraw
-    states = [frame["text"].splitlines()[0].rsplit(" ", 1)[1] for frame in countdown if frame["read"] == 2]
+    states = [verdict(frame).rsplit(" ", 1)[1] for frame in countdown if frame["read"] == 2]
     assert states[0] == "ok" and states[-1] == "aged" and states == sorted(states, reverse=True)
     assert all(frame["elapsed"] is not None for frame in countdown + refreshing)
     # the REFRESHING frame is that payload at its age then, not the payload as it was read 150 s earlier
     last = refreshing[-1]
-    assert last["elapsed"] == pytest.approx(150.0) and last["text"].splitlines()[0].endswith("cx X-7D aged")
+    assert last["elapsed"] == pytest.approx(150.0) and verdict(last).endswith("cx X-7D aged")
 
 
 

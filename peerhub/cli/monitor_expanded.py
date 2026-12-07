@@ -61,7 +61,7 @@ def detail_sections(payload: dict[str, Any], facts: FrameFacts) -> DetailSection
     selected_raw = payload.get("selected_groups")
     selected = ([str(g) for g in cast(Sequence[Any], selected_raw)]
                 if isinstance(selected_raw, Sequence) and not isinstance(selected_raw, str) else list(groups))
-    selected = [g for g in selected if g not in {"overview", "coverage"}]
+    selected = [g for g in selected if g not in {"overview", "coverage", "system"}]
     context_sessions = dict_items(group_data(groups, "context").get("sessions"))
     if not any(item.get("_efficiency_ref") or as_dict(item.get("context")).get("state") in {"MEASURED", "ESTIMATED"}
                for item in context_sessions):
@@ -213,17 +213,24 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     def singles(lines: list[str]) -> list[list[str]]:
         return [[line] for line in lines]
 
+    if frame.system:
+        add("alerts", *frame.section("alerts"), critical)
     head, pools = frame.section("pools")
     if head:
-        add("pools", head, pools, critical, first=frame.priority_pools, rest=detail if frame.pool_entries else None)
+        add("pools", head, pools, critical, first=frame.priority_pools,
+            rest=detail if frame.pool_entries and not frame.system else None)
     add("quota notes", [], [wrap_text(line, target) for line in frame.pool_facts] + [frame.pool_gap], actions)
+    system_index = len(heads)
+    if frame.system:
+        add("system", frame.system, [], critical)
     head, running = frame.section("running")
     if head:
         hint = [wrap_text(frame.running_hint, target)] if frame.running_hint else []
         add("running", head, running + hint, critical, first=len(running), rest=detail, rest_name="open hint")
     add("usable", [], singles(frame.usable), routing)
-    for name, tier in (("recent", routing), ("alerts", problems)):
-        add(name, *frame.section(name), tier)
+    add("recent", *frame.section("recent"), routing)
+    if not frame.system:
+        add("alerts", *frame.section("alerts"), problems)
     add("notices", [], singles(frame.header[frame.problem_start:]), problems)
     capacity = group_data(facts.groups, "capacity")
     if "capacity" in details.selected and (accounts := dict_items(capacity.get("accounts"))):
@@ -236,6 +243,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
             problems, first=sum(problem(account) for account in accounts), rest=detail)
     add("notices", [], singles(frame.header[1:frame.problem_start]), detail)
     add("leads", *frame.section("leads"), detail)
+    add("tokens", *frame.section("tokens"), detail)
     for failed, head, rows in blocks:
         add("details", head, rows, problems, first=int(failed), rest=detail)
     add("legends", [], [[part for line in (*frame.pool_legend, *MONITOR_LEGEND, details.footer) for part in wrap_text(line, target)]],
@@ -259,6 +267,8 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
         else:
             shown.setdefault(index, head.copy()).extend(row)
             room -= cost
+    if frame.system and system_index not in shown:
+        base[0] = frame.verdict_without_system
     lines = base[:limit - reserve] + [line for index in sorted(shown) for line in shown[index]]
     if hidden:
         prefix = f"+{sum(hidden.values())} hidden"

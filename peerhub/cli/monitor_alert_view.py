@@ -86,12 +86,12 @@ def _unread(payload: dict[str, Any]) -> str | None:
 
 
 def verdict_line(payload: dict[str, Any], width: int, unicode: bool, keep: str | None = None,
-                 sep: str = " | ", *, prefer_running: bool = False) -> str:
+                 sep: str = " | ", *, prefer_running: bool = False, ram: str = "") -> str:
     """Line 1: `OK`, `OK? (... not read)` or `ATTN n` with two named alerts; the right-hand fields drop first.
     `sep` joins the fields (the rich view uses ` · `)."""
     alerts = frame_alerts(payload)
     counts = as_dict(as_dict(as_dict(as_dict(payload.get("groups")).get("activity")).get("data")).get("counts"))
-    right: list[str] = []
+    right = [ram] if ram else []
     running = finite_number(counts.get("running"))
     if running is not None:
         right.append(f"{format_count(running)} running")
@@ -134,15 +134,37 @@ def verdict_line(payload: dict[str, Any], width: int, unicode: bool, keep: str |
                     return line
         return None
 
-    if prefer_running and running and (line := fit_named(1)) is not None:
+    if prefer_running and running and (line := fit_named(1 + bool(ram))) is not None:
         return line
-    if (line := fit_named(0)) is not None:
+    if (line := fit_named(int(bool(ram)))) is not None:
+        return line
+    if ram and cell_width(line := sep.join([head, ram])) <= width:
         return line
     tail = f"{sep}+{len(alerts) - 1}" if len(alerts) > 1 else ""
     room = width - cell_width(f"{head}{sep}{tail}")
     if room >= 4:
         return f"{head}{sep}{fit_text(names[0], room, unicode)}{tail}"
     return fit_text(compose(0, 0), width, unicode)
+
+
+def frame_verdict(payload: dict[str, Any], width: int, unicode: bool, keep: str | None, sep: str, *,
+                  rich: bool, paint: bool, clock: str, version: str, ram: str = "",
+                  prefer_running: bool = False) -> str:
+    suffix = f"PeerHub {version}" if version else ""
+    padding = 2 if rich else 0
+    if suffix and clock and width >= cell_width(suffix + sep + clock) + padding + 12:
+        suffix = sep.join((suffix, clock))
+    if not suffix:
+        suffix = clock
+    reserved = cell_width(suffix) + 2 if version and width >= cell_width(suffix) + padding + 4 else 0
+    verdict = verdict_line(payload, max(1, width - padding - reserved), unicode, keep, sep,
+                           prefer_running=prefer_running, ram=ram)
+    if rich:
+        return decorate_verdict(verdict, sep, suffix, width, paint)
+    gap = width - cell_width(verdict) - cell_width(suffix)
+    if version and gap >= 2:
+        return verdict + " " * gap + suffix
+    return verdict
 
 
 def decorate_verdict(verdict: str, sep: str, clock: str, width: int, paint: bool) -> str:

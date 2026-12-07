@@ -269,10 +269,13 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         return nearest_store
     from peerhub.extensions.monitor_read_model import render_monitor_frame
     from peerhub.extensions.monitor_alerts import merge_activity_frame
+    from peerhub.extensions.monitor_system import system_group
     from peerhub.core.schema_version import SchemaVersionError
     from peerhub.core.store import storage_errors
     from peerhub._console import FrameOutput, use_color
     output = FrameOutput(interactive=not args.json, anchor_rows=True, alternate=args.cycles == 0)
+    watch_system = not args.json and args.cycles != 1 and "system" in selected
+    cpu_primed = False
     auto_probe = monitor_auto_probe(args)
     effective_view = ("rich" if output.live else "plain") if args.view == "auto" else args.view
     color = effective_view == "rich" and use_color(output.live, os.environ)
@@ -287,7 +290,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             with storage_errors():
                 return render_monitor_frame(args.db, groups, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                             lead_reader=_lead_reader,
-                                            efficiency=expand and not args.json)
+                                            efficiency=expand and not args.json, sample_system=not watch_system)
         except SchemaVersionError:
             return {"schema_version": "2.0", "status": "FAILED", "groups": {},
                     "errors": {"schema": "SchemaVersionError"}}
@@ -314,6 +317,11 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         return 0
 
     def write_frame(payload: dict[str, Any]) -> None:
+        nonlocal cpu_primed
+        if watch_system and "schema" not in payload.get("errors", {}):
+            group = system_group(args.db, cpu_interval=None, cpu_primed=cpu_primed)
+            cpu_primed = True
+            payload = {**payload, "groups": {**payload["groups"], "system": group}}
         bounded = output.live or adaptive
         width, height = output.geometry() if bounded else (output.width(), 24)
         output.write(_render_human_frame(payload, view=effective_view, width=width,

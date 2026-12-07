@@ -12,7 +12,7 @@ import pytest
 
 from peerhub.cli import monitor_compact, monitor_format, monitor_layout, monitor_legend, monitor_links, monitor_running_view
 from peerhub.cli.monitor_layout import cell_width
-from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
+from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_quota_view import POOLS_CAP
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.cli.quota_format import format_left_percent
@@ -25,7 +25,7 @@ SGR = re.compile(r"\x1b\[([0-9;]*)m")
 OUR_CODES = {"0", *monitor_layout.RICH_SGR.values(), *monitor_layout.PILL_SGR.values()}  # #414: a child bar's empty cells
 U, A = monitor_layout.RICH_GLYPHS[True], monitor_layout.RICH_GLYPHS[False]
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "plain_expand_sections.json"
-ORDER = [*FRAME_SECTIONS.values(), "STORE"]
+ORDER = [*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER), "STORE"]
 _FRAME_HEAD = re.compile(r"^(?:── |-- )?(" + "|".join(map(re.escape, FRAME_SECTIONS.values())) + r")(?= |$)")
 _OTHER_RULE_HEAD = re.compile(r"^(?:──|--) ([A-Z]+)\b")
 DB_LINE = "DB:env (/w/.peerhub/core.db)"

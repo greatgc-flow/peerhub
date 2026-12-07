@@ -274,10 +274,27 @@ def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _token_window(rows: list[dict[str, Any]], cache_read_pct: float | None) -> dict[str, Any]:
+    totals = {}
+    for key in ("input_tokens", "output_tokens", "cache_write_tokens"):
+        values = [value for row in rows if (value := row.get(key)) is not None]
+        totals[key] = sum(values) if values else None
+    model_rows = [row for row in rows if row.get("model")]
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    latest = max(model_rows, key=lambda row: (row.get("measured_at") or earliest, row["model"]), default=None)
+    cache_reads = [value for row in rows if (value := row.get("cache_read_tokens")) is not None]
+    fresh = [row for row in rows if row.get("mode") == "fresh"]
+    fresh_inputs = [value for row in fresh if (value := row.get("prompt_tokens")) is not None]
+    return {**totals, "model": latest["model"] if latest is not None else None, "cache_read_pct": cache_read_pct,
+            "cache_hits": sum(value > 0 for value in cache_reads) if cache_reads else None,
+            "asks": len(rows), "uses": round(len(rows) / len(fresh)) if fresh else None,
+            "fresh_in": median(fresh_inputs) if fresh_inputs else None}
+
+
 def usable_by_profile(db: str, *, now: datetime | None = None,
                       hours: float = RELIABILITY_WINDOW_HOURS) -> list[dict[str, Any]]:
     """Per profile with asks in the window: usable and failed replies (profile stats definitions) and input per usable
-    reply, most asks first. Reads only the window's asks."""
+    reply, plus the token strip's window facts. Reads only the window's asks."""
     now = now or datetime.now(timezone.utc)
     since = (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     cohorts: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -295,7 +312,8 @@ def usable_by_profile(db: str, *, now: datetime | None = None,
         # measured mean instead of zero, so missing telemetry cannot understate the cost
         cost = sum(measured) / len(measured) * finished / replies["usable"] if replies["usable"] and measured else None
         result.append(dict(profile=profile, n=finished, **replies, usable_pct=summary["usable_pct"],
-                           input_per_usable=cost, failed_causes=summary["failed_causes"]))
+                           input_per_usable=cost, failed_causes=summary["failed_causes"],
+                           tokens=_token_window(rows, summary["cache_read_pct"])))
     return sorted(result, key=lambda item: (-item["n"], item["profile"]))
 
 

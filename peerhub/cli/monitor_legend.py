@@ -38,11 +38,13 @@ MONITOR_LEGEND = (
 # The top-to-bottom order below the title (#430). Compact ends with LEADS.
 # Detail section keys are monitor group IDs.
 FRAME_SECTIONS = {
-    "pools": POOLS_HEADING,
     "alerts": "ALERTS",
+    "pools": POOLS_HEADING,
+    "system": "SYSTEM",
     "running": "RUNNING",
     "recent": "RECENT",
     "leads": "LEADS",
+    "tokens": "TOKENS",
     "capacity": "QUOTA",
     "peers": "PEERS",
     "execution": "EXECUTION",
@@ -51,7 +53,9 @@ FRAME_SECTIONS = {
     "context": "CONTEXT",
 }
 _FRAME_SECTION_KEYS = tuple(FRAME_SECTIONS)
-FRAME_SECTION_ORDER = _FRAME_SECTION_KEYS[:_FRAME_SECTION_KEYS.index("leads") + 1]
+FRAME_SECTION_ORDER = _FRAME_SECTION_KEYS[:_FRAME_SECTION_KEYS.index("tokens") + 1]
 FRAME_SECTION_HEADS = {key: FRAME_SECTIONS[key] for key in FRAME_SECTION_ORDER}
-FRAME_HEADS = tuple(FRAME_SECTION_HEADS.values())
+DASHBOARD_HEADS = tuple(FRAME_SECTION_HEADS.values())
+SCOPED_SECTION_ORDER = ("pools", "alerts", *FRAME_SECTION_ORDER[3:])
+FRAME_HEADS = tuple(FRAME_SECTIONS[key] for key in SCOPED_SECTION_ORDER if key != "tokens")
 FRAME_DETAIL_ORDER = _FRAME_SECTION_KEYS[len(FRAME_SECTION_ORDER):]

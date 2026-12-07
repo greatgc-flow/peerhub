@@ -576,7 +576,7 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
     snapshot = (
         b'{"schema_version":"2.0","status":"OK","read_at":1800000000,"groups":{},"selected_groups":["capacity"],'
         b'"available_groups":["overview","activity","peers","execution","sessions","usage","context","capacity",'
-        b'"runtime","coverage","store"],"preference":{"status":"OK","source":"command","reason":null},'
+        b'"runtime","coverage","store","system"],"preference":{"status":"OK","source":"command","reason":null},'
         b'"store_selection":{"path":"README.md","source":"explicit"}}'
     )
     terminal_frame = frame + f"{monitor_links.GUIDE_TEXT}: {GOLDEN_GUIDE_URL}\n".encode("utf-8")
