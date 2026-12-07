@@ -198,7 +198,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     # final public envelope and allowlisted delivery fields cross the API boundary.
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
-                  "empty_response", "task_effects", "denied_actions", "env_scrubbed", "partial_response", "usage") if key in stored})
+                  "empty_response", "task_effects", "denied_actions", "ag_command_denial", "env_scrubbed", "partial_response", "usage") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
@@ -282,6 +282,8 @@ def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | 
     if (result.get("status") in ("delivered", "recovered_terminal") and result.get("certainty") == "TERMINAL"
             and result.get("empty_response") is True and isinstance(denied, list) and denied):
         names = ", ".join(str(n) for n in cast(list[Any], denied))
+        if isinstance(detail := result.get("ag_command_denial"), str):
+            names += f" [{detail}]"
         result["status"] = "denied_empty"
         if not isinstance(result.get("error"), dict):
             result["error"] = dict(code="denied_empty", message=f"{peer_id or result.get('peer_id') or 'provider'} denied tool action(s): {names}; response empty (headless cannot prompt).")

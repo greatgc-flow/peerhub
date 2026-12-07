@@ -71,6 +71,62 @@ class Fake:
         return subprocess.CompletedProcess(cmd, 0, b"HTTP/2.0 200 OK\n\n" + raw)
 
 
+@pytest.mark.parametrize("failure", [None, "unavailable", "mismatch"])
+def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, failure):
+    host = Path.cwd() / "host venv" / "Scripts"
+    cli = host / ("peerhub.exe" if sys.platform == "win32" else "peerhub")
+    python = host / ("python.exe" if sys.platform == "win32" else "python")
+    old = b"peerhub 0.1.0\n"
+    expected = f"peerhub {VERSION}\n".encode()
+    version = [str(cli), "--version"]
+    diag = [str(cli), "diag", "running", "--json"]
+    pip = [str(python), "-m", "pip", "install", "-U", f"peerhub=={VERSION}"]
+    report = {"status": "OK", "basis": "lease", "rows": [{"state": "active"}], "truncated": False}
+    installed = old
+    commands = []
+
+    def run(cmd, *, cwd, timeout):
+        nonlocal installed
+        commands.append(cmd)
+        assert cwd == (Path.cwd() if cmd == diag else host)
+        assert timeout > 0
+        if cmd == version:
+            return subprocess.CompletedProcess(cmd, 0, installed)
+        if cmd == diag:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(report).encode())
+        assert cmd == pip
+        installed = old if failure == "mismatch" else expected
+        return subprocess.CompletedProcess(cmd, 0, b"")
+
+    flow = release_flow.ReleaseFlow(VERSION, Path.cwd(), run, lambda _: None)
+    alias = Path.cwd() / "bin" / cli.name
+    resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda path, **kw: cli if path == alias else resolve(path, **kw))
+    monkeypatch.setattr(release_flow, "which", lambda name: str(alias) if name == "peerhub" else None)
+    monkeypatch.setattr(Path, "is_file", lambda path: path in (cli, python, host.parent / "pyvenv.cfg"))
+    with pytest.raises(release_flow.HostUpgradePending, match="host upgrade pending") as pending:
+        flow.upgrade_host()
+    assert str(pending.value).splitlines()[-1] == (
+        ("& " if sys.platform == "win32" else "") + release_flow.format_shell_command(pip))
+    assert commands == [version, diag]
+
+    flow.host_python = python
+    report["rows"] = []
+    if failure == "unavailable":
+        report["status"] = "UNAVAILABLE"
+        with pytest.raises(release_flow.FlowError, match="could not verify lease-active asks"):
+            flow.upgrade_host()
+        assert commands == [version, diag] * 2
+    elif failure == "mismatch":
+        with pytest.raises(release_flow.FlowError, match="host peerhub --version returned"):
+            flow.upgrade_host()
+        assert commands == [version, diag, version, diag, pip, version]
+    else:
+        flow.upgrade_host()
+        flow.upgrade_host()
+        assert commands == [version, diag, version, diag, pip, version, version]
+        assert "verified" in capsys.readouterr().out
+
 
 def job(name, conclusion="success"):
     return {"name": name, "run_id": RUN_ID, "head_sha": SHA, "status": "completed",
@@ -1306,7 +1362,7 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
         monkeypatch.setattr(flow, "wait_for_publish_run", wait)
         monkeypatch.setattr(flow, "verify_dry_run", lambda *args: None)
         monkeypatch.setattr(flow, "check_verified_draft", lambda *args: None)
-        monkeypatch.setattr(flow, "wait_for_pypi", lambda *args, **kw: actions.append("pypi"))
+        monkeypatch.setattr(flow, "upgrade_host", upgrade_host)
         return flow
 
     def request(endpoint, method, verb, *flags):
@@ -1357,12 +1413,20 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
 
     def wait(run_id, event, **kwargs):
         nonlocal crashed
+        if event == "release":
+            actions.append("pypi")
+            return
         assert (run_id, event) == (hosted_id, "workflow_dispatch")
         assert stored["dry_run_id"] == hosted_id
         actions.append("dry-run")
         if interrupt == "dry-run" and not crashed:
             crashed = True
             raise KeyboardInterrupt
+
+    def upgrade_host():
+        actions.append("host")
+        if actions.count("host") == 1:
+            raise release_flow.HostUpgradePending("host upgrade pending")
 
     real_flow = release_flow.ReleaseFlow
     monkeypatch.setattr(release_flow, "ReleaseFlow", construct)
@@ -1376,11 +1440,12 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, interrupt, publish
         assert release_flow.main(args, root=Path(".")) == 0
         assert remote["draft"]
         assert f"python -m tools.release_flow run --version {VERSION} --publish" in capsys.readouterr().out
-    assert release_flow.main([*args, "--publish"], root=Path(".")) == 0
+    assert release_flow.main([*args, "--publish"], root=Path(".")) == release_flow.HOST_UPGRADE_PENDING_EXIT
+    assert "host upgrade pending" in capsys.readouterr().err
     assert release_flow.main([*args, "--publish"], root=Path(".")) == 0
     assert not remote["draft"]
     assert all(actions.count(action) == 1 for action in ("create", "upload", "dispatch", "flip"))
-    assert actions[-3:] == ["flip", "pypi", "pypi"]
+    assert actions[-5:] == ["flip", "pypi", "host", "pypi", "host"]
 
 
 @pytest.mark.parametrize("history_rewritten", [False, True])

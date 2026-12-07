@@ -579,7 +579,7 @@ def cached_cli_version(base: list[str], env: Mapping[str, str], probe: Callable[
         return result
 
 
-def provider_text(text: str, san: Sanitizer, limit: int = EXCERPT_CHARS) -> str:
+def provider_text(text: str, san: Sanitizer, limit: int | None = EXCERPT_CHARS) -> str:
     """Provider-supplied text as a bounded, redacted, control-free string. Redact the original text first (a registered
     literal that carries a control sequence is only found there), strip the controls, redact again (a literal the
     controls had split is whole now), and truncate last."""

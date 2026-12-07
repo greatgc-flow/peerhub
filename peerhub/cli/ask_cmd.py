@@ -363,6 +363,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         status = failure if failure == "response_output_failed" else result.get("status") or "error"
         if (rules := result.get("cc_allow_rules")) is not None:
             detail += f" cc_allow_rules={value(rules)}"
+        if (denial := result.get("ag_command_denial")) is not None:
+            detail += f" ag_command_denial={value(denial)}"
         print(f"ASK-RESULT id={value(job)} status={value(status)} {detail}")
         return
 
@@ -379,6 +381,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "chars": reply_chars, "out": result.get("response_out"),
               "changed": changes.get("count", "?"), "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None, "cc_allow_rules": result.get("cc_allow_rules"),
+              "ag_command_denial": result.get("ag_command_denial"),
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None, "next": hint}
 
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
