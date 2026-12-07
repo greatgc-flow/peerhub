@@ -158,7 +158,7 @@ def test_the_legend_says_what_the_estimate_is(frame):
     assert line == ("CTX est: estimated context of a cc session at the end of its last ask (percent of the model's maximum"
                     " input, with its age); not a live measurement")
     with_sessions(frame, session(DONE, estimated()))
-    assert line in " ".join(expanded(frame, width=200))
+    assert line not in " ".join(expanded(frame, width=200))
 
 
 def test_a_measured_peer_context_is_unchanged(frame):

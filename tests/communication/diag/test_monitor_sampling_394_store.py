@@ -92,12 +92,18 @@ def test_active_session_outside_sample_and_scoped_continuation(tmp_path: Path) -
     assert (first["total"], first["returned"], first["partial"]) == (106, 101, 101)
     assert first["items"][0]["handle"] == active and first["items"][0]["active"] is True
     second = page(first["next"])
+    combined = render_monitor_frame(harness.db_path, groups, **args)["groups"]["context"]["data"]
+    assert combined["session_page"]["next_before"] == first["next"]
+    continued = render_monitor_frame(harness.db_path, groups, session_before=first["next"], **args)
+    assert continued["groups"]["context"]["data"]["session_evidence"] == second
     assert second["next"] is None
     assert {r["handle"] for r in first["items"]} & {r["handle"] for r in second["items"]} == {active}
     assert len({r["handle"] for r in first["items"] + second["items"]}) == 106
     other = BridgeHarness(tmp_path / "foreign")
     with pytest.raises(SessionPageError):
         render_monitor_frame(other.db_path, groups, session_after=first["next"])
+    with pytest.raises(SessionPageError):
+        render_monitor_frame(other.db_path, groups, session_before=first["next"])
 
 
 def test_a_capped_execution_sample_reports_its_size_and_no_scope_total(tmp_path):

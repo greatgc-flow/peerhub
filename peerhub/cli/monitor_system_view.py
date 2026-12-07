@@ -102,6 +102,19 @@ def system_lines(data: dict[str, Any], width: int) -> list[str]:
     total = finite_number(data.get("disk_total_gb"))
     if free is not None and total is not None and total > 0:
         disk = f"DISK {free:.0f}/{total:.0f}G free {_bar(free / total, 22)}"
-    first = f"SYSTEM {ram}   {cpu}"
-    base = [first, f"       {disk}"] if cell_width(first) <= width else [f"SYSTEM {ram}", f"       {cpu}", f"       {disk}"]
+    first = f"SYSTEM {ram}   {cpu}   {disk}"
+    if cell_width(first) <= width:
+        base = [first]
+    elif width < 60:
+        free = finite_number(data.get("ram_free_gb"))
+        total = finite_number(data.get("ram_total_gb"))
+        ram = f"RAM {free:.1f}/{total:g}G" if free is not None and total is not None else f"RAM {state}"
+        busy = finite_number(data.get("cpu_busy_pct"))
+        cpu = f"CPU {busy:.0f}%" if busy is not None else "CPU ?"
+        free = finite_number(data.get("disk_free_gb"))
+        disk = f"DISK {free:.0f}G" if free is not None else "DISK ?"
+        base = [f"{ram}  {cpu}  {disk}"]
+    else:
+        first = f"SYSTEM {ram}   {cpu}"
+        base = [first, f"       {disk}"] if cell_width(first) <= width else [f"SYSTEM {ram}", f"       {cpu}", f"       {disk}"]
     return [*base, *_gpu_lines(data, width)]

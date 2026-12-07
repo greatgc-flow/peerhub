@@ -75,11 +75,14 @@ def register_monitor_parser(subparsers: Any) -> None:
                         "Use --expand for detailed sections. JSON also has a top-level `alerts` list (id, ask) "
                         "whatever the groups; ask alerts need the activity group.")
     p.add_argument("--snapshot", action="store_true", help="Render one read-only grouped snapshot without refreshing providers")
-    p.add_argument("--session-after", metavar="CURSOR",
-                   help="Continue the session evidence page from a JSON snapshot with activity and context selected")
+    paging = p.add_mutually_exclusive_group()
+    paging.add_argument("--session-after", metavar="CURSOR",
+                        help="Continue the session evidence page from a JSON snapshot with activity and context selected")
+    paging.add_argument("--session-before", metavar="CURSOR",
+                        help="With --snapshot --json, continue from groups.context.data.session_page.next_before")
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
-    layout.add_argument("--expand", action="store_true", help="Render detailed grouped sections with bars, pace and forecasts, including quota notes")
+    layout.add_argument("--expand", action="store_true", help="Show ATTN and DB details, quota notes and detailed groups. Use Guide for pool help")
     actions = p.add_subparsers(dest="monitor_action", metavar="ACTION")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
@@ -243,6 +246,14 @@ def run_monitor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     ):
         parser.error("--session-after requires a JSON snapshot with activity and context selected")
     preference = {"status": "OK", "source": "command" if requested else "packaged", "reason": None}
+    before = getattr(args, "session_before", None)
+    if before is not None:
+        if not args.snapshot or not args.json or "context" not in selected:
+            parser.error("--session-before requires --snapshot --json with context selected")
+        if "activity" not in selected:
+            if not before.isascii() or not before.isdecimal() or len(before) > 19 or not 0 < int(before) < 2**63:
+                parser.error("--session-before requires a positive integer cursor when activity is omitted")
+            args.session_before = int(before)
     if args.snapshot:
         provided_options = cast(set[str], getattr(args, "_provided_options", set[str]()))
         conflicts = provided_options & {
@@ -517,9 +528,11 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     adaptive = sys.stdout.isatty() and not (expand or getattr(args, "compact", False) or args.json)
     try:
         with storage_errors():
+            before = getattr(args, "session_before", None)
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
-                                           lead_reader=_lead_reader,
-                                           efficiency=expand and not args.json, session_after=getattr(args, "session_after", None))
+                                           lead_reader=_lead_reader, efficiency=expand and not args.json,
+                                           session_after=getattr(args, "session_after", None),
+                                           **({"session_before": before} if before is not None else {}))
     except SessionPageError as exc:
         error_line("invalid_session_cursor", str(exc), "peerhub monitor --snapshot --json")
         return 2

@@ -729,7 +729,7 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
               profiles_by_pool: Mapping[str, list[str]] | None = None, *, peers: frozenset[str] = frozenset(),
               profile_kinds: frozenset[str] | None = None, profile_facts: Mapping[str, dict[str, Any]] | None = None,
               exclusions: Mapping[str, list[str]] | None = None,
-              task_class: str | None = None) -> dict[str, object]:
+              task_class: str | None = None, monitor: Mapping[str, object] | None = None) -> dict[str, object]:
     """Project the JSON plan from the stored snapshot."""
     pools = [pool for pool in plan_pools(report, profiles_by_pool=profiles_by_pool)
              if not peers or pool[0] in peers]
@@ -741,6 +741,8 @@ def plan_data(report: DiagnosticReport, store_selection: Mapping[str, object],
     data["reset_credits"] = credits
     if credit_rules:
         data["reset_credit_legend"] = credit_rules
+    if monitor is not None:
+        data["monitor"] = dict(monitor)
     if load is not None:
         data["load"] = dict(load)  # additive: sampled now, unlike the stored pools
     if profile_facts is not None:

@@ -433,8 +433,6 @@ def test_tiny_heights_keep_the_verdict_and_title_when_they_fit(height: int) -> N
     frame = frame_for({"cc.deepthink": ["C-5H", "C-7D"], "cc.fable": ["F-7D", "C-7D"]})
     screen = mv.render_grouped_frame(frame, view="plain", unicode=False, width=100, height=height, expand=True)
     lines = screen.splitlines()
-    assert len(lines) < max(height, 2)  # the cursor line stays free; height 1 renders nothing rather than overflow
-    if height == 2:  # #374: --expand starts with the verdict line; one line holds only that
-        assert lines == ["OK? (alerts not read)"]
-    if height >= 3:
-        assert lines[1].startswith("PeerHub Monitor")
+    assert len(lines) == (2 if height >= 3 else 0)
+    if lines:
+        assert lines[0].startswith("OK? (alerts not read)") and lines[1].startswith("PeerHub Monitor")

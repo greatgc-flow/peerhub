@@ -2005,6 +2005,16 @@
           "takes_value": false
         },
         {
+          "default": false,
+          "dest": "monitor",
+          "flags": [
+            "--monitor"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
           "default": null,
           "dest": "plan_obs_db",
           "flags": [
@@ -2144,6 +2154,26 @@
           "dest": "peers",
           "flags": [
             "--peers"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "session_after",
+          "flags": [
+            "--session-after"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "session_before",
+          "flags": [
+            "--session-before"
           ],
           "positional": false,
           "required": false,

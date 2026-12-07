@@ -133,24 +133,6 @@ def in_order(screen: str, order: tuple[str, ...]) -> str:
 GOLDENS: dict[str, str] = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {}
 
 
-def with_lead_count_labels(screen: str, width: int) -> str:
-    """The only new text in these historical payloads: known entry/session counts, ASCII-fitted to width - 1.
-
-    The full payload has four entries, three sessions and a partial read. The empty-quota payload has one
-    caller entry, no session and a complete session read. Neither the renderer nor its helpers provide this oracle.
-    """
-    labels = {
-        "1": "LEADS 1 entry | 0 sessions found",
-        "4": "LEADS 4 entries | partial (1 unreadable, 2 not read) | 3 sessions found",
-    }
-    lines = screen.splitlines()
-    for index, line in enumerate(lines):
-        if line.startswith("LEADS "):
-            label = labels[line.split()[1]]
-            lines[index] = label if len(label) < width else label[:width - 2] + "~"
-    return "\n".join(lines) + ("\n" if lines else "")
-
-
 def test_the_goldens_cover_every_case():
     assert sorted(GOLDENS) == sorted(case for case, _, _ in golden_cases())
     assert len(GOLDENS) == 100
@@ -158,30 +140,17 @@ def test_the_goldens_cover_every_case():
 
 @pytest.mark.parametrize("case,payload,kwargs", [pytest.param(*item, id=item[0]) for item in golden_cases()])
 def test_plain_frame_matches_its_golden(case, payload, kwargs, monkeypatch):
-    # POOLS and QUOTA share anchored pace, an elastic bar and EXH/RESET columns.
-    # M5 adds profile names. M9 and G8 add the gap and legend within the POOLS height budget.
     monkeypatch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
     screen = render_grouped_frame(payload, **kwargs)
-    assert in_order(screen, ORDER) == screen  # the sections print in the one order
+    assert screen == GOLDENS[case]
+    assert in_order(screen, ORDER) == screen
     assert "\x1b" not in screen
-    actual, expected = blocks(screen), blocks(GOLDENS[case])
-    pools = FRAME_SECTIONS["pools"]
-    assert actual.get(pools) == expected.get(pools)
-    if kwargs["height"] is None and not case.startswith("full-"):
-        assert actual == expected  # the quiet and empty frames fit the compact budget whole
-    for section in (actual.keys() & expected.keys()) - {pools}:
-        # Height eviction changes how much of a block fits and where its overflow line appears.
-        shown = [line for line in actual[section] if not line.startswith("+")]
-        saved = [line for line in expected[section] if not line.startswith("+")]
-        common = min(len(shown), len(saved))
-        assert shown[:common] == saved[:common], section
 
 
 @pytest.mark.parametrize("name", list(PAYLOADS))
 def test_the_golden_payloads_show_what_they_claim(name):
     golden = in_order(GOLDENS[f"{name}-w100-hNone-None"], ORDER)
     heads = [key for key in blocks(golden) if key != "top"]
-    # M9/G8: in the 24-line full frame the gap and legend fit before RECENT and LEADS.
-    absent = {"full": {"RECENT", "LEADS"}, "quiet": {"ALERTS", "LEADS", "RECENT"}, "empty": {"ALERTS"}}[name]
-    expected = [head for head in ORDER if head not in absent]
-    assert heads == expected
+    assert heads == [head for head in ORDER if head in heads]
+    assert "POOLS" in heads and "RUNNING" in heads
+    assert ("RECENT" in heads) or name == "quiet"

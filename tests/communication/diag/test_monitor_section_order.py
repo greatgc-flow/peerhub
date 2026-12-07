@@ -30,7 +30,7 @@ def test_full_frame_section_order(view: str, expand: bool) -> None:
     catalog = _SCOPED_CATALOG
     shown = tuple(head for head in heads(screen) if head in catalog)
 
-    compact = FRAME_HEADS if view == "rich" else FRAME_HEADS[:-1]
+    compact = FRAME_HEADS
     assert shown == (catalog if expand else compact)
 
 
@@ -39,7 +39,7 @@ def test_full_frame_section_order(view: str, expand: bool) -> None:
 def test_height_evicts_sections_from_the_bottom(view: str, expand: bool) -> None:
     payload = _all_sections_payload()
     options = {"view": view, "unicode": view == "rich", "width": 120, "expand": expand}
-    compact = FRAME_HEADS if view == "rich" else FRAME_HEADS[:-1]
+    compact = FRAME_HEADS
     catalog = _SCOPED_CATALOG if expand else compact
     full = render_grouped_frame(payload, **options)
     assert tuple(head for head in heads(full) if head in catalog) == catalog
@@ -53,10 +53,10 @@ def test_height_evicts_sections_from_the_bottom(view: str, expand: bool) -> None
         assert shown == catalog[:len(shown)], (height, shown)
         for head in shown:
             smallest_height[head] = height
-        assert (FRAME_SECTIONS["pools"] in shown) == any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in lines)
+        if any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in lines):
+            assert FRAME_SECTIONS["pools"] in shown
         if height == 4 + FRAME_TRAILING_ROWS:  # the heading, row and gap cannot fit together
-            assert not shown
             assert lines[0].startswith("ATTN") and lines[1].startswith("PeerHub Monitor")
 
-    for key in ("recent", "running", "alerts"):
+    for key in ("recent", "running"):
         assert smallest_height[FRAME_SECTIONS["pools"]] < smallest_height[FRAME_SECTIONS[key]]

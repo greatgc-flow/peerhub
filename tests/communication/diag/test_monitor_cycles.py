@@ -142,7 +142,7 @@ def test_cycles_parser_preserves_omission_and_explains_defaults(capsys):
     assert "PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix" in help_text
     assert "explicit --view wins" in help_text
     assert "non-TTY appends completed frames; TTY without VT appends without escapes" in help_text
-    assert "Render detailed grouped sections with bars, pace and forecasts" in help_text
+    assert "Show ATTN and DB details" in help_text
     assert "Render all loaded detail rows" not in help_text
 
 

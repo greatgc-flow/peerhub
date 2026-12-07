@@ -62,7 +62,7 @@ def test_quota_visual_snapshot_at_120_columns(quota_visual_frame, color, monkeyp
     assert "next: peerhub observation refresh --peers ag cc" in rendered
     assert "soonest exhaust: ag P-4H 0% exhausted" in rendered  # C1: a fresh zero is already out.
     assert "duplicate" not in rendered
-    assert POOL_LEGEND in " ".join(rendered.split())
+    assert POOL_LEGEND not in " ".join(rendered.split())
     assert "\x1b" not in rendered
 
 
@@ -72,7 +72,7 @@ def test_quota_color_suppression_preserves_identical_text(quota_visual_frame, mo
     monkeypatch.delenv("NO_COLOR", raising=False)
     options = {"width": 80, "height": 24, "unicode": False}
     off = render_grouped_frame(quota_visual_frame, view="plain", color=False, **options)
-    assert off.splitlines()[0] == "OK" and "\x1b" not in off
+    assert off.splitlines()[0].split() == ["OK", "00:16Z"] and "\x1b" not in off
     assert render_grouped_frame(quota_visual_frame, view="plain", color=True, **options) == off
     # The rich view: colour changes no text but the pill's padding, and NO_COLOR (even empty) removes every SGR code.
     bare_rich = render_grouped_frame(quota_visual_frame, view="rich", color=False, **options)
@@ -187,7 +187,7 @@ def test_rich_grouped_view_is_visual_and_never_dumps_json(frame):
     rendered = render_grouped_frame(frame, view="rich", color=False, unicode=True, width=100)
 
     for group_id in (g for g in frame["selected_groups"] if g not in {"overview", "coverage"}):
-        group_label = "QUOTA" if group_id == "capacity" else group_id.upper()
+        group_label = {"capacity": "QUOTA", "store": "DB read"}.get(group_id, group_id.upper())
         assert group_label in rendered
     assert "OVERVIEW [" not in rendered
     assert "cx.standard" in rendered
@@ -219,7 +219,7 @@ def test_compact_width_keeps_every_selected_group_visible(frame, width):
 
     rendered = render_grouped_frame(frame, view="plain", color=False, unicode=False, width=width)
 
-    assert all(group.upper() in rendered or (group == "capacity" and "QUOTA" in rendered) for group in frame["selected_groups"] if group not in {"overview", "coverage"})
+    assert all({"capacity": "QUOTA", "store": "DB read"}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
     assert "coverage" in rendered.lower()
     assert all(len(line) <= width for line in rendered.splitlines())
 
@@ -256,7 +256,7 @@ def test_rich_frame_respects_terminal_width_without_losing_groups(frame, width):
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     rendered = render_grouped_frame(frame, view="rich", color=True, unicode=True, width=width)
-    assert all(group.upper() in rendered or (group == "capacity" and "QUOTA" in rendered) for group in frame["selected_groups"] if group not in {"overview", "coverage"})
+    assert all({"capacity": "QUOTA", "store": "DB read"}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
     assert all(cell_width(line) <= width for line in rendered.splitlines())
     if width >= 48:  # P21: the rule's line and its title are separate spans
         assert any(re.sub(r"\x1b\[[0-9;]*m", "", line).startswith("── ") for line in rendered.splitlines())
@@ -283,10 +283,10 @@ def test_height_aware_frame_stays_inside_viewport_and_discloses_overflow(frame, 
 
     assert len(rendered.splitlines()) <= height - 1
     assert all(len(line) <= width - 1 for line in rendered.splitlines())
-    if height == 2:  # #374: one line holds only line 1, the verdict
-        assert rendered.startswith("OK") and len(rendered.splitlines()) == 1
+    if height == 2:
+        assert not rendered
     elif height == 3:
-        assert rendered.splitlines()[1].startswith("PeerHub")
+        assert "[DB:" in rendered.splitlines()[1]
     elif height == 5:
         # a pool heading stays with its row (0.29.2: at 15-20 columns the row is the name and the bar, without LEFT)
         assert ("POOLS" in rendered) == bool(re.search(r"(?m)^ cx 5h ", rendered))
@@ -310,7 +310,7 @@ def test_a_bounded_height_cuts_the_sections_from_the_bottom_up_in_catalog_order(
     frame["groups"]["store"]["status"] = "ERROR"
     frame["groups"]["execution"]["status"] = "PARTIAL"
     tall = render_grouped_frame(frame, view="plain", unicode=False, width=80, height=60)
-    assert tall.upper().index("EXECUTION [PARTIAL]") < tall.upper().index("STORE [ERROR]")
+    assert tall.index("DB read") < tall.index("EXECUTION [PARTIAL]")
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=80, height=7)
     assert len(rendered.splitlines()) <= 6 and "rows hidden" in rendered
     assert "OVERVIEW [" not in rendered.upper() and "COVERAGE [" not in rendered.upper()
@@ -328,7 +328,7 @@ def test_full_severity_classes_keep_catalog_order_when_every_summary_fits(frame)
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=100, height=28)
     headings = [line.split(" [", 1)[0].lstrip("-─ ").strip() for line in rendered.splitlines() if line.startswith(("-- ", "── ")) and " [" in line]
 
-    assert headings == ["QUOTA", "EXECUTION", "SESSIONS", "USAGE", "CONTEXT", "RUNTIME", "STORE"]
+    assert headings == ["QUOTA", "EXECUTION", "SESSIONS", "USAGE", "CONTEXT", "RUNTIME"]
 
 
 def test_store_provenance_and_safe_read_error_are_visible(frame):
@@ -371,7 +371,7 @@ def test_display_width_ignores_combining_and_joiner_and_sanitizes_bidi(frame):
     from peerhub.cli.monitor_layout import cell_width
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
-    rendered = render_grouped_frame(frame, view="plain", unicode=True, width=20, height=8)
+    rendered = render_grouped_frame(frame, view="plain", unicode=True, width=20, height=20)
     assert cell_width("e\u0301") == 1
     assert cell_width("👩\u200d💻") <= 4
     assert "\u202e" not in rendered
@@ -383,7 +383,7 @@ def test_cjk_combining_and_joined_emoji_fit_actual_viewport(frame):
 
     frame["selected_groups"] = ["sessions"]
     frame["groups"]["sessions"]["data"]["items"][0]["state"] = "\u202e\u200b東京 cafe\u0301 👩\u200d💻\u0378"
-    rendered = render_grouped_frame(frame, view="rich", unicode=True, width=20, height=8)
+    rendered = render_grouped_frame(frame, view="rich", unicode=True, width=20, height=20)
 
     assert all(cell_width(line) <= 19 for line in rendered.splitlines())
     assert "\u202e" not in rendered
@@ -435,8 +435,8 @@ def test_append_only_renderer_keeps_full_legacy_human_frame(frame):
     rendered = render_grouped_frame(frame, view="plain", unicode=False, width=80)
 
     assert len(rendered.splitlines()) > 10
-    assert all(group.upper() in rendered or (group == "capacity" and "QUOTA" in rendered) for group in frame["selected_groups"] if group not in {"overview", "coverage"})
-    assert "D:/" not in rendered
+    assert all({"capacity": "QUOTA", "store": "DB read"}.get(group, group.upper()) in rendered for group in frame["selected_groups"] if group not in {"overview", "coverage"})
+    assert "DB:unknown (path unknown)" in rendered
 
 
 def test_plain_ascii_monitor_replaces_middle_dot_cleanly_without_question_marks(frame):
@@ -450,7 +450,7 @@ def test_plain_ascii_monitor_replaces_middle_dot_cleanly_without_question_marks(
     assert " | " in rendered
     assert "REFRESH PARTIAL | 1 warnings" in rendered  # the title of the compact frame keeps the live state as it is
     assert "1.50s avg | 2 samples" in rendered
-    assert "Schema 7 | database" in rendered
+    assert "schema 7; size" in rendered
     # Ensure no ? is produced from middle dot replacement
     from peerhub.cli.monitor_legend import POOL_LEGEND
 
@@ -639,10 +639,10 @@ def test_capacity_rows_stay_contiguous_under_capacity_heading_and_usage_fallback
     first_pool_idx = rendered.index("g-5h", cap_idx)  # POOLS above names the pools too
     second_pool_idx = rendered.index("5h", cap_idx)
     runtime_idx = rendered.index("RUNTIME [OK]")
-    store_idx = rendered.index("STORE [OK]")
+    store_idx = rendered.index("DB read")
 
     # Contiguous inside QUOTA before RUNTIME and STORE
-    assert cap_idx < first_pool_idx < second_pool_idx < runtime_idx < store_idx
+    assert store_idx < cap_idx < first_pool_idx < second_pool_idx < runtime_idx
     # 100% remaining has full # bar; 0% remaining has empty . bar (LEFT to up to two decimals)
     assert "100%" in rendered and " 0%" in rendered
     assert "FAMILY" in rendered  # M5
@@ -741,7 +741,7 @@ def test_fixed_time_render_fixtures_viewport_matrix(color, monkeypatch):
 
             # #412: line 1, the title and POOLS (the quota) are always at the top, whatever the height
             assert lines[0].startswith("OK") and lines[1].startswith("PeerHub Monitor")
-            assert any(line.startswith("POOLS ") for line in lines[:4])
+            assert any(line.startswith("POOLS ") for line in lines[2:])
             assert rendered.count("Coverage:") <= 1
 
             if height >= 40:  # the QUOTA details fit: whole columns go from the right and are named

@@ -25,7 +25,7 @@ from peerhub.cli.monitor_layout import (
     view_separator,
 )
 from peerhub.cli.monitor_format import pool_key
-from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, monitor_legend
+from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER
 from peerhub.cli.monitor_links import link_profiles
 from peerhub.cli.monitor_quota_view import account_failed, account_rows, display_peer_quotas, quota_refresh_facts
 from peerhub.cli.monitor_running_view import ask_split, running_total
@@ -113,7 +113,8 @@ def detail_blocks(payload: dict[str, Any], facts: FrameFacts, details: DetailSec
     detail_groups = [gid for gid in dict.fromkeys((*FRAME_DETAIL_ORDER, *selected)) if gid in selected]
     profile_urls = as_dict(payload.get("_profile_urls"))
     for group_id in detail_groups:
-        if group_id == "activity" or (adaptive and group_id == "capacity"):
+        if group_id in {"activity", "store"} or (adaptive and (group_id == "capacity" or (group_id in {"context", "sessions"}
+                and "actors" in group_data(details.groups, "context")))):
             continue
         group = as_dict(details.groups.get(group_id))
         status = clean_text(group.get("status") or "UNKNOWN").upper()
@@ -158,11 +159,7 @@ def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameF
     rest = [fit(line) for _, head, entries in blocks for entry in (head, *entries) for line in entry]  # the top was fitted by its owner
     footer = fit(details.footer)
     if height is None:
-        explanations = monitor_legend(usage="usage" in details.selected)
-        if rich:
-            explanations = tuple(text.replace(" | ", sep) for text in explanations)
-        legend = [fit(part) for text in explanations for part in wrap_text(text, max(1, target))]
-        return [*top, *rest, *legend, footer]
+        return [*top, *rest, footer]
     limit = height - FRAME_TRAILING_ROWS
 
     every = [*top, *rest]
@@ -193,7 +190,7 @@ def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameF
             hidden = hint(kept, single_line=limit - kept == 1)
             tail = [footer] if kept + len(hidden) < limit else []
             return [*head, *hidden, *tail]
-    return top[:1]
+    return top[:2] if limit >= 2 else []
 
 
 def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections,
@@ -202,7 +199,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     """Admit whole entries by priority and render the admitted rows in section order."""
     heads: list[list[str]] = []
     entries: list[tuple[int, int, str, list[str]]] = []
-    critical, routing, problems, actions, detail, legends = range(6)
+    active, critical, routing, problems, actions, detail = range(6)
 
     def add(name: str, head: list[str], rows: list[list[str]], tier: int, *,
             first: int = 0, rest: int | None = None, rest_name: str | None = None) -> None:
@@ -215,25 +212,24 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     def singles(lines: list[str]) -> list[list[str]]:
         return [[line] for line in lines]
 
-    if frame.system:
-        add("alerts", *frame.section("alerts"), critical)
+    add("alerts", *frame.section("alerts"), problems)
+    add("DB", [], singles(frame.db_details), problems)
     head, pools = frame.section("pools")
     if head:
-        add("pools", head, pools, critical, first=frame.priority_pools,
-            rest=detail if frame.pool_entries and not frame.system else None)
+        first = max(1, frame.priority_pools) if frame.pool_entries else len(pools)
+        add("pools", head, pools, critical, first=first, rest=detail)
     add("quota notes", [], [wrap_text(line, target) for line in frame.pool_facts] + [frame.pool_gap], actions)
     system_index = len(heads)
     if frame.system:
-        add("system", frame.system, [], critical)
+        add("system", *frame.section("system"), detail)
+    add("sessions", *frame.section("actors"), active, first=1, rest=detail)
     head, running = frame.section("running")
     if head:
         hint = [wrap_text(frame.running_hint, target)] if frame.running_hint else []
         add("running", head, running + hint, critical, first=len(running), rest=detail, rest_name="open hint")
     add("usable", [], singles(frame.usable), routing)
     add("recent", *frame.section("recent"), routing)
-    if not frame.system:
-        add("alerts", *frame.section("alerts"), problems)
-    add("notices", [], singles(frame.header[frame.problem_start:]), problems)
+    add("leads", *frame.section("leads"), detail)
     capacity = group_data(facts.groups, "capacity")
     if "capacity" in details.selected and (accounts := dict_items(capacity.get("accounts"))):
         def problem(account: dict[str, Any]) -> bool:
@@ -243,20 +239,18 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
         accounts.sort(key=lambda account: (not problem(account), str(account.get("peer_id") or "")))
         add("accounts", [section_rule("ACCOUNTS", target, unicode)], account_rows(accounts, facts.elapsed, sep, target),
             problems, first=sum(problem(account) for account in accounts), rest=detail)
-    add("notices", [], singles(frame.header[1:frame.problem_start]), detail)
-    add("leads", *frame.section("leads"), detail)
     add("tokens", *frame.section("tokens"), detail)
     for failed, head, rows in blocks:
         add("details", head, rows, problems, first=int(failed), rest=detail)
-    explanations = monitor_legend(usage="usage" in details.selected)
-    add("legends", [], [[part for line in (*frame.pool_legend, *explanations, details.footer)
-                         for part in wrap_text(line, target)]], legends)
+    add("coverage", [details.footer], [], detail)
 
     base = [frame.verdict, *frame.header[:1]]
     full_height = len(base) + sum(map(len, heads)) + sum(len(row) for _, _, _, row in entries)
     limit = height - FRAME_TRAILING_ROWS if height is not None else full_height + 1
-    unlisted = frame.running_total - len(running) if frame.running else 0
-    reserve = int(full_height > limit or unlisted > 0)
+    if limit < len(base):
+        return []
+    unlisted = max(0, frame.running_total - len(running))
+    reserve = int(limit > len(base) and (full_height > limit or unlisted > 0))
     room = limit - reserve - len(base)
     shown: dict[int, list[str]] = {}
     hidden: Counter[str] = Counter({"running": unlisted}) if unlisted > 0 else Counter()
@@ -272,10 +266,10 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
             room -= cost
     if frame.system and system_index not in shown:
         base[0] = frame.verdict_without_system
-    lines = base[:limit - reserve] + [line for index in sorted(shown) for line in shown[index]]
-    if hidden:
+    lines = base + [line for index in sorted(shown) for line in shown[index]]
+    if hidden and len(lines) < limit:
         prefix = f"+{sum(hidden.values())} hidden"
-        summary = ", ".join(name if name == "legends" else f"{count} {name.removesuffix('s') if count == 1 else name}"
+        summary = ", ".join(f"{count} {name.removesuffix('s') if count == 1 else name}"
                             for name, count in hidden.items())
         suffix = " (--expand)"
         room = target - len(suffix)

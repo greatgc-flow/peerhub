@@ -185,7 +185,7 @@ def test_guide_link_sits_at_the_right_end_of_the_title_line(monkeypatch: pytest.
     screen = render(tree(), links=True, color=color, expand=expand, width=100)
     line = title_line(screen)
     assert line.count(OPEN) == 1 and line.count(CLOSE) == 1 and f"{OPEN}Guide{CLOSE}" in line
-    assert line.endswith(CLOSE + "\x1b[0m" if color else CLOSE)  # always closed; the dim span (colour on) closes after it
+    assert line.endswith(CLOSE)
     visible = ANSI_ESCAPE.sub("", line)
     assert visible.startswith("PeerHub Monitor") and visible.endswith(" Guide") and monitor_layout.cell_width(visible) == 99
     assert visible_len(line) == monitor_layout.cell_width(line) == 99  # both width helpers ignore the link bytes
@@ -307,17 +307,22 @@ def test_narrow_width_fits_the_status_around_the_whole_link(monkeypatch: pytest.
         flat = OSC.sub("", linked).splitlines()
         base = [line for line in plain.splitlines() if not line.startswith(f"{monitor_links.GUIDE_TEXT}: ")]
         assert [line for i, line in enumerate(flat) if i != 1] == [line for i, line in enumerate(base) if i != 1], width
-        assert title_line(linked).count(OPEN) == title_line(linked).count(CLOSE) == 1
+        has_guide = OPEN in title_line(linked)
+        assert title_line(linked).count(OPEN) == title_line(linked).count(CLOSE) == int(has_guide)
         assert linked.count("\x1b]8;id=") == linked.count(CLOSE)
-        assert flat[1].endswith(" " + monitor_links.GUIDE_TEXT)
-        assert monitor_layout.cell_width(flat[1]) == (min(100, width) if not expand else width) - 1
+        assert all(monitor_layout.cell_width(line) < width for line in flat)
+        if has_guide:
+            assert flat[1].endswith(" " + monitor_links.GUIDE_TEXT)
+            assert monitor_layout.cell_width(flat[1]) == (min(100, width) if not expand else width) - 1
+        elif width >= 40:
+            pytest.fail("Guide link missing despite room beside DB")
 
 
 def test_link_requires_room_for_the_status_separator_and_label(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PEERHUB_GUIDE_URL", URL)
-    width = monitor_layout.cell_width(monitor_links.GUIDE_TEXT) + 2  # separator and autowrap column, but no status column yet
-    assert "\x1b]8" not in render(tree(), links=True, width=width)
-    assert "\x1b]8" in render(tree(), links=True, width=width + 1)
+    width = monitor_layout.cell_width("[DB:unknown]" + monitor_links.GUIDE_TEXT) + 2
+    assert OPEN not in title_line(render(tree(), links=True, width=width))
+    assert OPEN in title_line(render(tree(), links=True, width=width + 1))
 
 
 def test_anchored_frame_output_rows_keep_alignment(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -332,7 +337,7 @@ def test_anchored_frame_output_rows_keep_alignment(monkeypatch: pytest.MonkeyPat
     assert [int(n) for n, _ in rows] == list(range(1, len(screen.splitlines()) + 1))
     assert [text for _, text in rows] == screen.splitlines()  # the frame goes out row for row
     link_rows = [text for _, text in rows if OPEN in text]
-    assert len(link_rows) == 1 and link_rows[0].endswith(CLOSE + "\x1b[0m")
+    assert len(link_rows) == 1 and link_rows[0].endswith(CLOSE)
     assert all(visible_len(text) <= 99 for _, text in rows)
     assert visible_len(link_rows[0]) == 99
     assert written.count(OPEN) == 2

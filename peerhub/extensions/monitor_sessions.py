@@ -133,18 +133,25 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
                         active: list[str] | None = None,
                         after: tuple[str, str, str, int] | None = None,
                         page: dict[str, Any] | None = None,
+                        session_before: int | None = None,
                         ) -> tuple[list[dict[str, Any]], bool]:
     """Read one bounded sample for the session, usage, context and runtime groups."""
     sessions: list[dict[str, Any]] = []
     truncated = False
     sessions_total = 0
+    next_before: int | None = None
     try:
         needs_sessions = bool(set(groups) & {"overview", "sessions", "usage", "context", "runtime", "peers"})
         active_rows = session_rows(conn, active=active) if needs_sessions and active else []
-        rows = session_rows(conn, after=after) if needs_sessions else []
+        rows = session_rows(conn, after=after, before=session_before) if needs_sessions else []
         truncated = len(rows) > 100
-        sessions_total = int(rows[0]["total_sessions"]) if rows else len(active_rows)
+        if rows or active_rows:
+            sessions_total = int((rows or active_rows)[0]["total_sessions"])
+        elif needs_sessions and (after is not None or session_before is not None):
+            sessions_total = int(conn.execute("SELECT COUNT(*) FROM bridge_session_history").fetchone()[0])
         ordinary = rows[:100]
+        if truncated and after is None:
+            next_before = int(ordinary[-1]["page_key"])
         active_handles = {row["session_handle"] for row in active_rows}
         if page is not None:
             page.update(total=sessions_total, active=active_handles, has_more=truncated,
@@ -205,7 +212,10 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
     if "context" in groups:
         output["context"] = {"status": "ERROR" if "sessions" in errors else "OK", "data": {"sessions": [{"handle": item["handle"], "peer_id": item["peer_id"],
                                                                           "generation": item["generation"], "context": item["telemetry"]["context"]}
-                                                                 for item in sessions], **sample}}
+                                                                 for item in sessions], **sample, "session_page": {
+                                                                     "returned": len(sessions),
+                                                                     "total": None if "sessions" in errors else sessions_total,
+                                                                     "next_before": next_before}}}
     if "runtime" in groups:
         config_workspace = monitor_workspace(db_path, workspace)
         current_profiles: dict[str, dict[str, Any]] = {}

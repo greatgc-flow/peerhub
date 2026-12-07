@@ -269,6 +269,15 @@ def test_shared_session_evidence_codex_lead_and_peer_generations(
     human = render_monitor_frame(harness.db_path, selected, read_at=harness.clock.now(), lead_reader=cc_lead, human=True)
     page = machine["groups"]["context"]["data"]["session_evidence"]
     assert page == human["groups"]["context"]["data"]["session_evidence"]
+    actors = machine["groups"]["context"]["data"]["actors"]
+    assert actors == human["groups"]["context"]["data"]["actors"]
+    peer = next(actor for actor in actors if actor.get("generation") == 1)
+    assert (peer["used_tokens"], peer["limit_tokens"], peer["basis"], peer["limit_source"]) == (
+        55_424, 475_000, "last_call_input", "reported")
+    if not foreign:
+        cx = next(actor for actor in actors if actor["role"] == "lead" and actor["binding"]["provider"] == "cx")
+        assert (cx["used_tokens"], cx["limit_tokens"], cx["basis"], cx["limit_source"]) == (
+            55_424, 475_000, "last_call_input", "reported")
     machine_leads = machine["groups"]["activity"]["data"]["leads"]
     assert all("_context_evidence" not in (lead["session"] or {}) for lead in machine_leads)
     assert (page["total"], page["returned"], page["partial"]) == (4, 4, 2 if foreign else 1)

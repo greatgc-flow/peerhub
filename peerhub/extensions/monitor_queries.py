@@ -315,7 +315,7 @@ def peer_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
-                 after: tuple[str, str, str, int] | None = None) -> list[sqlite3.Row]:
+                 after: tuple[str, str, str, int] | None = None, before: int | None = None) -> list[sqlite3.Row]:
     # Older delivery tables can still provide scoped receipts. Ask attribution needs a delivery linked to the handle.
     has_handle = any(row[1] == "session_handle" for row in conn.execute("PRAGMA main.table_info(bridge_deliveries)"))
     delivery_proof = (
@@ -323,9 +323,10 @@ def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
         "AND d.session_handle=h.session_handle AND d.session_generation=h.session_generation "
         "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty AND d.certainty='TERMINAL') "
     ) if has_handle else ""
-    source = "SELECT rowid,* FROM bridge_session_history ORDER BY rowid DESC LIMIT 101"
+    page_filter = "WHERE rowid < ? " if before is not None else ""
+    source = f"SELECT rowid,* FROM bridge_session_history {page_filter}ORDER BY rowid DESC LIMIT 101"
     order = "h.rowid DESC"
-    params: tuple[object, ...] = ()
+    params: tuple[object, ...] = () if before is None else (before,)
     if after is not None:
         # The history uniqueness key also serves the continuation seek.
         source = ("SELECT rowid,* FROM bridge_session_history WHERE (stream_id,peer_id,session_generation)>(?,?,?) "
@@ -342,7 +343,7 @@ def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
         )
         params = (json.dumps(active),)
     return conn.execute(
-        "SELECT h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
+        "SELECT h.rowid AS page_key,h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
         "h.last_seen,h.created_at,h.tombstoned_at,COALESCE(s.binding_json, h.binding) AS binding_json,"
         "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,h.vendor_session_id,"
         + ("e.delivery_id," if has_handle else "NULL AS delivery_id,") +

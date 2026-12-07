@@ -443,7 +443,7 @@ def _valid_lead_read(read: object) -> bool:
 
 
 def _merge_leads(data: dict[str, Any], sessions: list[dict[str, Any]], read: dict[str, Any] | None) -> None:
-    """Merge the lead sessions into the leads on the full digest, order the leads and remove the digest (#376 3.3).
+    """Merge lead sessions on the full digest and order the leads (#376 3.3).
 
     A lead gets `session` (or None); a session without caller rows is a lead of its own, labelled by its name, else its
     folder, else `?`. Order: a session at LEAD_CONTEXT_MARK_PCT or more that is alive; leads with a session; more running
@@ -451,11 +451,12 @@ def _merge_leads(data: dict[str, Any], sessions: list[dict[str, Any]], read: dic
     by_key = {item["key"]: {k: v for k, v in item.items() if k != "key"} for item in sessions}
     leads: list[dict[str, Any]] = data["leads"]
     for lead in leads:
-        lead["session"] = by_key.pop(lead.pop("key"), None)
+        lead["_key"] = lead.pop("key")
+        lead["session"] = by_key.pop(lead["_key"], None)
         if "_codex_registration" in lead and lead["session"] is None:
             lead["registration_reason"] = "no_registered_session"
         lead.pop("_codex_registration", None)
-    leads += [{"label": item.get("name") or item.get("folder") or "?", "tool": "cc", "id": key[:8], "running": 0,
+    leads += [{"label": item.get("name") or item.get("folder") or "?", "tool": "cc", "id": key[:8], "_key": key, "running": 0,
                "asks_24h": 0, "last_ask_at": None, "session": item} for key, item in by_key.items()]
 
     def rank(lead: dict[str, Any]) -> tuple[int, int, int, float, str]:
