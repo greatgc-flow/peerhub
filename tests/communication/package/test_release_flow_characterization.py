@@ -96,6 +96,10 @@ class CutTape(Fake):
                 raise AssertionError(f"unexpected git show path: {spec}")
             return subprocess.CompletedProcess(cmd, 0, body, b"")
         if sub == "ls-remote":
+            if cmd[2] == "--refs":
+                return subprocess.CompletedProcess(cmd, 0, f"{self.head}\t{cmd[-1]}\n".encode(), b"")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if sub == "push":
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
         raise AssertionError(f"unexpected git command {cmd}")
 
@@ -313,6 +317,8 @@ def test_release_tape_full_argv(
     read_draft = (*api, "--include", f"{repo}/releases/{DRAFT_ID}")
     read_receipt = (*api, "-H", "Accept: application/octet-stream", f"{repo}/releases/assets/{ASSET_ID}")
     check_tag = ("git", "ls-remote", "--tags", "origin", f"refs/tags/{TAG}")
+    candidate_ref = f"refs/heads/rel/ci-{HEAD_B}"
+    remote = f"https://github.com/{REPO}.git"
     releases_query = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -356,6 +362,8 @@ query($owner: String!, $name: String!, $endCursor: String) {
         (*api, "--method", "PATCH", "-F", "draft=false", "--include", f"{repo}/releases/{DRAFT_ID}"),
         read_draft,
         read_receipt,
+        ("git", "ls-remote", "--refs", remote, candidate_ref),
+        ("git", "push", "--no-follow-tags", f"--force-with-lease={candidate_ref}:{HEAD_B}", remote, f":{candidate_ref}"),
     ]
     # A timed-out command is recorded on dispatch, but has no returned stdout.
     assert tape.ordered_argv == expected_argv[:fail_at_ordinal]
@@ -381,6 +389,7 @@ query($owner: String!, $name: String!, $endCursor: String) {
     assert tape.publish_calls == 1
     assert tape.return_bytes[14] == f'HTTP/2.0 201 Created\n\n{{"id": {DRAFT_ID}}}'.encode()
     assert tape.return_bytes[21] == f"https://github.com/{REPO}/actions/runs/{HOSTED_DRY_RUN_ID}\n".encode()
+    assert tape.return_bytes[-2:] == [f"{HEAD_B}\t{candidate_ref}\n".encode(), b""]
     assert [raw for argv, raw in zip(tape.ordered_argv, tape.return_bytes, strict=True) if argv == read_receipt] == [
         RECEIPT_BYTES, RECEIPT_BYTES, RECEIPT_BYTES,
     ]
@@ -423,4 +432,5 @@ query($owner: String!, $name: String!, $endCursor: String) {
         f"releases/{DRAFT_ID}",
         f"releases/{DRAFT_ID}",
         f"releases/assets/{ASSET_ID}",
+        candidate_ref,
     ]

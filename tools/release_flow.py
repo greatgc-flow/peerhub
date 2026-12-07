@@ -1671,6 +1671,22 @@ class ReleaseFlow:
                 self.sleep(POLL_SECONDS)
         raise FlowError(f"PyPI workflow for release ID {release_id} is not visible yet")
 
+    def retire_candidate_ref(self, head: str) -> None:
+        ref = f"refs/heads/{release_ci.pinned_ci_branch(head)}"
+        remote = f"https://github.com/{self.repo}.git"
+        try:
+            observed = self.checked(self.run(["git", "ls-remote", "--refs", remote, ref],
+                                             cwd=self.root, timeout=60)).strip()
+            if not observed:
+                return
+            if observed != f"{head}\t{ref}".encode():
+                raise FlowError(f"ref changed from {head}")
+            # The explicit lease compares the remote SHA as part of the deletion.
+            self.checked(self.run(["git", "push", "--no-follow-tags", f"--force-with-lease={ref}:{head}", remote, f":{ref}"],
+                                  cwd=self.root, timeout=60))
+        except (FlowError, OSError, subprocess.SubprocessError) as exc:
+            print(f"Warning: could not retire {ref}: {exc}", file=sys.stderr)
+
     def publish(self, state: State, *, authorized: bool) -> None:
         self.check_publish_ancestry()
         release_id = positive_id(state.release_id, "recorded release")
@@ -1739,6 +1755,7 @@ class ReleaseFlow:
             raise FlowError("release flip did not read back by ID")
         if self.receipt_asset(observed, raw) != asset_id:
             raise FlowError("release receipt changed during the flip")
+        self.retire_candidate_ref(state.head)
         self.wait_for_pypi(release_id, rerun_failed=False)
 
     def release_run(self, *, authorized: bool, number: int | None = None, explicit_ci: int | None = None,

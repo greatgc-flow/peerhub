@@ -641,6 +641,7 @@ def find_reusable_candidate(
     topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
+    main_push: bool = False,
 ) -> CandidateRef | None:
     if not is_commit_sha(head):
         raise ValueError("The candidate commit must be a full Git SHA")
@@ -658,8 +659,11 @@ def find_reusable_candidate(
             continue
         if _effective_run_jobs(repo, run, head, required) is None:
             continue
-        if expected_before is not None and run.get("event") == DISPATCH:
-            if not _has_matching_push_record(repo, runs, head, expected_before):
+        if run.get("event") == DISPATCH:
+            if expected_before is None:
+                if not main_push:
+                    continue
+            elif not _has_matching_push_record(repo, runs, head, expected_before):
                 continue
         path = "post_merge" if is_post_merge_branch(run.get("head_branch"), head) else "pre_merge"
         return {"head": head, "run_id": int(run["id"]), "attempt": int(run["run_attempt"]), "path": path, "reports": {}}
@@ -675,10 +679,11 @@ def find_candidate_run(
     topology: CandidateTopology | None = None,
     version: str | None = None,
     expected_before: str | None = None,
+    main_push: bool = False,
 ) -> int:
     ref = find_reusable_candidate(repo, commit, root=root if root is not None else Path.cwd(),
                                   plan=plan, topology=topology,
-                                  version=version, expected_before=expected_before)
+                                  version=version, expected_before=expected_before, main_push=main_push)
     if ref is not None:
         return ref["run_id"]
     raise ValueError(f"No successful {WORKFLOW} candidate run for {commit} with ci-pass and all required shard jobs; "
