@@ -8,10 +8,6 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
-### Added
-
-- Add `python -m tools.release_flow verify-local --version V --ci-run-id N` to diagnose unsharded release reports against the checkout and their effective GitHub Actions job attempts. Diagnostic only: hosted and publish verification still require sharded evidence (#629).
-
 ## [0.33.0] - 2026-12-07
 
 - Add an opt-in web grant for read-only cx, cc and ag asks and batch tasks. Record it in asks and receipts.
