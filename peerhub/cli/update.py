@@ -218,32 +218,44 @@ def _scan_upgrade_processes(launcher: Path | None = None) -> tuple[list[dict[str
         if proc.pid == pid:
             continue
         try:
-            name = proc.name()
+            try:
+                name = proc.name()
+            except psutil.AccessDenied:
+                name = ""
             try:
                 exe = proc.exe()
             except psutil.AccessDenied:
-                exe = ""
+                exe = None
             try:
                 argv = proc.cmdline()
             except psutil.AccessDenied:
                 argv = []
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
             continue
-        command = _process_command(name, argv)
-        image_in_target = _in_scripts(exe, scripts)
-        python = re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)*)?", _process_name(exe or name))
+        image_name = _process_name(exe or name)
+        command = _process_command(name or exe or "", argv)
+        image_in_target = exe is not None and _in_scripts(exe, scripts)
+        python = re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)*)?", image_name)
         if python:
             # On Windows the process image can be base Python even when argv[0] is the venv interpreter.
-            blocks = (image_in_target or bool(argv and _in_scripts(argv[0], scripts))) and _python_runs_peerhub(argv, scripts)
+            blocks = (image_in_target or bool(argv and _in_scripts(argv[0], scripts))) and (
+                not argv or _python_runs_peerhub(argv, scripts)
+            )
+        elif exe is None:
+            blocks = not name or image_name == "peerhub"
         else:
-            blocks = image_in_target and (os.name == "nt" or _process_name(exe) == "peerhub")
+            blocks = image_in_target and (os.name == "nt" or image_name == "peerhub")
         if blocks:
             if (proc.pid in ancestors and command in (None, "peerhub (arguments unavailable)")
-                    and (python or _process_name(exe) == "peerhub")):
+                    and (python or (exe and image_name == "peerhub"))):
                 continue
-            blockers.append(dict(pid=proc.pid, command=command or ("peerhub" if python else Path(exe).name)))
-        elif command or _process_name(name) == "peerhub":
-            informational.append(dict(pid=proc.pid, command=command or name))
+            if python:
+                label = "peerhub" if argv else "python (arguments unavailable)"
+            else:
+                label = Path(exe or name).name or "process name and executable unavailable"
+            blockers.append(dict(pid=proc.pid, command=command or label))
+        elif command or _process_name(name) == "peerhub" or not name:
+            informational.append(dict(pid=proc.pid, command=command or name or "process name unavailable"))
     return sorted(blockers, key=lambda row: row["pid"]), sorted(informational, key=lambda row: row["pid"])
 
 

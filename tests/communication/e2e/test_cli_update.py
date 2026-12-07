@@ -228,12 +228,42 @@ def test_process_scan_finds_the_target_launcher(monkeypatch):
         SimpleNamespace(pid=25, name=lambda: "peerhub.exe", exe=unreadable, cmdline=unreadable),
         SimpleNamespace(pid=26, name=lambda: "python.exe", exe=lambda: str(python),
                         cmdline=lambda: [str(python), str(launcher.with_name("peerhub-script.py")), "monitor"]),
+        SimpleNamespace(pid=27, name=unreadable, exe=lambda: str(launcher), cmdline=unreadable),
+        SimpleNamespace(pid=28, name=unreadable, exe=unreadable, cmdline=unreadable),
+        SimpleNamespace(pid=29, name=unreadable, exe=lambda: str(other.with_name("tool.exe")), cmdline=unreadable),
     ]
     monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(processes))
     assert update.blocking_processes(launcher) == [
         {"pid": 22, "command": "peerhub.exe"}, {"pid": 23, "command": "peerhub ask"},
+        {"pid": 25, "command": "peerhub (arguments unavailable)"},
         {"pid": 26, "command": "peerhub monitor"},
+        {"pid": 27, "command": "peerhub (arguments unavailable)"},
+        {"pid": 28, "command": "process name and executable unavailable"},
     ]
+    assert update._scan_upgrade_processes(launcher)[1] == [
+        {"pid": 17, "command": "peerhub ask"}, {"pid": 29, "command": "process name unavailable"},
+    ]
+
+
+@pytest.mark.parametrize("denied", [True, False])
+def test_process_scan_blocks_target_python_without_arguments(monkeypatch, denied):
+    from peerhub.cli import update
+
+    launcher = Path.cwd() / "host" / "Scripts" / "peerhub.exe"
+    python = launcher.with_name("python.exe")
+    other = Path.cwd() / "other" / "Scripts" / "python.exe"
+
+    def cmdline():
+        if denied:
+            raise update.psutil.AccessDenied()
+        return []
+
+    processes = [
+        SimpleNamespace(pid=25, name=lambda: python.name, exe=lambda: str(python), cmdline=cmdline),
+        SimpleNamespace(pid=26, name=lambda: other.name, exe=lambda: str(other), cmdline=cmdline),
+    ]
+    monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(processes))
+    assert update.blocking_processes(launcher) == [{"pid": 25, "command": "python (arguments unavailable)"}]
 
 
 def test_plan_scopes_processes_to_its_installation(monkeypatch, capsys):
