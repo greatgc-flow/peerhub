@@ -385,6 +385,35 @@ jobs:
           cache: pip
       - name: Install development dependencies for the pytest compatibility version
         run: python -m pip install -e ".[dev]" "pytest==${{ matrix.pytest-version }}"
+      - name: Verify pins in fresh LF checkouts and restores
+        if: matrix.pytest-version == '9.1.1'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $revision = git rev-parse HEAD
+          foreach ($autocrlf in @('false', 'true')) {
+            $checkout = Join-Path $env:RUNNER_TEMP "peerhub-e15-$autocrlf"
+            git -c "core.autocrlf=$autocrlf" worktree add --detach $checkout $revision
+            Push-Location $checkout
+            try {
+              python -m tools.ci_check_tracked_text
+              $paths = @(
+                'tests/golden/cli/help/peerhub.txt',
+                'ci/release-shard-plan.json',
+                'docs/m1_spec/07_AUDIT/final_audit.csv',
+                'peerhub/core/schemas/offset.schema.json'
+              )
+              python -c "from pathlib import Path; p = Path('tests/golden/cli/help/peerhub.txt'); p.write_bytes(p.read_bytes().replace(b'\n', b'\r\n'))"
+              python -c "import subprocess, sys; result = subprocess.run([sys.executable, '-m', 'tools.ci_check_tracked_text'], capture_output=True); assert result.returncode == 1 and b'tests/golden/cli/help/peerhub.txt' in result.stdout, result"
+              Remove-Item -LiteralPath $paths
+              git -c "core.autocrlf=$autocrlf" restore -- $paths
+              python -m tools.ci_check_tracked_text
+              python docs/m1_spec/tools/validate_package.py
+              python -m pytest -c pyproject.toml -q -p no:cacheprovider tests/communication/package/test_integration_manifest.py tests/communication/package/test_schema_checkout.py -k 'public_integration_manifest or logical_text_pins or raw_pin or tracked_text_lf_guard or checkout'
+            } finally {
+              Pop-Location
+            }
+          }
       - name: Check checkout-derived release test versions
         if: needs.plan.outputs.release_pr_light == 'true'
         run: python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q tests/tools/test_release_version_guard.py
@@ -405,6 +434,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
+      - name: Enforce LF for tracked text
+        run: python -m tools.ci_check_tracked_text
       - name: Verify required CI lanes
         env:
           EVENT_NAME: ${{ github.event_name }}
