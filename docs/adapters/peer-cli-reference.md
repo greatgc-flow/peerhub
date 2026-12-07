@@ -38,6 +38,11 @@ Observed versions and help output are evidence, not self-updating policy. Review
 adapter behavior and live results before manually adding a compatible version or
 changing a packaged model default.
 
+When a complete, successfully parsed usage report omits a configured pool,
+the pool renders as `n/a not reported (plan X)`, where X is the reported plan
+or `unknown`.
+See [external limitations](#external-limitations) for what the vendor CLI controls.
+
 ### Startup errors
 
 A missing executable ends the ask as `failed_not_started`. Put the tool on
@@ -50,8 +55,9 @@ See [installation](../../README.md#what-each-peer-needs) and
 
 ## External limitations
 
-Vendor authentication, networking, quota telemetry, model retirement, and
-provider-side defaults can change independently of PeerHub.
+The vendor CLI controls authentication, account quotas, network access, and
+model availability. Quota telemetry and provider-side defaults can change
+independently of PeerHub.
 PeerHub preserves these boundaries, emits actionable diagnostics, and does not
 silently bypass external security controls.
 

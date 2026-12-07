@@ -75,6 +75,20 @@ def test_system_band_bars_and_floor_tick(samples):
     assert all("SYSTEM" not in line for line in short)
 
 
+@pytest.mark.parametrize("width", [38, 39, 40, 41, 42])
+def test_rich_ram_fallback_keeps_priority_over_clock(width: int):
+    payload = {
+        "read_at": 1234567890,
+        "alert_sources": dict.fromkeys(("activity", "capacity", "accounts", "facts"), "read"),
+        "groups": {"system": {"data": {"version": "0.32.0", "ram_free_gb": 0.1, "ram_total_gb": 32}}},
+    }
+    screen = render_grouped_frame(payload, width=width, height=4, view="rich")
+    verdict = screen.splitlines()[0]
+    assert "SYSTEM" not in heads(screen)
+    assert "RAM ! low" in verdict and "PeerHub 0.32.0" in verdict
+    assert ("23:31Z" in verdict) == (width == 42)
+
+
 def test_live_cpu_sample_never_blocks(samples, monitor_cli):
     code, output = monitor_cli("--group", "system", "--no-probe", "--cycles", "2")
     assert code == 0

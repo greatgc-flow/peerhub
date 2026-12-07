@@ -22,5 +22,5 @@ mode can miss a tool that writes ([batch](../batch.md)); `ask` observes workspac
 
 `tests/communication/package/test_provider_branch_ratchet.py` walks the source and fails on any new branch on a provider id
 in shared code; its allowlist of existing branches can only shrink. A branch that is not about a provider is cleared with
-`# provider-ok: <reason>`. Next steps (0.31.0): a usage contract, a quota-probe registry, launch and refusal hooks, and
-per-provider stream decoders; each shrinks the allowlist in the same change.
+`# provider-ok: <reason>`. As of 0.32.0, the ratchet still tracks provider branches in shared code.
+When a branch moves behind the adapter boundary, remove its allowlist entry in the same change.

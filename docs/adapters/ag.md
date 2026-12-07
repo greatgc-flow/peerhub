@@ -65,20 +65,10 @@ runs on 2026-11-29. The 3P pool held steady. The pool mappings for Carbon Low an
 Orchestrator (Carbon) are unverified. Use `peerhub profile list` for exact slugs and
 pool evidence.
 
-Configured pools omitted from a complete, successfully parsed usage report
-render as `n/a not reported (plan X)` (X is the reported plan or `unknown`).
-
 ## Verify and troubleshoot
 
-```powershell
-peerhub observation refresh
-peerhub diag
-peerhub monitor
-```
-
-The vendor CLI still owns authentication, account quotas, network access, and model
-availability. A live facts failure must be reviewed before changing
-`model-defaults.toml`; observations are never auto-approved as new contracts.
+See the [shared verification and troubleshooting reference](peer-cli-reference.md#verify-and-troubleshoot)
+for refresh commands, usage report rendering and vendor limitations.
 
 A quota refusal after possible execution stays uncertain. Reset text is shown
 raw (including hour-only times such as `3pm`); PeerHub does not infer timezone or

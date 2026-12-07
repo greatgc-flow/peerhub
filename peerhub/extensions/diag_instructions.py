@@ -14,6 +14,7 @@ from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from importlib.resources import files
 from pathlib import Path
 from threading import Thread
 from typing import Literal, TypedDict, cast
@@ -40,7 +41,6 @@ CX_TIMEOUT_SECONDS = 5.0
 _RPC_MAX_BYTES = 1024 * 1024
 AG_METHOD = "documented discovery"
 AG_OBSERVED_METHOD = "sentinel echo"
-_AG_EVIDENCE_DIR = Path(__file__).resolve().parents[2] / "docs" / "adapters" / "evidence" / "instructions"
 
 Confidence = Literal["exact", "unknown", "unverified"]
 Coverage = Literal["complete", "partial", "unknown"]
@@ -204,7 +204,7 @@ def format_instructions(report: Report) -> str:
     lines = [f"Instruction files   cwd={report['display_cwd']}   scope=startup"]
     for peer in report["peers"]:
         collected_at = peer["collected_at"]
-        candidate_scan = peer["method"] == AG_METHOD
+        candidate_scan = peer["method"] in (AG_METHOD, AG_OBSERVED_METHOD)
         timing = ("scanned " if candidate_scan else "observed ") + collected_at if collected_at else None
         lines.append("  ".join(filter(None, (
             peer["peer"], peer["method"], peer["confidence"], f"coverage={peer['coverage']}", timing,
@@ -496,13 +496,15 @@ class AgEvidence:
     version: str
     method: str
     confidence: Confidence
+    observed_at: str | None = None
     global_line_match: bool | Literal["unobservable"] = "unobservable"
 
 
-def load_ag_evidence(version: str | None, evidence_dir: Path = _AG_EVIDENCE_DIR) -> AgEvidence | None:
+def load_ag_evidence(version: str | None, evidence_dir: Path | None = None) -> AgEvidence | None:
     if not version:
         return None
-    path = evidence_dir / f"ag-{version}.json"
+    directory = evidence_dir if evidence_dir is not None else files("peerhub.extensions") / "instruction_probes"
+    path = directory / f"ag-{version}.json"
     try:
         raw: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -515,10 +517,12 @@ def load_ag_evidence(version: str | None, evidence_dir: Path = _AG_EVIDENCE_DIR)
     if not isinstance(method, str) or confidence not in ("exact", "unknown", "unverified"):
         return None
     global_match = data.get("global_line_match")
+    observed_at = data.get("observed_at")
     return AgEvidence(
         version=version,
         method=method,
         confidence=confidence,
+        observed_at=observed_at if isinstance(observed_at, str) else None,
         global_line_match=global_match if isinstance(global_match, bool) else "unobservable",
     )
 
@@ -545,7 +549,7 @@ def _ag_version(cwd: Path, env: Mapping[str, str]) -> str | None:
 
 
 def collect_ag(cwd: Path, root: Path, home: Path, installed_version: str | None = None, *,
-               clock: Callable[[], float] = time.time, evidence_dir: Path = _AG_EVIDENCE_DIR) -> Evidence:
+               clock: Callable[[], float] = time.time, evidence_dir: Path | None = None) -> Evidence:
     evidence = load_ag_evidence(installed_version, evidence_dir)
     files: dict[Path, Source] = {}
     inaccessible: dict[Path, None] = {}
@@ -592,13 +596,15 @@ def collect_ag(cwd: Path, root: Path, home: Path, installed_version: str | None 
             candidate(home / ".gemini" / "GEMINI.md", "user")
         confidence: Confidence = evidence.confidence if checked else "unknown"
         coverage: Coverage = "unknown" if not checked else "partial" if inaccessible else "complete"
-        reason = f"observed via {evidence.method} on agy {evidence.version}"
+        reason = f"fixture probe: {evidence.method} on agy {evidence.version}"
+        if evidence.observed_at:
+            reason += f" ({evidence.observed_at})"
         if not checked:
             reason += "; instruction scan unavailable"
         elif inaccessible:
             reason += "; inaccessible candidate scopes: " + ", ".join(_short(path, root, home) for path in inaccessible)
         elif not files:
-            reason += "; no observed files found"
+            reason += "; no candidates found"
         return Evidence("ag", evidence.method, confidence, coverage, clock(), tuple(files.values()), reason=reason)
 
     for folder in reversed((cwd, *(parent for parent in cwd.parents if parent.is_relative_to(root)))):

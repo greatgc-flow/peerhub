@@ -34,11 +34,8 @@ The [stage 2 pilot for `gpt-6.2-sol`](../benchmarks/effort-review-2026-12-02/REA
 
 ## Verify and troubleshoot
 
-```powershell
-peerhub observation refresh
-peerhub diag
-peerhub monitor
-```
+See the [shared verification and troubleshooting reference](peer-cli-reference.md#verify-and-troubleshoot)
+for refresh commands and vendor limitations.
 
 `ask --writable` selects `-s workspace-write`; fresh sessions otherwise use
 `-s read-only`. Compatible continuing asks use `exec resume SESSION_ID` with
@@ -46,8 +43,6 @@ peerhub monitor
 resume does not accept `-s`. Changing writable mode starts a fresh generation.
 Codex is the only adapter providing an OS/filesystem sandbox-enforced read-only boundary.
 Environment restrictions still apply.
-Authentication, quotas, network access, and model availability also remain
-vendor-owned.
 
 A nonzero exit with the provider's cybersecurity content-filter refusal and
 complete stdout showing only thread setup or no events settles as `not_executed`
@@ -58,13 +53,18 @@ or item event, or incomplete stdout, keeps the result `uncertain`.
 
 In restricted unelevated Windows environments, `ask cx --writable` can block
 writes to `.git` (including branch creation and commits), venv creation, and
-pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks. Tests that use `tmp_path` cannot run in this sandbox: pytest
-creates every temporary directory, also the one named by `--basetemp`, with an
-owner-only ACL that the restricted token cannot enter (measured 2026-11-14 on
-Python 3.15). cx runs the other targeted tests and reports `tmp_path` tests as
-NOT RUN; the moderator runs those tests outside the restricted session. Never
-add shims or temporary folders to the repository. For writable canaries use
-an ordinary workspace directory with inherited permissions.
+pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks.
+
+For a writable cx grant, the lead can set `PEERHUB_TEST_SCRATCH` before pytest
+starts. Use an existing, absolute directory outside the checkout that the grant
+can write, with inherited permissions and no symlinks or junctions in its path.
+PeerHub's fixtures create and clean up test directories there using the
+parent's ACL. Native pytest temporary directories may still fail on restricted
+Windows grants. The default pytest setup, including `--basetemp` alone, can
+create directories the restricted token cannot enter. On a restricted grant
+without usable scratch, run the other targeted tests and report `tmp_path`
+tests as NOT RUN for the moderator. Never add shims or temporary folders to the
+repository.
 
 `git clone` fails in this sandbox (exit 128, Git `sh.exe`: `CreateFileMapping ... access denied`, also from a Python `subprocess`; observed with peerhub 0.30.1 on Windows 11 and Git for Windows, #547). The same command works outside the sandbox, including `--no-hardlinks` and `--shared`. A check that needs a fresh Git-backed clone, an installer drill or a hook therefore stays UNKNOWN in cx until it runs where the clone works.
 
