@@ -1,6 +1,8 @@
 """Assemble a grouped monitor frame from one read-only SQLite snapshot."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -25,6 +27,10 @@ from peerhub.extensions.monitor_sessions import current_profile, monitor_workspa
 from peerhub.extensions.monitor_system import system_group
 from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
 from peerhub.extensions.quota_read_model import pool_states
+
+
+class SessionPageError(ValueError):
+    """A continuation cursor is invalid for the selected store."""
 
 
 def _decode_text(raw: bytes) -> str:
@@ -80,23 +86,79 @@ def _context_scope(db_path: Path, workspace: str | Path | None) -> str:
                     os.path.normcase(str(monitor_workspace(str(db_path), workspace).resolve())), generation, reason))
 
 
+def _session_cursor(cursor: str, scope: str) -> tuple[str, str, str, int] | None:
+    if len(cursor) > 4096:
+        return None
+    try:
+        data: object = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
+    except (ValueError, binascii.Error, RecursionError):
+        return None
+    if not isinstance(data, list):
+        return None
+    items = cast(list[object], data)
+    if len(items) == 5:
+        scope_key, stream, peer, handle, generation = items
+        if (scope_key == scope and isinstance(stream, str) and isinstance(peer, str) and isinstance(handle, str)
+                and type(generation) is int and 0 <= generation < 2**63):
+            return stream, peer, handle, generation
+    return None
+
+
+def _session_evidence(activity: dict[str, Any], sessions: list[dict[str, Any]], page: dict[str, Any],
+                      scope: str, now: float) -> dict[str, Any]:
+    leads = activity["leads"]
+    lead_rows: list[dict[str, Any]] = []
+    for lead in leads:
+        session = lead["session"]
+        context: dict[str, Any] = session.get("_context_evidence", {}) if session else {}
+        reason = ("no_registered_session" if session is None else "no_context_measurement")
+        at = context.get("at")
+        if at is not None:
+            context = {**context, "age_s": max(0.0, now - at)}
+            if at > now:
+                context["reason"] = "clock_skew"
+        lead_rows.append({"kind": "lead", "id": lead["id"], "provider": lead["tool"],
+                          "active": bool(lead["running"] or (session and session.get("alive"))),
+                          "context": {"tokens": None, "window": None, "percent": None, "at": None, "reason": reason} | context})
+    peer_rows = [
+        {"kind": "peer", "stream": row["stream_id"], "peer": row["peer_id"], "handle": row["handle"],
+         "generation": row["generation"], "provider": row["provider"], "active": row["handle"] in page.get("active", ()),
+         "context": _actor_context(row["telemetry"]["context"], now)}
+        for row in sessions
+    ]
+    rows = sorted(lead_rows + peer_rows, key=lambda row: not row["active"])
+    read: dict[str, Any] = activity.get("leads_read") or {}
+    total = len(leads) + page.get("total", 0)
+    cursor = (base64.urlsafe_b64encode(json.dumps([scope, *page["last"]], separators=(",", ":")).encode()).decode()
+              if page.get("has_more") and page.get("last") else None)
+    return {"items": rows, "total": total, "returned": len(rows),
+            "partial": sum(row["context"].get("tokens") is None or row["context"].get("window") is None for row in rows),
+            "lead_read": read, "next": cursor}
+
+
+def _actor_context(context: dict[str, Any], now: float) -> dict[str, Any]:
+    observed = context["observed_at"]
+    reason = context["reason"]
+    if observed is not None and observed > now:
+        reason = "clock_skew"
+    elif context["state"] == "MEASURED" and context["window_tokens"] is None:
+        reason = "window_unknown"
+    return {"tokens": context.get("last_input_tokens", context["occupancy_tokens"]),
+            "window": context["window_tokens"], "percent": context["percent"], "at": observed,
+            "source": context["source"], "window_source": context.get("window_source"),
+            "basis": "occupancy_estimate" if context["state"] == "ESTIMATED" else "last_call_input",
+            "reason": reason, "age_s": max(0.0, now - observed) if observed is not None else None}
+
+
 def _session_efficiency(sessions: list[dict[str, Any]], scope: str, now: float) -> dict[str, Any]:
     entries: list[tuple[str, dict[str, Any]]] = []
     for row in sessions:
         context = row["telemetry"]["context"]
-        observed = context["observed_at"]
-        reason = context["reason"]
-        reason = ("clock_skew" if observed is not None and observed > now else
-                  "window_unknown" if context["state"] == "MEASURED" and context["window_tokens"] is None else reason)
         identity = _digest((row["provider"], row["configured_binding"], row["handle"], row["generation"]))
         entries.append((identity, {"as_of": now, "provider": row["provider"], "generation": row["generation"],
                                    "binding": row["configured_binding"], "last_seen": row["last_seen"],
                                    "resolved_model": row["telemetry"]["resolved_model"], "turns": row["uses"],
-                                   "context": {"tokens": context.get("last_input_tokens", context["occupancy_tokens"]),
-                                               "window": context["window_tokens"],
-                                               "percent": context["percent"], "at": observed, "source": context["source"],
-                                               "basis": "occupancy_estimate" if context["state"] == "ESTIMATED" else "last_call_input",
-                                               "reason": reason}}))
+                                   "context": _actor_context(context, now)}))
     return efficiency_index("peer_session", scope, entries)
 
 
@@ -383,6 +445,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          process_probe: Callable[[int], object] | None = None,
                          lead_reader: monitor_activity.LeadReader | None = None,
                          efficiency: bool = False, inspect_ref: str | None = None,
+                         session_after: str | None = None,
                          sample_system: bool = True) -> dict[str, Any]:
     """Read grouped monitor facts from one query-only SQLite snapshot (five bounded query families).
 
@@ -416,18 +479,26 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 trace_callback(statement)
         conn.set_trace_callback(trace)
         peers, peer_sample_truncated, peers_total = _read_peer_group(conn, groups, output, errors)
-        receipt_deliveries: dict[str, str] | None = {} if inspect_ref is not None and "context" in groups else None
-        sessions, truncated = read_session_groups(conn, groups, output, errors, db_path, workspace,
-                                                  receipt_deliveries=receipt_deliveries)
-        _read_scope_groups(conn, groups, output, errors, start_day, end_day)
-        quota = monitor_quota.read_quota_groups(conn, groups, output, errors, now)
-        mapped_pools = (_assemble_peers(conn, db_path, workspace, peers, peer_sample_truncated, peers_total,
-                                      sessions, truncated, quota, output, errors, now) if "peers" in groups else {})
         text_on = inspect_ref is None and os.environ.get("PEERHUB_MONITOR_TEXT", "").strip().lower() != "off"
         activity_data = (monitor_activity.read_activity_group(conn, db_path, now, human=human, text_on=text_on,
                                                               liveness=liveness, process_probe=process_probe,
                                                               output=output, errors=errors)
                          if "activity" in groups else None)
+        active: list[str] = activity_data.pop("_active_deliveries", []) if activity_data is not None else []
+        session_page: dict[str, Any] | None = {} if activity_data is not None and "context" in groups else None
+        session_scope = _context_scope(Path(db_path).resolve(), workspace) if session_page is not None else None
+        after = (("", "", "", 0) if session_after is None else _session_cursor(session_after, session_scope)
+                 ) if session_scope is not None else None
+        if session_after is not None and after is None:
+            raise SessionPageError("session page cursor does not match the selected store")
+        receipt_deliveries: dict[str, str] | None = {} if inspect_ref is not None and "context" in groups else None
+        sessions, truncated = read_session_groups(conn, groups, output, errors, db_path, workspace,
+                                                  receipt_deliveries=receipt_deliveries, active=active,
+                                                  after=after, page=session_page)
+        _read_scope_groups(conn, groups, output, errors, start_day, end_day)
+        quota = monitor_quota.read_quota_groups(conn, groups, output, errors, now)
+        mapped_pools = (_assemble_peers(conn, db_path, workspace, peers, peer_sample_truncated, peers_total,
+                                      sessions, truncated, quota, output, errors, now) if "peers" in groups else {})
         if "store" in groups:
             try:
                 output["store"] = {"status": "OK", "data": {"schema_version": schema,
@@ -500,12 +571,19 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         if activity_data is not None:  # only when activity was read, after the read transaction
             monitor_activity.merge_activity_leads(activity_data, lead_reader, now=now, text_on=text_on,
                                                   process_probe=process_probe,
-                                                  context_evidence=human,
+                                                  context_evidence=True,
                                                   inspect=inspect_leads if scope is not None else None)
             lead_read = activity_data["leads_read"]
             if scope is not None and lead_read is not None and lead_read["state"] == "error" and not inspection["lead"]["actors"]:
                 inspection.pop("lead")
                 inspection["reason"] = "lead_read_error"
+            if session_page is not None and session_scope is not None:
+                output["context"]["data"]["session_evidence"] = _session_evidence(
+                    activity_data, sessions, session_page, session_scope, now)
+            if not human:
+                for lead in activity_data["leads"]:
+                    if lead["session"] is not None:
+                        lead["session"].pop("_context_evidence", None)
         capacity_ok = bool(set(groups) & {"capacity", "peers"}) and "capacity" not in errors
         pools = (pool_states(quota.observations, quota.last_known, now, quota.sample_counts)
                  if capacity_ok else None)

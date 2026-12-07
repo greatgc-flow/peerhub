@@ -16,6 +16,7 @@ from pathlib import Path, PurePath
 from typing import Any, cast
 
 from peerhub.core.load_limits import MINE, OTHER, UNKNOWN
+from peerhub.core.peer_kinds import config_root_key, quota_config_root
 from peerhub.extensions.process_tree import capture_process_identity, process_created
 
 SCHEMA_VERSION = 1
@@ -24,6 +25,7 @@ HOST_MAX = 255
 CWD_MAX = 1024
 BATCH_ID_MAX = 128
 _SESSION = re.compile(r"[A-Za-z0-9._-]{1,128}")
+_CODEX_THREAD = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _WINDOWS_DEVICE = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", re.IGNORECASE)
 NO_PID_NAMESPACE = "-"
 OWNER_ENV = "PEERHUB_OWNER"
@@ -173,6 +175,8 @@ def detect_caller(env: Mapping[str, str] | None = None, *, query_file: str | Pat
     try:
         source: Mapping[str, str] = os.environ if env is None else env
         session_raw = source.get(SESSION_ENV)
+        thread = source.get("CODEX_THREAD_ID", "")
+        codex = not session_raw and _CODEX_THREAD.fullmatch(thread) is not None
         cwd = _cwd()
         file = (local_workspace_file(str(query_file), str(workspace), from_cwd=True)
                 if query_file is not None and workspace is not None else None)
@@ -181,9 +185,9 @@ def detect_caller(env: Mapping[str, str] | None = None, *, query_file: str | Pat
         identity = capture_process_identity(pid)
         detail = {
             "v": SCHEMA_VERSION,
-            "tool": "cc" if session_raw else "?",
+            "tool": "cc" if session_raw else "cx" if codex else "?",
             "label": _label(source, cwd),
-            "session": _identity_token(session_raw),
+            "session": thread if codex else _identity_token(session_raw),
             "owner": _identity_token(source.get(OWNER_ENV)),
             "host": host_id(),
             "ns": pid_namespace(),
@@ -197,6 +201,8 @@ def detect_caller(env: Mapping[str, str] | None = None, *, query_file: str | Pat
             "query_file": str(file[0]) if file is not None else None,
             "stream_file": None,
         }
+        if codex and (root := quota_config_root("cx", source)) is not None:
+            detail["codex_root_key"] = config_root_key(root)
         if include_parent:
             parent = os.getppid()
             parent_created = _process_created(parent) if parent > 0 else None
