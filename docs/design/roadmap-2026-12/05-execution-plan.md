@@ -472,51 +472,48 @@ The dependency columns use m = 0. The leveled columns are the Band A witness for
 | WU | Scope | Seat | o / m / p | Predecessors | ES | EF | Leveled ES–EF |
 |---|---|---|---|---|---:|---:|---|
 | D0 | Close 22 close-candidates | lead | 0.5 / 1 / 2 | — | 0 | 1 | 0–1 |
-| D1 | #716, #695 (W 1.5, V 0.5, R 0.5, CI + L 0.5) | X1, G review | 2 / 3 / 6 | — | 0 | 3 | 0–3.0 |
-| D4 | #689 (W 1.5, V 0.5, CI + L 0.5) | X3 | 1.5 / 2.5 / 5 | — | 0 | 2.5 | 0–3.25 |
-| D3 | #714 plus the grant qualification ask (W 1.5, V 0.5 from 2.5 when the V slot frees, qualification 1.0, CI + L 0.5) | X2 | 2 / 3.5 / 8 | — | 0 | 3.5 | 0–4.5 |
-| D11 | #720 monitor dashboard (W 3 × 0.75, V 0.75, CI + L 0.5; the r6 lead facts fit cycle 2, see [the estimate](02-analysis.md#720-data-sources)) | X1 | 2.5 / 3.5 / 8 | — | 0 | 3.5 | 1.5–5.0 |
+| D1 | #716, #695 (W 1.5, V 0.5, R 0.5, CI + L 0.5) | X1, G review | 2 / 3 / 6 | — | 0 | 3 | 0–3.5 |
+| D4 | #689 (W 1.5, V 0.5, CI + L 0.5) | X3 | 1.5 / 2.5 / 5 | — | 0 | 2.5 | 0–3.0 |
+| D3 | #714 plus the grant qualification ask (W 1.5, V 0.5 from 2.5 when the V slot frees, qualification 1.0, CI + L 0.5) | X2 | 2 / 3.5 / 8 | — | 0 | 3.5 | 0–4.75 |
+| D11 | #720 monitor dashboard (W 3 × 0.75, V 0.75, CI + L 0.5; the r6 lead facts fit cycle 2, see [the estimate](02-analysis.md#720-data-sources)) | X1 | 2.5 / 3.5 / 8 | — | 0 | 3.5 | 1.5–5.25 |
 | D5 | #705 evaluation, read-only | X3 | 0.75 / 1 / 2 | — | 0 | 1 | 1.5–2.25 |
-| D2 | #694 | X3 | 1 / 1.5 / 3 | — | 0 | 1.5 | 2.25–3.75 |
-| D8 | Record the D5 decision | lead | 0.75 / 1 / 2 | D5 | 1 | 2 | 2.25–3.5 |
-| D7 | WE-#42 | X2 | 1.5 / 2.25 / 4.5 | — | 0 | 2.25 | 4.0–6.5 |
-| D10 | #620 items 1 and 5, #629 item 3 (W 1.5, V 0.5, R 0.5, CI + L 0.5) | X3, G review | 2 / 3 / 6 | M1, D1, D4 | max(m, 3.0) | + 3 | 3.25–6.25 |
-| D9a | #605: three G probes (read-only quote), X W 1.5, V 0.25, CI + L 0.5 | G, then X1 | 2.5 / 3.75 / 7 | M1 | m | m + 3.75 | 2.5–7.0 |
+| D2 | #694 | X3 | 1 / 1.5 / 3 | — | 0 | 1.5 | 2.25–4.0 |
+| D8 | Record the D5 decision | lead | 0.75 / 1 / 2 | D5 | 1 | 2 | 5.25–6.0 |
+| D7 | WE-#42 | X2 | 1.5 / 2.25 / 4.5 | — | 0 | 2.25 | 4.25–7.25 |
+| D10 | #620 items 1 and 5, #629 item 3 (W 1.5, V 0.5, R 0.5, CI + L 0.5) | X3, G review | 2 / 3 / 6 | M1, D1, D4 | max(m, 3.5) | + 3 | 3.5–7.0 |
+| D9a | #605: three G probes (read-only quote), X W 1.5, V 0.25, CI + L 0.5 | G, then X1 | 2.5 / 3.75 / 7 | M1 | m | m + 3.75 | 2.5–6.5 |
 | D9b (closed out) | #686: G 2 × 0.5 (PR #721, 2 G starts; 3P parked E4) | G | — | — | — | — | done |
-| D12 (owner-gated) | #676 / B06a ag wording: `ag.py:43`, `AGENTS.md:33`, G-grant ag cards (3P conditional), `docs/model-profiles/`, `test_tool_routing.py` (W 1.0, V 0.5, CI + L 0.5) | G (`ag.standard`) | 1 / 2 / 4 | D9b (done) | 0 | 2 | 5.75–7.75 (if authorized) |
-| D13 | #676 cc tool cells: `cc-read-only.json` 7-step + sentinel, `cc-writable.json` scratch/gh remedy rerun, evidence edit (cc 2 × 0.5, X W 0.5, G R + CI + L 0.5) | cc, X, G review | 1 / 2 / 4 | C-7D reset (8 Dec 22:00) | 12 (8 for K Tue) | + 2 | Wed 9 Dec 09:00–11:00 |
 
-**X→G routing re-evaluation (r9).** No existing X-authored Phase D package moves to G: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11 or D9a write to G would contend with G's critical-path slots while X-7D (41%) needs only 16% of headroom; the new D12 package is designed for `ag.standard` (`gemini-4-hydrogen-low`, G) and held on an owner gate (`05-contracts.md:23` prohibits transferring qualification to `ag.effort`).
+**X→G routing re-evaluation (r11).** No existing X-authored Phase D package moves to G: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11 or D9a write to G would contend with G's critical-path slots while X-7D (41%) needs only 16% of headroom. Ex-D12 (`ag.standard`) moved to `#723` and ex-D13 (`cc`) moved to `#722` (`05-contracts.md:23` prohibits transferring qualification to `ag.effort`).
 
-**Regimes. With D12 authorized, the switch point is m = 3.5: a kickoff at 13:30 KST on Monday 7 December** (approved-only without D12 stays `m = 3.25`, 13:45 Mon, slipped finish `K + 7.0 h`).
+**Regimes. With D12 and D13 moved out of Phase D, the switch point is `m = 3.5`: a kickoff at 13:30 KST on Monday 7 December** (`m + 3.75 = 7.25 h`).
 
-- **Boundary (`m = 3.5`, 13:30 Mon).** D1's G review ends at `2.5` (after X1–X3 are all busy 0–1.5 and D1 V finishes at 2.0). D12 W needs `1.0 h` on G (`2.5–3.5`) before M1 so D9a probes can start at `m = 3.5` without delay; `m = 3.25` left only `0.75 h` and broke the witness. The single local V slot is serialized (`D2 V 3.25–3.75`, `D11 V 3.75–4.5`, then `D12 V 4.5–5.0` and `D12 L 5.0–5.5`). At `m = 3.5`, D3 qualification yields `3.0–3.25` for D2 W and D10 W yields `3.5–3.75` for D11 W so peer processes stay ≤ 3; the M1-wave finish is `M1 + 3.75 = 7.25 h` (Tue 12:45), with D10 float `0.5 h` (`0.75 h` for `m ≥ 3.75`) and D12 float `1.75 h` (`≥ 2 h` for `m ≥ 3.75`). D13 waits for the C-7D reset (8 Dec 22:00 KST, admitted Wed 9 Dec 09:00) and finishes Wed 9 Dec 11:00.
-- **Slipped (`m < 3.5` with D12, e.g. `m = 0`).** D12 W runs after D10 review (`5.75–6.75` on G, V `7.0–7.5`, L `7.5–7.75` after D9a L), giving leveled M1-wave finish `K + 7.75 h` (Tue 16:45 for Tue 09:00); D13 still runs Wed 9 Dec 09:00–11:00. For `2.5 < m < 3.5`, G starts D9a probe 1 at `m` and defers D12 W after D10 review, keeping `K + 7.75 h`.
-- **On time (`m ≥ 3.5`).** D12 W finishes on G before M1, and the M1-wave finish is `M1 + 3.75 h` (Tue 12:45); D13 runs Wed 9 Dec 09:00–11:00.
+- **Boundary (`m = 3.5`, 13:30 Mon).** D1's G review runs `2.0–2.5`; one lead serializes D4 L (`2.5–3.0`) and D1 L (`3.0–3.5`). D2 W ends at `3.25`, so D2 V runs `3.25–3.75` and D2 L runs `3.75–4.0`. At `m = 3.5`, G starts D9a probes (`3.5–5.0`) and D3 qualification yields `3.5–3.75` for D10 W (`3.5–5.0`) so peer processes stay ≤ 3. The single local V slot is serialized (`D1 1.5–2.0`, `D4 2.0–2.5`, `D3 2.5–3.0`, `D2 3.25–3.75`, `D11 3.75–4.5`, `D10 5.0–5.5`, `D7 5.75–6.25`, `D9a 6.5–6.75`), and lead merges are serialized (`D4 2.5–3.0`, `D1 3.0–3.5`, `D2 3.75–4.0`, `D3 4.25–4.75`, `D11 4.75–5.25`, `D8 5.25–6.0`, `D10 6.0–6.5`, `D7 6.5–6.75`, `D9a 6.75–7.25`). The finish is `M1 + 3.75 = 7.25 h` (**Tue 12:45**), with D7 float `0.5 h`, D10 float `0.75 h` and D11 float `2.0 h`.
+- **Slipped (`m < 3.5`, e.g. `m = 0`).** G runs D9a probe 1 (`2.5–3.0`) and probe 2 (`3.0–3.5`), yields `3.5–3.75` to the 3-peer cap (`X1 D11 W`, `X2 D3 qual`, `X3 D10 W`), and finishes probe 3 (`3.75–4.25`), followed by D9a W (`4.25–5.75`), V (`5.75–6.0`) and L (`6.0–6.5`). D10 finishes `7.0` (`L 6.5–7.0`) and D7 finishes `7.25` (`V 6.0–6.5`, `L 7.0–7.25`), giving leveled finish **`K + 7.25 h`** (Tue 16:15 for Tue 09:00).
+- **On time (`m ≥ 3.5`).** D9a starts at `m` and finishes at **`M1 + 3.75 h` = Tue 12:45**.
 
 | Regime | Kickoff | Critical path | Float | Finish |
 |---|---|---|---|---|
-| On time (with D12) | At or before 13:30 Mon (`m ≥ 3.5`) | M1 → D9a (M1 wave); C-7D reset → D13 | D10 0.5 (0.75 for `m ≥ 3.75`), D7 0.75, D12 1.75 (`≥ 2` for `m ≥ 3.75`), D11 ≥ 2 | M1 wave: M1 + 3.75 h = **Tue 12:45**; D13: **Wed 9 Dec 11:00** |
-| Slipped (expected: Band A conditional, #719 not merged) | After 13:30 Mon, or any Tuesday kickoff | D1 review (first G slot) → D9a probes, held by the three-peer cap while D11, D3 and D10 run → D10 review → D12 write, V and merge; then D13 after C-7D reset | D10 0.75, D1 and D4 0.75, D7 1.5, D11 2.75, D3 3.5, D2 4.25, D8 4.5, D0 6.75 | M1 wave: **K + 7.75 h** with D12 (Tue 09:00 → Tue 16:45) / **K + 7.0 h** approved-only (Tue 16:00); D13: **Wed 9 Dec 11:00** |
+| On time | At or before 13:30 Mon (`m ≥ 3.5`) | M1 → D9a | D7 0.5, D10 0.75, D11 2.0 | M1 + 3.75 h = **Tue 12:45** |
+| Slipped (expected: Band A conditional, #719 not merged) | After 13:30 Mon, or any Tuesday kickoff | D1/D4 serialized V & L → D2 V → D11 V → D7 V → serialized tail L (D9a → D10 → D7) | D10 0.25, D9a 0.75, D11 2.0, D3 2.5, D2 3.25, D8 1.25, D0 6.25 | **K + 7.25 h** (Tue 09:00 → **Tue 16:15**) |
 
 A kickoff slip moves the finish one-for-one only in the slipped regime.
 
 ```text
-boundary, m = 3.5 (13:30 Mon, with D12; peers <= 3 and V <= 1 at every instant)
-X1    0 D1 W -> 1.5 D11 W (to 3.75) -> 5.0 D9a W (to 6.5)   (D1: V 1.5, R 2.0, L 2.5 · D11: V 3.75-4.5, L 4.5 · D9a: V 6.5, L 6.75-7.25)
-X2    0 D3 W (to 1.5) -> 3.25 D3 qual (to 4.25) -> 4.25 D7 W (D3: V 2.5-3.0, yields 3.0-3.25 · D7: V 5.75, L 6.25-6.5)
-X3    0 D4 W -> 1.5 D5 -> 2.25 D2 W (to 3.25) -> 3.75 D10 W  (D4: V 2.0, L 2.5 · D2: V 3.25-3.75, L 3.75 · D10 yields 3.5-3.75, V 5.25, R 5.75, L 6.25-6.75)
-G     2.0 D1 review -> 2.5 D12 W (to 3.5) -> 3.5 D9a probes (to 5.0) (D12: V 4.5-5.0, L 5.0-5.5)
-Lead  0 D0 -> 2.25 D8 (L 3.25) -> V and L slots above, one at a time
-Wed   C-7D resets 8 Dec 22:00 -> Wed 09:00 D13 (cc 2x0.5, X W 0.5, G R + CI + L 0.5 -> 11:00)
+boundary, m = 3.5 (13:30 Mon; peers <= 3, V <= 1, L <= 1 at every instant)
+X1    0 D1 W -> 1.5 D11 W (to 3.75) -> 5.0 D9a W (to 6.5)   (D1: V 1.5, R 2.0, L 3.0-3.5 · D11: V 3.75-4.5, L 4.75-5.25 · D9a: V 6.5-6.75, L 6.75-7.25)
+X2    0 D3 W (to 1.5) -> 3.0 D3 qual (yields 3.5-3.75, ends 4.25) -> 4.25 D7 W (to 5.75)  (D3: V 2.5-3.0, L 4.25-4.75 · D7: V 5.75-6.25, L 6.5-6.75)
+X3    0 D4 W -> 1.5 D5 -> 2.25 D2 W (to 3.25) -> 3.5 D10 W (to 5.0)  (D4: V 2.0-2.5, L 2.5-3.0 · D2: V 3.25-3.75, L 3.75-4.0 · D10: V 5.0-5.5, R 5.5-6.0, L 6.0-6.5)
+G     2.0 D1 review (to 2.5) -> 3.5 D9a probes (to 5.0) -> 5.5 D10 review (to 6.0)
+Lead  0 D0 (to 1.0) -> 2.5 D4 L -> 3.0 D1 L -> 3.75 D2 L -> 4.25 D3 L -> 4.75 D11 L -> 5.25 D8 (to 6.0) -> 6.0 D10 L -> 6.5 D7 L -> 6.75 D9a L (to 7.25)
 
-slipped, m = 0 (with D12)
-X1    0 D1 W -> 1.5 D11 W -> 4.75 D9a W              (D1: V 1.5, R 2.0, L 2.75 · D11: V 3.75, L 4.75 · D9a: V 6.25, L 6.75)
-X2    0 D3 W (to 1.5) -> 3.0 D3 qualification -> 4.0 D7 W     (D3: V 2.5, L 4.25 · D7: V 5.5, L 6.25)
-X3    0 D4 W -> 1.5 D5 -> 2.25 D2 W -> 3.25 D10 W     (D4: V 2.0, L 3.0 · D2: V 3.0, L 3.5 · D10: V 4.75, R 5.25, L 6.0)
-G     2.0 D1 review -> 2.5 D9a probe -> 3.75 D9a probe -> 4.25 D9a probe -> 5.25 D10 review -> 5.75 D12 W (V 7.0, L 7.5)
-Lead  0 D0 -> 2.25 D8 (L 3.25) -> V and L slots above, one at a time
-Peer processes (X and G) <= 3 and V <= 1 at every instant: 1.5-2.0 has 2; 2.0-3.0 has 3; 3.0-3.25 has 2; 3.25-5.0 has 3.
+slipped, m = 0 (K 09:00 Tue; peers <= 3, V <= 1, L <= 1 at every instant)
+X1    0 D1 W -> 1.5 D11 W (to 3.75) -> 4.25 D9a W (to 5.75) (D1: V 1.5-2.0, R 2.0-2.5, L 3.0-3.5 · D11: V 3.75-4.5, L 4.75-5.25 · D9a: V 5.75-6.0, L 6.0-6.5)
+X2    0 D3 W (to 1.5) -> 3.25 D3 qual (to 4.25) -> 4.25 D7 W (to 5.75) (D3: V 2.5-3.0, L 4.25-4.75 · D7: V 6.0-6.5, L 7.0-7.25)
+X3    0 D4 W -> 1.5 D5 -> 2.25 D2 W (to 3.25) -> 3.5 D10 W (to 5.0) (D4: V 2.0-2.5, L 2.5-3.0 · D2: V 3.25-3.75, L 3.75-4.0 · D10: V 5.0-5.5, R 5.5-6.0, L 6.5-7.0)
+G     2.0 D1 review -> 2.5 D9a probe 1 -> 3.0 D9a probe 2 -> 3.75 D9a probe 3 (to 4.25) -> 5.5 D10 review (to 6.0)
+Lead  0 D0 (to 1.0) -> 2.5 D4 L -> 3.0 D1 L -> 3.75 D2 L -> 4.25 D3 L -> 4.75 D11 L -> 5.25 D8 (to 6.0) -> 6.0 D9a L -> 6.5 D10 L -> 7.0 D7 L (to 7.25)
+Peer processes (X and G) <= 3, V <= 1, and L <= 1 at every instant: 1.5-2.0 has 2; 2.0-3.25 has 3; 3.25-5.0 has 3; 5.0-5.75 has 2–3.
 ```
 
 ### Schedule estimate
@@ -527,18 +524,15 @@ PERT is computed per path. Each P85 ignores the merge bias of the other path, so
 |---|---:|---:|---:|---|
 | On time, M1 → D9a (m = 4) | 6.5 h | 7.75 h | 11 h | 8.08 (0.75); 8.9 h |
 | On time, D10 path (ES ≥ M1) | 6.0 h | 7.0 h | 12 h | — (0.75 h float) |
-| Slipped, D1 review → D12 (m = 0; probes from 2.5, 0.75 h cap wait fixed) | 6.25 h | 7.75 h | 12.25 h (D12 path at p; the D1 → D10 → D12 path reaches 14.75 h) | 8.25 (1.00); 9.3 h, D12 path only |
-| Calendar, on time (K ≤ 13:30 Mon with D12; 13:45 Mon approved-only; pessimistic K + 12 h, shown for K 13:00) | Tue 11:30 | Tue 12:45 | Tue 17:00 | P85 Tue 13:55 |
-| Calendar, slipped (K 09:00 Tue) | Tue 15:15 | Tue 16:45 | Wed 15:45 | P85 Wed 10:20 |
-| Post-reset Band A, D13 (admitted Wed 9 Dec 09:00 after C-7D reset) | 1.0 h (Wed 10:00) | 2.0 h (Wed 11:00) | 4.0 h (Wed 13:00) | 2.2 (0.50); P85 2.7 h (Wed 11:45) |
-| Band B serialized (D1 and D4 run first so their CI + L overlap D4 and the independent peer work before D10; only the tail CI + L is unoverlapped; D13 runs after C-7D reset) | — | **Approved (12 units):** 18.25 h peer + 0.5 h tail CI + L = **18.75 h** (from Tue 09:00: **Thu 10 Dec 11:45**). **With D12 (13 units):** 19.25 h peer + 0.5 h tail CI + L = **19.75 h** (**Thu 10 Dec 12:45**). | — | — |
-| Approved work (12 packages, service h / lane-days) | 18.0 / 2.25 | 28.0 / 3.50 | 57.5 / 7.19 | 31.3 / 3.91 |
-| Held (owner gate, D12 `ag.standard`) | 1.0 / 0.13 | 2.0 / 0.25 | 4.0 / 0.50 | 2.2 / 0.27 |
-| Combined if D12 authorized (13 packages) | 19.0 / 2.38 | 30.0 / 3.75 | 61.5 / 7.69 | 33.4 / 4.18 |
+| Slipped, D9a path (m = 0; 0.25 h cap wait fixed) | 6.25 h | 7.25 h | 10.25 h (D1 → D10 path reaches 12.75 h) | 7.58 (0.67); 8.3 h (D1 → D10 P85 9.1 h) |
+| Calendar, on time (K ≤ 13:30 Mon; pessimistic K + 12 h, shown for K 13:00) | Tue 11:30 | Tue 12:45 | Tue 17:00 | P85 Tue 13:55 |
+| Calendar, slipped (K 09:00 Tue) | Tue 15:15 | Tue 16:15 | Wed 13:45 (D1 → D10 Wed 15:45) | P85 Wed 09:20 |
+| Band B serialized (D1 and D4 run first so their CI + L overlap D4 and the independent peer work before D10; only the tail CI + L is unoverlapped) | — | **16.25 h** peer + 0.5 h tail CI + L = **16.75 h** (from Tue 09:00: **Thu 10 Dec 09:45**) | — | — |
+| Approved work (11 packages, service h / lane-days) | 17.0 / 2.13 | 26.0 / 3.25 | 53.5 / 6.69 | 29.1 / 3.64 |
 
-- **Project buffer.** 4.25 h on time and **7.0 h** slipped (worst-path pessimistic `14.75 h` on D1 → D10 → D12 minus `7.75 h` likely; `2.0 h` on post-reset D13).
+- **Project buffer.** 4.25 h on time (`12.0 - 7.75`) and **5.5 h** slipped (worst-path pessimistic `12.75 h` on D1 → D10 minus `7.25 h` likely).
 - **Band C.** Time in Band C adds one-for-one before the first peer start.
-- **D9b.** Closed out in PR #721 (2 G starts incurred). D12 adds 2.0 h likely on G (after D10 review when slipped; before M1 when on time).
+- **D9b.** Closed out in PR #721 (2 G starts incurred). Ex-D12 moved to `#723` and ex-D13 moved to `#722`.
 
 ### Cost estimate
 
@@ -553,10 +547,10 @@ Book X at 0.25 pp per ask and G at the heavy-window rates.
 
 | Pool | Starts by unit | Tokens (Phase C cohort rates) | Debit booked | Fit |
 |---|---|---|---|---|
-| X | **19** funded: D1 2, D2 1, D3 3, D4 2, D5 1, D7 2, D9a 2, D10 2, D11 3, D13 1. **2 incurred**: `cx.astra` roadmap rounds 8 and 9 (reflected in the 13:26 41% reading). | 11 fresh × 3M + 8 resumed × 1.34M = 43.7M input, 152k output | 4.75 pp; 5.7 pp with a 20% allowance | About 17% of the 33 pp headroom; at least 27 pp stay for the pact |
-| G | **6** approved (D9a 3, D1 review 1, D10 review 1, D13 review 1) + **2 held** (D12 `ag.standard`, owner-gated). (**2 incurred** for D9b in PR #721.) | Writers/probes 2.44M / 12.2k each; reviews 0.04M / 3.2k | G-5H 6 × 5.7 = 34.2 pp (8 × 5.7 = 45.6 pp with D12). G-7D 6 × 1.4 = 8.4 pp (8 × 1.4 = 11.2 pp with D12). | Fits 100% G-5H and 50% G-7D (17–22% of G-7D headroom). Admit a start only if G-5H LEFT ≥ 5.7 pp, or twice that before a review. |
-| C / F | **5 incurred**: `cc.fable` roadmap rounds 1–3, 5 and 6 on 7 Dec. **2 funded**: D13 `cc.standard` probes after the 8 Dec 22:00 reset. Contingent: 1 `cc.deepthink` reviewer fallback after reset. | Review about 0.51M / 4.1k each | Unmeasured | C-7D at 17%, on hold until the 8 Dec 22:00 reset |
-| Local V | 10 focused runs, Band A only | No pool | — | — |
+| X | **18** funded: D1 2, D2 1, D3 3, D4 2, D5 1, D7 2, D9a 2, D10 2, D11 3. **2 incurred**: `cx.astra` roadmap rounds 8 and 9 (reflected in the 13:26 41% reading). | 10 fresh × 3M + 8 resumed × 1.34M = 40.7M input, 144k output | 4.5 pp; 5.4 pp with a 20% allowance | About 16% of the 33 pp headroom; at least 27 pp stay for the pact |
+| G | **5** funded (D9a 3, D1 review 1, D10 review 1). (**2 incurred** for D9b in PR #721.) | Writers/probes 2.44M / 12.2k each; reviews 0.04M / 3.2k | G-5H 5 × 5.7 = 28.5 pp. G-7D 5 × 1.4 = 7.0 pp. | Fits 100% G-5H and 50% G-7D (14% of G-7D headroom). Admit a start only if G-5H LEFT ≥ 5.7 pp, or twice that before a review. |
+| C / F | **5 incurred**: `cc.fable` roadmap rounds 1–3, 5 and 6 on 7 Dec. **0 funded** (ex-D13 moved to `#722`). Contingent: 1 `cc.deepthink` reviewer fallback after the 8 Dec 22:00 reset. | Review about 0.51M / 4.1k each | Unmeasured (0 funded; contingent fallback only) | C-7D at 17%, on hold until the 8 Dec 22:00 reset |
+| Local V | 8 focused runs, Band A only | No pool | — | — |
 
 ### Plan score
 
@@ -564,10 +558,10 @@ This set had no plan-scoring rubric before Phase D. Each criterion scores 0–5 
 
 | Criterion | 5 means | Phase D | Score |
 |---|---|---|---:|
-| Critical-path length | P85 ≤ 1 working day in the expected regime (4 if ≤ 2) | Band A slipped P85 is 9.3 h (M1 wave, ≤ 2 days → 4), with post-reset D13 adding 2.7 h P85 on Wed 9 Dec. Band B (expected, 9.1 GB at 13:18, 7.9 GB at 13:26) serialized is 18.75 h approved / 19.75 h with D12 (> 2 working days → 3). | 4 (Band A) / 3 (Band B) |
+| Critical-path length | P85 ≤ 1 working day in the expected regime (4 if ≤ 2) | Band A slipped P85 is 8.3 h on D9a / 9.1 h on D1 → D10 (≤ 2 days → 4). Band B (expected, 9.1 GB at 13:18, 7.9 GB at 13:26) serialized is 16.75 h (> 2 working days → 3). | 4 (Band A) / 3 (Band B) |
 | Risk coverage | Failing-first tests for every build, a review for every release path, and no unpinned safety assumption | Three gaps: the 1.5 GB process peak is assumed; the D7 envsync order is procedural; D11 golden and fixture churn is caught only by an order-only review. | 2 |
-| Review load | At most one independent review per release, safety or data-loss package | D1, D10 and D13 (cross-family evidence), one each | 5 |
-| Quota fit | Booked ≤ 50% of headroom on measured debits | X ~17% and G-7D 17–22%, both measured. G-5H refills within the run; D13 waits for the 8 Dec 22:00 C-7D reset. | 5 |
-| Kickoff feasibility | All gates met | Unmet: RAM in Band B (9.1 GB at 13:18, 7.9 GB at 13:26; Band A conditional); C-7D on hold until 8 Dec 22:00; #719 not yet merged | 3 |
-| Owner gates | No open gate touches planned work | D9b (#686 G) closed out in PR #721, 3P parked E4, D13 funded after C-7D reset; D12 awaits owner decision on `ag-plan` scratch (−1). | 4 |
-| **Total** | | | **23 / 30 (77) Band A · 22 / 30 (73) Band B** |
+| Review load | At most one independent review per release, safety or data-loss package | D1 and D10, one independent review each (2 reviews, matching Row 96) | 5 |
+| Quota fit | Booked ≤ 50% of headroom on measured debits | X ~16% and G-7D 14%, both measured; G-5H refills within the run; 0 `cc` starts funded (contingent `cc.deepthink` fallback is unmeasured). | 5 |
+| Kickoff feasibility | All gates met | Two gaps: RAM in Band B (9.1 GB at 13:18, 7.9 GB at 13:26; Band A conditional); #719 not yet merged | 3 |
+| Owner gates | No open gate touches planned work | D9b (#686 G) closed out in PR #721; 3P parked E4; ex-D13 moved to `#722` and ex-D12 moved to `#723`. | 5 |
+| **Total** | | | **24 / 30 (80) Band A · 23 / 30 (77) Band B** |

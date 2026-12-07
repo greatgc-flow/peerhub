@@ -15,7 +15,7 @@ Each entry has zero immediate lane-days. Re-estimate only when its trigger is ob
 | B08b · oversized-record classifier | A minimized ordered wire trace loses a reply on the current parser. |
 | B11 · ag refusal (#504) | A versioned terminal trace establishes pre-work refusal. |
 | B12 · profile comparisons (#551) | A named routing choice requires a matched comparison. |
-| B14b · resume dispatch reconciliation (#620 item 4) | A recorded duplicate candidate dispatch warrants reopening the lifecycle work. |
+| B14b · resume dispatch reconciliation (#620 item 4) | A recorded duplicate candidate dispatch warrants reopening the lifecycle work. r10 crash-window notes (dropped from Phase D in r11; −2 in r10): key by `(candidate_sha, workflow_id, dispatch_attempt_id)`, retain unresolved marker on ambiguous visibility-window timeout, and test late-poll and same-SHA sibling cases. |
 | B15 · hash contract (#587) | A named release gate fails a supported-checkout digest. |
 | B16 · assess_stages and remediation (#571) | The read-only sample shows an eligible overrun or a legacy full-matrix job. Fired on 6 December; the owner decides in round 22. |
 | B16 · release rehearsal (#562) | The owner authorizes a disposable-repository rehearsal for a pending release decision. |
@@ -39,6 +39,8 @@ Each entry has zero immediate lane-days. Re-estimate only when its trigger is ob
 | WE · second-workspace envsync entries (workspace-env #31) | That workspace's lead accepts the offered entries (row 107). |
 | WE · friction slices (workspace-env #24: hooks debounce, bounded tool output, skill wrappers, intake checkouts) | A slice costs time again in a recorded session. |
 | #686 3P cells (`ag.sonnet`, `ag.opus`) | `3P-7D` readmits (reset 10 Dec 09:23 KST); rerun the 7-step `B01a` probe (`05-contracts.md:13–23`) on both `ag-plan` and `ag-writable` for each 3P binding. Accepted at `ag-writable` 7/7 (`scratch` nonce write/read and `gh` rc 0) and `ag-plan` 6/7 (`gh` rc 0, `scratch` expected `child_failed` errno 2); no-transfer rule (`05-contracts.md:23`) applies per binding. |
+| #722 · `cc` tool cells and `cx` read-only disposition (ex-D13, under `#676`) | Excluded from Phase D in r11 (r10 Finding 1, −4). Reopen after C-7D reset (8 Dec 22:00 KST) with a fixed scratch probe in a disposable workspace, passing read/test controls, unchanged sentinel/digest, and writable scratch/gh or owner acceptance; `cx` read-only (WinError 5 / error 87) tracked separately from writable `B03b`. |
+| #723 · deferred B06a `ag` wording (ex-D12, under `#676`) | Excluded from Phase D in r11 (r9/r10 Owner gates −1; r8/r9 routing/wording drag). Owner decides in `#723` whether `ag-plan` scratch (`child_failed` errno 2) is waived with `"scratch unavailable"` in the rendered ag plan brief. |
 | ag.opus and ag.sonnet PONG check | 3P-7D readmits (reset 10 Dec 09:23 KST); run under the profile refresh procedure (B12, separate from #686 tool-probe cells). |
 | #515 stage 2 · commands and test results from provider events | A pinned cx `exec --json` sample exists. |
 | #516 · denied-command display and ag command probe | A redacted agy transcript sample exists. |

@@ -127,21 +127,16 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 
 ## Decision log · round 23
 
-This is the r10 update on 7 December 2026 after PR #721 (#686 / D9b), the round 8 review (cx.astra, 83/100) and the round 9 review (cx.astra, 87/100).
+This is the r11 update on 7 December 2026 after PR #721 (#686 / D9b), the round 8–10 reviews (cx.astra: 83, 87, 86/100) and the owner-directed scope cut.
 
 - **D9b closed out (2 G starts incurred).** On agy 1.5.25 (`ag.standard`): 2026-12-06 rows in `ag-writable.json` and `ag-plan.json` were observed on peerhub 0.30.7, and the 2026-12-07 `scratch` and `gh_executable` reruns (PR #721) were on peerhub 0.31.0; `ag-writable` passed 7/7 (`scratch` via `python -m pytest test_probe_scratch.py`, `gh_executable` rc 0 with workspace `GH_CONFIG_DIR`) and `ag-plan` passed 6/7 (`scratch` `child_failed` errno 2, expected for read-only; `gh` rc 0). Every passing row names `ag.standard` (`gemini-4-hydrogen-low`). The 3P cells remain parked under E4 waiting for `3P-7D` (reset 10 Dec 09:23 KST), with grant-specific B01a restart and acceptance criteria in [the parked register](appendix-conditional.md).
-- **D13 added (#676 cc tool cells).** Funded (1/2/4 h, score 16.8) after the C-7D reset (8 Dec 22:00 KST; `cc` on hold until then): 7-step B01a controls + sentinel check on `cc` read-only (`docs/adapters/evidence/tool-probe/cc-read-only.json`, reserved), narrow-rule remedy per `docs/adapters/cc.md` + 2-cell rerun on `cc-writable.json` (or owner-accepted limitation), X-authored evidence edit and G cross-family review. #676 closes only when D3, D12, D13 and #686 3P cells have evidence.
-- **Routing re-evaluation.** B27 (#698), B30 (#697), B03a (#700) and B06a (#701) already merged with X authors, so none is re-routed. For Phase D, D1–D11 stay on X: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11/D9a to G would contend with G's critical-path probe/review chain while X-7D (41%) needs only ~17% of headroom.
-- **D12 designed and owner-gated.** Qualification unlocks the deferred B06a `ag.py:43` literal, `AGENTS.md:33`, and the G-grant ag cards as **D12** on `ag.standard` (`gemini-4-hydrogen-low`, G, 2 starts, 1/2/4 h, score 24.0), with V running `render_model_profiles --check` and `test_ag_plan_brief_states_scratch_unavailable` pinning `"scratch unavailable"` in the ag plan brief. Per `05-contracts.md:23`, qualification does not transfer across models (`ag.effort` stays unqualified for writing), and 3P card wording stays conditional. D12 remains held pending the owner waiver below.
+- **r11 owner-directed exclusions.** Ex-D13 (`cc` tool cells + `cx` read-only disposition) moved to `#722`; ex-D12 (deferred B06a `ag` wording + its round 23 owner question) moved to `#723`; `#620 item 4` (`B14b`) remains parked in `appendix-conditional.md` with its detailed Phase D design dropped. `#676` closes only when D3, `#722`, `#723` and the `#686` 3P cells have evidence.
+- **Routing re-evaluation.** B27 (#698), B30 (#697), B03a (#700) and B06a (#701) already merged with X authors, so none is re-routed. For Phase D, D1–D11 stay on X: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11/D9a to G would contend with G's critical-path probe/review chain while X-7D (41%) needs only ~16% of headroom.
 - **Updated totals.**
-  - **Approved (12 packages: D0–D5, D7, D8, D9a, D10, D11, D13):** 28.0 likely service hours (18.0 / 28.0 / 57.5 h = 3.50 lane-days; PERT 31.3 h = 3.91 lane-days), 19 X starts + 6 G starts + 2 `cc` starts (plus 2 incurred D9b G starts and 2 incurred `cx.astra` r8/r9 X starts).
-  - **Held (owner gate, D12):** 2.0 likely service hours (1.0 / 2.0 / 4.0 h = 0.25 lane-days; PERT 2.2 h = 0.27 lane-days), 2 G starts (`ag.standard`).
-  - **Combined if D12 authorized (13 packages):** 30.0 likely service hours (3.75 lane-days; PERT 33.4 h = 4.18 lane-days), 19 X starts + 8 G starts + 2 `cc` starts (+ 2 incurred G, + 2 incurred X).
-  - **Plan score:** **23/30 (77) Band A** (Critical-path 4 at 9.3 h P85 M1 wave + 2.7 h P85 post-reset D13; Owner gates 4 until D12 decided) and **22/30 (73) Band B** (Critical-path 3 at 18.75 h approved / 19.75 h with D12).
+  - **Approved (11 packages: D0–D5, D7, D8, D9a, D10, D11):** 26.0 likely service hours (17.0 / 26.0 / 53.5 h = 3.25 lane-days; PERT 29.1 h = 3.64 lane-days), 18 X starts + 5 G starts + 0 `cc` starts (plus 2 incurred D9b G starts and 2 incurred `cx.astra` r8/r9 X starts; 1 contingent `cc.deepthink` fallback).
+  - **Plan score:** **24/30 (80) Band A** (Critical-path 4 at 8.3 h D9a / 9.1 h D1→D10 P85; Owner gates 5) and **23/30 (77) Band B** (Critical-path 3 at 16.75 h).
 
-| Open owner question | Default (recommended) | Alternative |
-|---|---|---|
-| Confirm `ag-plan` scratch `child_failed` (errno 2) does not block B06a's ag-wording gate, authorizing D12 (`ag.standard`, `scratch unavailable` in the plan brief), and park #686 3P cells under E4? | Authorize D12 and park 3P cells under E4. | Hold D12 until `ag-plan` scratch is re-tested or waived separately. |
+No open owner question remains in round 23 (the `ag-plan` scratch question moved to `#723`).
 
 **r9 changes** (round 8 required fixes):
 
@@ -162,3 +157,12 @@ This is the r10 update on 7 December 2026 after PR #721 (#686 / D9b), the round 
 | 3 Buffer, calendar & cost | Corrected slipped buffer to `7.0 h` (`14.75 - 7.75`), updated on-time calendar cutoff to `K ≤ 13:30 Mon` (`13:45` approved-only), booked incurred `cx.astra` r8 and r9 reviews (2 X starts) plus D13 starts (1 X, 1 G, 2 cc, 1 V), and reconciled Band B (`18.75 / 19.75 h`) and plan score (`23/30` Band A, `22/30` Band B). |
 | 4 Provenance | Cited `peerhub 0.30.7` for 2026-12-06 rows in `ag-writable.json` and `ag-plan.json`, and `peerhub 0.31.0` for 2026-12-07 `scratch` and `gh_executable` reruns (PR #721), both on `agy 1.5.25`, `ag.standard`. |
 | 5 #620 item 4 recovery | Kept B14b parked and added reconciliation and acceptance tests (`test_resume_reconciles_crash_before_dispatch`, `test_resume_reconciles_crash_after_dispatch_before_settlement`) for both crash windows. |
+
+**r11 changes** (owner-directed scope cut + round 10 required fixes):
+
+| Fix | Change |
+|---|---|
+| 1 Exclusions (Findings 1 & 2) | Excluded D13 → `#722`, D12 → `#723` (with the round 23 owner question), and dropped `#620 item 4` (`B14b`) detailed Phase D design (kept parked in `appendix-conditional.md` with r10 crash-window pointer). Kept the `#676` peer × grant table with `#722`, `#723`, `D3`, `D9b`, `#686`/E4, and `ga`/`oa`/`ca` transport limitations; updated `#676` closure to `D3` + `#722` + `#723` + `#686` 3P cells; removed D12/D13 file reservations. |
+| 2 Schedule (Finding 3) | Releveled both `m = 3.5` (13:30 Mon) and `m = 0` witnesses `W→V→R/CI→L` with D2 V after D2 W (`3.25`), serialized single local V, and serialized single Lead L (`D4 L 2.5–3.0`, `D1 L 3.0–3.5`). Recomputed float, slipped finish (`K + 7.25 h`, Tue 16:15; buffer `5.5 h`), PERT (`8.3 h` D9a / `9.1 h` D1→D10), and Band B (`16.75 h`, Thu 09:45). |
+| 3 Cost & score (Finding 4) | Updated pool totals to 11 packages (`17.0 / 26.0 / 53.5 h`, 18 X + 5 G + 0 `cc` funded + 8 V); reconciled Review load (`5/5`, 2 reviews matching Row 96); kept 0 funded `cc` starts (contingent `cc.deepthink` unmeasured); deducted both remaining kickoff gaps (`3/5`); restored Owner gates (`5/5`). Score: `24/30 (80) Band A`, `23/30 (77) Band B`. |
+| 4 Traceability (Finding 5) | Cited dated `gh issue list --state open` snapshot (7 Dec 13:00 KST: 35 PeerHub, 11 `workspace-env`, PR #506) and recorded `#722` and `#723` as created during r11 under `#676`. |

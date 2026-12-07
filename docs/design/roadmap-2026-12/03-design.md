@@ -558,8 +558,6 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tools/release_flow.py`, `tests/communication/package/test_release_flow.py` | D10 |
 | `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
 | `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b (merged in PR #721) |
-| `docs/adapters/evidence/tool-probe/cc-read-only.json` (new), `cc-writable.json` | D13 (after C-7D reset, 8 Dec 22:00 KST) |
-| `peerhub/extensions/adapters/ag.py`, `AGENTS.md`, `peerhub/config_data/model-defaults.toml`, `docs/model-profiles/`, `tests/communication/package/test_tool_routing.py` | D12 |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
 | `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_leads_view.py`, `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
 | `changelog.d/<package>.md` | Each package owns its own fragment. |
@@ -676,41 +674,23 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 **What qualification unlocks.**
 
-- **(a) Deferred B06a ag wording (D12, owner-gated).** Unlocks `peerhub/extensions/adapters/ag.py:43` (`AgSpec.brief_tools`), `AGENTS.md:33`, and the G-grant ag cards in `peerhub/config_data/model-defaults.toml`, which B06a gated on both ag observations; 3P card wording (`ag.sonnet` and unprobed 3P bindings) remains conditional until the #686 3P cells pass. **Gate decision (recommended):** the `ag-plan` scratch failure does **not** block that gate, because a read-only grant must not write and the cx read-only cell is also unqualified on scratch. The rendered ag plan brief must then state that scratch is unavailable.
+- **(a) Deferred B06a ag wording (#723, ex-D12, outside Phase D).** Unlocks `peerhub/extensions/adapters/ag.py:43` (`AgSpec.brief_tools`), `AGENTS.md:33`, and the G-grant ag cards in `peerhub/config_data/model-defaults.toml`, which B06a gated on both ag observations; 3P card wording (`ag.sonnet` and unprobed 3P bindings) remains conditional until the #686 3P cells pass. The owner decision on whether `ag-plan` scratch (`child_failed`, errno 2) is waived with `"scratch unavailable"` in the rendered ag plan brief moves to `#723`.
 - **(b) Qualified G writer seats.** `ag.standard` (`gemini-4-hydrogen-low`, writable) is qualified for Phase D packages inside `-w`. Per the installed-grant contract ([05-contracts.md:23](05-contracts.md#b01a-installed-binding-observations)), an observed complete sequence under one binding cannot qualify a different grant, provider or model, so `ag.effort` and other unprobed ag models remain unqualified for writing.
 
-### D12 deferred B06a ag wording (#676 / #701 follow-up, owner-gated)
+#### #676 peer × grant matrix
 
-**Lane** · P2 · XS · `ag.standard` (`gemini-4-hydrogen-low`, G) writer, 2 starts · V runs `render_model_profiles --check` · CI only. Designed and held pending the owner decision on `ag-plan` scratch (`child_failed`, errno 2).
+`#676` closes only when **D3**, **#722**, **#723** and the **#686 3P cells** have evidence. Every peer × grant is accounted for below:
 
-**Decision.** Apply the static ag replacements specified under [B06 tool-routing](#b06-tool-routing) for the qualified G bindings (`AgSpec.brief_tools` at `peerhub/extensions/adapters/ag.py:43`, `AGENTS.md:33`, and the G-grant ag cards in `peerhub/config_data/model-defaults.toml`), keeping 3P wording (`ag.sonnet` / 3P cells) conditional until `3P-7D` readmits and #686 3P probes pass. Pin `"scratch unavailable"` for the plan grant in the rendered ag plan brief. Regenerate `docs/model-profiles/`.
-
-**Tests.** Update `tests/communication/package/test_tool_routing.py` to expect the qualified ag literal, G cards and conditional 3P wording (`test_ag_card_has_no_toolless_override`, `test_ag_brief_literal`, `test_ag_brief_reads_no_files`), add `tests/communication/package/test_tool_routing.py::test_ag_plan_brief_states_scratch_unavailable` pinning `"scratch unavailable"` in the rendered ag plan brief, and verify `python -m tools.render_model_profiles --check`.
-
-### D13 cc tool cells (#676)
-
-**Lane** · P2 · XS · two `cc.standard` probe starts (admitted after the C-7D reset at 8 Dec 22:00 KST; `cc` is on hold until then), then one `cx.effort` (X) or `ag.standard` (G) evidence edit and one cross-family review · CI only.
-
-**Decision.** Close the remaining `cc` gaps under #676 (and update #676's closure condition to require D3, D12, D13 and #686 3P cells):
-
-1. **cc read-only probe.** Route the seven [B01a controls](05-contracts.md#b01a-installed-binding-observations) through `cc` read-only (`peerhub ask --fresh --class other`), plus the read-only sentinel check (disposable `probe-fixture.txt` sentinel `A` unchanged and source digest unchanged). Record the result in reserved `docs/adapters/evidence/tool-probe/cc-read-only.json`.
-2. **cc writable denials.** `cc-writable.json:82` (`scratch`, `Bash python -c`) and `:100` (`gh_executable`, `Bash gh --version`) recorded approval denials. Apply narrow permission rules per the [cc adapter recipe](../../adapters/cc.md#headless-cc-peers-readtest-allow-rules) (e.g., narrow prefix rules for the probe's `python -c` scratch check and `gh --version` in `.claude/settings.local.json`), rerun those two cells through `cc` writable, and update `docs/adapters/evidence/tool-probe/cc-writable.json`. If the narrow-rule remedy still fails, record an owner-accepted limitation in `cc-writable.json` and `docs/adapters/cc.md` instead of widening permissions.
-3. **Evidence edit and review.** The probe asks run through `cc` (the binding under test); the evidence JSON edit is X-authored (`cx.effort`) and reviewed cross-family by G (`ag.standard`), or G-authored and reviewed by X.
-
-**#676 peer × grant matrix.** Every peer × grant is accounted for below. Excluded API bindings (`ga`, `oa`, `ca`) have no mapped pool and their text transports have no local workspace tool execution contract ([02-analysis.md:297](02-analysis.md#documentation-drift)).
-
-| Peer × grant | Status | Owning package / disposition |
+| Peer × grant | Status | Owning issue / disposition |
 |---|---|---|
-| `cc` writable | Partial (`scratch`, `gh` denied at `cc-writable.json:82,100`) | **D13** (narrow-rule remedy + rerun, or owner-accepted limitation) |
-| `cc` read-only | Missing (no probe artifact) | **D13** (`cc-read-only.json` + sentinel check) |
+| `cc` writable | Partial (`scratch`, `gh` denied at `cc-writable.json:82,100`) | **#722** (ex-D13; fixed scratch probe in disposable workspace, passing controls, writable scratch/gh or owner acceptance) |
+| `cc` read-only | Missing (no probe artifact) | **#722** (ex-D13; `cc-read-only.json` + sentinel/digest check) |
 | `cx` writable | Partial (`scratch` errno 13; `tests/conftest.py:206` `getbasetemp()`) | **D3** (plus `B03b` parked) |
-| `cx` read-only | Partial (`scratch` `CreateRestrictedToken` error 87; `05-contracts.md:25`) | **`B03b`** (parked) |
-| `ag` writable (`ag.standard`) | Qualified 7/7 (`0.30.7` baseline + PR #721 `0.31.0` rerun) | **D9b** (closed out; unlocks **D12**) |
-| `ag` plan (`ag.standard`) | 6/7 (`scratch` `child_failed` errno 2, expected read-only) | **D9b** (closed out; **D12** owner-gated on `"scratch unavailable"`) |
-| `ag` 3P (`ag.sonnet`, `ag.opus` writable & plan) | Missing (`3P-7D` at 0%, reset 10 Dec 09:23 KST) | **Parked E4** (`appendix-conditional.md`) |
-| `ga`, `oa`, `ca` | Excluded (no mapped pool; API text transports only) | Excluded (`02-analysis.md:297`) |
-
-**Acceptance.** `cc-read-only.json` records all 7 B01a controls and sentinel `A` / source digest unchanged; `cc-writable.json` records passing `scratch` and `gh_executable` reruns under narrow rules (or a documented owner-accepted limitation), reviewed cross-family.
+| `cx` read-only | Partial (`scratch` WinError 5 / `CreateRestrictedToken` error 87; `05-contracts.md:25`) | **#722** (own disposition; `B03b` covers writable `cx` only) |
+| `ag` writable (`ag.standard`) | Qualified 7/7 (`0.30.7` baseline + PR #721 `0.31.0` rerun) | **D9b** (closed out; unlocks **#723**) |
+| `ag` plan (`ag.standard`) | 6/7 (`scratch` `child_failed` errno 2, expected read-only) | **D9b** (closed out; **#723** owner-gated on `"scratch unavailable"`) |
+| `ag` 3P (`ag.sonnet`, `ag.opus` writable & plan) | Missing (`3P-7D` at 0%, reset 10 Dec 09:23 KST) | **#686 / E4** (`appendix-conditional.md`) |
+| `ga`, `oa`, `ca` | No mapped pool; API text transports only | **Transport limitations** pending owner acceptance under row 102 (`02-analysis.md:297`) |
 
 ### D10 release follow-ups (#620 items 1 and 5, #629 item 3, from M1)
 
@@ -728,21 +708,6 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
 | `::test_ref_kept_when_sha_differs` | No DELETE |
 | `tests/communication/package/test_release_ci.py::test_expected_before_none_is_main_push_only` | A dispatch run is accepted without a push record only on the main-push path |
-
-#### #620 item 4 · resume dispatch marker (parked B14b)
-
-**Status.** Parked under E6 / `B14b` (`appendix-conditional.md`); execution opens only when a duplicate candidate dispatch is recorded.
-
-**Design.** Record a durable dispatch marker keyed by `(candidate_sha, workflow_id, dispatch_attempt_id)` with initial state `pending_dispatch` before invoking GitHub workflow dispatch, then settle it to `dispatched` (binding `run_id` when visible) after dispatch returns. Both crash windows reconcile on resume without creating a duplicate run or dropping the only dispatch:
-
-- **Crash Window 1 (after marker write, before dispatch).** On resume, a `pending_dispatch` marker with no matching run in the GitHub run list (checked after the bounded visibility window for `created_at >= marker.created_at`) is reconciled as an unstarted attempt: retire the stale `pending_dispatch` marker, write a fresh `pending_dispatch` marker, and perform the single missing workflow dispatch.
-- **Crash Window 2 (after dispatch, before marker settlement).** On resume, a `pending_dispatch` marker triggers a run-list query by `candidate_sha` (including `queued` and `in_progress` runs with `created_at >= marker.created_at`, polling within the bounded visibility window if not yet listed). Once the matching run is found, settle the marker to `dispatched` with its `run_id` and perform zero additional dispatches.
-
-**Acceptance** (`tests/communication/package/test_release_ci.py`):
-
-- `::test_resume_skips_dispatch_when_durable_marker_present`: given a settled `dispatched` marker for the candidate SHA with no run yet visible in the run list, resuming `release_flow` performs zero additional workflow dispatches.
-- `::test_resume_reconciles_crash_before_dispatch`: given a `pending_dispatch` marker from a simulated crash before `workflow_dispatch` and an empty run list after the visibility window, resuming `release_flow` performs one workflow dispatch and settles the marker to `dispatched`.
-- `::test_resume_reconciles_crash_after_dispatch_before_settlement`: given a `pending_dispatch` marker from a simulated crash after `workflow_dispatch` succeeded, resuming `release_flow` finds the matching run (waiting out the visibility window if needed), settles the marker to `dispatched` with its `run_id`, and performs zero additional workflow dispatches.
 
 ### D11 monitor dashboard (#720)
 
