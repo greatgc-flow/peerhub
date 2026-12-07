@@ -92,9 +92,14 @@ def _cc_context(events: list[dict[str, Any]], result: dict[str, Any]) -> dict[st
 
 
 def _ag_context(_events: list[dict[str, Any]], envelope: dict[str, Any]) -> dict[str, int] | None:
-    """{tokens} of the last model call of an ag turn (#524), from the adapter's flattened result; agy reports no window."""
+    """Read last-call input and the effective window from the same validated step."""
     tokens: object = envelope.get("last_call_input_tokens")
-    return {"tokens": tokens} if type(tokens) is int and tokens >= 0 else None
+    if type(tokens) is not int or tokens < 0:
+        return None
+    window: object = envelope.get("last_call_context_window")
+    if window is not None:
+        return {"tokens": tokens, "window": window} if type(window) is int and 0 < window >= tokens else None
+    return {"tokens": tokens}
 
 
 class _UsageEvents(NamedTuple):

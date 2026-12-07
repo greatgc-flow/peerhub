@@ -412,6 +412,11 @@ def parse_ag_stream_json(text: str) -> dict[str, Any]:
                 fact["duration_seconds"] = safe_duration
             if safe_usage is not None:
                 fact["usage"] = safe_usage
+            window = update.get("model_context_window")
+            if window is not None and step_type == "agent_response":
+                if type(window) is not int or window <= 0:
+                    return _unknown("invalid_context_window")
+                fact["model_context_window"] = window
             prior = steps_by_index.get(index)
             if prior is not None and prior != fact:
                 return _unknown("conflicting_step")
@@ -438,7 +443,7 @@ def last_call_input(steps: list[dict[str, Any]]) -> int | None:
 
     In agy streams `total_tokens = input_tokens + output_tokens`, so cache reads are not part of `input_tokens`. That
     step without input counters gives no reading; an earlier step's figure is never used instead."""
-    answer = next((step for step in reversed(steps) if step.get("step_type") == "agent_response"), None)
+    answer = _last_answer(steps)
     usage: object = answer.get("usage") if answer else None
     if not isinstance(usage, dict):
         return None
@@ -447,6 +452,10 @@ def last_call_input(steps: list[dict[str, Any]]) -> int | None:
         return None
     total = counters.get("input_tokens", 0) + counters.get("cache_read_tokens", 0)
     return total if total or {"input_tokens", "cache_read_tokens"} <= counters.keys() else None
+
+
+def _last_answer(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((step for step in reversed(steps) if step.get("step_type") == "agent_response"), None)
 
 
 def encode_user_line(prompt: str) -> bytes:
@@ -524,11 +533,13 @@ def terminal_result(stdout: bytes) -> dict[str, Any]:
     result = cast(dict[str, Any], events[-1]["result"])
     facts = cast(dict[str, Any], _result_facts(result))
     checked = parse_ag_stream_json(text)
+    answer = _last_answer(checked["steps"]) if checked["complete"] else None
     validation = None if checked["complete"] else {"reason": checked["reason"], **_unknown_step_types(events)}
     return {**observed, "observation": "complete", "status": facts["status"], "usage": facts.get("usage"),
             "conversation_id": result.get("conversation_id"), "terminal_line": terminal_line,
             "response": result.get("response") if facts["status"] == "SUCCESS" else None, "validation": validation,
-            "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None}
+            "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None,
+            "last_call_context_window": answer.get("model_context_window") if answer is not None else None}
 
 
 class QuotaMatch(NamedTuple):
@@ -712,5 +723,6 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
         raise fail(f"ag stdin write incomplete ({res.stdin_state}, {res.stdin_bytes_written}/{payload_len})" + tail)
     denied = json.loads(term["terminal_line"])["result"].get("denied_actions")  # the validated terminal event (#371)
     flat_stdout = json.dumps({"response": term["response"], "conversation_id": term["conversation_id"], "usage": term["usage"],
-                              "denied_actions": denied, "last_call_input_tokens": term["last_call_input"]})
+                              "denied_actions": denied, "last_call_input_tokens": term["last_call_input"],
+                              "last_call_context_window": term["last_call_context_window"]})
     return flat_stdout, term["validation"]

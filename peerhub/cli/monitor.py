@@ -75,6 +75,8 @@ def register_monitor_parser(subparsers: Any) -> None:
                         "Use --expand for detailed sections. JSON also has a top-level `alerts` list (id, ask) "
                         "whatever the groups; ask alerts need the activity group.")
     p.add_argument("--snapshot", action="store_true", help="Render one read-only grouped snapshot without refreshing providers")
+    p.add_argument("--session-after", metavar="CURSOR",
+                   help="Continue the session evidence page from a JSON snapshot with activity and context selected")
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
     layout.add_argument("--expand", action="store_true", help="Render detailed grouped sections with bars, pace and forecasts, including quota notes")
@@ -236,6 +238,10 @@ def run_monitor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     selected = list(GROUP_IDS) if "all" in requested else sorted(requested, key=GROUP_IDS.index)
     if not selected:
         selected = list(DEFAULT_GROUPS)
+    if getattr(args, "session_after", None) is not None and (
+        not args.snapshot or not args.json or not {"activity", "context"} <= set(selected)
+    ):
+        parser.error("--session-after requires a JSON snapshot with activity and context selected")
     preference = {"status": "OK", "source": "command" if requested else "packaged", "reason": None}
     if args.snapshot:
         provided_options = cast(set[str], getattr(args, "_provided_options", set[str]()))
@@ -503,7 +509,7 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     is_explicit = db_source in ("explicit", "env")
     if report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
         return 5
-    from peerhub.extensions.monitor_read_model import render_monitor_frame
+    from peerhub.extensions.monitor_read_model import SessionPageError, render_monitor_frame
     from peerhub.core.schema_version import SchemaVersionError
     from peerhub.core.store import storage_errors
     expand = bool(getattr(args, "expand", False))
@@ -512,7 +518,10 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
         with storage_errors():
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
                                            lead_reader=_lead_reader,
-                                           efficiency=expand and not args.json)
+                                           efficiency=expand and not args.json, session_after=getattr(args, "session_after", None))
+    except SessionPageError as exc:
+        error_line("invalid_session_cursor", str(exc), "peerhub monitor --snapshot --json")
+        return 2
     except SchemaVersionError:
         payload = {"schema_version": "2.0", "status": "FAILED", "selected_groups": selected,
                    "errors": {"schema": "SchemaVersionError"}}
@@ -604,7 +613,8 @@ def _inspect_efficiency(args: argparse.Namespace) -> int:
         group = "activity" if kind == "lead" else "context"
         try:
             with storage_errors():
-                frame = render_monitor_frame(args.db, [group], lead_reader=_lead_reader, efficiency=True,
+                frame = render_monitor_frame(args.db, [group] if kind == "lead" else ["activity", group],
+                                             lead_reader=_lead_reader, efficiency=True,
                                              inspect_ref=args.actor_ref)
         except SchemaVersionError:
             frame = {"_efficiency": {"reason": "unsupported_schema"}}
@@ -630,7 +640,9 @@ def _inspect_efficiency(args: argparse.Namespace) -> int:
         if percent is not None and type(tokens) is int and type(window) is int:
             print(f"{int(percent)}% used  {max(window - tokens, 0):,} input headroom")
         basis = str(context.get("basis", "unknown")).replace("_", " ")
-        print(f"{basis}  {context.get('source') or 'unknown'}  at {timestamp_text(context.get('at'))}")
+        window_source = context.get("window_source")
+        limit = f"  {window_source} window" if window_source else ""
+        print(f"{basis}  {context.get('source') or 'unknown'}  at {timestamp_text(context.get('at'))}{limit}")
         if context.get("reason"):
             print(str(context["reason"]).replace("_", " "))
         if binding := as_dict(actor.get("binding")):

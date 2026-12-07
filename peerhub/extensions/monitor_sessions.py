@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Mapping, cast
 
 from peerhub.core.scalars import finite_number
+from peerhub.core.peer_kinds import config_root_key, quota_config_root
+from peerhub.extensions.adapters import SPECS
+from peerhub.extensions.lead_sessions import agy_windows, codex_context
 from peerhub.extensions.monitor_queries import no_bridge_monitor_tables, session_rows
 from peerhub.extensions.monitor_values import SAFE_MODEL, public_binding_value
 
@@ -16,7 +20,7 @@ def _safe_object(raw: object) -> dict[str, Any]:
         return {}
     try:
         parsed: object = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return cast(dict[str, Any], parsed) if isinstance(parsed, dict) else {}
 
@@ -49,7 +53,8 @@ def context_estimate_age(observed_at: float | None, now: float | None) -> float 
 
 
 def public_telemetry(raw: object, *, handle: str, generation: int, provider: str,
-                     binding: Mapping[str, object] | None = None) -> dict[str, Any]:
+                     binding: Mapping[str, object] | None = None,
+                     catalog: Mapping[str, int] | None = None) -> dict[str, Any]:
     """Validate and redact one session receipt for monitor and session inspection."""
     detail = _safe_object(raw)
     if (type(detail.get("schema_version")) is not int or detail["schema_version"] != 3
@@ -62,7 +67,6 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
                             "state": "UNKNOWN", "reason": "invalid_or_missing_receipt"}}
     def model(value: object) -> str | None:
         return value if isinstance(value, str) and SAFE_MODEL.fullmatch(value) else None
-    from peerhub.extensions.adapters import SPECS
     from peerhub.extensions.session_receipts import AG_CONTEXT_SOURCE, CONTEXT_SOURCE, CONTEXT_TOKENS_MAX, context_estimate
     from peerhub.extensions.usage_normalization import usage_candidate_from_receipt, validate_provider_usage
     stored_binding = detail.get("configured_binding")
@@ -90,8 +94,12 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
     spec = SPECS.get(provider)
     last_call = (eligible and binding is not None and spec is not None and spec.reports_last_call_context
                  and detail.get("source") == AG_CONTEXT_SOURCE
-                 and type(occupancy) is int and 0 <= occupancy <= CONTEXT_TOKENS_MAX
-                 and window is None and pct is None and window_at is None)
+                 and type(occupancy) is int and 0 <= occupancy <= CONTEXT_TOKENS_MAX)
+    reported = (context_estimate(occupancy, window) if last_call and window_time == sample_time else None)
+    last_call = last_call and (
+        (window is None and pct is None and window_at is None)
+        or (reported is not None and finite_number(pct, overflow_is_missing=True) == reported[2])
+    )
     valid_context = estimated or last_call
     has_context = any(detail.get(key) is not None for key in
                       ("last_input_tokens", "context_window", "context_pct", "context_sample"))
@@ -103,19 +111,28 @@ def public_telemetry(raw: object, *, handle: str, generation: int, provider: str
                "observed_at": sample_at if valid_context else None,
                "window_reported_at": window_at if valid_context else None,
                "state": "ESTIMATED" if estimated else "MEASURED" if last_call else "UNKNOWN",
-               "reason": None if valid_context else "unvalidated_context_source" if has_context else "no_context_measurement"}
+               "reason": (None if valid_context else "binding_mismatch" if not binding_matches else
+                          "unvalidated_context_source" if has_context else "no_context_measurement")}
     if last_call:
         context["last_input_tokens"] = occupancy
+        bound_model = model(binding.get("model")) if binding is not None else None
+        fallback = context_estimate(occupancy, catalog.get(bound_model)) if catalog is not None and bound_model else None
+        if limit := reported or fallback:
+            context.update(window_tokens=limit[1], percent=limit[0] * 100 / limit[1],
+                           window_source="reported" if reported else "catalog")
     return {"configured_model": model(detail.get("configured_model")), "resolved_model": model(detail.get("resolved_model")),
             "adapter_version": public_binding_value(detail.get("adapter_version")),
             "provider_cli_version": public_binding_value(detail.get("provider_cli_version")),
-            "observed_at": sample_at if isinstance(sample_at, (int, float)) and not isinstance(sample_at, bool) else None,
+            "observed_at": sample_time if sample_time is not None and sample_time >= 0 else None,
             "usage": public_usage, "context": context}
 
 
 def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dict[str, Any],
                         errors: dict[str, str], db_path: str, workspace: str | Path | None,
                         *, receipt_deliveries: dict[str, str] | None = None,
+                        active: list[str] | None = None,
+                        after: tuple[str, str, str, int] | None = None,
+                        page: dict[str, Any] | None = None,
                         ) -> tuple[list[dict[str, Any]], bool]:
     """Read one bounded sample for the session, usage, context and runtime groups."""
     sessions: list[dict[str, Any]] = []
@@ -123,17 +140,44 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
     sessions_total = 0
     try:
         needs_sessions = bool(set(groups) & {"overview", "sessions", "usage", "context", "runtime", "peers"})
-        rows = session_rows(conn) if needs_sessions else []
+        active_rows = session_rows(conn, active=active) if needs_sessions and active else []
+        rows = session_rows(conn, after=after) if needs_sessions else []
         truncated = len(rows) > 100
-        if truncated:  # the count that makes the sample marker "sample 100/M"
-            sessions_total = int(rows[0]["total_sessions"])
-        for row in rows[:100]:
+        sessions_total = int(rows[0]["total_sessions"]) if rows else len(active_rows)
+        ordinary = rows[:100]
+        active_handles = {row["session_handle"] for row in active_rows}
+        if page is not None:
+            page.update(total=sessions_total, active=active_handles, has_more=truncated,
+                        last=(tuple(ordinary[-1][key] for key in ("stream_id", "peer_id", "session_handle", "session_generation"))
+                              if ordinary else None))
+        cx_root = quota_config_root("cx", os.environ)
+        ag_root = quota_config_root("ag", os.environ)
+        catalog = None
+        for row in active_rows + [row for row in ordinary if row["session_handle"] not in active_handles]:
             binding = _safe_object(row["binding_json"])
+            provider = str(row["runtime_kind"])
+            spec = SPECS.get(provider)
+            if spec is not None and spec.reports_last_call_context and catalog is None and ag_root is not None:
+                catalog = agy_windows(ag_root)
             if receipt_deliveries is not None and isinstance(row["delivery_id"], str):
                 receipt_deliveries[str(row["session_handle"])] = row["delivery_id"]
             telemetry = public_telemetry(row["detail"], handle=str(row["session_handle"]),
-                                         generation=int(row["session_generation"]), provider=str(row["runtime_kind"]),
-                                         binding=binding)
+                                         generation=int(row["session_generation"]), provider=provider,
+                                         binding=binding, catalog=catalog)
+            if spec is not None and spec.has_rollout_context:
+                root = _bound_codex_root(conn, str(row["peer_id"]), binding.get("codex_root_key"), cx_root)
+                evidence = codex_context(root, row["vendor_session_id"], binding.get("model")) if root is not None else {}
+                legacy_reason = telemetry["context"]["reason"]
+                telemetry["context"] = {
+                    "last_input_tokens": evidence.get("tokens"), "occupancy_tokens": None,
+                    "window_tokens": evidence.get("window"), "percent": evidence.get("percent"),
+                    "source": evidence.get("source"), "observed_at": evidence.get("at"),
+                    "window_reported_at": evidence.get("at") if evidence.get("window") is not None else None,
+                    "window_source": evidence.get("window_source"),
+                    "state": "MEASURED" if evidence.get("tokens") is not None else "UNKNOWN",
+                    "reason": evidence.get("reason", "unvalidated_context_source"
+                                           if legacy_reason == "unvalidated_context_source" else "missing_registration"),
+                }
             rc, fc = row["reuse_count"], row["fresh_count"]
             exec_mode = ("reused" if rc and rc > 0 else "fresh" if fc and fc > 0 else None)
             sessions.append({"handle": str(row["session_handle"]), "stream_id": str(row["stream_id"]),
@@ -188,3 +232,19 @@ def read_session_groups(conn: sqlite3.Connection, groups: list[str], output: dic
         output["runtime"] = {"status": "ERROR" if "sessions" in errors else "OK",
                               "data": {"sessions": runtime_sessions}}
     return sessions, truncated
+
+
+def _bound_codex_root(conn: sqlite3.Connection, peer: str, key: object, default: str | None) -> str | None:
+    if not isinstance(key, str):
+        return None
+    if default is not None and config_root_key(default) == key:
+        return default
+    # Use only the selected peer's account binding, and verify it against the original session snapshot.
+    try:
+        row = conn.execute("SELECT config_root FROM account_bindings WHERE peer_id=? AND provider='cx'", (peer,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table: account_bindings" not in str(exc):
+            raise
+        return None
+    root: object = row[0] if row else None
+    return root if isinstance(root, str) and Path(root).is_absolute() and config_root_key(root) == key else None

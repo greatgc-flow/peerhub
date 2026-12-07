@@ -113,7 +113,8 @@ def _estimated_context(context: dict[str, Any], now: float | None, *, meter: boo
 
 def _session_context(context: dict[str, Any], now: float | None, unicode: bool) -> str:
     if context.get("state") == "MEASURED":
-        return context_cell(finite_number(context.get("percent")), context.get("last_input_tokens"), unicode, meter=True)
+        cell = context_cell(finite_number(context.get("percent")), context.get("last_input_tokens"), unicode, meter=True)
+        return f"{cell} (catalog)" if context.get("window_source") == "catalog" else cell
     return _estimated_context(context, now, meter=True, unicode=unicode) or "ctx ?"
 
 
@@ -440,8 +441,10 @@ def _context_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
             elif state == "MEASURED" and context.get("last_input_tokens") is not None:
                 age = context_estimate_age(finite_number(context.get("observed_at")), now)
                 sample = f", {compact_age(age)} ago" if age is not None else ""
+                size, basis = context.get("window_tokens"), context.get("window_source")
+                limit = f"{format_count(size)} token {basis} window" if size is not None else "window unknown"
                 rows.append(f"{peer_label(session)} {format_count(context.get('last_input_tokens'))} last-call input tokens"
-                            f"{sample}{sep}window unknown")
+                            f"{sample}{sep}{limit}")
             elif percent is not None and 0 <= percent <= 100 and state != "ESTIMATED":
                 rows.append(f"{peer_label(session)} {context_cell(percent, None, unicode, meter=True)}{sep}{state}")
             else:
