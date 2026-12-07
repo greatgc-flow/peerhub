@@ -50,7 +50,7 @@ def join_reply_fragments(final: list[str], fallback: list[str]) -> str:
     return "\n".join(final or fallback)
 
 
-def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None) -> str:
+def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None, tools: str | None = None) -> str:
     def txt(r: Any) -> str:
         b = projected_reply_omission(r).get("body", getattr(r, "body", None))
         return b if isinstance(b, str) else json.dumps(b, ensure_ascii=False, sort_keys=True)
@@ -65,7 +65,13 @@ def render_prompt(record: Any, catch_up: list[Any], *, limit: int | None = None)
     for r in catch_up:
         parts.append(f"[{getattr(r, 'position', '?')} {getattr(r, 'kind', '?')}] {txt(r)}")
     has_context = bool(parts)
-    parts.append(txt(record))
+    task = txt(record)
+    if tools is not None:
+        tools_line = f"TOOLS: {tools}\n\n"
+        # Role-file briefs already carry the adapter's tools line.
+        if not task.startswith(tools_line) and f"\n\n{tools_line}" not in task:
+            task = tools_line + task
+    parts.append(task)
     prompt = "\n\n".join(parts)
     if has_context:
         preamble = "Use the stream context below for the final request.\n\n"
@@ -113,6 +119,7 @@ class ProviderSpec:
     read_only_isolation: ReadOnlyIsolation
     silence_mode: Literal["pipe_activity"] = "pipe_activity"
     brief_tools: str | None = None
+    include_tools_in_prompt: bool = False
     needs_rules_preflight: bool = False
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
@@ -120,10 +127,12 @@ class ProviderSpec:
     resume_flag: str  # token looked up in `--help` output to report CLI-level resume support
     stdin_prompt: bool
     can_resume: bool = False
-    reports_last_call_context: bool = False  # context input telemetry without a model window
+    reports_last_call_context: bool = False  # context input telemetry with an optional window
+    has_rollout_context: bool = False  # local indexed evidence for an exact native session
     reset_credit_rule: str | None = None  # optional quota capability and its observed rule
     max_prompt_bytes: int = MAX_PROMPT_BYTES  # provider-specific inline limit (argv-borne prompts are far smaller)
     background_cause: str | None = None  # failure-text cause when a stream event requests a background task (#545)
+
     # R-cli-no-self-update: how this CLI's own self-update is turned off on every launch PeerHub makes (ask, probe,
     # catalog read, quota read), never `peerhub update`. `launch_env` names set over the inherited environment;
     # `launch_args` are global arguments placed right after the binary. Nothing is written to the user's own config.
@@ -140,6 +149,9 @@ class ProviderSpec:
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     add_dir_needs_write = False
     supports_web = False
+
+    def brief_tools_for(self, *, writable: bool) -> str | None:
+        return self.brief_tools
 
     def launch_prefix(self, workspace: str | Path | None = None, *, options: frozenset[str] | None = None) -> list[str]:
         """Arguments between the executable and its subcommand, including probe-wide options."""

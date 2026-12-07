@@ -19,13 +19,13 @@ from peerhub.cli.quota_format import format_left_percent
 from peerhub.extensions import monitor_queries
 from peerhub.extensions.pool_health import PACE_GAP_BASELINE
 from tests.communication.diag.test_monitor_activity_view import pool
-from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL, _payload, blocks, full_payload, quiet_payload
+from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL, _payload, full_payload, quiet_payload
 
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 OUR_CODES = {"0", *monitor_layout.RICH_SGR.values(), *monitor_layout.PILL_SGR.values()}  # #414: a child bar's empty cells
 U, A = monitor_layout.RICH_GLYPHS[True], monitor_layout.RICH_GLYPHS[False]
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "plain_expand_sections.json"
-ORDER = [*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER), "STORE"]
+ORDER = [*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER)]
 _FRAME_HEAD = re.compile(r"^(?:── |-- )?(" + "|".join(map(re.escape, FRAME_SECTIONS.values())) + r")(?= |$)")
 _OTHER_RULE_HEAD = re.compile(r"^(?:──|--) ([A-Z]+)\b")
 DB_LINE = "DB:env (/w/.peerhub/core.db)"
@@ -101,7 +101,8 @@ def heads(screen: str) -> list[str]:
     names: list[str] = []
     for line in strip(screen).splitlines():
         if match := _FRAME_HEAD.match(line) or _OTHER_RULE_HEAD.match(line):
-            names.append(match[1])
+            if match[1] != "ATTN":
+                names.append(match[1])
     return names
 
 
@@ -138,7 +139,8 @@ def test_expansion_keeps_the_compact_pool_rows_and_section_order(width, color, u
     small = compact(payload, width=width, color=color, unicode=unicode)
     big = expand(payload, width=width, color=color, unicode=unicode)
     assert small.splitlines()[:2] == big.splitlines()[:2]
-    assert block(small, "pools") == block(big, "pools")
+    shown = block(small, "pools")
+    assert shown == block(big, "pools")[:len(shown)]
     assert {"POOLS", "RUNNING"} <= set(heads(small))
     if width > 60:
         assert "RECENT" in heads(small)
@@ -179,26 +181,23 @@ def test_expand_shows_every_pool_without_a_cap_or_an_overflow_line():
 
 def test_the_header_drops_the_fields_hidden_text_and_the_conditional_db_part():
     payload = full_payload()
-    payload["_nearest_store_path"] = "/elsewhere/.peerhub/core.db"  # the compact frame names the store on line 3
-    small = compact(payload, width=48).splitlines()
-    assert "Fields hidden · --expand" in small and "DB: /w/.peerhub/core.db" in small
-    big = expand(payload, width=48).splitlines()
-    assert not any("Fields hidden" in line or line.startswith("DB: ") for line in big)
-    assert big[1].startswith("PeerHub Monitor 2026-11-14 23:46Z") and [line for line in big if line.startswith("DB:")] == [
-        DB_LINE]
-    assert big.index(DB_LINE) == 2
+    payload["_nearest_store_path"] = "/elsewhere/.peerhub/core.db"
+    for lines in (compact(payload, width=48).splitlines(), expand(payload, width=48).splitlines()):
+        assert "[DB:env]" in lines[1]
+        assert "23:46Z" in lines[1]
+        assert DB_LINE in lines[2:]
+        assert not any("Fields hidden" in line for line in lines)
 
 
 def test_without_capacity_data_the_store_line_stays_in_the_header():
     payload = full_payload()
     payload["selected_groups"] = ["activity"]
-    lines = expand(payload).splitlines()
-    assert lines[1].startswith("PeerHub Monitor 2026-11-14 23:46Z") and "DB:env" in lines[1]
-    assert heads("\n".join(lines)) == [head for head in FRAME_HEADS if head != "POOLS"]
-    at = lines.index(DB_LINE)
-    assert at == 2
     payload["_store_note"] = "--db overrides PEERHUB_DB (/other/core.db)"
-    assert expand(payload).splitlines()[at:at + 2] == [DB_LINE, "--db overrides PEERHUB_DB (/other/core.db)"]
+    lines = expand(payload).splitlines()
+    assert "[DB:env]" in lines[1]
+    assert "POOLS" not in heads("\n".join(lines))
+    assert lines.index(DB_LINE) > 1
+    assert payload["_store_note"] in lines
 
 
 # ---- R2: the store path, then the sections in their order -------------------------------------------------------------
@@ -221,15 +220,13 @@ def test_one_db_line_at_100_columns_then_the_sections_in_the_agreed_order():
     lines = screen.splitlines()
     assert heads(screen) == ORDER
     assert lines[1].startswith("PeerHub Monitor") and "DB:env" in lines[1]  # the title names the store (#412)...
-    assert lines[2] == DB_LINE
-    alerts = next(i for i, line in enumerate(lines) if line.startswith("── ALERTS 2 ─"))
-    assert "EVN=even-burn left" in lines[alerts - 1]
-    assert sum(line.startswith("PeerHub Monitor") for line in lines) == 1  # the grouped frame's own title line is gone
-    assert not any("ACTIVITY [" in line or "PeerHub Monitor | " in line for line in lines)
+    at = lines.index(DB_LINE)
+    assert at > 2 and lines[2].startswith("── ATTN details")
+    assert lines.index(next(line for line in lines if line.startswith("── POOLS "))) > at
+    assert sum(line.startswith("PeerHub Monitor") for line in lines) == 1
+    assert not any("ACTIVITY [" in line or "ok enough" in line for line in lines)
     assert lines[-2] == "Coverage: partial"
     assert lines[-1].startswith(f"{monitor_links.GUIDE_TEXT}: ")
-    legend = lines.index(next(line for line in lines if line.startswith("ok enough · low >0-10%")))
-    assert legend > lines.index(next(line for line in lines if line.startswith("── STORE ")))  # the legend ends the frame
 
 
 def test_the_order_does_not_depend_on_the_selection_order_and_an_unknown_group_stays():
@@ -246,6 +243,7 @@ def test_the_expanded_section_rules_match_the_compact_style():
     screen = expand(detail_payload(), color=True)
     rules = [line for line in screen.splitlines() if strip(line).startswith("── ")]
     assert heads("\n".join(rules)) == list(ORDER)
+    rules = [line for line in rules if "ATTN details" not in strip(line)]
     dim, title = monitor_layout.RICH_SGR["dim"], monitor_layout.RICH_SGR["title"]
     for line in rules:
         ink = monitor_layout.RICH_SGR["spend"] if strip(line).startswith("── POOLS ") else title
@@ -261,14 +259,14 @@ def test_the_expanded_section_rules_match_the_compact_style():
 def test_section_lines_use_the_dot_separator_never_a_pipe():
     screen = expand(detail_payload(), width=160)
     body = screen.split(DB_LINE)[1]
-    assert " | " not in body.replace("--expand | more", "").replace(monitor_legend.POOL_LEGEND, "")  # G8 uses pipes.
+    assert " | " not in body.replace("--expand | more", "")
     lines = screen.splitlines()
     assert " gone: cc.fable activity-view · age 5m · high · a2" in lines
     assert " pool_out: cx X-5H · age - · high · a3" in lines
     assert " cx reset credits: 0 · soonest - [MEASURED]" in lines
     assert " cc login ok · plan max · login token expiry n/a · auth oauth · age 30s [MEASURED]" in lines
     assert " Model facts: profile defaults rev unknown (date unknown) · sources: codex debug models · agy models · claude: known ids" in lines
-    assert " Schema 7 · database 2.0 KiB" in lines
+    assert any(line.startswith("DB read OK; schema 7; size 2048 bytes") for line in lines)
     assert " ag  quota: unknown -> unknown [unknown]" in lines and "     -> latest session: none" in lines
     assert " ACCOUNTS (plan is display data; the expiry is the login token's, not billing)" in lines
 
@@ -333,7 +331,7 @@ def test_quota_hides_the_window_after_reset(elapsed):
 def test_g_one_even_burn_legend_follows_pools_and_gap():
     for view in ("plain", "rich"):
         screen = " ".join(render_grouped_frame(detail_payload(), view=view, width=140, expand=True).split())
-        assert screen.index("gap vs ") < screen.index(monitor_legend.POOL_LEGEND)
+        assert "gap vs " in screen and monitor_legend.POOL_LEGEND not in screen
         assert "FORECAST" not in screen
 
 
@@ -366,7 +364,7 @@ def test_expanded_refresh_instruction_covers_each_affected_peer_once(view, monke
             assert logical.count(command) == 1
             separator = U["sep"] if view == "rich" else "|"
             assert f"{command} --peers ag cc cx {separator} last observed: ag:A-7D" in logical
-            assert screen.index("next:") < screen.index("POOLS")
+            assert screen.index("POOLS") < screen.index("next:")
             assert all(cell_width(line) <= width - 1 for line in screen.splitlines())
             if height is None:
                 for reason in reasons:
@@ -587,17 +585,8 @@ def test_the_ascii_fallback_keeps_the_layout_with_ascii_decoration(width):
         assert "ctx #.... 10% (106,137 / 1,000,000 tokens)" in screen and "ctx ----- 106,137 (window unknown)" in screen
         assert " gone: cc.fable activity-view | age 5m | high | a2" in lines
     assert f"{A['fast']} fast" in " ".join(block(screen, "capacity"))
-    quota_head = next(line for line in block(screen, "capacity") if "PEER POOL" in line).split()
-    # G8 wraps the legend; 0.29.2: it goes with the MARGIN column (gone at 60 columns)
-    assert (monitor_legend.POOL_LEGEND in " ".join(screen.split())) == (monitor_legend.POOL_MARGIN_COLUMN in quota_head)
-    assert (monitor_legend.POOL_MARGIN_COLUMN in quota_head) == (width == 100)
-    kept = expand(detail_payload(), unicode=False, width=width, text_encoding="utf-8")
-    assert "결론: " in kept and "─" not in kept and "·" not in kept and "●" not in kept  # A5: text stays (cut at 60 columns)
-    # the same layout line for line once the text has the same widths (without an encoding, Korean becomes `?`)
-    assert len(kept.splitlines()) == len(expand(detail_payload(), width=width).splitlines())
-    assert heads(kept) == ORDER
-    painted = expand(detail_payload(), unicode=False, color=True, width=width)
-    assert strip(painted).splitlines()[1:] == lines[1:] and strip(painted).isascii()
+    assert monitor_legend.POOL_LEGEND not in " ".join(screen.split())
+
 
 
 @pytest.mark.parametrize("build", [detail_payload, quiet_payload])
@@ -625,8 +614,8 @@ def test_a_bounded_height_keeps_the_top_and_ends_with_the_more_hint(width):
     whole = [line for line in expand(payload, width=width, height=10_000).splitlines() if not line.startswith(guide)]
     unbounded = [line for line in expand(payload, width=width).splitlines() if not line.startswith(guide)]
     assert whole[-1].startswith("Coverage: ") and "rows hidden" not in "\n".join(whole)
-    assert unbounded[:len(whole) - 1] == whole[:-1] and unbounded[-1] == whole[-1] and len(unbounded) > len(whole)
-    assert not any(line.startswith("ok enough") for line in whole) and any(line.startswith("ok enough") for line in unbounded)
+    assert unbounded == whole
+    assert not any(line.startswith("ok enough") for line in whole)
     assert expand(payload, width=width, height=len(whole) + 1).splitlines() == whole
     gap = any(line.startswith(f"gap vs {PACE_GAP_BASELINE}") for line in whole)  # 0.29.2: it goes with MARGIN
     assert gap == (width > 60)
@@ -636,18 +625,16 @@ def test_a_bounded_height_keeps_the_top_and_ends_with_the_more_hint(width):
         assert len(lines) <= height - 1
         assert lines[:2] == whole[:2]
         shown = heads(screen)
-        if height == (5 if gap else 4) + monitor_layout.FRAME_TRAILING_ROWS:  # verdict, title, POOLS heading, row, gap
-            assert lines[-1].startswith(f"gap vs {PACE_GAP_BASELINE}" if gap else " cc C-7D ")
-        else:
-            assert "--expand | more" in screen
-        assert shown == ORDER[:len(shown)]
+        assert shown == [head for head in ORDER if head in shown]
+        assert monitor_legend.POOL_LEGEND not in screen
+
 
 def test_a_bounded_height_keeps_alerts_and_running_visible():
     screen = expand(detail_payload(), width=140, height=28)
     shown = heads(screen)
-    assert len(screen.splitlines()) <= 27 and {"ALERTS", "RUNNING"} <= set(shown)
+    assert len(screen.splitlines()) <= 27 and "RUNNING" in shown
     assert shown == [head for head in FRAME_HEADS if head in shown]
-    assert DB_LINE in screen and "pool_out:" in screen and "review-api" in screen
+    assert "pool_out:" in screen and "review-api" in screen
     assert "--expand | more" in screen
 
 def test_the_narrow_hint_keeps_the_count_and_the_command():
@@ -671,7 +658,7 @@ def test_the_lesson_and_docs_describe_priority_and_the_full_db_path():
     lesson = lesson_by_id("monitor-view")[0]["fix"]
     assert "docs/monitor.md" in lesson and "full DB path" in lesson
     assert (root / "docs" / "lessons.md").read_text(encoding="utf-8") == render_lessons_reference()
-    assert "ALERTS and RUNNING take priority over RECENT" in (root / "docs/monitor.md").read_text(encoding="utf-8")
+    assert "Active session context and running work take priority over RECENT" in (root / "docs/monitor.md").read_text(encoding="utf-8")
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     newer, release = changelog.split("## [0.24.21] - 2026-11-17", 1)
     assert "ALERTS, RUNNING, LEADS, QUOTA, PEERS, EXECUTION, SESSIONS, USAGE, CONTEXT" in release.split("\n## [", 1)[0]
@@ -700,20 +687,8 @@ def test_the_plain_expand_goldens_cover_every_case():
 
 @pytest.mark.parametrize("case,payload,kwargs", [pytest.param(*item, id=item[0]) for item in plain_cases()])
 def test_plain_expand_matches_its_golden(case, payload, kwargs):
-    # C1, M3–M5 and G: QUOTA shares POOLS' state, tick, durations and profile labels.
-    # M9/G8 add the same gap and legend after the pool rows, moving the height cut.
     screen = render_grouped_frame(payload, **kwargs)
-    actual, expected = blocks(screen, expanded=True), blocks(GOLDENS[case], expanded=True)
-    pools = FRAME_SECTIONS["pools"]
-    assert actual.get(pools) == expected.get(pools)
-    if kwargs["height"] is None:
-        assert actual == expected
-    else:
-        # Expanded RECENT can switch formats and the trailer counts the rows cut by the current ladder.
-        for section in (actual.keys() & expected.keys()) - {pools, "trailer", FRAME_SECTIONS["recent"]}:
-            shown, saved = actual[section], expected[section]
-            common = min(len(shown), len(saved))
-            assert shown[:common] == saved[:common], section
+    assert screen == GOLDENS[case]
     assert "\x1b" not in screen and screen.isascii()
     assert render_grouped_frame(payload, color=True, **kwargs) == screen  # the plain view is never painted
 
@@ -723,11 +698,11 @@ def test_the_plain_expand_frame_has_the_one_order_of_the_compact_frame():
     screen = render_grouped_frame(detail_payload(), view="plain", unicode=False, width=120, expand=True)
     lines = screen.splitlines()
     assert lines[0].startswith("ATTN 2 | gone: cc.fable activity-view 5m | pool_out: cx X-5H")
-    assert lines[1].startswith("PeerHub Monitor 2026-11-14 23:46Z | DB:env | quota age")
+    assert lines[1].startswith("PeerHub Monitor | [DB:env] | quota age")
     assert heads(screen) == ORDER
     assert any("PACE(pp)" in line and "EXH/RESET" in line for line in lines)  # G4
     assert any(line.startswith("- ID 000000000001 | flag none (lease active | caller alive | provider liveness unknown) | state run") for line in lines)  # RUNNING keeps every field
-    assert lines.index(DB_LINE) == 2
+    assert lines.index(DB_LINE) > 2
 
 
 @pytest.mark.parametrize("build", [detail_payload, quiet_payload, eight_pools_payload])

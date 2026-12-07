@@ -182,7 +182,7 @@ def unknown_telemetry() -> dict[str, Any]:
 
 
 CONTEXT_SOURCE = "cc.stream.context"  # the receipt `source` of the one validated context reading (#376 P2)
-AG_CONTEXT_SOURCE = "ag.stream.last_call"  # ag: the last model call's input, no window (#524)
+AG_CONTEXT_SOURCE = "ag.stream.last_call"  # ag: the last model call's input and any reported window
 CONTEXT_TOKENS_MAX = 100_000_000
 
 
@@ -201,13 +201,17 @@ def _context_fields(context: object, provider_kind: str, now: float) -> dict[str
     """The receipt's context fields from the adapter's `context` candidate, validated again at the persistence boundary.
 
     cc: an estimate of the occupancy at the end of the ask (tokens and window). ag: the input of the turn's last model
-    call, without a window (#524). Anything else stays unknown."""
+    call, with a window when the step reports one. Anything else stays unknown."""
     raw = cast("dict[str, Any]", context) if isinstance(context, dict) else {}
     tokens: object = raw.get("tokens")
-    if (provider_kind == "ag" and set(raw) == {"tokens"} and isinstance(tokens, int) and not isinstance(tokens, bool)
+    if (provider_kind == "ag" and set(raw) <= {"tokens", "window"} and isinstance(tokens, int) and not isinstance(tokens, bool)
             and 0 <= tokens <= CONTEXT_TOKENS_MAX):
-        return dict(last_input_tokens=tokens, context_window=None, context_pct=None, source=AG_CONTEXT_SOURCE,
-                    window_reported_at=None)
+        if "window" in raw and (reported := context_estimate(tokens, raw["window"])) is not None:
+            return dict(last_input_tokens=tokens, context_window=reported[1], context_pct=reported[2],
+                        source=AG_CONTEXT_SOURCE, window_reported_at=now)
+        if "window" not in raw:
+            return dict(last_input_tokens=tokens, context_window=None, context_pct=None, source=AG_CONTEXT_SOURCE,
+                        window_reported_at=None)
     estimate = (context_estimate(raw["tokens"], raw["window"])
                 if provider_kind == "cc" and set(raw) == {"tokens", "window"} else None)
     if estimate is None:
@@ -220,8 +224,12 @@ def binding_attributes(runtime: object) -> dict[str, Any]:
     method = getattr(runtime, "session_binding", None)
     raw: Any = method() if callable(method) else {}
     values = cast("dict[str, Any]", raw) if isinstance(raw, dict) else {}
-    return {key: _safe_binding(values.get(key)) for key in ("profile", "model", "effort")} | {
+    facts = {key: _safe_binding(values.get(key)) for key in ("profile", "model", "effort")} | {
         "writable": values.get("writable") if isinstance(values.get("writable"), bool) else None}
+    root: object = values.get("codex_root_key")
+    if isinstance(root, str) and re.fullmatch(r"[0-9a-f]{64}", root):
+        facts["codex_root_key"] = root
+    return facts
 
 
 def snapshot(delivery: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any] | None:

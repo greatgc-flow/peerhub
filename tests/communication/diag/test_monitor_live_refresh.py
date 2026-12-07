@@ -185,7 +185,7 @@ def test_live_title_status_and_truncation(expand, style):
     first = title(18)
     status["heartbeat"] = 1
     second = title(18)
-    assert first[0] != second[0]
+    assert "[DB:env]" in first and first == second
     assert _console.visible_len(first) < 18 and _console.visible_len(second) < 18
 
 
@@ -202,15 +202,8 @@ def test_live_title_lists_distinct_countdowns(expand):
     assert "next refresh 41s" in title()
 
 
-@pytest.mark.parametrize("columns", [0, 1])
-def test_live_title_at_minimum_width_defaults_heartbeat(columns):
-    assert monitor_layout.fit_live_quota_title({}, "", "", "", columns, False) == (
-        monitor_layout.QUOTA_HEARTBEAT_ASCII[0], True)
-
-
-def test_live_title_at_zero_width_keeps_heartbeat():
-    assert monitor_layout.fit_live_quota_title({"heartbeat": 0}, "", "", "", 0, False) == (
-        monitor_layout.QUOTA_HEARTBEAT_ASCII[0], True)
+def test_live_quota_status_defaults_heartbeat():
+    assert monitor_layout.live_quota_status({}, "", False).startswith(monitor_layout.QUOTA_HEARTBEAT_ASCII[0])
 
 
 def _stub_job_refresh(monkeypatch, poll, persist):
@@ -568,10 +561,10 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
 
     # Redirected frames keep the fixed read time, store selection and plain Guide.
     frame = (
-        b"OK? (alerts not read)\n"
-        b"PeerHub Monitor 2027-01-15 08:00Z | DB:explicit | quota age ?\n"
+        (b"OK? (alerts not read)".ljust(93) + b"08:00Z\n")
+        + b"PeerHub Monitor | [DB:explicit] | quota age ?\n"
+        b"POOLS 0 [?]\nno quota evidence; next: peerhub observation refresh\n"
         b"quota: no reading -> peerhub observation refresh\n"
-        b"POOLS 0\nno quota evidence; next: peerhub observation refresh\n"
     )
     snapshot = (
         b'{"schema_version":"2.0","status":"OK","read_at":1800000000,"groups":{},"selected_groups":["capacity"],'
@@ -581,10 +574,10 @@ def test_scripted_monitor_bytes_match_main(monkeypatch, capsys, mode):
     )
     terminal_frame = frame + f"{monitor_links.GUIDE_TEXT}: {GOLDEN_GUIDE_URL}\n".encode("utf-8")
     adaptive_frame = (
-        b"OK? (alerts not read)\n"
-        b"PeerHub Monitor 2027-01-15 08:00Z | DB:explicit | quota age ?\n"
-        b"POOLS 0\nno quota evidence\nnext: peerhub observation refresh\n"
-        b"+2 hidden: 1 notice, legends (--expand)\n"
+        (b"OK? (alerts not read)".ljust(93) + b"08:00Z\n")
+        + b"PeerHub Monitor | [DB:explicit] | quota age ?\n"
+        b"POOLS 0 [?]\nno quota evidence\nnext: peerhub observation refresh\n"
+        b"+2 hidden: 1 quota note, 1 coverage (--expand)\n"
     )
     expected = {
         "snapshot": terminal_frame,

@@ -1,7 +1,8 @@
 usage: peerhub monitor [-h] [--interval-seconds INTERVAL] [--cycles CYCLES]
                        [--peers PEERS [PEERS ...]] [--no-probe] [--timeout-seconds TIMEOUT]
                        [--json] [--allow-agy-token-use] [--view {auto,rich,plain}]
-                       [--system-dir SYS_DIR] [--group GROUP] [--snapshot] [--compact | --expand]
+                       [--system-dir SYS_DIR] [--group GROUP] [--snapshot]
+                       [--session-after CURSOR | --session-before CURSOR] [--compact | --expand]
                        ACTION ...
 
 positional arguments:
@@ -40,9 +41,15 @@ options:
                         `alerts` list (id, ask) whatever the groups; ask alerts need the activity
                         group.
   --snapshot            Render one read-only grouped snapshot without refreshing providers
+  --session-after CURSOR
+                        Continue the session evidence page from a JSON snapshot with activity and
+                        context selected
+  --session-before CURSOR
+                        With --snapshot --json, continue from
+                        groups.context.data.session_page.next_before
   --compact             Show fewer details (default for pipes)
-  --expand              Render detailed grouped sections with bars, pace and forecasts, including
-                        quota notes
+  --expand              Show ATTN and DB details, quota notes and detailed groups. Use Guide for
+                        pool help
 
 Group meanings (--group):
   overview: Snapshot status and alerts

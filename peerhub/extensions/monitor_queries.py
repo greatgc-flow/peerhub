@@ -1,6 +1,7 @@
 """Bounded SQLite queries for monitor projections, executed on the caller's read snapshot."""
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -197,7 +198,7 @@ _ACTIVITY_SQL = (
     "AND tx.peer_id=h.peer_id)) "
     "SELECT tx.stream_id,tx.peer_id,tx.c_generation,tx.expires_at,tx.lease_sec,"
     "CASE WHEN :wsgen IS NULL THEN 1 WHEN tx.c_wsgen=:wsgen THEN 1 ELSE 0 END AS wsgen_match,"
-    "scope.scope_total,tx.sup_total,tx.is_detail,tx.seq,tx.certainty,tx.invocation_generation AS claim_generation,"
+    "scope.scope_total,tx.sup_total,tx.is_detail,tx.seq,tx.delivery_id,tx.certainty,tx.invocation_generation AS claim_generation,"
     "tx.terminal_at,tx.sup,tx.last_kind,tx.start_detail,"
     "tx.caller_detail,tx.provider_detail,tx.abandonment,tx.result_ok,tx.want_text,r.record_id,"
     + _RESULT_PROOF + " AS reply_verification," + _INPUT_PROOF + " AS ask_verification,"
@@ -313,26 +314,45 @@ def peer_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
                         "ORDER BY peer_id LIMIT ?", (PEER_CAP + 1,)).fetchall()
 
 
-def session_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
+                 after: tuple[str, str, str, int] | None = None, before: int | None = None) -> list[sqlite3.Row]:
     # Older delivery tables can still provide scoped receipts. Ask attribution needs a delivery linked to the handle.
     has_handle = any(row[1] == "session_handle" for row in conn.execute("PRAGMA main.table_info(bridge_deliveries)"))
     delivery_proof = (
         "AND EXISTS (SELECT 1 FROM bridge_deliveries d WHERE d.delivery_id=e.delivery_id "
         "AND d.session_handle=h.session_handle AND d.session_generation=h.session_generation "
-        "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty) "
+        "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty AND d.certainty='TERMINAL') "
     ) if has_handle else ""
+    page_filter = "WHERE rowid < ? " if before is not None else ""
+    source = f"SELECT rowid,* FROM bridge_session_history {page_filter}ORDER BY rowid DESC LIMIT 101"
+    order = "h.rowid DESC"
+    params: tuple[object, ...] = () if before is None else (before,)
+    if after is not None:
+        # The history uniqueness key also serves the continuation seek.
+        source = ("SELECT rowid,* FROM bridge_session_history WHERE (stream_id,peer_id,session_generation)>(?,?,?) "
+                  "ORDER BY stream_id,peer_id,session_generation LIMIT 101")
+        params = (after[0], after[1], after[3])
+        order = "h.stream_id,h.peer_id,h.session_generation"
+    if active is not None:
+        if not active or not has_handle:
+            return []
+        source = (
+            "SELECT DISTINCT h.rowid,h.* FROM json_each(?) a JOIN bridge_deliveries d ON d.delivery_id=a.value "
+            "JOIN bridge_session_history h ON h.session_handle=d.session_handle AND h.session_generation=d.session_generation "
+            "AND h.peer_id=d.peer_id AND h.stream_id=d.stream_id"
+        )
+        params = (json.dumps(active),)
     return conn.execute(
-        "SELECT h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
+        "SELECT h.rowid AS page_key,h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
         "h.last_seen,h.created_at,h.tombstoned_at,COALESCE(s.binding_json, h.binding) AS binding_json,"
-        "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,"
+        "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,h.vendor_session_id,"
         + ("e.delivery_id," if has_handle else "NULL AS delivery_id,") +
         "(SELECT COUNT(*) FROM bridge_session_history) AS total_sessions "
-        "FROM (SELECT rowid,session_handle,stream_id,peer_id,session_generation,runtime_kind,binding,state,resumable,last_seen,created_at,tombstoned_at "
-        "FROM bridge_session_history ORDER BY rowid DESC LIMIT 101) h "
+        f"FROM ({source}) h "
         "LEFT JOIN bridge_session_monitor_stats s ON s.session_handle=h.session_handle "
         "LEFT JOIN bridge_evidence e ON e.seq=s.latest_telemetry_seq AND e.kind='session_telemetry' "
         "AND e.stream_id=h.stream_id AND e.peer_id=h.peer_id "
-        + delivery_proof + "ORDER BY h.rowid DESC"
+        + delivery_proof + f"ORDER BY {order}", params
     ).fetchall()
 
 

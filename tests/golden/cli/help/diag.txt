@@ -1,5 +1,5 @@
 usage: peerhub diag [-h] [--json] [--instructions] [--workspace PATH] [--cc-account PEER]
-                    [--cx-account PEER] [--plan] [--pick] [--brief]
+                    [--cx-account PEER] [--plan] [--monitor] [--pick] [--brief]
                     [--class {vote,review,lookup,plan,implement,other}] [--peer PEER]
                     [--observation-db PATH]
                     {health,quota,readiness,permissions,running,integrity} ...
@@ -27,6 +27,7 @@ options:
   --plan                Decision facts from stored observations, in pool group, then profile id
                         order. Target to reset (%/h) is JSON target_pct_per_hour. PACE(pp) is JSON
                         pace_pt.
+  --monitor             With --plan --json, include the read-only monitor snapshot
   --pick                With --plan, print one eligible profile, pool and reason
   --brief               With --plan, print only usable and blocked pools
   --class {vote,review,lookup,plan,implement,other}

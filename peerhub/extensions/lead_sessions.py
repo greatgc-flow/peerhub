@@ -10,17 +10,21 @@ import math
 import os
 import platform
 import re
+import sqlite3
 import stat
 import sys
 from collections.abc import Callable, Mapping
 from collections import OrderedDict
+from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 from statistics import median
 from typing import Any, cast
 
 from peerhub.extensions import process_tree
 from peerhub.extensions.monitor_queries import ACTIVITY_SPAN_S
 from peerhub.extensions.monitor_values import SAFE_MODEL, activity_lines, display_text, iso_seconds
+from peerhub.extensions.session_receipts import CONTEXT_TOKENS_MAX, context_estimate
 
 LEAD_DIRS_CAP = 8
 LEAD_FILES_CAP = 64
@@ -155,8 +159,12 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
         facts["session_start_tokens"] = start
         row = _row(item, alive, tail[2] if tail else None, facts, windows, text_on, secrets)
         if context_evidence:
-            row["_context_evidence"] = _inspection_context(facts.get("context_evidence"), windows, secrets,
-                                                            cut=bool(tail and tail[1]))
+            evidence = _inspection_context(facts.get("context_evidence"), windows, secrets, cut=bool(tail and tail[1]))
+            if tail is None:
+                evidence["reason"] = "unreadable_or_missing_transcript"
+            row["_context_evidence"] = evidence
+            row.update(context_tokens=evidence["tokens"], context_window=evidence["window"],
+                       context_pct=evidence["percent"], context_at=evidence["at"])
             if "context_growth" in facts:
                 row["context_growth"] = facts["context_growth"]
                 row["context_growth_intervals"] = facts["context_growth_intervals"]
@@ -380,6 +388,109 @@ def _catalog_windows(catalog: dict[str, Any]) -> dict[str, int]:
     return windows
 
 
+def agy_windows(base: str) -> dict[str, int]:
+    """Read an installed agy model catalog export, when available."""
+    try:
+        read = _read(os.path.expanduser(base), ("cache", "model-catalog.json"), LEAD_CATALOG_MAX)
+    except _Unreadable:
+        return {}
+    return _catalog_windows(_json_object(read[0]) or {}) if read else {}
+
+
+def codex_context(base: str, thread: object, model: object = None) -> dict[str, Any]:
+    """Read numeric last-call evidence for one registered thread."""
+    def unknown(reason: str) -> dict[str, Any]:
+        return {"tokens": None, "window": None, "percent": None, "at": None,
+                "basis": "last_call_input", "source": "cx.rollout.token_count", "reason": reason}
+
+    base = os.path.abspath(os.path.expanduser(base))
+    if not isinstance(thread, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", thread):
+        return unknown("missing_registration")
+    try:
+        index = _confined(base, ("state_5.sqlite",))
+        if index is None or not stat.S_ISREG(_stat(index).st_mode):
+            return unknown("thread_index_unavailable")
+        with closing(sqlite3.connect(Path(index).as_uri() + "?mode=ro", uri=True, timeout=0.2)) as conn:
+            # Require the known indexed identity before querying a foreign SQLite file.
+            schema = {row[1]: (row[2], row[5]) for row in conn.execute("PRAGMA table_info(threads)")}
+            if (schema.get("id") != ("TEXT", 1) or schema.get("rollout_path") != ("TEXT", 0)
+                    or schema.get("model") != ("TEXT", 0)):
+                return unknown("thread_index_schema")
+            rows = conn.execute("SELECT rollout_path,model FROM threads WHERE id=? LIMIT 2", (thread,)).fetchall()
+    except (OSError, sqlite3.Error, ValueError):
+        return unknown("thread_index_unavailable")
+    if len(rows) != 1:
+        return unknown("ambiguous_registration" if rows else "missing_registration")
+    raw_path, indexed_model = rows[0]
+    if not isinstance(indexed_model, str) or not SAFE_MODEL.fullmatch(indexed_model) or (model is not None and model != indexed_model):
+        return unknown("turn_or_model_mismatch")
+    if not isinstance(raw_path, str):
+        return unknown("inaccessible_rollout")
+    try:
+        parts = Path(raw_path).relative_to(Path(os.path.abspath(base))).parts
+    except ValueError:
+        return unknown("inaccessible_rollout")
+    if len(parts) != 5 or parts[0] != "sessions" or not (
+        re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", "/".join(parts[1:4]))
+        and re.fullmatch(r"rollout-[0-9T:-]+-" + re.escape(thread) + r"\.jsonl", parts[4])
+    ):
+        return unknown("inaccessible_rollout")
+    try:
+        head = _read(base, parts, LEAD_HEAD_BYTES, head=True)
+        tail = _read(base, parts, LEAD_TAIL_BYTES, tail=True)
+    except _Unreadable:
+        return unknown("inaccessible_rollout")
+    if not head or not tail:
+        return unknown("inaccessible_rollout")
+    meta = _json_object(head[0].partition(b"\n")[0]) or {}
+    if meta.get("type") != "session_meta" or _obj(meta.get("payload")).get("id") != thread:
+        return unknown("thread_mismatch")
+    return _codex_tail(tail, indexed_model, unknown)
+
+
+def _codex_tail(tail: Read, model: object, unknown: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    data, offset, _ = tail
+    lines = (data.partition(b"\n")[2] if offset else data).split(b"\n")[:-1]
+    turn: object = None
+    current_model: object = None
+    sample = unknown("absent_sample")
+    for piece in lines:
+        event = _json_object(piece) or {}
+        kind = event.get("type")
+        payload = _obj(event.get("payload"))
+        event_kind = payload.get("type") if kind == "event_msg" else None
+        if kind == "compacted" or event_kind == "context_compacted":
+            sample = unknown("compaction_without_sample")
+        elif event_kind in ("task_started", "turn_started"):
+            turn, current_model = payload.get("turn_id"), None
+        elif kind == "turn_context":
+            if turn is None:  # a complete turn context can be the first anchor in a bounded tail
+                turn = payload.get("turn_id")
+            current_model = payload.get("model") if turn == payload.get("turn_id") else None
+        elif event_kind == "token_count" and payload.get("info") is not None:
+            if (not isinstance(turn, str) or not turn or payload.get("turn_id", turn) != turn
+                    or not isinstance(current_model, str) or not SAFE_MODEL.fullmatch(current_model)
+                    or (model is not None and current_model != model)):
+                sample = unknown("turn_or_model_mismatch")
+                continue
+            info = _obj(payload.get("info"))
+            tokens = _obj(info.get("last_token_usage")).get("input_tokens")
+            window = info.get("model_context_window")
+            at = iso_seconds(event.get("timestamp"))
+            if type(tokens) is not int or not 0 <= tokens <= CONTEXT_TOKENS_MAX or at is None:
+                sample = unknown("invalid_sample")
+                continue
+            estimate = context_estimate(tokens, window)
+            if window is not None and estimate is None:
+                sample = unknown("invalid_sample")
+                continue
+            sample = unknown("window_unknown") | {"tokens": tokens, "at": at}
+            if estimate is not None:
+                sample.update(window=estimate[1], percent=tokens * 100 / estimate[1], reason=None,
+                              window_source="reported")
+    return sample
+
+
 def _obj(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value) if isinstance(value, dict) else {}
 
@@ -455,7 +566,7 @@ def _tail_facts(data: bytes, offset: int, text_on: bool, *, context_evidence: bo
 
 def _context_evidence(line: dict[str, Any]) -> _ContextEvidence | None:
     message = _obj(line.get("message"))
-    if line.get("isSidechain") is True or not isinstance(line.get("message"), dict):
+    if line.get("isSidechain") is True or line.get("parent_tool_use_id") is not None or not isinstance(line.get("message"), dict):
         return None
     usage = _obj(message.get("usage"))
     components = {key: value for key in _CONTEXT_COMPONENTS if type(value := usage.get(key)) is int and value >= 0}
@@ -477,14 +588,17 @@ def _context(line: dict[str, Any], evidence: _ContextEvidence | None = None) -> 
 def _inspection_context(evidence: object, windows: dict[str, int], secrets: list[str], *, cut: bool) -> dict[str, Any]:
     if not isinstance(evidence, _ContextEvidence):
         return {"tokens": None, "window": None, "percent": None, "at": None,
-                "basis": "last_call_input", "source": "lead_usage",
+                "basis": "occupancy_estimate", "source": "lead_usage",
                 "reason": "incomplete_tail" if cut else "no_context_measurement"}
     tokens = evidence.tokens
     model = _cleaned_match(SAFE_MODEL, evidence.model, 128, secrets)
     window = windows.get(model) if model else None
+    if tokens is not None and (tokens > CONTEXT_TOKENS_MAX or (window is not None and tokens > window)):
+        return {"tokens": None, "window": None, "percent": None, "at": None,
+                "basis": "occupancy_estimate", "source": "lead_usage", "reason": "invalid_sample"}
     return {"tokens": tokens, "window": window, "at": evidence.at,
-            "percent": min(tokens, window) * 100 / window if tokens is not None and window is not None else None,
-            "basis": "last_call_input", "source": "lead_usage", "components": evidence.components,
+            "percent": tokens * 100 / window if tokens is not None and window is not None else None,
+            "basis": "occupancy_estimate", "source": "lead_usage", "components": evidence.components,
             "reason": ("incomplete_components" if tokens is None else "window_unknown" if window is None else None)}
 
 

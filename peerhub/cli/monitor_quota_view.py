@@ -10,7 +10,6 @@ from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_format import (
     PoolEntry,
     display_min_quota,
-    has_pool_value,
     is_reset_pending,
     limit_pool_rows,
     na_reason,
@@ -39,6 +38,7 @@ from peerhub.cli.monitor_layout import (
     utc_text,
     wrap_text,
 )
+from peerhub.cli.monitor_links import osc_link
 from peerhub.cli.monitor_legend import FRAME_SECTIONS, QUOTA_NA, RESET_PENDING_NOTE
 from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent, quota_fact_stamp
 from peerhub.core.peer_kinds import ALIASES
@@ -106,23 +106,30 @@ def account_rows(accounts: list[dict[str, Any]], elapsed: float, sep: str = " | 
     return rows
 
 
-def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool, paint: bool, *, hint: bool) -> str:
-    """`use first` names FAMILY's profile list, so it goes with FAMILY."""
+def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool, paint: bool, *,
+                   hint: bool, guide_url: str | None) -> str:
+    """Use heading padding for the help link and keep the pool columns aligned."""
     suffix = f"  {POOLS_USE_FIRST_HINT}" if hint else ""
     if rich and head.startswith(title + " " * RULE_PREFIX_WIDTH):
-        # The rule adds three leading cells. Spend the title's padding to keep the columns aligned.
         head = title + head[len(title) + RULE_PREFIX_WIDTH:]
     room = width - (RULE_PREFIX_WIDTH + RULE_MIN_TAIL_WIDTH if rich else 0)
     if cell_width(head + suffix) <= room:
         head += suffix
-    return heading_rule(head, width, unicode, paint, accent="spend") if rich else head
+    marker = "[?]"
+    rest = head[len(title):]
+    if rest.startswith(" " * 5):
+        head = title + " " + marker + rest[4:]
+    elif cell_width(head) + 4 <= room:
+        head += " " + marker
+    heading = heading_rule(head, width, unicode, paint, accent="spend") if rich else head
+    return heading.replace(marker, osc_link(f"{guide_url.partition('#')[0]}#pools", marker), 1) if guide_url else heading
 
 
 def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str, Any]],
                  width: int, unicode: bool, keep: str | None = None, *,
                   rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
                  profile_urls: Mapping[str, Any] | None = None
-                 ) -> tuple[list[str], list[list[str]], bool, dict[int, tuple[str, str, float | None, str]]]:
+                 ) -> tuple[list[str], list[list[str]], bool]:
     """Render reported pools and reset placeholders."""
     head = pool_heading(len(ordered))
     shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
@@ -140,15 +147,9 @@ def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str,
             entries.append((" " + name, row, depth > 0, ""))
     table = pool_table(entries, rows, width - 1, unicode, keep, rich=rich, paint=paint, head=head,
                        guide_url=guide_url, profile_urls=profile_urls, highlight_left=True)
-    headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family),
+    headings = [_pools_heading(head, table.headers[0], width, unicode, rich, paint, hint=table.family, guide_url=guide_url),
                 *table.headers[1:]]
-    # Every shown row, so the legend can tell which peer a repeated pool name belongs to; the step only where displayed.
-    shows_steps = bool(table.notes) and "left" not in table.omitted
-    steps: dict[int, tuple[str, str, float | None, str]] = {}
-    for index, ((_, row, _, _), (source, _)) in enumerate(zip(entries, shown)):
-        step = row["remaining_step"] if shows_steps and row and has_pool_value(row) else None
-        steps[index] = (str(source["peer"]), str(source["pool"]), step, qualifiers[index])
-    return headings, table.rows, table.notes, steps
+    return headings, table.rows, table.notes
 
 
 def frame_consumers(payload: dict[str, Any]) -> dict[str, list[str]]:

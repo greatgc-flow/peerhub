@@ -42,7 +42,7 @@ def test_stale_notice_has_the_same_position_and_wording(age, notice, view, width
         rendered = monitor_view.render_grouped_frame(payload, view=view, width=width, height=12, expand=expand)
         rows = ANSI_ESCAPE.sub("", rendered).splitlines()
         if notice:
-            assert " ".join(rows[2:]).startswith(notice + " -> peerhub observation refresh")
+            assert notice + " -> peerhub observation refresh" in " ".join(rows[2:])
         else:
             assert "quota 1h old" not in rendered
 
@@ -245,12 +245,13 @@ def test_monitor_quota_age_uses_measured_pool_readings(quota_age_store, weekly_a
     for expand in (False, True):
         rows = monitor_view.render_grouped_frame(snapshot, width=100, expand=expand).splitlines()
         assert rows[1].endswith(f"quota age {expected_age}")
+        notes = [line for line in rows[2:] if " -> peerhub observation refresh" in line]
         if expected_notice is None:
-            assert not rows[2].startswith("quota")
+            assert not notes
         else:
-            assert rows[2].startswith(f"{expected_notice} -> peerhub observation refresh")
+            note = next(line for line in notes if line.startswith(expected_notice))
             if weekly_age is not None:
-                assert "--peers" in rows[2] and "C-7D" in rows[2]
+                assert "--peers" in note and "C-7D" in note
 
 
 @pytest.mark.parametrize("weekly_age, expected_notice", [

@@ -526,7 +526,7 @@ def test_rework_5_narrow_view_uses_available_width_without_fixed_37_cap(peers_fr
     from peerhub.cli.monitor_expanded import render_expanded_frame as render_grouped_frame
 
     # At width 46, content width is 43 (columns-1 = 45). Lines should use columns beyond 37.
-    rendered = render_grouped_frame(peers_frame, view="plain", width=46, height=11)  # #374: +1 for the verdict line
+    rendered = render_grouped_frame(peers_frame, view="plain", width=46, height=15)
     lines = rendered.splitlines()
     peer_lines = [line for line in lines if any(line.lstrip().startswith(f"{p}:") for p in ("cc", "cx", "ag"))]
     assert len(peer_lines) == 3

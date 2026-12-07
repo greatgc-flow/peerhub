@@ -98,27 +98,6 @@ def fit_fields(text: str, width: int, unicode: bool, painted: bool = False, *, i
     return fit_text(fitted + sep + next_field, width, unicode)
 
 
-def fit_live_title(refresh_state: str, next_refresh: float | None, stamp: str,
-                    details: Sequence[str], width: int, unicode: bool) -> tuple[str, bool]:
-    """Keep live progress together, then timestamp, before provenance and age."""
-    progress = [refresh_state] if refresh_state else []
-    if next_refresh is not None:
-        progress.append(f"refresh in {max(0, math.ceil(next_refresh))}s")
-    if not progress:
-        title = " | ".join([f"PeerHub Monitor {stamp}", *details])
-        return fit_fields(title, width, unicode, inline_note=False), cell_width(title) > width
-    essential = "PeerHub Monitor " + "; ".join(progress)
-    if cell_width(essential) > width:
-        essential = "Monitor " + "; ".join(progress)
-        if cell_width(essential) > width and next_refresh is not None:
-            essential = progress[-1]
-            if cell_width(essential) > width:
-                return fit_text("refresh pending", width, unicode), True
-    title = " | ".join(field for field in [essential, stamp, *details] if field)
-    return fit_fields(title, width, unicode, inline_note=False), cell_width(title) > width
-
-
-
 QUOTA_HEARTBEAT_ASCII = "|/-\\"
 QUOTA_HEARTBEAT_UNICODE = "⠋⠙⠹⠸"
 
@@ -135,12 +114,9 @@ def _live_duration(seconds: float | None, *, countdown: bool = False) -> str:
     return f"{remainder}s"
 
 
-def fit_live_quota_title(status: Mapping[str, Any], state: str, stamp: str, source: str,
-                          width: int, unicode: bool) -> tuple[str, bool]:
+def live_quota_status(status: Mapping[str, Any], state: str, unicode: bool) -> str:
     spinner = QUOTA_HEARTBEAT_UNICODE if unicode else QUOTA_HEARTBEAT_ASCII
     heartbeat = spinner[int(status.get("heartbeat") or 0) % len(spinner)]
-    if width <= 1:
-        return heartbeat, True
     peers = cast(Sequence[str], status.get("peers") or ())
     next_in = finite_number(status.get("next_in"))
     retry_in = finite_number(status.get("retry_in"))
@@ -158,10 +134,8 @@ def fit_live_quota_title(status: Mapping[str, Any], state: str, stamp: str, sour
             next_refresh = _live_duration(next_in, countdown=True)
             if next_refresh != retry:
                 fields.append(f"next refresh {next_refresh}")
-    fields.extend((f"oldest quota age {_live_duration(finite_number(status.get('age')))}",
-                   f"PeerHub Monitor {stamp}", f"DB:{source}"))
-    title = heartbeat + " " + " | ".join(fields)
-    return fit_fields(title, width, unicode, inline_note=False), cell_width(title) > width
+    fields.append(f"oldest quota age {_live_duration(finite_number(status.get('age')))}")
+    return heartbeat + " " + " | ".join(fields)
 
 
 def hidden_lines(rows: int, width: int, unicode: bool, *, single_line: bool) -> list[str]:

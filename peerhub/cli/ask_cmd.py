@@ -598,7 +598,8 @@ def run_ask(args: argparse.Namespace) -> int:
             from peerhub.extensions.adapters.registry import SPECS
 
             spec = SPECS.get(kind) if kind else None
-            args.prompt = assemble_brief(args.brief_role, args.prompt, spec.brief_tools if spec else None)
+            tools = spec.brief_tools_for(writable=args.writable) if spec else None
+            args.prompt = assemble_brief(args.brief_role, args.prompt, tools)
         if kind and args.profile:
             args.receipt_profile = qualified_profile(kind, args.profile)
             warning = stale_pool_warning(args.db, [(args.peer, kind, args.receipt_profile, workspace)],

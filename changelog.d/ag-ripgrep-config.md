@@ -1,0 +1,1 @@
+- Disable inherited ripgrep configuration for ag asks so searches stay within the command grant.

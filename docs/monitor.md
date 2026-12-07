@@ -13,6 +13,7 @@ Continuous terminal watch checks each selected peer every second and refreshes i
 required quota reading reaches 210 seconds (90 seconds before expiry) or is missing. Failed or partial peers retry after 60 seconds.
 If agy reports model-token use, watch stops with exit code 1 unless `--allow-agy-token-use` was passed.
 Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh. Redirected watch and snapshots read committed evidence. Use `peerhub observation refresh` for explicit collection.
+When the oldest quota reading is more than 60 minutes old, the monitor shows a refresh notice below the header.
 With `--cycles N` and `N > 0`, scripted runs keep synchronous refresh and the same output as before, while continuous TTY watch refreshes in the background.
 
 On Windows, background quota refresh puts each probe in a Job Object before it can start children.
@@ -31,41 +32,42 @@ evidence. Automatic collection rechecks quota under the lock before probing.
 - `monitor --snapshot` renders one read-only frame. Use `monitor --snapshot --expand --group sessions --group execution` for the retained-session and execution tables. `monitor --no-probe --interval-seconds 60` watches committed evidence. Pass the global `--db PATH` before `monitor` to choose another store.
 - Without `--cycles`, a terminal watches until interrupted and redirected output runs one cycle. Explicit `--cycles 0` watches everywhere until interrupted. Positive values bound the watch.
 - `--json` emits schema 2.0: one object for a snapshot, or one `initial` frame plus a `complete` frame per watch cycle (NDJSON).
+  Context includes public `actors` alongside the legacy session rows. If `groups.context.data.session_page.next_before`
+  has a value, pass it to `monitor --snapshot --json --session-before CURSOR` on the same store to continue the retained-session sample.
+  With activity and context selected, this is a scoped cursor shared with `session_evidence.next`.
+  Keep both groups selected when continuing with either `--session-before` or `--session-after`.
+  SYSTEM includes GPU availability and device readings in MiB, with JSON null for unknown fields.
+- `diag --plan --json --monitor` adds the same monitor projection. With `--observation-db`, quota comes from the observation
+  store, and work and sessions come from the selected work store.
 - `--view plain` uses an ASCII frame. Free-text fields retain characters the output encoding can display. Request and reply text is cleaned of known secrets. Use `PEERHUB_MONITOR_TEXT=off` to hide it. `--view rich` uses terminal glyphs and colour when available. See [CLI help](commands.md#guide-and-explain) and the [probe contract](implementation/OBSERVATION_PROBES.md).
 
 ## The top lines
 
 ```
  OK? · 2 running · 3 leads · min quota 68% cc C-7D ok                                   14:02Z
-PeerHub Monitor 2026-11-20 14:02Z · DB:env · quota age 3m                                   Guide
+PeerHub Monitor · [DB:env] · quota age 3m                                                  Guide
 ```
 
 **Line 1 (the verdict)** starts with `OK`, `OK?` or `ATTN n`:
 
 - `OK`: no alert, and every source the alerts need was read.
 - `OK? (quota, facts not read)`: no alert, but a source was not read, so a quiet line proves less.
-- `ATTN n`: n alerts. The first two are named, `+k` counts the rest. The codes are in [ALERTS](#alerts).
+- `ATTN n`: n alerts. The first two are named, `+k` counts the rest. The codes are in [ATTN details](#alerts).
 
 After the status come `N running` asks, `N leads` and `min quota 68% cc C-7D ok`: the lowest 7-day pool that has a
 number, with the state POOLS shows for it (`(aged)` when its evidence is stale). The right-hand fields drop first on a
-narrow terminal; the rich view puts the snapshot time at the right edge when it fits.
+narrow terminal. At 80 columns or wider the UTC clock is at the right edge of line 1. At narrower widths it follows the DB control on line 2.
 JSON `min_quota.state` also reports `aged` for a stale zero, with `aged: true`.
 
-**Line 2 (the title)** is `PeerHub Monitor <UTC time> · DB:<source> · quota age <age>`:
+**Line 2 (the title)** includes `[DB:<source>]`, the source of the selected store. Examples include `env`
+for `PEERHUB_DB`, `discovered` and `explicit` for `--db`. The clock shows when the store was read.
+Both header lines stay fixed as warnings appear and detail expands.
 
-- The time is when the store was read (the snapshot), not when the quota was measured.
-- Continuous terminal watch adds a rotating heartbeat and the oldest selected quota age, with a `next refresh`
-  countdown, the peers currently refreshing and their elapsed time, or the time since failure and the retry countdown.
-  Agy token use can still show `STOPPED · AGY TOKEN USE`.
-- `DB:<source>` names where the store came from (`env` for `PEERHUB_DB`, `discovered`, `explicit` for `--db`, ...). With
-  `--expand` the full path is directly below the title (`DB:env (<path>)`); the compact frame names it under line 2 only
-  when it is not the nearest store or the read had errors.
-- In snapshots and scripted frames, `quota age` is the age of the oldest quota evidence of a shown pool.
-- Fields that do not fit are dropped from the right. If the status needs more than a full line, the compact view adds
-  `Fields hidden · --expand`.
+With `--expand`, ATTN details and the DB path, read status and schema appear below the header.
+Quota age and refresh progress use spare space on line 2. Stale or missing readings and probe notes are
+described under POOLS. When live refresh is active, the title may show the heartbeat, peers being
+refreshed, elapsed time, retry countdown or next refresh.
 
-Below the title, both layouts show `quota 5h old -> peerhub observation refresh` when the oldest quota reading is more
-than an hour old. Ages of a day or more use days. Without quota readings, the line says `quota: no reading -> peerhub observation refresh`.
 The per-pool `aged` state keeps its own freshness rule. `diag quota` shows the same notice.
 After a timeout, both monitor layouts keep a measured value less than 15 minutes old and show one note per affected peer,
 such as `cc probe timeout (last observed 3m ago)`.
@@ -95,7 +97,7 @@ comparison cannot be calculated, for example when the baseline reading is missin
 Expanded POOLS also includes pools without readings in the gap line. The gap line leaves the frame with POOLS.
 All pools use the even-burn reference
 of 0 pp. The design rejected per-pool targets in `[pool_targets]` and `[pools.<ID>]` (spend, rest and priority settings).
-The legend under the gap line reads:
+The pool table uses these definitions:
 
 ```text
 PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = early | MARGIN=EXH-RESET, - = early | ? = too little data | EVN=even-burn left
@@ -173,7 +175,7 @@ both counts when measured.
 - The `|` tick marks even-burn remaining when that fact is available, including when it covers a filled cell.
 - In the rich view a parent bar draws its filled edge in eighths of a cell (`▏▎▍▌▋▊▉`), so a 24-cell bar resolves about
   half a point; the tick wins where it meets that edge. The fill takes the pace or reserve colour, the tick is bright and
-  the empty track is dim. Child rows and the plain view keep whole cells. LEFT uses the same formatter in monitor and diagnostics. JSON retains numeric precision. The LEFT step legend lists the displayed pools that report a step, for example `LEFT step 1%: C-7D, F-7D, X-7D`. A capped child uses its parent's step. The legend wraps and appears when the LEFT column and pool notes fit.
+  the empty track is dim. Child rows and the plain view keep whole cells. LEFT uses the same formatter in monitor and diagnostics. JSON retains numeric precision. The plan's LEFT step legend lists the displayed pools that report a step. A capped child uses its parent's step.
 - POOLS and QUOTA right-align the LEFT value and left-align STATE, PACE(pp), MARGIN, EXH/RESET, and FAMILY. After the left data
   columns fit, the bar grows from 8 to 24 cells while FAMILY uses its abbreviated form. FAMILY then expands to show
   all profile IDs and inline parent-limit notes as space permits. Any remaining width grows
@@ -271,7 +273,7 @@ Full reads and quota probes keep their existing schedules. Scripted cycles still
 
 In JSON the alerts are the top-level `alerts` list whatever `--group` selects (alerts about asks need the `activity` group).
 Each has a stable `id` (`code:ask-or-subject`), and an alert about an ask also has `ask`, the ID `monitor open` reads (#544).
-Alerts reach line 1 as `ATTN n` and are listed in the `--expand` frame under `ALERTS n`, most severe first. The window
+Alerts reach line 1 as `ATTN n` and are listed in the `--expand` frame under `ATTN details`, most severe first. The window
 for an ended or overdue ask is 30 minutes.
 
 | Code | Meaning |
@@ -380,18 +382,14 @@ A fresh account plan can fill in a quota note via `display_plan` and `plan_sourc
 
 ## Terminal layout and detail levels
 
-- The default terminal view fits the screen by priority. The verdict, alerts, pools, system readings and running ask IDs
-  claim space first, followed by usable profiles and recent outcomes, detail, and legends.
-  `+N hidden` counts omitted entries by section. Use `--expand` for more detail. Stale pool ages appear in LEFT.
-- **`--compact`** (also the default for pipes) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`. The default frame shows
-  ALERTS, POOLS, SYSTEM, RUNNING, RECENT, LEADS and TOKENS after the header. The verdict carries the PeerHub version and shows
-  the RAM state when SYSTEM cannot fit. POOLS and RUNNING use `POOLS_CAP` and `RUNNING_CAP`. In the rich view,
-  the quota heading and remaining percentages are emphasized. With active work or alerts, a short quota guide
-  leaves more space for live rows. If the viewport shrinks further, the guide gives way first. The verdict keeps
-  the running count alongside the most important alert when both fit.
-- **`--expand`** adds the full DB path under the title and lists every pool. After TOKENS it shows QUOTA, PEERS,
-  EXECUTION, SESSIONS, USAGE, CONTEXT and any other selected group. When space allows, a clipped frame reports
-  `+N rows hidden` and gives the command to print the full frame.
+- The default terminal frame puts POOLS, SYSTEM, SESSIONS and WORK below the header. Active session
+  context has space reserved ahead of extra pools and history. `+N hidden` counts omitted entries.
+- **`--compact`** (also the default for pipes) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`.
+  The verdict reports RAM status when SYSTEM cannot fit. POOLS and running entries use
+  `POOLS_CAP` and `RUNNING_CAP`.
+- **`--expand`** opens ATTN and DB details, lists every loaded pool and adds quota, peer,
+  execution, session, usage and context details. Use the Guide or `peerhub explain monitor-states`
+  for the pool glossary. A clipped frame reports hidden rows when space allows.
 - `--view plain` (the default for pipes) is ASCII and never coloured; `--view rich` is the default on a terminal.
   `--snapshot` draws one frame and exits.
 
@@ -420,15 +418,15 @@ registered lead transcripts without refreshing providers.
 
 ## Narrow and small terminals
 
-ALERTS and RUNNING take priority over RECENT when space is limited.
+Active session context and running work take priority over RECENT when space is limited.
 
 - **Width.** POOLS and QUOTA share one width priority (`POOL_WIDTH_PRIORITY` in `peerhub/cli/monitor_format.py`): the
   bar is the last column to go, and the more static a fact, the earlier it goes. A narrowing terminal drops FAMILY (and
-  its `use first` hint), AGE (adaptive POOLS and expanded QUOTA), the legend and `gap vs` lines, MARGIN, EXH/RESET, PACE, STATE and LEFT in
+  its `use first` hint), AGE (adaptive POOLS and expanded QUOTA), the `gap vs` lines, MARGIN, EXH/RESET, PACE, STATE and LEFT in
   that order, until the pool name and the bar remain. The bar reaches 24 cells before FAMILY takes any width, and the
   width a dropped column leaves goes to the bar (up to 40 cells). QUOTA's `Columns omitted:` lists the drops in that
   order. Line 2 drops status fields from the right and reserves room for the `Guide` link when enabled.
-- **Height.** The following rules apply to `--compact` and `--expand`. Short frames shrink and drop sections from the bottom up in both layouts. Expanded RECENT switches to
+- **Height.** The following rules apply to `--compact` and `--expand`. Short frames give up optional details and extra rows as space runs out. Expanded RECENT switches to
   single-line rows before giving up rows. POOLS keeps its heading, a row and the weekly gap together when space allows.
   The title and verdict have the highest priority.
 - **Never cut.** A row that does not fit is shortened with `…` (ASCII `~`) or loses whole fields; a link is never cut.

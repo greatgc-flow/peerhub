@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -162,3 +166,148 @@ def test_the_cc_source_on_another_provider_stays_unknown(tmp_path, kind):
     context = _context_from_public_frame(tmp_path, patch_detail=_estimate, kind=kind)
     assert (context["occupancy_tokens"], context["window_tokens"], context["percent"]) == (None, None, None)
     assert (context["state"], context["reason"]) == ("UNKNOWN", "unvalidated_context_source")
+
+
+CX_THREAD = "00000000-0000-4000-8000-000000000001"
+OTHER_THREAD = "00000000-0000-4000-8000-000000000002"
+ROLLOUT = Path(__file__).resolve().parents[1] / "fixtures" / "telemetry" / "cx-monitor-rollout.jsonl"
+
+
+def _rollout(root: Path, thread: str) -> Path:
+    return root / "sessions" / "2026" / "12" / "07" / f"rollout-2026-12-07T00-00-00-{thread}.jsonl"
+
+
+def _fixture_index(root: Path) -> Path:
+    root.mkdir()
+    first = _rollout(root, CX_THREAD)
+    first.parent.mkdir(parents=True)
+    captured = ROLLOUT.read_bytes()
+    first.write_bytes(captured)
+    other = _rollout(root, OTHER_THREAD)
+    other.write_bytes(captured.replace(CX_THREAD.encode(), OTHER_THREAD.encode()).replace(b"55424", b"42000"))
+    index = root / "state_5.sqlite"
+    with closing(sqlite3.connect(index)) as conn, conn:
+        conn.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, model TEXT)")
+        conn.executemany("INSERT INTO threads VALUES (?,?,'gpt-6.2-sol')", [(CX_THREAD, str(first)), (OTHER_THREAD, str(other))])
+    return index
+
+
+def test_codex_rollout_fixture_pins_failure_reasons(tmp_path: Path) -> None:
+    from peerhub.extensions.lead_sessions import codex_context
+
+    root = tmp_path / "codex"
+    index = _fixture_index(root)
+    rollout = _rollout(root, CX_THREAD)
+    raw = ROLLOUT.read_bytes()
+    unknown = codex_context(str(root), None)
+    assert unknown["reason"] == "missing_registration"
+    assert codex_context(str(root), CX_THREAD, "wrong-model")["reason"] == "turn_or_model_mismatch"
+    rollout.write_bytes(raw.replace(CX_THREAD.encode(), OTHER_THREAD.encode()))
+    assert codex_context(str(root), CX_THREAD)["reason"] == "thread_mismatch"
+    rollout.write_bytes(raw + b'{"type":"compacted","payload":{}}\n')
+    assert codex_context(str(root), CX_THREAD)["reason"] == "compaction_without_sample"
+    rollout.write_bytes(raw.replace(b'"last_token_usage"', b'"total_token_usage"'))
+    assert codex_context(str(root), CX_THREAD)["reason"] == "invalid_sample"
+    rollout.write_bytes(raw.rsplit(b"\n", 2)[0] + b"\n")
+    assert codex_context(str(root), CX_THREAD)["reason"] == "absent_sample"
+    rollout.write_bytes(raw.replace(b',"model_context_window":475000}}}', b'}}}'))
+    missing_window = codex_context(str(root), CX_THREAD)
+    assert (missing_window["tokens"], missing_window["window"], missing_window["reason"]) == (55424, None, "window_unknown")
+    rollout.unlink()
+    assert codex_context(str(root), CX_THREAD)["reason"] == "inaccessible_rollout"
+    with closing(sqlite3.connect(index)) as conn, conn:
+        conn.execute("ALTER TABLE threads RENAME COLUMN rollout_path TO unknown_layout")
+    assert codex_context(str(root), CX_THREAD)["reason"] == "thread_index_schema"
+    with closing(sqlite3.connect(index)) as conn, conn:
+        conn.execute("ALTER TABLE threads RENAME TO old_threads")
+        conn.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT, model TEXT, slot TEXT, PRIMARY KEY(id,slot))")
+        conn.executemany("INSERT INTO threads VALUES (?,?,?,?)",
+                         [(CX_THREAD, str(rollout), "gpt-6.2-sol", slot) for slot in ("one", "two")])
+    assert codex_context(str(root), CX_THREAD)["reason"] == "ambiguous_registration"
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_shared_session_evidence_codex_lead_and_peer_generations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreign: bool,
+) -> None:
+    from peerhub.cli.monitor_leads_view import expanded_leads
+    from peerhub.core.peer_kinds import config_root_key
+    from peerhub.extensions.caller import detect_caller
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+    from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime, _start_telemetry_delivery
+    from tests.communication.harness.bridge import BridgeHarness
+
+    root = tmp_path / "codex"
+    _fixture_index(root)
+    monkeypatch.setenv("CODEX_HOME", str(root))
+    monkeypatch.setenv("PEERHUB_MONITOR_TEXT", "off")
+    harness = BridgeHarness(tmp_path / "workspace")
+    _, delivery = _start_telemetry_delivery(harness, _ProviderTelemetryRuntime("cx"))
+    registration = detect_caller({"CODEX_THREAD_ID": CX_THREAD, "CODEX_HOME": str(root)})
+    if foreign:
+        registration["host"] = "other host"
+    with harness.cs.transaction() as conn:
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "VALUES (?,'s','b','caller','STARTED',?)", (delivery, json.dumps(registration)))
+        conn.execute("UPDATE bridge_session_history SET vendor_session_id=?", (CX_THREAD,))
+        conn.execute("UPDATE bridge_session_monitor_stats SET binding_json=?",
+                     (json.dumps({"model": "gpt-6.2-sol", "codex_root_key": config_root_key(str(root))}),))
+        conn.execute("INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
+                     "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at,vendor_session_id) "
+                     "SELECT 'sess-second',stream_id,peer_id,runtime_kind,'foreign-ext',session_generation+1,"
+                     "adapter_fingerprint,'',resumable,state,last_seen,created_at,? FROM bridge_session_history", (OTHER_THREAD,))
+        conn.execute("INSERT INTO bridge_session_monitor_stats(session_handle,reuse_count,fresh_count,counts_complete,binding_json) "
+                     "SELECT 'sess-second',0,0,1,binding_json FROM bridge_session_monitor_stats")
+
+    def cc_lead(**facts: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        assert facts["text_on"] is False and facts["context_evidence"] is True
+        return [{"key": "a" * 64, "_context_evidence": {"tokens": None, "window": None, "reason": "unreadable_or_missing_transcript"}}], {
+            "state": "partial", "unreadable": 1, "not_read": 0}
+
+    selected = ["activity", "context"]
+    machine = render_monitor_frame(harness.db_path, selected, read_at=harness.clock.now(), lead_reader=cc_lead)
+    human = render_monitor_frame(harness.db_path, selected, read_at=harness.clock.now(), lead_reader=cc_lead, human=True)
+    page = machine["groups"]["context"]["data"]["session_evidence"]
+    assert page == human["groups"]["context"]["data"]["session_evidence"]
+    actors = machine["groups"]["context"]["data"]["actors"]
+    assert actors == human["groups"]["context"]["data"]["actors"]
+    peer = next(actor for actor in actors if actor.get("generation") == 1)
+    assert (peer["used_tokens"], peer["limit_tokens"], peer["basis"], peer["limit_source"]) == (
+        55_424, 475_000, "last_call_input", "reported")
+    if not foreign:
+        cx = next(actor for actor in actors if actor["role"] == "lead" and actor["binding"]["provider"] == "cx")
+        assert (cx["used_tokens"], cx["limit_tokens"], cx["basis"], cx["limit_source"]) == (
+            55_424, 475_000, "last_call_input", "reported")
+    machine_leads = machine["groups"]["activity"]["data"]["leads"]
+    assert all("_context_evidence" not in (lead["session"] or {}) for lead in machine_leads)
+    assert (page["total"], page["returned"], page["partial"]) == (4, 4, 2 if foreign else 1)
+    rows = {(row["kind"], row["provider"], row.get("generation")): row["context"] for row in page["items"]}
+    assert (rows["peer", "cx", 1]["tokens"], rows["peer", "cx", 1]["window"]) == (55424, 475000)
+    assert rows["peer", "cx", 2]["tokens"] == 42000
+    lead = rows["lead", "cx", None]
+    if foreign:
+        assert lead["tokens"] is None and lead["reason"] == "no_registered_session"
+    else:
+        assert (lead["tokens"], lead["window"]) == (55424, 475000)
+        pairs = {f"{kind}-{provider}-{gen or 0}": [value["tokens"], value["window"]]
+                 for (kind, provider, gen), value in rows.items()}
+        assert json.dumps(pairs, sort_keys=True, separators=(",", ":")) == (
+            '{"lead-cc-0":[null,null],"lead-cx-0":[55424,475000],"peer-cx-1":[55424,475000],"peer-cx-2":[42000,475000]}'
+        )
+    assert rows["lead", "cc", None]["reason"] == "unreadable_or_missing_transcript"
+    lines = expanded_leads(human["groups"]["activity"]["data"], None, 140, False, None, rich=False, paint=False)
+    assert any("55,424 last-call input tokens" in line and "475,000" in line for line in lines) is not foreign
+    assert CX_THREAD not in json.dumps(machine)
+
+
+def test_claude_lead_context_counts_each_cache_component_once() -> None:
+    from peerhub.extensions.lead_sessions import _inspection_context, _tail_facts  # pyright: ignore[reportPrivateUsage]
+
+    turn = {"type": "assistant", "timestamp": "2026-12-07T00:00:00Z", "requestId": "same-call",
+            "message": {"model": "claude-test", "usage": {
+                "input_tokens": 4, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 6}}}
+    sidechain = {**turn, "isSidechain": True, "message": {**turn["message"], "usage": {"input_tokens": 99}}}
+    tail = b"\n".join(json.dumps(event).encode() for event in (turn, turn, sidechain)) + b"\n"
+    facts = _tail_facts(tail, 0, False)
+    context = _inspection_context(facts["context_evidence"], {"claude-test": 100}, [], cut=False)
+    assert (context["tokens"], context["window"], context["percent"]) == (40, 100, 40)

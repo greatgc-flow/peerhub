@@ -42,7 +42,7 @@ def test_unbounded_frame_keeps_every_section_within_24_lines():
 def test_small_heights_keep_the_header_and_running(height):
     lines = fitted(height)
     assert len(lines) <= height
-    if height > FRAME_TRAILING_ROWS:
+    if height >= 2 + FRAME_TRAILING_ROWS:
         assert lines[0].startswith("OK | 9 running")
     if height > FRAME_TRAILING_ROWS + 1:
         assert lines[1].startswith("PeerHub Monitor")
@@ -136,7 +136,7 @@ def test_byte_ceiling_removes_lines_in_order_then_cuts_line_1():
     assert lines[0].startswith("OK |") and any(line.startswith("POOLS") for line in lines)
     only = fit_compact_frame(parts(verdict="OK " + heavy * 20, header=[heavy * 20]), width=99, height=None,
                              unicode=True)
-    assert len(only.encode("utf-8")) <= 8192 and only.count("\n") == 1 and only.startswith("OK ")
+    assert len(only.encode("utf-8")) <= 8192 and only.count("\n") == 2 and only.startswith("OK ")
 
 
 @pytest.mark.parametrize("height", range(0, 7))
@@ -147,7 +147,7 @@ def test_rendered_frame_with_10_pools_and_9_running_asks_at_small_heights(frame,
     screen = render_grouped_frame(frame, view="plain", unicode=True, width=100, height=height)
     lines = screen.splitlines()
     assert len(lines) <= max(0, height - FRAME_TRAILING_ROWS)
-    if height >= 2:
+    if height >= 3:
         assert lines[0].startswith("OK | 9 running")
     if height >= 3:
         assert lines[1].startswith("PeerHub Monitor")

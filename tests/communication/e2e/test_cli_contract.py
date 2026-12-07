@@ -329,7 +329,7 @@ def update_effect(e, flag):
 
     with pytest.MonkeyPatch.context() as patch:
         if flag == "--plan":
-            patch.setattr(update, "_blocking_processes", lambda: [])
+            patch.setattr(update, "blocking_processes", lambda: [])
             assert e.j(e.fresh(), "update", flag)["status"] == "READY"
         else:
             fake_check(patch, offline=True)

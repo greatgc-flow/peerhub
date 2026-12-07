@@ -66,6 +66,8 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--plan", action="store_true",
                              help="Decision facts from stored observations, in pool group, then profile id order. "
                                   "Target to reset (%%/h) is JSON target_pct_per_hour. PACE(pp) is JSON pace_pt.")
+    diag_parser.add_argument("--monitor", action="store_true",
+                             help="With --plan --json, include the read-only monitor snapshot")
     diag_parser.add_argument("--pick", action="store_true", help="With --plan, print one eligible profile, pool and reason")
     diag_parser.add_argument("--brief", action="store_true", help="With --plan, print only usable and blocked pools")
     diag_parser.add_argument("--class", dest="plan_class", choices=TASK_CLASSES,
@@ -126,7 +128,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
             "Static check of the tool rules each peer CLI reads: agy command rules that can chain a second command or "
             "read any path, a writable Codex sandbox with network, broad Claude allow rules that write or publish, and "
             "whether this workspace is under agy trustedWorkspaces. Never runs a provider or edits a file. "
-            "See docs/permissions.md for the per-ask web and writable ag command grants."
+            "See docs/permissions.md for the per-ask web and ag command grants."
         ),
     )
     d_permissions.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
@@ -276,6 +278,24 @@ def _instruction_section(args: argparse.Namespace) -> tuple[dict[str, object], s
     return {"instruction_files": report}, format_instructions(report) if not args.json else ""
 
 
+def _plan_monitor(args: argparse.Namespace, store: dict[str, str], *, read_at: float,
+                  observation_db: str | None, load: dict[str, Any] | None) -> dict[str, Any]:
+    from peerhub.cli.monitor import _lead_reader  # pyright: ignore[reportPrivateUsage]
+    from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_IDS
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+
+    groups = list(DEFAULT_GROUPS)
+    try:
+        monitor = render_monitor_frame(args.db, groups, read_at=read_at, observation_db=observation_db,
+                                       load=load, lead_reader=_lead_reader)
+    except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+        monitor = {"schema_version": "2.0", "status": "FAILED", "errors": {"store": type(exc).__name__}}
+    return {**monitor, "selected_groups": groups, "available_groups": list(GROUP_IDS),
+            "preference": {"status": "OK", "source": "packaged", "reason": None},
+            "store_selection": store,
+            **({"observation_store": {"path": observation_db}} if observation_db is not None else {})}
+
+
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if (args.instructions or args.workspace is not None or args.cc_account or args.cx_account) and (args.action is not None or args.plan):
         parser.error("instruction report options apply to the dashboard or diag --instructions")
@@ -285,6 +305,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("diag --peer and --observation-db require --plan")
     if args.plan_class and not args.plan:
         parser.error("diag --class requires --plan")
+    if args.monitor and (not args.plan or not args.json):
+        parser.error("diag --monitor requires --plan --json")
     if args.pick and (not args.plan or args.json):
         parser.error("diag --pick requires --plan and text output")
     if args.brief and (not args.plan or args.pick or args.json):
@@ -345,12 +367,17 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             except (OSError, ValueError, sqlite3.Error, SchemaVersionError):
                 pass
         profile_facts = plan_profile_facts(catalog, stats)
-        load = None if args.pick or args.brief else sample_load(args.db, pools_of_profile=pools_of_profile)
+        load = None
+        if not (args.pick or args.brief):
+            load = (sample_load(args.db, pools_of_profile=pools_of_profile, read_at=rep.read_at) if args.monitor
+                    else sample_load(args.db, pools_of_profile=pools_of_profile))
         if args.json or args.pick or args.brief:
+            monitor = (_plan_monitor(args, store, read_at=rep.read_at, observation_db=obs_db, load=load)
+                       if args.monitor else None)
             data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_kinds=profile_kinds,
                              profile_facts=profile_facts,
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
-                             task_class=args.plan_class)
+                             task_class=args.plan_class, monitor=monitor)
             if args.pick:
                 plan_output = render_plan_pick(data)
             elif args.brief:

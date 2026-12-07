@@ -7,6 +7,7 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -14,8 +15,8 @@ from peerhub.extensions import diag_quota
 from peerhub.extensions.diag_readiness import compose
 from peerhub.extensions.monitor_queries import PEER_CAP
 from peerhub.extensions.monitor_quota import mapped_quota
-from peerhub.extensions.monitor_read_model import render_monitor_frame
-from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime
+from peerhub.extensions.monitor_read_model import SessionPageError, render_monitor_frame
+from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime, _start_telemetry_delivery
 from tests.communication.bridge_helpers import bseed
 from tests.communication.harness.bridge import BridgeHarness
 from tests.communication.harness.observation import ObservationHarness
@@ -66,6 +67,43 @@ def test_a_complete_session_read_has_no_sample_total(tmp_path):
     for name in ("sessions", "usage", "context"):
         assert frame["groups"][name]["coverage"]["read"] == "complete"
         assert "sample_total" not in frame["groups"][name]["data"]
+
+
+def test_active_session_outside_sample_and_scoped_continuation(tmp_path: Path) -> None:
+    harness = BridgeHarness(tmp_path / "workspace")
+    _, delivery = _start_telemetry_delivery(harness, _ProviderTelemetryRuntime())
+    with harness.cs.transaction() as conn:
+        active = str(conn.execute("SELECT session_handle FROM bridge_deliveries WHERE delivery_id=?", (delivery,)).fetchone()[0])
+        conn.executemany(
+            "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
+            "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at) "
+            "VALUES (?,'earlier-stream','b','cc',?,?,'fp','{}',1,'ACTIVE',100,100)",
+            [(f"a-{n:03d}", f"external-{n}", n + 2) for n in range(105)],
+        )
+
+    groups = ["activity", "sessions", "usage", "context"]
+    args = {"read_at": harness.clock.now(), "workspace": harness.workspace}
+
+    def page(cursor: str | None = None):
+        frame = render_monitor_frame(harness.db_path, groups, session_after=cursor, **args)
+        return frame["groups"]["context"]["data"]["session_evidence"]
+
+    first = page()
+    assert (first["total"], first["returned"], first["partial"]) == (106, 101, 101)
+    assert first["items"][0]["handle"] == active and first["items"][0]["active"] is True
+    second = page(first["next"])
+    combined = render_monitor_frame(harness.db_path, groups, **args)["groups"]["context"]["data"]
+    assert combined["session_page"]["next_before"] == first["next"]
+    continued = render_monitor_frame(harness.db_path, groups, session_before=first["next"], **args)
+    assert continued["groups"]["context"]["data"]["session_evidence"] == second
+    assert second["next"] is None
+    assert {r["handle"] for r in first["items"]} & {r["handle"] for r in second["items"]} == {active}
+    assert len({r["handle"] for r in first["items"] + second["items"]}) == 106
+    other = BridgeHarness(tmp_path / "foreign")
+    with pytest.raises(SessionPageError):
+        render_monitor_frame(other.db_path, groups, session_after=first["next"])
+    with pytest.raises(SessionPageError):
+        render_monitor_frame(other.db_path, groups, session_before=first["next"])
 
 
 def test_a_capped_execution_sample_reports_its_size_and_no_scope_total(tmp_path):

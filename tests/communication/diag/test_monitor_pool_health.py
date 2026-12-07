@@ -378,8 +378,7 @@ def test_m9_and_g_gap_order_and_single_legend_match_docs() -> None:
     line = f"gap vs {PACE_GAP_BASELINE} (pp): " + ", ".join(cells)
     for expand in (False, True):
         screen = " ".join(mv.render_grouped_frame(frame(*readings.values()), width=160, expand=expand).split())
-        assert screen.count(monitor_legend.POOL_LEGEND) == 1
-        assert screen.index(line) < screen.index(monitor_legend.POOL_LEGEND)
+        assert line in screen and monitor_legend.POOL_LEGEND not in screen
     assert POOL_MARGIN_LEGEND in monitor_legend.POOL_LEGEND
     assert monitor_legend.POOL_LEGEND in " ".join(Path("docs/monitor.md").read_text(encoding="utf-8").split())
 
@@ -392,8 +391,7 @@ def test_projection_placeholder_is_explained_within_the_118_by_37_budget(expand:
     del item["payload"]["window_started_at"]
     screen = mv.render_grouped_frame(frame(item), width=cols, height=rows, expand=expand, view=view, unicode=False)
     lines = screen.splitlines()
-    legend_start = next(i for i, line in enumerate(lines) if line.startswith("PACE(pp)="))
-    assert "? = too little data" in " ".join(lines[legend_start:legend_start + 2])
+    assert not any(line.startswith("PACE(pp)=") for line in lines)
     shown = pool_cells(screen, "G-7D")
     assert len(shown) == (2 if expand else 1)
     assert all(cells[4] == "?" and cells[5].startswith("?/") for cells in shown)

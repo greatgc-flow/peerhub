@@ -239,9 +239,9 @@ def test_bare_monitor_renders_default_session_and_execution_groups(tmp_path, mon
             ]
             assert frame["snapshot"]["available_groups"] == list(GROUP_IDS)
             assert {"sessions", "execution"} <= set(frame["snapshot"]["groups"])
-    else:  # #374: verdict, line 2, RUNNING (activity is a default group) and POOLS; the footer is --expand only
-        assert output.startswith(("OK", "ATTN")) and "\nRUNNING 0\n" in output and "\nPOOLS " in output
-        assert "SESSIONS [" not in output and "EXECUTION [" not in output and "delivery (sampled)" not in output
+    else:
+        assert output.startswith(("OK", "ATTN")) and "\nWORK  0 running\n" in output and "\nPOOLS " in output
+        assert "SESSIONS [Tokens]" in output and "EXECUTION [" not in output and "delivery (sampled)" not in output
         assert '"groups"' not in output
 
 
@@ -376,7 +376,7 @@ def test_bare_monitor_default_tty_uses_grouped_sections(tmp_path, monkeypatch):
     db = _db(tmp_path)
     assert main(["--db", str(db), "monitor", "--view", "rich", "--cycles", "1"]) in (0, 4)
     rendered = output.getvalue()
-    assert "RUNNING 0" in rendered and "POOLS 0" in rendered
+    assert "WORK  0 running" in rendered and "POOLS 0" in rendered
     assert "SESSIONS [" in rendered and "EXECUTION [" in rendered
     assert "QUOTA [" not in rendered
     assert '"groups"' not in rendered
@@ -401,7 +401,7 @@ def test_bare_monitor_grouped_output_supports_ascii_stdout(tmp_path, monkeypatch
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota",
                         lambda *a, **kw: {"status": "OK", "observations": [], "warnings": []})
     assert main(["--db", str(_db(tmp_path)), "monitor", "--view", "plain", "--cycles", "1"]) in (0, 4)
-    assert "RUNNING 0" in output.getvalue() and "POOLS " in output.getvalue()  # #374: written to an ASCII stdout
+    assert "WORK  0 running" in output.getvalue() and "POOLS " in output.getvalue()  # #374: written to an ASCII stdout
 
 
 def test_monitor_snapshot_does_not_refresh_providers(tmp_path, monkeypatch, capsys):
@@ -695,10 +695,9 @@ def test_redirected_snapshot_keeps_full_human_group_frame(tmp_path, capsys):
     output = capsys.readouterr().out
 
     assert code in (0, 4)
-    # #374: the compact frame is the verdict, line 2, RUNNING and POOLS; PEERS and the footer are --expand
-    assert "\nPOOLS " in output and "\nRUNNING " in output and "suggest:" not in output
+    assert "\nPOOLS " in output and "\nWORK  0 running" in output and "suggest:" not in output
     assert "PEERS" not in output and "delivery (sampled)" not in output
-    assert "SESSIONS [" not in output and "EXECUTION [" not in output
+    assert "SESSIONS [Tokens]" in output and "EXECUTION [" not in output
     assert "groups omitted" not in output.lower()
     assert "\x1b" not in output
     assert output.endswith("\n") and not output.endswith("\n\n")
@@ -785,7 +784,7 @@ def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls
             return next(sizes)
         return real_get_terminal_size(_fd)
 
-    monkeypatch.setattr("peerhub._console.os.get_terminal_size", geometry)
+    monkeypatch.setattr("peerhub._console.get_terminal_size", geometry)
     now = [0.0]
     reads = []
     refreshes = []
@@ -1136,7 +1135,7 @@ def test_monitor_expand_snapshot_shows_top_sessions_and_discloses_the_rest(tmp_p
 
 
 def test_monitor_expand_help_wording(capsys):
-    """--expand help wording states loaded detail rows render without default caps."""
+    """--expand help identifies the detail destinations and pool help."""
     with pytest.raises(SystemExit):
         main(["monitor", "--help"])
     out = capsys.readouterr().out
@@ -1144,7 +1143,7 @@ def test_monitor_expand_help_wording(capsys):
     assert "--compact" in out
     assert "quota notes" in out
     clean_out = " ".join(out.split())
-    assert "Render detailed grouped sections with bars, pace and forecasts" in clean_out
+    assert "Show ATTN and DB details" in clean_out and "Use Guide for pool help" in clean_out
 
 
 # ---- P6 (#376 s3): a store that never had a quota refresh is not an error for the human monitor ---------------------
@@ -1175,7 +1174,7 @@ def test_human_monitor_exits_0_on_a_store_that_never_had_a_quota_refresh(tmp_pat
         assert "source capacity: no quota evidence" in out and "Quota capacity: no observations" in out
         assert "QUOTA [ERROR]" not in out and "database read failed" not in out
     else:
-        assert "\nPOOLS 0\nno quota evidence; next: peerhub observation refresh\n" in out
+        assert "\nPOOLS 0 [?]\nno quota evidence; next: peerhub observation refresh\n" in out
 
 
 @pytest.mark.parametrize("args", [("--snapshot", "--group", "capacity"), ("--snapshot",), ("--cycles", "1"),
@@ -1323,7 +1322,7 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
     def verdict(frame: Frame) -> str:
         line = frame["text"].splitlines()[0]
         text, suffix = line.rsplit("  ", 1)
-        assert suffix == f"PeerHub {__version__}", frame
+        assert re.fullmatch(rf"PeerHub {re.escape(__version__)} \| \d{{2}}:\d{{2}}Z", suffix), frame
         return text.rstrip()
 
     for frame in frames:  # one payload, one moment: line 1 names the pool with the state its POOLS row shows

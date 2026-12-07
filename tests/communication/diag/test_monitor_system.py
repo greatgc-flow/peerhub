@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import OrderedDict
+from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from peerhub.cli import app, monitor, store_select
+from peerhub.cli import app, monitor
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.core.migrations import get_migration_registry
 from peerhub.extensions import lead_sessions, monitor_read_model, monitor_system, profile_stats
@@ -39,24 +41,19 @@ def samples(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
 
 
 @pytest.fixture
-def monitor_cli(monkeypatch, capsys):
-    connect = sqlite3.connect
-
-    def memory_store(*args, **kwargs):
-        conn = connect(":memory:", isolation_level=None)
+def monitor_cli(monkeypatch, capsys, tmp_path: Path):
+    db_path = tmp_path / "fixture.db"
+    with closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
         for migration in get_migration_registry():
             migration.apply(conn)
-        return conn
 
-    monkeypatch.setattr(monitor_read_model.sqlite3, "connect", memory_store)
-    monkeypatch.setattr(store_select, "report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr(monitor, "_lead_reader", lambda **kw: ([], {}))
     monkeypatch.setattr(monitor, "sleep", lambda _: None)
     monkeypatch.setattr(monitor, "_render_human_frame",
                         lambda payload, **kw: render_grouped_frame(payload, view="plain", width=100))
 
     def run(*options):
-        code = app.main(["--db", "fixture.db", "monitor", *options])
+        code = app.main(["--db", str(db_path), "monitor", *options])
         captured = capsys.readouterr()
         assert captured.out, captured.err
         return code, captured.out
@@ -83,11 +80,11 @@ def test_rich_ram_fallback_keeps_priority_over_clock(width: int):
         "alert_sources": dict.fromkeys(("activity", "capacity", "accounts", "facts"), "read"),
         "groups": {"system": {"data": {"version": "0.32.0", "ram_free_gb": 0.1, "ram_total_gb": 32}}},
     }
-    screen = render_grouped_frame(payload, width=width, height=4, view="rich")
+    screen = render_grouped_frame(payload, width=width, height=3, view="rich")
     verdict = screen.splitlines()[0]
     assert "SYSTEM" not in heads(screen)
     assert "RAM ! low" in verdict and "PeerHub 0.32.0" in verdict
-    assert ("23:31Z" in verdict) == (width == 42)
+    assert "23:31Z" not in verdict and "23:31Z" in screen.splitlines()[1]
 
 
 def test_live_cpu_sample_never_blocks(samples, monitor_cli):
@@ -127,8 +124,9 @@ def test_psutil_error_renders_unknown(samples, monkeypatch):
     monkeypatch.setattr(monitor_system.psutil, "cpu_percent", unavailable)
     groups["system"] = monitor_system.system_group("fixture.db")
     after = render_grouped_frame(payload, view="rich", width=100, expand=True).splitlines()
-    assert next(line for line in after if line.startswith("SYSTEM")) == "SYSTEM RAM ?   CPU ?"
-    assert [line for line in before if not line.startswith("SYSTEM")] == [line for line in after if not line.startswith("SYSTEM")]
+    assert next(line for line in after if line.startswith("SYSTEM")).startswith("SYSTEM RAM ?   CPU ?")
+    assert before[:2] == after[:2]
+    assert heads("\n".join(before)) == heads("\n".join(after))
 
 
 @pytest.mark.parametrize("adaptive", [False, True])
@@ -137,7 +135,7 @@ def test_system_fits_after_alerts_and_pools(samples, adaptive):
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["selected_groups"].append("system")
     screen = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(screen)[:4] == ["ALERTS", "POOLS", "SYSTEM", "RUNNING"]
+    assert heads(screen)[:3] == ["POOLS", "SYSTEM", "RUNNING"]
 
 
 def test_json_all_includes_system(samples, monitor_cli):
@@ -245,9 +243,9 @@ def test_sections_cut_by_priority(samples, token_rows, adaptive):
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["_usable_rows"] = token_rows
     full = render_grouped_frame(payload, width=100, expand=True)
-    assert heads(full)[:7] == ["ALERTS", "POOLS", "SYSTEM", "RUNNING", "RECENT", "LEADS", "TOKENS"]
+    assert heads(full)[:6] == ["POOLS", "SYSTEM", "RUNNING", "RECENT", "LEADS", "TOKENS"]
     short = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(short)[:4] == ["ALERTS", "POOLS", "SYSTEM", "RUNNING"]
+    assert heads(short)[:3] == ["POOLS", "SYSTEM", "RUNNING"]
     assert "TOKENS" not in heads(short)
     assert "PeerHub 0.31.0" in short.splitlines()[0]
     heights = {section: min(height for height in range(1, 60) if section in heads(

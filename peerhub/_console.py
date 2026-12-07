@@ -7,6 +7,7 @@ import shutil
 import sys
 import unicodedata
 from collections.abc import Mapping
+from os import get_terminal_size
 from typing import Any, TextIO
 
 from peerhub.core.text import ANSI_ESCAPE as ANSI_ESCAPE, strip_controls
@@ -214,7 +215,7 @@ class FrameOutput:
         except (AttributeError, OSError):
             return 100, 24
         try:
-            size = os.get_terminal_size(sys.stdout.fileno())
+            size = get_terminal_size(sys.stdout.fileno())
             if size.columns > 0 and size.lines > 0:
                 return size.columns, size.lines
         except (AttributeError, OSError, ValueError):

@@ -28,15 +28,15 @@ def test_active_work_survives_history_pressure(width, style, expand):
     activity["asks"].extend(ended(f"history-{i}", i) for i in range(monitor_recent_view.RECENT_EXPAND * 2))
     screen = mv.render_grouped_frame(payload, view=style, unicode=style == "rich", width=width, height=32, expand=expand)  # M9/G8 add quota lines.
     heads = head_names(screen)
-    assert heads.index("ALERTS") < heads.index("RUNNING")
+    assert screen.splitlines()[0].startswith("ATTN") and "RUNNING" in heads
     after_running = screen.split("RUNNING", 1)[1]
     next_heading = r"\n(?:── |-- )?(?:" + "|".join(map(re.escape, monitor_legend.FRAME_HEADS)) + r") "
     running = re.split(next_heading, after_running, maxsplit=1)[0]
-    assert "pool_out:" in screen and "cx.deepthink" in running
+    assert "cx.deepthink" in running
     if "RECENT" in heads:
         assert heads.index("RUNNING") < heads.index("RECENT")
     if expand:
-        assert payload["store_selection"]["path"] in screen.split("ALERTS", 1)[0]
+        assert "[DB:env]" in screen.splitlines()[1]
 
 
 @pytest.mark.parametrize("width", [60, 118])

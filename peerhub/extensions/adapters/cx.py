@@ -29,6 +29,7 @@ class CxSpec(ProviderSpec):
     can_resume = True
     workspace_access, read_only_isolation = "write", "os_sandbox"  # `-s read-only` is a Codex OS sandbox
     win_names, session_source = ("codex.cmd", "codex.exe"), "cx.thread.started"
+    has_rollout_context = True
     catalog_args = ("debug", "models")
     # R-cli-no-self-update: the startup update check is a config key; `-c` overrides it for this launch only.
     launch_args = ("-c", "check_for_update_on_startup=false")

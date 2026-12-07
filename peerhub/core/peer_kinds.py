@@ -6,6 +6,8 @@ when the first-party extensions are disabled (core-only mode).
 
 from __future__ import annotations
 
+import hashlib
+import os
 from collections.abc import Mapping
 from typing import Literal, Protocol
 
@@ -44,6 +46,10 @@ ALIASES = {
 }
 BUILTIN_PEER_LABELS = tuple(f"{kind}/{alias}" for kind, alias in CLI_PEER_ALIASES.items()) + API_PEER_KINDS
 BUILTIN_PEER_CHOICES = f"{', '.join(BUILTIN_PEER_KINDS[:-1])} or {BUILTIN_PEER_KINDS[-1]}"
+
+
+def config_root_key(root: str) -> str:
+    return hashlib.sha256(os.path.normcase(os.path.realpath(os.path.expanduser(root))).encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def quota_config_root(kind: str | None, env: Mapping[str, str], *, probe: bool = False) -> str | None:

@@ -147,8 +147,9 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
             f"last ask {timestamp_text(lead.get('last_ask_at'))}"]
     item = as_dict(lead.get("session"))
     if not item:
-        why = ("no session (not a Claude Code lead)" if lead.get("tool") != "cc"
-               else "no session found (ended, or its Claude folder is not in PEERHUB_LEAD_DIRS)")
+        why = ("no session found (ended, or its Claude folder is not in PEERHUB_LEAD_DIRS)" if lead.get("tool") == "cc"
+               else str(lead["registration_reason"]).replace("_", " ") if lead.get("registration_reason")
+               else "no session (not a Claude Code lead)")
         return pack_fields([*head, why, *asks], width, sep)
     active = finite_number(item.get("active_at"))
     pct, raw_tokens, raw_window, context_at = _lead_context(item)
@@ -162,6 +163,15 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
         ctx = f"ctx {format_count(raw_tokens)} (window unknown)"
     if meter and pct is None:
         ctx = _ctx_meter(ctx, pct, unicode)
+    evidence = as_dict(item.get("_context_evidence"))
+    if evidence.get("basis") == "last_call_input" and evidence.get("source") == "cx.rollout.token_count":
+        reading = (f"{format_count(raw_tokens)} last-call input tokens"
+                   if tokens is not None else "last-call input ?")
+        window_detail = (f"{format_count(raw_window)} token reported window"
+                         if window is not None else "window unknown")
+        why = str(evidence.get("reason") or "").replace("_", " ")
+        return pack_fields([*head, reading, window_detail, timestamp_text(context_at), *([why] if why else []), *asks],
+                           width, sep)
     first = [*head, f"{txt(item.get('state'))} since {timestamp_text(item.get('state_since'))}",  # A-4: with the date
              "active ?" if active is None or now is None else f"active {compact_age(now - active)} ago",
              "alive" if item.get("alive") is True else "alive ?", f"pid {txt(item.get('pid'))}",

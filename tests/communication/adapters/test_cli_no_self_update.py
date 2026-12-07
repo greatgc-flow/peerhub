@@ -43,7 +43,7 @@ def clean_parent_env(monkeypatch):
 
 def test_each_adapter_owns_its_switch_and_shared_code_names_none():
     assert SPECS["cc"].launch_env == {"DISABLE_AUTOUPDATER": "1"} and SPECS["cc"].launch_args == ()
-    assert SPECS["ag"].launch_env == {"AGY_CLI_DISABLE_AUTO_UPDATE": "1"} and SPECS["ag"].launch_args == ()
+    assert SPECS["ag"].launch_env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "1" and SPECS["ag"].launch_args == ()
     assert SPECS["cx"].launch_env == {} and SPECS["cx"].launch_args == tuple(CX_LEAD)
 
 

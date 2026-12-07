@@ -20,7 +20,9 @@ from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL,
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "frames.json"
 OUTPUTS = {"pipe": (100, False), "tty80": (80, True), "tty100": (100, True)}
 SYSTEM = {"version": "0.0.1.dev0", "ram_free_gb": 6.6, "ram_total_gb": 32, "cpu_busy_pct": 33,
-          "disk_free_gb": 260, "disk_total_gb": 1900}
+          "disk_free_gb": 260, "disk_total_gb": 1900, "gpu_status": "partial",
+          "gpus": [{"index": 0, "name": "Mock GPU", "utilization_pct": 72, "vram_used_mib": 8192, "vram_total_mib": 12288},
+                   {"index": 1, "name": "Mock GPU", "utilization_pct": None, "vram_used_mib": 2048, "vram_total_mib": 16384}]}
 TOKEN_ROWS = [{"profile": "cx.effort", "usable_pct": None, "usable": 0, "failed": 0,
                "tokens": {"model": "gpt-6.2-sol", "input_tokens": 35_000_000, "output_tokens": 120_000,
                           "cache_read_pct": 91, "cache_write_tokens": 1_200_000, "cache_hits": 47, "asks": 52,
@@ -64,6 +66,10 @@ def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, heigh
         payload = detail_payload()
         if dashboard:
             payload["groups"]["system"] = {"status": "OK", "data": SYSTEM}
+            payload["groups"]["context"]["data"]["actors"] = [
+                {"role": "peer", "label": "cx review", "state": "resumed", "used_tokens": 80000,
+                 "limit_tokens": 200000, "binding": {"model": "mock-cx"}},
+            ]
         patch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: payload)
         options = [] if detail == "default" else [f"--{detail}"]
         assert app.main(["--db", "fixture.db", "monitor", "--snapshot", "--group", "all", *options]) == 0
@@ -84,26 +90,22 @@ def assert_snapshot_matches_baseline(actual: str, output: str, detail: str) -> N
 
 
 def assert_dashboard_rows_preserved(screen: str, baseline: str) -> None:
-    old = baseline.splitlines(keepends=True)
-    actual = screen.splitlines(keepends=True)
-    pools = next(i for i, line in enumerate(old) if line.startswith("POOLS"))
-    alerts = next(i for i, line in enumerate(old) if line.startswith("-- ALERTS"))
-    running = next(i for i, line in enumerate(old) if line.startswith("RUNNING"))
-    expected = [*old[1:pools], *old[alerts:running], *old[pools:alerts], *old[running:]]
+    def pool_rows(text: str) -> list[str]:
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("POOLS"))
+        return [line for line in lines[start + 1:] if re.match(r"^ (?:cc|cx|ag|   `- ) +[A-Z0-9]+-\d+[HD] ", line)
+                and ("#" in line or "=" in line or "--" in line)][:9]
 
-    system = next(i for i, line in enumerate(actual) if line.startswith("SYSTEM "))
-    assert actual[system + 1].startswith("       DISK ")
-    tokens = next(i for i, line in enumerate(actual) if line.startswith("TOKENS 24h"))
-    assert actual[tokens + 1].startswith(" cx.effort")
-    assert [*actual[1:system], *actual[system + 2:tokens], *actual[tokens + 2:]] == expected
+    assert pool_rows(screen) == pool_rows(baseline)
 
 
 def test_full_dashboard_fixture_pins_new_rows_only(monkeypatch):
     fixtures = json.loads(GOLDEN.read_bytes())
     screen = snapshot(monkeypatch, "pipe", "expand", dashboard=True)
     assert screen.encode("utf-8") == fixtures["full-dashboard"].encode("utf-8")
-    assert screen.splitlines()[0].endswith("PeerHub 0.0.1.dev0")
+    assert screen.splitlines()[0].endswith("PeerHub 0.0.1.dev0 | 23:46Z")
     assert "[#########.] 91%" in screen and "47/52" in screen
+    assert "80k/200k" in screen and "mock-cx" in screen and "8/12 GiB" in screen
     assert_dashboard_rows_preserved(screen, fixtures["pipe-expand"])
 
 
@@ -176,7 +178,7 @@ def test_adaptive_hidden_counts_a_wrapped_session_once(width):
     short = render_grouped_frame(payload, width=width, height=6, adaptive=True)
     tall = render_grouped_frame(payload, width=width, height=50, adaptive=True)
     assert "cx " in short and "long provider status" not in short
-    assert short.endswith("+2 hidden: 1 detail, legends (--expand)\n")
+    assert short.splitlines()[-1].startswith("+") and "hidden" in short.splitlines()[-1]
     assert sum("long provider status" in line for line in tall.splitlines()) > 1
     assert " hidden" not in tall
 

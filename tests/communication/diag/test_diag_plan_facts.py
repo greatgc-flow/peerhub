@@ -399,9 +399,7 @@ def test_limited_child_left_and_step_follow_the_same_reporter(whole_percent_repo
     for expand in (False, True):
         screen = render_grouped_frame(report_for_monitor, view="plain", width=120, expand=expand)
         assert any("7%!" in cells for cells in pool_cells(screen, "F-7D"))
-        # C-7D is shown for cc-alt and cc, so the step that belongs to the cc-alt row names its peer.
-        assert ("LEFT step 1%: F-7D, cc-alt C-7D" in screen) == (effective_step is not None)
-        assert ("LEFT step" in screen) == (effective_step is not None)
+        assert "LEFT step" not in screen
 
 
 def test_dashboard_json_keeps_reported_step_and_relative_reset(monkeypatch, capsys):
@@ -899,7 +897,7 @@ def test_step_legend_names_the_pool_ref_when_two_accounts_share_peer_and_pool():
     assert "cx first:X-7D" in plan and "cx second:X-7D" in plan and "cx X-7D" not in plan
     for expand in (False, True):
         screen = render_grouped_frame(frame(first, second), view="plain", unicode=False, width=120, expand=expand)
-        assert legend in screen.splitlines() and "LEFT step 1%: cx X-7D" not in screen and "LEFT step 1%: X-7D" not in screen
+        assert "LEFT step" not in screen
         assert "cx first:X-7D" in screen and "cx second:X-7D" in screen and "cx X-7D" not in screen
 
 
@@ -938,4 +936,4 @@ def test_step_legend_names_the_peer_when_a_pool_name_repeats_across_peers(alt_st
     assert legend in render_plan(_report(first, second), width=120).splitlines()
     for expand in (False, True):
         screen = render_grouped_frame(frame(first, second), view="plain", unicode=False, width=120, expand=expand)
-        assert legend in screen.splitlines()
+        assert "LEFT step" not in screen

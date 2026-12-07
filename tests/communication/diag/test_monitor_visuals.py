@@ -48,7 +48,7 @@ def test_monitor_left_step_legend_names_each_displayed_pool_once(expand):
         reading["last_measurements"]["remaining_step"] = 0.01
     observations.append(pool("ag", "G-7D", 0.86836))
     screen = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=expand)
-    assert screen.count("LEFT step 1%: C-7D, X-7D") == 1
+    assert "LEFT step" not in screen
     assert "63%" in screen and "63.0%" not in screen
     assert "86.84%" in screen
     for reading in observations:
@@ -89,7 +89,7 @@ def test_monitor_drops_step_legend_when_its_only_row_is_popped(expand):
     assert len(short.splitlines()) <= 9
     full = render_grouped_frame(payload, **options)
     assert any("X-7D" in line and "60%" in line for line in full.splitlines())
-    assert "LEFT step 1%: X-7D" in full
+    assert "LEFT step" not in full
 
 
 def test_parent_bar_resolves_eighths_child_and_plain_keep_whole_cells() -> None:

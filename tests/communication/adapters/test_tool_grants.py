@@ -1,4 +1,4 @@
-"""Pin per-ask web grants and agy's writable command rules."""
+"""Pin per-ask web grants and agy's command rules."""
 from __future__ import annotations
 
 import json
@@ -44,12 +44,11 @@ def test_cli_web_argv(session, web):
     for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
                  AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):
         assert argv[argv.index("--mode") + 1] == "plan"
-        assert ("--settings" in argv) == web
-        if web:
-            assert argv.count("--settings") == 1
-            assert json.loads(argv[argv.index("--settings") + 1]) == {
-                "permissions": {"allow": ["read_url(*)", "search_web(*)"]},
-            }
+        assert argv.count("--settings") == 1
+        rules = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+        assert [rule for rule in rules if not rule.startswith("command(")] == (
+            ["read_url(*)", "search_web(*)"] if web else []
+        )
 
 
 @pytest.mark.parametrize(("peer", "options", "hint"), [
@@ -78,35 +77,62 @@ def test_web_refused_before_launch(monkeypatch, capsys, peer, options, hint):
 def test_ag_writable_command_grant():
     ag = AgSpec()
     commands = (
-        "python -m pytest --version", "python -m pyright peerhub", "rg -n name peerhub",
+        "rg -n name peerhub", "rg --pretty -g\"*.py\" name", 'rg -F "--pre text" file',
+        'rg "name" .\\peerhub\\', r'rg "C:\path with spaces\\"',
         "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
         "git log -5 --oneline", "git show HEAD:file", "git ls-files",
         # #746: quoted search patterns with alternation, groups and escapes
         'rg -n "pre-pr|pre_pr|ci_local" CONTRIBUTING.md tools/ tests/', r'rg -n "def ask\(" peerhub/ask.py',
-        'grep -n "a; b & c <d>" file', 'python -m pytest "tests/x.py::test_a[b-c]" -q',
+        'grep -n "a; b & c <d>" file',
     )
+    test_commands = ("python -m pytest --version", "python -m pyright peerhub",
+                     'python -m pytest "tests/x.py::test_a[b-c]" -q')
     for argv in (ag.argv(None, None, "edit", writable=True), ag.stream_argv(None, None, writable=True)):
         assert argv[argv.index("--mode") + 1] == "accept-edits"
-        assert argv.count("--settings") == 1
-        permissions = json.loads(argv[argv.index("--settings") + 1])
-        assert list(permissions) == ["permissions"] and list(permissions["permissions"]) == ["allow"]
-        rules = permissions["permissions"]["allow"]
-        assert len(rules) == 6
-        prefix = "command(regex:"
-        for rule in rules:
-            assert rule.startswith(prefix + "^") and rule.endswith("$)")
-        patterns = [re.compile(rule[len(prefix):-1]) for rule in rules]
-        for command in commands:
-            assert sum(pattern.fullmatch(command) is not None for pattern in patterns) == 1
-            for suffix in (" ; echo x", " | echo x", " && echo x", " $(echo x)", "\nwhoami",
-                           " %COMSPEC%", " ^echo", " !VAR!"):
-                assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
-        for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
-                        "git diff \"--output=out\"", "gh pr view", "curl --version",
-                        # quoted strings that still expand, unbalanced quotes, PowerShell single-quote escapes
-                        'rg "$(whoami)" f', 'rg "%COMSPEC%" f', 'rg "!V!" f', 'rg "a`" f', 'rg "a|b',
-                        'rg "a" "|" b"', "rg '\"'|calc'\"'", "rg 'a|b' f", 'rg "a"|calc'):
-            assert all(not pattern.fullmatch(command) for pattern in patterns)
+        assert len(_ag_command_patterns(argv)) == 6
+        _assert_ag_command_grant(argv, commands + test_commands)
+    for argv in (ag.argv(None, None, "review"), ag.stream_argv(None, None)):
+        assert argv[argv.index("--mode") + 1] == "plan"
+        assert len(_ag_command_patterns(argv)) == 4
+        _assert_ag_command_grant(argv, commands)
+        assert all(not pattern.fullmatch(command) for pattern in _ag_command_patterns(argv) for command in test_commands)
+
+
+def _ag_command_patterns(argv: list[str]) -> list[re.Pattern[str]]:
+    assert argv.count("--settings") == 1
+    permissions = json.loads(argv[argv.index("--settings") + 1])
+    assert list(permissions) == ["permissions"] and list(permissions["permissions"]) == ["allow"]
+    rules = permissions["permissions"]["allow"]
+    prefix = "command(regex:"
+    for rule in rules:
+        assert rule.startswith(prefix + "^") and rule.endswith("$)")
+    return [re.compile(rule[len(prefix):-1]) for rule in rules]
+
+
+def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None:
+    patterns = _ag_command_patterns(argv)
+    for command in commands:
+        assert sum(pattern.fullmatch(command) is not None for pattern in patterns) == 1
+        for suffix in (" ; echo x", " | echo x", " && echo x", " $(echo x)", "\nwhoami",
+                       " %COMSPEC%", " ^echo", " !VAR!"):
+            assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
+    for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
+                    "git diff \"--output=out\"", "gh pr view", "curl --version",
+                    # quoted strings that still expand, unbalanced quotes, PowerShell single-quote escapes
+                    'rg "$(whoami)" f', 'rg "%COMSPEC%" f', 'rg "!V!" f', 'rg "a`" f', 'rg "a|b',
+                    'rg "a" "|" b"', "rg '\"'|calc'\"'", "rg 'a|b' f", 'rg "a"|calc',
+                    "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name",
+                    "rg --pre-g name", "rg --pre-gl name", "rg --pre-glo name", 'rg "--pre-gl" name',
+                    "rg --pre-glob=*.txt name", 'rg "--pre=helper" name', 'rg --"pre" helper name',
+                    'rg ""--pre-glob=*.txt name', 'rg "--pre"-glob=*.txt name',
+                    r'rg \--pre=helper name', r'rg pattern\" --pre=helper \" file'):
+        assert all(not pattern.fullmatch(command) for pattern in patterns)
+
+
+def test_ag_child_env_disables_ripgrep_config(monkeypatch):
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", "parent-rg-config")
+    target = CliRuntimeTarget("ag", WORKSPACE, command=["fake.exe"])
+    assert not target.env.get("RIPGREP_CONFIG_PATH")
 
 
 def test_batch_web_reaches_worker_argv(monkeypatch, capsys):
