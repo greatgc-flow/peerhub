@@ -28,6 +28,9 @@ cannot wait for one. The tool event records the request, which may have been den
 Workspace facts (R-adapter-boundary): `workspace_access` = `write`, `read_only_isolation` = `provider_policy`. A read-only
 ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch` counts it as a writer unless the task sets
 `"overlap": "read"` ([batch](../batch.md)).
+Give read-only asks only read-only command rules. Treat pytest as write-capable
+because an allowed pytest command wrote scratch files during the read-only probe.
+Read-only grants have no scratch.
 
 See [effective model profile settings](../config-hierarchy.md#model-profiles), the
 [refresh manifest](../model-profiles/model-profiles.json), and the
@@ -45,7 +48,7 @@ to 50% of the weekly window; #334). Owner reset coupons (Fable and weekly, shown
 uses `--resume SESSION_ID` for compatible continuing asks by default.
 Without `--writable`, `--permission-mode acceptEdits` is omitted; in headless
 mode (`-p -`), Claude Code refuses tool calls that require write permissions,
-preventing workspace edits on fresh and resumed asks (provider-controlled; no OS sandbox).
+while commands with allow rules can still write.
 In v0.24.1, cc `result.permission_denials` are surfaced as `denied_actions`;
 an empty reply with denials is reported as `denied_empty`.
 
@@ -66,8 +69,10 @@ defaults or adapter behavior.
 ## Headless cc peers: read/test allow rules
 
 Headless cc cannot answer approval prompts, so a read or test command without an
-allow rule is denied and the review reports NOT RUN. For a project, add
-`.claude/settings.local.json` with prefix rules for read/test commands only:
+allow rule is denied and the review reports NOT RUN. Adapt the example
+`.claude/settings.local.json` to the grant. For read-only asks, use only rules
+that cannot write. On writable asks, scratch works only through an allowed
+pytest node under the shipped allow list. Running `python -c` needs approval.
 
 ```json
 {
@@ -107,6 +112,12 @@ allow rule is denied and the review reports NOT RUN. For a project, add
   }
 }
 ```
+
+`gh` is unavailable in normal cc asks, which inherit the user's config outside
+the workspace. The probe set `GH_CONFIG_DIR` to an empty workspace directory
+and added the `Bash(gh --version)` and `PowerShell(gh --version)` rules to its
+clone. The real settings omit both rules. Applying the documented recipe to
+real settings requires owner approval.
 
 The `guide`, `explain` and `profile` rules, `git blame|rev-parse|merge-base|rev-list|ls-tree` and `gh pr diff|checks` are offline or read-only reads; add the same entries as `PowerShell(...)` for PowerShell.
 In reviewer prompts tell the cc reviewer "one plain command per call; no cd, &&, pipes": a compound command does not match an allow rule and is denied.

@@ -103,6 +103,15 @@ pass it on every turn of a writing task, including resumed turns. Set ag's `-w`
 to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
 
+Read-only grants have no scratch. Under the shipped allow list, scratch works
+only through an allowed pytest node. Agy denies `python -c`. On 2026-12-07 a
+writable ask in `accept-edits` was denied shell commands because it had no agy
+command allow rule. For writable ag asks, use file tools only; the lead runs tests.
+
+`gh` is unavailable in normal ag asks. The probe set `GH_CONFIG_DIR` to an empty
+workspace directory. Normal asks inherit the user's config outside the workspace,
+where agy reports `Access is denied`.
+
 In headless mode agy auto-denies tools needing an interactive permission prompt
 and can still exit successfully. PeerHub reports denied tool names in
 `denied_actions` and in one text receipt line, including on replay. A non-empty

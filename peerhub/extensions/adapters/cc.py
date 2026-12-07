@@ -36,8 +36,12 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 
 class CcSpec(ProviderSpec):
-    brief_tools = ("Use tools named in your grant. For an authorized test use python -m pytest. "
-                   "For an authorized type check use python -m pyright.")
+    brief_tools = (
+        "Use tools named in your grant. Read-only asks have no scratch and allow only read-only commands. "
+        "Treat pytest as write-capable. For writable asks, use python -m pytest for authorized tests "
+        "and python -m pyright for authorized type checks. Scratch works only through an allowed pytest node. "
+        "gh is unavailable in normal asks."
+    )
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     needs_rules_preflight = True

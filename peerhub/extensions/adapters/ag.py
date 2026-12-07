@@ -41,9 +41,12 @@ def _cause_part(text: str) -> str:
 
 class AgSpec(common.ProviderSpec):
     brief_tools = (
-        "Use the file reader for workspace reads. When the brief authorizes them, "
+        "In plan mode, use the file reader for workspace reads. When the brief authorizes them, "
         "run git status --short and the named python -m pytest node only. "
-        "In plan mode, scratch and temp writes are unavailable; report them as unavailable."
+        "Read-only grants have no scratch or temp writes. "
+        "For writable asks, use file tools only; the lead runs tests. "
+        "Under the shipped allow list, scratch works only through an allowed pytest node. "
+        "gh is unavailable in normal asks."
     )
     can_resume = True
     reports_last_call_context = True
