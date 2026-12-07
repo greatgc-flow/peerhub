@@ -150,15 +150,22 @@ def verdict_line(payload: dict[str, Any], width: int, unicode: bool, keep: str |
 def frame_verdict(payload: dict[str, Any], width: int, unicode: bool, keep: str | None, sep: str, *,
                   rich: bool, paint: bool, clock: str, version: str, ram: str = "",
                   prefer_running: bool = False) -> str:
-    suffix = f"PeerHub {version}" if version else ""
+    version_label = f"PeerHub {version}" if version else ""
+    suffix = version_label or clock
     padding = 2 if rich else 0
-    if suffix and clock and width >= cell_width(suffix + sep + clock) + padding + 12:
-        suffix = sep.join((suffix, clock))
-    if not suffix:
-        suffix = clock
-    reserved = cell_width(suffix) + 2 if version and width >= cell_width(suffix) + padding + 4 else 0
-    verdict = verdict_line(payload, max(1, width - padding - reserved), unicode, keep, sep,
-                           prefer_running=prefer_running, ram=ram)
+
+    def fit(label: str) -> str:
+        size = cell_width(label)
+        reserved = size + 2 if version and width >= size + padding + 4 else 0
+        return verdict_line(payload, max(1, width - padding - reserved), unicode, keep, sep,
+                            prefer_running=prefer_running, ram=ram)
+
+    if version_label and clock and width >= cell_width(version_label + sep + clock) + padding + 12:
+        suffix = sep.join((version_label, clock))
+    verdict = fit(suffix)
+    if ram and suffix != version_label and version_label and ram not in verdict.split(sep):
+        suffix = version_label
+        verdict = fit(suffix)
     if rich:
         return decorate_verdict(verdict, sep, suffix, width, paint)
     gap = width - cell_width(verdict) - cell_width(suffix)

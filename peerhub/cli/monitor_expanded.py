@@ -25,7 +25,7 @@ from peerhub.cli.monitor_layout import (
     view_separator,
 )
 from peerhub.cli.monitor_format import pool_key
-from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, MONITOR_LEGEND
+from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, monitor_legend
 from peerhub.cli.monitor_links import link_profiles
 from peerhub.cli.monitor_quota_view import account_failed, account_rows, display_peer_quotas, quota_refresh_facts
 from peerhub.cli.monitor_running_view import ask_split, running_total
@@ -158,7 +158,9 @@ def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameF
     rest = [fit(line) for _, head, entries in blocks for entry in (head, *entries) for line in entry]  # the top was fitted by its owner
     footer = fit(details.footer)
     if height is None:
-        explanations = [text.replace(" | ", sep) for text in MONITOR_LEGEND] if rich else MONITOR_LEGEND
+        explanations = monitor_legend(usage="usage" in details.selected)
+        if rich:
+            explanations = tuple(text.replace(" | ", sep) for text in explanations)
         legend = [fit(part) for text in explanations for part in wrap_text(text, max(1, target))]
         return [*top, *rest, *legend, footer]
     limit = height - FRAME_TRAILING_ROWS
@@ -246,8 +248,9 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     add("tokens", *frame.section("tokens"), detail)
     for failed, head, rows in blocks:
         add("details", head, rows, problems, first=int(failed), rest=detail)
-    add("legends", [], [[part for line in (*frame.pool_legend, *MONITOR_LEGEND, details.footer) for part in wrap_text(line, target)]],
-        legends)
+    explanations = monitor_legend(usage="usage" in details.selected)
+    add("legends", [], [[part for line in (*frame.pool_legend, *explanations, details.footer)
+                         for part in wrap_text(line, target)]], legends)
 
     base = [frame.verdict, *frame.header[:1]]
     full_height = len(base) + sum(map(len, heads)) + sum(len(row) for _, _, _, row in entries)

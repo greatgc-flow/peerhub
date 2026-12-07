@@ -312,7 +312,7 @@ A lead is the session that launched asks: a Claude Code session read from the lo
 folders (`CLAUDE_CONFIG_DIR` or `~/.claude`, plus `PEERHUB_LEAD_DIRS`), joined with the ask history. `LEADS n entries |
 k sessions found` counts entries before the display cap (three rows in the compact frame). Columns: label (16 cells),
 state (`busy`, `?busy` = alive not confirmed, `?` unknown, `-` no session), age of the last activity, `ctx`, running
-asks, model, title. `ctx 11%` is a share of the model's maximum input, `ctx 106k` tokens with an unknown window, `ctx ?`
+asks, model, title, and token counts where available. `ctx 11%` is a share of the model's maximum input, `ctx 106k` tokens with an unknown window, `ctx ?`
 unknown; `!` after the percentage marks 80% or more. Both layouts show the capped percentage when a context count is too large to render. The rich view draws a five-cell meter
 (`■■□□□`, ASCII `##...`). `PEERHUB_MONITOR_TEXT=off` hides names, titles and prompts. Historical lead-session measurements used Claude Code 2.1.323 and 2.1.325 on Windows 11. See the [packaged CLI version observations](../peerhub/config_data/model-defaults.toml).
 
@@ -326,6 +326,11 @@ their nullable `session` objects. The sibling `leads_read` reports `read`,
 `partial` or `error` with the `unreadable` and `not_read` counts. A caller
 entry needs a session ID to join to a discovered Claude session.
 
+`cache r/w` shows cache read and write tokens and `out` shows output tokens from
+the latest measured assistant turn. `start` adds measured input components and
+output from the first measured assistant turn in the bounded transcript head.
+An unavailable count appears as `?`.
+
 `PEERHUB_LEAD_DIRS` accepts additional Claude folders separated by the system's
 path separator (semicolon on Windows, colon on POSIX). The scan follows
 neither links nor junctions inside those registered folders. It reads at most
@@ -335,6 +340,16 @@ a bound can yield a partial read. On Windows, liveness requires the recorded
 machine and process creation time to match. On Linux and macOS, liveness is
 unverified. Claude's private file formats and session updates can leave cells
 unknown or aged. Use the displayed age when checking context after `/clear`.
+
+## TOKENS
+
+When space allows, TOKENS summarizes measured asks by profile over 24 hours.
+It shows the latest measured model and total input (`in`), output (`out`) and cache
+write (`wr`) tokens. `cache read` is the share of prompt tokens read from cache
+across asks with comparable counts. `hit` counts asks with a cache read out of
+all asks in the profile's window. `uses` is the rounded number of asks per fresh
+session, and `fresh-in` is the median prompt size for fresh asks. A `?` marks
+unavailable measurements.
 
 ## The detail sections (`--expand`)
 

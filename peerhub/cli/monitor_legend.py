@@ -24,18 +24,36 @@ POOL_STATE_LEGEND = (
     " | ? unknown"
 )
 
-MONITOR_LEGEND = (
+_TOKENS_LEGEND = (
+    "TOKENS: per-profile window | in/out and wr = input/output and cache write totals"
+    " | cache read = share of prompt tokens read from cache | hit = asks with cache reads / all asks"
+    " | uses = asks per fresh session | fresh-in = median fresh prompt tokens"
+)
+
+_MONITOR_LEGEND = (
     POOL_STATE_LEGEND,
     "TIME: the header time is the snapshot time (when the store was read), not the time quota was measured",
     "LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity"
     f" | ctx = context of the model's maximum input (! {LEAD_CONTEXT_MARK_PCT}% or more; "
-    "106k = window unknown; ? unknown) | running asks | model | title",
+    "106k = window unknown; ? unknown) | running asks | model | title"
+    " | cache r/w and out = latest measured turn tokens | start = first measured turn input + output",
+)
+
+_CONTEXT_LEGEND = (
     "CTX est: estimated context of a cc session at the end of its last ask (percent of the model's maximum input, with"
-    " its age); not a live measurement",
+    " its age); not a live measurement"
 )
 
 
-# The top-to-bottom order below the title (#430). Compact ends with LEADS.
+def monitor_legend(*, usage: bool) -> tuple[str, ...]:
+    tokens = (_TOKENS_LEGEND,) if usage else ()
+    return (*_MONITOR_LEGEND, *tokens, _CONTEXT_LEGEND)
+
+
+MONITOR_LEGEND = monitor_legend(usage=True)
+
+
+# The top-to-bottom order below the title (#430). Compact ends with TOKENS.
 # Detail section keys are monitor group IDs.
 FRAME_SECTIONS = {
     "alerts": "ALERTS",

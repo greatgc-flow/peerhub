@@ -52,19 +52,10 @@ while commands with allow rules can still write.
 In v0.24.1, cc `result.permission_denials` are surfaced as `denied_actions`;
 an empty reply with denials is reported as `denied_empty`.
 
-In 0.24.1, configured pools omitted from a complete, successfully parsed usage report render as `n/a not reported (plan X)` (X is the reported plan or `unknown`).
-
 ## Verify and troubleshoot
 
-```powershell
-peerhub observation refresh
-peerhub diag
-peerhub monitor
-```
-
-The vendor CLI owns authentication, account quotas, network access, and model
-availability. A live facts failure must be reviewed before changing packaged
-defaults or adapter behavior.
+See the [shared verification and troubleshooting reference](peer-cli-reference.md#verify-and-troubleshoot)
+for refresh commands, usage report rendering and vendor limitations.
 
 ## Headless cc peers: read/test allow rules
 
@@ -97,7 +88,6 @@ pytest node under the shipped allow list. Running `python -c` needs approval.
       "Bash(git ls-tree:*)",
       "Bash(gh pr diff:*)",
       "Bash(gh pr checks:*)",
-      "Bash(gh --version)",
       "PowerShell(python -m pytest:*)",
       "PowerShell(python -m pyright:*)",
       "PowerShell(git status:*)",
@@ -106,18 +96,17 @@ pytest node under the shipped allow list. Running `python -c` needs approval.
       "PowerShell(git show:*)",
       "PowerShell(gh issue view:*)",
       "PowerShell(gh pr view:*)",
-      "PowerShell(gh run view:*)",
-      "PowerShell(gh --version)"
+      "PowerShell(gh run view:*)"
     ]
   }
 }
 ```
 
 `gh` is unavailable in normal cc asks, which inherit the user's config outside
-the workspace. The probe set `GH_CONFIG_DIR` to an empty workspace directory
-and added the `Bash(gh --version)` and `PowerShell(gh --version)` rules to its
-clone. The real settings omit both rules. Applying the documented recipe to
-real settings requires owner approval.
+the workspace. To reproduce the version probe in a disposable clone, set
+`GH_CONFIG_DIR` to an empty workspace directory and add `Bash(gh --version)`
+and `PowerShell(gh --version)` to the clone's allow list.
+Applying the settings recipe to real settings requires owner approval.
 
 The `guide`, `explain` and `profile` rules, `git blame|rev-parse|merge-base|rev-list|ls-tree` and `gh pr diff|checks` are offline or read-only reads; add the same entries as `PowerShell(...)` for PowerShell.
 In reviewer prompts tell the cc reviewer "one plain command per call; no cd, &&, pipes": a compound command does not match an allow rule and is denied.

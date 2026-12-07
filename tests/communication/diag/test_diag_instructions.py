@@ -1,4 +1,5 @@
 import json
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -463,8 +464,9 @@ def test_ag_method_follows_evidence_for_installed_version(monkeypatch):
         HOME / ".gemini" / "GEMINI.md",
     }
     formatted = diag.format_instructions(diag.instruction_report(CWD, ROOT, HOME, (observed,)))
-    assert "observed 1970-01-01T00:01:40Z" in formatted
-    assert "candidates" not in formatted
+    assert "scanned 1970-01-01T00:01:40Z" in formatted
+    assert "fixture probe: sentinel echo on agy 1.5.25 (2026-12-07T15:20:00+09:00)" in formatted
+    assert "    candidates\n" in formatted
 
     fallback = diag.collect_ag(CWD, ROOT, HOME, "1.5.26", clock=lambda: 100)
     assert fallback.method == diag.AG_METHOD == "documented discovery"
@@ -481,9 +483,15 @@ def test_ag_method_follows_evidence_for_installed_version(monkeypatch):
     assert unavailable.confidence == "unknown"
 
 
+def test_ag_evidence_resolves_from_package_resources():
+    evidence_path = files("peerhub.extensions") / "instruction_probes" / "ag-1.5.25.json"
+    loaded = diag.load_ag_evidence("1.5.25")
+    assert loaded is not None
+    assert loaded.observed_at == json.loads(evidence_path.read_text(encoding="utf-8"))["observed_at"]
+
+
 def test_evidence_stores_no_global_file_text():
-    repo = Path(__file__).resolve().parents[3]
-    evidence_path = repo / "docs/adapters/evidence/instructions/ag-1.5.25.json"
+    evidence_path = files("peerhub.extensions") / "instruction_probes" / "ag-1.5.25.json"
     data = json.loads(evidence_path.read_text(encoding="utf-8"))
     assert data["method"] == diag.AG_OBSERVED_METHOD
     assert data["confidence"] == "unverified"

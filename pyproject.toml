@@ -55,7 +55,7 @@ include = ["peerhub*"]
 [tool.setuptools.package-data]
 "peerhub.config_data" = ["model-defaults.toml", "lessons.toml", "orchestrator-settings.toml"]
 "peerhub.core" = ["schemas/*.json"]
-"peerhub.extensions" = ["schemas/*.json"]
+"peerhub.extensions" = ["schemas/*.json", "instruction_probes/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
