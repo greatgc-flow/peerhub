@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -436,6 +436,9 @@ def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, sta
 
     monkeypatch.setattr(batch.subprocess, "Popen", popen)
     monkeypatch.setattr(batch.load_limits, "read_resources", ResourceSample)
+    workers = tmp_path / "workers"
+    workers.mkdir()
+    monkeypatch.setattr(batch, "tempfile", SimpleNamespace(TemporaryDirectory=lambda **_: nullcontext(workers)))
     manifest = tmp_path / "tasks.json"
     manifest.write_text(json.dumps({"tasks": [{"task_id": "task", "peer": "cx", "prompt": "review", "class": "review"}]}),
                         encoding="utf-8")
@@ -470,7 +473,6 @@ def test_batch_receipt_keeps_failure_recovery(tmp_path, monkeypatch, capsys, sta
 
 @pytest.mark.parametrize("mode", ["ask-missing", "batch-missing", "batch-invalid"])
 def test_receipt_output_on_preflight_error(tmp_path, monkeypatch, capsys, mode):
-    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("PEERHUB_DB", raising=False)
     if mode == "ask-missing":
         args = ["ask", "cx", "review"]
@@ -479,7 +481,9 @@ def test_receipt_output_on_preflight_error(tmp_path, monkeypatch, capsys, mode):
         manifest.write_text('{"tasks":[{"task_id":"task","peer":"cx","prompt":"review"}]}'
                             if mode == "batch-missing" else "{", encoding="utf-8")
         args = ["batch", "run", str(manifest), "--batch-id", "batch", "--max-parallel", "1"]
-    assert main([*args, "--receipt-only"]) == (1 if mode == "batch-invalid" else 5)
+    with monkeypatch.context() as patch:
+        patch.chdir(tmp_path)
+        assert main([*args, "--receipt-only"]) == (1 if mode == "batch-invalid" else 5)
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert captured.err and captured.out.isascii() and len(captured.out) <= 1024

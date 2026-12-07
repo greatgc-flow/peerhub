@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from uuid import uuid4
 
 import pytest
@@ -122,9 +122,28 @@ def test_worker_paths_disjoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert children == {}
 
 
+def test_basetemp_is_under_scratch_child(pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = _CHECKOUT.parent
+    monkeypatch.setenv(PEER_ENV, CX_SPEC.kind)
+    monkeypatch.setenv(_SCRATCH_ENV, str(parent))
+    factory = pytest.TempPathFactory.from_config(pytestconfig, _ispytest=True)
+    config = Mock(spec=pytest.Config, _tmp_path_factory=factory)
+    mkdir = Mock()
+    monkeypatch.setattr(os, "mkdir", mkdir)
+
+    test_fixtures.pytest_configure(config)
+
+    basetemp = factory.getbasetemp()
+    child = basetemp.parent
+    assert child.parent == parent.resolve()
+    assert mkdir.call_args_list == [call(child), call(basetemp)]
+
+
 @pytest.fixture
-def external_scratch_parent(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    parent = tmp_path_factory.mktemp("scratch-parent")
+def external_scratch_parent(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    parent = test_fixtures._make_scratch_child(tmp_path_factory.getbasetemp(), request, "scratch-parent")
     monkeypatch.setenv(PEER_ENV, CX_SPEC.kind)
     monkeypatch.setenv(_SCRATCH_ENV, str(parent))
     return parent
@@ -172,16 +191,21 @@ def test_cleanup_preserves_junction_target_and_removes_readonly_file(tmp_path: P
             junction.unlink()
 
 
-def test_fixture_uses_scratch_child(request: pytest.FixtureRequest, external_scratch_parent: Path) -> None:
-    parent = external_scratch_parent
-    existing = parent / "existing"
-    existing.mkdir()
+def test_fixture_uses_scratch_child(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    if os.environ.get(_SCRATCH_ENV):
+        parent, reason = test_fixtures._test_scratch_parent(os.environ)
+        assert parent is not None, reason
+        assert tmp_path_factory.getbasetemp().parent.parent == parent
+    else:
+        parent = request.getfixturevalue("external_scratch_parent")
+    existing = test_fixtures._make_scratch_child(parent, request, "existing")
     sentinel = existing / "sentinel"
     sentinel.write_bytes(b"existing child")
-    # Resolve the actual fixture after the synthetic grant has been set.
     tmp_path: Path = request.getfixturevalue("tmp_path")
     assert tmp_path.parent == parent
-    assert tmp_path != existing and set(parent.iterdir()) == {existing, tmp_path}
+    assert tmp_path != existing
     assert list(tmp_path.iterdir()) == []
     nonce = os.urandom(32)
     path = tmp_path / "nonce"

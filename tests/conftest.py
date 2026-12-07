@@ -120,9 +120,21 @@ def _make_fixture_temp_dir(request: pytest.FixtureRequest, name: str) -> Path:
     return factory.mktemp(name)
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "real_home: use the native provider's home during an opt-in local live test")
     config.addinivalue_line("markers", "native_tmp_path: use pytest's native temporary directory behavior")
+    parent, _ = _test_scratch_parent(os.environ)
+    if parent is None:
+        return
+
+    child = parent / f"peerhub-pytest-{uuid4().hex}"
+    os.mkdir(child)
+    config.add_cleanup(lambda: _remove_scratch_child(child))
+    basetemp = child / "basetemp"
+    os.mkdir(basetemp)
+    # Cache the inherited-ACL directory so pytest does not recreate it with mode 0o700.
+    config._tmp_path_factory._basetemp = basetemp  # pyright: ignore[reportPrivateUsage]
 
 
 def pytest_collection_modifyitems(session: pytest.Session, items: list[pytest.Item]) -> None:
