@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 import csv
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -90,18 +91,19 @@ def fake_provider(root: Path) -> None:
     sys.stdin.buffer.read(1)
 
 
-def wait_for(description: str, ready: Callable[[], bool]) -> None:
+def wait_for(description: str, ready: Callable[[], bool]) -> bool:
     deadline = time.monotonic() + TIMEOUT
-    while not ready():
+    while not (observed := ready()):
         if time.monotonic() >= deadline:
             raise TimeoutError(f"waiting for {description}")
         time.sleep(0.05)
+    return observed
 
 
 def exercise_restart(
     root: Path, run_id: str, start: Callable[[], None], stop: Callable[[], None],
     after_start: Callable[[], None],
-) -> Completion:
+) -> tuple[Completion, bool, int]:
     start()
     wait_for("fake provider start", lambda: (root / "provider-ready").is_file())
     old_worker = psutil.Process(int((root / "worker.pid").read_text(encoding="ascii")))
@@ -113,31 +115,46 @@ def exercise_restart(
     (root / "owner-exited").touch()
     start()
 
-    wait_for("restart settlement", lambda: (root / "worker-settled").is_file())
+    worker_restarted = wait_for("restart settlement", lambda: (root / "worker-settled").is_file())
     with store(root) as runs:
         result = runs.completion(SCOPE, run_id)
     if result != Completion("held", INVOCATION, None):
         raise RuntimeError(f"unexpected qualification outcome: {result}")
-    if (root / "provider-starts").read_bytes() != b"start\n":
+    starts = (root / "provider-starts").read_text(encoding="ascii").splitlines()
+    provider_starts = len(starts)
+    if starts != ["start"]:
         raise RuntimeError("expected exactly one fake provider start")
-    return result
+    return result, worker_restarted, provider_starts
 
 
-def exercise_windows(root: Path, start: Callable[[], None], stop: Callable[[], None]) -> tuple[str, Completion]:
+def exercise_windows(root: Path, start: Callable[[], None], stop: Callable[[], None]) -> dict[str, str | bool | int]:
     with subprocess.Popen(command("lead", root), stdin=subprocess.PIPE, cwd=CHECKOUT) as child:
         assert child.stdin is not None
         try:
             with closing(Job(int(getattr(child, "_handle")))) as job:
                 child.stdin.write(b"x")
                 child.stdin.flush()
-                wait_for("breakaway denial and committed submission", lambda: (root / "submitted").is_file())
+                # The lead publishes the submission only after observing breakaway denial.
+                breakaway_denied = wait_for(
+                    "breakaway denial and committed submission", lambda: (root / "submitted").is_file(),
+                )
                 run_id = (root / "submitted").read_text(encoding="ascii")
+                lead_job_terminated = False
 
                 def tear_down() -> None:
-                    if child.poll() is not None or not job.terminate() or child.wait(timeout=TIMEOUT) == 0:
+                    nonlocal lead_job_terminated
+                    lead_job_terminated = (
+                        child.poll() is None and job.terminate() and child.wait(timeout=TIMEOUT) != 0
+                    )
+                    if not lead_job_terminated:
                         raise RuntimeError("lead job teardown did not terminate the submitting process")
 
-                return run_id, exercise_restart(root, run_id, start, stop, tear_down)
+                completion, worker_restarted, provider_starts = exercise_restart(root, run_id, start, stop, tear_down)
+                return {
+                    "run_id": run_id, "breakaway_denied": breakaway_denied,
+                    "lead_job_terminated": lead_job_terminated, "worker_restarted": worker_restarted,
+                    "provider_starts": provider_starts, "outcome": completion.outcome,
+                }
         finally:
             if child.poll() is None:
                 child.kill()
@@ -148,8 +165,15 @@ def scheduler(*args: str) -> str:
     return subprocess.check_output(["schtasks.exe", *args], encoding="oem", errors="replace", timeout=TIMEOUT)
 
 
+@dataclass
+class ScheduledWorker:
+    start: Callable[[], None]
+    stop: Callable[[], None]
+    task_removed: bool = False
+
+
 @contextmanager
-def scheduled_worker(root: Path) -> Iterator[tuple[Callable[[], None], Callable[[], None]]]:
+def scheduled_worker(root: Path) -> Iterator[ScheduledWorker]:
     account = subprocess.check_output(["whoami.exe", "/user", "/fo", "csv", "/nh"], text=True, timeout=TIMEOUT)
     sid = next(csv.reader(account.splitlines()))[1]
     name = f"PeerHub-Qualification-{uuid4().hex}"
@@ -179,13 +203,26 @@ def scheduled_worker(root: Path) -> Iterator[tuple[Callable[[], None], Callable[
     def stop() -> None:
         scheduler("/End", "/TN", name)
 
+    worker = ScheduledWorker(start, stop)
     try:
-        yield start, stop
+        yield worker
     finally:
         try:
             subprocess.run(["schtasks.exe", "/End", "/TN", name], capture_output=True, timeout=TIMEOUT)
         finally:
             scheduler("/Delete", "/TN", name, "/F")
+            try:
+                scheduler("/Query", "/TN", name)
+            except subprocess.CalledProcessError as exc:
+                worker.task_removed = exc.returncode != 0
+            if not worker.task_removed:
+                raise RuntimeError(f"qualification task still exists after deletion: {name}")
+
+
+def qualify(root: Path) -> dict[str, str | bool | int]:
+    with scheduled_worker(root) as worker:
+        receipt = exercise_windows(root, worker.start, worker.stop)
+    return {**receipt, "task_removed": worker.task_removed}
 
 
 if __name__ == "__main__":
@@ -196,11 +233,5 @@ if __name__ == "__main__":
         raise SystemExit("Run python -m tools.qualify_run_worker on the Windows host.")
     else:
         with TemporaryDirectory(prefix="peerhub-qualification-") as temp:
-            root = Path(temp)
-            with scheduled_worker(root) as (start_task, stop_task):
-                qualified_id, completion = exercise_windows(root, start_task, stop_task)
-        print(json.dumps({
-            "run_id": qualified_id, "breakaway_denied": True, "lead_job_terminated": True,
-            "worker_restarted": True, "provider_starts": 1, "outcome": completion.outcome,
-            "task_removed": True,
-        }))
+            receipt = qualify(Path(temp))
+        print(json.dumps(receipt))
