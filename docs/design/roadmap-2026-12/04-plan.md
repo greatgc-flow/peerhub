@@ -127,6 +127,8 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 
 ## Decision log · round 23
 
+**Phase D completion (2026-12-07).** All funded Phase D packages (D1–D11, with D5→D8 closing #705) and `#726` (#736) merged on 2026-12-07 and shipped in v0.32.0 (PR #735); ledger rows 110–115 are recorded. See `NOW.md` for remaining open items (`#676`: `#722`, `#723`, `#686` 3P cells).
+
 This is the r13 update on 7 December 2026 after PR #721 (#686 / D9b), PR #724 (#722 `cc` cells), the round 8–12 reviews (cx.astra: 83, 87, 86, 87, 89/100), the owner-directed scope cut and the passing of the `m = 3.5` cutoff.
 
 - **D9b closed out (2 G starts incurred).** On agy 1.5.25 (`ag.standard`): 2026-12-06 rows in `ag-writable.json` and `ag-plan.json` were observed on peerhub 0.30.7, and the 2026-12-07 `scratch` and `gh_executable` reruns (PR #721) were on peerhub 0.31.0; `ag-writable` passed 7/7 (`scratch` via `python -m pytest test_probe_scratch.py`, `gh_executable` rc 0 with workspace `GH_CONFIG_DIR`) and `ag-plan` passed 6/7 (`scratch` `child_failed` errno 2, expected for read-only; `gh` rc 0). Every passing row names `ag.standard` (`gemini-4-hydrogen-low`). The 3P cells remain parked under E4 waiting for `3P-7D` (reset 10 Dec 09:23 KST), with grant-specific B01a restart and acceptance criteria in [the parked register](appendix-conditional.md).

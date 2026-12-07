@@ -8,6 +8,8 @@ One characterization package consumes four in-flight captures. Their inline char
 
 **Phase D revision · 7 December 2026 (r13).** At v0.31.0 (`93cc9113`), each document has a Phase D section, revised after PR #721 (#686 / D9b), PR #724 (#722 `cc` cells), rounds 8–12 reviews and the r11 owner-directed scope cut. They cover the [intake of 47 open items](01-requirements.md#phase-d-intake--7-december-2026), [scoring](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages), the [schedule and cost](05-execution-plan.md#phase-d-execution-plan) and [round 23 decisions](04-plan.md#decision-log--round-23).
 
+**Phase D status (2026-12-07): complete.** All funded Phase D packages merged on 2026-12-07 and shipped in v0.32.0 (PR #735): D1 (#727), D2 (#732), D3 (#729), D4 (#728), D5→D8 (#730, #705 closed), D7 (workspace-env #46), D9a (#733), D10 (#734), D11 (#731), and #726 (#736); ledger rows 110–115 recorded.
+
 ## Reading order
 
 1. [Requirements](01-requirements.md) assigns each existing contract ID to one capability and pairs it with a concrete test or an explicit evidence gap.

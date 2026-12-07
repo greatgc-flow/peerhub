@@ -405,6 +405,8 @@ Merge drafts in the listed order after checks on their actual heads. A changed u
 
 ## Phase D execution plan
 
+**Completion status (2026-12-07).** Phase D is complete and shipped in v0.32.0 (PR #735): D1 (#727), D2 (#732), D3 (#729), D4 (#728), D5→D8 (#730, #705 closed), D7 (workspace-env #46), D9a (#733), D10 (#734), D11 (#731), and #726 (#736); ledger rows 110–115 recorded. The schedule, cost and score tables below are the pre-kickoff r13 baseline.
+
 This plan schedules the [Phase D packages](03-design.md#phase-d-packages). The Phase C operating agreement and [stop rules](#admission-stop-rules-and-lead-handoff) still apply, with these later owner rules:
 
 - **Row 96.** Reviews are CI only, except one independent review each for D1 and D10.
@@ -548,6 +550,6 @@ This set had no plan-scoring rubric before Phase D. Each criterion scores 0–5 
 | Risk coverage | Failing-first tests for every build, a review for every release path, and no unpinned safety assumption | Three gaps: the 1.5 GB process peak is assumed; the D7 envsync order is procedural; D11 fixture JSONs are regenerated once (now guarded by pinned additions, byte-identical unrelated rows and a negative `POOLS` test). | 2 |
 | Review load | At most one independent review per release, safety or data-loss package | D1 and D10, one independent review each (2 reviews, matching Row 96) | 5 |
 | Quota fit | Booked ≤ 50% of headroom on measured debits | X ~16% and G-7D 14%, both measured; G-5H refills within the run; 0 `cc` starts funded (contingent `cc.deepthink` fallback is unmeasured). | 5 |
-| Kickoff feasibility | All gates met | Three Band A gaps: Band A needs a second ≥ 12 GB reading ≥ 10 min after 13:42 (13.8 GB), the New World pact "done" notice has not yet arrived, and #719 is not yet merged (Band B has two ≥ 8 GB readings and allows 1 peer under the pact, leaving #719 + pact notice tracked). | 2 (Band A) / 3 (Band B) |
+| Kickoff feasibility | All gates met | Three Band A gaps at r13 (resolved: #719 merged and Phase D completed 2026-12-07): Band A needed a second ≥ 12 GB reading ≥ 10 min after 13:42 (13.8 GB), the New World pact "done" notice had not yet arrived, and #719 was not yet merged. | 2 (Band A) / 3 (Band B) |
 | Owner gates | No open gate touches planned work | D9b (#686 G) closed out in PR #721; PR #724 closed #722 `cc` cells; 3P parked E4; ex-D13 moved to `#722` and ex-D12 moved to `#723`. | 5 |
 | **Total** | | | **23 / 30 (77, provisional) Band A · 23 / 30 (77) Band B** |

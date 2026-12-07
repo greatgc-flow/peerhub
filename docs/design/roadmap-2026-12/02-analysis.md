@@ -327,19 +327,19 @@ This section scores every item in the [Phase D intake](01-requirements.md#phase-
 
 | Rank | Package · items | V | R | C (Ce/Cf) | Effort h, o/m/p | E | Score | Decision |
 |---:|---|---:|---:|---|---|---:|---:|---|
-| 1 | D10 · #620 item 5 | 1 | 3 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 32.0 | fund from M1 |
-| 1 | D10 · #629 item 3 | 2 | 2 | 1.0 (1.0/1.0) | 0.5 / 0.75 / 1.5 | 0.125 | 32.0 | fund from M1 |
-| 3 | D0 · 22 close-candidates | 2 | 1 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 24.0 | fund (lead) |
-| 4 | D2 · #694 | 2 | 2 | 1.0 (1.0/1.0) | 1 / 1.5 / 3 | 0.19 | 21.3 | fund |
-| 5 | D1 · #716, #695 | 3 | 4 | 1.0 (1.0/1.0) | 2 / 3 / 6 | 0.375 | 18.7 | fund, one review |
-| 6 | D10 · #620 item 1 | 1 | 2 | 0.7 (0.7/1.0) | 1 / 1.25 / 2.5 | 0.156 | 13.4 | fund from M1, one review for D10 |
+| 1 | D10 · #620 item 5 | 1 | 3 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 32.0 | closed out (PR #734) |
+| 1 | D10 · #629 item 3 | 2 | 2 | 1.0 (1.0/1.0) | 0.5 / 0.75 / 1.5 | 0.125 | 32.0 | closed out (PR #734) |
+| 3 | D0 · 22 close-candidates | 2 | 1 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 24.0 | closed out (lead) |
+| 4 | D2 · #694 | 2 | 2 | 1.0 (1.0/1.0) | 1 / 1.5 / 3 | 0.19 | 21.3 | closed out (PR #732) |
+| 5 | D1 · #716, #695 | 3 | 4 | 1.0 (1.0/1.0) | 2 / 3 / 6 | 0.375 | 18.7 | closed out (PR #727) |
+| 6 | D10 · #620 item 1 | 1 | 2 | 0.7 (0.7/1.0) | 1 / 1.25 / 2.5 | 0.156 | 13.4 | closed out (PR #734) |
 | 6 | D9b · #686 | 4 | 2 | 0.7 (0.7/0.7) | 1.5 / 2.5 / 5 | 0.31 | 13.4 | closed out (PR #721, 2 G starts; 3P parked E4) |
-| 8 | D7 · WE-#42 | 3 | 2 | 0.7 (0.7/1.0) | 1.5 / 2.25 / 4.5 | 0.28 | 12.4 | fund |
-| 9 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | fund |
-| 9 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
-| 9 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
-| 12 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | fund (owner request) |
-| 13 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
+| 8 | D7 · WE-#42 | 3 | 2 | 0.7 (0.7/1.0) | 1.5 / 2.25 / 4.5 | 0.28 | 12.4 | closed out (workspace-env PR #46) |
+| 9 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | closed out (PR #728) |
+| 9 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | closed out (#705 closed, PR #730) |
+| 9 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | closed out (PR #729) |
+| 12 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | closed out (PR #731) |
+| 13 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | closed out (PR #733) |
 | — | #620 item 4 resume dispatch | 1 | 2 | 0.5 (0.7/0.5) | 2 / 3 / 6 | 0.375 | 4.0 | park E6, B14b (no duplicate dispatch recorded) |
 | — | WE-#31 second-workspace entries | 2 | 1 | 0.5 (0.5/0.7) | 0.5 / 4 / 8 | 0.5 | 3.0 | park E5: the other workspace decides |
 | — | #504 ag refusal | 1 | 2 | 0.5 | 2 / 4 / 8 | 0.5 | 3.0 | park E4: sample missing |
@@ -365,15 +365,15 @@ D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 dec
 
 **Held-item analysis (row 109).**
 
-- **#605.** The installed agy is 1.5.25 (profile re-verification in 0.31.0); the issue was written against 1.5.23.
+- **#605.** Done (2026-12-07, PR #733; v0.32.0). The installed agy is 1.5.25 (profile re-verification in 0.31.0); the issue was written against 1.5.23.
   - **Method 1:** sentinel echo on the outer/repo/sub layout in workspace scratch (AGENTS.md, GEMINI.md), plus a quote of one existing distinctive line from `~/.gemini/GEMINI.md`, recorded as a match boolean. This takes two G starts and writes nothing outside the workspace; see [D9a](03-design.md#d9a-ag-loaded-paths-605-from-m1).
   - **Method 2:** `--log-file`. **Method 3:** stream-json path fields. Methods 2 and 3 share one G start.
   - **What counts as proof.** A loaded-path field in the log or the stream is exact evidence. A sentinel echo or a global-line match seen in two of two runs is observed evidence. Anything else is unobservable.
   - **Scope.** The 3P cells are excluded (3P-7D is at 0%). The three starts are separate from #686's two.
-- **#620 item 1.** Nothing deletes `rel/ci-<sha>`, and zero such refs exist today, so the cost is latent and grows by one ref per dispatched release.
+- **#620 item 1.** Done (2026-12-07, PR #734; v0.32.0). Previously nothing deleted `rel/ci-<sha>`, and zero such refs existed on 7 Dec, so the cost was latent.
 - **#620 item 4.** A visibility window between dispatch and the run list can start a second run. A run-list check cannot close that window, because the first run is not visible yet; a durable dispatch marker is the fix (Cf 0.5). With R = 2 (harmless waste) it scores 4.0, but no duplicate dispatch has been recorded, so it is parked under E6 with B14b's trigger.
-- **#620 item 5.** A one-function test in the file D1 edits, so it follows D1.
-- **#629 item 3.** This is a registry-only change. Nit 2 is closed by `test_reuse_second_suite`. Nit 3 is checked: `verify_required_cases` is live (`tools/ci_platform.py:748`, called at `:785`, `:835` and `:1095`), so nothing is removed.
+- **#620 item 5.** Done (2026-12-07, PR #734; v0.32.0). A one-function test in the file D1 edits, so it follows D1.
+- **#629 item 3.** Done (2026-12-07, PR #734; v0.32.0). This is a registry-only change. Nit 2 is closed by `test_reuse_second_suite`. Nit 3 is checked: `verify_required_cases` is live (`tools/ci_platform.py:748`, called at `:785`, `:835` and `:1095`), so nothing is removed.
 - **#629 at this baseline.** Line 307 of this analysis described the routes at `a2641ecd` and is now annotated as superseded.
 
 ### #720 data sources
