@@ -1,0 +1,1 @@
+- `python -m tools.ci_local pre-pr` also runs the changelog fragment check and the library freeze-doc check, which previously failed only in CI (#751).
