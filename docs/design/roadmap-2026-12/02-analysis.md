@@ -365,9 +365,9 @@ D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 dec
 **Held-item analysis (row 109).**
 
 - **#605.** The installed agy is 1.5.25 (profile re-verification in 0.31.0); the issue was written against 1.5.23.
-  - **Method 1:** sentinel echo on the outer/repo/sub layout, with unique tokens in AGENTS.md, GEMINI.md and `~/.gemini/GEMINI.md`. Two G starts. The global sentinel is written and restored only by the [D9a sentinel guard](03-design.md#d9a-ag-loaded-paths-605-from-m1), and no other ag ask runs until the restore.
+  - **Method 1:** sentinel echo on the outer/repo/sub layout in workspace scratch (AGENTS.md, GEMINI.md), plus a quote of one existing distinctive line from `~/.gemini/GEMINI.md`, recorded as a match boolean. This takes two G starts and writes nothing outside the workspace; see [D9a](03-design.md#d9a-ag-loaded-paths-605-from-m1).
   - **Method 2:** `--log-file`. **Method 3:** stream-json path fields. Methods 2 and 3 share one G start.
-  - **What counts as proof.** A loaded-path field in the log or the stream is exact evidence. A sentinel echo seen in two of two runs is observed evidence. Anything else is unobservable.
+  - **What counts as proof.** A loaded-path field in the log or the stream is exact evidence. A sentinel echo or a global-line match seen in two of two runs is observed evidence. Anything else is unobservable.
   - **Scope.** The 3P cells are excluded (3P-7D is at 0%). The three starts are separate from #686's two.
 - **#620 item 1.** Nothing deletes `rel/ci-<sha>`, and zero such refs exist today, so the cost is latent and grows by one ref per dispatched release.
 - **#620 item 4.** A visibility window between dispatch and the run list can start a second run. A run-list check cannot close that window, because the first run is not visible yet; a durable dispatch marker is the fix (Cf 0.5). With R = 2 (harmless waste) it scores 4.0, but no duplicate dispatch has been recorded, so it is parked under E6 with B14b's trigger.

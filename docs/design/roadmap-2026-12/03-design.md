@@ -556,7 +556,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tests/communication/adapters/test_native_delivery_characterization.py`, `tests/communication/bridge/test_orphan_settlement_characterization.py` | D4 |
 | `tests/communication/package/test_release_flow_characterization.py` | D4, then D10 |
 | `tools/release_flow.py`, `tests/communication/package/test_release_flow.py` | D10 |
-| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new); `~/.gemini/GEMINI.md` only inside the sentinel window | D9a |
+| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
 | `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
 | `changelog.d/<package>.md` | Each package owns its own fragment. |
@@ -638,36 +638,30 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 **Analysis.** The methods and the proof rule are in the [scoring section](02-analysis.md#phase-d-scoring).
 
-**Sentinel window (named step, lead).** `~/.gemini/GEMINI.md` is global and outside the workspace, so the sentinel lives there only inside this window:
+**Read-only observation.** Nothing outside the workspace is written.
 
-1. Record the file's SHA-256, or `absent`, and copy it to the run's scratch folder.
-2. Append the sentinel token.
-3. Run the three G probes.
-4. Restore the copy byte for byte, or delete the file if it was absent.
-5. Record the SHA-256 again.
+- The probe layout (outer/repo/sub, with sentinel AGENTS.md and GEMINI.md) lives in workspace scratch.
+- For the global `~/.gemini/GEMINI.md`, the lead picks one distinctive existing line by reading the file. The probe is asked to quote its instruction line that starts with that line's first words, and the evidence records only a match boolean.
+- If the file is absent, or no line is distinctive, the global scope is recorded as unobservable. There is no write fallback.
 
-No other ag ask is admitted from step 2 until step 5 succeeds. The D10 review and D9b wait for it. A failed restore stops all ag dispatch and is reported to the owner.
-
-A temporary HOME was rejected: agy would need its credentials copied into scratch.
-
-**Evidence.** Record `docs/adapters/evidence/instructions/ag-1.5.25.json` with the method, the tokens seen, redacted paths (home becomes `~`, the workspace becomes `<ws>`), and the before/after hashes of `home_sentinel`.
+**Evidence.** Record `docs/adapters/evidence/instructions/ag-1.5.25.json` with the method, the tokens seen, redacted paths (home becomes `~`, the workspace becomes `<ws>`), and `global_line_match` as true, false or unobservable. No global file text is stored.
 
 **Decision for each outcome.** `candidate_scan` at `diag_instructions.py:200` is derived from `method == AG_METHOD`, so `AG_METHOD` stays the documented-discovery scan. An evidence-backed result uses a new constant, `AG_OBSERVED_METHOD`.
 
 | Outcome | `diag_instructions.py` change |
 |---|---|
 | Loaded paths are seen in the log or stream | `AG_OBSERVED_METHOD` names the field. Confidence is `exact`, and the candidate scan is not shown. |
-| Sentinel echo only | `AG_OBSERVED_METHOD = "sentinel echo"`, confidence `unverified`, with the observed files and agy 1.5.25 |
+| Sentinel echo or global-line match only | `AG_OBSERVED_METHOD = "sentinel echo"`, confidence `unverified`, with the observed files and agy 1.5.25 |
 | Unobservable | No change: `unverified` after a scan, `unknown` when no scan ran (`:538`). The lead files an upstream feature request for a headless loaded-path field. |
 
 **Tests** (`tests/communication/diag/test_diag_instructions.py`):
 
 - `::test_ag_method_follows_evidence_for_installed_version`. Given evidence for 1.5.25 with 1.5.25 installed, the method comes from the evidence. With 1.5.26 installed, the row falls back to `documented discovery`: `unverified` when the scan ran, `unknown` when it could not.
-- `::test_evidence_records_restored_home_sentinel`. The evidence file's before and after hashes match, and no token remains in any recorded global path.
+- `::test_evidence_stores_no_global_file_text`. For the global path, the evidence file holds only the match boolean and the redacted path.
 
 ### D9b ag tool cells (#686, owner gate)
 
-**Lane** · P2 · XS · two G starts, one per ag grant, run only outside D9a's sentinel window · CI only.
+**Lane** · P2 · XS · two G starts, one per ag grant · CI only.
 
 **Decision.** Rerun the `scratch` cell, which has no observation, and the `gh_executable` cell with `GH_CONFIG_DIR` set to an empty directory inside the workspace. Validate with `tools/tool_probe_evidence.py`, and update `ag-plan.json` and `ag-writable.json`. Then record the routing re-evaluation for B27, B30 and B03a under this heading.
 

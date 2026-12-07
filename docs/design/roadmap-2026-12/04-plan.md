@@ -25,11 +25,11 @@ Use the [forward/backward pass and resource-constrained schedule](05-execution-p
 
 ## Decision log · round 22
 
-This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109, and as r3 after round 2 (84/100). It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
+This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109, as r3 after round 2 (84/100), and as r4 after round 3 (92/100). It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
 
 - **Funding.** D0–D5, D7, D8, D9a and D10 are funded: 22.5 likely service hours, 2.8 lane-days (PERT 3.1).
-  - Critical path with an on-time kickoff (by 13:45 Monday): M1 → D9a, finishing Tue 12:45 for a 13:00 start.
-  - Critical path with a slipped kickoff, which is expected: D1W → D4 → D10, finishing kickoff + 7 h (Tue 16:00 for a Tuesday 09:00 start).
+  - Critical path with an on-time kickoff (by 14:30 Monday): M1 → D9a, finishing Tue 12:45.
+  - Critical path with a slipped kickoff, which is expected: D4 → D10, finishing kickoff + 6.25 h (Tue 15:15 for a Tuesday 09:00 start).
   - Band B serialized finish: Wed 15:30.
 - **Dispositions.** 11 included, 3 owner-gated, 22 close-candidates and 10 parked.
   - Holds are schedule constraints only (row 109): #605 is D9a, and #620 items 1 and 5 plus #629 item 3 are D10. All of these execute from M1.
@@ -79,3 +79,13 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 | 8 Plan score | Gaps re-applied: 23/30 (77). |
 | Exclusion | The `verify_required_cases` removal was dropped from D10. |
 | Trivial | X3 now runs D2 before D7. |
+
+**r4 changes** (round 3 required fixes):
+
+| Fix | Change |
+|---|---|
+| 1 D9a write | The sentinel write and the backup/restore are dropped. The probe quotes an existing distinctive line of `~/.gemini/GEMINI.md`, and the evidence keeps only a match boolean, so nothing outside the workspace is written. The test now pins that no global file text is stored. |
+| 2 G rates | G is booked at the store-measured upper bounds: 5.7 pp of G-5H and 1.4 pp of G-7D per ask (0.53 pp of G-7D on average). The admission check uses 5.7 pp. |
+| 3 Leveling | D4 moves to X3 at hour 0. The switch is now at 14:30 Monday. The on-time finish is fixed at Tue 12:45, and the slipped finish is K + 6.25 h. The one-for-one statement is corrected, and D9b sits on G, then X2, everywhere. |
+| 4 Plan score | Rescored to 25/30 (83): critical path 5, quota 5, risk 3. Kickoff (3) and owner gate (4) need events, not edits. |
+| Trivial | The README says r4. The on-time D10 optimistic value respects M1 (6.0 h). Three cc.fable rounds are booked as incurred. |
