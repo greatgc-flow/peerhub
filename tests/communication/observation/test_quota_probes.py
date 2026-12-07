@@ -592,7 +592,8 @@ def test_codex_step_legend_lists_only_the_integer_window(monkeypatch):
     monitor = render_grouped_frame(frame(*rows), view="plain", width=120, expand=True)
     for text in (plan, monitor):
         assert "X-5H" in text and "87.5%" in text and "60%" in text
-        assert [line for line in text.splitlines() if line.startswith("LEFT step")] == ["LEFT step 1%: X-7D"]
+    assert [line for line in plan.splitlines() if line.startswith("LEFT step")] == ["LEFT step 1%: X-7D"]
+    assert "LEFT step" not in monitor
 
 
 def test_poll_codex_usage_absent_plan_is_sanitised_and_defaults_to_unknown(monkeypatch):
