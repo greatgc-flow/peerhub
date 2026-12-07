@@ -81,6 +81,9 @@ def test_ag_writable_command_grant():
         "python -m pytest --version", "python -m pyright peerhub", "rg -n name peerhub",
         "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
         "git log -5 --oneline", "git show HEAD:file", "git ls-files",
+        # #746: quoted search patterns with alternation, groups and escapes
+        'rg -n "pre-pr|pre_pr|ci_local" CONTRIBUTING.md tools/ tests/', r'rg -n "def ask\(" peerhub/ask.py',
+        'grep -n "a; b & c <d>" file', 'python -m pytest "tests/x.py::test_a[b-c]" -q',
     )
     for argv in (ag.argv(None, None, "edit", writable=True), ag.stream_argv(None, None, writable=True)):
         assert argv[argv.index("--mode") + 1] == "accept-edits"
@@ -99,7 +102,10 @@ def test_ag_writable_command_grant():
                            " %COMSPEC%", " ^echo", " !VAR!"):
                 assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
         for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
-                        "git diff \"--output=out\"", "gh pr view", "curl --version"):
+                        "git diff \"--output=out\"", "gh pr view", "curl --version",
+                        # quoted strings that still expand, unbalanced quotes, PowerShell single-quote escapes
+                        'rg "$(whoami)" f', 'rg "%COMSPEC%" f', 'rg "!V!" f', 'rg "a`" f', 'rg "a|b',
+                        'rg "a" "|" b"', "rg '\"'|calc'\"'", "rg 'a|b' f", 'rg "a"|calc'):
             assert all(not pattern.fullmatch(command) for pattern in patterns)
 
 
