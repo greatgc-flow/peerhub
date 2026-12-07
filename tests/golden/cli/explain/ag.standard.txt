@@ -1,6 +1,6 @@
 Profile: ag.standard (gemini-4-hydrogen-low / provider default)
 use_for:       short read-only reviews, votes and lookups  [packaged]
-avoid_for:     tasks requiring shell commands or writes in plan mode  [packaged]
+avoid_for:     operations outside the qualified grant or writes in plan mode  [packaged]
 traits:        Hydrogen Low PONG <DATE>; pool mapping unverified  [packaged]
 evidence:      docs/model-profiles/README.md; docs/model-profiles/live-check-<DATE>.md; docs/model-profiles/live-check-<DATE>.md; ag-recipe; docs/benchmarks/effort-review-<DATE>/README.md  [packaged]
 card_checked:  <DATE>  [packaged]
