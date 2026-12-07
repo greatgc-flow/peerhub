@@ -1,1 +1,0 @@
-- Add per-GPU utilization and VRAM readings to the monitor `SYSTEM` group via `nvidia-smi` (trusted path, `CREATE_NO_WINDOW`, 2s timeout, `[N/A]` WDDM handling, and 5s/30s watch caching).

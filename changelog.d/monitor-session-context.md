@@ -1,2 +1,0 @@
-- Share numeric session context between monitor detail and JSON. Prioritize active sessions, page retained sessions within the selected store, and show the source of reported and catalog window limits.
-- Show last-call input from registered Codex lead and peer rollouts and preserve unknown context when the session evidence is incomplete.

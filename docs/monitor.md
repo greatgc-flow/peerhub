@@ -441,6 +441,24 @@ Clock and countdown redraws leave PACE and the forecast anchored to the
 measurement. Finite watches use the normal screen. Bounded normal-screen frames reserve `LIVE_ROW_MARGIN` rows.
 A terminal without VT (or `TERM=dumb`) appends each frame. A pipe receives one completed frame per cycle.
 
+## Focus and input
+
+The continuous watch on a terminal (`peerhub monitor`, no `--json`, no `--cycles`) reads the keyboard between ticks. Pipes,
+finite watch, snapshots and dumb terminals read nothing. Every action is read-only.
+
+| Key | Action |
+|---|---|
+| Tab, Shift-Tab | next or previous target: ATTN, DB, POOLS help, Tokens, Guide, groups, rows and the Result locator |
+| Up, Down, Page Up, Page Down | move one row or one page |
+| Enter, Space | open the selected detail; Guide shows the Guide link and Result shows `peerhub monitor open ID` for the last run ID you opened |
+| Esc | close the detail; focus returns to the same row |
+| Ctrl-C | exit and restore the terminal |
+
+The focused row is reversed. Keys repaint at once from the last frame without reading the store, and refresh deadlines
+still run under repeated keys. Focus follows the row across ticks and resizes. Set `PEERHUB_MONITOR_MOUSE=1` to map a
+left click to Enter on the row or link under it; mouse reporting is off by default, so terminal text selection and OSC 8
+links keep working, and it is restored on exit.
+
 ## The Guide link
 
 In the rich view on a terminal with OSC 8 enabled, `Guide` stays at the right end of line 2 during watch and in
@@ -457,6 +475,7 @@ visible text when links are unavailable, and commands remain copyable text.
 | Variable | Effect |
 |---|---|
 | `PEERHUB_MONITOR_VIEW` | `auto`, `rich` or `plain`: the default of `--view` (an explicit `--view` wins). `plain` is the fix for a terminal that draws the glyphs two cells wide. |
+| `PEERHUB_MONITOR_MOUSE` | `1` turns on mouse clicks in the watch (see Focus and input). Off by default. |
 | `PEERHUB_NO_LINKS` | `1` (any value except empty, `0`, `false`, `no`, `off`) disables OSC 8 and uses the plain Guide trailer when it fits. `NO_COLOR` also disables OSC 8 links. |
 | `PEERHUB_GUIDE_URL` | Tests and mirrors can point the Guide to an HTTPS URL. The plain trailer also accepts HTTP. An override with controls or spaces is ignored. |
 | `NO_COLOR` | no colour; the rich layout and its glyphs stay. |

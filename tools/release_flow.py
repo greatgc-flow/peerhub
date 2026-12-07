@@ -32,7 +32,9 @@ from tools.ci_platform import version_changed
 from tools import release_ci, release_classify, release_receipt
 from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
 from tools.release_ci import BRANCH, DISPATCH, REPORT_PATTERN, REQUIRED_JOBS, WORKFLOW, candidate_runs_endpoint, is_candidate_run
-from tools.release_evidence import RELEASE_POLICY_REL, VERSION_FILE, candidate_ci_errors, parse_source_version, source_version
+from tools.release_evidence import (
+    RELEASE_POLICY_REL, VERSION_FILE, candidate_ci_errors, parse_source_version, source_version, verify_g3_capture,
+)
 from tools.release_notes import release_notes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -281,6 +283,8 @@ class ReleaseFlow:
         self.sleep = sleep
         self.clock = clock
         self.host_python: Path | None = None
+        self.g3_capture: Path | None = None
+        self.g3_allowed_signers: Path | None = None
         self.repo: str
         self.head: str
 
@@ -1310,6 +1314,7 @@ class ReleaseFlow:
         for attempt in range(positive_id(run["run_attempt"], "CI attempt"), 0, -1):
             pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
             seen: set[str] = set()
+            resolved: dict[str, int] = {}
             for page in pages:
                 for job in page["jobs"]:
                     name = job["name"]
@@ -1321,11 +1326,13 @@ class ReleaseFlow:
                     recorded = positive_id(job.get("run_attempt", attempt), "CI job attempt")
                     if recorded > attempt or job["status"] != "completed":
                         raise FlowError(f"invalid result for CI job {name!r} in run {run_id} attempt {attempt}")
-                    if recorded < attempt or job["conclusion"] == "skipped":
+                    if job["conclusion"] == "skipped":
                         continue
                     if job["conclusion"] != "success":
                         raise FlowError(f"CI job {name!r} did not succeed in run {run_id} attempt {attempt}")
-                    latest[name] = attempt
+                    # Actions may list a retained job under the later attempt.
+                    resolved[name] = recorded
+            latest.update(resolved)
             if latest.keys() == required:
                 return latest
         raise FlowError(f"CI run {run_id} is missing effective jobs: {', '.join(sorted(required - latest.keys()))}")
@@ -1828,7 +1835,20 @@ class ReleaseFlow:
         except (FlowError, OSError, subprocess.SubprocessError) as exc:
             print(f"Warning: could not retire {ref}: {exc}", file=sys.stderr)
 
+    def check_g3_capture(self, state: State, attempt: int) -> int | None:
+        if self.g3_capture is None:
+            return None
+        if self.g3_allowed_signers is None:
+            raise FlowError("G3 capture requires an operator-pinned PEERHUB_G3_ALLOWED_SIGNERS file")
+        return verify_g3_capture(
+            self.g3_capture, allowed_signers=self.g3_allowed_signers, repository=self.repo, commit=self.head,
+            run_id=state.ci_run_id, attempt=attempt, release_policy=self.root / RELEASE_POLICY_REL,
+            now=datetime.now(timezone.utc),
+        )
+
     def publish(self, state: State, *, authorized: bool) -> None:
+        attempt = state.initial_ci_attempt + int(state.retry_requested)
+        self.check_g3_capture(state, attempt)
         self.check_publish_ancestry()
         release_id = positive_id(state.release_id, "recorded release")
         draft = self.release_by_id(release_id)
@@ -1885,6 +1905,7 @@ class ReleaseFlow:
             print(f"Hosted dry run {state.dry_run_id} passed. To publish:\n"
                   f"python -m tools.release_flow run --version {self.version} --publish")
             return
+        self.check_g3_capture(state, attempt)
         try:
             self.checked(self.api_request(f"repos/{self.repo}/releases/{release_id}", "--method", "PATCH",
                                           "-F", "draft=false", "--include"))
@@ -1915,6 +1936,10 @@ class ReleaseFlow:
             if draft.get("target_commitish") != self.head:
                 raise StaleRelease(f"release ID {release_id} targets {draft.get('target_commitish')}; expected {self.head}")
             if draft.get("draft") is False:
+                if self.g3_capture is not None:
+                    if state is None:
+                        raise FlowError("G3 capture requires the recorded candidate run and attempt")
+                    self.check_g3_capture(state, state.initial_ci_attempt + int(state.retry_requested))
                 release_ci.verify_remote_tag(self.root, self.tag, self.head)
                 assets = [asset for asset in draft["assets"] if asset["name"] == release_receipt.RECEIPT_NAME]
                 if len(assets) != 1 or (state and assets[0]["id"] != state.staged_asset_id):
@@ -1933,6 +1958,9 @@ class ReleaseFlow:
         elif explicit_ci is not None and explicit_ci != state.ci_run_id:
             raise FlowError("requested CI run differs from the recorded candidate")
         attempt = self.wait_for_ci(state)
+        g3_result = self.check_g3_capture(state, attempt)
+        if g3_result is not None:
+            print(f"Authenticated G3 observation (live gate exit {g3_result}).", flush=True)
         self.prepare_draft(state, draft, attempt)
         self.publish(state, authorized=authorized)
 
@@ -1957,6 +1985,11 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | No
     publish.add_argument("--publish", action="store_true", help="publish after the hosted dry run passes")
     for release_command in (command, publish):
         release_command.add_argument("--host-python", type=Path, help="interpreter in the host PeerHub venv")
+        release_command.add_argument(
+            "--g3-capture", type=Path,
+            help="verify an optional G3 capture using the external PEERHUB_G3_ALLOWED_SIGNERS file "
+                 "(OpenSSH allowed signers, principal peerhub-g3)",
+        )
     commands.add_parser("freeze", parents=[common])
     timing = commands.add_parser("timing", parents=[common])
     timing.add_argument("--pypi-at", required=True, type=datetime.fromisoformat, help="observed PyPI publication timestamp")
@@ -1993,6 +2026,9 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | No
                                                pypi=args.pypi_at.timestamp()), indent=2))
             else:
                 flow.host_python = args.host_python
+                flow.g3_capture = args.g3_capture
+                if signers := os.environ.get("PEERHUB_G3_ALLOWED_SIGNERS"):
+                    flow.g3_allowed_signers = Path(signers)
                 flow.release_run(authorized=args.publish, number=getattr(args, "pr", None),
                                  explicit_ci=getattr(args, "ci_run_id", None),
                                  abandon_stale=getattr(args, "abandon_stale", False))

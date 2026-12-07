@@ -129,7 +129,7 @@ def unsharded_reports(candidate):
     return root, reports
 
 
-def _verify_local(root, *, run_head=HEAD, retained=True, omit_report=False, corrupt_archive=False):
+def _verify_local(root, *, run_head=HEAD, retention="skipped", omit_report=False, corrupt_archive=False):
     repo = "owner/repo"
     actions = f"repos/{repo}/actions"
     run = f"{actions}/runs/{RUN}"
@@ -137,13 +137,19 @@ def _verify_local(root, *, run_head=HEAD, retained=True, omit_report=False, corr
     first_job = "full-matrix (windows-latest, 3.14)"
     second_job = "full-matrix (windows-latest, 3.15)"
     job = {"run_id": RUN, "head_sha": HEAD, "status": "completed", "conclusion": "success"}
+    retained_job = dict(job, name=second_job, run_attempt=1)
+    latest_jobs = [retained_job] if retention == "carried" else [dict(retained_job, run_attempt=3, conclusion="skipped")]
+    if retention == "duplicate":
+        latest_jobs = [retained_job, retained_job]
+    elif retention == "future":
+        latest_jobs = [dict(retained_job, run_attempt=4)]
     responses = {
         run: {"id": RUN, "head_sha": run_head, "run_attempt": 3, "repository": {"full_name": repo},
               "path": workflow, "status": "completed"},
         f"{run}/attempts/3/jobs": [{"jobs": [dict(job, name=first_job, run_attempt=3)]},
-                                   {"jobs": [dict(job, name=second_job, run_attempt=3, conclusion="skipped")]}],
+                                   {"jobs": latest_jobs}],
         f"{run}/attempts/2/jobs": [{"jobs": [dict(job, name=first_job, run_attempt=2, conclusion="failure")]}],
-        f"{run}/attempts/1/jobs": [{"jobs": [dict(job, name=second_job, run_attempt=1)] if retained else []}],
+        f"{run}/attempts/1/jobs": [{"jobs": [retained_job] if retention == "skipped" else []}],
     }
     artifacts = []
     archives = {}
@@ -183,26 +189,26 @@ def _verify_local(root, *, run_head=HEAD, retained=True, omit_report=False, corr
     return rc, calls
 
 
-@pytest.mark.parametrize("defect", ["valid", "wrong-run-sha", "missing-job"])
-def test_verify_local_cli_builds_topology_from_actions_before_reading_reports(unsharded_reports, capsys, defect):
+@pytest.mark.parametrize(("retention", "error", "lookups"), [
+    ("skipped", "", (3, 2, 1)), ("carried", "", (3,)),
+    ("wrong-run-sha", "differs from HEAD", ()), ("missing", "missing effective jobs", (3, 2, 1)),
+    ("duplicate", "ambiguous result", (3,)), ("future", "invalid result", (3,)),
+])
+def test_verify_local_cli_builds_topology_from_actions_before_reading_reports(
+    unsharded_reports, capsys, retention, error, lookups,
+):
     root, digests = unsharded_reports
     (root / release_ci.SHARD_PLAN_REL).unlink()
-    rc, calls = _verify_local(root, run_head=TESTED if defect == "wrong-run-sha" else HEAD,
-                              retained=defect != "missing-job")
+    rc, calls = _verify_local(root, run_head=TESTED if retention == "wrong-run-sha" else HEAD, retention=retention)
     output = capsys.readouterr()
     run = f"runs/{RUN}"
-    assert calls[0] == run
-    if defect == "wrong-run-sha":
-        assert rc == 1 and "differs from HEAD" in output.err
-        assert calls == [run]
-        return
-    assert calls[1:4] == [f"{run}/attempts/{attempt}/jobs" for attempt in (3, 2, 1)]
-    if defect == "missing-job":
-        assert rc == 1 and "missing effective jobs" in output.err
-        assert len(calls) == 4
+    expected_calls = [run, *(f"{run}/attempts/{attempt}/jobs" for attempt in lookups)]
+    if error:
+        assert rc == 1 and error in output.err
+        assert calls == expected_calls
         return
     assert rc == 0 and output.err == ""
-    assert calls[4:] == [f"{run}/artifacts", "artifacts/1/zip", "artifacts/2/zip"]
+    assert calls == [*expected_calls, f"{run}/artifacts", "artifacts/1/zip", "artifacts/2/zip"]
     assert json.loads(output.out) == {"head": HEAD, "ci_run_id": RUN, "report_sha256": digests}
     assert not (root / ".peerhub").exists()
 
@@ -214,6 +220,7 @@ def test_verify_local_cli_builds_topology_from_actions_before_reading_reports(un
 ])
 def test_explicit_local_unsharded_checks_every_report(unsharded_reports, capsys, defect, error):
     root, _ = unsharded_reports
+    (root / release_ci.SHARD_PLAN_REL).unlink()
     if defect in ("commit", "attempt"):
         target = release_ci.matrix_junit_paths(root / "reports")[-1]
         suite = ET.parse(target).getroot()
@@ -237,27 +244,34 @@ def test_explicit_local_unsharded_checks_every_report(unsharded_reports, capsys,
         assert rc == 0 and stderr == ""
 
 
-def test_publish_rejects_local_unsharded_evidence(unsharded_reports, monkeypatch, capsys):
+@pytest.mark.parametrize("has_plan", [True, False])
+def test_publish_rejects_local_unsharded_evidence(unsharded_reports, monkeypatch, capsys, has_plan):
     root, reports = unsharded_reports
+    if not has_plan:
+        (root / release_ci.SHARD_PLAN_REL).unlink()
     assert _verify_local(root)[0] == 0
     assert not (root / ".peerhub").exists()
     attempts = {"full-matrix (windows-latest, 3.14)": 3, "full-matrix (windows-latest, 3.15)": 1}
+    error = "missing effective candidate merge" if has_plan else "candidate_topology_required"
     assert _direct(monkeypatch, root, root / release_ci.REQUIRED_CASES_REL, attempts, reports,
                    topology=("--candidate-root", str(root))) == 1
-    assert "missing effective candidate merge" in capsys.readouterr().err
+    assert error in capsys.readouterr().err
     assert _local(monkeypatch, root, attempts) == (1, 0)
-    assert "missing effective candidate merge" in capsys.readouterr().err
+    assert error in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("route", ["direct", "local"])
-def test_reuse_second_suite(candidate, monkeypatch, capsys, route):
+@pytest.mark.parametrize("second_run", [RUN, RUN + 1])
+def test_reuse_second_suite(candidate, monkeypatch, capsys, route, second_run):
     root, manifest, attempts = candidate
     reports = _write_matrix_reports(root / "reports", head=TESTED, run_id=RUN, attempts=attempts)
     paths = release_ci.matrix_junit_paths(root / "reports")
     target = paths[-1]
     suite = ET.parse(target).getroot()
     second = ET.fromstring(ET.tostring(suite))
-    second.find("properties/property[@name='shard.run_id']").set("value", "43")
+    stamp = second.find("properties/property[@name='shard.run_id']")
+    assert stamp is not None
+    stamp.set("value", str(second_run))
     document = ET.Element("testsuites")
     document.extend([suite, second])
     ET.ElementTree(document).write(target, encoding="utf-8")
@@ -273,13 +287,20 @@ def test_reuse_second_suite(candidate, monkeypatch, capsys, route):
         archives[artifact_id] = buffer.getvalue()
         source["artifacts"][path.name] = artifact_id
         source["artifact_digests"][path.name] = release_flow.sha256(archives[artifact_id])
+    rejected = second_run != RUN
     if route == "direct":
         assert _direct(monkeypatch, root, manifest, attempts, reports,
-                       topology=("--candidate-root", str(root)), source=source) == 1
+                       topology=("--candidate-root", str(root)), source=source) == int(rejected)
     else:
-        assert _local(monkeypatch, root, attempts, source=source, archives=archives, reports=reports) == (1, 0)
-    assert "report_provenance_mismatch" in (error := capsys.readouterr().err)
-    assert "shard.run_id '43' != '42'" in error
+        assert _local(monkeypatch, root, attempts, source=source, archives=archives, reports=reports) == (
+            int(rejected), int(not rejected),
+        )
+    error = capsys.readouterr().err
+    if rejected:
+        assert "report_provenance_mismatch" in error
+        assert f"shard.run_id '{second_run}' != '{RUN}'" in error
+    else:
+        assert error == ""
 
 
 @pytest.mark.parametrize("route", ["direct", "local"])

@@ -9,6 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, call
@@ -16,8 +17,9 @@ from unittest.mock import MagicMock, Mock, call
 import pytest
 
 from peerhub._version import __version__ as VERSION
+from peerhub.extensions.diag import DiagnosticReport, Section
 from tests.communication.harness.pkg_env import add_required_release_cases
-from tools import release_flow
+from tools import live_gate, release_evidence, release_flow
 from tools.release_ci import REQUIRED_JOBS, candidate_runs_endpoint
 
 pytestmark = [pytest.mark.package, pytest.mark.release]
@@ -29,6 +31,111 @@ RUN_ID = 42
 RELEASE_ID = 217
 NOTES = b"### Added\n\n- Candidate note.\n"
 NAMES = (release_flow.release_receipt.RECEIPT_NAME,)
+
+
+def _g3_key(directory: Path, name: str) -> Path:
+    key = directory / name
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    return key
+
+
+@pytest.mark.parametrize("command", ["run", "publish"])
+@pytest.mark.parametrize("change", ["authentic", "failed-live", "forged-zero", "junit", "signer", "candidate",
+                                    "run", "attempt", "repository", "stale", "future"])
+def test_g3_capture_origin_at_release_entry_points(
+    command: str, change: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    key = _g3_key(tmp_path, "capture-key")
+    signers = tmp_path / "allowed-signers"
+    signers.write_bytes(b"peerhub-g3 " + key.with_suffix(".pub").read_bytes())
+    bundle = tmp_path / "capture"
+    store = tmp_path / "quota.db"
+    store.touch()
+    now = datetime.now(UTC)
+    row = {
+        "kind": "quota", "subject_ref": "cx", "resource_pool_ref": "codex-primary",
+        "state": "MEASURED", "source": "codex_app_server",
+        "observed_at": now.isoformat(), "captured_at": now.isoformat(),
+        "payload": {"account_scope": "test-account", "capture_complete": True, "remaining_fraction": 0.5,
+                    "resets_at": (now + timedelta(hours=1)).timestamp()},
+    }
+
+    def read_quota(path: Path, *, read_at: float) -> DiagnosticReport:
+        assert path == store
+        return DiagnosticReport("OK", read_at, {}, {
+            "observations": Section("observations", "OK", {"items": [row]}),
+        })
+
+    def run_live(args: list[str], **_kwargs: object) -> int:
+        target = next(arg.removeprefix("--junitxml=") for arg in args if arg.startswith("--junitxml="))
+        Path(target).write_bytes(b"<testsuites/>")
+        return int(change == "failed-live")
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(live_gate.shutil, "which", lambda _name: "installed")
+    monkeypatch.setattr(live_gate.subprocess, "check_output",
+                        lambda args, **_kw: SHA if args[1] == "rev-parse" else "")
+    monkeypatch.setattr(live_gate.subprocess, "call", run_live)
+    monkeypatch.setattr(live_gate.diag_quota, "read_quota_snapshot", read_quota)
+    signer = _g3_key(tmp_path, "substitute-key") if change == "signer" else key
+    assert live_gate.main([
+        "--yes", "--out", str(bundle), "--signing-key", str(signer), "--quota-store", str(store),
+        "--repository", "other/repo" if change == "repository" else REPO,
+        "--run-id", str(RUN_ID + int(change == "run")), "--attempt", "2" if change == "attempt" else "1",
+    ]) == int(change == "failed-live")
+    manifest = bundle / release_evidence.G3_MANIFEST
+    if change == "forged-zero":
+        quota = bundle / release_evidence.G3_QUOTA
+        snapshot = json.loads(quota.read_bytes())
+        assert snapshot["observations"][0]["resource_pool_ref"] == "codex-primary"
+        assert snapshot["observations"][0]["remaining_fraction"] == 0.5
+        snapshot["observations"][0]["remaining_fraction"] = 0
+        quota.write_bytes(release_flow.release_receipt.canonical_json(snapshot))
+        forged = json.loads(manifest.read_bytes())
+        forged["sha256"] = release_evidence.g3_digests(bundle)
+        manifest.write_bytes(release_flow.release_receipt.canonical_json(forged))
+    elif change == "junit":
+        (bundle / "g3.xml").write_bytes(b"<testsuites><testsuite/></testsuites>")
+    elif change in ("stale", "future"):
+        edited = json.loads(manifest.read_bytes())
+        edited["captured_at"] = (now + timedelta(days=-8 if change == "stale" else 1)).isoformat()
+        raw = release_flow.release_receipt.canonical_json(edited)
+        manifest.write_bytes(raw)
+        manifest.with_suffix(".json.sig").write_bytes(subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", release_evidence.G3_NAMESPACE],
+            input=raw, capture_output=True, check=True,
+        ).stdout)
+
+    root = Path(__file__).resolve().parents[3]
+    flow = release_flow.ReleaseFlow(VERSION, root, Fake(root), lambda _: None)
+    flow.head, flow.repo = (OTHER_SHA if change == "candidate" else SHA), REPO
+    state = release_flow.State(flow.head, RUN_ID)
+    prepare_draft = Mock()
+    publish = Mock()
+    monkeypatch.setenv("PEERHUB_G3_ALLOWED_SIGNERS", str(signers))
+    monkeypatch.setattr(release_flow, "ReleaseFlow", lambda *_: flow)
+    monkeypatch.setattr(release_flow.release_ci, "require_on_main", Mock())
+    for name, replacement in {
+        "lock": nullcontext, "checkout": Mock(), "release_state": Mock(return_value=(state, None)),
+        "prepared": Mock(), "wait_for_ci": Mock(return_value=1), "prepare_draft": prepare_draft, "publish": publish,
+    }.items():
+        monkeypatch.setattr(flow, name, replacement)
+    accepted = change in ("authentic", "failed-live")
+    argv = [command, "--version", VERSION, "--g3-capture", str(bundle)]
+    if command == "publish":
+        argv.append("--publish")
+    assert release_flow.main(argv) == int(not accepted)
+    out, err = capsys.readouterr()
+    if accepted:
+        assert f"Authenticated G3 observation (live gate exit {int(change == 'failed-live')})." in out
+        prepare_draft.assert_called_once()
+        publish.assert_called_once_with(state, authorized=command == "publish")
+    else:
+        reason = {"forged-zero": "signature", "junit": "file digests", "signer": "signature",
+                  "stale": "stale", "future": "future-dated"}.get(change, "scope")
+        assert "G3 capture" in err and reason in err
+        prepare_draft.assert_not_called()
+        publish.assert_not_called()
 
 
 class Fake:

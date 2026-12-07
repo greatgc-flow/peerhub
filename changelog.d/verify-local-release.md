@@ -1,1 +1,0 @@
-- Add `python -m tools.release_flow verify-local --version V --ci-run-id N` to diagnose unsharded release reports against the checkout and their effective GitHub Actions job attempts. Diagnostic only: hosted and publish verification still require sharded evidence (#629).
