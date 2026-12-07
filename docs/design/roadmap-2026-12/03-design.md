@@ -534,3 +534,243 @@ Characterize injected config, environment, default markers and real store isolat
 
 **Done per slot** · Capture parent help and inventory, integrate the public hook, regenerate, compare against the manifest, run normal CLI, both architecture/continuity gates and changed pins. Record candidate hash, pass/unrun status and actual diff; hand files to next owner after review. A broad help-golden refresh could mask removal of a public option.
 **TDD** · `tests/communication/package/test_integration_manifest.py::test_help_golden_diff_contains_only_listed_flags`: given --full approved for show ask and an unlisted --debug added to show ask, compare parsed parent/candidate help by command path; unexpected=[("show ask","--debug")], missing=[], gate_rc=1. `tests/communication/package/test_integration_manifest.py::test_declared_help_delta_passes`: given only the approved show ask flag, compare both versions; unexpected=[], missing=[], gate_rc=0.
+
+## Phase D packages
+
+The included and owner-gated rows of the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026) are grouped into packages. The base is `93cc9113` (v0.31.0). Proposed test names describe future work.
+
+- Each PeerHub package adds its own `changelog.d/<id>.md` fragment.
+- CI-only packages merge on green exact-SHA CI.
+- D1 and D10 (release tooling) each get one independent review from a family other than the writer's: ag.neon when G is admissible. When G is not admissible, the review waits for G-5H to refill. One contingent cc.deepthink start is budgeted after the C-7D reset at 22:00 KST on 8 December.
+- Held packages (D9a, D10) start no work before M1 (09:00 KST, 8 December).
+
+**Shared-file reservations.** One writer per file. A file shared across packages is passed on in the order given.
+
+| File | Owner, in order |
+|---|---|
+| `tools/release_ci.py`, `docs/requirements.md` | D1, then D10 |
+| `tools/live_gate.py`, `tests/tools/test_live_gate.py` (new) | D1 |
+| `tests/communication/package/test_release_ci.py` | D1, then D10 |
+| `peerhub/extensions/ask.py` (cc-rules preflight), `tests/communication/adapters/test_cc_rules.py` | D2 |
+| `tests/conftest.py`, `tests/communication/package/test_cx_scratch.py`, `tests/communication/package/test_compact_ask.py` | D3 |
+| `tests/communication/adapters/test_native_delivery_characterization.py`, `tests/communication/bridge/test_orphan_settlement_characterization.py` | D4 |
+| `tests/communication/package/test_release_flow_characterization.py` | D4, then D10 |
+| `tools/release_flow.py`, `tests/communication/package/test_release_flow.py` | D10 |
+| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
+| `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b (merged in PR #721) |
+| workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
+| `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_leads_view.py`, `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/continuity/test_m2_m3_exit_gates.py`, `tests/communication/architecture/test_arch_extension_graph.py`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
+| `changelog.d/<package>.md` | Each package owns its own fragment. |
+| `docs/design/roadmap-2026-12/*.md` | lead (D8) |
+
+### D0 tracker hygiene
+
+**Lane** · lead · no peer start. Close the 22 close-candidates, each with a comment naming its evidence row. Parked items get a pointer to their register entry. #620, #629 and #676 close only when their packages deliver. **Acceptance** · every closed issue links its evidence.
+
+### D1 release fixes
+
+**Lane** · P1 · S · cx.effort writer · one independent review.
+
+**Decision.** `find_candidate_run` takes `root: Path | None = None`, which defaults to `Path.cwd()`, and forwards it to `find_reusable_candidate`. `main()` passes the root it resolved the topology from. `tools/live_gate.py:49` compares against `ALIASES.get(peer)`. D1 adds both tests to R-release-live-observation and to the release provenance row in `docs/requirements.md`.
+
+| Proposed test | Given | When | Then |
+|---|---|---|---|
+| `tests/communication/package/test_release_ci.py::test_find_candidate_run_uses_candidate_root` | The candidate root has the topology; the cwd is another directory | `find_candidate_run(root=candidate)` | The topology is checked against the candidate, and the run is returned |
+| `tests/tools/test_live_gate.py::test_alias_peer_matches_subject_ref` | A canonical `subject_ref` row, and the peer given as its alias | Select rows | The row is selected |
+| `tests/tools/test_live_gate.py::test_canonical_peer_still_matches` | The same row, and the canonical peer | Select rows | The row is selected |
+
+### D2 cc rules lstat
+
+**Lane** · P2 · XS · cx.effort · CI only. **Decision.** `ask.py:316` uses `lstat()`. **Test** · `tests/communication/adapters/test_cc_rules.py::test_dangling_symlink_counts_as_present`. It skips when the host cannot create a symlink and runs on Linux CI.
+
+### D3 cx scratch qualification
+
+**Lane** · P1 · S · cx.effort writer plus one writable-grant qualification ask · CI only.
+
+**Decision.** With `PEERHUB_TEST_SCRATCH` set, `pytest_configure` points the basetemp at the scratch child before any `getbasetemp()`, and the batch temp directories in `test_compact_ask.py` use `tmp_path`. Adapter provisioning stays parked as B03b.
+
+**Tests.** Add `tests/communication/package/test_cx_scratch.py::test_basetemp_is_under_scratch_child`. On the real cx grant, with the parent passed through `--add-dir`, the scratch set and `::test_fixture_uses_scratch_child` must return rc 0. A failed qualification evaluates the B03b trigger once and does not loop.
+
+### D4 tape hardening
+
+**Lane** · P2 · S · cx.effort · CI only (tests only). There is no code dependency. The release tape records `release_flow` argv, while D1 changes only `release_ci` selection, which has no caller in `release_flow.py`. D10 later re-pins the tape for its new ref deletion.
+
+**Decision.** Fix #689 items 1–3: literal ordered argv per kind, the whole timeout tuple, and full release argv using `return_bytes` and `fail_at_ordinal`. Recheck item 4 against the B07 flip in #699.
+
+**Tests.** Add `test_native_delivery_characterization.py::test_timeout_event_tuple` and `test_release_flow_characterization.py::test_release_tape_full_argv`. Neither may import `SPECS`.
+
+### D5 plan-mode evaluation
+
+**Lane** · P2 · read-only cx.effort ask, at most 2 KB. The lead records the decision under this heading (D8).
+
+**Questions.**
+
+- Which store writes an ask needs.
+- Whether a scratch or store-free variant keeps the receipt, the replay and duplicate-start protection.
+- The read-only mode of each peer.
+- Whether plan mode admits the command without widening its allowlist.
+
+**Acceptance.** Either a build estimate with `tests/communication/package/test_plan_mode_ask.py::test_store_free_ask_writes_no_store_rows`, or a close reason.
+
+### D7 handoff hook (workspace-env)
+
+**Lane** · P2 · S · cx.effort · CI only.
+
+**Decision.** A SessionStart hook with matcher `clear` reads `_inbox/tmp/lanes/handoff.md`.
+
+- When the file is at most 12 hours old and not yet consumed, the hook prints it, up to 2 KB, and records its hash as consumed. Claude Code's own cap is 10,000 characters.
+- When the file is older or already consumed, the hook prints nothing.
+- The hook's fallbacks in `context_budget.py:62-63` become 150000/180000, matching row 103.
+- The owner still types `/clear` and one resume word.
+
+**Envsync order.** The writer edits only the source copy, `workspace-env/workspace/.claude/`, on its own branch. The lead rebases that branch on the latest envsync commit before merge and runs no session-close between dispatch and merge. The next session start applies the merged copy.
+
+**Tests** (in `workspace/.claude/hooks/`):
+
+- `test_handoff_inject.py::test_clear_injects_fresh_handoff_once`
+- `::test_stale_handoff_is_skipped`
+- `::test_missing_handoff_prints_nothing`
+- `::test_oversized_handoff_is_truncated_with_marker`
+- `test_context_budget.py::test_fallbacks_match_150k_180k`
+
+### D9a ag loaded paths (#605, from M1)
+
+**Lane** · P2 · S · three ag.standard G probe starts on the probe layout, then a cx.effort writer · CI only.
+
+**Analysis.** The methods and the proof rule are in the [scoring section](02-analysis.md#phase-d-scoring).
+
+**Read-only observation.** Nothing outside the workspace is written.
+
+- The probe layout (outer/repo/sub, with sentinel AGENTS.md and GEMINI.md) lives in workspace scratch.
+- For the global `~/.gemini/GEMINI.md`, the lead picks one distinctive existing line by reading the file. The probe is asked to quote its instruction line that starts with that line's first words, and the evidence records only a match boolean.
+- If the file is absent, or no line is distinctive, the global scope is recorded as unobservable. There is no write fallback.
+
+**Evidence.** Record `docs/adapters/evidence/instructions/ag-1.5.25.json` with the method, the tokens seen, redacted paths (home becomes `~`, the workspace becomes `<ws>`), and `global_line_match` as true, false or unobservable. No global file text is stored.
+
+**Decision for each outcome.** `candidate_scan` at `diag_instructions.py:200` is derived from `method == AG_METHOD`, so `AG_METHOD` stays the documented-discovery scan. An evidence-backed result uses a new constant, `AG_OBSERVED_METHOD`.
+
+| Outcome | `diag_instructions.py` change |
+|---|---|
+| Loaded paths are seen in the log or stream | `AG_OBSERVED_METHOD` names the field. Confidence is `exact`, and the candidate scan is not shown. |
+| Sentinel echo or global-line match only | `AG_OBSERVED_METHOD = "sentinel echo"`, confidence `unverified`, with the observed files and agy 1.5.25 |
+| Unobservable | No change: `unverified` after a scan, `unknown` when no scan ran (`:538`). The lead files an upstream feature request for a headless loaded-path field. |
+
+**Tests** (`tests/communication/diag/test_diag_instructions.py`):
+
+- `::test_ag_method_follows_evidence_for_installed_version`. Given evidence for 1.5.25 with 1.5.25 installed, the method comes from the evidence. With 1.5.26 installed, the row falls back to `documented discovery`: `unverified` when the scan ran, `unknown` when it could not.
+- `::test_evidence_stores_no_global_file_text`. For the global path, the evidence file holds only the match boolean and the redacted path.
+
+### D9b ag tool cells (#686, closed out for G)
+
+**Lane** · P2 · XS · two G starts, one per ag grant · merged in PR #721.
+
+**Result (agy 1.5.25, `ag.standard`; 2026-12-06 baseline rows in `ag-writable.json` and `ag-plan.json` on peerhub 0.30.7; 2026-12-07 `scratch` and `gh_executable` reruns in PR #721 on peerhub 0.31.0, `tools/tool_probe_evidence.py`).**
+
+- `ag-writable`: **7/7 qualified**. `scratch` passed via `python -m pytest test_probe_scratch.py` (nonce read back, host saw the same file; agy allow list denies `python -c` and plain script runs; no allow rule changed). `gh_executable` returned rc 0 with `GH_CONFIG_DIR` set to an empty workspace folder.
+- `ag-plan` (read-only): **6/7**. `scratch` `child_failed` (`mkdtemp` raised `FileNotFoundError` errno 2, expected for a read-only grant); `gh` returned rc 0. Compare: cx-read-only and cx-writable scratch were denied; cc-writable scratch and `gh` were denied.
+- The 3P cells remain open, waiting for `3P-7D` (resets 10 Dec 09:23 KST).
+
+**Routing re-evaluation.** B27 (#698), B30 (#697), B03a (#700) and B06a (#701) already merged with X authors, so none is re-routed.
+
+**What qualification unlocks.**
+
+- **(a) Deferred B06a ag wording (#723, ex-D12, outside Phase D).** Unlocks `peerhub/extensions/adapters/ag.py:43` (`AgSpec.brief_tools`), `AGENTS.md:33`, and the G-grant ag cards in `peerhub/config_data/model-defaults.toml`, which B06a gated on both ag observations; 3P card wording (`ag.sonnet` and unprobed 3P bindings) remains conditional until the #686 3P cells pass. The owner decision on whether `ag-plan` scratch (`child_failed`, errno 2) is waived with `"scratch unavailable"` in the rendered ag plan brief moves to `#723`.
+- **(b) Qualified G writer seats.** `ag.standard` (`gemini-4-hydrogen-low`, writable) is qualified for Phase D packages inside `-w`. Per the installed-grant contract ([05-contracts.md:23](05-contracts.md#b01a-installed-binding-observations)), an observed complete sequence under one binding cannot qualify a different grant, provider or model, so `ag.effort` and other unprobed ag models remain unqualified for writing.
+
+#### #676 peer × grant matrix
+
+`#676` closes only when **D3**, **#722**, **#723** and the **#686 3P cells** have evidence. Every peer × grant is accounted for below:
+
+| Peer × grant | Status | Owning issue / disposition |
+|---|---|---|
+| `cc` writable | Qualified 7/7 (PR #724) | **#722** (`cc` cells done in PR #724) |
+| `cc` read-only | Qualified 7/7 (PR #724) | **#722** (`cc` cells done in PR #724) |
+| `cx` writable | Partial (`scratch` errno 13; `tests/conftest.py:206` `getbasetemp()`) | **D3** (plus `B03b` parked) |
+| `cx` read-only | Partial (`scratch` WinError 5 / `CreateRestrictedToken` error 87; `05-contracts.md:25`) | **#722** (own disposition; `B03b` covers writable `cx` only) |
+| `ag` writable (`ag.standard`) | Qualified 7/7 (`0.30.7` baseline + PR #721 `0.31.0` rerun) | **D9b** (closed out; unlocks **#723**) |
+| `ag` plan (`ag.standard`) | 6/7 (`scratch` `child_failed` errno 2, expected read-only) | **D9b** (closed out; **#723** owner-gated on `"scratch unavailable"`) |
+| `ag` 3P (`ag.sonnet`, `ag.opus` writable & plan) | Missing (`3P-7D` at 0%, reset 10 Dec 09:23 KST) | **#686 / E4** (`appendix-conditional.md`) |
+| `ga`, `oa`, `ca` | No mapped pool; API text transports only | **#722** (transport limitations pending owner acceptance under row 102; `02-analysis.md:297`) |
+
+### D10 release follow-ups (#620 items 1 and 5, #629 item 3, from M1)
+
+**Lane** · P1 · S · cx.effort writer after D1 and D4 · one independent review.
+
+**Decision.**
+
+- **Item 1.** After the receipt is bound, `release_flow` performs an atomic expected-SHA delete of `refs/heads/rel/ci-<sha>` so the ref is retired only if its SHA still equals the recorded head at deletion time. A failed or mismatched delete warns and never blocks publish.
+- **Item 5.** A test pins that `expected_before=None` accepts a dispatch run only for main-push callers.
+- **#629 item 3.** Add the route tests in `test_release_provenance_routes.py` (14 at `93cc9113`) to R-release-candidate-report-provenance. Nit 3 is checked and needs no change: `verify_required_cases` is live (`tools/ci_platform.py:785`, `:835`, `:1095`).
+- **Tape.** Re-pin the release tape for the new delete call.
+
+| Proposed test | Then |
+|---|---|
+| `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One atomic expected-SHA DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
+| `::test_ref_kept_when_sha_differs` | No DELETE |
+| `::test_ref_moved_between_inspection_and_delete_survives` | When the ref moves to a newer SHA between inspection and deletion, the atomic DELETE does not remove the newer ref and publish still completes with rc 0 |
+| `tests/communication/package/test_release_ci.py::test_expected_before_none_is_main_push_only` | A dispatch run is accepted without a push record only on the main-push path |
+
+### D11 monitor dashboard (#720)
+
+**Lane** · P2 · M · cx.effort writer, three cycles · CI only (not a release, safety or data-loss path). There is no registry row: #720 is a request, not a standing rule, so pinning tests carry it.
+
+**Decision.** Use the [sources](02-analysis.md#720-data-sources) only:
+
+- **`system` group.** Add it to `core/monitor_groups.py`. It carries version, RAM free/total, CPU and disk.
+  - Live watch takes a non-blocking `psutil.cpu_percent(interval=None)` sample per refresh, and the first frame shows `?`.
+  - One-shot and `--json` frames take the 0.25 s `CPU_SAMPLE_SECONDS` sample.
+- **Lead token facts.** `lead_sessions` keeps cache read, cache write and output as separate fields instead of summing them into `ctx`. All three are the latest assistant turn's usage, the same record `ctx` reads; they are not session sums, because the reader sees only the last `LEAD_TAIL_BYTES` (256 KB, `lead_sessions.py:29`, read at `:313`). Session-start tokens are the usage of the first assistant turn. A bounded head read (first 64 KB, once per transcript, cached by session id) finds it; past the bound the cell shows `?`. `cli/monitor_leads_view.py` renders the cells.
+- **TOKENS strip.** Per profile over the 24 h window, from `ask_measurements` through `_usable_rows_cached`: binding model, in, out, cache-read share bar, cache write, hit rate, uses and fresh-in. Hit is asks with cache read > 0 over window asks. The source of `u<n>` is a per-session count (`reuse_count + fresh_count`), so per profile `uses` is window asks ÷ fresh asks: the mean asks per session, rounded.
+- **Section order.** `monitor_legend.py` and `monitor_compact.py` apply the [priority order](02-analysis.md#720-data-sources). The verdict line in `monitor_alert_view.py` gains the version at its right end.
+
+**Decision on the default.** `system` joins `GROUP_DESCRIPTIONS` and `DEFAULT_GROUPS` (`core/monitor_groups.py:21`), so plain `peerhub monitor` and `--group all` (`cli/monitor.py:73`) both carry it; in JSON it is an additive key. The monitor schema stays at its 2.0 baseline, and the store schema is untouched. The rendered frame shows the SYSTEM band only when the height budget admits it after the verdict, ALERTS and POOLS. Otherwise the version stays on line 1 and the RAM state folds into the verdict.
+
+Mockup, rich style (`●` and `·`; `--style plain` swaps in ASCII), at most 100 columns. The POOLS rows are unchanged from today, so PACE and EXH/RESET still render when they fit.
+
+```text
+ OK · 2 running · 1 lead · min quota 41% cx X-7D ok                    PeerHub 0.31.0 · 11:15+09
+ SYSTEM RAM 6.6/32G free [####|.................] ok   CPU 33% [#####......|..] warn 80%
+        DISK 260/1900G free [###...................]
+ POOLS  (unchanged: bar, LEFT, STATE, PACE, MARGIN, EXH/RESET, FAMILY)
+ RUNNING ● 4m cx.effort lead7 s-ab12 a-91f2 W
+ RECENT ● ok 3m cx.effort lead7 s-ab12 R u3 62k/6% c91% "reply"
+        usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M
+ LEADS  lead7 busy 3m ctx 61% [######....] opus-5.5 cache r/w 2.1M/90k out 41k start 38k
+ TOKENS 24h  model        in     out   cache read        wr    hit    uses fresh-in
+   cx.effort gpt-6.2-sol  35.0M  120k  [#########.] 91%  1.2M  47/52  u3   3.0M
+```
+
+**Tests** (`tests/communication/diag/test_monitor_system.py`, new):
+
+| Test | Given | Then |
+|---|---|---|
+| `::test_system_band_bars_and_floor_tick` | 6.6 of 32 GB free, CPU 33%, disk at 86%, version 0.31.0 | Three bars; the RAM tick sits at 6 GB and the state is `ok` (no `!` above the floor); the version is on line 1 |
+| `::test_live_cpu_sample_never_blocks` | Watch mode, no prior sample | CPU `?` and no blocking `cpu_percent` call |
+| `::test_one_shot_and_json_take_the_short_sample` | A one-shot frame and `--json` | `cpu_busy_pct` comes from one 0.25 s sample |
+| `::test_default_groups_include_system` | Plain `monitor --json`, no `--group` | `groups.system` is present |
+| `::test_psutil_error_renders_unknown` | psutil raises `psutil.Error` | RAM and CPU show `?`; the rest of the frame is unchanged |
+| `::test_tokens_strip_from_ask_measurements` | Fresh and resumed cc, cx and ag asks with cache fields, and a ga ask without them | Binding model, in/out, read share, write, hit `9/10`, ga `?`, `u<n>`, fresh-in from `mode == fresh` only |
+| `::test_lead_cache_and_output_kept_apart` | A Claude transcript with cache read, cache write and output | LEADS shows the latest turn's values separately, and `ctx` is unchanged |
+| `::test_lead_session_start_from_bounded_head` | A transcript over 256 KB whose first assistant turn is in the first 64 KB, and one whose first turn lies past it | `start` shows the first turn's usage; the second shows `?`; the head is read once per session |
+| `::test_sections_cut_by_priority` | A 24-row terminal | The verdict, ALERTS, POOLS, SYSTEM and RUNNING stay; TOKENS drops first, then LEADS |
+| `::test_json_all_includes_system` | `--group all --json` | `groups.system.data` has `version`, `ram_free_gb`, `ram_total_gb`, `cpu_busy_pct`, `disk_free_gb`, `disk_total_gb` |
+
+`test_monitor_frame_golden.py` and the fixture JSONs are regenerated once. Golden acceptance pins the intended additions (version on line 1, `SYSTEM` band, and `TOKENS` text) in the full-frame fixture, requires unrelated rows (including `POOLS`) to remain byte-identical, and adds a negative case (`tests/communication/diag/test_monitor_frame_golden.py::test_golden_rejects_unrelated_pools_change`) where an unrelated `POOLS` value change fails. Acceptance also registers `peerhub/extensions/monitor_system.py` in `tests/continuity/test_m2_m3_exit_gates.py` and registers its module classification and permitted imports in `tests/communication/architecture/test_arch_extension_graph.py`, with both extension-boundary gates passing.
+
+### #681 follow-up queue (owner gate)
+
+The design-only ask (D6a) was dropped in r2. This text is the design:
+
+- `ask --queue` stages a follow-up in the store and spends no quota.
+- The next PeerHub call on that stream delivers the staged messages in order as one turn, after a clean terminal.
+- A tainted or uncertain turn delivers nothing, and the receipt says so.
+- Staged messages can be listed and cancelled.
+- Delivery with no PeerHub process is out of scope.
+
+**Proposed tests.**
+
+- `tests/communication/package/test_followup_queue.py::test_staging_spends_no_quota`
+- `::test_delivered_once_after_terminal`
+- `::test_not_delivered_after_uncertain`
+
+The build estimate is 2–6 lane-days. The owner decides whether to fund it or park it as B33.

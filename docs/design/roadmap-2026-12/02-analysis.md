@@ -304,8 +304,115 @@ Packaged guidance itself recommends inlining material or avoiding tools for spec
 |---|---|
 | NOW State still names v0.30.6 after the v0.30.7 preparation. Its #552 follow-ups remain open alongside delivered running progress. | `NOW.md:10,17`, `CHANGELOG.md:11–16`, `peerhub/extensions/diag_running.py:97`. |
 | The frozen M1 release contract requires real-provider evidence to publish. The current release workflow treats G3 as observational. | REQ-REL-002 in the catalog, `docs/requirements.md:42`, `CHANGELOG.md:35`. |
-| The selection and verification CLI routes differ (#629). Candidate selection requires a plan or candidate root. Direct `--verify-ci-reports` still accepts no plan and falls back to required cases, while unsharded local verification skips the provenance check. The Publish workflow supplies the plan. | `tests/communication/package/test_release_ci.py:187`, `.github/workflows/publish.yml:202`, `tools/release_ci.py:1203`, `tools/release_ci.py:999`, `tools/release_flow.py:1217`. |
+| The selection and verification CLI routes differ (#629). Candidate selection requires a plan or candidate root. Direct `--verify-ci-reports` still accepts no plan and falls back to required cases, while unsharded local verification skips the provenance check. The Publish workflow supplies the plan. | `tests/communication/package/test_release_ci.py:187`, `.github/workflows/publish.yml:202`, `tools/release_ci.py:1203`, `tools/release_ci.py:999`, `tools/release_flow.py:1217`. Superseded at `93cc9113`: B13 (#702) and #715 make both routes refuse with `candidate_topology_required`; the registry pin is D10. |
 | #563's “verified local cleanup” has a Windows exception. Seen by name, an unopenable job can look the same as an empty tree to three consumers. | `docs/requirements.md:68`, `peerhub/extensions/win_job.py:101`, `peerhub/extensions/bridge_recovery.py:69`. |
 | The 0.30.7 changelog includes usage factors and verified draft cleanup under --abandon-stale. | `CHANGELOG.md:26,30`, `peerhub/extensions/usage_normalization.py:136`, `tools/release_flow.py:1300`. |
 
 At a2641ecd, all 776 distinct test file/function pairs in the As-Is table resolved to definitions. The shipped retired-ID reuse node passed through pytest on a2641ecd (1 passed, 0.32 s). An earlier restricted run stopped at tests/conftest.py:84. Direct parser feed/close with 65,536 retired and 64 settled IDs selected OK with answer_loss=false, and one further distinct commentary ID changed answer_loss to true. Roadmap validation used Git tree a2641ecd for catalog links, headings and function references; the revised 18 funded requirements map to 18 packages. The 291 canonical rows contained 690 pin references (636 distinct) before this audit, all resolvable. The sharded-provenance row now also identifies its existing local test. The As-Is catalog flags inadequate scope separately from stale function names. `docs/requirements.md:20`, `tests/communication/package/test_release_publish.py:854`.
+
+## Phase D scoring
+
+This section scores every item in the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026), or gives the reason it has no score. It extends the [package funding table](#package-funding-decisions) with value, risk and confidence. Scores rank admission and cut order. They do not order dependent work.
+
+**Formula.** Score = (V + R) × C ÷ E. E is the likely effort in lane-days (8 service hours each), covering W, V, R, CI and L. E has a floor of 0.125, one cycle, so a one-line fix cannot dominate the ranking. Effort columns give optimistic/likely/pessimistic service hours. These are estimates, not measurements.
+
+| Anchor | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| **V value** | No visible effect | Saves an occasional lead step | Removes a recurring lead step or adds a diagnostic | Owner-mandated capability, or ends a recurring lane stop | Blocks a release or an owner goal |
+| **R risk reduction** | No failure mode | Removes harmless waste | Wrong diagnostic, or a lane stop without data loss | A wrong release, verification or routing could pass | Data loss or publication of an unverified artifact |
+
+**C = min(Ce, Cf), using only the values 1.0, 0.7 and 0.5.** Ce is the estimate confidence: 1.0 when a comparable Phase C package was measured, 0.7 for an analog, 0.5 when unknown. Cf is the fix confidence: 1.0 when the location and test are known, 0.7 when the shape is known, 0.5 when it needs external evidence or discovery.
+
+**Funding line.** Fund an admissible item that scores **3.0 or more**. Admissible means its evidence is available, its consumer is named and no owner gate is open. The line is set by its own definition, not by the ranking: 3.0 is the score of one full lane-day of work with V + R = 6 at the lowest confidence, 0.5. Owner mandates (rows 102 and 109, #705, #720) are funded at any score. Exclusion rules E1–E6 apply before the line. Capacity: the funded set fits the X and G pace caps in the [cost estimate](05-execution-plan.md#cost-estimate).
+
+| Rank | Package · items | V | R | C (Ce/Cf) | Effort h, o/m/p | E | Score | Decision |
+|---:|---|---:|---:|---|---|---:|---:|---|
+| 1 | D10 · #620 item 5 | 1 | 3 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 32.0 | fund from M1 |
+| 1 | D10 · #629 item 3 | 2 | 2 | 1.0 (1.0/1.0) | 0.5 / 0.75 / 1.5 | 0.125 | 32.0 | fund from M1 |
+| 3 | D0 · 22 close-candidates | 2 | 1 | 1.0 (1.0/1.0) | 0.5 / 1 / 2 | 0.125 | 24.0 | fund (lead) |
+| 4 | D2 · #694 | 2 | 2 | 1.0 (1.0/1.0) | 1 / 1.5 / 3 | 0.19 | 21.3 | fund |
+| 5 | D1 · #716, #695 | 3 | 4 | 1.0 (1.0/1.0) | 2 / 3 / 6 | 0.375 | 18.7 | fund, one review |
+| 6 | D10 · #620 item 1 | 1 | 2 | 0.7 (0.7/1.0) | 1 / 1.25 / 2.5 | 0.156 | 13.4 | fund from M1, one review for D10 |
+| 6 | D9b · #686 | 4 | 2 | 0.7 (0.7/0.7) | 1.5 / 2.5 / 5 | 0.31 | 13.4 | closed out (PR #721, 2 G starts; 3P parked E4) |
+| 8 | D7 · WE-#42 | 3 | 2 | 0.7 (0.7/1.0) | 1.5 / 2.25 / 4.5 | 0.28 | 12.4 | fund |
+| 9 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | fund |
+| 9 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
+| 9 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
+| 12 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | fund (owner request) |
+| 13 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
+| — | #620 item 4 resume dispatch | 1 | 2 | 0.5 (0.7/0.5) | 2 / 3 / 6 | 0.375 | 4.0 | park E6, B14b (no duplicate dispatch recorded) |
+| — | WE-#31 second-workspace entries | 2 | 1 | 0.5 (0.5/0.7) | 0.5 / 4 / 8 | 0.5 | 3.0 | park E5: the other workspace decides |
+| — | #504 ag refusal | 1 | 2 | 0.5 | 2 / 4 / 8 | 0.5 | 3.0 | park E4: sample missing |
+| — | #571 B16 remediation | 2 | 2 | 0.7 (0.7/0.7) | 4 / 8 / 12 | 1.0 | 2.8 | owner gate |
+| — | WE-#25 scratch retention | 2 | 3 | 0.5 | 4 / 8 / 16 | 1.0 | 2.5 | park E6 |
+| — | WE-#19 hook output | 1 | 1 | 0.5 | 2 / 4 / 8 | 0.5 | 2.0 | park E6 |
+| — | #587 hash contract | 1 | 2 | 0.5 | 4 / 8 / 16 | 1.0 | 1.5 | park E6 |
+| — | #589 receipts and phases | 1 | 2 | 0.5 | 4 / 8 / 16 | 1.0 | 1.5 | park E6 |
+| — | PR #506 activity export | 3 | 1 | 0.7 (0.7/0.7) | 8 / 16 / 24 | 2.0 | 1.4 | park E4 |
+| — | #586 local scheduling | 1 | 1 | 0.5 | 4 / 8 / 16 | 1.0 | 1.0 | park E5 |
+| — | #681 follow-up queue build | 4 | 2 | 0.5 (0.5/0.7) | 16 / 28 / 48 | 3.5 | 0.86 | owner gate, B33 |
+| — | #591 authenticated G3 | 2 | 3 | 0.5 | 12 / 24 / 40 | 3.0 | 0.83 | park E5 |
+| — | #551 profile gaps | 2 | 1 | 0.5 | 8 / 16 / 32 | 2.0 | 0.75 | park E5 |
+| | **Approved total** (11 packages; D9b closed out, 2 G starts; ex-D12 → #723, ex-D13 → #722) | | | | **17.0 / 26.0 / 53.5** | **3.25** | | PERT 29.1 h = 3.64 lane-days |
+
+D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 decision record.
+
+**Unscored items.**
+
+- **The 22 close-candidates** have no score. Their evidence is in the intake table, and D0 is their only cost.
+- **#676** has no score. It is an umbrella whose work in Phase D is D3 and D9b (closed out in PR #721); `cc` cells are done in PR #724 (`cc` read-only 7/7, `cc` writable 7/7), and the remaining cells are tracked outside Phase D in `#722` (`cx` read-only scratch disposition and `ga`/`oa`/`ca` transport-limitation acceptance), `#723` (ex-D12 `ag` wording) and `#686` (`3P` cells).
+- **#620 items 2–3 and #629 items 1–2** shipped and carry no score.
+
+**Held-item analysis (row 109).**
+
+- **#605.** The installed agy is 1.5.25 (profile re-verification in 0.31.0); the issue was written against 1.5.23.
+  - **Method 1:** sentinel echo on the outer/repo/sub layout in workspace scratch (AGENTS.md, GEMINI.md), plus a quote of one existing distinctive line from `~/.gemini/GEMINI.md`, recorded as a match boolean. This takes two G starts and writes nothing outside the workspace; see [D9a](03-design.md#d9a-ag-loaded-paths-605-from-m1).
+  - **Method 2:** `--log-file`. **Method 3:** stream-json path fields. Methods 2 and 3 share one G start.
+  - **What counts as proof.** A loaded-path field in the log or the stream is exact evidence. A sentinel echo or a global-line match seen in two of two runs is observed evidence. Anything else is unobservable.
+  - **Scope.** The 3P cells are excluded (3P-7D is at 0%). The three starts are separate from #686's two.
+- **#620 item 1.** Nothing deletes `rel/ci-<sha>`, and zero such refs exist today, so the cost is latent and grows by one ref per dispatched release.
+- **#620 item 4.** A visibility window between dispatch and the run list can start a second run. A run-list check cannot close that window, because the first run is not visible yet; a durable dispatch marker is the fix (Cf 0.5). With R = 2 (harmless waste) it scores 4.0, but no duplicate dispatch has been recorded, so it is parked under E6 with B14b's trigger.
+- **#620 item 5.** A one-function test in the file D1 edits, so it follows D1.
+- **#629 item 3.** This is a registry-only change. Nit 2 is closed by `test_reuse_second_suite`. Nit 3 is checked: `verify_required_cases` is live (`tools/ci_platform.py:748`, called at `:785`, `:835` and `:1095`), so nothing is removed.
+- **#629 at this baseline.** Line 307 of this analysis described the routes at `a2641ecd` and is now annotated as superseded.
+
+### #720 data sources
+
+D11 adds no new collection. Each datum is classified as available (the monitor reads it), derivable (a PeerHub or standard-library source exists but is not shown) or unavailable (no provider reports it; parked, never estimated). Importance runs from 1 (gates the next dispatch) to 5 (JSON only).
+
+| Datum | Imp. | Status | Provider · file · field |
+|---|---:|---|---|
+| Quota | 1 | available | POOLS (`extensions/monitor_quota.py`); `diag quota --json` `pools[].items[]` LEFT, `window.resets_at` |
+| Memory | 1 | derivable | `core/load_limits.py` `free_ram_bytes()` → `ram_free_gb`, floor `ram_min_gb`; total from `psutil.virtual_memory().total` |
+| CPU | 2 | derivable | `load_limits.read_resources().cpu_busy_pct` (psutil; 0.25 s sample `CPU_SAMPLE_SECONDS`), used by `diag --plan` and `diag running`, not the monitor |
+| Lead context | 2 | available (Claude leads) | LEADS `ctx` from `extensions/lead_sessions.py` (`_CONTEXT_COMPONENTS`: input, cache read, cache creation). cx/ag leads: **unavailable** → B37 |
+| Lead cache read/write | 3 | derivable | Same parse (`lead_sessions.py:50`); today summed into `ctx`, kept separate in D11 |
+| Lead output and session-start tokens | 4 | derivable | Same transcript usage records: `output_tokens`; session start = usage of the first assistant turn |
+| Model in use | 3 | available | Lead: LEADS `model`. Peer: the ask's binding in `extensions/profile_stats.py` `ask_measurements` `model` (not the current profile) |
+| Input/output tokens | 3 | available | `ask_measurements` `input_tokens`, `output_tokens`, `prompt_tokens` (normalized in `usage_normalization.py`) |
+| Cache facts | 3 | available | `ask_measurements` `cache_read_tokens`, `cache_write_tokens`, `cache_read_pct`; RECENT `c91%` from `cli/monitor_recent_view.py` `_recent_facts` |
+| Prompt-cache hit | 3 | derivable | Per profile: asks in the window with `cache_read_tokens > 0` over asks with a measured prompt; `?` where the provider omits the field (oa/ga optional) |
+| Reuse count | 3 | available | `extensions/monitor_sessions.py` `reuse_count + fresh_count` → `uses` (RECENT `u<n>`) |
+| Onboarding tokens | 4 | derivable proxy | Median `prompt_tokens` of asks with `ask_measurements` `mode == fresh` ("fresh-in", includes the brief). The RECENT `R`/`F` mark is the session's current mode (`monitor_activity.py:346`) and cannot be used. The instruction share is **unavailable** → B35 |
+| Disk | 4 | derivable | `shutil.disk_usage` on the store's volume; no PeerHub source |
+| PeerHub version | 4 | derivable | `peerhub/_version.py` `__version__`, imported by `cli/monitor_links.py:46`, not printed |
+| cc cache TTL fields | 5 | available | `usage_normalization.py` `_TTL_FIELDS` for cc; JSON only. cx/ag TTL **unavailable** → B36 |
+
+**Window.** TOKENS uses `RELIABILITY_WINDOW_HOURS` (24 h, `profile_stats.py:36`), read through the once-a-minute `_usable_rows_cached` (`cli/monitor.py:136`). The activity read model holds one latest delivery per stream (`monitor_queries.py:156`) and is not a source for sums.
+
+**TOKENS vs existing lines.** The usable line gives reliability and input per usable reply. USAGE (`--expand`) gives per-peer session totals. TOKENS adds, per profile and window: output, cache read/write, hit rate, uses and fresh-in.
+
+**Priority order** (extends [monitor-view-structure §6](../monitor-view-structure-0.30.md); the height cut drops from the bottom):
+
+1. Verdict, with the version at its right end.
+2. ALERTS.
+3. POOLS.
+4. SYSTEM. It gates local starts, as the memory hold showed.
+5. RUNNING.
+6. RECENT. It is second tier in §6 and carries the usable line (R-monitor-usable-line).
+7. LEADS. This keeps the order from #430.
+8. TOKENS. It explains cost and gates nothing.
+
+**D11 estimate analog (Ce 0.7):** #668. It added busy-lane fields to `diag running` with read-model, view and test changes of similar size (+281 lines, 13 files). **Re-check (r7).** The r6 lead facts add three fields, a bounded head read, LEADS cells and two tests, about 60 lines, and ride in writer cycle 2. The estimate stays 2.5 / 3.5 / 8: the likely value already holds three cycles, and the pessimistic 8 h covers a fourth.
+
+**Cut order if X quota or RAM is short:** D4, then D5's evaluation ask (the D8 decision record waits). D3, D9a and D10 are mandated (rows 102 and 109) and move instead of being cut.

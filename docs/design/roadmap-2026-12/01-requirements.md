@@ -687,3 +687,101 @@ The 17 funded or parked issue dispositions cover #504, #551, #562, #563, #571, #
 | account show --peer cc-a, synthetic cc alias a and slot slot-a | 45 / 2 | cli/account_cmd.py:40 |
 
 Library adoption remains subject to the gates for REQ-EXT-006, REQ-SKL-002, REQ-APP-004 and REQ-A2A-007. The closed, trigger-dependent defects and other conditional work retain their recorded dispositions. [Deferred defects and activation criteria in the status register](../../STATUS.md)
+
+## Phase D intake · 7 December 2026
+
+Intake of every open item after v0.31.0 at `93cc9113` (dated snapshots at 7 Dec 13:00 KST via `gh issue list --state open`: **35** PeerHub open issues, with r5 adding the owner's #720; **11** `workspace-env` open issues `WE-`; and **draft PR #506**). `#722` (ex-D13; PR #724 merged `cc` read-only 7/7 and `cc` writable 7/7; stays open only for `cx` read-only scratch disposition and `ga`/`oa`/`ca` transport-limitation acceptance) and `#723` (D12 deferred B06a `ag` wording) were created during r11 under `#676` and are excluded from Phase D execution below. One external guide-repository lesson (#60, rules hold only when in context and guarded) has no PeerHub action; it informs WE-#28 and is not counted. [Scores](02-analysis.md#phase-d-scoring), [design](03-design.md#phase-d-packages), [schedule](05-execution-plan.md#phase-d-execution-plan) and [decisions](04-plan.md#decision-log--round-22) use the package IDs below. Revision r2 applies the round 1 review and owner ledger row 109: an owner hold defers execution only, so held issues are included in full and the 8 December hold (M1) is a schedule constraint.
+
+**Dispositions.**
+
+- **I · include.** A funded package owns the item.
+- **G · owner gate.** The item is scored and designed, but it waits on an open owner decision.
+- **C · close-candidate.** Exclusion rule E1, E2 or E3 applies, and the evidence is named.
+- **P · park.** Rule E4, E5 or E6 applies, with one trigger in the [parked register](appendix-conditional.md).
+
+**Exclusion rules.** Apply them in order; the first match decides. A hold is never an exclusion reason. An excluded item gets a C or P entry, never silent removal.
+
+- **E1 fixed, superseded or moot.** Main or a merged control meets the request, or its target no longer exists. Name the row ID, test or file.
+- **E2 duplicate.** Name the survivor.
+- **E3 owner drop.** The item conflicts with the [round 21 log](04-plan.md#decision-log--round-21), the owner ledger or a lead rule.
+- **E4 unavailable evidence or quota.** The item needs a sample or pool that is not available now.
+- **E5 no named consumer.**
+- **E6 speculative.** A hypothesis without a reproduction.
+- **Below the funding line.** An admissible item can also be excluded by its [score](02-analysis.md#phase-d-scoring).
+
+**47 items** · 12 I · 2 G · 22 C · 11 P. Registry citations use row IDs in `docs/requirements.md`. Every cited node exists in the tree (all 37 nodes in the cited rows were checked statically). All of them ran green in the v0.31.0 release-candidate CI on `dda02e70`, and `93cc9113` differs from that commit only in NOW.md.
+
+| ID | Repo | Capability | Requirement | Status | Disp. | Reason and evidence |
+|---|---|---|---|---|---|---|
+| #716 | PH | Release, CI | TB-release-provenance: candidate-run selection checks topology against the candidate root. | planned | I · D1 | `tools/release_ci.py:678` passes `root=Path.cwd()`. |
+| #695 | PH | Release, CI | R-release-live-observation: an alias peer matches its rows. | planned | I · D1 | `tools/live_gate.py:49` maps the row, not the peer. |
+| #694 | PH | cc adapter | TB-cc-rules: an existing or dangling symlink at `.claude/settings.local.json` is present. | planned | I · D2 | `peerhub/extensions/ask.py:316` calls `stat()`. |
+| #714 | PH | cx adapter | TB-cx-scratch: the scratch set passes on a real writable cx grant. | partial | I · D3 | `tests/conftest.py:206` calls `getbasetemp()` before the scratch fixture. |
+| #689 | PH | Characterization | TB-characterization: tapes pin literal argv and whole event tuples. | partial | I · D4 | `test_native_delivery_characterization.py:73` reads `SPECS`; `test_release_flow_characterization.py:331` pins `cmd[:2]`. |
+| #705 | PH | Ask, permissions | TB-plan-mode-ask (new): decide on a store-free read-only ask in Claude Code plan mode. | missing | I · D5 | Owner request, 7 December. See [Plan mode](../../collaboration.md#plan-mode-claude-code). |
+| WE-#42 | WE | Lead workflow | A SessionStart `clear` hook injects a fresh lead handoff once. Stale handoffs are skipped, and the hook fallbacks match 150K/180K. | missing | I · D7 | The SessionStart hooks print hygiene and run envsync only. `context_budget.py:62-63` falls back to 100000/130000. |
+| #720 | PH | Quota, diagnostics and monitor | TB-monitor-dashboard (new): the monitor orders sections by decision value and adds bars for system basics (version, RAM, CPU, disk) and a token, cache and reuse strip. Each datum comes from an existing source or is marked unavailable. | partial | I · D11 | Owner request, 7 December. Quota, lead context, reuse, cache share and model are already shown (R-monitor-bar-resolution, R-mon-eff-context, RECENT `u<n>` and `c91%`). Version, RAM, CPU and disk are not ([data sources](02-analysis.md#720-data-sources)). |
+| #605 | PH | ag adapter | ASIS-ag-loaded-paths: ag diagnostics report the instruction paths agy actually loads. | missing | I · D9a, from M1 | G is admissible (G-5H 93%, G-7D 50%, 7 Dec 10:44). `diag_instructions.py:36` keeps `documented discovery`. |
+| #620 items 2–3 | PH | Release, CI | TB-release-ref: exact-SHA 422 acceptance and live-gate ancestry. | implemented | — | B14 #706, #715. `tools/release_flow.py:1003-1007` accepts 422 only at the same SHA. |
+| #620 item 1 | PH | Release, CI | ASIS-release-ref-retirement: a completed release retires `rel/ci-<sha>`. | missing | I · D10, from M1 | No code deletes the ref. `git ls-remote origin 'refs/heads/rel/*'` returned 0 on 7 Dec, so the gap is latent. |
+| #620 item 4 | PH | Release, CI | A resume does not dispatch a second CI run. | missing | P · B14b | E6: no duplicate dispatch has been recorded. The issue calls it wasteful and harmless. It scores 4.0; parked in [appendix-conditional.md](appendix-conditional.md) (detailed Phase D design dropped in r11; r10 Finding 2 −2). |
+| #620 item 5 | PH | Release, CI | `expected_before=None` is pinned as main-push-only. | missing | I · D10, from M1 | `tools/release_ci.py:643-662` skips the push-record check when it is None. |
+| #629 items 1–2 | PH | Release, CI | Both unbound routes refuse. | implemented | — | B13 #702, #715: `test_release_provenance_routes.py:107`, `:114` (`candidate_topology_required`). |
+| #629 item 3 | PH | Release, CI | R-release-candidate-report-provenance pins the route tests; nits closed. | partial | I · D10, from M1 | The registry row lists only `test_release_publish.py` nodes. `test_reuse_second_suite` (`:123`) closes nit 2. Nit 3 is checked: `verify_required_cases` is defined at `tools/ci_platform.py:748` and live at `:785`, `:835` and `:1095`. |
+| #676 | PH | Tool parity | Owner row 102: every peer reads, runs read/test commands and edits when writable. | partial | I · umbrella (D3 funded; #722, #723, #686 3P outside Phase D) | Stays open until **D3** (cx writable scratch), **#722** (`cc` cells done in PR #724: `cc` read-only 7/7, `cc` writable 7/7; stays open only for `cx` read-only scratch disposition and `ga`/`oa`/`ca` transport-limitation acceptance), **#723** (ex-D12: deferred B06a ag wording, `ag.standard`, owner-gated on `ag-plan` scratch) and the **#686 3P cells** (waiting for 3P-7D) have evidence. Delivered so far: B01a #685, B02 #693, B03a #700, B06a #701 (cx), #691, D9b PR #721 (ag G grants), and PR #724 (cc read-only 7/7, cc writable 7/7). |
+| #686 | PH | Tool parity | The ag G-grant cells are complete (PR #721); the 3P cells remain open. | partial | P · E4 (G done via D9b) | On agy 1.5.25, `ag.standard`: 2026-12-06 rows in `ag-writable.json` and `ag-plan.json` were observed on peerhub 0.30.7; the `scratch` and `gh_executable` rows rerun on 2026-12-07 (PR #721) were on peerhub 0.31.0 (`ag-writable` 7/7 qualified: scratch via `python -m pytest test_probe_scratch.py`, `gh` rc 0 with workspace `GH_CONFIG_DIR`; `ag-plan` 6/7: scratch `child_failed` errno 2, expected for read-only; `gh` rc 0). Only the 3P cells remain open, waiting for 3P-7D (reset 10 Dec 09:23 KST). |
+| #681 | PH | Ask, sessions | TB-followup-queue (new): stage a follow-up on a busy stream. | missing | G · B33 | Reduced scope is designed in [03-design](03-design.md#681-follow-up-queue-owner-gate). The build scores 0.86. |
+| #571 | PH | CI | PR/main wall clock ≤ 900 s. | partial | G · B16 | The trigger has fired: 1,023 s on run 47669544909, plus PR overruns of 1,253, 1,189 and 966 s in the 6 Dec sample. |
+| #671 | PH | cc adapter | Writable cc lanes report or provide allow rules. | implemented | C · E1 | B02 #693, `tests/communication/adapters/test_cc_rules.py`; #694 is the follow-up. |
+| #598 | PH | Batch | The Windows overflow test tolerates the kill race. | implemented | C · E1 | `tests/communication/test_batch_run.py:710` accepts both bounded outcomes. |
+| #592 | PH | Quota | Probes bind account, timestamps and completeness. | implemented | C · E1 | B09 #688 (`tests/communication/observation/test_bound_quota_capture.py`), B09i #712. |
+| #588 | PH | Lead output | One wait, terminal markers, bounded status. | implemented | C · E1, E3 | Items 2–4 are B19a #687. Item 1 was dropped in round 21; the observer trigger is B19b. |
+| #585 | PH | Review records | Record the quota-limited orchestrator review. | missing | C · E1 (moot) | Its target, PR #581, was closed unmerged, so there is no design to annotate. |
+| #584 | PH | Lead output | Plain replies, review summary, bounded logs. | implemented | C · E1 | Item 1 is `--response-out`. Items 2–6 are B20a/B20b #708. The rest is parked as B20c and B20d. |
+| #577 | PH | Receipts | Bounded receipts and hand-backs. | implemented | C · E1 | B18 #690; sub-items are in the Phase B dispositions. |
+| #576 | PH | Release trust | Isolate the OIDC job and bind the draft handoff. | implemented | C · E1 | R-release-pypi-oidc-isolation, R-release-draft-attempt-binding. |
+| #573 | PH | Ask | Writable effort cap, scope globs, compact outcomes. | implemented | C · E1 | R-writable-effort-timeout, R-plan-pick, R-ask-compact-result. |
+| #572 | PH | Ask | Ask outcomes cost callers less context. | implemented | C · E1 | B18 #690 owns the umbrella; item 4 is B07 #699. |
+| #568 | PH | Release, CI | Candidate deselection cannot shrink required cases. | implemented | C · E1 | R-release-required-cases, R-soak-pytest-config. |
+| #567 | PH | Release, CI | The verifier reads the candidate source catalog. | implemented | C · E1 | R-release-candidate-source-catalog. |
+| #563 | PH | Ask safety | Orphaned ask deadline. | implemented | C · E1 | B07 #699 (`test_orphan_deadline.py`, `test_orphan_operator_exit.py`). B07a1.5, B07b and B07c stay parked. |
+| #562 | PH | Release, CI | 0.30.4 release-path SAFETY findings 1–3. | implemented | C · E1 | Finding 1 is R-release-on-main. Finding 2 is R-release-trusted-workflow. Finding 3 is the `candidate-inventory` job (`.github/workflows/ci.yml:286`). The rehearsal is parked as B16. |
+| #559 | PH | Lead loop | Prose classifier, short temp root, close-out inventory. | implemented | C · E1 | R-local-prose-gate, R-test-runner-temp-root, R-closeout-inventory. |
+| WE-#33 | WE | Data-loss safety | Deletion tools never follow reparse points. | implemented | C · E1 | workspace-env `tests/test_safety.py::test_symlink_or_junction_member_is_refused`, `::test_reparse_in_chain_reports_the_offending_component`. |
+| WE-#28 | WE | Lead budgets | Budgets, stopping rules and retention. | implemented | C · E1, E2 | The context hook warns at 150K and stops at 180K (row 103). #27 is the survivor. |
+| WE-#27 | WE | Lead budgets | Token and context bloat tracking. | implemented | C · E1 | Controls were applied on 4 December; it supersedes #6–#14. |
+| WE-#26 | WE | Process | Process overhead audit. | implemented | C · E1 | Ledger rows 94–96 are applied. |
+| WE-#24 | WE | Process | Propagate relaxed friction (five items). | partial | C · E1, E2, E3 | E1: PR #23 is merged and peerhub#590 is closed. E2: the peer pytest temp item survives in #714/D3, and the boundary handoff in WE-#42/D7. E3: the one-week re-measurement conflicts with the rule against measurement regimes. The remaining slices are parked as WE-friction. |
+| WE-#18 | WE | Lead budgets | Enforced guard against session bloat. | implemented | C · E1, E2 | The guard hook is live; #27 is the survivor. |
+| WE-#15 | WE | Intake | Durable periodic intake. | missing | C · E3 | The owner dropped the two-hour cadence on 4 December (workspace-env `docs/design/intake-2026-12-04.md:3`). |
+| #551 | PH | Profiles | Profile measurement gaps. | parked | P · B12 | E5: no routing choice needs the comparison. Item 5 shipped. |
+| #504 | PH | ag adapter | agy refusal reason field. | parked | P · B11 | E4: needs a versioned terminal sample. Items 2–4 shipped. |
+| #591 | PH | Release trust | Authenticate G3 evidence origin. | parked | P · B32 | E5: G3 is observational; no audit consumer is named. |
+| #589 | PH | Receipts | Bounded terminal receipts and phase accounting. | parked | P · B21a/B21m | E6: the warning-merge hypothesis has no reproduction. |
+| #587 | PH | Release, CI | Stable pinned hashes across line endings. | parked | P · B15 | E6: no gate has failed on a supported checkout. |
+| #586 | PH | Tests | Local test scheduling under concurrent work. | parked | P · B17 | E5: no maintainer needs a worker limit. |
+| PR #506 | PH | Activity export | Export bounded collaboration evidence. | parked | P · B34 | E4: the Engram receiver does not exist. Owner ledger row 91 keeps it in the backlog. |
+| WE-#25 | WE | Scratch | Scratch retention and inventory controls. | parked | P · WE-retention | E6: no growth has been measured since the 4 December cleanup. |
+| WE-#19 | WE | Hooks | Bound hook output. | parked | P · WE-hook-output | E6: duplicate delivery and amplification are hypotheses. |
+| WE-#31 | WE | Hooks | Envsync entries for the second workspace. | parked | P · WE-second-workspace | E5 for this workspace: the 4 December hand-off is unexecuted, and `env/manifest.toml` has no entries. The other workspace's lead owns the decision (row 107). |
+
+**r11 Phase D exclusions (owner-directed).** Three items were excluded from Phase D in r11 to remove the largest score drags:
+
+| Item / ex-package | New owner | Round deductions | Disposition and evidence |
+|---|---|---|---|
+| D13 · `cc` tool cells + `cx` read-only disposition | **#722** (under `#676`) | r10 Finding 1 (−4) | Removed from Phase D packages, schedule, starts and cost. PR #724 merged the `cc` cells (`cc` read-only 7/7, `cc` writable 7/7); `#722` stays open only for `cx` read-only scratch disposition (`WinError 5 / error 87`, separate from writable `B03b`) and `ga`/`oa`/`ca` transport-limitation acceptance. |
+| D12 · deferred B06a `ag` wording | **#723** (under `#676`) | r9/r10 Owner gates (−1); r8/r9 routing/wording drag | Removed from Phase D packages, schedule, starts, cost and round 23 owner question; owner question on `ag-plan` scratch (`child_failed` errno 2) moves to `#723`. |
+| #620 item 4 · resume dispatch marker (`B14b`) | Parked (`B14b`) | r10 Finding 2 (−2) | Kept parked under E6 in [appendix-conditional.md](appendix-conditional.md) with trigger and one-line pointer to r10 crash-window notes; detailed Phase D design and acceptance requirement dropped. |
+
+**NOW.md "Next" reconciliation.** These entries have no open tracker item. The lead updates NOW.md at session close.
+
+| NOW entry | Disposition |
+|---|---|
+| #714, #620, #605, #506 | Rows above (D3, D10, D9a, B34). |
+| #623 code audit | E1, done. The closing comment on #623 lists every code slice as merged (#633–#647); only NOW.md is stale. |
+| Spike B rehearsal | Parked as B16 · release rehearsal. |
+| #551 stage 2, effort grid, `ag.opus` PONG | B12. The PONG check runs under the profile refresh procedure when 3P-7D readmits; see the register. |
+| #557, #552 | Closed on 5 and 6 December. #552 item 1 is reopened as #681 (G). |
+| #524, #515 stage 2, #516 | Closed issues whose follow-ups wait for a sample. Register entries carry the triggers. |
+| Slice E per-class comparison and pool-cost estimate | E3: round 21 dropped the payback and crossover estimates. A matched comparison falls under B12. |
+| Deferred list: cc `output_incomplete`, #497 item 5, #488 item 4, role-file templates, NOW adoption in other repositories | One register entry each. |

@@ -402,3 +402,152 @@ Merge drafts in the listed order after checks on their actual heads. A changed u
 5. **Overrun.** When elapsed working time since writer start exceeds 1.3 × the package’s booked start-to-close interval, freeze new dependent starts, recompute resource bookings, quota and buffer, and report to the owner. Report a safety hold or missed critical appointment immediately.
 6. **V outage.** Fence the local run on reboot, a run exceeding twice its booked V time, or a mid-run breach of the RAM floor. Partial output and stale-head results cannot close a package. For a lost receipt check the scoped process, exact SHA and terminal log once under rule 2. After settlement, recover a complete matching receipt or rerun the same head on a healthy host. Rebook if the candidate has changed. Debit recovery time to buffer. Below 8 h of buffer, notify the owner and move eligible platform-neutral checks to hosted CI. Keep grant/native-dependent merges on hold until their exact checks pass.
 7. **Lead handoff.** At each batch exit report actual versus forecast asks, cost, V and review evidence, elapsed time, remaining float and next action. At 100–115k context save a checkpoint and clear at the nearest safe batch boundary before 130k, even mid-batch if needed. Save base and head per PR/worktree, lead and task identity, stream/request IDs, observed effects, red/green and NOT RUN receipts, review and CI heads, active fences, merge order and next action. Include dated KST reset instants, sample timestamps, LEFT, calibrated pp/ask by class/window, load, resource bookings and remaining buffer. Keep raw logs by reference. The incoming lead reconciles pending work against the store, worktrees and hosted heads before dispatch.
+
+## Phase D execution plan
+
+This plan schedules the [Phase D packages](03-design.md#phase-d-packages). The Phase C operating agreement and [stop rules](#admission-stop-rules-and-lead-handoff) still apply, with these later owner rules:
+
+- **Row 96.** Reviews are CI only, except one independent review each for D1 and D10.
+- **Row 104.** The lead only manages.
+- **Row 105.** Dispatch every ready package, within load.
+- **Row 106.** Auto-merge.
+- **Row 107.** The other workspace has quota priority.
+- **Row 109.** Holds defer execution only.
+
+**What M1 gates.** M1 is 09:00 KST on 8 December. It gates execution of #605 (D9a) and of #620 and #629 (D10), nothing else. B13 and B14 shipped in v0.31.0.
+
+**Kickoff observations** (`peerhub diag --plan` and `diag quota --json`, 7 Dec, balance date **7 Dec 2026 13:42 KST**).
+
+| Pool | LEFT | Reset (KST) |
+|---|---:|---|
+| X-7D | 41% (fast) | 10 Dec 17:47 |
+| G-5H | 100% (fast) | 7 Dec 18:00 (refilled) |
+| G-7D | 50% (fast) | 13 Dec 11:13 |
+| C-7D | 17% (hold) | 8 Dec 22:00 |
+| 3P-7D | 0% | 10 Dec 09:23 |
+
+**Free RAM samples** against the 6 GB floor and the **≥ 8 GB per start** admission check:
+
+| Time (KST) | Free RAM | Source |
+|---|---:|---|
+| 10:44 | 2.3 GB | `diag --plan` |
+| 10:49 | 0.9 GB | Round 1 review |
+| 11:10 | 6.0 GB | Round 2 review |
+| 11:15 | 6.6 GB | `diag --plan`, r6 |
+| 12:05 | 4.4 GB | Round 6 review |
+| 13:18 | 9.1 GB | `diag` (Band B) |
+| 13:26 | 7.9 GB | `diag --plan` (Band C, < 8 GB; 8 min after 13:18) |
+| 13:42 | 13.8 GB | `diag` (r11 review; single Band A sample, X 41%, C 17%, 3P 0%) |
+
+Another workspace's job held the memory under the New World RAM pact (expected to end with its "done" notice around 14:00–15:00 today, 7 Dec). Band A requires two samples ≥ 10 minutes apart at ≥ 12 GB, and every new peer start requires ≥ 8 GB free (no 7.5 GB exception); 13:42 (13.8 GB) is one Band A reading, and 13:18 (9.1 GB) + 13:42 (13.8 GB) are two ≥ 8 GB readings ≥ 10 minutes apart.
+
+### Memory-hold degraded mode
+
+Every local process counts against the floor: writers, qualification asks, ag probes and reviewers, and local V runs. D9a writes nothing outside the workspace. Each is assumed to peak at 1.5 GB. This figure is unmeasured; read it from `diag --plan` load on the first start and recompute the bands.
+
+| Band | Free RAM | Admitted at once | V |
+|---|---|---|---|
+| A | ≥ 12 GB | Three peer processes plus one V (6 + 4 × 1.5) | Focused local V |
+| B | 8–12 GB | One peer process (≥ 8 GB free required for every start) | Exact-SHA CI only |
+| C | < 8 GB | No peer starts. The lead continues D0, D8 and review-packet preparation. | Exact-SHA CI on PRs already open |
+
+**Current expectation: Band B/A pending the second ≥ 12 GB sample and the New World pact "done" notice.**
+
+- **Changing bands.** Move up a band after two samples at least 10 minutes apart, taken at lead action boundaries with no polling loop. Move down at once.
+- **Waiting.** No end time is known for the other job. Ask its lead at the next pact contact (row 107). If the band is still C after one working hour, report to the owner with the Band B forecast.
+
+### Dependency pass
+
+Service hours are **09:00–18:00 KST** (9 h/day) from the actual kickoff **K = merge of PR #719, assumed Mon 7 Dec 15:00 KST**. Peer asks run unattended and are allowed to complete outside service hours (the actual finish is taken from the receipt); the lead merges in service hours (09:00–18:00 KST). If K moves, M1 (Tue 8 Dec 09:00 KST) and quota resets stay fixed; only pre-M1 work shifts, so at K = Mon 7 Dec 15:00 KST, M1 falls at **m = 3.0** service hours (Mon 15:00–18:00). Owner direction: finish all funded work before the quota resets, **X-7D first** (resets Thu 10 Dec 17:47 KST).
+
+Every edge is a code or file dependency:
+
+- **D1 → D10:** `tools/release_ci.py`, `test_release_ci.py` and `docs/requirements.md`.
+- **D4 → D10:** D10's ref deletion changes the ordered effects pinned at `test_release_flow_characterization.py:331`.
+- **D5 → D8:** the decision record needs the verdict.
+
+`release_flow.py` never calls `find_candidate_run`, so D1 does not precede D4. D11 (#720) has no edge: it touches only monitor files and needs no registry row.
+
+**Schedule constraints.** At most three concurrent peer processes once the New World RAM pact ends (1 peer while the pact is active, until its "done" notice ~14:00–15:00 today; then 3), free RAM ≥ 8 GB per start, one local verification slot (`V ≤ 1`), one lead slot (`L ≤ 1`), owner holds on `#605`/`#620`/`#629` until M1 (Tue 8 Dec 09:00 KST, `m = 3.0`), and contiguous wall-clock booking of every single live ask (including D3's qualification ask). The hypothetical on-time/slipped/boundary kickoff regimes and their witnesses were removed in r12 after the r11 review and the passing of the `m = 3.5` (13:30 Mon) cutoff.
+
+The dependency columns use `m = 3.0`. The leveled columns are derived from a forward pass and a resource-constrained backward pass on the single K = Mon 7 Dec 15:00 KST schedule (Band A), measured in service hours (with overnight unattended peer work completing before Tue 09:00 = 3.0 h).
+
+| WU | Scope | Seat | o / m / p | Predecessors | ES | EF | Leveled ES–EF | Leveled LF (TF) |
+|---|---|---|---|---|---:|---:|---|---|
+| D0 | Close 22 close-candidates | lead | 0.5 / 1 / 2 | — | 0 | 1.0 | 0–1.0 | 2.5 (1.5) |
+| D1 | #716, #695 (W 1.5, V 0.5, R 0.5, CI + L 0.5) | X1, G review | 2 / 3 / 6 | — | 0 | 3.0 | 0–3.5 | 3.5 (0) |
+| D4 | #689 (W 1.5, V 0.5, CI + L 0.5) | X3 | 1.5 / 2.5 / 5 | — | 0 | 2.5 | 0–3.0 | 3.0 (0) |
+| D3 | #714 plus contiguous grant qualification ask (W 1.5, V 0.5, qual 1.0, CI + L 0.5) | X2 | 2 / 3.5 / 8 | — | 0 | 3.5 | 0–4.5 | 4.5 (0) |
+| D11 | #720 monitor dashboard (W 3 × 0.75, V 0.75, CI + L 0.5; see [the estimate](02-analysis.md#720-data-sources)) | X1 | 2.5 / 3.5 / 8 | — | 0 | 3.5 | 1.5–5.0 | 5.0 (0) |
+| D5 | #705 evaluation, read-only | X3 | 0.75 / 1 / 2 | — | 0 | 1.0 | 1.5–2.5 | 2.5 (0) |
+| D2 | #694 (W 0.5, V 0.5, CI + L 0.5) | X3 | 1 / 1.5 / 3 | — | 0 | 1.5 | 2.5–4.0 | 4.0 (0) |
+| D8 | Record the D5 decision | lead | 0.75 / 1 / 2 | D5 | 1.0 | 2.0 | 5.25–6.25 | 6.25 (0) |
+| D7 | WE-#42 (W 1.5, V 0.5, CI + L 0.25) | X2 | 1.5 / 2.25 / 4.5 | — | 0 | 2.25 | 3.0*–5.25 | 5.25 (0) |
+| D10 | #620 items 1 and 5, #629 item 3 (W 1.5, V 0.5, R 0.5, CI + L 0.5) | X3, G review | 2 / 3 / 6 | M1, D1, D4 | 3.5 | 6.5 | 3.5–6.75 | 6.75 (0) |
+| D9a | #605: three G probes (read-only quote, 3 × 0.5), X W 1.5, V 0.25, CI + L 0.5 | G, then X1 | 2.5 / 3.75 / 7 | M1 | 3.0 | 6.75 | 3.0–7.25 | 7.25 (0) |
+| D9b (closed out) | #686: G 2 × 0.5 (PR #721, 2 G starts; 3P parked E4) | G | — | — | — | — | done | done |
+
+*\* `D11 W` (Mon 16:30–18:45), `D3 qual` (Mon 18:00–19:00) and `D7 W` (Mon 19:00–20:30) complete unattended outside service hours before `Tue 09:00` (`3.0` service h).*
+
+**X→G routing re-evaluation (r11).** No existing X-authored Phase D package moves to G: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11 or D9a write to G would contend with G's critical-path slots while X-7D (41%) needs only ~16% of headroom. Ex-D12 (`ag.standard`) moved to `#723` and ex-D13 (`cc`) moved to `#722` (`05-contracts.md:23` prohibits transferring qualification to `ag.effort`).
+
+**Single actual schedule (K = Mon 7 Dec 15:00 KST, M1 = Tue 8 Dec 09:00 KST = 3.0 service h).**
+- **Critical chain (resource-constrained):** `D1 W → D1 V → D4 V → D4 L → D1 L → D2 L → D3 L → D11 L → D7 L → D8 → D10 L → D9a L` (with `D5 → D2 W` feeding `D2 L`, `D3 qual → D7 W → D7 V` feeding `D7 L`, `D10 W → D10 V → D10 R` feeding `D10 L`, and `D9a probes → D9a W → D9a V` feeding `D9a L`), finishing at **`K + 7.25` service h = Tue 8 Dec 13:15 KST** (well before the X-7D reset Thu 10 Dec 17:47 KST).
+- **Float (resource backward pass):** **D0 has 1.5 h float** (`Lead` idle `1.0–2.5` while `D1/D4/D3` run W and V). Every other funded package has **0 h** resource-constrained float because `V` (`1.5–3.0`, `3.0–4.75`, `5.0–5.5`, `6.0–6.25`) and `Lead` (`2.5–7.25`) form a continuous chain to `7.25 h`.
+
+```text
+K = Mon 7 Dec 15:00 KST (service 09:00–18:00; M1 = Tue 09:00 = 3.0 h; peers <= 3, V <= 1, L <= 1)
+X1    Mon 15:00–16:30 D1 W -> Mon 16:30–18:45 D11 W (3x0.75, unattended) -> Tue 10:30–12:00 D9a W
+X2    Mon 15:00–16:30 D3 W -> Mon 18:00–19:00 D3 qual (contiguous, unattended) -> Mon 19:00–20:30 D7 W (unattended)
+X3    Mon 15:00–16:30 D4 W -> Mon 16:30–17:30 D5 -> Mon 17:30–18:00 D2 W -> Tue 09:30–11:00 D10 W
+G     Mon 17:00–17:30 D1 R -> Tue 09:00–09:30 D9a p1 -> Tue 09:30–10:00 D9a p2 -> Tue 10:00–10:30 D9a p3 -> Tue 11:30–12:00 D10 R
+V     Mon 16:30–17:00 D1 V -> Mon 17:00–17:30 D4 V -> Mon 17:30–18:00 D3 V -> Tue 09:00–09:30 D2 V -> Tue 09:30–10:15 D11 V -> Tue 10:15–10:45 D7 V -> Tue 11:00–11:30 D10 V -> Tue 12:00–12:15 D9a V
+Lead  Mon 15:00–16:00 D0 -> Mon 17:30–18:00 D4 L -> Tue 09:00–09:30 D1 L -> Tue 09:30–10:00 D2 L -> Tue 10:00–10:30 D3 L -> Tue 10:30–11:00 D11 L -> Tue 11:00–11:15 D7 L -> Tue 11:15–12:15 D8 -> Tue 12:15–12:45 D10 L -> Tue 12:45–13:15 D9a L
+```
+
+### Schedule estimate
+
+PERT is computed per governing path on the actual schedule (`K = Mon 7 Dec 15:00 KST`, `m = 3.0 h` fixed). Each per-path P85 ignores the merge bias of the other path and resource-wait variance, so it is a provisional lower bound; a joint two-path Monte Carlo or schedule simulation including shared peer/V/L waits replaces this bound.
+
+| Path / mode | Optimistic | Likely | Pessimistic | PERT mean (σ); P85 | Calendar (K = Mon 15:00, 09:00–18:00) |
+|---|---:|---:|---:|---|---|
+| **Band A, D1 → D10 leveled path** (`D1 + D10` + `0.75/1.25/2.5` leveled serialization) | 4.75 h | 7.25 h | 14.5 h | 8.04 (1.63); **9.7 h** (provisional) | Likely **Tue 8 Dec 13:15** · P85 **Tue 8 Dec 15:42** · Pess **Wed 9 Dec 11:30** |
+| **Band A, M1 → D9a leveled path** (`m = 3.0` fixed + `0.25/0.5/1.5` leveled wait + `D9a 2.5/3.75/7.0`) | 5.75 h | 7.25 h | 11.5 h | 7.71 (0.96); **8.7 h** (provisional) | Likely **Tue 8 Dec 13:15** · P85 **Tue 8 Dec 14:42** · Pess **Tue 8 Dec 17:30** |
+| **Band B serialized** (1 peer, Exact-SHA CI only; `D1/D4` CI+L overlap, `0.5 h` tail CI+L) | 10.75 h | **16.75 h** (likely) | 34.5 h | 18.71 (3.96); **22.8 h (P85)** | Likely **Wed 9 Dec 13:45** · P85 **Thu 10 Dec 10:48** |
+| Approved work (11 packages, service h / lane-days) | 17.0 / 2.13 | 26.0 / 3.25 | 53.5 / 6.69 | 29.1 / 3.64 | — |
+
+- **Project buffer.** **7.25 h** on Band A (`14.5 - 7.25` on the worst-case D1 → D10 leveled path).
+- **Band C.** Time in Band C adds one-for-one before the first peer start.
+- **D9b.** Closed out in PR #721 (2 G starts incurred). Ex-D12 moved to `#723` and ex-D13 moved to `#722`.
+
+### Cost estimate
+
+**Observed debit.** These figures come from store asks against pool readings over the same span. They are upper bounds, because each account is shared.
+
+- **X.** From 00:00 on 6 Dec to 10:44 on 7 Dec, X-7D fell 63% → 41% over 177 cx asks: about 0.12 pp per ask.
+- **G** (round 3 review figures).
+  - Since the G-7D restart at 11:04 on 6 Dec: 94 ag asks against a 49.9 pp fall, about 0.53 pp of G-7D per ask.
+  - Heaviest window (16:16–17:05 on 6 Dec, 14 asks): 5.7 pp of G-5H and 1.4 pp of G-7D per ask.
+
+Book X at 0.25 pp per ask and G at the heavy-window rates.
+
+| Pool | Starts by unit | Tokens (Phase C cohort rates) | Debit booked | Fit |
+|---|---|---|---|---|
+| X | **18** funded: D1 2, D2 1, D3 3, D4 2, D5 1, D7 2, D9a 2, D10 2, D11 3. **4 incurred**: `cx.astra` roadmap reviews r8, r9, r10 and r11 (7 Dec 2026; balance date **7 Dec 2026 13:42 KST**, X-7D 41%). | 10 fresh × 3M + 8 resumed × 1.34M = 40.7M input, 144k output | 4.5 pp; 5.4 pp with a 20% allowance | About 16% of the 33 pp headroom; at least 27 pp stay for the pact |
+| G | **5** funded (D9a 3, D1 review 1, D10 review 1). **7 incurred**: **2** `ag.standard` for D9b in PR #721 (7 Dec 2026) + **5** `ag.effort` writer rounds r8–r12 (7 Dec 2026; balance date **7 Dec 2026 13:42 KST**). | Writers/probes 2.44M / 12.2k each; reviews 0.04M / 3.2k | G-5H 5 × 5.7 = 28.5 pp. G-7D 5 × 1.4 = 7.0 pp. | Fits 100% G-5H and 50% G-7D (14% of G-7D headroom). Admit a start only if G-5H LEFT ≥ 5.7 pp, or twice that before a review. |
+| C / F | **5 incurred**: `cc.fable` roadmap rounds 1–3, 5 and 6 on 7 Dec. **0 funded** (ex-D13 moved to `#722`). Contingent: 1 `cc.deepthink` reviewer fallback after the 8 Dec 22:00 reset. | Review about 0.51M / 4.1k each | Unmeasured (0 funded; contingent fallback only) | C-7D at 17% (balance date **7 Dec 2026 13:42 KST**), on hold until the 8 Dec 22:00 reset |
+| Local V | 8 focused runs, Band A only | No pool | — | — |
+
+### Plan score
+
+This set had no plan-scoring rubric before Phase D. Each criterion scores 0–5 against a fixed threshold, minus 1 per listed gap. Parallelism is not scored (round 21).
+
+| Criterion | 5 means | Phase D | Score |
+|---|---|---|---:|
+| Critical-path length | P85 ≤ 1 working day (≤ 8 h; 4 if ≤ 16 h; 3 if > 16 h) | Band A per-path P85 is 8.7 h on M1 → D9a / 9.7 h on D1 → D10 (≤ 16 h → 4, **provisional lower bound**; replaced by joint two-path + resource-wait simulation). Band B (if RAM drops below 12 GB) P85 is 22.8 h (likely 16.75 h; > 16 h → 3). | 4 (Band A, provisional) / 3 (Band B) |
+| Risk coverage | Failing-first tests for every build, a review for every release path, and no unpinned safety assumption | Three gaps: the 1.5 GB process peak is assumed; the D7 envsync order is procedural; D11 fixture JSONs are regenerated once (now guarded by pinned additions, byte-identical unrelated rows and a negative `POOLS` test). | 2 |
+| Review load | At most one independent review per release, safety or data-loss package | D1 and D10, one independent review each (2 reviews, matching Row 96) | 5 |
+| Quota fit | Booked ≤ 50% of headroom on measured debits | X ~16% and G-7D 14%, both measured; G-5H refills within the run; 0 `cc` starts funded (contingent `cc.deepthink` fallback is unmeasured). | 5 |
+| Kickoff feasibility | All gates met | Three Band A gaps: Band A needs a second ≥ 12 GB reading ≥ 10 min after 13:42 (13.8 GB), the New World pact "done" notice has not yet arrived, and #719 is not yet merged (Band B has two ≥ 8 GB readings and allows 1 peer under the pact, leaving #719 + pact notice tracked). | 2 (Band A) / 3 (Band B) |
+| Owner gates | No open gate touches planned work | D9b (#686 G) closed out in PR #721; PR #724 closed #722 `cc` cells; 3P parked E4; ex-D13 moved to `#722` and ex-D12 moved to `#723`. | 5 |
+| **Total** | | | **23 / 30 (77, provisional) Band A · 23 / 30 (77) Band B** |
