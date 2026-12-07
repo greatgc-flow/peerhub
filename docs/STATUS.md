@@ -2,7 +2,7 @@
 
 > See [NOW.md](../NOW.md) for active work and [CHANGELOG](../CHANGELOG.md) for release history. This page records the source version and deferred work.
 
-## Current source: v0.30.7
+## Current source: v0.31.0
 
 ## Remaining work
 

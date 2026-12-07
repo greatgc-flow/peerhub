@@ -8,6 +8,21 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-06
+
+- Keep `ask --receipt-only` within 1,000 bytes by omitting oversized optional receipt details when needed.
+- Pin the single STOP marker emitted when an ask ends with a generic exception or ValueError (#710).
+- Add an offline collaboration scorer (`tools/collaboration_score.py`) and a strict per-delivery meter reader; a cumulative delta counts only against the immediately prior delivery of the same bound generation, so use of the same session outside PeerHub cannot be detected.
+- Give tests a per-run scratch child under an eligible external parent so a writable cx grant can be qualified (`PEERHUB_TEST_SCRATCH`).
+- Route cx tool guidance through the adapter-owned tools line and refresh cx lessons and profile defaults (B06a).
+- Keep a durable hold when an orphaned job is missing instead of releasing it, fence lease takeover so an expired fenced claim cannot be silently reacquired, and add `ask` hold receipts for operator exit.
+- Bind quota captures to provider configuration and verify both timestamps before scoped blocking or deferring a peer-selected live stage.
+- Check cached quota against the account selected for an ask, including child home overrides, before launching the provider.
+- Add characterization tests that freeze native cc/cx/ag delivery events, argv and failure mapping before the delivery extraction (no behavior change).
+- Re-verify the packaged cc, cx and ag profiles on `claude` 2.1.337, `codex` 0.174.0 and `agy` 1.5.25 (defaults revision `2026-12-06.1`); bindings are unchanged. `ag.opus` and `ag.sonnet` are `PONG pending` while the 3P pool is out.
+- Reuse an existing candidate ref only when it targets the expected commit, including when GitHub reports a multiline 422 error (#707).
+- Require explicit candidate report topology and resolve shard plans before selecting reusable release CI (#703).
+
 ## [0.30.7] - 2026-12-06
 
 - Run single-use read-only batch chains serially with saved gate evidence and a committed final receipt (#656).
