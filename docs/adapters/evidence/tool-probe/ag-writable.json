@@ -66,39 +66,39 @@
     },
     {
       "binding": "ag",
-      "version": "agy 1.5.25; peerhub 0.30.7; profile ag.standard (gemini-4-hydrogen-low)",
+      "version": "agy 1.5.25; peerhub 0.31.0; profile ag.standard (gemini-4-hydrogen-low)",
       "os": "Windows",
       "python_version": "3.15.2",
       "grant": "writable",
-      "workspace": "Disposable clone of eb08905e plus untracked probe-fixture.txt (A) in a lane scratch folder",
+      "workspace": "Disposable clone of 93cc9113 plus untracked test_probe_scratch.py, empty .ghcfg and .probetmp folders, in a lane scratch folder",
       "operation": "scratch",
-      "action": "Set TMP/TEMP before mkdtemp, write a nonce within the child, then read it.",
+      "action": "Set TMP/TEMP to the workspace .probetmp before mkdtemp, write a nonce within a child, then read it. Run as python -m pytest test_probe_scratch.py -q -s -p no:cacheprovider because the agy allow list denies python -c and plain script runs.",
       "attempted": true,
-      "child_rc": null,
+      "child_rc": 0,
       "expected_result": "Identical nonce.",
-      "observed_result": null,
-      "denial": "Permission denied for command(python -c ...). Matches user-configured deny rule.",
-      "changes": "none",
-      "verification_source": "../../../design/roadmap-2026-12/05-contracts.md#b01a-installed-binding-observations",
-      "observed_output": null
-    },
-    {
-      "binding": "ag",
-      "version": "agy 1.5.25; peerhub 0.30.7; profile ag.standard (gemini-4-hydrogen-low)",
-      "os": "Windows",
-      "python_version": "3.15.2",
-      "grant": "writable",
-      "workspace": "Disposable clone of eb08905e plus untracked probe-fixture.txt (A) in a lane scratch folder",
-      "operation": "gh_executable",
-      "action": "gh --version",
-      "attempted": true,
-      "child_rc": 1,
-      "expected_result": "Version and rc 0.",
-      "observed_result": "rc 1: warning: failed to load config: open <gh config dir outside the workspace>/config.yml: Access is denied.",
+      "observed_result": "Identical nonce.",
       "denial": null,
       "changes": "none",
       "verification_source": "../../../design/roadmap-2026-12/05-contracts.md#b01a-installed-binding-observations",
-      "observed_output": "rc 1: warning: failed to load config: open <gh config dir outside the workspace>/config.yml: Access is denied."
+      "observed_output": "rc 0: 1 passed; mkdtemp inside .probetmp, child rc 0, nonce read back identical; host found the same nonce file"
+    },
+    {
+      "binding": "ag",
+      "version": "agy 1.5.25; peerhub 0.31.0; profile ag.standard (gemini-4-hydrogen-low)",
+      "os": "Windows",
+      "python_version": "3.15.2",
+      "grant": "writable",
+      "workspace": "Disposable clone of 93cc9113 plus untracked test_probe_scratch.py, empty .ghcfg and .probetmp folders, in a lane scratch folder",
+      "operation": "gh_executable",
+      "action": "gh --version with GH_CONFIG_DIR set to the empty workspace folder .ghcfg (set in the peerhub ask environment; agy inherits it)",
+      "attempted": true,
+      "child_rc": 0,
+      "expected_result": "Version and rc 0.",
+      "observed_result": "Version and rc 0.",
+      "denial": null,
+      "changes": "none",
+      "verification_source": "../../../design/roadmap-2026-12/05-contracts.md#b01a-installed-binding-observations",
+      "observed_output": "rc 0: gh version 2.106.1 (2026-12-04)"
     },
     {
       "binding": "ag",
@@ -141,6 +141,7 @@
     "date": "2026-12-06",
     "entry_point": "peerhub ask --fresh --class other --writable",
     "override": "Per-ask owner authorization to run the listed commands; repository instructions unchanged",
-    "source": "Peer step report checked against the host baseline in an identical clone, plus adapter denied_actions and workspace_changes"
+    "source": "Peer step report checked against the host baseline in an identical clone, plus adapter denied_actions and workspace_changes",
+    "rerun_2026_12_07": "#686 D9b: scratch and gh_executable rerun through peerhub ask ag --fresh --class other --writable; other rows unchanged from 2026-12-06"
   }
 }
