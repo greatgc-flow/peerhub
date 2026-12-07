@@ -66,6 +66,11 @@ from peerhub.extensions.bridge_claims import ClaimStore
 from peerhub.extensions.observation import ObservationStore
 
 view.render_plan = partial(view.render_plan, tz=timezone.utc)
+try:
+    from peerhub.extensions import monitor_system
+    monitor_system.resolve_nvidia_smi = lambda: None
+except ImportError:
+    pass
 variants, seed, paths_to_hide = json.loads(sys.argv[1])
 path_rules = [(re.compile(pattern, flags), label) for pattern, flags, label in paths_to_hide]
 db = '.peerhub/core.db'

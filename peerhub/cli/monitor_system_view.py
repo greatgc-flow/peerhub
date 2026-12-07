@@ -1,7 +1,7 @@
 """Render the monitor's local resource readings."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from peerhub.cli.monitor_layout import cell_width
 from peerhub.core.load_limits import CPU_BUSY_WARN_PCT, MIN_FREE_RAM_GB
@@ -22,6 +22,70 @@ def _bar(share: float, cells: int, *, mark: float | None = None) -> str:
     return f"[{body}]"
 
 
+def _fmt_gib(mib: float | None) -> str:
+    if mib is None:
+        return "?"
+    gib = mib / 1024
+    return str(int(gib)) if gib.is_integer() else f"{gib:.1f}"
+
+
+def _gpu_card_wide(gpu: dict[str, Any]) -> str:
+    idx = gpu.get("index", "?")
+    pct = finite_number(gpu.get("utilization_pct"))
+    used = finite_number(gpu.get("vram_used_mib"))
+    total = finite_number(gpu.get("vram_total_mib"))
+    pct_part = f"{pct:.0f}%  {_bar(pct / 100, 10)}" if pct is not None else "n/a"
+    vram_part = "n/a" if (used is None and total is None) else f"{_fmt_gib(used)}/{_fmt_gib(total)} GiB"
+    return f"GPU {idx}  {pct_part}   VRAM {vram_part}"
+
+
+def _gpu_card_narrow(gpu: dict[str, Any]) -> str:
+    idx = gpu.get("index", "?")
+    pct = finite_number(gpu.get("utilization_pct"))
+    used = finite_number(gpu.get("vram_used_mib"))
+    total = finite_number(gpu.get("vram_total_mib"))
+    pct_part = f"{pct:.0f}%" if pct is not None else "n/a"
+    vram_part = "n/a" if (used is None and total is None) else f"{_fmt_gib(used)}/{_fmt_gib(total)}GiB"
+    return f"GPU{idx} {pct_part}  {vram_part}"
+
+
+def _gpu_lines(data: dict[str, Any], width: int) -> list[str]:
+    if "gpu_status" not in data and "gpus" not in data:
+        return []
+    raw_gpus: object = data.get("gpus")
+    gpus: list[dict[str, Any]] = (
+        [cast(dict[str, Any], item) for item in cast(list[object], raw_gpus) if isinstance(item, dict)]
+        if isinstance(raw_gpus, list)
+        else []
+    )
+    age = finite_number(data.get("gpu_age_seconds"))
+    age_suffix = f" (age {round(age)}s)" if data.get("gpu_refreshing") and age is not None else ""
+    if not gpus:
+        reason = str(data.get("gpu_reason") or "unavailable")
+        wide = f" GPU n/a ({reason}){age_suffix}"
+        if cell_width(wide) <= width:
+            return [wide]
+        compact = f"GPU n/a ({reason})"
+        return [compact if cell_width(compact) <= width else "GPU n/a"]
+    wide_cards = [_gpu_card_wide(gpu) for gpu in gpus]
+    wide_line = " " + "       ".join(wide_cards) + age_suffix
+    if cell_width(wide_line) <= width:
+        return [wide_line]
+    narrow_cards = [_gpu_card_narrow(gpu) for gpu in gpus]
+    narrow_line = "   ".join(narrow_cards) + age_suffix
+    if cell_width(narrow_line) <= width:
+        return [narrow_line]
+    if all(cell_width(f" {card}") <= width for card in wide_cards):
+        lines = [f" {card}" for card in wide_cards]
+        if age_suffix and cell_width(lines[-1] + age_suffix) <= width:
+            lines[-1] += age_suffix
+        return lines
+    lines = list(narrow_cards)
+    if age_suffix and cell_width(lines[-1] + age_suffix) <= width:
+        lines[-1] += age_suffix
+    return lines
+
+
 def system_lines(data: dict[str, Any], width: int) -> list[str]:
     free = finite_number(data.get("ram_free_gb"))
     total = finite_number(data.get("ram_total_gb"))
@@ -39,6 +103,5 @@ def system_lines(data: dict[str, Any], width: int) -> list[str]:
     if free is not None and total is not None and total > 0:
         disk = f"DISK {free:.0f}/{total:.0f}G free {_bar(free / total, 22)}"
     first = f"SYSTEM {ram}   {cpu}"
-    if cell_width(first) <= width:
-        return [first, f"       {disk}"]
-    return [f"SYSTEM {ram}", f"       {cpu}", f"       {disk}"]
+    base = [first, f"       {disk}"] if cell_width(first) <= width else [f"SYSTEM {ram}", f"       {cpu}", f"       {disk}"]
+    return [*base, *_gpu_lines(data, width)]
