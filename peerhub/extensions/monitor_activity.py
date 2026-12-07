@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any, Callable, cast
 
 from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
+from peerhub.core.peer_kinds import config_root_key, quota_config_root
 from peerhub.core.scalars import finite_number
+from peerhub.extensions.adapters import SPECS
 from peerhub.extensions.liveness import ORPHAN_RUNNING, PROCESSES_DEAD, ask_alive, ask_process_state
 from peerhub.extensions.monitor_queries import (
     ACTIVITY_SCOPE_CAP,
@@ -24,7 +26,7 @@ from peerhub.extensions.monitor_queries import (
     TEXT_MAX_CHARS,
     activity_rows,
 )
-from peerhub.extensions.monitor_sessions import public_telemetry
+from peerhub.extensions.monitor_sessions import public_telemetry, rollout_context
 from peerhub.extensions.monitor_values import (
     activity_lines,
     display_text,
@@ -166,7 +168,8 @@ def _liveness_of(caller: dict[str, Any], liveness: Callable[..., object] | None,
     return None, "pid reused or clock stepped" if finite_number(found, overflow_is_missing=True) is not None else "not accessible"
 
 
-def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool, text_on: bool, secrets: list[str],
+def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: str | None,
+             gen_reason: str | None, human: bool, text_on: bool, secrets: list[str],
              liveness: Callable[..., object] | None, probe: Callable[[int], object]) -> dict[str, Any] | None:
     from peerhub.extensions.diag_running import _started_at  # pyright: ignore[reportPrivateUsage]
     reasons: list[str] = []
@@ -307,9 +310,13 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
             lines["reply_line"] = lines["reply_line_long"] = LONG_TEXT
         elif isinstance(r["reply_text"], str):
             lines["reply_line"], lines["reply_line_long"] = activity_lines(r["reply_text"], last=True, secrets=secrets)
+    session, last_call = _ask_session(conn, r, cx_root, started_at)
     tokens = ({"input": r["usage_in"], "output": r["usage_out"], "cache_read": r["usage_cache_read"],
                "cache_write": r["usage_cache_write"]}
-              if r["usage_in"] is not None or r["usage_out"] is not None else None)
+              if r["usage_in"] is not None or r["usage_out"] is not None or last_call is not None else None)
+    spec = SPECS.get(r["ses_provider"])
+    if tokens is not None and spec is not None and spec.has_rollout_context:
+        tokens.update(turn_input=tokens["input"], input=last_call)
     row: dict[str, Any] = {
         "state": state, "superseded": superseded, "alive": alive, "alive_reason": alive_reason,
         "peer": peer, "profile": profile, "model": model, "effort": effort,
@@ -318,7 +325,7 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
         "lease_left_s": expires_at - now if open_row else None, "tokens": tokens,
         "ask_line": lines["ask_line"], "reply_line": lines["reply_line"],
         "ask_line_long": lines["ask_line_long"], "reply_line_long": lines["reply_line_long"],
-        "note": note, "reasons": reasons, "session": _ask_session(r),
+        "note": note, "reasons": reasons, "session": session,
         "_delivery": r["delivery_id"] if r["wsgen_match"] else None,
     }
     if state == PROCESSES_DEAD:
@@ -338,38 +345,54 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
     return row
 
 
-def _ask_session(r: sqlite3.Row) -> dict[str, Any] | None:
-    """The newest session of the ask's stream and peer, as it is now (#412): its generation, its mode (`reused` when it was
-    reused at least once, else `fresh`), `uses` (reused and fresh calls), and the context estimate of its latest receipt.
-    None for an ask without a joined session (a stream that never had one, or not among the newest ended asks) and for a
-    tombstoned one."""
-    if "ses_generation" not in r.keys() or r["ses_generation"] is None:
-        return None
+def _ask_session(conn: sqlite3.Connection, r: sqlite3.Row, cx_root: str | None,
+                 started_at: float | None) -> tuple[dict[str, Any] | None, int | None]:
+    """Return the newest retained session for this stream and peer, and input attributable to the ask.
+
+    The activity join covers the newest finished asks (#412).
+    """
+    if r["ses_generation"] is None:
+        return None, None
     if r["ses_tombstoned_at"] is not None or r["ses_state"] == "TOMBSTONED":
-        return None
+        return None, None
     generation, provider = int(r["ses_generation"]), str(r["ses_provider"])
-    context = public_telemetry(r["ses_detail"], handle=str(r["ses_handle"]), generation=generation,
-                               provider=provider)["context"]
+    telemetry = public_telemetry(r["ses_detail"], handle=str(r["ses_handle"]), generation=generation, provider=provider)
+    context = telemetry["context"]
+    context_keys = ("state", "percent", "occupancy_tokens", "window_tokens", "observed_at")
+    last_call = None
+    spec = SPECS.get(provider)
+    if spec is not None and spec.has_rollout_context:
+        context = rollout_context(conn, str(r["peer_id"]), r["ses_binding"],
+                                  r["ses_vendor_session"] if r["wsgen_match"] else None, cx_root, context["reason"])
+        context_keys += ("last_input_tokens", "window_source", "reason")
+        sample_at = context["observed_at"]
+        receipt_at = telemetry["observed_at"]
+        # A retained session can advance separately from the delivery shown on this row.
+        if (r["ses_receipt_delivery"] == r["delivery_id"] and r["certainty"] == "TERMINAL"
+                and started_at is not None and sample_at is not None and receipt_at is not None
+                and started_at <= sample_at <= receipt_at):
+            last_call = context["last_input_tokens"]
     reuse, fresh = r["ses_reuse"], r["ses_fresh"]
     return {"generation": generation, "provider": provider,
             "execution_mode": "reused" if reuse and reuse > 0 else "fresh" if fresh and fresh > 0 else None,
             "uses": None if reuse is None or fresh is None else int(reuse) + int(fresh),
-            "context": {key: context.get(key) for key in ("state", "percent", "occupancy_tokens", "window_tokens",
-                                                          "observed_at")}}
+            "context": {key: context.get(key) for key in context_keys}}, last_call
 
 
-def _activity_data(rows: list[sqlite3.Row], now: float, *, gen_reason: str | None, human: bool, text_on: bool,
+def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float, *,
+                   gen_reason: str | None, human: bool, text_on: bool,
                    liveness: Callable[..., object] | None, probe: Callable[[int], object]) -> dict[str, Any]:
     """Rows of the activity group. Lead `asks_24h` counts the streams (scopes) of that lead with an ask in the last 24 hours,
     one per stream and peer, not every ask: older asks of a stream are replaced by its newest one (superseded rows excluded)."""
     from peerhub.extensions.adapters.sanitize import env_secrets
     secrets = env_secrets()
+    cx_root = quota_config_root("cx", os.environ)
     built: list[dict[str, Any]] = []
     additional_running: list[dict[str, Any]] = []
     for r in rows:
         if r["seq"] is None:  # scope coverage without a delivery
             continue
-        ask = _ask_row(r, now, gen_reason=gen_reason, human=human, text_on=text_on, secrets=secrets,
+        ask = _ask_row(conn, r, now, cx_root=cx_root, gen_reason=gen_reason, human=human, text_on=text_on, secrets=secrets,
                        liveness=liveness, probe=probe)
         if ask is not None:
             (built if r["is_detail"] else additional_running).append(ask)
@@ -482,7 +505,7 @@ def read_activity_group(conn: sqlite3.Connection, db_path: str, now: float, *, h
     generation, generation_reason = _workspace_generation(db_path)
     try:
         rows = activity_rows(conn, now, generation, text_on)
-        activity_data = _activity_data(rows, now, gen_reason=generation_reason, human=human, text_on=text_on,
+        activity_data = _activity_data(conn, rows, now, gen_reason=generation_reason, human=human, text_on=text_on,
                                        liveness=liveness, probe=process_probe or _process_created)
         output["activity"] = {"status": "OK", "data": activity_data}
     except sqlite3.Error as exc:
@@ -499,7 +522,6 @@ def merge_activity_leads(data: dict[str, Any], lead_reader: LeadReader | None, *
     sessions, leads_read = _lead_sessions(lead_reader, now=now, text_on=text_on, secrets=env_secrets(),
                                           created=process_probe or _process_created,
                                           **({"context_evidence": True} if context_evidence or inspect is not None else {}))
-    from peerhub.core.peer_kinds import config_root_key, quota_config_root
     from peerhub.extensions.lead_sessions import codex_context
     root = quota_config_root("cx", os.environ)
     root_key = config_root_key(root) if root is not None else None
@@ -508,6 +530,7 @@ def merge_activity_leads(data: dict[str, Any], lead_reader: LeadReader | None, *
         if root is not None and registration is not None and registration[1] == root_key:
             context = codex_context(root, registration[0])
             sessions.append({"key": lead["key"], "tool": "cx", "_context_evidence": context,
+                             "context_tokens": context["tokens"], "context_window": context["window"],
                              "context_pct": context["percent"], "context_at": context["at"]})
     if inspect is not None:
         inspect(sessions)

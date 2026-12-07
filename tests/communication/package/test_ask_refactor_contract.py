@@ -128,7 +128,7 @@ def test_historical_exact(ask_tape: AskTape, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_cancelled_with_later_prompt(ask_tape: AskTape, monkeypatch: pytest.MonkeyPatch) -> None:
-    def cancel_before_invoke(bridge, token, runtime):
+    def cancel_before_invoke(bridge, token, runtime, **_):
         prompt, = bridge.store.read_records("tape")
         delivery = bridge.begin_attempt(token, prompt)
         bridge._cancel_attempt(token, prompt, delivery, "cancel-fixture")
