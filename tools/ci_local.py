@@ -88,15 +88,19 @@ def pytest_check(name: str, *nodes: str) -> PrePRCheck:
 
 def pre_pr_checks(root: Path, paths: set[str], tests: list[str]) -> list[PrePRCheck]:
     focused = [pytest_check("focused-tests", *tests)] if tests else []
+    # #751 E: a hand-edited CHANGELOG.md instead of a changelog.d fragment failed only in CI.
+    changelog = [pytest_check("changelog-fragments", "tests/communication/meta/test_changelog_tags.py")]
     if verification_suite(root, paths) == "docs":
-        return [PrePRCheck("prose-links", ("-m", "tools.check_doc_links")), *focused]
+        return [PrePRCheck("prose-links", ("-m", "tools.check_doc_links")), *changelog, *focused]
 
     checks = [
         pytest_check("recovery-registry", f"{RECOVERY}::test_registry_well_formedness",
                      f"{RECOVERY}::test_inventory_driven_ask_path_outcomes_cover_entire_registry",
                      f"{RECOVERY}::test_recovery_actions_parse_with_real_parser"),
         pytest_check("extension-registration", "tests/continuity/test_m2_m3_exit_gates.py"
-                     "::test_the_gate_module_lists_name_only_real_extension_modules_and_never_the_m1_modules"),
+                     "::test_the_gate_module_lists_name_only_real_extension_modules_and_never_the_m1_modules",
+                     "tests/continuity/test_library_freeze_docs.py"),
+        *changelog,
         pytest_check("architecture", "tests/communication/architecture"),
         pytest_check("provider-branch-ratchet", f"{PACKAGE_TESTS}/test_provider_branch_ratchet.py"),
         PrePRCheck("generate-cli-snapshots", ("-m", "tools.cli_snapshot", "--update"), ("tests/golden/cli/**/*.txt",)),

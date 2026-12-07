@@ -137,9 +137,9 @@ def test_incomplete_sandbox_run_requires_host_completion(
     monkeypatch.setattr(ci_local, "run_pre_pr_check", run)
     args = ["pre-pr", "--base", "origin/main", "--test", FOCUSED]
     assert ci_local.main([*args, "--not-run", "focused-tests"]) == 2
-    assert seen == ["prose-links"]
+    assert seen == ["prose-links", "changelog-fragments"]
     output = capsys.readouterr().out
     assert "NOT RUN focused-tests: unavailable in this environment" in output
     assert "Host completion required" in output
     assert ci_local.main(args) == 0
-    assert seen == ["prose-links", "prose-links", "focused-tests"]
+    assert seen == ["prose-links", "changelog-fragments", "prose-links", "changelog-fragments", "focused-tests"]
