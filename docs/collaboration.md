@@ -20,9 +20,11 @@ writes, resolve the findings from the permissions check.
   in the brief in [AGENTS.md](../AGENTS.md#lane-rules-every-ai-lane-reads-these-prompts-carry-only-the-task).
 - **Same task, same stream.** Follow-ups on one task resume its stream: a fresh session's orientation costs far more
   input than a follow-up. A new task, or an independent vote, gets a new stream.
-- **Packets for read-only reviewers.** A reviewer without tools (ag in plan mode, an API peer) gets the material
-  inline, under a size limit (about 25 KB), and the brief says "READ-ONLY. No tools; answer in chat." A code review
-  packet carries the diff or the full file, never a prose summary of it.
+- **Packets for read-only reviewers.** A reviewer without tools (an inline or file-only ask in a private empty
+  workspace, or an API peer) gets the material inline, under a size limit (about 25 KB), and the brief says
+  "READ-ONLY. No tools; answer in chat." A code review packet carries the diff or the full file, never a prose
+  summary of it. For repo reviews in plan mode, the reviewer may run the grant-qualified commands the brief lists
+  (`git status --short` and the named `python -m pytest <node> -q -p no:cacheprovider`).
 
 ## Route by task class
 
