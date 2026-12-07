@@ -1,7 +1,7 @@
 # Peer tool permissions: defaults and how to set them
 
-PeerHub decides one thing per ask: read-only (the default) or `--writable`. Each peer CLI then applies its own
-rules for tools, commands, files and network. Those rules live in the CLI's own configuration, which you own.
+PeerHub asks are read-only by default. Callers can request `--writable` for edits or `--web` for research.
+Each peer CLI applies its own rules for tools, commands, files and network. Those rules live in the CLI's own configuration, which you own.
 This page lists, per peer, what PeerHub passes, where the CLI keeps its rules, a safe baseline and how to check it.
 
 Measured 2026-11-29 with claude 2.1.332, codex-cli 0.172.0 and agy 1.5.20. Re-check after a CLI update. CHANGELOG
@@ -9,12 +9,12 @@ records later measurements.
 
 ## What PeerHub passes
 
-| Peer | Read-only ask (default) | `--writable` ask | Enforced by |
-|---|---|---|---|
-| `cc` | headless `-p` without `acceptEdits`: edits and tools without an allow rule are denied; tools your rules already allow still run | `--permission-mode acceptEdits` | Claude Code permission rules |
-| `cx` | `-s read-only` (resume: `-c sandbox_mode="read-only"`), no network | `-s workspace-write` (resume: `-c sandbox_mode="workspace-write"`) | the Codex sandbox |
-| `ag` | `--mode plan`: answers and reads; edits and modifying commands wait for an approval a headless run never gives (#512) | `--mode accept-edits` | agy's mode and `permissions` rules, not an OS sandbox |
-| `ca`, `oa`, `ga` | text only: no tools, files or shell | not available | the API |
+| Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
+|---|---|---|---|---|
+| `cc` | headless `-p` with the applicable Claude Code rules | `--permission-mode acceptEdits` | `--allowedTools WebSearch WebFetch` | Claude Code permission rules |
+| `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
+| `ag` | `--mode plan` with no PeerHub shell grant | `--mode accept-edits` and the per-ask command grant below | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
+| `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
 Fresh and resumed ag asks use the same mode selection. A write request in the
 brief or `--class implement` leaves that choice to the caller. In cx, writable
@@ -31,6 +31,18 @@ Whatever the rules allow, a started ask can have effects. After a `--writable` a
 can tell it from your session (#514); version, help, transport and quota probes and API peers do not. A peer inherits the environment of the process that runs
 PeerHub, including the CLI's configuration directory, unless an account binding supplies its own (see
 [accounts](accounts.md)).
+
+## Web access
+
+Use `peerhub ask cx "Find current sources for this claim" --web` or set `"web": true` on a [batch task](batch.md).
+The grant defaults to off and applies only to the requested turn. Ask JSON, receipts and prompt metadata record
+the boolean `web`. User CLI settings still apply. Codex search runs on the provider side and leaves sandbox
+network restrictions in place.
+
+PeerHub refuses `--web` with `--writable` before launch because fetched content can contain instructions that
+influence writes. Use a read-only research ask and hand its findings to a separate writable ask. API asks refuse
+the grant. The lead verified the web switches on Windows on 2026-12-07 with codex-cli 0.174.0, Claude Code and
+agy 1.5.25.
 
 ## cc (Claude Code)
 
@@ -60,8 +72,8 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 
   A lane that must also write outside its workspace (a scratch folder next to the repository) uses
   `peerhub ask cx --writable --add-dir <DIR>` for that ask only, instead of a global `writable_roots` (#517).
-  On Windows, `[windows] sandbox = "unelevated"` is the usual setting; that sandbox cannot use pytest `tmp_path` or
-  xdist (see [cx](adapters/cx.md#windows-sandbox-workflow)).
+  For pytest scratch in the unelevated Windows sandbox, follow the
+  [cx scratch workflow](adapters/cx.md#windows-sandbox-workflow).
 - **Check:** `codex --version`, then `codex debug models` to confirm the CLI reads this `CODEX_HOME`.
 
 ## ag (agy)
@@ -69,6 +81,19 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 - **Where:** `~/.gemini/antigravity-cli/settings.json` (agy ignores `GEMINI_DIR`). Keys: `trustedWorkspaces` (folders
   whose files the file reader may open; use the project root, not a scratch folder), `permissions.allow` and
   `permissions.deny` with entries `read_file(PATH)`, `write_file(PATH)` and `command(regex:...)`.
+### Writable command grant
+
+Writable ag asks pass one `--settings` payload with anchored `command(regex:...)` allow rules for
+`python -m pytest`, `python -m pyright`, `rg`, `grep`, `findstr` and
+`git status|diff|log|show|ls-files`. The argument patterns exclude shell chaining, substitution, redirection
+and line breaks. Git accepts common display options such as `--short` and `--oneline`. Options such as
+`--output` and `--ext-diff` are outside the grant. The grant assumes the caller trusts the workspace's code
+and CLI configuration. Agy merges the payload with user settings and user deny rules take precedence, as
+verified on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode and receive no command grant.
+
+Use agy's native executable on Windows. PeerHub's Windows `.cmd` wrapper guard rejects the JSON settings argument
+if only a shell wrapper can be resolved.
+
 - **Command rules match the whole command line.** `.*` in an allow rule also matches a second command after `;` or
   `&&`: with `command(regex:python -m pytest( .*)?)`, `python -m pytest --version; echo x > probe.txt` ran in a
   writable ask (measured 2026-11-29). Exclude separators, redirection, substitution and line breaks instead:

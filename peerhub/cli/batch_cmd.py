@@ -123,11 +123,11 @@ def run_batch(args: argparse.Namespace) -> int:
         return account.slot_id if account is not None else None
 
     @cache
-    def resolved_runtime(slot: str | None, kind: str, workspace: str, profile: str | None, writable: bool):
+    def resolved_runtime(slot: str | None, kind: str, workspace: str, profile: str | None, writable: bool, web: bool):
         # Target construction resolves local settings without contacting providers.
         if slot is None:
-            return build_ask_target(kind, workspace, profile=profile, writable=writable)
-        return build_ask_target(kind, workspace, profile=profile, writable=writable, account=AccountRef(slot))
+            return build_ask_target(kind, workspace, profile=profile, writable=writable, web=web)
+        return build_ask_target(kind, workspace, profile=profile, writable=writable, web=web, account=AccountRef(slot))
 
     try:
         if chain and (args.manifest is None or args.max_parallel != 1 or args.json or args.responses or args.receipt_only or args.verbose):
@@ -196,7 +196,7 @@ def run_batch(args: argparse.Namespace) -> int:
 
                     workspace = workspace.resolve(strict=True)
                     target = build_ask_target(kind, workspace, profile=task.profile, writable=False,
-                                              task_class=task.task_class,
+                                              task_class=task.task_class, web=task.web,
                                               account=AccountRef(slot) if slot is not None else None)
                     if not isinstance(target, CliRuntimeTarget):
                         raise batch.ManifestError("a chain requires a CLI runtime")
@@ -210,7 +210,7 @@ def run_batch(args: argparse.Namespace) -> int:
                     tasks[index] = replace(tasks[index], workspace=workspace, profile=frozen[2], prompt=prompt,
                                            chain_binding=frozen)
                 else:
-                    target = resolved_runtime(slot, kind, str(workspace), task.profile, task.writable)
+                    target = resolved_runtime(slot, kind, str(workspace), task.profile, task.writable, task.web)
                 binding = target.session_binding()
                 profile = binding["profile"]
                 if args.dry_run:
@@ -244,7 +244,7 @@ def run_batch(args: argparse.Namespace) -> int:
                 display = task.profile or (batch.RESOLVED_DEFAULT_PROFILE_DISPLAY.format(profile=profile)
                                            if profile else batch.DEFAULT_PROFILE_DISPLAY)
                 rows.append(dict(task_id=task.task_id, peer=task.peer, stream=stream,
-                                 request_id=request, writable=task.writable, profile=task.profile,
+                                 request_id=request, writable=task.writable, web=task.web, profile=task.profile,
                                  profile_display=display,
                                  workspace=workspaces[task.task_id]))
                 rows[-1]["timeout_policy"] = timeout_policy_payload(task.timeout_policy, task.silence_mode)
@@ -266,9 +266,9 @@ def run_batch(args: argparse.Namespace) -> int:
                 print(json.dumps(dry_report, indent=2, ensure_ascii=True))
             else:
                 print(f"Dry run: {args.batch_id} (max_parallel={max_parallel})")
-                print("TASK PEER STREAM REQUEST_ID WRITABLE PROFILE WORKSPACE")
+                print("TASK PEER STREAM REQUEST_ID WRITABLE WEB PROFILE WORKSPACE")
                 for row in rows:
-                    print(f"{row['task_id']} {row['peer']} {row['stream']} {row['request_id']} {row['writable']} "
+                    print(f"{row['task_id']} {row['peer']} {row['stream']} {row['request_id']} {row['writable']} {row['web']} "
                           f"{row['profile_display']} {row['workspace']}")
                     print(f"    {format_timeout_policy(row['timeout_policy'])}")
                 for match in shared_configured_models:
@@ -301,7 +301,7 @@ def run_batch(args: argparse.Namespace) -> int:
             if account_slot(task.peer) != account_slots[task.task_id]:
                 return None
             return read_batch_terminal(Path(db), task.peer, stream, request, task.prompt, task.task_class,
-                                       *identities[task.task_id], writable=task.writable,
+                                       *identities[task.task_id], writable=task.writable, web=task.web,
                                        **({"session_selector": "fresh", "chain_attempt": task.chain_attempt} if chain else {}))
 
         signals = [signal.SIGINT, signal.SIGTERM]

@@ -57,6 +57,7 @@ _TASK_FIELDS = {
     "workspace": ".",
     "profile": "<profile>",
     "writable": False,
+    "web": False,
     "timeout_s": packaged_total_seconds("review"),
     "silence_timeout_s": "off",
     "class": "review",
@@ -105,6 +106,7 @@ class Task:
     after: str | None = None
     chain_binding: tuple[str, str, str | None, str, str, str] | None = None
     chain_attempt: str | None = None
+    web: bool = False
 
 
 ArgvBuilder = Callable[..., Sequence[str]]
@@ -254,6 +256,9 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str, chain: bool = False) 
         writable = row.get("writable", False)
         if not isinstance(writable, bool):
             raise ManifestError(f"task {tid}: writable must be true or false")
+        web = row.get("web", False)
+        if not isinstance(web, bool):
+            raise ManifestError(f"task {tid}: web must be true or false")
         profile = row.get("profile")
         if profile is not None and (not isinstance(profile, str) or not profile.strip()):
             raise ManifestError(f"task {tid}: profile must be a non-empty string")
@@ -268,7 +273,7 @@ def parse_manifest(doc: Any, *, base: Path, batch_id: str, chain: bool = False) 
             raise ManifestError(f'task {tid}: overlap must be "{OVERLAP_READ}", and only for a task that is not writable')
         after = _check_id("after", row["after"]) if "after" in row else None
         tasks.append(Task(tid, peer, prompt, Path(ws) if ws else None, profile, writable, timeout, task_class, overlap,
-                          silence, role=role, after=after))
+                          silence, role=role, after=after, web=web))
     if chain:
         validate_chain(tasks)
     return tasks
@@ -483,6 +488,8 @@ def default_argv_builder(t: Task, *, stream: str, request_id: str, db: str, quer
         argv += ["-w", str(t.workspace)]
     if t.writable:
         argv.append("--writable")
+    if t.web:
+        argv.append("--web")
     if t.task_class:
         argv += ["--class", t.task_class]
     return argv
@@ -545,14 +552,14 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
     def blocked(t: Task, reason: str) -> dict[str, Any]:
         stream, request = derive_ids(batch_id, t.task_id, chain=chain)
         assert t.timeout_policy is not None
-        return {"task_id": t.task_id, "peer": t.peer, "stream": stream, "status": "BLOCKED", "request_id": request,
+        return {"task_id": t.task_id, "peer": t.peer, "web": t.web, "stream": stream, "status": "BLOCKED", "request_id": request,
                 "elapsed_s": 0.0, "reason": reason, "timeout_event": None,
                 "timeout_policy": timeout_policy_payload(t.timeout_policy, t.silence_mode)}
 
     def work(t: Task, tmp: Path, launched: list[subprocess.Popen[Any]]) -> dict[str, Any]:
         stream, request = derive_ids(batch_id, t.task_id, chain=chain)
         assert t.timeout_policy is not None
-        row = {"task_id": t.task_id, "peer": t.peer, "stream": stream, "request_id": request,
+        row = {"task_id": t.task_id, "peer": t.peer, "web": t.web, "stream": stream, "request_id": request,
                "timeout_policy": timeout_policy_payload(t.timeout_policy, t.silence_mode), "timeout_event": None}
         # Task IDs are case-sensitive and can be Windows device names.
         query = tmp / f"{request}.txt"
@@ -835,6 +842,8 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
                          score=None if inspect else score, report=None if inspect else report, inspect=inspect,
                          stream=stream if locator else None, response_record_id=response_id if locator else None,
                          response_position=position if locator else None))
+        if isinstance(result.get("web"), bool):
+            rows[-1]["web"] = result["web"]
         if attributed and result.get("certainty") == "TERMINAL" and verification != "complete":
             rows[-1]["reply_verification"] = verification
         if isinstance(timeout := result.get("timeout_event"), dict):

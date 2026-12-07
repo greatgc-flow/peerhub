@@ -36,6 +36,7 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 
 class CcSpec(ProviderSpec):
+    supports_web = True
     brief_tools = (
         "Use tools named in your grant. Read-only asks have no scratch and allow only read-only commands. "
         "Treat pytest as write-capable. For writable asks, use python -m pytest for authorized tests "
@@ -95,7 +96,7 @@ class CcSpec(ProviderSpec):
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
-             add_dirs: tuple[str, ...] = ()) -> list[str]:
+             add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         a = ["-p", "-", "--output-format", "stream-json", "--verbose", *self.model_turn_args(options)]
         if vendor_session_id is not None:
             a += ["--resume", vendor_session_id]
@@ -107,6 +108,8 @@ class CcSpec(ProviderSpec):
             a += ["--permission-mode", "acceptEdits"]
         for directory in add_dirs:
             a += ["--add-dir", directory]
+        if web:
+            a += ["--allowedTools", "WebSearch", "WebFetch"]
         return [*a, "--append-system-prompt", HEADLESS_NOTE]
 
     def parse(self, stdout: str) -> str:

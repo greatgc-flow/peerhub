@@ -1,7 +1,7 @@
 usage: peerhub ask [-h] [--query-file PATH] [--role-file PATH] [--stream STREAM_ID]
                    [--request-id REQUEST_ID] [--fresh] [--session HANDLE] [--downstream-of OLD]
                    [--author-peer AUTHOR] [-w WORKSPACE] [--model MODEL] [--effort EFFORT]
-                   [-p PROFILE] [--writable] [--add-dir DIR]
+                   [-p PROFILE] [--web] [--writable] [--add-dir DIR]
                    [--class {vote,review,lookup,plan,implement,other}] [--expect-paths GLOB]
                    [--allow-heavy] [--timeout-seconds TIMEOUT_SECONDS]
                    [--silence-timeout-seconds SILENCE_TIMEOUT_SECONDS]
@@ -42,6 +42,7 @@ options:
                         profile's effort if set)
   -p, --profile PROFILE
                         Explicit Runtime Target profile; model/effort override its defaults
+  --web                 Grant web tools to a read-only CLI peer (default: off)
   --writable            Let the peer write files in the workspace (default: read-only)
   --add-dir DIR         add an existing workspace directory (repeatable; cc/ag or cx with
                         --writable)

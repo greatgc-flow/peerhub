@@ -13,7 +13,7 @@ from peerhub.extensions.runtime_contract import reply_verification
 _MAX_RECEIPT_BYTES = 1000
 _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
-    "response_position", "reply_verification", "reason", "evidence_ref", "next_action",
+    "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")

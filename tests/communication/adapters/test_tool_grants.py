@@ -1,0 +1,172 @@
+"""Pin per-ask web grants and agy's writable command rules."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from peerhub.cli import ask_receipts
+from peerhub.cli.app import main
+from peerhub.core.store import IdempotencyConflictError
+from peerhub.extensions import ask as ask_module, batch
+from peerhub.extensions.adapters import SPECS, CliRuntimeTarget, cli_runtime
+from peerhub.extensions.adapters.ag import AgSpec
+from peerhub.extensions.adapters.process import ProcessResult
+from peerhub.extensions.runtime_contract import PrespawnError
+from tests.communication.adapters.conftest import FAKE
+from tests.communication.adapters.test_native_resume_adapters import CX
+
+WORKSPACE = Path(__file__).parent
+
+
+@pytest.mark.parametrize("session", [None, "prior"])
+@pytest.mark.parametrize("web", [False, True])
+def test_cli_web_argv(session, web):
+    cx = SPECS["cx"].argv(None, None, "research", vendor_session_id=session, web=web)
+    live = 'web_search="live"'
+    assert (live in cx) == web
+    if web:
+        assert cx[cx.index(live) - 1] == "-c"
+    assert ("resume" in cx) == (session is not None)
+    assert ('sandbox_mode="read-only"' if session else "read-only") in cx
+
+    cc = SPECS["cc"].argv(None, None, "research", vendor_session_id=session, web=web)
+    assert ("--allowedTools" in cc) == web
+    if web:
+        idx = cc.index("--allowedTools")
+        assert cc[idx + 1:idx + 3] == ["WebSearch", "WebFetch"]
+
+    for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
+                 AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):
+        assert argv[argv.index("--mode") + 1] == "plan"
+        assert ("--settings" in argv) == web
+        if web:
+            assert argv.count("--settings") == 1
+            assert json.loads(argv[argv.index("--settings") + 1]) == {
+                "permissions": {"allow": ["read_url(*)", "search_web(*)"]},
+            }
+
+
+@pytest.mark.parametrize(("peer", "options", "hint"), [
+    ("cx", ["--writable"], "Remove --writable"),
+    ("cc", ["--writable"], "Remove --writable"),
+    ("ag", ["--writable"], "Remove --writable"),
+    ("ca", [], "Remove --web"),
+    ("oa", [], "Remove --web"),
+    ("ga", [], "Remove --web"),
+])
+def test_web_refused_before_launch(monkeypatch, capsys, peer, options, hint):
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid web grant reached a launch")
+
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", unexpected)
+    if peer in ask_module.API_TARGETS:
+        monkeypatch.setitem(ask_module.API_TARGETS, peer, unexpected)
+    db = WORKSPACE / "unused-web-grant.db"
+    assert main(["--db", str(db), "ask", peer, "research", "--web", "--json", *options]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["error"]["code"] == "invalid_web_grant"
+    assert hint in result["error"]["message"]
+    assert not db.exists()
+
+
+def test_ag_writable_command_grant():
+    ag = AgSpec()
+    commands = (
+        "python -m pytest --version", "python -m pyright peerhub", "rg -n name peerhub",
+        "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
+        "git log -5 --oneline", "git show HEAD:file", "git ls-files",
+    )
+    for argv in (ag.argv(None, None, "edit", writable=True), ag.stream_argv(None, None, writable=True)):
+        assert argv[argv.index("--mode") + 1] == "accept-edits"
+        assert argv.count("--settings") == 1
+        permissions = json.loads(argv[argv.index("--settings") + 1])
+        assert list(permissions) == ["permissions"] and list(permissions["permissions"]) == ["allow"]
+        rules = permissions["permissions"]["allow"]
+        assert len(rules) == 6
+        prefix = "command(regex:"
+        for rule in rules:
+            assert rule.startswith(prefix + "^") and rule.endswith("$)")
+        patterns = [re.compile(rule[len(prefix):-1]) for rule in rules]
+        for command in commands:
+            assert sum(pattern.fullmatch(command) is not None for pattern in patterns) == 1
+            for suffix in (" ; echo x", " | echo x", " && echo x", " $(echo x)", "\nwhoami",
+                           " %COMSPEC%", " ^echo", " !VAR!"):
+                assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
+        for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
+                        "git diff \"--output=out\"", "gh pr view", "curl --version"):
+            assert all(not pattern.fullmatch(command) for pattern in patterns)
+
+
+def test_batch_web_reaches_worker_argv(monkeypatch, capsys):
+    doc = {"tasks": [{"task_id": "research", "peer": "cx", "prompt": "research", "web": True}]}
+    [task] = batch.parse_manifest(doc, base=WORKSPACE, batch_id="web")
+    db = WORKSPACE / "unused-batch-web.db"
+    worker = batch.default_argv_builder(task, stream="web", request_id="web", db=str(db), query_file=Path(__file__))
+    launched: list[list[str]] = []
+    targets: list[CliRuntimeTarget] = []
+
+    def process(argv, **kwargs):
+        launched.append(argv)
+        result = ProcessResult(123, 0, CX.encode(), b"", False, False, 0.1,
+                               stdin_state="complete", stdin_bytes_written=len(kwargs["stdin"]))
+        return SimpleNamespace(pid=123, start=lambda **_: None, cancel_launch=lambda: None, wait=lambda: result)
+
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
+
+    def build(*args, **kwargs):
+        assert kwargs["web"] is True
+        target = CliRuntimeTarget(*args, command=["fake.exe"], **kwargs)
+        targets.append(target)
+        return target
+
+    monkeypatch.setattr(ask_module, "build_ask_target", build)
+    assert main([*worker[3:], "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["web"] is True
+    assert not launched and not db.exists()
+    [target] = targets
+    session = target.create_session()
+    for record_web in (False, True):
+        record = SimpleNamespace(body="research", stream_id="web", metadata={"web": record_web})
+        list(target.deliver(session, record, []))
+    queued, requested = launched
+    assert 'web_search="live"' not in queued and 'web_search="live"' in requested
+    doc["tasks"][0]["web"] = "true"
+    with pytest.raises(batch.ManifestError, match="web must be true or false"):
+        batch.parse_manifest(doc, base=WORKSPACE, batch_id="web")
+
+
+def test_queued_web_prompt_needs_its_original_grant():
+    target = CliRuntimeTarget("cx", WORKSPACE, command=["fake.exe"])
+    record = SimpleNamespace(body="research", stream_id="web", metadata={"web": True})
+    with pytest.raises(PrespawnError, match="requires --web"):
+        list(target.deliver(target.create_session(), record, []))
+
+
+def test_web_record_receipt_and_replay(tmp_path, monkeypatch):
+    db = tmp_path / "core.db"
+    log = tmp_path / "launch.jsonl"
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kwargs: CliRuntimeTarget(
+        kind, workspace, command=[sys.executable, FAKE],
+        env_extra={"FAKE_KIND": kind, "FAKE_LAUNCH_LOG": str(log)}, **kwargs))
+    options = dict(workspace=tmp_path, stream_id="research", timeout_s=120)
+    first = ask_module.ask(db, "cx", "local", request_id="first", **options)
+    second = ask_module.ask(db, "cx", "research", request_id="second", web=True, **options)
+    replay = ask_module.ask(db, "cx", "research", request_id="second", web=True, **options)
+    args = SimpleNamespace(task_class=None, expect_paths=[])
+    for result, expected in ((first, False), (second, True), (replay, True)):
+        assert result["status"] in ("delivered", "recovered_terminal") and result["web"] is expected
+        assert json.loads(ask_receipts._receipt_bytes(args, result))["rows"][0]["web"] is expected
+        with closing(ask_module.open_ask_snapshot(db)) as conn:
+            metadata, = conn.execute("SELECT metadata_json FROM records WHERE record_id=?",
+                                     (result["requested_record_id"],)).fetchone()
+        assert json.loads(metadata)["web"] is expected
+    with pytest.raises(IdempotencyConflictError):
+        ask_module.ask(db, "cx", "research", request_id="second", **options)
+    fresh, resumed = [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
+    assert 'web_search="live"' not in fresh and 'web_search="live"' in resumed and "resume" in resumed

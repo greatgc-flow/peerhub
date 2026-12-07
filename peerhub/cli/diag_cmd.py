@@ -126,7 +126,7 @@ def register_diag_parser(subparsers: Subparsers) -> None:
             "Static check of the tool rules each peer CLI reads: agy command rules that can chain a second command or "
             "read any path, a writable Codex sandbox with network, broad Claude allow rules that write or publish, and "
             "whether this workspace is under agy trustedWorkspaces. Never runs a provider or edits a file. "
-            "Baselines and a live check per peer: docs/permissions.md."
+            "See docs/permissions.md for the per-ask web and writable ag command grants."
         ),
     )
     d_permissions.add_argument("--json", action="store_true", default=argparse.SUPPRESS)

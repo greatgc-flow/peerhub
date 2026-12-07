@@ -18,11 +18,12 @@ _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
 
 
 class CxSpec(ProviderSpec):
+    supports_web = True
     brief_tools = (
         "Read workspace files and run the read/test commands authorized for this ask. "
         "Use git status and the named python -m pytest node within the workspace. "
         "Run python -m pyright only when granted. "
-        "Keep read-only asks offline and report any unavailable operation."
+        "Use web tools when the ask grants them. Report any unavailable operation."
     )
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
     can_resume = True
@@ -78,7 +79,7 @@ class CxSpec(ProviderSpec):
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
-             add_dirs: tuple[str, ...] = ()) -> list[str]:
+             add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         if vendor_session_id is not None:
             # exec resume does not accept -s; sandbox is configured via -c sandbox_mode=...
             sandbox = "workspace-write" if writable else "read-only"
@@ -95,6 +96,8 @@ class CxSpec(ProviderSpec):
             else:
                 for directory in add_dirs:
                     a += ["--add-dir", directory]
+        if web:
+            a += ["-c", 'web_search="live"']
         return [*a, *self.model_turn_args(options), "--json", "-"]
 
     def enforces_read_only(self, argv: list[str]) -> bool:

@@ -24,7 +24,7 @@ from tests.communication.package.test_orphan_operator_exit import (  # noqa: F40
 from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _result
 
 
-_INVENTORY_SHA256 = "74bd547df5361c52e18f8a5a6b9bab971ffe82bd732f69d24ab010d6c616fffd"
+_INVENTORY_SHA256 = "b944f613a67611c6eced351db1e2efad35d71633030bd8fb9171da130a8daec3"
 _HELP_SHA256 = {
     "peerhub": "544c8865a2577fd968226c277b021db566b2c4f52e7bf002446e89b4c32e4b1e",
     "monitor": "a6f2210ed8179dac5453ebc3422ebe28c0cd6fb5c1bdfbf66e2dc42d217b1ab5",

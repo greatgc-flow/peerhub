@@ -1,7 +1,7 @@
 # Provider adapter interface
 
 See the [CLI compatibility reference](peer-cli-reference.md) for invocation and
-troubleshooting, and [API peers](../api-credits.md) for API-specific behavior.
+troubleshooting, [tool permissions](../permissions.md) for web and command grants, and [API peers](../api-credits.md) for API-specific behavior.
 
 ## One interface (R-adapter-boundary)
 

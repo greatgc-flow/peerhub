@@ -65,6 +65,17 @@ def dry_run(monkeypatch):
     return prepare
 
 
+@pytest.mark.parametrize(("peer", "writable", "hint"), [
+    ("cx", True, "Remove --writable"),
+    ("oa", False, "Remove --web"),
+])
+def test_batch_refuses_invalid_web_grant_before_launch(dry_run, capsys, peer, writable, hint):
+    argv = dry_run([_task("research", peer, web=True, writable=writable)])
+    assert main([*argv, "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "invalid_manifest" and hint in error["message"]
+
+
 def test_dry_run_reports_large_batches_and_active_counts_without_warnings(dry_run, monkeypatch, capsys):
     count = diag_running.MAX_ROWS ** 2
     argv = dry_run([_task(f"t{i}") for i in range(count)], count)
@@ -95,7 +106,8 @@ def test_dry_run_reports_equal_configured_models_across_kinds(dry_run, monkeypat
         "cx.effort": ("gpt-6.2-sol", "medium"),
     }
 
-    def target(kind, workspace, *, profile, writable):
+    def target(kind, workspace, *, profile, writable, web):
+        assert web is False
         configured_model, effort = bindings[profile]
         resolved = "cc.effort" if profile == "cc.alias" else profile
         return SimpleNamespace(session_binding=lambda: dict(profile=resolved, model=configured_model, effort=effort))
@@ -139,7 +151,8 @@ def test_dry_run_skips_unknown_and_alias_only_model_matches(
     first_workspace, second_workspace = (root / "tests", root / "peerhub") if workspace_override else (root, root)
     bindings = {(str(first_workspace), first_profile): models[0], (str(second_workspace), second_profile): models[1]}
 
-    def target(kind, workspace, *, profile, writable):
+    def target(kind, workspace, *, profile, writable, web):
+        assert web is False
         return SimpleNamespace(session_binding=lambda: dict(profile=f"{kind}.effort", model=bindings[(workspace, profile)]))
 
     monkeypatch.setattr(ask, "build_ask_target", target)

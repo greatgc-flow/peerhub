@@ -85,7 +85,12 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
     sources = {"cc": "cc.result.session_id", "cx": "cx.thread.started", "ag": "ag.conversation_id"}
     assert payload == {"response": "OK", **reply_evidence(terminal=True, answer_loss=False), **({"usage": usage} if usage else {}),
                        "vendor_session": {"id": "s1", "source": sources[kind]}}
-    assert tape.launches == [(ARGV[kind], None if kind == "ag" else b"question")]
+    assert len(tape.launches) == 1
+    argv, stdin = tape.launches[0]
+    if kind == "ag":
+        assert argv[-2] == "--settings"
+        argv = argv[:-2]
+    assert (argv, stdin) == (ARGV[kind], None if kind == "ag" else b"question")
     assert tape.calls == ["construct", "start", "wait", f"feed:{len(sample)}", "cancel_launch"]
 
 

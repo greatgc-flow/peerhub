@@ -42,6 +42,7 @@ Manifest example (task_id and peer required):
       "workspace": ".",
       "profile": "<profile>",
       "writable": false,
+      "web": false,
       "timeout_s": 1800.0,
       "silence_timeout_s": "off",
       "class": "review",

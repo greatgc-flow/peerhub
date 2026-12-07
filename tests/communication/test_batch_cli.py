@@ -145,8 +145,8 @@ def test_chain_recovery_ignores_ordinary_batch_ids(tmp_path, monkeypatch, capsys
     reads = []
     launches = []
 
-    def read_terminal(db_path, peer, stream, request, prompt, *binding, writable, session_selector, chain_attempt):
-        assert writable is False and session_selector == "fresh" and len(chain_attempt) == 32
+    def read_terminal(db_path, peer, stream, request, prompt, *binding, writable, web, session_selector, chain_attempt):
+        assert writable is web is False and session_selector == "fresh" and len(chain_attempt) == 32
         reads.append((stream, request))
         if (stream, request) == ordinary:
             reply = "VERDICT: AGREE\nSCORE: 100/100\nREPORT\nChecked.\nEND REPORT"
@@ -321,7 +321,8 @@ def test_batch_profile_cache_distinguishes_windows_workspace_case(monkeypatch, c
     monkeypatch.setattr(batch, "run_batch", lambda *a, **kw: pytest.fail("dry run has no workers"))
     opened = []
 
-    def build_target(kind, workspace, *, profile, writable):
+    def build_target(kind, workspace, *, profile, writable, web):
+        assert web is False
         opened.append(str(workspace))
         if str(workspace) == str(other):
             raise ValueError("unknown model profile")

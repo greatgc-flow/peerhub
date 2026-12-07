@@ -43,6 +43,15 @@ class PrespawnError(RuntimeTargetError):
     """Failure proven to be before any process/session start (resolves the invocation marker; certainty stays NOT_STARTED)."""
 
 
+class InvalidWebGrant(ValueError):
+    code = "invalid_web_grant"
+
+    @classmethod
+    def check_mode(cls, *, web: bool, writable: bool) -> None:
+        if web and writable:
+            raise cls("--web requires a read-only ask. Remove --writable for research or remove --web for edits.")
+
+
 class ContextLostError(PrespawnError):
     """Adapter reports context/session loss (compaction, context limit) before the run began: safe NOT_STARTED retry on a fresh generation."""
 

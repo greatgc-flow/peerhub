@@ -1,0 +1,9 @@
+Guidance Code: invalid_web_grant
+Meaning:       The requested web grant was refused before launch.
+Why:           Web tools are available only for read-only asks to CLI peers that support the grant.
+Exit Code:     2
+Avoid:         Keep --web and --writable on separate asks.
+Recovery Steps:
+  1. Command: peerhub ask --help
+     Purpose: Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.
+Documentation: docs/permissions.md

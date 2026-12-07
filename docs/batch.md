@@ -42,7 +42,8 @@ The UTF-8 JSON manifest contains only `tasks`, with at least one entry.
 ```
 
 Each task requires `task_id`, `peer`, and exactly one of `prompt` or `prompt_file`.
-Optional keys are `workspace`, `profile`, `writable` (default false), `overlap` (`"read"`, see below), `class` (passed as `ask --class`), `timeout_s`, and `silence_timeout_s`.
+Optional keys are `workspace`, `profile`, `writable` and `web` (both default false), `overlap` (`"read"`, see below), `class` (passed as `ask --class`), `timeout_s`, and `silence_timeout_s`.
+The [web grant](permissions.md#web-access) applies to read-only tasks on supported CLI peers.
 Omitted limits inherit the [ask timeout policy](config-hierarchy.md#ask-timeouts).
 Overrides take finite positive seconds, and `"off"` disables silence. Unknown keys, including `stream`, fail.
 Dry runs show the profile in the table and in JSON `profile_display`. Tasks without a
