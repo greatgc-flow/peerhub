@@ -68,6 +68,10 @@ def register_ask_parser(subparsers: Subparsers) -> None:
                             help="add an existing workspace directory (repeatable; cc/ag or cx with --writable)")
     ask_parser.add_argument("--class", dest="task_class", choices=TASK_CLASSES, default=None,
                             help="Task class recorded with the ask, so profile stats compare like with like")
+    from peerhub.extensions.ask_budgets import ASK_USAGE_PHASES
+
+    ask_parser.add_argument("--usage-phase", choices=ASK_USAGE_PHASES,
+                            help="Attribute usage to a readiness or work attempt in ask JSON")
     ask_parser.add_argument("--expect-paths", "--expect-glob", action="append", default=[], metavar="GLOB",
                             help="Post-write check with --writable: report changes outside the globs as scope_breach. Other files stay writable. Repeat or separate globs with commas.")
     ask_parser.add_argument("--allow-heavy", action="store_true",
@@ -614,7 +618,7 @@ def run_ask(args: argparse.Namespace) -> int:
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
                      profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir, web=args.web,
-                     task_class=args.task_class, expect_paths=args.expect_paths, allow_heavy=args.allow_heavy,
+                     task_class=args.task_class, usage_phase=args.usage_phase, expect_paths=args.expect_paths, allow_heavy=args.allow_heavy,
                      timeout_s=args.timeout_seconds, max_bytes=args.max_output_bytes,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
                      on_output=show_output if text_output else None, on_stream_budget=None,

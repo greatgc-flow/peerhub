@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3] / "peerhub" / "extensions"
 # Edges inside one extension family (several modules that are one unit) and edges to neutral, dependency-free helpers.
 ALLOWED: dict[str, set[str]] = {
     # M1 Session Bridge entry
-    "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
+    "ask": {"accounts", "ask_budgets", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
             "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
     "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job",
