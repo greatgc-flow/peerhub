@@ -231,7 +231,7 @@ def _session_public_row(row: sqlite3.Row, *, now: float) -> dict[str, Any]:
     import os
 
     from peerhub.core.peer_kinds import quota_config_root
-    from peerhub.extensions.adapters import SPECS
+    from peerhub.extensions.adapters.registry import SPECS
     from peerhub.extensions.lead_sessions import agy_windows
     from peerhub.extensions.monitor_sessions import context_estimate_age, public_telemetry
 
