@@ -697,7 +697,7 @@ def test_cancelled_ask_replay_leaves_later_prompt_queued(tmp_path, monkeypatch, 
     stream, request = batch.derive_ids(batch_id, task_id)
     cancel_id = "cancel-fixture"
 
-    def prepare_attempt(bridge, token, target):
+    def prepare_attempt(bridge, token, target, **_):
         record, = bridge.store.read_records(stream)
         delivery = bridge.begin_attempt(token, record)
         if cancellation in {"legacy-ack-only", "foreign-evidence"}:
