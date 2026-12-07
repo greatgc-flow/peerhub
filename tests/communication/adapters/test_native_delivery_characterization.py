@@ -6,7 +6,6 @@ import pytest
 
 from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
 from peerhub.extensions.adapters.process import ProcessResult, SpawnFailure
-from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, reply_evidence
 
 pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
@@ -17,6 +16,23 @@ CX = ('{"type":"thread.started","thread_id":"s1"}\n'
       '{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":150,"output_tokens":10}}\n')
 AG = '{"response":"OK","conversation_id":"s1","usage":{"input_tokens":200,"cache_read_tokens":150,"output_tokens":10}}'
 USAGE = {"input_tokens": 200, "cached_input_tokens": 150, "output_tokens": 10}
+ARGV = {
+    "cc": [
+        "fake.exe", "-p", "-", "--output-format", "stream-json", "--verbose",
+        "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
+        "This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
+        "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
+        "The working directory is already the workspace: start no command with `cd`, because the allow rules "
+        "deny a compound command.",
+    ],
+    "cx": [
+        "fake.exe", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
+        "exec", "--skip-git-repo-check", "-s", "read-only",
+        "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use",
+        "--disable", "image_generation", "--disable", "tool_suggest", "--json", "-",
+    ],
+    "ag": ["fake.exe", "-p", "question", "--output-format", "json", "--disable-slash-commands", "--mode", "accept-edits"],
+}
 
 
 class Tape:
@@ -48,9 +64,9 @@ class Tape:
                                abort=lambda: self.calls.append("abort"))
 
 
-def deliver(kind, tape, monkeypatch):
+def deliver(kind, tape, monkeypatch, **runtime_options):
     monkeypatch.setattr(cli_runtime, "BoundedProcess", tape)
-    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"))
+    adapter = CliRuntimeTarget(kind, Path(__file__).parent, command=["fake.exe"], writable=(kind == "ag"), **runtime_options)
     return adapter.deliver("session", SimpleNamespace(body="question"), [])
 
 
@@ -69,10 +85,7 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
     sources = {"cc": "cc.result.session_id", "cx": "cx.thread.started", "ag": "ag.conversation_id"}
     assert payload == {"response": "OK", **reply_evidence(terminal=True, answer_loss=False), **({"usage": usage} if usage else {}),
                        "vendor_session": {"id": "s1", "source": sources[kind]}}
-    argv, stdin = tape.launches[0]
-    own = SPECS[kind].argv(None, None, "question", kind == "ag")
-    assert argv[0] == "fake.exe" and all(a in argv for a in own)  # launch options may add flags per provider
-    assert stdin == (None if kind == "ag" else b"question")
+    assert tape.launches == [(ARGV[kind], None if kind == "ag" else b"question")]
     assert tape.calls == ["construct", "start", "wait", f"feed:{len(sample)}", "cancel_launch"]
 
 
@@ -119,10 +132,15 @@ def test_transport_error(monkeypatch):
     assert not adapter._active
 
 
-def test_nonzero_exit_timeout_and_parser_failure(monkeypatch):
+def test_timeout_event_tuple(monkeypatch):
+    tape = Tape(b"", timed_out=True, returncode=None, termination_confirmed=True)
+    events = list(deliver("cx", tape, monkeypatch, timeout_s=5.0))
+    assert [event[0] for event in events] == ["started", "timeout"]
+    assert events[-1] == ("timeout", 5.0, True, {"kind": "total", "error": "cx timed out after 5.0 seconds"})
+
+
+def test_nonzero_exit_and_parser_failure(monkeypatch):
     with pytest.raises(RuntimeTargetError, match="cx exited 3"):
         run("cx", Tape(b"", returncode=3), monkeypatch)
-    ev = run("cx", Tape(b"", timed_out=True, returncode=None, termination_confirmed=True), monkeypatch)
-    assert ev[-1][0] == "timeout" and ev[-1][3]["kind"] == "total"
     with pytest.raises(RuntimeTargetError, match="parser failed"):
         run("cx", Tape(CX.encode(), parser_failed=True), monkeypatch)

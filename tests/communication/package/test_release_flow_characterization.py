@@ -273,10 +273,12 @@ def test_changed_cell_attempt(tmp_path: Path) -> None:
     assert tape.publish_calls == 0
 
 
-def test_identical_remote_trace(
+@pytest.mark.parametrize("fail_at_ordinal", [None, 15], ids=["publish", "draft-create-timeout"])
+def test_release_tape_full_argv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    fail_at_ordinal: int | None,
 ) -> None:
-    tape = CutTape(tmp_path, head=HEAD_B)
+    tape = CutTape(tmp_path, head=HEAD_B, fail_at_ordinal=fail_at_ordinal)
     real_flow = release_flow.ReleaseFlow
 
     def build_flow(*args, **kwargs):
@@ -304,12 +306,84 @@ def test_identical_remote_trace(
 
     rc = release_flow.main(["run", "--version", VERSION, "--publish"], runner=tape, root=tmp_path, sleep=lambda _: None)
 
-    assert rc == 0, capsys.readouterr().err
-    assert tape.publish_calls == 1
+    api = ("gh", "api", "--hostname", "github.com")
+    repo = f"repos/{REPO}"
+    evidence_dir = tmp_path / ".peerhub" / "work" / "release-flow" / f"evidence-{VERSION}"
+    receipt = "release-receipt.json"
+    read_draft = (*api, "--include", f"{repo}/releases/{DRAFT_ID}")
+    read_receipt = (*api, "-H", "Accept: application/octet-stream", f"{repo}/releases/assets/{ASSET_ID}")
+    check_tag = ("git", "ls-remote", "--tags", "origin", f"refs/tags/{TAG}")
+    releases_query = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    releases(first: 100, after: $endCursor) {
+      nodes { databaseId tagName }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
+    expected_argv = [
+        ("git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", "--tags"),
+        ("git", "rev-parse", "HEAD"),
+        ("git", "status", "--porcelain", "--untracked-files=all"),
+        ("git", "rev-parse", "HEAD"),
+        ("git", "remote", "get-url", "origin"),
+        ("git", "ls-tree", "--name-only", "-z", "--end-of-options", f"{HEAD_B}^{{commit}}", "--", "changelog.d/"),
+        ("git", "show", "--end-of-options", f"{HEAD_B}^{{commit}}:peerhub/_version.py"),
+        ("git", "show", "--end-of-options", f"{HEAD_B}^{{commit}}:docs/STATUS.md"),
+        ("git", "show", "--end-of-options", f"{HEAD_B}^{{commit}}:CHANGELOG.md"),
+        (*api, "--paginate", "--slurp", f"{repo}/releases"),
+        (*api, "--include", f"{repo}/releases/tags/{TAG}"),
+        (*api, "--paginate", "--slurp", "-f", f"query={releases_query}", "-f", "owner=owner", "-f", "name=peerhub", "graphql"),
+        (*api, f"{repo}/actions/runs/{RUN_ID}"),
+        check_tag,
+        (*api, "--method", "POST", "-f", f"tag_name={TAG}", "-f", f"target_commitish={HEAD_B}", "-f", f"name={TAG}",
+         "-F", "draft=true", "-F", f"body=@{evidence_dir / 'notes.md'}", "--include", f"{repo}/releases"),
+        read_draft,
+        read_draft,
+        (*api, "--method", "POST", "--input", str(evidence_dir / receipt), "-H", "Content-Type: application/octet-stream",
+         f"https://uploads.github.com/{repo}/releases/{DRAFT_ID}/assets?name={receipt}"),
+        read_draft,
+        read_receipt,
+        (*api, "--paginate", "--slurp", f"{repo}/actions/workflows/publish.yml/runs?branch=main&event=workflow_dispatch"),
+        ("gh", "workflow", "run", "publish.yml", "--ref", "main", "-f", f"release_id={DRAFT_ID}",
+         "-f", f"release_tag={TAG}", "-f", f"release_sha={HEAD_B}", "--repo", f"github.com/{REPO}"),
+        (*api, f"{repo}/actions/runs/{HOSTED_DRY_RUN_ID}"),
+        check_tag,
+        read_draft,
+        read_receipt,
+        (*api, "--method", "PATCH", "-F", "draft=false", "--include", f"{repo}/releases/{DRAFT_ID}"),
+        read_draft,
+        read_receipt,
+    ]
+    # A timed-out command is recorded on dispatch, but has no returned stdout.
+    assert tape.ordered_argv == expected_argv[:fail_at_ordinal]
+    assert len(tape.return_bytes) == len(tape.ordered_argv) - (fail_at_ordinal is not None)
+    assert tape.return_bytes[9:12] == [
+        b"[[], []]",
+        b"HTTP/2.0 404 Not Found\n\n{}",
+        b'[{"data": {"repository": {"releases": {"nodes": []}}}}]',
+    ]
     expected_state_0 = release_flow.release_receipt.canonical_json(asdict(release_flow.State(HEAD_B, RUN_ID)))
     expected_state_1 = release_flow.release_receipt.canonical_json(
         asdict(release_flow.State(HEAD_B, RUN_ID, create_sent=True)),
     )
+    if fail_at_ordinal is not None:
+        assert rc == 1
+        assert "timed out" in capsys.readouterr().err
+        assert tape.state_file_bytes == [expected_state_0, expected_state_1]
+        assert tape.remote_release is None
+        assert tape.publish_calls == 0
+        return
+
+    assert rc == 0, capsys.readouterr().err
+    assert tape.publish_calls == 1
+    assert tape.return_bytes[14] == f'HTTP/2.0 201 Created\n\n{{"id": {DRAFT_ID}}}'.encode()
+    assert tape.return_bytes[21] == f"https://github.com/{REPO}/actions/runs/{HOSTED_DRY_RUN_ID}\n".encode()
+    assert [raw for argv, raw in zip(tape.ordered_argv, tape.return_bytes, strict=True) if argv == read_receipt] == [
+        RECEIPT_BYTES, RECEIPT_BYTES, RECEIPT_BYTES,
+    ]
     expected_state_2 = release_flow.release_receipt.canonical_json(
         asdict(release_flow.State(HEAD_B, RUN_ID, release_id=DRAFT_ID, create_sent=False)),
     )
@@ -327,37 +401,6 @@ def test_identical_remote_trace(
         expected_state_2,
         expected_state_3,
         expected_state_4,
-    ]
-    assert [cmd[:2] for cmd in tape.ordered_argv] == [
-        ("git", "fetch"),
-        ("git", "rev-parse"),
-        ("git", "status"),
-        ("git", "rev-parse"),
-        ("git", "remote"),
-        ("git", "ls-tree"),
-        ("git", "show"),
-        ("git", "show"),
-        ("git", "show"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("git", "ls-remote"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "workflow"),
-        ("gh", "api"),
-        ("git", "ls-remote"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
-        ("gh", "api"),
     ]
     assert tape.requested_refs == [
         "HEAD",

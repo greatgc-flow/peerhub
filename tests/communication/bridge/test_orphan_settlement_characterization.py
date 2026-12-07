@@ -196,22 +196,13 @@ def missing_job_takeover(tape: OrphanTape, monkeypatch: pytest.MonkeyPatch) -> t
     return released, True
 
 
-def test_missing_job_baseline(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
+def test_missing_job_keeps_durable_hold(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
     tape = orphan_tape
     assert missing_job_takeover(tape, monkeypatch) == (0, False)
     assert tape.evidence() == []
     assert tape.state() == (("workspace", "s", "cx", "owner", 1, 90), ("d", 1, 1), ("STARTED", 0, None), (0, 1), 0)
     assert tape.passes == [["BEGIN IMMEDIATE", "COMMIT"]]
     tape.tree.terminate.assert_not_called()
-
-
-def test_missing_job_leaves_no_durable_hold(orphan_tape: OrphanTape, monkeypatch: pytest.MonkeyPatch):
-    """An unobservable reserved job keeps the original fence beyond TTL."""
-    tape = orphan_tape
-    result = missing_job_takeover(tape, monkeypatch)
-    if tape.state()[3] != (0, 1):
-        pytest.fail("takeover changed the offset")
-    assert result == (0, False)
 
 
 def test_unreserved_expired_claim_allows_takeover(orphan_tape: OrphanTape):
