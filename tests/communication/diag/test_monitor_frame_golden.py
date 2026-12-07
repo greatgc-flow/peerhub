@@ -11,11 +11,13 @@ import pytest
 
 from peerhub import _console, _version
 from peerhub.cli import app, monitor, store_select
-from peerhub.cli.monitor_layout import cell_width
+from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, cell_width
+from peerhub.cli.monitor_quota_view import POOLS_CAP
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions import monitor_read_model
+from tests.communication.diag.test_monitor_activity_view import ask, pool
 from tests.communication.diag.test_monitor_expand_rich import detail_payload
-from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL, PROFILES
+from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL, PROFILES, _payload
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "frames.json"
 OUTPUTS = {"pipe": (100, False), "tty80": (80, True), "tty100": (100, True)}
@@ -123,7 +125,7 @@ def test_golden_rejects_unrelated_pools_change(monkeypatch):
 
 @pytest.mark.parametrize("output", ["tty80", "tty100"])
 @pytest.mark.parametrize("vt", [False, True])
-def test_adaptive_viewport_keeps_running_ids_and_recent(output, vt, monkeypatch):
+def test_adaptive_viewport_keeps_running_ids_and_pools_before_recent(output, vt, monkeypatch):
     width, _ = OUTPUTS[output]
     screen = snapshot(monkeypatch, output, "default", height=19, vt=vt)
     plain = _console.ANSI_ESCAPE.sub("", screen)
@@ -131,9 +133,31 @@ def test_adaptive_viewport_keeps_running_ids_and_recent(output, vt, monkeypatch)
     assert all(cell_width(line) < width for line in plain.splitlines())
     assert all(f"{i:012x}" in plain for i in range(1, 5))
     assert all(pool in plain for pool in ("3P-7D", "A-7D", "X-5H"))
-    assert "RECENT 4" in plain
+    assert "RECENT 4" not in plain and "4 recent" in plain.splitlines()[-1]
     assert "QUOTA " not in plain
     assert re.search(r"^\+\d+ hidden: .+ \(--expand\)$", plain, re.MULTILINE)
+
+
+@pytest.mark.parametrize("pool_count", [6, POOLS_CAP + 2])
+def test_adaptive_pools_claim_rows_before_recent(pool_count: int) -> None:
+    asks = [ask("ok", name=f"done-{i:03}", age=60.0 * (i + 1), exact=True) for i in range(150)]
+    observations = [pool("ag", "3P-7D", 0.0)]
+    observations.extend(pool("ag", f"P{i}-7D", .75) for i in range(pool_count - 1))
+    height = 50
+    screen = render_grouped_frame(_payload(asks, observations), width=100, height=height, adaptive=True)
+    lines = screen.splitlines()
+
+    assert len(lines) <= height - FRAME_TRAILING_ROWS
+    assert f"POOLS {pool_count}" in screen
+    pool_rows = re.findall(r"(?m)^ ag (\S+-7D) ", screen)
+    assert len(pool_rows) == min(pool_count, POOLS_CAP)
+    assert "3P-7D" in pool_rows and len(set(pool_rows)) == len(pool_rows)
+    assert "done-000" in screen and "done-149" not in screen
+    assert "recent" in lines[-1] and "(--expand)" in lines[-1]
+    if pool_count > POOLS_CAP:
+        assert f"{pool_count - POOLS_CAP} pools" in lines[-1]
+    else:
+        assert "pools" not in lines[-1]
 
 
 def test_adaptive_order_follows_read_facts_and_survives_resize():
@@ -164,7 +188,8 @@ def test_adaptive_order_follows_read_facts_and_survives_resize():
     reading = {"remaining_fraction": 0.01}
     child.update(measurements=reading, last_measurements=reading)
     changed, _ = ordered(100, 50)
-    assert changed[4:7] == ["C-7D", "C-5H", "A-7D"]
+    parent = changed.index("C-7D")
+    assert changed[parent:parent + 3] == ["C-7D", "C-5H", "A-7D"]
 
 
 @pytest.mark.parametrize("width", [80, 100])
