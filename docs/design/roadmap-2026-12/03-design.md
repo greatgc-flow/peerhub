@@ -612,6 +612,8 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 **Acceptance.** Either a build estimate with `tests/communication/package/test_plan_mode_ask.py::test_store_free_ask_writes_no_store_rows`, or a close reason.
 
+**Decision (D8, 2026-12-07): close #705.** The ag evaluation found that an ask writes the shared store throughout (`peers`, `streams`, `records`, `bridge_claims`, `bridge_invocations`, `bridge_deliveries`, offsets and the monitor projections). A store-free ask loses replay, record idempotency, claim fencing and duplicate-start protection. A scratch store still writes to disk and splits state away from `show ask`, `monitor` and `diag`. Plan mode's allowlist does not admit `peerhub ask` without widening it anyway, so neither variant unlocks plan-mode asks. D2 proceeds unchanged.
+
 ### D7 handoff hook (workspace-env)
 
 **Lane** · P2 · S · cx.effort · CI only.
