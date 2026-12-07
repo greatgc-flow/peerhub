@@ -56,7 +56,7 @@ def test_last_call_input_is_recorded_and_prompt_totals_are_not() -> None:
     stored = _context_fields({"tokens": 9270}, "ag", 1.0)
     assert stored == {"last_input_tokens": 9270, "context_window": None, "context_pct": None,
                       "source": "ag.stream.last_call", "window_reported_at": None}
-    for bad in ({"tokens": -1}, {"tokens": True}, {"tokens": 10**9}, {"tokens": 5, "window": 10}):
+    for bad in ({"tokens": -1}, {"tokens": True}, {"tokens": 10**9}, {"tokens": 5, "window": 0}):
         assert _context_fields(bad, "ag", 1.0)["source"] == "unknown"
     assert _context_fields({"tokens": 9270}, "cx", 1.0)["last_input_tokens"] is None
 
@@ -75,3 +75,48 @@ def test_last_call_input_needs_usage_on_the_last_answer_step() -> None:
     assert last_call_input([step(1, "agent_response", {"output_tokens": 3})]) is None  # no input counters
     assert last_call_input([step(1, "tool", {"input_tokens": 10})]) is None
     assert last_call_input([]) is None
+
+
+def test_ag_context_reported_window_precedes_exact_catalog_and_binding() -> None:
+    binding = {"profile": None, "model": "model-a", "effort": None}
+
+    def context(fields: dict[str, int], catalog: dict[str, int], **change: object) -> dict[str, object]:
+        detail = {"schema_version": 3, "handle": "h", "generation": 1, "observed_at": 10,
+                  "provider_kind": "ag", "configured_binding": binding, **_context_fields(fields, "ag", 10), **change}
+        return public_telemetry(json.dumps(detail), handle="h", generation=1, provider="ag",
+                                binding=binding, catalog=catalog)["context"]
+
+    reported = context({"tokens": 34, "window": 200}, {"model-a": 100})
+    assert (reported["last_input_tokens"], reported["window_tokens"], reported["window_source"]) == (34, 200, "reported")
+    catalog = context({"tokens": 34}, {"model-a": 100})
+    assert (catalog["last_input_tokens"], catalog["window_tokens"], catalog["window_source"]) == (34, 100, "catalog")
+    miss = context({"tokens": 34}, {"model-b": 100})
+    assert (miss["last_input_tokens"], miss["window_tokens"]) == (34, None)
+    mismatch = context({"tokens": 34}, {"model-a": 100}, configured_binding={**binding, "model": "model-b"})
+    assert (mismatch.get("last_input_tokens"), mismatch["reason"]) == (None, "binding_mismatch")
+    assert context({"tokens": 34}, {"model-a": 100}, schema_version=2)["state"] == "UNKNOWN"
+    assert context({"tokens": 0}, {"model-a": 100})["percent"] == 0
+
+
+def test_ag_reported_window_is_captured_only_from_last_answer_step() -> None:
+    events = [json.loads(line) for line in (FIXTURES / "agy-stream-json-v1.ndjson").read_bytes().splitlines()]
+    steps = [event["step_update"] for event in events if event.get("event") == "step_update"]
+    last_answer = next(step for step in reversed(steps) if step.get("step_type") == "agent_response")
+    last_answer["model_context_window"] = 200_000
+    result = terminal_result(b"\n".join(json.dumps(event).encode() for event in events))
+    payload = json.dumps({"response": "ok", "last_call_input_tokens": result["last_call_input"],
+                          "last_call_context_window": result["last_call_context_window"]})
+    assert parse_provider_usage("ag", payload)["context"] == {"tokens": 18_415, "window": 200_000}
+
+
+def test_ag_catalog_export_uses_exact_positive_model_limit(tmp_path: Path) -> None:
+    from peerhub.extensions.lead_sessions import agy_windows
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "model-catalog.json").write_text(json.dumps({"catalog": {"config": {"models": [
+        {"id": "model-a", "runtime": {"max_input_tokens": 200_000}},
+        {"id": "model-b", "runtime": {"max_input_tokens": 0}},
+        {"id": "model-c", "runtime": {"max_input_tokens": True}},
+    ]}}}), encoding="utf-8")
+    assert agy_windows(str(tmp_path)) == {"model-a": 200_000}

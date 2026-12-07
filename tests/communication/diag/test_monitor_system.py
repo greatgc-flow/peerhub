@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import OrderedDict
+from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from peerhub.cli import app, monitor, store_select
+from peerhub.cli import app, monitor
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.core.migrations import get_migration_registry
 from peerhub.extensions import lead_sessions, monitor_read_model, monitor_system, profile_stats
@@ -38,24 +40,19 @@ def samples(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
 
 
 @pytest.fixture
-def monitor_cli(monkeypatch, capsys):
-    connect = sqlite3.connect
-
-    def memory_store(*args, **kwargs):
-        conn = connect(":memory:", isolation_level=None)
+def monitor_cli(monkeypatch, capsys, tmp_path: Path):
+    db_path = tmp_path / "fixture.db"
+    with closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
         for migration in get_migration_registry():
             migration.apply(conn)
-        return conn
 
-    monkeypatch.setattr(monitor_read_model.sqlite3, "connect", memory_store)
-    monkeypatch.setattr(store_select, "report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr(monitor, "_lead_reader", lambda **kw: ([], {}))
     monkeypatch.setattr(monitor, "sleep", lambda _: None)
     monkeypatch.setattr(monitor, "_render_human_frame",
                         lambda payload, **kw: render_grouped_frame(payload, view="plain", width=100))
 
     def run(*options):
-        code = app.main(["--db", "fixture.db", "monitor", *options])
+        code = app.main(["--db", str(db_path), "monitor", *options])
         captured = capsys.readouterr()
         assert captured.out, captured.err
         return code, captured.out

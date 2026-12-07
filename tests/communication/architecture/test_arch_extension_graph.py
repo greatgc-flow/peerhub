@@ -38,17 +38,17 @@ ALLOWED: dict[str, set[str]] = {
     "session_receipts": {"usage_normalization"},
     "monitor_read_model": {"adapters", "ask_budgets", "billing_port", "monitor_activity", "monitor_alerts", "monitor_queries", "monitor_quota",
                            "monitor_sessions", "monitor_system", "quota_probes", "quota_read_model"},  # quota_probes: read-only CLI resolution
-    "monitor_activity": {"adapters", "caller", "diag_running", "liveness", "monitor_queries", "monitor_sessions",
+    "monitor_activity": {"adapters", "caller", "diag_running", "lead_sessions", "liveness", "monitor_queries", "monitor_sessions",
                          "monitor_values"},
     "monitor_alerts": {"liveness", "monitor_activity", "monitor_queries", "monitor_quota", "monitor_values"},
     "monitor_queries": {"delivery_reads", "observation_model", "quota_restarts"},
     "monitor_quota": {"monitor_queries", "observation_model", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
-    "monitor_sessions": {"adapters", "monitor_queries", "monitor_values", "session_receipts", "usage_normalization"},
+    "monitor_sessions": {"adapters", "lead_sessions", "monitor_queries", "monitor_values", "session_receipts", "usage_normalization"},
     "monitor_values": {"adapters"},
     "caller": {"process_tree"},
     "liveness": {"caller", "process_tree", "win_job"},
     "lead_sessions": {"monitor_queries", "monitor_values",  # the activity window and display cleaners (#376)
-                      "process_tree"},  # the creation FILETIME reader (neutral)
+                      "process_tree", "session_receipts"},  # FILETIME and shared context bounds
     # Read-only current-profile inspection, canonical observation evaluation,
     # shared quota projection math, and provider receipt validation.
     "bridge_claims": {"schema_guard"},

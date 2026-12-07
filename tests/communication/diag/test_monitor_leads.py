@@ -218,8 +218,9 @@ def test_the_reader_gets_the_facts_and_runs_after_the_read_transaction(db):
     assert trace.index("READER") > max(i for i, s in enumerate(trace) if s.strip().upper() == "ROLLBACK")
     assert trace[-1] == "READER"  # nothing is read from the store after the reader
     (facts,) = calls
-    assert set(facts) == {"now", "text_on", "secrets", "created"}
+    assert set(facts) == {"now", "text_on", "secrets", "created", "context_evidence"}
     assert facts["now"] == NOW and facts["text_on"] is True and facts["created"] is probe
+    assert facts["context_evidence"] is True
     assert isinstance(facts["secrets"], list)
 
 

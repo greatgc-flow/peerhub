@@ -22,7 +22,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
-from peerhub.core.peer_kinds import SilenceMode
+from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
 from peerhub.extensions.adapters import ag, ag_transport, cc, common, registry  # provider-ok: ag stream/transport and cc denial helpers not yet behind a ProviderSpec (stage 2)
 from peerhub.extensions.adapters.event_parser import IncrementalEventParser
 from peerhub.extensions.adapters.live_output import LiveOutput
@@ -283,7 +283,12 @@ class CliRuntimeTarget:
 
     def session_binding(self) -> dict[str, Any]:
         """Effective creation metadata; no cwd, credentials or vendor identity."""
-        return dict(profile=self._profile, model=self._model, effort=self._effort, writable=self._writable)
+        facts = dict(profile=self._profile, model=self._model, effort=self._effort, writable=self._writable)
+        if self._child_env is not None and self._spec.has_rollout_context:
+            root = quota_config_root(self.runtime_kind, self._child_env)
+            if root is not None:
+                facts["codex_root_key"] = config_root_key(root)
+        return facts
 
     def read_only_chain_binding(self) -> tuple[str, str, str | None, str, str, str]:
         argv = self._spec.argv(self._model, self._effort, "", self._writable,

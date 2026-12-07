@@ -101,7 +101,7 @@ def _caller(raw: object) -> tuple[dict[str, Any] | None, bool]:
     item = cast(dict[str, Any], parsed)
     optional_text = ("session", "ns", "batch", "task")
     pid, created = item.get("ask_pid"), item.get("ask_created")
-    valid = (item.get("v") == 1 and item.get("tool") in ("cc", "?") and isinstance(item.get("label"), str) and item["label"]
+    valid = (item.get("v") == 1 and item.get("tool") in ("cc", "cx", "?") and isinstance(item.get("label"), str) and item["label"]
              and isinstance(item.get("host"), str) and item["host"]
              and all(item.get(key) is None or isinstance(item.get(key), str) for key in optional_text)
              and isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
@@ -116,8 +116,15 @@ def _lead(caller: dict[str, Any], secrets: list[str]) -> dict[str, Any]:
     """A caller's lead; `key` (the full digest) groups and merges leads and is removed before output (#376 C8)."""
     session = caller.get("session")
     basis = session if session else f"{caller['host']}:{caller['ask_pid']}:{caller.get('ask_created')}"
+    native = "codex_root_key" in caller
+    if native:
+        basis = repr(("cx", caller["host"], caller.get("ns"), caller.get("codex_root_key"), session or basis))
     key = hashlib.sha256(basis.encode("utf-8", "replace")).hexdigest()  # a lone surrogate never raises
-    return {"label": display_text(caller["label"], 40, secrets) or "?", "tool": caller["tool"], "id": key[:8], "key": key}
+    lead = {"label": display_text(caller["label"], 40, secrets) or "?", "tool": caller["tool"], "id": key[:8], "key": key}
+    if native:
+        local = caller["host"] == _this_host() and caller.get("ns") is not None and caller["ns"] == _this_ns()
+        lead["_codex_registration"] = (session, caller.get("codex_root_key")) if local else None
+    return lead
 
 
 def _binding_fields(binding: object) -> tuple[str | None, str | None, str | None]:
@@ -234,9 +241,10 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
     # An overdue row is in the running set only for ALERT_WINDOW_S after its lease expired; then it is an ended (bad) row.
     open_row = state in ("run", ORPHAN_RUNNING) or (state == "overdue" and expires_at >= now - ALERT_WINDOW_S)
     peer = display_text(r["peer_id"], 64, secrets) or "?"
-    lead = _lead(caller, secrets) if caller is not None else None
+    lead = _lead(caller, secrets) if caller is not None and r["wsgen_match"] else None
     if not r["is_detail"]:
-        return {"state": state, "peer": peer, "lead": lead} if open_row else None
+        return {"state": state, "peer": peer, "lead": lead,
+                "_delivery": r["delivery_id"] if r["wsgen_match"] else None} if open_row else None
 
     try:
         started_at = _started_at(r["start_detail"])
@@ -311,6 +319,7 @@ def _ask_row(r: sqlite3.Row, now: float, *, gen_reason: str | None, human: bool,
         "ask_line": lines["ask_line"], "reply_line": lines["reply_line"],
         "ask_line_long": lines["ask_line_long"], "reply_line_long": lines["reply_line_long"],
         "note": note, "reasons": reasons, "session": _ask_session(r),
+        "_delivery": r["delivery_id"] if r["wsgen_match"] else None,
     }
     if state == PROCESSES_DEAD:
         row.update(certainty="UNKNOWN")
@@ -377,13 +386,13 @@ def _activity_data(rows: list[sqlite3.Row], now: float, *, gen_reason: str | Non
                               -(a["ended_at"] if a["ended_at"] is not None else now)))
     asks = running + ended + [a for a in built if a["superseded"]]
     leads: dict[str, dict[str, Any]] = {}
-    for a in asks:
+    for a in asks + additional_running:
         lead = a["lead"]
         if lead is None or a["superseded"]:
             continue
         entry = leads.setdefault(lead["key"], {**lead, "running": 0, "asks_24h": 0, "last_ask_at": None})
         entry["asks_24h"] += 1
-        if a in running:
+        if a in running or a in additional_running:
             entry["running"] += 1
         stamp = a["started_at"] if a["started_at"] is not None else a["ended_at"]
         if stamp is not None and (entry["last_ask_at"] is None or stamp > entry["last_ask_at"]):
@@ -392,8 +401,10 @@ def _activity_data(rows: list[sqlite3.Row], now: float, *, gen_reason: str | Non
     sup_total = int(rows[0]["sup_total"] or 0) if rows else 0
     omitted = max(0, sup_total - SUPERSEDED_CAP)
     all_running = running + additional_running
+    active_deliveries = [a.pop("_delivery") for a in all_running]
     return {
         "asks": asks,
+        "_active_deliveries": [did for did in active_deliveries if did is not None],
         "leads": list(leads.values()),  # still keyed: `_merge_leads` merges, orders and removes the digest
         "counts": {"running": len(all_running), "overdue": sum(1 for a in all_running if a["state"] == "overdue"),
                    "by_peer": dict(sorted(Counter(a["peer"] for a in all_running).items())),
@@ -441,6 +452,9 @@ def _merge_leads(data: dict[str, Any], sessions: list[dict[str, Any]], read: dic
     leads: list[dict[str, Any]] = data["leads"]
     for lead in leads:
         lead["session"] = by_key.pop(lead.pop("key"), None)
+        if "_codex_registration" in lead and lead["session"] is None:
+            lead["registration_reason"] = "no_registered_session"
+        lead.pop("_codex_registration", None)
     leads += [{"label": item.get("name") or item.get("folder") or "?", "tool": "cc", "id": key[:8], "running": 0,
                "asks_24h": 0, "last_ask_at": None, "session": item} for key, item in by_key.items()]
 
@@ -455,6 +469,8 @@ def _merge_leads(data: dict[str, Any], sessions: list[dict[str, Any]], read: dic
     for ask in data["asks"]:
         if ask["lead"] is not None:
             ask["lead"].pop("key", None)
+            ask["lead"].pop("_codex_registration", None)
+        ask.pop("_delivery", None)
     data["leads_read"] = read
 
 
@@ -482,6 +498,16 @@ def merge_activity_leads(data: dict[str, Any], lead_reader: LeadReader | None, *
     sessions, leads_read = _lead_sessions(lead_reader, now=now, text_on=text_on, secrets=env_secrets(),
                                           created=process_probe or _process_created,
                                           **({"context_evidence": True} if context_evidence or inspect is not None else {}))
+    from peerhub.core.peer_kinds import config_root_key, quota_config_root
+    from peerhub.extensions.lead_sessions import codex_context
+    root = quota_config_root("cx", os.environ)
+    root_key = config_root_key(root) if root is not None else None
+    for lead in data["leads"]:
+        registration = lead.get("_codex_registration")
+        if root is not None and registration is not None and registration[1] == root_key:
+            context = codex_context(root, registration[0])
+            sessions.append({"key": lead["key"], "tool": "cx", "_context_evidence": context,
+                             "context_pct": context["percent"], "context_at": context["at"]})
     if inspect is not None:
         inspect(sessions)
     _merge_leads(data, sessions, leads_read)
