@@ -11,7 +11,7 @@ from peerhub.core.shell import format_shell_command
 from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
-from peerhub.cli.monitor_alert_view import alert_section, decorate_verdict, verdict_line
+from peerhub.cli.monitor_alert_view import alert_section, frame_verdict
 from peerhub.cli.monitor_format import ordered_pools, pool_gap, pool_heading, pool_key
 from peerhub.cli.monitor_layout import (
     FILE_HYPERLINK,
@@ -33,7 +33,7 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
     view_separator,
 )
-from peerhub.cli.monitor_legend import FRAME_SECTION_ORDER, POOL_LEGEND
+from peerhub.cli.monitor_legend import FRAME_SECTION_ORDER, POOL_LEGEND, SCOPED_SECTION_ORDER
 from peerhub.cli.monitor_links import GUIDE_TEXT, location_lines, osc_link
 from peerhub.cli.monitor_quota_view import (
     frame_consumers,
@@ -47,6 +47,8 @@ from peerhub.cli.quota_format import early_restart_lines, format_reset_credits, 
 from peerhub.extensions.profile_stats import RELIABILITY_WINDOW_HOURS
 from peerhub.cli.monitor_running_view import ask_split
 from peerhub.cli.monitor_sections import billing_summary
+from peerhub.cli.monitor_system_view import ram_state, system_lines
+from peerhub.cli.monitor_tokens_view import monitor_token_lines
 from peerhub.extensions.diag_quota import quota_stale_line
 from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, oldest_measured_quota_age
 
@@ -87,6 +89,9 @@ class CompactFrame:
     verdict: str
     header: list[str] = field(default_factory=list[str])  # line 2, then the lines that belong to it
     alerts: list[str] | None = None
+    system: list[str] = field(default_factory=list[str])
+    tokens: list[str] = field(default_factory=list[str])
+    verdict_without_system: str = ""
     running: list[str] | None = None  # [RUNNING header, *rows]; None when `activity` is not selected
     running_total: int = 0
     leads: list[str] | None = None  # [LEADS header, *rows]; None when there is no lead to show and the read was complete
@@ -154,7 +159,8 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
 
     verdict = fit(frame.verdict)
     header = [fit(line) for line in frame.header]
-    parts = {key: frame.section(key) for key in FRAME_SECTION_ORDER}
+    order = FRAME_SECTION_ORDER if frame.system else SCOPED_SECTION_ORDER
+    parts = {key: frame.section(key) for key in order}
     for key, (head, rows) in parts.items():
         columns = (pool_width or width) if key == "pools" else width
         for entry in (head, *rows):
@@ -166,7 +172,10 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
                "pools": (frame.pools_total, "pools")}
 
     def assemble() -> list[str]:
-        lines = [verdict, *header]
+        line = verdict
+        if frame.verdict_without_system and not parts["system"][0]:
+            line = fit(frame.verdict_without_system)
+        lines = [line, *header]
         for key, (head, rows) in parts.items():
             if not head:
                 continue
@@ -193,7 +202,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
             rows[:] = [[fit(line)] for line in frame.recent_short]
             yield assemble()
         total = counted.get(key, (0, ""))[0]
-        while len(rows) > 1:
+        while key != "system" and len(rows) > 1:
             # The first one-line cut can cost a new overflow line. Cut two rows if the detail floor allows it.
             cut = 2 if len(rows[-1]) == 1 and 0 < total <= len(rows) else 1
             if len(rows) <= cut:
@@ -351,11 +360,18 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
                            if r["aged"] and r["needs_refresh"] and r["remaining"] is not None})
         header.extend(wrap_text("next: peerhub observation refresh --peers " + " ".join(sorted(refresh_peers))
                                 + (sep + "last observed: " + ", ".join(affected) if affected else ""), width))
-    verdict = verdict_line(payload, max(1, width - 2) if rich else width, unicode, keep, sep, prefer_running=focused)
-    if rich:
-        clock = stamp[-6:] if read_at is not None and stamp.endswith("Z") else ""
-        verdict = decorate_verdict(verdict, sep, clock, width, paint)
-    frame = CompactFrame(verdict=verdict, header=header, problem_start=problem_start)
+    system = group_data(groups, "system")
+    version = str(system.get("version") or payload.get("_peerhub_version") or "")
+    clock = stamp[-6:] if rich and read_at is not None and stamp.endswith("Z") else ""
+
+    def verdict(ram: str = "") -> str:
+        return frame_verdict(payload, width, unicode, keep, sep, rich=rich, paint=paint, clock=clock,
+                             version=version, prefer_running=focused, ram=ram)
+
+    frame = CompactFrame(verdict=verdict(), header=header, problem_start=problem_start)
+    if system:
+        frame.system = system_lines(system, width)
+        frame.verdict_without_system = verdict(f"RAM {ram_state(system)}")
     frame.alerts = alert_section(payload, width, unicode, keep, rich=rich, paint=paint, expand=expand)
     activity = group_data(groups, "activity")
     if any(row.get("_ask_id") for row in ask_split(activity)[0]):
@@ -374,6 +390,8 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     frame.leads, frame.leads_total = activity.leads, activity.leads_total
     frame.recent, frame.recent_short = activity.recent, activity.recent_short
     usable = payload.get("_usable_rows")
+    if isinstance(usable, list) and "usage" in selected_ids:
+        frame.tokens = monitor_token_lines(dict_items(usable), width, unicode)
     if (frame.recent or adaptive) and isinstance(usable, list) and usable:
         usable_rows = cast(list[dict[str, Any]], usable)
         if expand and height is None:  # room for every profile, wrapped at profile boundaries

@@ -27,6 +27,7 @@ LEAD_FILES_CAP = 64
 LEAD_FILE_MAX = 16_384
 LEAD_PROJECTS_CAP = 2_000
 LEAD_TAIL_BYTES = 262_144
+LEAD_HEAD_BYTES = 65_536
 LEAD_CATALOG_MAX = 1_048_576
 LEAD_PID_SLACK_S = 2.0
 
@@ -47,6 +48,7 @@ Listing = tuple[str, list[str]]
 Read = tuple[bytes, int, float]
 _TAIL_CACHE_CAP = LEAD_DIRS_CAP * LEAD_FILES_CAP
 _tail_cache: OrderedDict[tuple[str, int, int, int, int], Read] = OrderedDict()
+_start_cache: OrderedDict[tuple[str, tuple[str, ...]], int | None] = OrderedDict()
 _CONTEXT_COMPONENTS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 _GROWTH_CALLS = 9
 _MIN_GROWTH_INTERVALS = 4
@@ -55,6 +57,7 @@ _MIN_GROWTH_INTERVALS = 4
 @dataclass(frozen=True)
 class _ContextEvidence:
     components: dict[str, int]
+    output_tokens: int | None
     at: float | None
     model: str | None
     invalid: bool
@@ -126,7 +129,7 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
     projects = _projects(base, counts)
     windows = _windows(base, counts)
     rows: dict[str, dict[str, Any]] = {}
-    tails: dict[str, Read | None] = {}  # one read (and at most one `unreadable`) per transcript, however many files share it
+    transcripts: dict[str, tuple[Read | None, int | None]] = {}
     for name in names:
         item = _candidate(base, name, counts, created)
         if item is None or item.get("kind") != "interactive" or not isinstance(item.get("entrypoint"), str) \
@@ -139,16 +142,17 @@ def _read_folder(base: str, kept: dict[str, dict[str, Any]], counts: dict[str, i
         alive = _liveness(item, created=created, ticks=ticks, domain=domain)
         if alive is False or (known is not None and alive is None):
             continue
-        if sid not in tails:
+        if sid not in transcripts:
             try:
-                tails[sid] = _transcript(base, projects, sid)
+                transcripts[sid] = _transcript(base, projects, sid)
             except _Unreadable:
                 counts["unreadable"] += 1
-                tails[sid] = None
-        tail = tails[sid]
+                transcripts[sid] = None, None
+        tail, start = transcripts[sid]
         if alive is None and (tail is None or now - tail[2] > ACTIVITY_SPAN_S):
             continue
         facts = _tail_facts(tail[0], tail[1], text_on, context_evidence=context_evidence) if tail else {}
+        facts["session_start_tokens"] = start
         row = _row(item, alive, tail[2] if tail else None, facts, windows, text_on, secrets)
         if context_evidence:
             row["_context_evidence"] = _inspection_context(facts.get("context_evidence"), windows, secrets,
@@ -183,9 +187,8 @@ def _list(base: str, parts: tuple[str, ...]) -> Listing | None:
         raise _Unreadable from exc
 
 
-def _read(base: str, parts: tuple[str, ...], limit: int, *, tail: bool = False) -> Read | None:
-    """(data, offset, mtime) of a confined regular file: the whole file of at most `limit` bytes, or with `tail` its last
-    `limit` bytes. None when it does not exist; _Unreadable when it exists and cannot be used."""
+def _read(base: str, parts: tuple[str, ...], limit: int, *, tail: bool = False, head: bool = False) -> Read | None:
+    """(data, offset, mtime) from a confined file, bounded to the first or last `limit` bytes in head or tail mode."""
     path = _confined(base, parts)
     if path is None:
         raise _Unreadable
@@ -212,11 +215,11 @@ def _read(base: str, parts: tuple[str, ...], limit: int, *, tail: bool = False) 
     try:
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or (not tail and info.st_size > limit):
+            if not stat.S_ISREG(info.st_mode) or (not (tail or head) and info.st_size > limit):
                 raise _Unreadable
             offset = max(0, info.st_size - limit) if tail else 0
             handle.seek(offset)
-            data = handle.read(limit if tail else limit + 1)
+            data = handle.read(limit if tail or head else limit + 1)
     except OSError as exc:
         raise _Unreadable from exc
     if len(data) > limit or _confined(base, parts) != path:
@@ -303,15 +306,49 @@ def _projects(base: str, counts: dict[str, int]) -> Listing | None:
     return folder, sorted(names)[:LEAD_PROJECTS_CAP]
 
 
-def _transcript(base: str, projects: Listing | None, sid: str) -> Read | None:
-    """The tail of the first `<project>/<sid>.jsonl` that exists; None when none does; _Unreadable when it cannot be read."""
+def _transcript(base: str, projects: Listing | None, sid: str) -> tuple[Read | None, int | None]:
+    """Read the first matching transcript's tail and its bounded session-start usage."""
     if projects is None:
-        return None
+        return None, None
     folder, names = projects
     for project in names:
         if os.path.lexists(os.path.join(folder, project, f"{sid}.jsonl")):
-            return _read(base, ("projects", project, f"{sid}.jsonl"), LEAD_TAIL_BYTES, tail=True)
-    return None
+            parts = ("projects", project, f"{sid}.jsonl")
+            tail = _read(base, parts, LEAD_TAIL_BYTES, tail=True)
+            return tail, _session_start(base, parts, tail) if tail is not None else None
+    return None, None
+
+
+def _session_start(base: str, parts: tuple[str, ...], tail: Read) -> int | None:
+    key = (base, parts)
+    if key in _start_cache:
+        _start_cache.move_to_end(key)
+        return _start_cache[key]
+    if tail[1]:
+        try:
+            head = _read(base, parts, LEAD_HEAD_BYTES, head=True)
+        except _Unreadable:
+            return None
+        if head is None:
+            return None
+        data = head[0]
+    else:
+        data = tail[0][:LEAD_HEAD_BYTES]
+    start = None
+    for piece in data.splitlines():
+        line = _json_object(piece)
+        if line is not None and line.get("type") == "assistant" and (evidence := _context_evidence(line)) is not None:
+            values = list(evidence.components.values())
+            if evidence.output_tokens is not None:
+                values.append(evidence.output_tokens)
+            if values and not evidence.invalid:
+                start = sum(values)
+            break
+    if start is not None or len(data) == LEAD_HEAD_BYTES:
+        _start_cache[key] = start
+        while len(_start_cache) > _TAIL_CACHE_CAP:
+            _start_cache.popitem(last=False)
+    return start
 
 
 def _windows(base: str, counts: dict[str, int]) -> dict[str, int]:
@@ -396,6 +433,10 @@ def _tail_facts(data: bytes, offset: int, text_on: bool, *, context_evidence: bo
             if context is None:
                 continue
             found.setdefault("context", context)
+            if "turn_usage" not in found and evidence is not None:
+                found["turn_usage"] = {"cache_read_tokens": evidence.components.get("cache_read_input_tokens"),
+                                       "cache_write_tokens": evidence.components.get("cache_creation_input_tokens"),
+                                       "output_tokens": evidence.output_tokens}
             said = _said(line["message"]) if "said" in wanted and "said" not in found else None
             if said is not None:
                 found["said"] = said
@@ -418,7 +459,9 @@ def _context_evidence(line: dict[str, Any]) -> _ContextEvidence | None:
         return None
     usage = _obj(message.get("usage"))
     components = {key: value for key in _CONTEXT_COMPONENTS if type(value := usage.get(key)) is int and value >= 0}
-    return _ContextEvidence(components, iso_seconds(line.get("timestamp")), _matching(SAFE_MODEL, message.get("model")),
+    output = usage.get("output_tokens")
+    return _ContextEvidence(components, output if type(output) is int and output >= 0 else None,
+                            iso_seconds(line.get("timestamp")), _matching(SAFE_MODEL, message.get("model")),
                             any(key in usage and key not in components for key in _CONTEXT_COMPONENTS))
 
 
@@ -471,6 +514,8 @@ def _row(item: dict[str, Any], alive: bool | None, active_at: float | None, fact
         "active_at": active_at, "model": model, "context_tokens": tokens, "context_window": window,
         "context_pct": min(tokens, window) * 100 / window if tokens and window else None,
         "context_at": context_at,
+        **facts.get("turn_usage", {"cache_read_tokens": None, "cache_write_tokens": None, "output_tokens": None}),
+        "session_start_tokens": facts.get("session_start_tokens"),
         "title": display_text(facts.get("title"), 80, secrets),
         "prompt_line": _line(facts.get("prompt"), last=False, secrets=secrets),
         "said_line": _line(facts.get("said"), last=True, secrets=secrets),

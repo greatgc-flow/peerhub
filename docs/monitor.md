@@ -27,7 +27,7 @@ evidence. Automatic collection rechecks quota under the lock before probing.
 
 ## Commands and output
 
-- `monitor --help` describes the groups and lists the default peers for watch refresh. The default groups are overview, activity, peers, execution, sessions, usage, context, capacity and coverage. Repeat `--group GROUP`, including runtime or store, or use `--group all`.
+- `monitor --help` describes the groups and lists the default peers for watch refresh. The default groups are overview, activity, peers, execution, sessions, usage, context, capacity, coverage and system. Repeat `--group GROUP`, including runtime or store, or use `--group all`.
 - `monitor --snapshot` renders one read-only frame. Use `monitor --snapshot --expand --group sessions --group execution` for the retained-session and execution tables. `monitor --no-probe --interval-seconds 60` watches committed evidence. Pass the global `--db PATH` before `monitor` to choose another store.
 - Without `--cycles`, a terminal watches until interrupted and redirected output runs one cycle. Explicit `--cycles 0` watches everywhere until interrupted. Positive values bound the watch.
 - `--json` emits schema 2.0: one object for a snapshot, or one `initial` frame plus a `complete` frame per watch cycle (NDJSON).
@@ -365,15 +365,16 @@ A fresh account plan can fill in a quota note via `display_plan` and `plan_sourc
 
 ## Terminal layout and detail levels
 
-- The default terminal view fits the screen by priority. At-risk pools and running ask IDs claim space first,
-  followed by usable profiles and recent outcomes, execution and account problems, detail, and legends.
+- The default terminal view fits the screen by priority. The verdict, alerts, pools, system readings and running ask IDs
+  claim space first, followed by usable profiles and recent outcomes, detail, and legends.
   `+N hidden` counts omitted entries by section. Use `--expand` for more detail. Stale pool ages appear in LEFT.
-- **`--compact`** (also the default for pipes) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`. The header is followed by POOLS,
-  ALERTS, RUNNING, RECENT and LEADS. POOLS and RUNNING use `POOLS_CAP` and `RUNNING_CAP`. In the rich view,
+- **`--compact`** (also the default for pipes) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`. The default frame shows
+  ALERTS, POOLS, SYSTEM, RUNNING, RECENT, LEADS and TOKENS after the header. The verdict carries the PeerHub version and shows
+  the RAM state when SYSTEM cannot fit. POOLS and RUNNING use `POOLS_CAP` and `RUNNING_CAP`. In the rich view,
   the quota heading and remaining percentages are emphasized. With active work or alerts, a short quota guide
   leaves more space for live rows. If the viewport shrinks further, the guide gives way first. The verdict keeps
   the running count alongside the most important alert when both fit.
-- **`--expand`** adds the full DB path under the title and lists every pool. After LEADS it shows QUOTA, PEERS,
+- **`--expand`** adds the full DB path under the title and lists every pool. After TOKENS it shows QUOTA, PEERS,
   EXECUTION, SESSIONS, USAGE, CONTEXT and any other selected group. When space allows, a clipped frame reports
   `+N rows hidden` and gives the command to print the full frame.
 - `--view plain` (the default for pipes) is ASCII and never coloured; `--view rich` is the default on a terminal.

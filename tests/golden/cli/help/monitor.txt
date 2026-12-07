@@ -56,6 +56,7 @@ Group meanings (--group):
   runtime: Runtime profiles and launch evidence
   coverage: Evidence coverage and sampling
   store: Store identity and read status
+  system: PeerHub version and local RAM, CPU, and disk
   all: Include every group
 
 PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = early | MARGIN=EXH-

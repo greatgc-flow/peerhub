@@ -15,7 +15,8 @@ GROUP_DESCRIPTIONS = {
     "runtime": "Runtime profiles and launch evidence",
     "coverage": "Evidence coverage and sampling",
     "store": "Store identity and read status",
+    "system": "PeerHub version and local RAM, CPU, and disk",
     "all": "Include every group",
 }
 GROUP_IDS: tuple[str, ...] = tuple(group for group in GROUP_DESCRIPTIONS if group != "all")
-DEFAULT_GROUPS: tuple[str, ...] = ("overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity", "coverage")
+DEFAULT_GROUPS: tuple[str, ...] = ("overview", "activity", "peers", "execution", "sessions", "usage", "context", "capacity", "coverage", "system")

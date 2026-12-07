@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, cast
 
+from peerhub import _version
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions import monitor_activity, monitor_alerts, monitor_quota
@@ -21,6 +22,7 @@ from peerhub.extensions.monitor_queries import (
     PEER_CAP, delivery_scope_rows, no_bridge_monitor_tables, peer_rows, recent_quota_payloads,
 )
 from peerhub.extensions.monitor_sessions import current_profile, monitor_workspace, read_session_groups
+from peerhub.extensions.monitor_system import system_group
 from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
 from peerhub.extensions.quota_read_model import pool_states
 
@@ -380,7 +382,8 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          liveness: Callable[..., object] | None = None,
                          process_probe: Callable[[int], object] | None = None,
                          lead_reader: monitor_activity.LeadReader | None = None,
-                         efficiency: bool = False, inspect_ref: str | None = None) -> dict[str, Any]:
+                         efficiency: bool = False, inspect_ref: str | None = None,
+                         sample_system: bool = True) -> dict[str, Any]:
     """Read grouped monitor facts from one query-only SQLite snapshot (five bounded query families).
 
     `lead_reader` (composed in peerhub/cli) gives the lead sessions; it runs only when `activity` was read, after the
@@ -472,6 +475,8 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             for item, actor in zip(output["context"]["data"]["sessions"], index["actors"], strict=True):
                 item["_efficiency_ref"] = actor["ref"]
         conn.execute("ROLLBACK")
+        if sample_system and "system" in groups:
+            output["system"] = system_group(db_path)
         if quota.facts_report is not None:
             quota.facts_report = _current_version_facts(quota.facts_report, sys_dir)
         if "peers" in groups:
@@ -515,7 +520,8 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 "groups": output, "errors": errors, "alert_sources": alert_sources, "alerts": alerts,
                 "min_quota": monitor_quota.min_quota(pools) if pools is not None else None, "query_families": select_count,
                 **({"_efficiency": inspection} if efficiency else {}),
-                **({"_human_observations": human_observations, "_human_peer_pools": mapped_pools,
+                **({"_peerhub_version": _version.__version__,
+                    "_human_observations": human_observations, "_human_peer_pools": mapped_pools,
                     "_human_quota_accounts": quota.accounts, **quota_age} if human else {})}
     finally:
         if conn.in_transaction:

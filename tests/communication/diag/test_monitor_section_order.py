@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import pytest
 
-from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
+from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS, FRAME_DETAIL_ORDER
 from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions.pool_health import PACE_GAP_BASELINE
 from tests.communication.diag.test_monitor_expand_rich import detail_payload, heads
+
+
+_SCOPED_CATALOG = (*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER))
 
 
 def _all_sections_payload():
@@ -24,7 +27,7 @@ def _all_sections_payload():
 @pytest.mark.parametrize("expand", [False, True], ids=["compact", "expand"])
 def test_full_frame_section_order(view: str, expand: bool) -> None:
     screen = render_grouped_frame(_all_sections_payload(), view=view, unicode=view == "rich", width=120, expand=expand)
-    catalog = tuple(FRAME_SECTIONS.values())
+    catalog = _SCOPED_CATALOG
     shown = tuple(head for head in heads(screen) if head in catalog)
 
     compact = FRAME_HEADS if view == "rich" else FRAME_HEADS[:-1]
@@ -37,7 +40,7 @@ def test_height_evicts_sections_from_the_bottom(view: str, expand: bool) -> None
     payload = _all_sections_payload()
     options = {"view": view, "unicode": view == "rich", "width": 120, "expand": expand}
     compact = FRAME_HEADS if view == "rich" else FRAME_HEADS[:-1]
-    catalog = tuple(FRAME_SECTIONS.values()) if expand else compact
+    catalog = _SCOPED_CATALOG if expand else compact
     full = render_grouped_frame(payload, **options)
     assert tuple(head for head in heads(full) if head in catalog) == catalog
 

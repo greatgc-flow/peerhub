@@ -1,0 +1,3 @@
+- Show the PeerHub version and local RAM, CPU, and disk readings in `monitor`.
+- Show Claude lead cache reads, cache writes, output, and session-start tokens in LEADS.
+- Show per-profile 24-hour token usage and cache activity in TOKENS when the frame has room.

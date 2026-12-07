@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from peerhub.core.scalars import finite_number
@@ -28,6 +29,7 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS
+from peerhub.cli.profile_stats import compact_tokens
 from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
 
 
@@ -37,7 +39,9 @@ _LEAD_MODEL = Column("model", kind="text", max_width=16)
 _LEAD_COLUMNS = (_LEAD_LABEL, Column("state"), Column("age", right=True), Column("context"),
                  Column("running"), _LEAD_MODEL)
 _LEAD_TITLE = Column("title", elastic_floor=12, kind="text", missing="")
+_LEAD_TITLE_WITH_USAGE = replace(_LEAD_TITLE, elastic_floor=20)
 _LEAD_GROWTH = Column("growth")
+_LEAD_USAGE_COLUMNS = (Column("cache"), Column("output"), Column("start"))
 METER_CELLS = 5  # the context meter of a LEADS row
 
 
@@ -78,6 +82,14 @@ def _lead_context(item: dict[str, Any]) -> tuple[float | None, Any, Any, Any]:
     if evidence:
         return finite_number(evidence.get("percent")), evidence.get("tokens"), evidence.get("window"), evidence.get("at")
     return finite_number(item.get("context_pct")), item.get("context_tokens"), item.get("context_window"), item.get("context_at")
+
+
+def _lead_usage(item: dict[str, Any]) -> list[str]:
+    if "session_start_tokens" not in item:
+        return []
+    read, write, output, start = (compact_tokens(finite_number(item.get(key), overflow_is_missing=True)) for key in
+                                  ("cache_read_tokens", "cache_write_tokens", "output_tokens", "session_start_tokens"))
+    return [f"cache r/w {read}/{write}", f"out {output}", f"start {start}"]
 
 
 def _growth_cell(item: dict[str, Any]) -> str:
@@ -156,7 +168,7 @@ def _lead_rows(lead: dict[str, Any], now: float | None, width: int, unicode: boo
              f"entry {txt(item.get('entry'))}", f"claude {txt(item.get('version'))}",
              f"started {timestamp_text(item.get('started_at'), '%Y-%m-%d %H:%MZ')}"]
     second = [f"model {txt(item.get('model'))}", ctx + ("" if tokens is None and pct is None else f" at {timestamp_text(context_at)}"),
-              *asks]
+              *_lead_usage(item), *asks]
     if width >= 60 and (growth := _growth_cell(item)):
         with_growth = [*second, growth]
         if len(pack_fields(with_growth, width, sep)) == len(pack_fields(second, width, sep)):
@@ -209,6 +221,13 @@ def compact_leads(groups: dict[str, Any], now: float, width: int, unicode: bool,
     table = [row if titled else row[:-1] for row in table]
     columns = (*_LEAD_COLUMNS, _LEAD_TITLE) if titled else _LEAD_COLUMNS
     items = [as_dict(lead.get("session")) for lead in shown]
+    usage = [_lead_usage(item) for item in items]
+    if any(usage):
+        if titled:
+            columns = (*_LEAD_COLUMNS, _LEAD_TITLE_WITH_USAGE)
+        table = [[*row, *(fields or [""] * len(_LEAD_USAGE_COLUMNS))]
+                 for row, fields in zip(table, usage)]
+        columns = (*columns, *_LEAD_USAGE_COLUMNS)
     pcts = [_lead_context(item)[0] for item in items]
     metered = [[*row[:3], _ctx_meter(row[3], pct, unicode) if pct is not None or rich else row[3], *row[4:]]
                for row, pct in zip(table, pcts)]

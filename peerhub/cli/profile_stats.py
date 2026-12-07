@@ -104,7 +104,7 @@ def outcome_command(ask_id: str, *, db: str | None = None) -> str:
 MARK_CHOICES = "<rejected|retried>"
 
 
-def _compact_tokens(tokens: float | None) -> str:
+def compact_tokens(tokens: float | None) -> str:
     if tokens is None:
         return "?"
     if tokens >= 999_500:
@@ -122,7 +122,7 @@ def _failed_note(row: dict[str, Any]) -> str:
 
 def _usable_parts(rows: list[dict[str, Any]], *, causes: bool = True) -> list[str]:
     return [f"{row['profile']} {round(row['usable_pct'])}% {row['failed']}/{row['usable'] + row['failed']}"
-            f"{_failed_note(row) if causes else ''} {_compact_tokens(row['input_per_usable'])}"
+            f"{_failed_note(row) if causes else ''} {compact_tokens(row['input_per_usable'])}"
             for row in rows if row["usable"] + row["failed"]]
 
 

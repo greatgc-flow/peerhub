@@ -502,7 +502,8 @@ def test_json_keys_schema_and_the_text_rule_from_files_to_every_output(tmp_path,
     assert set(only) == {"label", "tool", "id", "running", "asks_24h", "last_ask_at", "session"}
     assert set(only["session"]) == {"id", "tool", "pid", "alive", "entry", "name", "folder", "cwd", "state", "state_since",
                                     "started_at", "version", "active_at", "model", "context_tokens", "context_window",
-                                    "context_pct", "context_at", "title", "prompt_line", "said_line"}
+                                    "context_pct", "context_at", "cache_read_tokens", "cache_write_tokens",
+                                    "output_tokens", "session_start_tokens", "title", "prompt_line", "said_line"}
     payload.update(selected_groups=["activity"], store_selection={"path": db, "source": "explicit"})
     outputs = {"json": json.dumps(payload, ensure_ascii=False),
                "compact": render_grouped_frame(deepcopy(payload), view="rich", unicode=True, width=100),

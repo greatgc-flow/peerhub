@@ -19,6 +19,12 @@ from tests.communication.diag.test_monitor_plain_golden import GOLDEN_GUIDE_URL,
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "frames.json"
 OUTPUTS = {"pipe": (100, False), "tty80": (80, True), "tty100": (100, True)}
+SYSTEM = {"version": "0.0.1.dev0", "ram_free_gb": 6.6, "ram_total_gb": 32, "cpu_busy_pct": 33,
+          "disk_free_gb": 260, "disk_total_gb": 1900}
+TOKEN_ROWS = [{"profile": "cx.effort", "usable_pct": None, "usable": 0, "failed": 0,
+               "tokens": {"model": "gpt-6.2-sol", "input_tokens": 35_000_000, "output_tokens": 120_000,
+                          "cache_read_pct": 91, "cache_write_tokens": 1_200_000, "cache_hits": 47, "asks": 52,
+                          "uses": 3, "fresh_in": 3_000_000}}]
 
 
 class SnapshotStream(io.StringIO):
@@ -32,7 +38,8 @@ class SnapshotStream(io.StringIO):
         return self.tty
 
 
-def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, height: int = 37, vt: bool | None = None) -> str:
+def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, height: int = 37, vt: bool | None = None,
+             dashboard: bool = False) -> str:
     width, tty = OUTPUTS[output]
     stream = SnapshotStream(tty)
     with monkeypatch.context() as patch:
@@ -53,8 +60,11 @@ def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, heigh
         patch.setattr(monitor, "_profile_fingerprints", lambda *_: ())
         patch.setattr(monitor, "_cached_profiles", lambda *_: PROFILES)
         patch.setattr(monitor, "_monitor_exclusions", lambda *_: "")
-        patch.setattr(monitor, "_usable_rows", lambda *_: [])
-        patch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: detail_payload())
+        patch.setattr(monitor, "_usable_rows", lambda *_: TOKEN_ROWS if dashboard else [])
+        payload = detail_payload()
+        if dashboard:
+            payload["groups"]["system"] = {"status": "OK", "data": SYSTEM}
+        patch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: payload)
         options = [] if detail == "default" else [f"--{detail}"]
         assert app.main(["--db", "fixture.db", "monitor", "--snapshot", "--group", "all", *options]) == 0
     return stream.getvalue()
@@ -63,10 +73,50 @@ def snapshot(monkeypatch: pytest.MonkeyPatch, output: str, detail: str, *, heigh
 @pytest.mark.parametrize("output", OUTPUTS)
 @pytest.mark.parametrize("detail", ["default", "compact", "expand"])
 def test_snapshot_matches_baseline(monkeypatch, output, detail):
+    assert_snapshot_matches_baseline(snapshot(monkeypatch, output, detail), output, detail)
+
+
+def assert_snapshot_matches_baseline(actual: str, output: str, detail: str) -> None:
     expected = json.loads(GOLDEN.read_bytes())
     mode = "compact" if output == "pipe" and detail == "default" else detail
     key = f"{output}-{mode}"
-    assert snapshot(monkeypatch, output, detail).encode("utf-8") == expected[key].encode("utf-8")
+    assert actual.encode("utf-8") == expected[key].encode("utf-8")
+
+
+def assert_dashboard_rows_preserved(screen: str, baseline: str) -> None:
+    old = baseline.splitlines(keepends=True)
+    actual = screen.splitlines(keepends=True)
+    pools = next(i for i, line in enumerate(old) if line.startswith("POOLS"))
+    alerts = next(i for i, line in enumerate(old) if line.startswith("-- ALERTS"))
+    running = next(i for i, line in enumerate(old) if line.startswith("RUNNING"))
+    expected = [*old[1:pools], *old[alerts:running], *old[pools:alerts], *old[running:]]
+
+    system = next(i for i, line in enumerate(actual) if line.startswith("SYSTEM "))
+    assert actual[system + 1].startswith("       DISK ")
+    tokens = next(i for i, line in enumerate(actual) if line.startswith("TOKENS 24h"))
+    assert actual[tokens + 1].startswith(" cx.effort")
+    assert [*actual[1:system], *actual[system + 2:tokens], *actual[tokens + 2:]] == expected
+
+
+def test_full_dashboard_fixture_pins_new_rows_only(monkeypatch):
+    fixtures = json.loads(GOLDEN.read_bytes())
+    screen = snapshot(monkeypatch, "pipe", "expand", dashboard=True)
+    assert screen.encode("utf-8") == fixtures["full-dashboard"].encode("utf-8")
+    assert screen.splitlines()[0].endswith("PeerHub 0.0.1.dev0")
+    assert "[#########.] 91%" in screen and "47/52" in screen
+    assert_dashboard_rows_preserved(screen, fixtures["pipe-expand"])
+
+
+def test_golden_rejects_unrelated_pools_change(monkeypatch):
+    baseline = json.loads(GOLDEN.read_bytes())["pipe-expand"]
+    screen = snapshot(monkeypatch, "pipe", "expand", dashboard=True)
+    assert_dashboard_rows_preserved(screen, baseline)
+    lines = screen.splitlines(keepends=True)
+    pool_row = next(i + 1 for i, line in enumerate(lines) if line.startswith("POOLS"))
+    lines[pool_row], changed = re.subn(r"\d+(?=%)", "999", lines[pool_row], count=1)
+    assert changed == 1
+    with pytest.raises(AssertionError):
+        assert_dashboard_rows_preserved("".join(lines), baseline)
 
 
 @pytest.mark.parametrize("output", ["tty80", "tty100"])

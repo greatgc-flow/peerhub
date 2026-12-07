@@ -10,7 +10,7 @@ import pytest
 
 from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_links import GUIDE_TEXT, osc_open
-from peerhub.cli.monitor_legend import FRAME_HEADS, FRAME_SECTIONS
+from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER, FRAME_HEADS, FRAME_SECTIONS
 from peerhub.cli.monitor_recent_view import RECENT_CAP, RECENT_EXPAND
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.extensions.caller import host_id
@@ -91,8 +91,8 @@ def lines(screen: str) -> list[str]:
     return screen.splitlines()
 
 
-SPEC_ORDER = list(FRAME_SECTIONS.values())
-_HEAD = re.compile(r"(?:ATTN|OK\??|PeerHub|" + "|".join(map(re.escape, SPEC_ORDER)) + r")(?![A-Za-z])")
+SPEC_ORDER = [*FRAME_HEADS, *(FRAME_SECTIONS[key] for key in FRAME_DETAIL_ORDER)]
+_HEAD = re.compile(r"(?:ATTN|OK\??|PeerHub|" + "|".join(map(re.escape, FRAME_SECTIONS.values())) + r")(?![A-Za-z])")
 _GUIDE_TRAILER = f"{GUIDE_TEXT}:"
 
 
