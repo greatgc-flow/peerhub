@@ -1,0 +1,2 @@
+- Add an opt-in host-local workspace pact for shared peer and total start limits, pause and free RAM checks. `peerhub diag --plan` previews the pact's decision.
+- Set `PEERHUB_WORKSPACE_PACT` to the shared absolute JSON path and `PEERHUB_WORKSPACE_ID` to the local workspace ID. Version 1 uses `version`, `workspaces`, `peer_caps` keyed by adapter kind, `total_cap`, `min_free_ram_gib` (initially 8), `pause_reason` (null when active), and `expires_at` (Unix seconds). Both leads need write access to the adjacent slot ledger and its directory.
