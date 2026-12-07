@@ -141,10 +141,10 @@ def test_compact_frame_order_and_width_with_korean_text(frame, width, unicode_mo
     frame["groups"]["activity"]["data"]["asks"][4]["reply_line"] = "결론: 모두 닫힘 (C1-C5 100)"
     screen = render_grouped_frame(frame, view="plain", unicode=unicode_mode, width=width, text_encoding="utf-8")
     lines = lines_of(screen)
-    assert lines[0] == f"OK | 3 running | 2 leads | {MIN_QUOTA}"
-    assert lines[1] == "PeerHub Monitor 2026-11-14 23:46Z | DB:env | quota age 10s"
+    assert lines[0].startswith(f"OK | 3 running | 2 leads | {MIN_QUOTA}") and lines[0].endswith("23:46Z")
+    assert lines[1] == "PeerHub Monitor | [DB:env] | quota age 10s"
     heads = [line.split()[0] for line in lines if line.startswith(FRAME_HEADS)]
-    assert heads == [head for head in FRAME_HEADS if head not in {"ALERTS", "LEADS"}]  # M9/G8
+    assert heads == list(FRAME_HEADS)
     assert any(line.startswith("POOLS 10 ") for line in lines) and "RUNNING 3 | cc 2 cx 1" in lines
     assert all(cell_width(line) <= width - 1 for line in lines), screen
     korean = next(line for line in lines if "activity-374-cc" in line or "평가" in line or "?? ??" in line)
@@ -238,7 +238,7 @@ def test_running_zero_is_printed_and_recent_is_omitted_without_ended_asks(frame)
     frame["groups"]["activity"]["data"] = activity_data([])
     frame["min_quota"] = None
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))
-    assert lines[0] == "OK | 0 running | 0 leads"
+    assert lines[0].startswith("OK | 0 running | 0 leads")
     assert "RUNNING 0" in lines
     assert not any(line.startswith("RECENT") for line in lines)
 
@@ -312,7 +312,7 @@ def test_every_alert_kind_is_named_on_line_1(frame, kind, subject, age, expected
     line = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0]
     full = f"ATTN 1 | {expected} | 3 running | 2 leads | {MIN_QUOTA}"
     # line 1 drops its right-hand facts first when the full line passes the frame width (100 - 1)
-    assert line == (full if cell_width(full) <= 99 else full.rsplit(" | ", 1)[0])
+    assert line.removesuffix("23:46Z").rstrip() == (full if cell_width(full) <= 91 else full.rsplit(" | ", 1)[0])
 
 
 def test_attn_total_names_two_alerts_in_order_and_counts_the_rest(frame):
@@ -326,7 +326,7 @@ def test_attn_total_names_two_alerts_in_order_and_counts_the_rest(frame):
 
 @pytest.mark.parametrize("width,expected", [
     (130, f"ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running | 2 leads | {MIN_QUOTA}"),
-    (90, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running | 2 leads"),
+    (90, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running"),
     (77, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running"),
     (65, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H"),
     (50, "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | +1"),
@@ -336,6 +336,7 @@ def test_right_hand_fields_drop_before_alert_names(frame, width, expected):
     frame["alerts"] = [{"code": "a2", "kind": "gone", "subject": "cc.effort rank-374-r1/cc", "age_s": 41.0, "severity": "high"},
                        {"code": "a3", "kind": "pool_out", "subject": "cx X-5H", "age_s": None, "severity": "high"}]
     line = lines_of(render_grouped_frame(frame, view="plain", unicode=True, width=min(width, 100) if width <= 100 else 100))[0]
+    line = line.removesuffix("23:46Z").rstrip()
     if width > 100:  # the compact frame is never wider than 100 columns; the full line needs 113
         assert line == "ATTN 2 | gone: cc.effort rank-374-r1/cc 41s | pool_out: cx X-5H | 3 running | 2 leads"
     else:
@@ -369,7 +370,7 @@ def test_ok_needs_every_alert_source_read(frame, sources, expected):
     frame["groups"].pop("activity")
     frame["selected_groups"] = ["capacity"]
     frame["min_quota"] = None
-    assert lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0] == expected
+    assert lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0].removesuffix("23:46Z").rstrip() == expected
 
 
 @pytest.mark.parametrize("low,expected", [
@@ -381,7 +382,7 @@ def test_ok_needs_every_alert_source_read(frame, sources, expected):
 def test_min_quota_says_when_its_pool_is_aged(frame, low, expected):
     # A6: `aged` is true when the pool's observation is stale; the state word is what POOLS shows
     frame["min_quota"] = low
-    assert lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0].endswith(expected)
+    assert lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0].removesuffix("23:46Z").rstrip().endswith(expected)
 
 
 @pytest.mark.parametrize("sources,head", [({}, "ATTN 1 |"), ({"activity": "not_selected"}, "ATTN 1? |"),
@@ -393,8 +394,8 @@ def test_attn_carries_a_question_mark_when_a_source_was_not_read(frame, sources,
     frame["alerts"] = [{"code": "a3", "kind": "pool_out", "subject": "cx X-5H", "age_s": None, "severity": "high"}]
     assert lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0].startswith(head)
     expanded = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=120, expand=True))
-    alerts = expanded[next(i for i, line in enumerate(expanded) if "ALERTS 1" in line):]
-    alerts = alerts[1:next(i for i, line in enumerate(alerts) if i and line.startswith(("-- ", "RUNNING ")))]
+    alerts = expanded[next(i for i, line in enumerate(expanded) if "ATTN details | 1 alert" in line):]
+    alerts = alerts[1:next(i for i, line in enumerate(alerts) if i and line.startswith(("DB:", "-- ", "RUNNING ")))]
     reasons = {"not_selected": "not selected", "stale": "stale", "error": "read failed",
                "unknown": "unknown (no 7-day pool has a number)"}
     assert alerts[0].startswith("pool_out: cx X-5H")
@@ -405,7 +406,7 @@ def test_expand_lists_unread_sources_without_alerts(frame):
     frame["alert_sources"].update(activity="not_selected")
     expanded = render_grouped_frame(frame, view="plain", unicode=False, width=120, expand=True)
     assert expanded.startswith("OK? (asks not read)")
-    assert "ALERTS 0" in expanded and "source activity: not selected" in expanded
+    assert "ATTN details | 0 alerts" in expanded and "source activity: not selected" in expanded
 
 
 @pytest.mark.parametrize("view,unicode_mode,sep", [("plain", False, " | "), ("rich", True, " · ")])
@@ -452,7 +453,7 @@ def test_pools_cap_keeps_tighter_five_hour_children_and_columns(frame):
     # 0.29.2: FAMILY claims width only after the 24-cell bar (from 110 columns here)
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=120))
     pools = section(lines, "POOLS")
-    assert pools[0].split() == ["POOLS", "10", "STATE", "LEFT", "PACE(pp)", POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY", *POOLS_USE_FIRST_HINT.split()]  # G4
+    assert pools[0].replace("[?]", "").split() == ["POOLS", "10", "STATE", "LEFT", "PACE(pp)", POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY", *POOLS_USE_FIRST_HINT.split()]  # G4
     rows = {re.search(r"\b((?:3P|[A-Z])-\d+[HD])\b", line)[1]: line for line in pools[1:] if line.startswith(" ")}
     assert {"low", format_left_percent(0.01) + "!", "+71.00!"} <= set(rows["3P-7D"].split()) and "claude-via-ag" in rows["3P-7D"]
     for parent, child in (("G-7D", "G-5H"), ("X-7D", "X-5H")):
@@ -482,7 +483,7 @@ def test_pools_cap_at_eight_rows_with_an_overflow_line(frame):
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))
     pools = section(lines, "POOLS")
     assert pools[0].startswith("POOLS 13 ") and sum(row.startswith(" ") for row in pools) == 8
-    assert "+5 pools (--expand)" in pools and POOL_LEGEND in " ".join(pools)  # M9/G8
+    assert "+5 pools (--expand)" in pools and POOL_LEGEND not in " ".join(pools)
 
 
 def test_group_capacity_prints_header_and_pools(frame):
@@ -490,10 +491,10 @@ def test_group_capacity_prints_header_and_pools(frame):
     frame["groups"].pop("activity")
     frame["alert_sources"]["activity"] = "not_selected"
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))
-    assert lines[0] == f"OK? (asks not read) | {MIN_QUOTA}"
+    assert lines[0].startswith(f"OK? (asks not read) | {MIN_QUOTA}")
     assert lines[1].startswith("PeerHub Monitor")
     assert lines[2].startswith("POOLS 10")
-    assert POOL_LEGEND in " ".join(lines)
+    assert POOL_LEGEND not in " ".join(lines)
     assert not any(line.startswith(("RUNNING", "RECENT")) for line in lines)
 
 
@@ -532,7 +533,7 @@ def test_expand_lists_every_field_of_asks_leads_and_alerts(frame):
                  # #412: an ended ask is two lines (the note stands in for a missing reply); the superseded ones are counted
                  "(denied: command)", "RECENT 3 (3 running) | superseded 1",
                  "reply \"VERDICT: ALL CLOSED (C1-C5 100) (long)\"",
-                 "LEADS 2", POOL_LEGEND, "header time is the snapshot time"):
+                 "LEADS 2"):
         assert text in flat, text
     # #376: the lead line is longer than the width and wraps between whole fields, so compare without separators
     assert ("QA cc 9f9f9f9f no session found (ended, or its Claude folder is not in PEERHUB_LEAD_DIRS) running 1"

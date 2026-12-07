@@ -59,6 +59,7 @@ FRAME_SECTIONS = {
     "alerts": "ALERTS",
     "pools": POOLS_HEADING,
     "system": "SYSTEM",
+    "actors": "SESSIONS",
     "running": "RUNNING",
     "recent": "RECENT",
     "leads": "LEADS",
@@ -70,10 +71,10 @@ FRAME_SECTIONS = {
     "usage": "USAGE",
     "context": "CONTEXT",
 }
-_FRAME_SECTION_KEYS = tuple(FRAME_SECTIONS)
+_FRAME_SECTION_KEYS = tuple(key for key in FRAME_SECTIONS if key != "alerts")
 FRAME_SECTION_ORDER = _FRAME_SECTION_KEYS[:_FRAME_SECTION_KEYS.index("tokens") + 1]
 FRAME_SECTION_HEADS = {key: FRAME_SECTIONS[key] for key in FRAME_SECTION_ORDER}
 DASHBOARD_HEADS = tuple(FRAME_SECTION_HEADS.values())
-SCOPED_SECTION_ORDER = ("pools", "alerts", *FRAME_SECTION_ORDER[3:])
-FRAME_HEADS = tuple(FRAME_SECTIONS[key] for key in SCOPED_SECTION_ORDER if key != "tokens")
+SCOPED_SECTION_ORDER = tuple(key for key in FRAME_SECTION_ORDER if key != "system")
+FRAME_HEADS = tuple(FRAME_SECTIONS[key] for key in SCOPED_SECTION_ORDER if key not in {"actors", "tokens"})
 FRAME_DETAIL_ORDER = _FRAME_SECTION_KEYS[len(FRAME_SECTION_ORDER):]

@@ -39,15 +39,13 @@ def test_billing_header_shows_only_informative_peers(expand: bool, view: str, wi
         ])
     lines = monitor_view.render_grouped_frame(payload, expand=expand, view=view, width=118).splitlines()
     header_end = next(i for i, line in enumerate(lines) if "POOLS " in line)
-    billing = [line for line in lines[:header_end] if " billing " in line]
+    billing = [line for line in lines if " billing " in line]
     assert "billing unknown" not in "\n".join(lines)
-    if with_evidence:
-        assert billing == [lines[3 if expand else 2]]
-        assert billing[0].replace(" · ", " | ") == "oa billing evidence | ca billing unreconciled | ga billing read error"
-        if expand:
-            assert lines[2] == "DB:env (/w/.peerhub/core.db)"
-    else:
-        assert billing == []
+    assert "[DB:env]" in lines[1]
+    assert not any(" billing " in line for line in lines[:header_end])
+    expected = ["oa billing evidence", "ca billing unreconciled", "ga billing read error"]
+    assert billing[:3] == (expected if with_evidence else [])
+
 
 DOC_URL = "https://example.test/docs/monitor.md"
 OSC_LINK = re.compile(r"\x1b\]8;id=[^;]*;([^\x1b]+)\x1b\\([^\x1b]+)\x1b\]8;;\x1b\\")
@@ -81,8 +79,11 @@ def test_title_reserves_guide_at_right_edge(width: int, expand: bool, style: str
     assert _console.ANSI_ESCAPE.sub("", linked[0]) == base[0]
     assert OSC_LINK.findall(linked[1]) == [(DOC_URL, monitor_links.GUIDE_TEXT)]
     assert _console.visible_len(linked[1]) == width - 1
-    assert ("refresh failed" if live else "PeerHub Monitor") in linked[1]
-    assert linked[2:] == base[2:len(linked)]
+    assert "[DB:workspace-discovered-with-a-long-source-name]" in linked[1]
+    if live:
+        assert any("refresh failed" in line for line in linked)
+    else:
+        assert linked[2:] == base[2:len(linked)]
 
 
 @pytest.mark.parametrize("expand", [False, True])
@@ -109,8 +110,8 @@ def test_existing_db_path_has_a_link_with_unchanged_visible_text(monkeypatch: py
     if style == "plain":
         assert linked == disabled and "\x1b" not in linked
         return
-    assert any(url == db.as_uri() for url, _ in OSC_LINK.findall(linked))
-    linked_path_lines = [_console.ANSI_ESCAPE.sub("", line) for line in linked.splitlines() if db.as_uri() in line]
+    assert (db.as_uri(), "[DB:env]") in OSC_LINK.findall(linked.splitlines()[1])
+    linked_path_lines = [_console.ANSI_ESCAPE.sub("", line) for line in linked.splitlines()[2:] if db.as_uri() in line]
     assert linked_path_lines and all(line in disabled.splitlines() for line in linked_path_lines)
     assert all(_console.visible_len(line) < 80 for line in linked_path_lines)
     missing = db.with_name("missing.db")

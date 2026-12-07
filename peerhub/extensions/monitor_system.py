@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -260,19 +260,26 @@ class GpuWatchSampler:
 
 
 def system_group(db_path: str, *, cpu_interval: float | None = CPU_SAMPLE_SECONDS,
-                 cpu_primed: bool = True, gpu_sampler: GpuWatchSampler | None = None) -> dict[str, Any]:
-    ram_free = ram_total = cpu_busy = disk_free = disk_total = None
+                 cpu_primed: bool = True, gpu_sampler: GpuWatchSampler | None = None,
+                 load: Mapping[str, object] | None = None) -> dict[str, Any]:
+    ram_free: object = None
+    cpu_busy: object = None
+    ram_total = disk_free = disk_total = None
     try:
         ram = psutil.virtual_memory()
         ram_free, ram_total = ram.available / _GB, ram.total / _GB
     except (OSError, psutil.Error):
         pass
-    try:
-        sample = psutil.cpu_percent(interval=cpu_interval)
-        if cpu_primed:
-            cpu_busy = sample
-    except (OSError, psutil.Error):
-        pass
+    if load is not None:
+        ram_free = load.get("ram_free_gb")
+        cpu_busy = load.get("cpu_busy_pct")
+    else:
+        try:
+            sample = psutil.cpu_percent(interval=cpu_interval)
+            if cpu_primed:
+                cpu_busy = sample
+        except (OSError, psutil.Error):
+            pass
     try:
         disk = shutil.disk_usage(Path(db_path).resolve().parent)
         disk_free, disk_total = disk.free / _GB, disk.total / _GB

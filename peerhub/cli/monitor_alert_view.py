@@ -151,27 +151,20 @@ def frame_verdict(payload: dict[str, Any], width: int, unicode: bool, keep: str 
                   rich: bool, paint: bool, clock: str, version: str, ram: str = "",
                   prefer_running: bool = False) -> str:
     version_label = f"PeerHub {version}" if version else ""
-    suffix = version_label or clock
     padding = 2 if rich else 0
-
-    def fit(label: str) -> str:
-        size = cell_width(label)
-        reserved = size + 2 if version and width >= size + padding + 4 else 0
-        return verdict_line(payload, max(1, width - padding - reserved), unicode, keep, sep,
-                            prefer_running=prefer_running, ram=ram)
-
-    if version_label and clock and width >= cell_width(version_label + sep + clock) + padding + 12:
-        suffix = sep.join((version_label, clock))
-    verdict = fit(suffix)
-    if ram and suffix != version_label and version_label and ram not in verdict.split(sep):
-        suffix = version_label
-        verdict = fit(suffix)
+    status = str(payload.get("status") or "")
+    state = ("STOPPED" if "STOPPED" in str(payload.get("refresh_state") or "")
+             else status if status in {"PARTIAL", "FAILED", "ERROR"} else "")
+    suffix = sep.join(item for item in (state, version_label, clock) if item)
+    if cell_width(suffix) + padding + 14 > width:
+        suffix = sep.join(item for item in (state, clock) if item)
+    reserve = cell_width(suffix) + 2 if suffix else 0
+    verdict = verdict_line(payload, max(1, width - padding - reserve), unicode, keep, sep,
+                           prefer_running=prefer_running, ram=ram)
     if rich:
         return decorate_verdict(verdict, sep, suffix, width, paint)
     gap = width - cell_width(verdict) - cell_width(suffix)
-    if version and gap >= 2:
-        return verdict + " " * gap + suffix
-    return verdict
+    return verdict + (" " * gap + suffix if suffix and gap >= 2 else "")
 
 
 def decorate_verdict(verdict: str, sep: str, clock: str, width: int, paint: bool) -> str:
@@ -221,15 +214,19 @@ def group_error(payload: dict[str, Any], group_id: str) -> str:
 
 
 def alert_section(payload: dict[str, Any], width: int, unicode: bool, keep: str | None, *,
-                   rich: bool, paint: bool, expand: bool) -> list[str] | None:
+                   rich: bool, paint: bool, expand: bool, notices: list[str] | None = None) -> list[str] | None:
     alerts = frame_alerts(payload)
     unread = unread_sources(payload) if expand else []
-    if not alerts and not unread:
+    stopped = any(alert.get("code") == "a7" for alert in alerts)
+    if not expand and not notices and not stopped:
         return None
     data = {"alerts": alerts, "unread": unread}
-    head = alert_label(data)
     sep = view_separator(unicode, rich)
-    rows = [row for row in alert_rows(data, unicode, keep, sep) if not row.startswith("Coverage:")] or ["No data"]
+    noun = "alert" if len(alerts) == 1 else "alerts"
+    head = sep.join(("ATTN details", f"{len(alerts)} {noun}"))
+    visible = data if expand else {"alerts": [alert for alert in alerts if alert.get("code") == "a7"]}
+    rows = alert_rows(visible, unicode, keep, sep) if expand or stopped else []
+    rows = [*rows, *(notices or [])]
     if rich and expand:
         return rich_section(head, rows, width, unicode, paint)
     if rich:

@@ -376,7 +376,7 @@ def test_bare_monitor_default_tty_uses_grouped_sections(tmp_path, monkeypatch):
     db = _db(tmp_path)
     assert main(["--db", str(db), "monitor", "--view", "rich", "--cycles", "1"]) in (0, 4)
     rendered = output.getvalue()
-    assert "RUNNING 0" in rendered and "POOLS 0" in rendered
+    assert "WORK  0 running" in rendered and "POOLS 0" in rendered
     assert "SESSIONS [" in rendered and "EXECUTION [" in rendered
     assert "QUOTA [" not in rendered
     assert '"groups"' not in rendered
@@ -401,7 +401,7 @@ def test_bare_monitor_grouped_output_supports_ascii_stdout(tmp_path, monkeypatch
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota",
                         lambda *a, **kw: {"status": "OK", "observations": [], "warnings": []})
     assert main(["--db", str(_db(tmp_path)), "monitor", "--view", "plain", "--cycles", "1"]) in (0, 4)
-    assert "RUNNING 0" in output.getvalue() and "POOLS " in output.getvalue()  # #374: written to an ASCII stdout
+    assert "WORK  0 running" in output.getvalue() and "POOLS " in output.getvalue()  # #374: written to an ASCII stdout
 
 
 def test_monitor_snapshot_does_not_refresh_providers(tmp_path, monkeypatch, capsys):

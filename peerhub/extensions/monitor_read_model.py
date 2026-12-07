@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, cast
@@ -376,6 +377,53 @@ def _current_version_facts(stored: dict[str, Any], sys_dir: Path | None) -> dict
             "checked_at": max(version_dates, default=None), "installed_versions": installed, "observed_versions": versions}
 
 
+def _context_actors(sessions: list[dict[str, Any]], activity: dict[str, Any] | None,
+                    scope: str) -> list[dict[str, Any]]:
+    actors: list[dict[str, Any]] = []
+    for lead in (activity or {}).get("leads", []):
+        session: dict[str, Any] = lead.get("session") or {}
+        evidence: dict[str, Any] = session.get("_context_evidence") or {}
+        used = evidence.get("tokens", session.get("context_tokens"))
+        limit = evidence.get("window", session.get("context_window"))
+        actors.append({
+            "role": "lead", "id": _digest((scope, "lead", lead.get("id"))), "label": lead.get("label"),
+            "binding": {"provider": session.get("tool", lead.get("tool")), "model": session.get("model")},
+            "state": session.get("state") or ("unknown" if session else "unregistered"),
+            "used_tokens": used, "limit_tokens": limit,
+            "percent": evidence.get("percent", session.get("context_pct")),
+            "basis": evidence.get("basis", "estimate") if used is not None else None,
+            "limit_source": evidence.get("limit_source", "catalog") if limit is not None else None,
+            "observed_at": evidence.get("at", session.get("context_at")),
+            "reason": evidence.get("reason") or ("unregistered" if not session else
+                      "no_context_measurement" if used is None else "window_unknown" if limit is None else None),
+            "activity": {"last_seen": session.get("active_at"), "running": lead.get("running"),
+                         "last_ask_at": lead.get("last_ask_at"), "alive": session.get("alive")},
+            "resume": None,
+        })
+    for session in sessions:
+        ctx: dict[str, Any] = session["telemetry"]["context"]
+        stream, handle, generation = session["stream_id"], session["handle"], session["generation"]
+        limit = ctx.get("window_tokens")
+        used = ctx.get("occupancy_tokens")
+        if used is None:
+            used = ctx.get("last_input_tokens")
+        basis = ctx.get("basis")
+        if basis is None and used is not None:
+            basis = "estimate" if ctx.get("state") == "ESTIMATED" else "last_call_input"
+        actors.append({
+            "role": "peer", "id": _digest((scope, "peer", stream, handle, generation)),
+            "label": f"{session['peer_id']} {stream}", "stream_id": stream, "handle": handle, "generation": generation,
+            "binding": {"provider": session["provider"], **session["configured_binding"]}, "state": session["state"],
+            "used_tokens": used, "limit_tokens": limit, "percent": ctx.get("percent"),
+            "basis": basis, "limit_source": ctx.get("limit_source", "reported") if limit is not None else None,
+            "observed_at": ctx.get("observed_at"),
+            "reason": ctx.get("reason") or ("window_unknown" if used is not None and limit is None else None),
+            "activity": {"last_seen": session["last_seen"]},
+            "resume": {key: session[key] for key in ("resumable", "uses", "execution_mode")},
+        })
+    return actors
+
+
 def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | None = None,
                          trace_callback: Callable[[str], None] | None = None,
                          workspace: str | Path | None = None, human: bool = False, sys_dir: Path | None = None,
@@ -383,11 +431,14 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          process_probe: Callable[[int], object] | None = None,
                          lead_reader: monitor_activity.LeadReader | None = None,
                          efficiency: bool = False, inspect_ref: str | None = None,
-                         sample_system: bool = True) -> dict[str, Any]:
-    """Read grouped monitor facts from one query-only SQLite snapshot (five bounded query families).
+                         sample_system: bool = True, session_before: int | None = None,
+                         observation_db: str | None = None, load: Mapping[str, object] | None = None,
+                         ) -> dict[str, Any]:
+    """Read grouped monitor facts using query-only SQLite transactions.
 
-    `lead_reader` (composed in peerhub/cli) gives the lead sessions; it runs only when `activity` was read, after the
-    read transaction ends. Without it no file is read, every lead has `session: None` and `leads_read` is None."""
+    An optional observation store supplies quota and account evidence. A supplied lead reader
+    runs after the transactions end and uses the selected work store's caller evidence.
+    """
     import time
     now = time.time() if read_at is None else read_at
     end_day = datetime.fromtimestamp(now, timezone.utc).date()
@@ -396,6 +447,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
     conn.row_factory = sqlite3.Row
     # A stored "\ud800" escape makes json_extract return invalid UTF-8; decode it with U+FFFD instead of failing the fetch.
     conn.text_factory = _decode_text
+    quota_conn = conn
     output: dict[str, Any] = {}
     inspection: dict[str, Any] = {}
     errors: dict[str, str] = {}
@@ -415,26 +467,44 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             if trace_callback is not None:
                 trace_callback(statement)
         conn.set_trace_callback(trace)
+        if observation_db is not None and Path(observation_db).resolve() != Path(db_path).resolve():
+            quota_conn = sqlite3.connect(Path(observation_db).resolve().as_uri() + "?mode=ro", uri=True,
+                                         timeout=5.0, isolation_level=None)
+            quota_conn.row_factory = sqlite3.Row
+            quota_conn.text_factory = _decode_text
+            quota_conn.execute("PRAGMA query_only=ON")
+            quota_conn.execute("BEGIN")
+            quota_schema = int(quota_conn.execute("PRAGMA user_version").fetchone()[0])
+            if quota_schema > SUPPORTED_SCHEMA_VERSION:
+                raise SchemaVersionError(future_schema_message(quota_schema, SUPPORTED_SCHEMA_VERSION))
+            quota_conn.set_trace_callback(trace)
         peers, peer_sample_truncated, peers_total = _read_peer_group(conn, groups, output, errors)
         receipt_deliveries: dict[str, str] | None = {} if inspect_ref is not None and "context" in groups else None
         sessions, truncated = read_session_groups(conn, groups, output, errors, db_path, workspace,
-                                                  receipt_deliveries=receipt_deliveries)
+                                                  receipt_deliveries=receipt_deliveries, session_before=session_before)
         _read_scope_groups(conn, groups, output, errors, start_day, end_day)
-        quota = monitor_quota.read_quota_groups(conn, groups, output, errors, now)
-        mapped_pools = (_assemble_peers(conn, db_path, workspace, peers, peer_sample_truncated, peers_total,
+        quota = monitor_quota.read_quota_groups(quota_conn, groups, output, errors, now)
+        mapped_pools = (_assemble_peers(quota_conn, db_path, workspace, peers, peer_sample_truncated, peers_total,
                                       sessions, truncated, quota, output, errors, now) if "peers" in groups else {})
         text_on = inspect_ref is None and os.environ.get("PEERHUB_MONITOR_TEXT", "").strip().lower() != "off"
         activity_data = (monitor_activity.read_activity_group(conn, db_path, now, human=human, text_on=text_on,
                                                               liveness=liveness, process_probe=process_probe,
                                                               output=output, errors=errors)
                          if "activity" in groups else None)
-        if "store" in groups:
-            try:
-                output["store"] = {"status": "OK", "data": {"schema_version": schema,
-                                                                  "database_size_bytes": Path(db_path).stat().st_size}}
-            except OSError as exc:
+        context_activity = activity_data
+        if "context" in output and "activity" not in groups and lead_reader is not None:
+            context_activity = monitor_activity.read_activity_group(
+                conn, db_path, now, human=False, text_on=False, liveness=liveness, process_probe=process_probe,
+                output={}, errors={})
+        store_data: dict[str, int | None] = {"schema_version": schema, "database_size_bytes": None}
+        try:
+            store_data["database_size_bytes"] = Path(db_path).stat().st_size
+        except OSError as exc:
+            if "store" in groups:
                 errors["store"] = type(exc).__name__
-                output["store"] = {"status": "ERROR", "data": None}
+        if "store" in groups:
+            output["store"] = ({"status": "ERROR", "data": None} if "store" in errors
+                               else {"status": "OK", "data": store_data})
         if "overview" in groups and isinstance(output.get("overview"), dict):
             overview = cast(dict[str, Any], output["overview"])
             overview_data = cast(dict[str, Any], overview["data"])
@@ -459,7 +529,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 "sample_size": sample_size, "truncated": is_truncated,
                 "reason": "query_error" if group_status == "ERROR" else "sample_cap" if is_truncated else None,
             }
-        human_observations, quota_age = (monitor_quota.read_human_quota(conn, groups, quota.observations, now)
+        human_observations, quota_age = (monitor_quota.read_human_quota(quota_conn, groups, quota.observations, now)
                                          if human else ([], {}))
         scope = None
         if efficiency and ("activity" in groups or "context" in groups):
@@ -475,8 +545,10 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             for item, actor in zip(output["context"]["data"]["sessions"], index["actors"], strict=True):
                 item["_efficiency_ref"] = actor["ref"]
         conn.execute("ROLLBACK")
+        if quota_conn is not conn:
+            quota_conn.execute("ROLLBACK")
         if sample_system and "system" in groups:
-            output["system"] = system_group(db_path)
+            output["system"] = system_group(db_path, load=load) if load is not None else system_group(db_path)
         if quota.facts_report is not None:
             quota.facts_report = _current_version_facts(quota.facts_report, sys_dir)
         if "peers" in groups:
@@ -497,15 +569,26 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             for lead, actor in zip(leads, index["actors"], strict=True):
                 lead["_efficiency_ref"] = actor["ref"]
 
-        if activity_data is not None:  # only when activity was read, after the read transaction
-            monitor_activity.merge_activity_leads(activity_data, lead_reader, now=now, text_on=text_on,
+        if context_activity is not None:  # only when activity was read, after the read transaction
+            monitor_activity.merge_activity_leads(context_activity, lead_reader, now=now, text_on=text_on,
                                                   process_probe=process_probe,
-                                                  context_evidence=human,
-                                                  inspect=inspect_leads if scope is not None else None)
-            lead_read = activity_data["leads_read"]
-            if scope is not None and lead_read is not None and lead_read["state"] == "error" and not inspection["lead"]["actors"]:
+                                                  context_evidence=human or "context" in groups,
+                                                  inspect=inspect_leads if scope is not None and activity_data is not None else None)
+            lead_read = context_activity["leads_read"]
+            if activity_data is not None and scope is not None and lead_read is not None and lead_read["state"] == "error" and not inspection["lead"]["actors"]:
                 inspection.pop("lead")
                 inspection["reason"] = "lead_read_error"
+        if "context" in output:
+            try:
+                actor_scope = _context_scope(Path(db_path).resolve(), workspace)
+            except OSError:
+                actor_scope = _digest((db_path, str(workspace)))
+            output["context"]["data"]["actors"] = _context_actors(sessions, context_activity, actor_scope)
+            output["context"]["data"]["lead_coverage"] = context_activity.get("leads_read") if context_activity else None
+            if not human and activity_data:
+                for lead in activity_data["leads"]:
+                    if lead["session"]:
+                        lead["session"].pop("_context_evidence", None)
         capacity_ok = bool(set(groups) & {"capacity", "peers"}) and "capacity" not in errors
         pools = (pool_states(quota.observations, quota.last_known, now, quota.sample_counts)
                  if capacity_ok else None)
@@ -517,13 +600,15 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                                                        if key != "scope_cap"],
                                              now=now)
         return {"schema_version": "2.0", "status": "PARTIAL" if errors else "OK", "read_at": now,
-                "groups": output, "errors": errors, "alert_sources": alert_sources, "alerts": alerts,
+                "groups": output, "store": store_data, "errors": errors, "alert_sources": alert_sources, "alerts": alerts,
                 "min_quota": monitor_quota.min_quota(pools) if pools is not None else None, "query_families": select_count,
                 **({"_efficiency": inspection} if efficiency else {}),
                 **({"_peerhub_version": __version__,
                     "_human_observations": human_observations, "_human_peer_pools": mapped_pools,
                     "_human_quota_accounts": quota.accounts, **quota_age} if human else {})}
     finally:
+        if quota_conn is not conn:
+            quota_conn.close()
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         conn.close()

@@ -75,9 +75,11 @@ def register_monitor_parser(subparsers: Any) -> None:
                         "Use --expand for detailed sections. JSON also has a top-level `alerts` list (id, ask) "
                         "whatever the groups; ask alerts need the activity group.")
     p.add_argument("--snapshot", action="store_true", help="Render one read-only grouped snapshot without refreshing providers")
+    p.add_argument("--session-before", type=int, metavar="CURSOR",
+                   help="With --snapshot --json, continue from groups.context.data.session_page.next_before")
     layout = p.add_mutually_exclusive_group()
     layout.add_argument("--compact", action="store_true", help="Show fewer details (default for pipes)")
-    layout.add_argument("--expand", action="store_true", help="Render detailed grouped sections with bars, pace and forecasts, including quota notes")
+    layout.add_argument("--expand", action="store_true", help="Show ATTN and DB details, quota notes and detailed groups. Use Guide for pool help")
     actions = p.add_subparsers(dest="monitor_action", metavar="ACTION")
     inspect = actions.add_parser("open", help="Read the stored prompt for a RUNNING ask ID")
     inspect.add_argument("id", help="Ask ID shown in the RUNNING row, or an alert id (CODE:ASK) from the JSON alerts list")
@@ -237,6 +239,9 @@ def run_monitor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     if not selected:
         selected = list(DEFAULT_GROUPS)
     preference = {"status": "OK", "source": "command" if requested else "packaged", "reason": None}
+    before = getattr(args, "session_before", None)
+    if before is not None and (not args.snapshot or not args.json or "context" not in selected or not 0 < before <= 2**63 - 1):
+        parser.error("--session-before requires a positive cursor and --snapshot --json with context selected")
     if args.snapshot:
         provided_options = cast(set[str], getattr(args, "_provided_options", set[str]()))
         conflicts = provided_options & {
@@ -511,9 +516,10 @@ def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], prefere
     adaptive = sys.stdout.isatty() and not (expand or getattr(args, "compact", False) or args.json)
     try:
         with storage_errors():
+            before = getattr(args, "session_before", None)
             payload = render_monitor_frame(args.db, selected, human=not args.json, sys_dir=getattr(args, "sys_dir", None),
-                                           lead_reader=_lead_reader,
-                                           efficiency=expand and not args.json)
+                                           lead_reader=_lead_reader, efficiency=expand and not args.json,
+                                           **({"session_before": before} if before is not None else {}))
     except SchemaVersionError:
         payload = {"schema_version": "2.0", "status": "FAILED", "selected_groups": selected,
                    "errors": {"schema": "SchemaVersionError"}}

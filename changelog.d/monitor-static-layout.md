@@ -1,0 +1,2 @@
+- Keep the monitor header to two lines, place expanded alerts and database details below it, and reserve space for session context. Pool help is available through the Guide.
+- Add context actors and session paging to monitor JSON. Use `diag --plan --json --monitor` to include the monitor snapshot, including GPU readings, in a diagnostic plan.

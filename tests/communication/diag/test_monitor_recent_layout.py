@@ -132,7 +132,7 @@ def recent_rows(screen: str) -> list[str]:
 def test_compact_order_puts_running_ahead_of_recent(busy, view, unicode_mode):
     screen = render_grouped_frame(busy, view=view, unicode=unicode_mode, width=100)
     names = [name for name in head_names(screen) if name in FRAME_HEADS]
-    omitted = {"ALERTS", "LEADS"} if view == "plain" else {"ALERTS"}
+    omitted = set()
     assert names == [head for head in FRAME_HEADS if head not in omitted]
 
 
@@ -300,7 +300,7 @@ def test_heights_stay_within_the_bound_and_keep_the_top(busy, height, width, vie
     names = [name for name in head_names(screen) if name in SPEC_ORDER]
     assert names == SPEC_ORDER[:len(names)]
     if height > 20:  # M9/G8: notes consume space in the tightest viewport.
-        assert "ALERTS" in names
+        assert "ATTN" in screen.splitlines()[0]
 
 @pytest.mark.parametrize("view,unicode_mode", [("plain", False), ("rich", True)])
 def test_the_expand_ladder_drops_the_sections_from_the_bottom(busy, view, unicode_mode):
@@ -322,7 +322,7 @@ def test_a_real_sized_history_keeps_the_bounded_cap(frame, view, unicode_mode, h
     shown = recent_rows(screen)
     assert len(lines(screen)) <= height - 1 and "RECENT 116 (2 running)" in screen
     names = [name for name in head_names(screen) if name in SPEC_ORDER]
-    assert {"ALERTS", "RUNNING"} <= set(names)
+    assert "RUNNING" in names
     assert names == [head for head in SPEC_ORDER if head in names]
     assert sum("done-" in row for row in shown) <= RECENT_EXPAND
 
