@@ -25,14 +25,15 @@ Use the [forward/backward pass and resource-constrained schedule](05-execution-p
 
 ## Decision log · round 22
 
-This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109. It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
+This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109, and as r3 after round 2 (84/100). It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
 
 - **Funding.** D0–D5, D7, D8, D9a and D10 are funded: 22.5 likely service hours, 2.8 lane-days (PERT 3.1).
-  - Critical path: M1 → D9a, 7.75 h.
-  - Likely finish: Tue 8 Dec 12:45 KST in RAM band A; Wed 9 Dec 11:30 serialized.
+  - Critical path with an on-time kickoff (by 13:45 Monday): M1 → D9a, finishing Tue 12:45 for a 13:00 start.
+  - Critical path with a slipped kickoff, which is expected: D1W → D4 → D10, finishing kickoff + 7 h (Tue 16:00 for a Tuesday 09:00 start).
+  - Band B serialized finish: Wed 15:30.
 - **Dispositions.** 11 included, 3 owner-gated, 22 close-candidates and 10 parked.
   - Holds are schedule constraints only (row 109): #605 is D9a, and #620 items 1 and 5 plus #629 item 3 are D10. All of these execute from M1.
-  - #620 item 4 is excluded by its score (2.7), not by the hold.
+  - #620 item 4 is parked under E6 (no duplicate dispatch recorded; score 4.0), not by the hold.
 
 **Owner decisions.** The recommended option comes first. The lead applies the default without a reply, except where a fired trigger needs the owner's answer.
 
@@ -63,3 +64,18 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 | 12 NOW.md | A reconciliation table was added to the intake, and five deferred entries were added to the register. |
 | 13 B16 | The original trigger was restored, and the decision was moved to the owner. |
 | Exclusions | The D6a ask and the parallelism criterion were dropped. The WE-#24 re-measurement is E3. #620 item 4 is excluded by score. |
+
+**r3 changes** (round 2 required fixes):
+
+| Fix | Change |
+|---|---|
+| 1 Kickoff-dependent path | Both regimes are given, with their critical paths, floats and finishes. The switch is at m = 3.25 (13:45 Monday). The slipped regime is the expected one. |
+| 2 Band cap | V runs, reviewers and probes now count as processes. Band A is ≥ 12 GB for three peers plus one V. The witness was re-staggered to stay within the cap, and D9b runs after D9a's probes. |
+| 3 RAM samples | Real sample times recorded (6.6 GB at 11:15). Band C is named as the current expectation. |
+| 4 #620 item 4 | Parked under E6 with B14b's trigger. The funding line is defined independently, and C is snapped to 1.0, 0.7 or 0.5. All rows were rescored. |
+| 5 Evidence | B10 removed from the register. #623 is E1. The `verify_required_cases` sentence is corrected, and nit 3 is recorded as checked. |
+| 6 D9a | A named sentinel window with backup, restore and hashes, and no other ag ask until the restore. The restore is pinned by an evidence test. `AG_OBSERVED_METHOD` keeps `candidate_scan` intact, and the fallback covers `unverified` and `unknown`. `test_release_ci.py` is reserved to D1, then D10. |
+| 7 PERT and cost | PERT is labeled per path, and merge bias is stated as ignored. The X debit uses the whole span: 0.12 pp per ask over 177 asks, so 0.25 is a 2× allowance. The two cc.fable rounds are booked as incurred, and cx.astra counts only rounds actually run. |
+| 8 Plan score | Gaps re-applied: 23/30 (77). |
+| Exclusion | The `verify_required_cases` removal was dropped from D10. |
+| Trivial | X3 now runs D2 before D7. |

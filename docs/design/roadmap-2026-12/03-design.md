@@ -549,13 +549,14 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | File | Owner, in order |
 |---|---|
 | `tools/release_ci.py`, `docs/requirements.md` | D1, then D10 |
-| `tools/live_gate.py`, `tests/tools/test_live_gate.py` (new), `tests/communication/package/test_release_ci.py` | D1 |
+| `tools/live_gate.py`, `tests/tools/test_live_gate.py` (new) | D1 |
+| `tests/communication/package/test_release_ci.py` | D1, then D10 |
 | `peerhub/extensions/ask.py` (cc-rules preflight), `tests/communication/adapters/test_cc_rules.py` | D2 |
 | `tests/conftest.py`, `tests/communication/package/test_cx_scratch.py`, `tests/communication/package/test_compact_ask.py` | D3 |
 | `tests/communication/adapters/test_native_delivery_characterization.py`, `tests/communication/bridge/test_orphan_settlement_characterization.py` | D4 |
 | `tests/communication/package/test_release_flow_characterization.py` | D4, then D10 |
 | `tools/release_flow.py`, `tests/communication/package/test_release_flow.py` | D10 |
-| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new) | D9a |
+| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new); `~/.gemini/GEMINI.md` only inside the sentinel window | D9a |
 | `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
 | `changelog.d/<package>.md` | Each package owns its own fragment. |
@@ -637,24 +638,36 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 **Analysis.** The methods and the proof rule are in the [scoring section](02-analysis.md#phase-d-scoring).
 
-**Evidence.** Record `docs/adapters/evidence/instructions/ag-1.5.25.json` with the method, the tokens seen and redacted paths (home becomes `~`, the workspace becomes `<ws>`).
+**Sentinel window (named step, lead).** `~/.gemini/GEMINI.md` is global and outside the workspace, so the sentinel lives there only inside this window:
 
-**Decision for each outcome.**
+1. Record the file's SHA-256, or `absent`, and copy it to the run's scratch folder.
+2. Append the sentinel token.
+3. Run the three G probes.
+4. Restore the copy byte for byte, or delete the file if it was absent.
+5. Record the SHA-256 again.
+
+No other ag ask is admitted from step 2 until step 5 succeeds. The D10 review and D9b wait for it. A failed restore stops all ag dispatch and is reported to the owner.
+
+A temporary HOME was rejected: agy would need its credentials copied into scratch.
+
+**Evidence.** Record `docs/adapters/evidence/instructions/ag-1.5.25.json` with the method, the tokens seen, redacted paths (home becomes `~`, the workspace becomes `<ws>`), and the before/after hashes of `home_sentinel`.
+
+**Decision for each outcome.** `candidate_scan` at `diag_instructions.py:200` is derived from `method == AG_METHOD`, so `AG_METHOD` stays the documented-discovery scan. An evidence-backed result uses a new constant, `AG_OBSERVED_METHOD`.
 
 | Outcome | `diag_instructions.py` change |
 |---|---|
-| Loaded paths are seen in the log or stream | `AG_METHOD` becomes the field's name, with confidence `exact` |
-| Sentinel echo only | The ag row lists the observed files with method `sentinel echo`, confidence `unverified` and agy version 1.5.25 |
-| Unobservable | No change. The lead files an upstream feature request for a headless loaded-path field. |
+| Loaded paths are seen in the log or stream | `AG_OBSERVED_METHOD` names the field. Confidence is `exact`, and the candidate scan is not shown. |
+| Sentinel echo only | `AG_OBSERVED_METHOD = "sentinel echo"`, confidence `unverified`, with the observed files and agy 1.5.25 |
+| Unobservable | No change: `unverified` after a scan, `unknown` when no scan ran (`:538`). The lead files an upstream feature request for a headless loaded-path field. |
 
-**Test.** `tests/communication/diag/test_diag_instructions.py::test_ag_method_follows_evidence_for_installed_version`:
+**Tests** (`tests/communication/diag/test_diag_instructions.py`):
 
-- Evidence for 1.5.25 with 1.5.25 installed: the method comes from the evidence.
-- 1.5.26 installed: the row falls back to `documented discovery` and `unverified`.
+- `::test_ag_method_follows_evidence_for_installed_version`. Given evidence for 1.5.25 with 1.5.25 installed, the method comes from the evidence. With 1.5.26 installed, the row falls back to `documented discovery`: `unverified` when the scan ran, `unknown` when it could not.
+- `::test_evidence_records_restored_home_sentinel`. The evidence file's before and after hashes match, and no token remains in any recorded global path.
 
 ### D9b ag tool cells (#686, owner gate)
 
-**Lane** · P2 · XS · two G starts, one per ag grant · CI only.
+**Lane** · P2 · XS · two G starts, one per ag grant, run only outside D9a's sentinel window · CI only.
 
 **Decision.** Rerun the `scratch` cell, which has no observation, and the `gh_executable` cell with `GH_CONFIG_DIR` set to an empty directory inside the workspace. Validate with `tools/tool_probe_evidence.py`, and update `ag-plan.json` and `ag-writable.json`. Then record the routing re-evaluation for B27, B30 and B03a under this heading.
 
@@ -668,7 +681,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 - **Item 1.** After the receipt is bound, `release_flow` deletes `refs/heads/rel/ci-<sha>` only when the ref's SHA equals the recorded head. A failed delete warns and never blocks publish.
 - **Item 5.** A test pins that `expected_before=None` accepts a dispatch run only for main-push callers.
-- **#629 item 3.** Add the route tests in `test_release_provenance_routes.py` (14 at `93cc9113`) to R-release-candidate-report-provenance, and remove the `verify_required_cases` path if it is dead.
+- **#629 item 3.** Add the route tests in `test_release_provenance_routes.py` (14 at `93cc9113`) to R-release-candidate-report-provenance. Nit 3 is checked and needs no change: `verify_required_cases` is live (`tools/ci_platform.py:785`, `:835`, `:1095`).
 - **Tape.** Re-pin the release tape for the new delete call.
 
 | Proposed test | Then |

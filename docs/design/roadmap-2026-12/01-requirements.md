@@ -723,10 +723,10 @@ Intake of every open item after v0.31.0 at `93cc9113`: 34 PeerHub issues, 11 wor
 | #605 | PH | ag adapter | ASIS-ag-loaded-paths: ag diagnostics report the instruction paths agy actually loads. | missing | I · D9a, from M1 | G is admissible (G-5H 93%, G-7D 50%, 7 Dec 10:44). `diag_instructions.py:36` keeps `documented discovery`. |
 | #620 items 2–3 | PH | Release, CI | TB-release-ref: exact-SHA 422 acceptance and live-gate ancestry. | implemented | — | B14 #706, #715. `tools/release_flow.py:1003-1007` accepts 422 only at the same SHA. |
 | #620 item 1 | PH | Release, CI | ASIS-release-ref-retirement: a completed release retires `rel/ci-<sha>`. | missing | I · D10, from M1 | No code deletes the ref. `git ls-remote origin 'refs/heads/rel/*'` returned 0 on 7 Dec, so the gap is latent. |
-| #620 item 4 | PH | Release, CI | A resume does not dispatch a second CI run. | missing | P · B14b | Score 2.7 is below the line. The issue calls it wasteful and harmless. |
+| #620 item 4 | PH | Release, CI | A resume does not dispatch a second CI run. | missing | P · B14b | E6: no duplicate dispatch has been recorded. The issue calls it wasteful and harmless. It scores 4.0. |
 | #620 item 5 | PH | Release, CI | `expected_before=None` is pinned as main-push-only. | missing | I · D10, from M1 | `tools/release_ci.py:643-662` skips the push-record check when it is None. |
 | #629 items 1–2 | PH | Release, CI | Both unbound routes refuse. | implemented | — | B13 #702, #715: `test_release_provenance_routes.py:107`, `:114` (`candidate_topology_required`). |
-| #629 item 3 | PH | Release, CI | R-release-candidate-report-provenance pins the route tests; nits closed. | partial | I · D10, from M1 | The registry row lists only `test_release_publish.py` nodes. `test_reuse_second_suite` (`:123`) closes nit 2. Nit 3: `verify_required_cases` is used only by `test_release_publish.py:934`. |
+| #629 item 3 | PH | Release, CI | R-release-candidate-report-provenance pins the route tests; nits closed. | partial | I · D10, from M1 | The registry row lists only `test_release_publish.py` nodes. `test_reuse_second_suite` (`:123`) closes nit 2. Nit 3 is checked: `verify_required_cases` is defined at `tools/ci_platform.py:748` and live at `:785`, `:835` and `:1095`. |
 | #676 | PH | Tool parity | Owner row 102: every peer reads, runs read/test commands and edits when writable. | partial | I · umbrella | Stays open until D3 (cx) and #686 (ag) have evidence. Delivered so far: B01a #685, B02 #693, B03a #700, B06a #701 and the #691 evidence. |
 | #686 | PH | Tool parity | The ag G-grant cells are complete: scratch was not observed, and gh was denied (config outside the workspace). | partial | G · D9b | Recorded in #691 on agy 1.5.25 with 5 of 7 operations passing. E4 has lifted for G; live cost needs owner approval. The 3P cells wait for 3P-7D (reset 10 Dec 09:23 KST). |
 | #681 | PH | Ask, sessions | TB-followup-queue (new): stage a follow-up on a busy stream. | missing | G · B33 | Reduced scope is designed in [03-design](03-design.md#681-follow-up-queue-owner-gate). The build scores 0.86. |
@@ -769,7 +769,7 @@ Intake of every open item after v0.31.0 at `93cc9113`: 34 PeerHub issues, 11 wor
 | NOW entry | Disposition |
 |---|---|
 | #714, #620, #605, #506 | Rows above (D3, D10, D9a, B34). |
-| #623 code audit | The issue closed on 5 December, and no item tracks the code audit. E5: drop it. |
+| #623 code audit | E1, done. The closing comment on #623 lists every code slice as merged (#633–#647); only NOW.md is stale. |
 | Spike B rehearsal | Parked as B16 · release rehearsal. |
 | #551 stage 2, effort grid, `ag.opus` PONG | B12. The PONG check runs under the profile refresh procedure when 3P-7D readmits; see the register. |
 | #557, #552 | Closed on 5 and 6 December. #552 item 1 is reopened as #681 (G). |

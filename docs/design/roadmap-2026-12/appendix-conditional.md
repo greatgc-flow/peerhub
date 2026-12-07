@@ -13,7 +13,6 @@ Each entry has zero immediate lane-days. Re-estimate only when its trigger is ob
 | B07b · breakaway policy | A target-shell trace demonstrates a deployment needs a different launch policy. |
 | B07c · additional exit proof | At least two distinct manual holds occur in 100 unforced invocations or caller teardown demonstrably loses the last witness on the target host. |
 | B08b · oversized-record classifier | A minimized ordered wire trace loses a reply on the current parser. |
-| B10 · ag discovery (#605) | From 8 December, restored quota permits a versioned instruction-path observation. |
 | B11 · ag refusal (#504) | A versioned terminal trace establishes pre-work refusal. |
 | B12 · profile comparisons (#551) | A named routing choice requires a matched comparison. |
 | B14b · resume dispatch reconciliation (#620 item 4) | A recorded duplicate candidate dispatch warrants reopening the lifecycle work. |
