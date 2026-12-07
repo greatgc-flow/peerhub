@@ -537,6 +537,19 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/api-credits.md",
         exits=[{"code": 1, "context": "API peer reply ended without completing (incomplete result status)."}],
     ),
+    "invalid_web_grant": GuidanceEntry(
+        code="invalid_web_grant",
+        meaning="The requested web grant was refused before launch.",
+        why="Web tools are available only for read-only asks to CLI peers that support the grant.",
+        recover=[{
+            "argv": ["peerhub", "explain", "invalid_web_grant"],
+            "purpose": "Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.",
+            "prereqs": "None.",
+        }],
+        avoid="Keep --web and --writable on separate asks.",
+        docs="docs/permissions.md",
+        exits=[{"code": 2, "context": "Ask requested --web with incompatible options or an unsupported peer."}],
+    ),
     "request_rejected": GuidanceEntry(
         code="request_rejected",
         meaning="An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent.",

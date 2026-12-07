@@ -115,9 +115,13 @@ def test_ag_fresh_and_resume_argv(writable, model, effort):
     if model:
         fresh += ["--model", model, "--effort", effort]
     fresh += ["--mode", "accept-edits" if writable else "plan"]  # #512: read-only asks use agy's plan mode
-    assert spec.argv(model, effort, "question", writable) == fresh
+    argv = spec.argv(model, effort, "question", writable)
+    settings = argv[-2:] if writable else []
+    if writable:
+        assert settings[0] == "--settings"
+    assert argv == fresh + settings
     assert spec.argv(model, effort, "question", writable, "opaque.A_1:-") == (
-        fresh + ["--conversation", "opaque.A_1:-"])
+        fresh + ["--conversation", "opaque.A_1:-"] + settings)
 
 
 @pytest.mark.parametrize("session", [None, "conv-1"])

@@ -62,6 +62,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--model", help="Model to run; overrides the profile model")
     ask_parser.add_argument("--effort", help="Provider-specific reasoning effort override (default: use the selected profile's effort if set)")
     ask_parser.add_argument("-p", "--profile", help="Explicit Runtime Target profile; model/effort override its defaults")
+    ask_parser.add_argument("--web", action="store_true", help="Grant web tools to a read-only CLI peer (default %(default)s)")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
     ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
                             help="add an existing workspace directory (repeatable; cc/ag or cx with --writable)")
@@ -104,7 +105,9 @@ def register_outcome_parser(subparsers: Subparsers) -> None:
 def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     from peerhub.extensions.ask import validate_downstream_options
     from peerhub.extensions.bridge_sessions import normalize_session_selector
+    from peerhub.extensions.runtime_contract import InvalidWebGrant
 
+    InvalidWebGrant.check_mode(web=args.web, writable=args.writable)
     validate_downstream_options(args.downstream_of, args.stream_id, args.request_id, fresh=args.fresh, session=args.session)
     normalize_session_selector(fresh=args.fresh, session=args.session)
     if (args.prompt is None) == (args.query_file is None):
@@ -301,7 +304,10 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
     from peerhub.extensions.bridge_claims import ClaimHeldError
     from peerhub.extensions.quota_refusal import QuotaBlockedError, reset_in_seconds
     from peerhub.extensions.adapters.common import reset_match
+    from peerhub.extensions.runtime_contract import InvalidWebGrant
 
+    if isinstance(exception, InvalidWebGrant):
+        return {"class": exception.code}
     if isinstance(exception, QuotaBlockedError):
         return {"class": "quota", "reset_in": exception.reset_in, "pool": exception.pool}
     if isinstance(exception, ClaimHeldError):
@@ -549,10 +555,10 @@ def run_ask(args: argparse.Namespace) -> int:
         streamed_digest.update(text.encode("utf-8", "surrogatepass"))
 
     def show_budget_warning(budget: dict[str, Any]) -> None:
-        writable = " --writable" if args.writable else ""
+        grant = " --writable" if args.writable else " --web" if args.web else ""
         profile = f" --profile {args.profile}" if args.profile else ""
         print(f"Stream budget reached ({budget['resumed_turns']}/{budget['turn_budget']} resumed turns); the next resume is "
-              f"refused. Use `peerhub ask {args.peer}{profile}{writable} --fresh --stream NEW_STREAM --query-file HANDOFF.md` "
+              f"refused. Use `peerhub ask {args.peer}{profile}{grant} --fresh --stream NEW_STREAM --query-file HANDOFF.md` "
               "with a handoff covering decisions, open work, and file refs, or --allow-heavy.", file=sys.stderr)
 
     def show_receipt(result: dict[str, Any]) -> None:
@@ -603,7 +609,7 @@ def run_ask(args: argparse.Namespace) -> int:
             worker_options["downstream_of"] = args.downstream_of
         result = ask(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
                      author=args.author, workspace=args.workspace, model=args.model, effort=args.effort,
-                     profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir,
+                     profile=args.profile, silence_timeout_s=args.silence_timeout_seconds, writable=args.writable, add_dirs=args.add_dir, web=args.web,
                      task_class=args.task_class, expect_paths=args.expect_paths, allow_heavy=args.allow_heavy,
                      timeout_s=args.timeout_seconds, max_bytes=args.max_output_bytes,
                      fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,

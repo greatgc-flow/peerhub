@@ -93,10 +93,8 @@ pass it on every turn of a writing task, including resumed turns. Set ag's `-w`
 to the trusted project folder listed in `trustedWorkspaces`, not a temporary or
 scratch directory; edit approval does not establish workspace trust.
 
-Read-only grants have no scratch. Under the shipped allow list, scratch works
-only through an allowed pytest node. Agy denies `python -c`. On 2026-12-07 a
-writable ask in `accept-edits` was denied shell commands because it had no agy
-command allow rule. For writable ag asks, use file tools only; the lead runs tests.
+See [writable command grants](../permissions.md#writable-command-grant) and
+[read-only web access](../permissions.md#web-access).
 
 `gh` is unavailable in normal ag asks. The probe set `GH_CONFIG_DIR` to an empty
 workspace directory. Normal asks inherit the user's config outside the workspace,
@@ -116,8 +114,7 @@ The names were read on both transports in the agy 1.5.9 measurement ([packaged o
 `denied_actions` of the argv transport and `result.denied_actions` of the
 terminal event on the stdin stream transport (#371).
 **COMMANDS** in a worker brief lists the exact commands the task authorizes.
-Each command needs a matching agy allow rule under `permissions.allow` in
-`settings.json`. On Windows, use `cmd` syntax. PeerHub never passes
+Commands outside the shipped grant need a matching allow rule in agy's `settings.json`. On Windows, use `cmd` syntax. PeerHub never passes
 `--dangerously-skip-permissions` (#195). Use direct asks for writable
 `ag` work so every turn can carry `--writable` and `--expect-paths`. Batch
 cannot carry `--expect-paths`. See the [collaboration playbook](../collaboration.md)

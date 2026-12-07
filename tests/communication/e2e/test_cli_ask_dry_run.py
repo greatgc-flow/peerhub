@@ -46,6 +46,7 @@ def test_missing_selected_store_prints_resolved_ask(monkeypatch, capsys):
     assert facts == {
         "peer_id": parsed.peer,
         **runtime.session_binding(),
+        "web": False,
         "timeout_seconds": 600,
         "silence_timeout_seconds": parsed.silence_timeout_seconds,
         "timeout_policy": timeout_policy_payload(resolve_ask_timeouts(None, "cx", Path.cwd(), silence=17), "pipe_activity"),

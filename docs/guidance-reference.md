@@ -65,6 +65,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `incomplete` | 1 | The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit; the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Read the reason, then rephrase or use another profile or peer on a new stream) | Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream. |
 | `invalid_arguments` | 2 | The command arguments were rejected. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `invalid_manifest` | 1 | Batch validation failed before any worker was launched. | `peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run` (Correct the reported validation error and validate the manifest) | Do not change the batch identifier to bypass an uncertain earlier execution. |
+| `invalid_web_grant` | 2 | The requested web grant was refused before launch. | `peerhub explain invalid_web_grant` (Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.) | Keep --web and --writable on separate asks. |
 | `monitor_efficiency_unavailable` | 1 | The actor reference could not be resolved in the current monitor sample. | `peerhub monitor --snapshot --expand` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `peer_not_found` | 1 | The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter). | `peerhub peer list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `profile_check_failed` | 1 | A model, effort, fallback or installed CLI version disagrees with the profile configuration. | `peerhub profile check --json` (Read the failing profile and evidence) | Keep the observed version and card evidence tied to a real check. |
@@ -352,6 +353,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run`: Correct the reported validation error and validate the manifest (Prerequisites: Use the intended manifest and batch identifier.)
 - **Avoid**: Do not change the batch identifier to bypass an uncertain earlier execution.
 - **Documentation**: [docs/batch.md](batch.md)
+
+#### `invalid_web_grant`
+
+- **Exit Code**: 2
+- **Meaning**: The requested web grant was refused before launch.
+- **Why**: Web tools are available only for read-only asks to CLI peers that support the grant.
+- **Safe Recovery Actions**:
+  1. `peerhub explain invalid_web_grant`: Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag. (Prerequisites: None.)
+- **Avoid**: Keep --web and --writable on separate asks.
+- **Documentation**: [docs/permissions.md](permissions.md)
 
 #### `monitor_efficiency_unavailable`
 

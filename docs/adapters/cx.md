@@ -42,7 +42,7 @@ for refresh commands and vendor limitations.
 `-c sandbox_mode="workspace-write"` (or `"read-only"` when not writable) because
 resume does not accept `-s`. Changing writable mode starts a fresh generation.
 Codex is the only adapter providing an OS/filesystem sandbox-enforced read-only boundary.
-Environment restrictions still apply.
+See [tool permissions and web access](../permissions.md#web-access).
 
 A nonzero exit with the provider's cybersecurity content-filter refusal and
 complete stdout showing only thread setup or no events settles as `not_executed`
@@ -55,9 +55,12 @@ In restricted unelevated Windows environments, `ask cx --writable` can block
 writes to `.git` (including branch creation and commits), venv creation, and
 pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks.
 
-For a writable cx grant, the lead can set `PEERHUB_TEST_SCRATCH` before pytest
-starts. Use an existing, absolute directory outside the checkout that the grant
-can write, with inherited permissions and no symlinks or junctions in its path.
+Writable cx asks inherit `PEERHUB_TEST_SCRATCH` from the lead's environment. D3's
+pytest fixture rejects scratch inside the checkout, including `.peerhub/`, so
+PeerHub leaves scratch provisioning to the lead. Before launching the ask, set
+the variable to an existing absolute directory outside the checkout with
+inherited permissions and no symlinks or junctions in its path. Grant that
+directory with `--add-dir` if the sandbox needs write access to it.
 PeerHub's fixtures create and clean up test directories there using the
 parent's ACL. Tests that use `tmp_path` cannot run on a restricted grant
 without usable scratch when native pytest creates directories with an

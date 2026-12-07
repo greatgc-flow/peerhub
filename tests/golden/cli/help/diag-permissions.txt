@@ -3,7 +3,7 @@ usage: peerhub diag permissions [-h] [--json]
 Static check of the tool rules each peer CLI reads: agy command rules that can chain a second
 command or read any path, a writable Codex sandbox with network, broad Claude allow rules that
 write or publish, and whether this workspace is under agy trustedWorkspaces. Never runs a provider
-or edits a file. Baselines and a live check per peer: docs/permissions.md.
+or edits a file. See docs/permissions.md for the per-ask web and writable ag command grants.
 
 options:
   -h, --help  show this help message and exit

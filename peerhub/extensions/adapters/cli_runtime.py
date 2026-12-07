@@ -31,7 +31,7 @@ from peerhub.extensions.adapters.process import (DEFAULT_MAX_BYTES, DEFAULT_TIME
 from peerhub.extensions.adapters.profiles import enabled_launch_options
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.process_tree import capture_process_identity, process_created
-from peerhub.extensions.runtime_contract import PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence
+from peerhub.extensions.runtime_contract import InvalidWebGrant, PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence
 
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountRef, AccountSnapshot
@@ -55,7 +55,7 @@ class CliRuntimeTarget:
     supports_steer = False
 
     def __init__(self, kind: str, workspace: str | Path, *, model: str | None = None, effort: str | None = None,
-                 profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False,
+                 profile: str | None = None, silence_timeout_s: float | None = None, writable: bool = False, web: bool = False,
                  command: Sequence[str] | None = None, timeout_s: float = DEFAULT_TIMEOUT_S, max_bytes: int = DEFAULT_MAX_BYTES,
                  env_extra: Mapping[str, str] | None = None, extra_secrets: Iterable[str] = (),
                  on_output: Callable[[str], None] | None = None, on_timeout_checkpoint: Callable[[float], None] | None = None,
@@ -64,6 +64,10 @@ class CliRuntimeTarget:
         if kind not in registry.SPECS:
             raise ValueError(f"unknown provider kind {kind!r}")
         self._spec = registry.SPECS[kind]
+        InvalidWebGrant.check_mode(web=web, writable=writable)
+        if web and not self._spec.supports_web:
+            raise InvalidWebGrant(f"{kind} does not support --web. Remove --web or use a web-capable CLI peer.")
+        self._web = web
         options = self._spec.applicable_options(enabled_launch_options(kind, workspace), writable=writable,
                                                 task_class=task_class, file_only=file_only)
         roots = [str(Path(d).resolve()) for d in add_dirs]
@@ -283,7 +287,7 @@ class CliRuntimeTarget:
 
     def read_only_chain_binding(self) -> tuple[str, str, str | None, str, str, str]:
         argv = self._spec.argv(self._model, self._effort, "", self._writable,
-                               options=self._launch_options, add_dirs=self.add_dirs)
+                               options=self._launch_options, add_dirs=self.add_dirs, web=self._web)
         if (self._writable or self.add_dirs or not self._spec.chain_launch_args or self._spec.workspace_access == "none"
                 or self._spec.read_only_isolation != "os_sandbox" or not self._spec.enforces_read_only(argv)):
             raise PrespawnError("chain requires an OS-enforced read-only invocation without extra roots")
@@ -356,6 +360,10 @@ class CliRuntimeTarget:
     def deliver(self, external_session_id: str, record: Any, catch_up: list[Any], *,
                 publish_launch: Callable[[dict[str, Any]], None] | None = None) -> Iterable[RuntimeEvent]:
         prompt = common.render_prompt(record, catch_up)
+        # A cycle may pick up an earlier queued prompt. Apply web only to its own grant.
+        web = getattr(record, "metadata", {}).get("web") is True
+        if web and not self._web:
+            raise PrespawnError("the queued prompt requires --web; retry that ask with its original grant")
         # ---- genuine pre-spawn failures: nothing was created
         self.validate_execution_policy()
         stream = False
@@ -387,11 +395,11 @@ class CliRuntimeTarget:
             requested_vendor_session = self._resume_sessions.get(external_session_id)
         if stream:
             argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, requested_vendor_session,
-                                                 options=self._launch_options, add_dirs=self.add_dirs)]
+                                                 options=self._launch_options, add_dirs=self.add_dirs, web=web)]
             stdin_payload: bytes | None = ag.encode_user_line(prompt)
         else:
             argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
-                                            options=self._launch_options, add_dirs=self.add_dirs)]
+                                            options=self._launch_options, add_dirs=self.add_dirs, web=web)]
             stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
         try:
             check_argv(argv)

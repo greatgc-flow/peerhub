@@ -830,6 +830,13 @@ def ask_class_effect(e):
     assert prompt.metadata["task_class"] == "review"
 
 
+def ask_web_effect(e):
+    _, default, default_prompt = _ask_with_options(e)
+    _, granted, granted_prompt = _ask_with_options(e, "--web")
+    assert default["web"] is default_prompt.metadata["web"] is False
+    assert granted["web"] is granted_prompt.metadata["web"] is True
+
+
 def ask_expect_paths_effect(e, option):
     # peer efficiency: the globs are stored, and the result carries scope_breach for the observed changes.
     _, result, prompt = _ask_with_options(e, "--writable", option, "docs/*")
@@ -948,6 +955,7 @@ EFFECT.update({f"account {action} {option}": (lambda e, action=action, option=op
                                        ("list", ("--json", "--show-root")),
                                        ("show", ("--peer", "--json", "--show-root"))) for option in options})
 EFFECT["ask --dry-run"] = ask_dry_run_effect
+EFFECT["ask --web"] = ask_web_effect
 EFFECT["ask --add-dir"] = ask_add_dir_effect
 EFFECT["ask --class"] = ask_class_effect
 EFFECT.update({f"ask {option}": (lambda e, option=option: ask_expect_paths_effect(e, option))

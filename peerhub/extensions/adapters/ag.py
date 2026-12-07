@@ -17,6 +17,22 @@ from peerhub.extensions.runtime_contract import RuntimeTargetError, unique_json_
 # edits and modifying commands (measured 2026-11-29: reads files and answers; writes and commands wait for approval).
 READ_ONLY_MODE = "plan"
 WRITABLE_MODE = "accept-edits"
+_SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
+_COMMAND_ARGS = rf"( [^{_SHELL_METACHARACTERS}]*)?"
+# Some Git display commands accept flags that write files or invoke external helpers.
+_GIT_EXCLUDED = rf""" {_SHELL_METACHARACTERS}\t'"\\*?\[\]"""
+_GIT_ARGS = (
+    r"( +(--|--short|--porcelain(=v[12])?|--branch|--oneline|--stat|--name-only|--name-status|--cached|--staged"
+    r"|--check|--summary|--no-color|--no-ext-diff|--no-textconv|--max-count(=[0-9]+)?"
+    r"|--untracked-files=(no|normal|all)|-[0-9]+|-sb|-s|-b|-n|-uno"
+    rf"|[^{_GIT_EXCLUDED}-][^{_GIT_EXCLUDED}]*))*"
+)
+_WRITABLE_COMMAND_RULES = (
+    *(f"command(regex:^{command}{_COMMAND_ARGS}$)"
+      for command in ("python -m pytest", "python -m pyright", "rg", "grep", "findstr")),
+    f"command(regex:^git (status|diff|log|show|ls-files){_GIT_ARGS}$)",
+)
+_WEB_RULES = ("read_url(*)", "search_web(*)")
 _SLUG_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
@@ -40,12 +56,11 @@ def _cause_part(text: str) -> str:
 
 
 class AgSpec(common.ProviderSpec):
+    supports_web = True
     brief_tools = (
-        "In plan mode, use the file reader for workspace reads. When the brief authorizes them, "
-        "run git status --short and the named python -m pytest node only. "
-        "Read-only grants have no scratch or temp writes. "
-        "For writable asks, use file tools only; the lead runs tests. "
-        "Under the shipped allow list, scratch works only through an allowed pytest node. "
+        "In plan mode, use the file reader for workspace reads. Read-only asks get no command or scratch grant. "
+        "Writable asks allow python -m pytest, python -m pyright, rg, grep, findstr and the Git display "
+        "commands status, diff, log, show and ls-files with limited arguments. User deny rules still apply. "
         "gh is unavailable in normal asks."
     )
     can_resume = True
@@ -92,22 +107,22 @@ class AgSpec(common.ProviderSpec):
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
-             add_dirs: tuple[str, ...] = ()) -> list[str]:
+             add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         prompt = "\n" + prompt if prompt.startswith("-") else prompt
         return ["-p", prompt, "--output-format", "json",
-                *self._turn_options(model, effort, writable, vendor_session_id, options, add_dirs)]
+                *self._turn_options(model, effort, writable, vendor_session_id, options, add_dirs, web)]
 
     @classmethod
     def stream_argv(cls, model: str | None, effort: str | None, writable: bool = False,
                     vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
-                    add_dirs: tuple[str, ...] = ()) -> list[str]:
+                    add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         """The prompt travels on stdin as one stream-json user line; `-p` consumes the next argument, hence `-p=`."""
         return ["--input-format", "stream-json", "--output-format", "stream-json",
-                *cls._turn_options(model, effort, writable, vendor_session_id, options, add_dirs), "-p="]
+                *cls._turn_options(model, effort, writable, vendor_session_id, options, add_dirs, web), "-p="]
 
     @classmethod
     def _turn_options(cls, model: str | None, effort: str | None, writable: bool,
-                      vendor_session_id: str | None, options: frozenset[str], add_dirs: tuple[str, ...]) -> list[str]:
+                      vendor_session_id: str | None, options: frozenset[str], add_dirs: tuple[str, ...], web: bool) -> list[str]:
         a = cls.model_turn_args(options)
         if model:
             a += ["--model", model]
@@ -118,6 +133,9 @@ class AgSpec(common.ProviderSpec):
             a += ["--conversation", vendor_session_id]
         for directory in add_dirs:
             a += ["--add-dir", directory]
+        allow = [*(_WRITABLE_COMMAND_RULES if writable else ()), *(_WEB_RULES if web else ())]
+        if allow:
+            a += ["--settings", json.dumps({"permissions": {"allow": allow}}, separators=(",", ":"))]
         return a
 
     def refusal_before_work(self, res: ProcessResult, model: str | None) -> dict[str, Any] | None:

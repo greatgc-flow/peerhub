@@ -30,7 +30,7 @@ ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch
 `"overlap": "read"` ([batch](../batch.md)).
 Give read-only asks only read-only command rules. Treat pytest as write-capable
 because an allowed pytest command wrote scratch files during the read-only probe.
-Read-only grants have no scratch.
+Read-only grants have no scratch. See [web access](../permissions.md#web-access).
 
 See [effective model profile settings](../config-hierarchy.md#model-profiles), the
 [refresh manifest](../model-profiles/model-profiles.json), and the

@@ -31,7 +31,7 @@ from peerhub.extensions.bridge_sessions import normalize_session_selector
 from peerhub._reply_completeness import (
     linked_reply_proof_sql, reply_link_sql, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
 )
-from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, REPLY_OMISSION, PrespawnError, RuntimeTarget, reply_verification
+from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS, REPLY_OMISSION, InvalidWebGrant, PrespawnError, RuntimeTarget, reply_verification
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
                                             read_snapshot)
@@ -235,7 +235,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
 
 def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: str,
                         task_class: str | None, binding: str, fingerprint: str, *, writable: bool | None = None,
-                        session_selector: str = "latest", chain_attempt: str | None = None) -> dict[str, Any] | None:
+                        web: bool = False, session_selector: str = "latest", chain_attempt: str | None = None) -> dict[str, Any] | None:
     """Recover a committed batch disposition after the worker died before sending its receipt."""
     with closing(open_ask_snapshot(db)) as conn:
         conn.row_factory = sqlite3.Row
@@ -251,6 +251,8 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
         generation = db.parent / "workspace.generation"
         if not generation.is_file() or metadata.get("workspace_generation") != generation.read_text(encoding="utf-8"):
             return None
+        if metadata.get("web", False) != web:
+            return None
         if chain_attempt is not None and metadata.get("chain_attempt") != chain_attempt:
             return None
         if writable is not None and (metadata.get("session_selector") != session_selector or any(
@@ -265,7 +267,7 @@ def read_batch_terminal(db: Path, peer: str, stream: str, request: str, prompt: 
                 and result["status"] not in ("truncated", "incomplete", "not_executed", "failed_not_started")
                 and (result["status"], result.get("reason")) != ("cancelled", "cancelled_before_invoke")):
             return None
-        return {**result, "requested_record_id": row["record_id"], "stream_id": stream, "request_id": request, "peer_id": peer}
+        return {**result, "requested_record_id": row["record_id"], "stream_id": stream, "request_id": request, "peer_id": peer, "web": web}
 
 
 def _mark_denied_empty(result: dict[str, Any], peer_id: str | None, kind: str | None) -> None:
@@ -665,16 +667,19 @@ def provider_traits(kind: str | None) -> ProviderTraits | None:
 
 
 def build_ask_target(kind: str, workspace: str | Path, *, account: AccountRef | None = None,
-                     task_class: str | None = None, file_only: bool = False,
+                     task_class: str | None = None, file_only: bool = False, web: bool = False,
                      on_timeout_checkpoint: Callable[[float], None] | None = None,
                      **options: Any) -> CliRuntimeTarget | ApiRuntimeTarget:
     """Resolve the local runtime settings shared by asks and batch previews."""
+    InvalidWebGrant.check_mode(web=web, writable=options.get("writable", False))
     if kind in API_TARGETS:
+        if web:
+            raise InvalidWebGrant(f"{kind} does not support --web. Remove --web or use a web-capable CLI peer.")
         return API_TARGETS[kind](workspace, **options)
     if account is not None:
         options["account"] = account
     return CliRuntimeTarget(kind, workspace, task_class=task_class, file_only=file_only,
-                            on_timeout_checkpoint=on_timeout_checkpoint, **options)
+                            on_timeout_checkpoint=on_timeout_checkpoint, web=web, **options)
 
 
 def _add_scope_breach(result: dict[str, Any], expect_paths: Sequence[str]) -> None:
@@ -688,7 +693,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         request_id: str | None = None, author: str = _DEFAULT_AUTHOR, workspace: str | Path | None = None,
         model: str | None = None, effort: str | None = None, timeout_s: TotalInput = UNSET,
         profile: str | None = None, silence_timeout_s: SilenceInput = UNSET, writable: bool = False,
-        add_dirs: Sequence[str | Path] = (),
+        add_dirs: Sequence[str | Path] = (), web: bool = False,
         task_class: str | None = None, expect_paths: Sequence[str] = (), allow_heavy: bool = False,
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None, downstream_of: str | None = None,
@@ -703,6 +708,9 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         _chain_binding: str | None = None, orphan_receipts: bool = False) -> dict[str, Any]:
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
+    InvalidWebGrant.check_mode(web=web, writable=writable)
+    if web and runtime is not None:
+        raise InvalidWebGrant("--web requires a built-in CLI runtime. Remove the injected runtime or omit --web.")
     if not prompt.strip():
         raise ValueError("prompt must not be empty")
     if max_bytes <= 0:
@@ -787,7 +795,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             )
             target = build_ask_target(kind, execution_workspace, account=account, model=model, effort=effort, profile=profile,
                                       silence_timeout_s=policy.silence_seconds, writable=writable, timeout_s=policy.total_seconds,
-                                      task_class=task_class, file_only=file_only,
+                                      task_class=task_class, file_only=file_only, web=web,
                                       on_timeout_checkpoint=on_timeout_checkpoint if writable else None,
                                       **({"add_dirs": add_dirs} if add_dirs else {}),
                                       max_bytes=max_bytes, on_output=on_output, notice_alias=notice_alias)
@@ -815,7 +823,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         sid = stream_id or cast(str, default_stream(peer_id, rid, stateless=getattr(target, "stateless", False)))  # rid is known here
         key = f"{_ASK_KEY_PREFIX}{rid}"
         prompt_metadata: dict[str, Any] = {"runtime_kind": target.runtime_kind, "binding": target.binding(),
-                                           "session_selector": selector}
+                                           "session_selector": selector, "web": web}
         if chain_attempt is not None:
             prompt_metadata["chain_attempt"] = chain_attempt
         if downstream_of is not None:
@@ -836,7 +844,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             return json_digest(dict(lineage=generation, stream=sid, predecessor=downstream_of, author=author,
                                     key=key, target=peer_id, body=prompt, fingerprint=identity_metadata["adapter_fingerprint"],
                                     options={name: value for name, value in prompt_metadata.items()
-                                             if name not in (*_PER_ATTEMPT_METADATA, *identity_metadata)}))
+                                             if name not in (*_PER_ATTEMPT_METADATA, *identity_metadata)
+                                             and (name != "web" or value)}))
 
         lineage_receipt: dict[str, Any] = {}
         if downstream_of is not None:
@@ -846,7 +855,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         def replay_receipt(conn: sqlite3.Connection, delivery: sqlite3.Row, record_id: str) -> dict[str, Any]:
             replay = _read_delivery_result(conn, delivery, peer_id, kind)
             replay.update(lineage_receipt)
-            replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=record_id)
+            replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=record_id, web=web)
             if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
                 replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
             _add_scope_breach(replay, expect_paths)
@@ -872,6 +881,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                     base_metadata = {k: v for k, v in previous_metadata.items()
                                      if k not in ("session_selector", *_PER_ATTEMPT_METADATA, *identity_metadata)}
                     stored_binding = base_metadata.pop("binding", None)
+                    base_metadata.setdefault("web", False)
                     # the same request repeats its options (add_dirs, task_class, expect_paths); other options conflict
                     expected_base = {k: v for k, v in prompt_metadata.items()
                                      if k not in ("binding", "session_selector", *_PER_ATTEMPT_METADATA)}
@@ -902,7 +912,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         overridden = _overridden_request(conn, sid, peer_id, previous["record_id"])
                         if overridden is not None:
                             return dict(_overridden_receipt(previous["record_id"], overridden, orphan_receipts=orphan_receipts),
-                                        request_id=rid, stream_id=sid, peer_id=peer_id)
+                                        request_id=rid, stream_id=sid, peer_id=peer_id, web=web)
         elif downstream_of is not None:
             raise DownstreamReservationError(f"stream {downstream_of!r} has no blocked or tainted evidence")
         validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
@@ -958,7 +968,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                 accounts.validate_launch(db, account_binding, workspace or Path.cwd(), conn=conn)
                             except (accounts.AccountError, PrespawnError) as exc:
                                 return {**_account_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
-                                        "timeout_event": None}
+                                        "timeout_event": None, "web": web}
                         generation = identity_metadata["workspace_generation"]
                         preflight_exact = session is not None and previous is None and (
                             "bridge_deliveries" not in tables or not Bridge.has_unsettled_delivery(conn, peer_id, sid))
@@ -970,7 +980,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         blocked = Bridge.preview_gate(conn, tables, peer_id, sid)
                         if blocked is not None:
                             failure = asdict(blocked)
-                            failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None)
+                            failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, web=web)
                             _mark_progress(failure, previous["record_id"] if previous is not None else None)
                             if blocked.status == "blocked_uncertain":
                                 failure.update(_blocked_receipt(db, sid, blocked, orphan_receipts=orphan_receipts))
@@ -997,7 +1007,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if settled is not None:
                 assert preview_conn is not None
                 timeout_receipt = _read_delivery_timeouts(preview_conn, settled["delivery_id"])
-            return dict(peer_id=peer_id, **settings, timeout_seconds=policy.total_seconds,
+            return dict(peer_id=peer_id, web=web, **settings, timeout_seconds=policy.total_seconds,
                         silence_timeout_seconds=policy.silence_seconds, workspace=str(Path(workspace or Path.cwd()).resolve()),
                         store_exists=db_exists, stream_id=sid, stream_exists=stream_exists,
                         session_mode=None if settled is not None else ("resumed" if session_handle is not None else "fresh"),
@@ -1068,7 +1078,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         blocked = CycleResult("blocked_uncertain", held["record_id"], held["delivery_id"], held["certainty"])
         failure = asdict(blocked)
         failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
-                       requested_record_id=requested, timeout_policy=applied_policy, timeout_event=None)
+                       requested_record_id=requested, timeout_policy=applied_policy, timeout_event=None, web=web)
         if requested == held["record_id"]:
             with claims.snapshot() as conn:
                 failure.update(_read_delivery_timeouts(conn, held["delivery_id"]))
@@ -1088,7 +1098,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 cast(CliRuntimeTarget, target).bind_account_env(snapshot)
             except (accounts.AccountError, PrespawnError) as exc:
                 return {**_account_failure(rid, sid, peer_id, exc), "timeout_policy": applied_policy,
-                        "timeout_event": None}
+                        "timeout_event": None, "web": web}
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             previous = _request_record(conn, sid, author, key)
@@ -1096,8 +1106,10 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 overridden = _overridden_request(conn, sid, peer_id, previous["record_id"])
                 if overridden is not None:
                     return dict(_overridden_receipt(previous["record_id"], overridden, orphan_receipts=orphan_receipts),
-                                request_id=rid, stream_id=sid, peer_id=peer_id)
+                                request_id=rid, stream_id=sid, peer_id=peer_id, web=web)
                 recorded = json.loads(previous["metadata_json"])
+                if "web" not in recorded and not web:
+                    prompt_metadata.pop("web", None)  # keep the stored idempotency identity for legacy asks
                 for name in _PER_ATTEMPT_METADATA:
                     if name in recorded:
                         prompt_metadata[name] = recorded[name]
@@ -1133,7 +1145,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         except _StreamBlocked as exc:
             failure = asdict(exc.result)
             failure.update(request_id=rid, stream_id=sid, peer_id=peer_id, response=None, prompt_stored=False,
-                           requested_record_id=None)
+                           requested_record_id=None, web=web)
             _mark_progress(failure, None)  # the same answer as `--dry-run`: pending_earlier_record / blocked_uncertain
             failure.update(_blocked_receipt(db, sid, exc.result, orphan_receipts=orphan_receipts),
                            timeout_policy=applied_policy, timeout_event=None)
@@ -1232,7 +1244,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message"):
                 if k in result["detail"] and k not in result:
                     result[k] = result["detail"][k]
-        result.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=rec.record_id)
+        result.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=rec.record_id, web=web)
         result.setdefault("response", None)
         if result.get("certainty") == "TERMINAL" and isinstance(result.get("response"), str) and not result["response"].strip():
             result["empty_response"] = True

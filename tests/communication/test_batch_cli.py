@@ -145,8 +145,8 @@ def test_chain_recovery_ignores_ordinary_batch_ids(tmp_path, monkeypatch, capsys
     reads = []
     launches = []
 
-    def read_terminal(db_path, peer, stream, request, prompt, *binding, writable, session_selector, chain_attempt):
-        assert writable is False and session_selector == "fresh" and len(chain_attempt) == 32
+    def read_terminal(db_path, peer, stream, request, prompt, *binding, writable, web, session_selector, chain_attempt):
+        assert writable is web is False and session_selector == "fresh" and len(chain_attempt) == 32
         reads.append((stream, request))
         if (stream, request) == ordinary:
             reply = "VERDICT: AGREE\nSCORE: 100/100\nREPORT\nChecked.\nEND REPORT"
@@ -275,7 +275,7 @@ def test_dry_run_no_spawn_or_store(tmp_path, capsys, monkeypatch, peer, writable
     timeout_policy = plan["tasks"][0].pop("timeout_policy")
     assert timeout_policy["total_seconds"] == 600 and timeout_policy["silence_mode"] == "off"
     assert plan == {"dry_run": True, "batch_id": "b1", "max_parallel": 2, "tasks": [
-        {"task_id": "a", "peer": peer, "stream": stream, "request_id": request, "writable": writable,
+        {"task_id": "a", "peer": peer, "stream": stream, "request_id": request, "writable": writable, "web": False,
          "profile": None, "profile_display": "(peer default)", "workspace": os.path.normcase(os.path.realpath(Path.cwd()))}], "warnings": plan["warnings"],
         "load": plan["load"], "shared_configured_models": []}
     assert plan["load"]["active"] is None or isinstance(plan["load"]["active"], int)
@@ -321,7 +321,8 @@ def test_batch_profile_cache_distinguishes_windows_workspace_case(monkeypatch, c
     monkeypatch.setattr(batch, "run_batch", lambda *a, **kw: pytest.fail("dry run has no workers"))
     opened = []
 
-    def build_target(kind, workspace, *, profile, writable):
+    def build_target(kind, workspace, *, profile, writable, web):
+        assert web is False
         opened.append(str(workspace))
         if str(workspace) == str(other):
             raise ValueError("unknown model profile")

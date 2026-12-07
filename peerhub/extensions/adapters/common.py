@@ -139,6 +139,7 @@ class ProviderSpec:
     nonpersistent_option: str | None = None
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     add_dir_needs_write = False
+    supports_web = False
 
     def launch_prefix(self, workspace: str | Path | None = None, *, options: frozenset[str] | None = None) -> list[str]:
         """Arguments between the executable and its subcommand, including probe-wide options."""
@@ -216,7 +217,7 @@ class ProviderSpec:
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
-             add_dirs: tuple[str, ...] = ()) -> list[str]:
+             add_dirs: tuple[str, ...] = (), web: bool = False) -> list[str]:
         raise NotImplementedError
 
     chain_launch_args: tuple[str, ...] = ()

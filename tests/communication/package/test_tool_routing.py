@@ -13,18 +13,16 @@ from peerhub.extensions.adapters.profiles import packaged_profile_layer
 ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
 AG_TOOLS = (
-    "TOOLS: In plan mode, use the file reader for workspace reads. When the brief authorizes them, "
-    "run git status --short and the named python -m pytest node only. "
-    "Read-only grants have no scratch or temp writes. "
-    "For writable asks, use file tools only; the lead runs tests. "
-    "Under the shipped allow list, scratch works only through an allowed pytest node. "
+    "TOOLS: In plan mode, use the file reader for workspace reads. Read-only asks get no command or scratch grant. "
+    "Writable asks allow python -m pytest, python -m pyright, rg, grep, findstr and the Git display "
+    "commands status, diff, log, show and ls-files with limited arguments. User deny rules still apply. "
     "gh is unavailable in normal asks."
 )
 CX_TOOLS = (
     "TOOLS: Read workspace files and run the read/test commands authorized for this ask. "
     "Use git status and the named python -m pytest node within the workspace. "
     "Run python -m pyright only when granted. "
-    "Keep read-only asks offline and report any unavailable operation."
+    "Use web tools when the ask grants them. Report any unavailable operation."
 )
 
 
