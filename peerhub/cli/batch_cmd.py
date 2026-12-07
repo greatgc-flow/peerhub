@@ -188,7 +188,7 @@ def run_batch(args: argparse.Namespace) -> int:
                 spec = SPECS.get(kind)
                 if task.role is not None:
                     tools = spec.brief_tools_for(writable=task.writable) if spec else None
-                    task = replace(task, prompt=assemble_brief(task.role, task.prompt, tools))
+                    task = replace(task, prompt=assemble_brief(task.role, task.prompt, tools, writable=task.writable))
                 tasks[index] = replace(task, timeout_policy=batch.task_timeouts(task, kind),
                                        silence_mode=getattr(provider_traits(kind), "silence_mode", None))
                 slot = account_slot(task.peer)

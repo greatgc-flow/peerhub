@@ -599,7 +599,7 @@ def run_ask(args: argparse.Namespace) -> int:
 
             spec = SPECS.get(kind) if kind else None
             tools = spec.brief_tools_for(writable=args.writable) if spec else None
-            args.prompt = assemble_brief(args.brief_role, args.prompt, tools)
+            args.prompt = assemble_brief(args.brief_role, args.prompt, tools, writable=args.writable)
         if kind and args.profile:
             args.receipt_profile = qualified_profile(kind, args.profile)
             warning = stale_pool_warning(args.db, [(args.peer, kind, args.receipt_profile, workspace)],

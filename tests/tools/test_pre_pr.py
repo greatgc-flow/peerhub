@@ -5,7 +5,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from tools import ci_local, command_inventory
+from tools import ci_check_tracked_text, ci_local, command_inventory
 
 FOCUSED = "tests/tools/test_pre_pr.py"
 
@@ -19,6 +19,28 @@ def use_paths(monkeypatch: pytest.MonkeyPatch, *paths: str) -> None:
         return ""
 
     monkeypatch.setattr(ci_local, "git_output", git_output)
+
+
+@pytest.mark.parametrize("changed_path", ["docs/example.md", "peerhub/cli/app.py"])
+def test_pre_pr_rejects_tracked_crlf(
+    changed_path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    use_paths(monkeypatch, changed_path)
+
+    def git(_cmd: list[str], *, timeout: int) -> bytes:
+        assert timeout > 0
+        return b"i/lf w/crlf attr/text=auto eol=lf\tREADME.md\0"
+
+    def run(_root: Path, check: ci_local.PrePRCheck) -> int:
+        assert check.args == ("-m", "tools.ci_check_tracked_text")
+        return ci_check_tracked_text.main([])
+
+    monkeypatch.setattr(ci_check_tracked_text.subprocess, "check_output", git)
+    monkeypatch.setattr(ci_local, "run_pre_pr_check", run)
+    assert ci_local.main(["pre-pr", "--base", "origin/main"]) == 1
+    output = capsys.readouterr().out
+    assert "Tracked text must use LF (worktree): README.md" in output
+    assert "FAIL tracked-text-lf (exit 1)" in output
 
 
 def test_pre_pr_regenerates_idempotently(
@@ -137,9 +159,10 @@ def test_incomplete_sandbox_run_requires_host_completion(
     monkeypatch.setattr(ci_local, "run_pre_pr_check", run)
     args = ["pre-pr", "--base", "origin/main", "--test", FOCUSED]
     assert ci_local.main([*args, "--not-run", "focused-tests"]) == 2
-    assert seen == ["prose-links", "changelog-fragments"]
+    expected = ["tracked-text-lf", "prose-links", "changelog-fragments"]
+    assert seen == expected
     output = capsys.readouterr().out
     assert "NOT RUN focused-tests: unavailable in this environment" in output
     assert "Host completion required" in output
     assert ci_local.main(args) == 0
-    assert seen == ["prose-links", "changelog-fragments", "prose-links", "changelog-fragments", "focused-tests"]
+    assert seen == [*expected, *expected, "focused-tests"]
