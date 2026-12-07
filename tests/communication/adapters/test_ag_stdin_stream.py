@@ -1259,6 +1259,36 @@ def _denied_events() -> list[dict]:
     return [json.loads(line) for line in DENIED.splitlines()]
 
 
+def _command_denial_events(command: str) -> list[dict]:
+    events = _denied_events()
+    for event in events[3:5]:
+        event["step_update"]["tool_info"]["parameters"]["CommandLine"] = command
+    return events
+
+
+@pytest.mark.parametrize(("command", "writable", "reason"), [
+    ("gh issue view 1", True, "outside the writable grant"),
+    ('rg -n "pre-pr|ci_local"', True, "user deny rule or unknown"),
+    ("rg -n pattern", False, "outside the read-only grant"),
+])
+def test_ag_stream_classifies_denied_command(command, writable, reason):
+    observed = terminal_result(_nd(_command_denial_events(command)).encode(),
+                               denial_sanitizer=Sanitizer(), writable=writable)
+    assert observed["ag_command_denial"] == f"{command} ({reason})"
+
+
+def test_ag_stream_redacts_and_bounds_denied_command():
+    secret = "secret-value-" + "x" * 250
+    events = _command_denial_events(f"rg {secret} " + "z" * 250)
+    observed = terminal_result(_nd(events).encode(), denial_sanitizer=Sanitizer([secret]), writable=True)
+    command, reason = observed["ag_command_denial"].rsplit(" (", 1)
+    assert reason == "user deny rule or unknown)"
+    assert command.startswith("rg [REDACTED] ") and command.endswith("...[truncated]") and len(command) == 200
+    events[4]["step_update"]["tool_info"]["error"]["message"] = "command exited 1"
+    observed = terminal_result(_nd(events).encode(), denial_sanitizer=Sanitizer([secret]), writable=True)
+    assert observed["ag_command_denial"] == "command text unavailable (user deny rule or unknown)"
+
+
 def _stdout(events: list[dict], stream: bool) -> str:
     """The stream as captured, or the argv transport's one flat object with the same fields at the top level."""
     result = events[-1]["result"]
@@ -1282,9 +1312,15 @@ def _ag_cli_args(kit, tmp_path, monkeypatch, stdout: str, stream: bool) -> list[
 
 @TRANSPORTS
 def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tmp_path, monkeypatch, capsys, stream):
-    stdout = _stdout(_denied_events(), stream)
+    stdout = _stdout(_command_denial_events("gh issue view 1"), stream)
     code, out = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream)
     replay_code, replay = _ask_ag(kit, tmp_path, monkeypatch, capsys, stdout, stream, "--request-id", out["request_id"])
+    argv = _ag_cli_args(kit, tmp_path, monkeypatch, stdout, stream)
+    assert main([*argv, "--writable", "--receipt-only", "--request-id", out["request_id"]]) == 1
+    receipt = json.loads(capsys.readouterr().out)["rows"][0]
+    detail = ("gh issue view 1 (outside the writable grant)" if stream
+              else "command text unavailable (user deny rule or unknown)")
+    assert receipt["ag_command_denial"] == detail
     assert kit.launches == 1
     assert replay["delivery_id"] == out["delivery_id"]
     for exit_code, result in ((code, out), (replay_code, replay)):
@@ -1293,6 +1329,7 @@ def test_e_a_denied_empty_turn_is_denied_empty_with_the_names_and_exit_1(kit, tm
         assert (result["empty_response"], result["task_effects"]) == (True, "unverified")
         assert result["ag_transport"] == ("stream" if stream else "argv")
         assert result["error"]["code"] == "denied_empty"
+        assert result["ag_command_denial"] == detail and detail in result["error"]["message"]
         guidance = result["guidance"]
         assert guidance["code"] == "ask_denied_empty"
         assert guidance["explain_cmd"] == "peerhub explain ask_denied_empty"

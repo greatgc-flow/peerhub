@@ -19,6 +19,21 @@ on the first run.
 Complete evidence from hosted main CI or a verified same-tree PR run is used
 before considering a candidate dispatch.
 
+After PyPI verification, `--publish` upgrades the host virtual environment
+that supplies `peerhub` on PATH. If PATH points to a shim or the desired venv
+is off PATH, pass `--host-python` with that venv's Python executable. The flow
+checks `peerhub --version` in the selected venv and skips the install if it
+already reports the published version.
+
+Before installing, the flow runs the host's `peerhub diag running --json`
+from the release checkout. It uses the checkout's selected store, which you
+can set with `PEERHUB_DB`. An unavailable lease report stops the upgrade. If
+the report shows lease-active asks, the flow exits 3 with `host upgrade pending`
+and prints the exact pip command. After the asks finish, rerun the same
+`--publish` command to recheck leases and resume without publishing again.
+The flow runs `python -m pip install -U peerhub==X.Y.Z` in the host venv and
+requires the host `peerhub --version` to report `X.Y.Z` before it succeeds.
+
 Use the [current handoff](../NOW.md) when closing the release.
 
 ## Prepare the release notes

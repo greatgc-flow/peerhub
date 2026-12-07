@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from shutil import rmtree
+from shutil import rmtree, which
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, Literal, Protocol
 from urllib.parse import quote
@@ -26,6 +26,7 @@ from zipfile import BadZipFile, ZipFile
 import psutil
 from filelock import FileLock
 
+from peerhub.core.shell import format_shell_command
 from tools.ci_platform import version_changed
 from tools import release_ci, release_classify, release_receipt
 from tools.lint_changelog import FRAGMENT_DIR, fragment_bullets, is_fragment_path
@@ -47,6 +48,7 @@ DRAFT_READ_SECONDS = 5
 FREEZE_NAME = "PEERHUB_RELEASE_FREEZE"
 PUBLISH_WORKFLOW = "publish.yml"
 PUBLISH_WAIT_SECONDS = 90 * 60
+HOST_UPGRADE_PENDING_EXIT = 3
 CUT_PATHS = (VERSION_FILE, "docs/STATUS.md", "CHANGELOG.md")
 RELEASES_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
@@ -111,6 +113,10 @@ def retry_is_safe(jobs: dict[str, str], *, required: set[str] = REQUIRED_JOBS) -
 
 
 class FlowError(Exception):
+    pass
+
+
+class HostUpgradePending(FlowError):
     pass
 
 
@@ -266,6 +272,7 @@ class ReleaseFlow:
         self.run = runner
         self.sleep = sleep
         self.clock = clock
+        self.host_python: Path | None = None
         self.repo: str
         self.head: str
 
@@ -1741,10 +1748,49 @@ class ReleaseFlow:
                 run_id = positive_id(runs[0]["id"], "PyPI publish run")
                 self.wait_for_publish_run(run_id, "release", rerun_failed=rerun_failed)
                 print(f"PyPI workflow {run_id} passed for {self.tag} (release ID {release_id}).")
+                self.upgrade_host()
                 return
             if poll + 1 < DISPATCH_READ_POLLS:
                 self.sleep(POLL_SECONDS)
         raise FlowError(f"PyPI workflow for release ID {release_id} is not visible yet")
+
+    def upgrade_host(self) -> None:
+        windows = os.name == "nt"
+        launcher = "peerhub.exe" if windows else "peerhub"
+        if self.host_python is None:
+            if not (found := which("peerhub")):
+                raise FlowError("peerhub is missing from PATH; specify the host venv with --host-python")
+            cli = Path(found).absolute()
+            if not (cli.parent.parent / "pyvenv.cfg").is_file():
+                cli = cli.resolve()  # e.g. the PATH symlink installed by pipx
+            python = cli.with_name("python.exe" if windows else "python")
+        else:
+            # Resolving an interpreter symlink can turn a venv Python into the base interpreter.
+            python = self.host_python.absolute()
+            cli = python.with_name(launcher)
+        if (not (python.parent.parent / "pyvenv.cfg").is_file()
+                or not python.is_file() or not cli.is_file()):
+            raise FlowError("could not locate the host PeerHub venv; pass its interpreter with --host-python")
+
+        version_cmd = [str(cli), "--version"]
+        expected = f"peerhub {self.version}".encode()
+        current = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
+        if current != expected:
+            report = json.loads(self.checked(self.run([str(cli), "diag", "running", "--json"],
+                                                      cwd=self.root, timeout=30)))
+            if (report.get("status") != "OK" or report.get("basis") != "lease"
+                    or not isinstance(report.get("rows"), list) or type(report.get("truncated")) is not bool):
+                raise FlowError("could not verify lease-active asks with peerhub diag running")
+            pip = [str(python), "-m", "pip", "install", "-U", f"peerhub=={self.version}"]
+            if report["rows"] or report["truncated"]:
+                command = ("& " if windows else "") + format_shell_command(pip)
+                raise HostUpgradePending(f"host upgrade pending (lease-active asks). After they finish, rerun "
+                                         f"the publish command to check leases again, or run:\n{command}")
+            self.checked(self.run(pip, cwd=python.parent, timeout=300))
+            actual = self.checked(self.run(version_cmd, cwd=cli.parent, timeout=30)).strip()
+            if actual != expected:
+                raise FlowError(f"host peerhub --version returned {actual!r}; expected {expected!r}")
+        print(f"Host {expected.decode()} verified ({cli}).")
 
     def retire_candidate_ref(self, head: str) -> None:
         ref = f"refs/heads/{release_ci.pinned_ci_branch(head)}"
@@ -1889,6 +1935,8 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | No
     prepare.add_argument("--evidence", type=Path, help="head-bound profile promotion approval")
     publish = commands.add_parser("publish", parents=[common], help="continue the release from its current state")
     publish.add_argument("--publish", action="store_true", help="publish after the hosted dry run passes")
+    for release_command in (command, publish):
+        release_command.add_argument("--host-python", type=Path, help="interpreter in the host PeerHub venv")
     commands.add_parser("freeze", parents=[common])
     timing = commands.add_parser("timing", parents=[common])
     timing.add_argument("--pypi-at", required=True, type=datetime.fromisoformat, help="observed PyPI publication timestamp")
@@ -1924,9 +1972,13 @@ def main(argv: list[str] | None = None, *, runner: Runner = run, root: Path | No
                                                frozen=datetime.fromisoformat(frozen).timestamp(),
                                                pypi=args.pypi_at.timestamp()), indent=2))
             else:
+                flow.host_python = args.host_python
                 flow.release_run(authorized=args.publish, number=getattr(args, "pr", None),
                                  explicit_ci=getattr(args, "ci_run_id", None),
                                  abandon_stale=getattr(args, "abandon_stale", False))
+    except HostUpgradePending as exc:
+        print(exc, file=sys.stderr)
+        return HOST_UPGRADE_PENDING_EXIT
     except (KeyboardInterrupt, FlowError, OSError, ValueError, KeyError, TypeError, AttributeError, ParseError, BadZipFile,
             subprocess.SubprocessError) as exc:
         message = "Release flow interrupted." if isinstance(exc, KeyboardInterrupt) else f"Release flow stopped: {exc}"

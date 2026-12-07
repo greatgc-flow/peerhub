@@ -36,6 +36,12 @@ _WRITABLE_COMMAND_RULES = (
       for command in ("python -m pytest", "python -m pyright", "rg", "grep", "findstr")),
     f"command(regex:^git (status|diff|log|show|ls-files){_GIT_ARGS}$)",
 )
+_WRITABLE_COMMAND_PATTERNS = tuple(re.compile(rule.removeprefix("command(regex:")[:-1])
+                                   for rule in _WRITABLE_COMMAND_RULES)
+COMMAND_DENIAL_UNKNOWN = "command text unavailable (user deny rule or unknown)"
+_COMMAND_DENIAL_CHARS = 200
+_TRUNCATED = "...[truncated]"
+_PERMISSION_ERROR = re.compile(r"permission (?:check failed|denied)\b", re.IGNORECASE)
 _WEB_RULES = ("read_url(*)", "search_web(*)")
 _SLUG_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
@@ -499,13 +505,41 @@ def _unknown_step_types(events: list[dict[str, Any]]) -> dict[str, Any]:
     return {"unknown_step_types": list(shown), "unknown_step_type_count": len(names)}
 
 
-def terminal_result(stdout: bytes) -> dict[str, Any]:
+def _command_denial(events: list[dict[str, Any]], san: Sanitizer, *, writable: bool) -> str:
+    for event in events:
+        update = _mapping(event.get("step_update")) if event.get("event") == "step_update" else None
+        if (update is None or update.get("step_type") != "tool" or update.get("state") != "ERROR"
+                or update.get("tool_name") != "run_command"):
+            continue
+        tool = _mapping(update.get("tool_info")) or {}
+        error = _mapping(tool.get("error")) or {}
+        message = error.get("message")
+        command = (_mapping(tool.get("parameters")) or {}).get("CommandLine")
+        if (tool.get("name") != "run_command" or error.get("type") != "TOOL_ERROR"
+                or not isinstance(message, str) or _PERMISSION_ERROR.match(message) is None
+                or not isinstance(command, str) or not command.strip()):
+            continue
+        reason = ("outside the read-only grant" if not writable else
+                  "user deny rule or unknown" if any(rule.fullmatch(command) for rule in _WRITABLE_COMMAND_PATTERNS)
+                  else "outside the writable grant")
+        detail = common.provider_text(command, san, None)
+        detail = " ".join(detail.encode("utf-8", errors="replace").decode().splitlines()).strip()
+        detail = san.clean(detail)
+        if len(detail) > _COMMAND_DENIAL_CHARS:
+            detail = detail[:_COMMAND_DENIAL_CHARS - len(_TRUNCATED)] + _TRUNCATED
+        if detail:
+            return f"{detail} ({reason})"
+    return COMMAND_DENIAL_UNKNOWN
+
+
+def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None, writable: bool = False) -> dict[str, Any]:
     """Observe the terminal event of a captured stream: `complete`, `absent` (no terminal) or `invalid` (decision D).
 
     Delivery rests on the framing and the terminal only (`_framing`); step events never change the observation.
     The full validator still runs for telemetry: unless it reports complete, `validation` carries its reason and
     the bounded unknown step type names, and the caller records usage as unknown. For SUCCESS only,
-    `result.response` (a string) is returned; no other field is read by name except the validated conversation id.
+    `result.response` (a string) is returned. A caller supplying a sanitizer can also get the first confirmed
+    command permission error in an empty turn with a terminal command denial.
     """
     observed: dict[str, Any] = {"observation": "invalid", "reason": None, "status": None, "usage": None,
                                 "conversation_id": None, "terminal_line": None, "response": None, "validation": None,
@@ -525,9 +559,14 @@ def terminal_result(stdout: bytes) -> dict[str, Any]:
     facts = cast(dict[str, Any], _result_facts(result))
     checked = parse_ag_stream_json(text)
     validation = None if checked["complete"] else {"reason": checked["reason"], **_unknown_step_types(events)}
+    denial = None
+    if (denial_sanitizer is not None and validation is None and facts["status"] == "SUCCESS"
+            and not result["response"].strip() and "command" in denied_actions_from_result(result)):
+        denial = _command_denial(events, denial_sanitizer, writable=writable)
     return {**observed, "observation": "complete", "status": facts["status"], "usage": facts.get("usage"),
             "conversation_id": result.get("conversation_id"), "terminal_line": terminal_line,
             "response": result.get("response") if facts["status"] == "SUCCESS" else None, "validation": validation,
+            "ag_command_denial": denial,
             "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None}
 
 
@@ -673,7 +712,8 @@ def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str
     return {"reason": "invalid_model", "reset_time": None, "message": "invalid model selection"}
 
 
-def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple[str, dict[str, Any] | None]:
+def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *,
+                  writable: bool = False) -> tuple[str, dict[str, Any] | None]:
     """Decide an exited ag stream delivery (design v4 §3.5 rows 4-12, decision D of #369).
 
     Returns the flat stdout of a delivered SUCCESS and the validator's telemetry verdict (None when complete).
@@ -690,7 +730,7 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
 
     if res.stdout_truncated:
         raise fail("ag stream incomplete (stdout_truncated)" + tail)
-    term = terminal_result(res.stdout)
+    term = terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
     if term["observation"] == "invalid":
         raise fail(f"ag stream invalid ({term['reason']})" + tail)
     if term["observation"] == "absent":
@@ -712,5 +752,6 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int) -> tuple
         raise fail(f"ag stdin write incomplete ({res.stdin_state}, {res.stdin_bytes_written}/{payload_len})" + tail)
     denied = json.loads(term["terminal_line"])["result"].get("denied_actions")  # the validated terminal event (#371)
     flat_stdout = json.dumps({"response": term["response"], "conversation_id": term["conversation_id"], "usage": term["usage"],
-                              "denied_actions": denied, "last_call_input_tokens": term["last_call_input"]})
+                              "denied_actions": denied, "ag_command_denial": term["ag_command_denial"],
+                              "last_call_input_tokens": term["last_call_input"]})
     return flat_stdout, term["validation"]

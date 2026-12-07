@@ -113,6 +113,13 @@ for the normalization contract and test references.
 The names were read on both transports in the agy 1.5.9 measurement ([packaged observations of CLI versions](../../peerhub/config_data/model-defaults.toml)): the top-level
 `denied_actions` of the argv transport and `result.denied_actions` of the
 terminal event on the stdin stream transport (#371).
+For an empty reply with a command denial, `ag_command_denial` in the ask result
+and receipt gives the first command with a matching permission error in the
+stream. PeerHub redacts secrets before truncating the command to 200 characters
+and checks the raw command against the grant used for the ask. A command that
+matches the grant is reported as `user deny rule or unknown`. The argv
+transport and streams without matching permission evidence report that the
+command text is unavailable.
 **COMMANDS** in a worker brief lists the exact commands the task authorizes.
 Commands outside the shipped grant need a matching allow rule in agy's `settings.json`. On Windows, use `cmd` syntax. PeerHub never passes
 `--dangerously-skip-permissions` (#195). Use direct asks for writable

@@ -581,7 +581,7 @@ class CliRuntimeTarget:
         if refusal is None and stream:
             refusal = ag.quota_refusal_before_work(res, san)
         stdout_text, stream_validation = (raw_text, None) if refusal is not None else (
-            ag.stream_stdout(res, san, len(stdin_payload or b"")) if stream else (raw_text, None))
+            ag.stream_stdout(res, san, len(stdin_payload or b""), writable=self._writable) if stream else (raw_text, None))
         if refusal is None and (not parser.has_tool_calls and not parser.has_success
                 and not parser.refusal_evidence_incomplete and parser.oversized_count == 0):
             refusal = parser.refusal_event
@@ -651,6 +651,9 @@ class CliRuntimeTarget:
                       ag.denied_actions_from_result(parser.ag_results[-1] if parser.ag_results else None))
             if denied:
                 payload["denied_actions"] = denied
+            if payload.get("empty_response") and "command" in denied:
+                detail = json.loads(stdout_text).get("ag_command_denial") if stream else None
+                payload["ag_command_denial"] = detail or ag.COMMAND_DENIAL_UNKNOWN
         elif self.runtime_kind == "cc":
             # Redact first, then cut to 120 chars; surfaced even with reply text so allow-rule mismatches are never silent (#303).
             # The incrementally parsed final result survives stdout truncation (the retained window may have evicted it).

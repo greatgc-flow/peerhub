@@ -13,7 +13,7 @@ from peerhub.extensions.runtime_contract import reply_verification
 _MAX_RECEIPT_BYTES = 1000
 _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
-    "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web",
+    "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web", "ag_command_denial",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -27,8 +27,8 @@ _ACTION_FOR_REASON = {
 }
 
 
-def _encode(receipt: dict[str, Any]) -> bytes:
-    line = json.dumps(receipt, ensure_ascii=True, separators=(",", ":")) + "\n"
+def _encode(receipt: dict[str, Any], *, ensure_ascii: bool = True) -> bytes:
+    line = json.dumps(receipt, ensure_ascii=ensure_ascii, separators=(",", ":")) + "\n"
     return line.encode("utf-8", errors="backslashreplace")
 
 
@@ -48,6 +48,9 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     if reason and "reason" not in row:
         row["reason"] = cause_code
     row["evidence_ref"] = evidence_ref
+    denial = result.get("ag_command_denial")
+    if row["status"] == "denied_empty" and isinstance(denial, str):
+        row["ag_command_denial"] = denial
 
     action = result.get("next_action") or result.get("next")
     if action not in _ACTIONS:
@@ -86,6 +89,12 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any]) -> bytes:
     data = _encode({"batch_id": None, "rows": [core_row]})
     if len(data) <= _MAX_RECEIPT_BYTES:
         return data
+
+    if "ag_command_denial" in core_row:
+        minimal = {key: core_row[key] for key in ("status", "inspect", "evidence_ref", "ag_command_denial")}
+        data = _encode({"batch_id": None, "rows": [minimal]}, ensure_ascii=False)
+        if len(data) <= _MAX_RECEIPT_BYTES:
+            return data
 
     return _encode({"batch_id": None, "rows": [{"status": "error", "inspect": True}]})
 
