@@ -420,6 +420,12 @@ def test_selection_accepts_protected_plan(actions_api, plan):
     assert release_ci.find_candidate_run(REPO, SHA, plan=plan) == 42
 
 
+def test_find_candidate_run_uses_candidate_root(actions_api, monkeypatch):
+    monkeypatch.chdir(ROOT / "tools")
+    topology = release_ci.resolve_candidate_topology(candidate_root=ROOT)
+    assert release_ci.find_candidate_run(REPO, SHA, root=ROOT, topology=topology) == 42
+
+
 def test_selection_rejects_unbound_plan(actions_api):
     with pytest.raises(release_ci.CandidateVerificationError, match="candidate_topology_mismatch"):
         release_ci.find_reusable_candidate(REPO, SHA, root=ROOT, plan={**PLAN, "schema_version": 1})

@@ -1,0 +1,1 @@
+- Select candidate CI runs using the candidate checkout's protected topology and match G3 quota observations when the selected peer is given by alias (#716, #695).

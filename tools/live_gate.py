@@ -46,7 +46,11 @@ def _selected_peer_deferred(peer: str) -> bool:
     if section is None:
         return False
     reasons: set[str] = set()
-    by_subject = ({**row, "subject_ref": peer} for row in section.data.get("items", []) if ALIASES.get(row.get("subject_ref")) == peer)
+    kind = ALIASES.get(peer)
+    by_subject = (
+        {**row, "subject_ref": peer} for row in section.data.get("items", [])
+        if ALIASES.get(row.get("subject_ref")) == kind
+    )
     for row in diag_quota.current_probe_captures(by_subject):
         defer, reason = g3_quota_deferral(diag_quota.quota_capture_row(row), scope, now, ttl)
         if defer:
