@@ -127,13 +127,27 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 
 ## Decision log · round 23
 
-This is the r8 update on 7 December 2026 after PR #721 (#686 / D9b).
+This is the r9 update on 7 December 2026 after PR #721 (#686 / D9b) and the round 8 review (cx.astra, 83/100).
 
-- **D9b closed out (2 G starts incurred).** On agy 1.5.25 (peerhub 0.31.0), `ag-writable` passed 7/7 (`scratch` via `python -m pytest test_probe_scratch.py`, `gh_executable` rc 0 with workspace `GH_CONFIG_DIR`) and `ag-plan` passed 6/7 (`scratch` `child_failed` errno 2, expected for read-only; `gh` rc 0). The 3P cells remain parked under E4 waiting for `3P-7D` (reset 10 Dec 09:23 KST).
+- **D9b closed out (2 G starts incurred).** On agy 1.5.25 (peerhub 0.31.0), `ag-writable` passed 7/7 (`scratch` via `python -m pytest test_probe_scratch.py`, `gh_executable` rc 0 with workspace `GH_CONFIG_DIR`) and `ag-plan` passed 6/7 (`scratch` `child_failed` errno 2, expected for read-only; `gh` rc 0). Every passing row names `ag.standard` (`gemini-4-hydrogen-low`). The 3P cells remain parked under E4 waiting for `3P-7D` (reset 10 Dec 09:23 KST), with grant-specific B01a restart and acceptance criteria in [the parked register](appendix-conditional.md).
 - **Routing re-evaluation.** B27 (#698), B30 (#697), B03a (#700) and B06a (#701) already merged with X authors, so none is re-routed. For Phase D, D1–D11 stay on X: D1/D10/D2/D3/D4/D5/D7 are release, safety, cx-only, cc-only or cross-repo, and moving D11/D9a to G would contend with G's critical-path probe/review chain while X-7D (41%) needs only 16% of headroom.
-- **D12 funded (new package).** Qualification unlocks the deferred B06a `ag.py:43` literal, `AGENTS.md:33`, and 7 ag cards as **D12** on `ag.effort` (G, 2 starts, 1/2/4 h, score 24.0), with V running `render_model_profiles --check`. Plan-grant scratch failure does not block the B06a gate; the ag plan brief must state scratch is unavailable.
-- **Updated totals.** 13 funded packages (D0–D5, D7, D8, D9a, D10–D12): 28.0 likely service hours (3.50 lane-days; PERT 31.3 h = 3.91 lane-days), 18 X starts + 7 G starts (plus 2 incurred D9b G starts), plan score **24/30 (80)** (`Owner gates` 5/5).
+- **D12 designed and owner-gated.** Qualification unlocks the deferred B06a `ag.py:43` literal, `AGENTS.md:33`, and the G-grant ag cards as **D12** on `ag.standard` (`gemini-4-hydrogen-low`, G, 2 starts, 1/2/4 h, score 24.0), with V running `render_model_profiles --check` and `test_ag_plan_brief_states_scratch_unavailable` pinning `"scratch unavailable"` in the ag plan brief. Per `05-contracts.md:23`, qualification does not transfer across models (`ag.effort` stays unqualified for writing), and 3P card wording stays conditional. D12 remains held pending the owner waiver below.
+- **Updated totals.**
+  - **Approved (11 packages: D0–D5, D7, D8, D9a, D10, D11):** 26.0 likely service hours (17.0 / 26.0 / 53.5 h = 3.25 lane-days; PERT 29.1 h = 3.64 lane-days), 18 X starts + 5 G starts (plus 2 incurred D9b G starts).
+  - **Held (owner gate, D12):** 2.0 likely service hours (1.0 / 2.0 / 4.0 h = 0.25 lane-days; PERT 2.2 h = 0.27 lane-days), 2 G starts (`ag.standard`).
+  - **Combined if D12 authorized (12 packages):** 28.0 likely service hours (3.50 lane-days; PERT 31.3 h = 3.91 lane-days), 18 X starts + 7 G starts (+ 2 incurred).
+  - **Plan score:** **23/30 (77) Band A** (Critical-path 4 at 9.3 h P85; Owner gates 4 until D12 decided) and **22/30 (73) Band B** (Critical-path 3 at 16.75 h approved / 17.75 h with D12).
 
 | Open owner question | Default (recommended) | Alternative |
 |---|---|---|
-| Confirm `ag-plan` scratch `child_failed` (errno 2) does not block B06a's ag-wording gate, authorizing D12 with `scratch unavailable` in the plan brief, and park #686 3P cells under E4? | Authorize D12 and park 3P cells under E4. | Hold D12 until `ag-plan` scratch is re-tested or waived separately. |
+| Confirm `ag-plan` scratch `child_failed` (errno 2) does not block B06a's ag-wording gate, authorizing D12 (`ag.standard`, `scratch unavailable` in the plan brief), and park #686 3P cells under E4? | Authorize D12 and park 3P cells under E4. | Hold D12 until `ag-plan` scratch is re-tested or waived separately. |
+
+**r9 changes** (round 8 required fixes):
+
+| Fix | Change |
+|---|---|
+| 1 D12 writer | Routed D12 to observed `ag.standard` (`gemini-4-hydrogen-low`), kept `05-contracts.md:23` no-transfer rule explicit, pinned `"scratch unavailable"` in `test_ag_plan_brief_states_scratch_unavailable`, and kept 3P wording conditional. |
+| 2 Owner gate & count | Kept D12 designed and owner-gated; separated approved (11 packages, 26.0 h, 5 G starts) and held (D12, 2.0 h, 2 G starts) totals; fixed 12 vs 13 count; restored Owner gates to 4/5. |
+| 3 Boundary witness | Moved cutoff with D12 to `m = 3.5` (13:30 Mon), added seat-by-seat boundary witness (`X2` and `X3` yields keep peers ≤ 3), and recomputed finish (`M1 + 3.75 = 7.25 h`) and floats. |
+| 4 Band B & score | Showed D1/D4 CI + L overlapping before D10 (16.75 h approved / 17.75 h with D12), replaced stale 8.2 h with 9.3 h Band A P85, scored Band B separately (3/5), and recorded 13:18 9.1 GB `diag` reading. |
+| 5 Parked scope | Added #686 3P grant-specific B01a restart/acceptance criteria to `appendix-conditional.md` (distinct from PONG), and kept #620 item 4 in `03-design.md` with a durable dispatch-marker test and `B14b` trigger. |

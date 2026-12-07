@@ -675,16 +675,16 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 **What qualification unlocks.**
 
-- **(a) Deferred B06a ag wording (D12).** Unlocks `peerhub/extensions/adapters/ag.py:43` (`AgSpec.brief_tools`), `AGENTS.md:33`, and the 7 ag cards in `peerhub/config_data/model-defaults.toml`, which B06a gated on both ag observations. **Gate decision (recommended):** the `ag-plan` scratch failure does **not** block that gate, because a read-only grant must not write and the cx read-only cell is also unqualified on scratch. The ag plan brief must then state that scratch is unavailable.
-- **(b) Qualified G writer seats.** `ag.effort` (writable) is qualified for Phase D packages inside `-w`.
+- **(a) Deferred B06a ag wording (D12, owner-gated).** Unlocks `peerhub/extensions/adapters/ag.py:43` (`AgSpec.brief_tools`), `AGENTS.md:33`, and the G-grant ag cards in `peerhub/config_data/model-defaults.toml`, which B06a gated on both ag observations; 3P card wording (`ag.sonnet` and unprobed 3P bindings) remains conditional until the #686 3P cells pass. **Gate decision (recommended):** the `ag-plan` scratch failure does **not** block that gate, because a read-only grant must not write and the cx read-only cell is also unqualified on scratch. The rendered ag plan brief must then state that scratch is unavailable.
+- **(b) Qualified G writer seats.** `ag.standard` (`gemini-4-hydrogen-low`, writable) is qualified for Phase D packages inside `-w`. Per the installed-grant contract ([05-contracts.md:23](05-contracts.md#b01a-installed-binding-observations)), an observed complete sequence under one binding cannot qualify a different grant, provider or model, so `ag.effort` and other unprobed ag models remain unqualified for writing.
 
-### D12 deferred B06a ag wording (#676 / #701 follow-up)
+### D12 deferred B06a ag wording (#676 / #701 follow-up, owner-gated)
 
-**Lane** · P2 · XS · `ag.effort` (G) writer, 2 starts · V runs `render_model_profiles --check` · CI only.
+**Lane** · P2 · XS · `ag.standard` (`gemini-4-hydrogen-low`, G) writer, 2 starts · V runs `render_model_profiles --check` · CI only. Designed and held pending the owner decision on `ag-plan` scratch (`child_failed`, errno 2).
 
-**Decision.** Apply the static ag replacements specified under [B06 tool-routing](#b06-tool-routing): `AgSpec.brief_tools` at `peerhub/extensions/adapters/ag.py:43`, `AGENTS.md:33`, and the 7 ag cards in `peerhub/config_data/model-defaults.toml`, with the ag plan brief noting that scratch is unavailable. Regenerate `docs/model-profiles/`.
+**Decision.** Apply the static ag replacements specified under [B06 tool-routing](#b06-tool-routing) for the qualified G bindings (`AgSpec.brief_tools` at `peerhub/extensions/adapters/ag.py:43`, `AGENTS.md:33`, and the G-grant ag cards in `peerhub/config_data/model-defaults.toml`), keeping 3P wording (`ag.sonnet` / 3P cells) conditional until `3P-7D` readmits and #686 3P probes pass. Pin `"scratch unavailable"` for the plan grant in the rendered ag plan brief. Regenerate `docs/model-profiles/`.
 
-**Tests.** Update `tests/communication/package/test_tool_routing.py` to expect the qualified ag literal and cards (`test_ag_card_has_no_toolless_override`, `test_ag_brief_literal`, `test_ag_brief_reads_no_files`), and verify `python -m tools.render_model_profiles --check`.
+**Tests.** Update `tests/communication/package/test_tool_routing.py` to expect the qualified ag literal, G cards and conditional 3P wording (`test_ag_card_has_no_toolless_override`, `test_ag_brief_literal`, `test_ag_brief_reads_no_files`), add `tests/communication/package/test_tool_routing.py::test_ag_plan_brief_states_scratch_unavailable` pinning `"scratch unavailable"` in the rendered ag plan brief, and verify `python -m tools.render_model_profiles --check`.
 
 ### D10 release follow-ups (#620 items 1 and 5, #629 item 3, from M1)
 
@@ -702,6 +702,14 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
 | `::test_ref_kept_when_sha_differs` | No DELETE |
 | `tests/communication/package/test_release_ci.py::test_expected_before_none_is_main_push_only` | A dispatch run is accepted without a push record only on the main-push path |
+
+#### #620 item 4 · resume dispatch marker (parked B14b)
+
+**Status.** Parked under E6 / `B14b` (`appendix-conditional.md`); execution opens only when a duplicate candidate dispatch is recorded.
+
+**Design.** Record a durable dispatch marker keyed by candidate SHA before invoking GitHub workflow dispatch, so a resume during the visibility window between dispatch and run-list appearance skips a second dispatch without relying on the run list.
+
+**Acceptance.** `tests/communication/package/test_release_ci.py::test_resume_skips_dispatch_when_durable_marker_present`: given a durable dispatch marker for the candidate SHA with no run yet visible in the run list, resuming `release_flow` performs zero additional workflow dispatches.
 
 ### D11 monitor dashboard (#720)
 

@@ -38,7 +38,8 @@ Each entry has zero immediate lane-days. Re-estimate only when its trigger is ob
 | WE · hook output bounds (workspace-env #19) | A captured session shows a hook handler delivered twice or hook output amplifying a turn. |
 | WE · second-workspace envsync entries (workspace-env #31) | That workspace's lead accepts the offered entries (row 107). |
 | WE · friction slices (workspace-env #24: hooks debounce, bounded tool output, skill wrappers, intake checkouts) | A slice costs time again in a recorded session. |
-| ag.opus and ag.sonnet PONG check | 3P-7D readmits (reset 10 Dec 09:23 KST); run under the profile refresh procedure. |
+| #686 3P cells (`ag.sonnet`, `ag.opus`) | `3P-7D` readmits (reset 10 Dec 09:23 KST); rerun the 7-step `B01a` probe (`05-contracts.md:13–23`) on both `ag-plan` and `ag-writable` for each 3P binding. Accepted at `ag-writable` 7/7 (`scratch` nonce write/read and `gh` rc 0) and `ag-plan` 6/7 (`gh` rc 0, `scratch` expected `child_failed` errno 2); no-transfer rule (`05-contracts.md:23`) applies per binding. |
+| ag.opus and ag.sonnet PONG check | 3P-7D readmits (reset 10 Dec 09:23 KST); run under the profile refresh procedure (B12, separate from #686 tool-probe cells). |
 | #515 stage 2 · commands and test results from provider events | A pinned cx `exec --json` sample exists. |
 | #516 · denied-command display and ag command probe | A redacted agy transcript sample exists. |
 | cc telemetry `output_incomplete` | cc is dispatched again as a writer. |
