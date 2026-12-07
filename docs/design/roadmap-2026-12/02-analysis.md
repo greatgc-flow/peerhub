@@ -413,6 +413,6 @@ D11 adds no new collection. Each datum is classified as available (the monitor r
 7. LEADS. This keeps the order from #430.
 8. TOKENS. It explains cost and gates nothing.
 
-**D11 estimate analog (Ce 0.7):** #668. It added busy-lane fields to `diag running` with read-model, view and test changes of similar size.
+**D11 estimate analog (Ce 0.7):** #668. It added busy-lane fields to `diag running` with read-model, view and test changes of similar size (+281 lines, 13 files). **Re-check (r7).** The r6 lead facts add three fields, a bounded head read, LEADS cells and two tests, about 60 lines, and ride in writer cycle 2. The estimate stays 2.5 / 3.5 / 8: the likely value already holds three cycles, and the pessimistic 8 h covers a fourth.
 
 **Cut order if X quota or RAM is short:** D4, then D5's evaluation ask (the D8 decision record waits). D3, D9a and D10 are mandated (rows 102 and 109) and move instead of being cut.

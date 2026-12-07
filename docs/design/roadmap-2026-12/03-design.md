@@ -559,7 +559,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
 | `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
-| `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
+| `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_leads_view.py`, `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
 | `changelog.d/<package>.md` | Each package owns its own fragment. |
 | `docs/design/roadmap-2026-12/*.md` | lead (D8) |
 
@@ -694,13 +694,13 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 - **`system` group.** Add it to `core/monitor_groups.py`. It carries version, RAM free/total, CPU and disk.
   - Live watch takes a non-blocking `psutil.cpu_percent(interval=None)` sample per refresh, and the first frame shows `?`.
   - One-shot and `--json` frames take the 0.25 s `CPU_SAMPLE_SECONDS` sample.
-- **Lead token facts.** `lead_sessions` keeps cache read, cache write and output as separate fields instead of summing them into `ctx`. It also records session-start tokens, which are the usage of the first assistant turn.
-- **TOKENS strip.** Per profile over the 24 h window, from `ask_measurements` through `_usable_rows_cached`: binding model, in, out, cache-read share bar, cache write, hit rate, uses and fresh-in.
+- **Lead token facts.** `lead_sessions` keeps cache read, cache write and output as separate fields instead of summing them into `ctx`. All three are the latest assistant turn's usage, the same record `ctx` reads; they are not session sums, because the reader sees only the last `LEAD_TAIL_BYTES` (256 KB, `lead_sessions.py:29`, read at `:313`). Session-start tokens are the usage of the first assistant turn. A bounded head read (first 64 KB, once per transcript, cached by session id) finds it; past the bound the cell shows `?`. `cli/monitor_leads_view.py` renders the cells.
+- **TOKENS strip.** Per profile over the 24 h window, from `ask_measurements` through `_usable_rows_cached`: binding model, in, out, cache-read share bar, cache write, hit rate, uses and fresh-in. Hit is asks with cache read > 0 over window asks. The source of `u<n>` is a per-session count (`reuse_count + fresh_count`), so per profile `uses` is window asks ÷ fresh asks: the mean asks per session, rounded.
 - **Section order.** `monitor_legend.py` and `monitor_compact.py` apply the [priority order](02-analysis.md#720-data-sources). The verdict line in `monitor_alert_view.py` gains the version at its right end.
 
-**Decision on `all`.** `system` joins `GROUP_DESCRIPTIONS`, so JSON `--groups all` always carries it as an additive key. The monitor schema stays at its 2.0 baseline, and the store schema is untouched. The rendered frame shows the SYSTEM band only when the height budget admits it after the verdict, ALERTS and POOLS. Otherwise the version stays on line 1 and the RAM state folds into the verdict.
+**Decision on the default.** `system` joins `GROUP_DESCRIPTIONS` and `DEFAULT_GROUPS` (`core/monitor_groups.py:21`), so plain `peerhub monitor` and `--group all` (`cli/monitor.py:73`) both carry it; in JSON it is an additive key. The monitor schema stays at its 2.0 baseline, and the store schema is untouched. The rendered frame shows the SYSTEM band only when the height budget admits it after the verdict, ALERTS and POOLS. Otherwise the version stays on line 1 and the RAM state folds into the verdict.
 
-Mockup, ASCII, at most 100 columns. The POOLS rows are unchanged from today, so PACE and EXH/RESET still render when they fit.
+Mockup, rich style (`●` and `·`; `--style plain` swaps in ASCII), at most 100 columns. The POOLS rows are unchanged from today, so PACE and EXH/RESET still render when they fit.
 
 ```text
  OK · 2 running · 1 lead · min quota 41% cx X-7D ok                    PeerHub 0.31.0 · 11:15+09
@@ -710,9 +710,9 @@ Mockup, ASCII, at most 100 columns. The POOLS rows are unchanged from today, so 
  RUNNING ● 4m cx.effort lead7 s-ab12 a-91f2 W
  RECENT ● ok 3m cx.effort lead7 s-ab12 R u3 62k/6% c91% "reply"
         usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M
- LEADS  lead7 busy 3m ctx 61% [######....] opus-5.5 cache r/w 2.1M/90k out 41k
+ LEADS  lead7 busy 3m ctx 61% [######....] opus-5.5 cache r/w 2.1M/90k out 41k start 38k
  TOKENS 24h  model        in     out   cache read        wr    hit    uses fresh-in
-   cx.effort gpt-6.2-sol  35.0M  120k  [#########.] 91%  1.2M  9/10   u3   3.0M
+   cx.effort gpt-6.2-sol  35.0M  120k  [#########.] 91%  1.2M  47/52  u3   3.0M
 ```
 
 **Tests** (`tests/communication/diag/test_monitor_system.py`, new):
@@ -722,11 +722,13 @@ Mockup, ASCII, at most 100 columns. The POOLS rows are unchanged from today, so 
 | `::test_system_band_bars_and_floor_tick` | 6.6 of 32 GB free, CPU 33%, disk at 86%, version 0.31.0 | Three bars; the RAM tick sits at 6 GB and the state is `ok` (no `!` above the floor); the version is on line 1 |
 | `::test_live_cpu_sample_never_blocks` | Watch mode, no prior sample | CPU `?` and no blocking `cpu_percent` call |
 | `::test_one_shot_and_json_take_the_short_sample` | A one-shot frame and `--json` | `cpu_busy_pct` comes from one 0.25 s sample |
+| `::test_default_groups_include_system` | Plain `monitor --json`, no `--group` | `groups.system` is present |
 | `::test_psutil_error_renders_unknown` | psutil raises `psutil.Error` | RAM and CPU show `?`; the rest of the frame is unchanged |
 | `::test_tokens_strip_from_ask_measurements` | Fresh and resumed cc, cx and ag asks with cache fields, and a ga ask without them | Binding model, in/out, read share, write, hit `9/10`, ga `?`, `u<n>`, fresh-in from `mode == fresh` only |
-| `::test_lead_cache_and_output_kept_apart` | A Claude transcript with cache read, cache write and output | LEADS shows them separately, and `ctx` is unchanged |
+| `::test_lead_cache_and_output_kept_apart` | A Claude transcript with cache read, cache write and output | LEADS shows the latest turn's values separately, and `ctx` is unchanged |
+| `::test_lead_session_start_from_bounded_head` | A transcript over 256 KB whose first assistant turn is in the first 64 KB, and one whose first turn lies past it | `start` shows the first turn's usage; the second shows `?`; the head is read once per session |
 | `::test_sections_cut_by_priority` | A 24-row terminal | The verdict, ALERTS, POOLS, SYSTEM and RUNNING stay; TOKENS drops first, then LEADS |
-| `::test_json_all_includes_system` | `--groups all --json` | `groups.system.data` has `version`, `ram_free_gb`, `ram_total_gb`, `cpu_busy_pct`, `disk_free_gb`, `disk_total_gb` |
+| `::test_json_all_includes_system` | `--group all --json` | `groups.system.data` has `version`, `ram_free_gb`, `ram_total_gb`, `cpu_busy_pct`, `disk_free_gb`, `disk_total_gb` |
 
 `test_monitor_frame_golden.py` and the fixture JSONs are regenerated once. The golden churn is reviewed as an order-only diff, and any other byte change fails the review.
 

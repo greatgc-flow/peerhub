@@ -112,3 +112,15 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 | 5 Files | The reservation now names `monitor_legend.py`, `monitor_compact.py`, `monitor_groups.py`, `monitor_alert_view.py`, `profile_stats.py`, `lead_sessions.py` and the fixture JSONs. Decision: `system` joins `all` in JSON (additive; the schema stays at 2.0) and renders only when the height budget admits it. The Ce analog is #668. |
 | 6 Mockup and tests | No `!` above the floor. Lines stay within 100 columns. POOLS is stated as unchanged. One-shot and `--json` frames take the 0.25 s CPU sample. The test uses `psutil.Error`. |
 | 7 Plan score | D11 golden churn is added as a risk gap. The score is 23/30 (77). |
+
+**r7 changes** (round 6 required fixes; the round 6 score was 94.5):
+
+| Fix | Change |
+|---|---|
+| 1 Default screen | `system` joins `DEFAULT_GROUPS` as well as `GROUP_DESCRIPTIONS`, so plain `peerhub monitor` shows it. The flag is `--group`. A new test pins the default. |
+| 2 Lead facts | Cache read/write and output are the latest turn's usage, not sums, because the reader keeps only the 256 KB tail. Session-start tokens come from a bounded 64 KB head read, with a test and a mockup cell. Per profile `uses` is window asks ÷ fresh asks. `cli/monitor_leads_view.py` is reserved. |
+| 3 D3 duration | The D3 row states W 1.5, V 0.5 from 2.5, qualification 1.0 and CI + L 0.5. The cap count is unchanged. |
+| 4 D11 effort | Re-checked: the lead facts are about 60 lines in cycle 2, so 2.5 / 3.5 / 8 stands. |
+| 5 Cost rows | C/F lists five incurred cc.fable rounds (1–3, 5, 6). The 12:05 RAM sample (4.4 GB) is added. |
+| 6 Leveling | For 2.5 < m < 3.25, D10 W yields to the first probe inside its float, so the probe is not cut off and the finish stays at max(K + 7.0, M1 + 3.75). |
+| Trivial | The mockup is labeled rich style, hit reads 47/52 against 52 asks, and the slipped PERT row uses the D9a-path pessimistic (10.25 h) and names the 12.75 h D1 → D10 path. |
