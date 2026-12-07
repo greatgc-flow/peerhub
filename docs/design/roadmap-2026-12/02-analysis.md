@@ -333,14 +333,15 @@ This section scores every item in the [Phase D intake](01-requirements.md#phase-
 | 3 | D12 · #676 / B06a ag wording | 4 | 2 | 1.0 (1.0/1.0) | 1 / 2 / 4 | 0.25 | 24.0 | owner gate (row 102, unlocked by D9b; awaits owner decision on `ag-plan` scratch) |
 | 5 | D2 · #694 | 2 | 2 | 1.0 (1.0/1.0) | 1 / 1.5 / 3 | 0.19 | 21.3 | fund |
 | 6 | D1 · #716, #695 | 3 | 4 | 1.0 (1.0/1.0) | 2 / 3 / 6 | 0.375 | 18.7 | fund, one review |
-| 7 | D10 · #620 item 1 | 1 | 2 | 0.7 (0.7/1.0) | 1 / 1.25 / 2.5 | 0.156 | 13.4 | fund from M1, one review for D10 |
-| 7 | D9b · #686 | 4 | 2 | 0.7 (0.7/0.7) | 1.5 / 2.5 / 5 | 0.31 | 13.4 | closed out (PR #721, 2 G starts; 3P parked E4) |
-| 8 | D7 · WE-#42 | 3 | 2 | 0.7 (0.7/1.0) | 1.5 / 2.25 / 4.5 | 0.28 | 12.4 | fund |
-| 9 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | fund |
-| 9 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
-| 9 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
-| 12 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | fund (owner request) |
-| 13 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
+| 7 | D13 · #676 cc tool cells | 4 | 2 | 0.7 (0.7/0.7) | 1 / 2 / 4 | 0.25 | 16.8 | fund after C-7D reset (8 Dec 22:00 KST; row 102) |
+| 8 | D10 · #620 item 1 | 1 | 2 | 0.7 (0.7/1.0) | 1 / 1.25 / 2.5 | 0.156 | 13.4 | fund from M1, one review for D10 |
+| 8 | D9b · #686 | 4 | 2 | 0.7 (0.7/0.7) | 1.5 / 2.5 / 5 | 0.31 | 13.4 | closed out (PR #721, 2 G starts; 3P parked E4) |
+| 10 | D7 · WE-#42 | 3 | 2 | 0.7 (0.7/1.0) | 1.5 / 2.25 / 4.5 | 0.28 | 12.4 | fund |
+| 11 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | fund |
+| 11 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
+| 11 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
+| 14 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | fund (owner request) |
+| 15 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
 | — | #620 item 4 resume dispatch | 1 | 2 | 0.5 (0.7/0.5) | 2 / 3 / 6 | 0.375 | 4.0 | park E6, B14b (no duplicate dispatch recorded) |
 | — | WE-#31 second-workspace entries | 2 | 1 | 0.5 (0.5/0.7) | 0.5 / 4 / 8 | 0.5 | 3.0 | park E5: the other workspace decides |
 | — | #504 ag refusal | 1 | 2 | 0.5 | 2 / 4 / 8 | 0.5 | 3.0 | park E4: sample missing |
@@ -354,16 +355,16 @@ This section scores every item in the [Phase D intake](01-requirements.md#phase-
 | — | #681 follow-up queue build | 4 | 2 | 0.5 (0.5/0.7) | 16 / 28 / 48 | 3.5 | 0.86 | owner gate, B33 |
 | — | #591 authenticated G3 | 2 | 3 | 0.5 | 12 / 24 / 40 | 3.0 | 0.83 | park E5 |
 | — | #551 profile gaps | 2 | 1 | 0.5 | 8 / 16 / 32 | 2.0 | 0.75 | park E5 |
-| | **Approved total** (11 packages; D9b closed out, 2 G starts) | | | | **17.0 / 26.0 / 53.5** | **3.25** | | PERT 29.1 h = 3.64 lane-days |
+| | **Approved total** (12 packages; D9b closed out, 2 G starts) | | | | **18.0 / 28.0 / 57.5** | **3.50** | | PERT 31.3 h = 3.91 lane-days |
 | | **Held (owner gate)** (D12, `ag.standard`) | | | | **1.0 / 2.0 / 4.0** | **0.25** | | PERT 2.2 h = 0.27 lane-days |
-| | **Combined if D12 authorized** (12 packages) | | | | **18.0 / 28.0 / 57.5** | **3.50** | | PERT 31.3 h = 3.91 lane-days |
+| | **Combined if D12 authorized** (13 packages) | | | | **19.0 / 30.0 / 61.5** | **3.75** | | PERT 33.4 h = 4.18 lane-days |
 
 D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 decision record.
 
 **Unscored items.**
 
 - **The 22 close-candidates** have no score. Their evidence is in the intake table, and D0 is their only cost.
-- **#676** has no score. It is an umbrella whose work is scored in D3, D9b and D12.
+- **#676** has no score. It is an umbrella whose work is scored in D3, D9b, D12 and D13.
 - **#620 items 2–3 and #629 items 1–2** shipped and carry no score.
 
 **Held-item analysis (row 109).**
