@@ -1,1 +1,0 @@
-- Writable ag asks accept double-quoted command arguments, so search patterns with `|`, `(` or `;` no longer end the ask empty; expanding characters (`$`, backtick, `%`, `!`) and bare single quotes stay outside the grant (#746).

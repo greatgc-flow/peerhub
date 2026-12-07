@@ -193,6 +193,7 @@ _ACTIVITY_SQL = (
     # RECENT's rows (the newest ended rows, as for the text) are joined to the newest session of their stream (#412).
     "CASE WHEN rk.is_detail AND rk.is_open=0 AND rk.sup=0 AND rk.end_rank<=:newest THEN 1 ELSE 0 END AS want_join FROM rk), "
     "se AS (SELECT h.stream_id,h.peer_id,h.session_handle,h.session_generation,h.runtime_kind,h.state,h.tombstoned_at,"
+    "h.vendor_session_id,h.binding,"
     "ROW_NUMBER() OVER (PARTITION BY h.stream_id,h.peer_id ORDER BY h.session_generation DESC) AS srn "
     "FROM bridge_session_history h WHERE EXISTS (SELECT 1 FROM tx WHERE tx.want_join=1 AND tx.stream_id=h.stream_id "
     "AND tx.peer_id=h.peer_id)) "
@@ -224,7 +225,9 @@ _ACTIVITY_SQL = (
     "THEN json_extract(" + _R + ",'$.usage.cache_write_tokens') END END AS usage_cache_write,"
     "se.session_generation AS ses_generation,se.runtime_kind AS ses_provider,se.session_handle AS ses_handle,"
     "se.state AS ses_state,se.tombstoned_at AS ses_tombstoned_at,ms.reuse_count AS ses_reuse,ms.fresh_count AS ses_fresh,"
-    "te.detail AS ses_detail,"
+    "te.detail AS ses_detail,CASE WHEN te.certainty='TERMINAL' THEN te.delivery_id END AS ses_receipt_delivery,"
+    "se.vendor_session_id AS ses_vendor_session,"
+    "COALESCE(ms.binding_json,se.binding) AS ses_binding,"
     "r.record_id IS NOT NULL AS has_record,"
     + _guarded("r.metadata_json", "$.binding",
                "CASE WHEN json_type({c},'{p}')='text' THEN substr(json_extract({c},'{p}'),1,512) END") + " AS binding,"
@@ -241,15 +244,18 @@ _ACTIVITY_SQL = (
     "LEFT JOIN se ON tx.want_join=1 AND se.stream_id=tx.stream_id AND se.peer_id=tx.peer_id AND se.srn=1 "
     "LEFT JOIN bridge_session_monitor_stats ms ON ms.session_handle=se.session_handle "
     "LEFT JOIN bridge_evidence te ON te.seq=ms.latest_telemetry_seq AND te.kind='session_telemetry' "
+    "AND te.stream_id=se.stream_id AND te.peer_id=se.peer_id "
     "ORDER BY tx.sup,tx.seq DESC"
 )
 # The same statement for a store without the session tables: no join, every session column NULL.
 _ACTIVITY_SQL_NO_SESSIONS = (
     _ACTIVITY_SQL.replace(_ACTIVITY_SQL[_ACTIVITY_SQL.index("se AS (SELECT h.stream_id"):_ACTIVITY_SQL.index("SELECT tx.stream_id")],
                           "se AS (SELECT NULL AS stream_id,NULL AS peer_id,NULL AS session_handle,NULL AS session_generation,"
-                          "NULL AS runtime_kind,NULL AS state,NULL AS tombstoned_at,NULL AS srn WHERE 0) ")
+                          "NULL AS runtime_kind,NULL AS state,NULL AS tombstoned_at,NULL AS vendor_session_id,"
+                          "NULL AS binding,NULL AS srn WHERE 0) ")
     .replace("LEFT JOIN bridge_session_monitor_stats ms ON ms.session_handle=se.session_handle ",
-             "LEFT JOIN (SELECT NULL AS session_handle,NULL AS reuse_count,NULL AS fresh_count,NULL AS latest_telemetry_seq "
+             "LEFT JOIN (SELECT NULL AS session_handle,NULL AS reuse_count,NULL AS fresh_count,NULL AS latest_telemetry_seq,"
+             "NULL AS binding_json "
              "WHERE 0) ms ON ms.session_handle=se.session_handle ")
 )
 

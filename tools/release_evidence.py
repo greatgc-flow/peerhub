@@ -23,7 +23,7 @@ from pathlib import Path
 
 from tools.release_ci import CELLS, REPORT_NAMES, matrix_junit_paths
 from tools.release_receipt import VERSION_FILE as VERSION_FILE
-from tools.release_receipt import decode_receipt, is_commit_sha
+from tools.release_receipt import canonical_json, decode_receipt, is_commit_sha
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_SET = ROOT / "docs/m1_spec/06_GUIDES/TEST_SET"
@@ -43,10 +43,57 @@ G4_MATRIX_PREFIX = "g4-matrix-"
 G4_MATRIX_MODULE = "tests.communication.package.test_rel_matrix"
 G4_MATRIX_SMOKES = ("test_rel_010_python_matrix_cell", "test_rel_011_os_matrix_cell_path_and_newline_smoke")
 REQUIRED_BINDING = ("source_revision", "stamped_at", "id", "gate")
+G3_REPORTS = ("g3.xml", "g3-slow.xml", "g3-e2e.xml")
+G3_QUOTA = "quota.json"
+G3_MANIFEST = "g3-capture.json"
+G3_NAMESPACE = "peerhub-g3-capture-v1"
+G3_SIGNER = "peerhub-g3"
 
 
 def _sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def g3_digests(directory: Path) -> dict[str, str]:
+    """Hash the quota snapshot and the reports produced before the live gate stopped."""
+    return {name: _sha(directory / name) for name in (G3_QUOTA, *G3_REPORTS)
+            if name == G3_QUOTA or (directory / name).exists()}
+
+
+def verify_g3_capture(directory: Path, *, allowed_signers: Path, repository: str, commit: str,
+                      run_id: int, attempt: int, release_policy: Path, now: datetime) -> int:
+    """Return the authenticated observational exit code, or reject the capture."""
+    capture_root = directory.resolve()
+    trusted_file = allowed_signers.resolve(strict=True)
+    if allowed_signers.absolute().is_relative_to(capture_root) or trusted_file.is_relative_to(capture_root):
+        raise ValueError("G3 trusted signers file must be outside the capture")
+    manifest = directory / G3_MANIFEST
+    raw = manifest.read_bytes()
+    signature = subprocess.run(
+        ["ssh-keygen", "-Y", "verify", "-f", str(trusted_file), "-I", G3_SIGNER,
+         "-n", G3_NAMESPACE, "-s", str(directory / f"{G3_MANIFEST}.sig")],
+        input=raw, capture_output=True, timeout=10, check=False,
+    )
+    if signature.returncode != 0:
+        raise ValueError("G3 capture signature did not verify against the trusted signer")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or canonical_json(data) != raw:
+        raise ValueError("G3 capture manifest must be canonical JSON")
+    scope = (repository.casefold(), commit, run_id, attempt)
+    if (data.get("repository"), data.get("commit"), data.get("run_id"), data.get("attempt")) != scope:
+        raise ValueError("G3 capture scope differs from the release candidate")
+    captured_at = datetime.fromisoformat(data["captured_at"])
+    ttl, skew = load_release_policy(release_policy)
+    if captured_at.utcoffset() is None or not -skew <= (now - captured_at).total_seconds() <= ttl:
+        raise ValueError("G3 capture is stale or future-dated")
+    if data.get("sha256") != g3_digests(directory):
+        raise ValueError("G3 capture file digests differ from the signed manifest")
+    result = data.get("exit_code")
+    if type(result) is not int or result not in (0, 1):
+        raise ValueError("G3 capture has an invalid observational exit code")
+    if result == 0 and any(name not in data["sha256"] for name in G3_REPORTS):
+        raise ValueError("G3 successful capture is missing JUnit reports")
+    return result
 
 
 def source_version(root: Path = ROOT) -> str:
