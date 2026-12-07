@@ -28,6 +28,8 @@
     "conftest.py",
     "**/conftest.py",
     "docs/m1_impl/release-policy.json",
+    "docs/m1_spec/07_AUDIT/final_audit.csv",
+    "docs/m1_spec/tools/validate_package.py",
     "docs/m1_spec/08_LIFECYCLE/gate-evidence-policy.json",
     "docs/m1_spec/08_LIFECYCLE/release-gates.json",
     "docs/m1_spec/06_GUIDES/TEST_SET/**",

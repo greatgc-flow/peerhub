@@ -409,7 +409,7 @@ jobs:
               git -c "core.autocrlf=$autocrlf" restore -- $paths
               python -m tools.ci_check_tracked_text
               python docs/m1_spec/tools/validate_package.py
-              python -m pytest -c pyproject.toml -q -p no:cacheprovider tests/communication/package/test_integration_manifest.py tests/communication/package/test_schema_checkout.py -k 'public_integration_manifest or logical_text_pins or raw_pin or tracked_text_lf_guard or checkout'
+              python -u -m tools.ci_local test -- python -u -m pytest -c pyproject.toml -q -p no:cacheprovider tests/communication/package/test_integration_manifest.py tests/communication/package/test_schema_checkout.py -k 'public_integration_manifest or logical_text_pins or raw_pin or tracked_text_lf_guard or checkout'
             } finally {
               Pop-Location
             }
