@@ -304,7 +304,7 @@ Packaged guidance itself recommends inlining material or avoiding tools for spec
 |---|---|
 | NOW State still names v0.30.6 after the v0.30.7 preparation. Its #552 follow-ups remain open alongside delivered running progress. | `NOW.md:10,17`, `CHANGELOG.md:11–16`, `peerhub/extensions/diag_running.py:97`. |
 | The frozen M1 release contract requires real-provider evidence to publish. The current release workflow treats G3 as observational. | REQ-REL-002 in the catalog, `docs/requirements.md:42`, `CHANGELOG.md:35`. |
-| The selection and verification CLI routes differ (#629). Candidate selection requires a plan or candidate root. Direct `--verify-ci-reports` still accepts no plan and falls back to required cases, while unsharded local verification skips the provenance check. The Publish workflow supplies the plan. | `tests/communication/package/test_release_ci.py:187`, `.github/workflows/publish.yml:202`, `tools/release_ci.py:1203`, `tools/release_ci.py:999`, `tools/release_flow.py:1217`. |
+| The selection and verification CLI routes differ (#629). Candidate selection requires a plan or candidate root. Direct `--verify-ci-reports` still accepts no plan and falls back to required cases, while unsharded local verification skips the provenance check. The Publish workflow supplies the plan. | `tests/communication/package/test_release_ci.py:187`, `.github/workflows/publish.yml:202`, `tools/release_ci.py:1203`, `tools/release_ci.py:999`, `tools/release_flow.py:1217`. Superseded at `93cc9113`: B13 (#702) and #715 make both routes refuse with `candidate_topology_required`; the registry pin is D10. |
 | #563's “verified local cleanup” has a Windows exception. Seen by name, an unopenable job can look the same as an empty tree to three consumers. | `docs/requirements.md:68`, `peerhub/extensions/win_job.py:101`, `peerhub/extensions/bridge_recovery.py:69`. |
 | The 0.30.7 changelog includes usage factors and verified draft cleanup under --abandon-stale. | `CHANGELOG.md:26,30`, `peerhub/extensions/usage_normalization.py:136`, `tools/release_flow.py:1300`. |
 
@@ -312,36 +312,67 @@ At a2641ecd, all 776 distinct test file/function pairs in the As-Is table resolv
 
 ## Phase D scoring
 
-This section extends the [package funding table](#package-funding-decisions) to the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026). It adds three columns, so a package can be compared with its effort. Scores rank admission when quota or seats are short. They do not order dependent work.
+This section scores every item in the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026), or gives the reason it has no score. It extends the [package funding table](#package-funding-decisions) with value, risk and confidence. Scores rank admission and cut order. They do not order dependent work.
 
-**Formula.** Score = (V + R) × C ÷ E.
+**Formula.** Score = (V + R) × C ÷ E. E is the likely effort in lane-days (8 service hours each), covering W, V, R, CI and L. E has a floor of 0.125, one cycle, so a one-line fix cannot dominate the ranking. Effort columns give optimistic/likely/pessimistic service hours. These are estimates, not measurements.
 
-- **V** is the collaboration or owner value, from 1 to 5.
-- **R** is the risk reduction for release, safety or lost work, from 1 to 5.
-- **C** is the confidence in the estimate and the fix, from 0.5 to 1.0.
-- **E** is the likely effort in lane-days, where 1 lane-day is 8 service hours. It covers W, V, R, CI and L as in the [Phase D schedule](05-execution-plan.md#phase-d-execution-plan).
+| Anchor | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| **V value** | No visible effect | Saves an occasional lead step | Removes a recurring lead step or adds a diagnostic | Owner-mandated capability, or ends a recurring lane stop | Blocks a release or an owner goal |
+| **R risk reduction** | No failure mode | Removes harmless waste | Wrong diagnostic, or a lane stop without data loss | A wrong release, verification or routing could pass | Data loss or publication of an unverified artifact |
 
-Fund a package when its score is at least 2.0 or an owner rule mandates it. Effort columns are optimistic/likely/pessimistic service hours. They are estimates, not measurements.
+**C = min(Ce, Cf).** Ce is the estimate confidence: 1.0 when a comparable Phase C package was measured, 0.7 for an analog, 0.5 when unknown. Cf is the fix confidence: 1.0 when the location and test are known, 0.7 when the shape is known, 0.5 when it needs external evidence or discovery.
 
-| Rank | Package | Items | V | R | C | Effort h, o/m/p | E (lane-days) | Score | Decision |
-|---:|---|---|---:|---:|---:|---|---:|---:|---|
-| 1 | D7 handoff hook | WE-#42 | 3 | 2 | 0.85 | 1 / 1.5 / 3 | 0.19 | 22.7 | fund |
-| 2 | D2 cc rules lstat | #694 | 2 | 2 | 0.95 | 1 / 1.5 / 3 | 0.19 | 20.3 | fund |
-| 3 | D0 tracker hygiene | 27 close-candidates | 2 | 1 | 1.0 | 0.75 / 1.25 / 2.5 | 0.16 | 19.2 | fund (lead) |
-| 4 | D1 release fixes | #716, #695 | 3 | 4 | 0.9 | 2 / 3 / 6 | 0.38 | 16.8 | fund, one independent review |
-| 5 | D5 plan-mode evaluation | #705 | 3 | 1 | 0.7 | 1.1 / 1.5 / 3 | 0.19 | 14.9 | fund (owner request) |
-| 6 | D4 tape hardening | #689 | 2 | 3 | 0.9 | 1.5 / 2.5 / 5 | 0.31 | 14.4 | fund |
-| 7 | D6a follow-up queue design | #681 | 2 | 1 | 0.8 | 1.1 / 1.5 / 3 | 0.19 | 12.8 | fund design only |
-| 8 | D3 cx scratch qualification | #714 | 4 | 3 | 0.7 | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (owner rule row 102) |
-| — | D6 follow-up queue build | #681 | 4 | 2 | 0.5 | 16 / 28 / 48 | 3.5 | 0.86 | park B33 |
-| | **Funded total** | | | | | **10.5 / 16.25 / 33.5** | **2.03** | | PERT 18.2 h = 2.27 lane-days |
+**Funding line.** Fund an admissible item that scores **3.0 or more**: its evidence is available, its consumer is named and no owner gate is open. The line falls between the lowest funded package (D9a, 6.4) and the highest admissible unfunded item (#620 item 4, 2.7). Owner mandates (rows 102 and 109, #705) are funded at any score. Capacity: the funded set fits the X and G pace caps in the [cost estimate](05-execution-plan.md#cost-estimate).
 
-D5 and D6a include half of the lead's D8 docs merge each. D0 includes the post-hold D0b closures.
+| Rank | Package · items | V | R | C (Ce/Cf) | Effort h, o/m/p | E | Score | Decision |
+|---:|---|---:|---:|---|---|---:|---:|---|
+| 1 | D10 · #620 item 5 | 1 | 3 | 0.9 (0.9/1.0) | 0.5 / 1 / 2 | 0.125 | 28.8 | fund from M1 |
+| 1 | D10 · #629 item 3 | 2 | 2 | 0.9 (0.9/1.0) | 0.5 / 0.75 / 1.5 | 0.125 | 28.8 | fund from M1 |
+| 3 | D0 · 22 close-candidates | 2 | 1 | 1.0 (1/1) | 0.5 / 1 / 2 | 0.125 | 24.0 | fund (lead) |
+| 4 | D2 · #694 | 2 | 2 | 0.95 (1.0/0.95) | 1 / 1.5 / 3 | 0.19 | 20.3 | fund |
+| 5 | D1 · #716, #695 | 3 | 4 | 0.9 (0.9/0.95) | 2 / 3 / 6 | 0.375 | 16.8 | fund, one review |
+| 6 | D10 · #620 item 1 | 1 | 2 | 0.8 (0.8/0.9) | 1 / 1.25 / 2.5 | 0.156 | 15.4 | fund from M1, one review for D10 |
+| 7 | D7 · WE-#42 | 3 | 2 | 0.85 (0.85/0.9) | 1.5 / 2.25 / 4.5 | 0.28 | 15.1 | fund |
+| 8 | D4 · #689 | 2 | 3 | 0.9 (0.9/0.9) | 1.5 / 2.5 / 5 | 0.31 | 14.4 | fund |
+| 9 | D9b · #686 | 4 | 2 | 0.7 (0.8/0.7) | 1.5 / 2.5 / 5 | 0.31 | 13.4 | owner gate (live cost) |
+| 10 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.8) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
+| 10 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
+| 12 | D9a · #605 | 3 | 2 | 0.6 (0.7/0.6) | 2.5 / 3.75 / 7 | 0.47 | 6.4 | fund from M1 (row 109) |
+| — | WE-#31 second-workspace entries | 2 | 1 | 0.6 | 0.5 / 4 / 8 | 0.5 | 3.6 | park: the other workspace decides |
+| — | #504 ag refusal | 1 | 2 | 0.5 | 2 / 4 / 8 | 0.5 | 3.0 | park: E4 sample missing |
+| — | #620 item 4 resume dispatch | 1 | 1 | 0.5 (0.7/0.5) | 2 / 3 / 6 | 0.375 | 2.7 | below the line, B14b |
+| — | WE-#25 scratch retention | 2 | 3 | 0.5 | 4 / 8 / 16 | 1.0 | 2.5 | park E6 |
+| — | #571 B16 remediation | 2 | 2 | 0.6 (0.6/0.7) | 4 / 8 / 12 | 1.0 | 2.4 | owner gate |
+| — | WE-#19 hook output | 1 | 1 | 0.5 | 2 / 4 / 8 | 0.5 | 2.0 | park E6 |
+| — | #587 hash contract | 1 | 2 | 0.6 | 4 / 8 / 16 | 1.0 | 1.8 | park E6 |
+| — | #589 receipts and phases | 1 | 2 | 0.5 | 4 / 8 / 16 | 1.0 | 1.5 | park E6 |
+| — | PR #506 activity export | 3 | 1 | 0.6 | 8 / 16 / 24 | 2.0 | 1.2 | park E4 |
+| — | #586 local scheduling | 1 | 1 | 0.5 | 4 / 8 / 16 | 1.0 | 1.0 | park E5 |
+| — | #681 follow-up queue build | 4 | 2 | 0.5 (0.5/0.6) | 16 / 28 / 48 | 3.5 | 0.86 | owner gate, B33 |
+| — | #591 authenticated G3 | 2 | 3 | 0.5 | 12 / 24 / 40 | 3.0 | 0.83 | park E5 |
+| — | #551 profile gaps | 2 | 1 | 0.5 | 8 / 16 / 32 | 2.0 | 0.75 | park E5 |
+| | **Funded total** (D9b excluded) | | | | **14.5 / 22.5 / 45.5** | **2.81** | | PERT 25.0 h = 3.13 lane-days |
 
-**Reading the ranks.**
+D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 decision record.
 
-- **D3 ranks last but stays funded.** It has the highest value and widest range. The pessimistic 8 h assumes the fixture qualification fails once and B03b's park trigger is evaluated.
-- **D1 carries the only release-tooling review.** It bundles both live-gate and candidate-root defects, so one independent review covers both.
-- **D6 build is excluded.** Durable staging and delivery cost 2–6 lane-days. Delivery with no PeerHub process would reopen the parked supervisor direction at 25–45 lane-days. Claude Code's message-to-running-agent feature covers the lead's own subagents today. D6a records the reduced scope, which delivers a staged turn on the next PeerHub call, and gives an estimate for the owner.
-- **Close-candidates carry no score.** Their evidence is in the intake table; D0 is the only cost. Parked items cost 0 until their trigger is met.
-- **Cut order if X quota is short:** D6a, then D4. D3 and D5 are owner-mandated, so they move instead of being cut.
+**Unscored items.**
+
+- **The 22 close-candidates** have no score. Their evidence is in the intake table, and D0 is their only cost.
+- **#676** has no score. It is an umbrella whose work is scored in D3 and D9b.
+- **#620 items 2–3 and #629 items 1–2** shipped and carry no score.
+
+**Held-item analysis (row 109).**
+
+- **#605.** The installed agy is 1.5.25 (profile re-verification in 0.31.0); the issue was written against 1.5.23.
+  - **Method 1:** sentinel echo on the outer/repo/sub layout, with unique tokens in AGENTS.md, GEMINI.md and `~/.gemini/GEMINI.md`. Two G starts.
+  - **Method 2:** `--log-file`. **Method 3:** stream-json path fields. Methods 2 and 3 share one G start.
+  - **What counts as proof.** A loaded-path field in the log or the stream is exact evidence. A sentinel echo seen in two of two runs is observed evidence. Anything else is unobservable.
+  - **Scope.** The 3P cells are excluded (3P-7D is at 0%). The three starts are separate from #686's two.
+- **#620 item 1.** Nothing deletes `rel/ci-<sha>`, and zero such refs exist today, so the cost is latent and grows by one ref per dispatched release.
+- **#620 item 4.** A visibility window between dispatch and the run list can start a second run. A run-list check cannot close that window, because the first run is not visible yet. A durable dispatch marker in the flow state is the only fix (Cf 0.5).
+- **#620 item 5.** A one-function test in the file D1 edits, so it follows D1.
+- **#629 item 3.** A registry-only change plus two confirmations.
+- **#629 at this baseline.** Line 307 of this analysis described the routes at `a2641ecd` and is now annotated as superseded.
+
+**Cut order if X quota or RAM is short:** D4, then D5's evaluation ask (the D8 decision record waits). D3, D9a and D10 are mandated (rows 102 and 109) and move instead of being cut.

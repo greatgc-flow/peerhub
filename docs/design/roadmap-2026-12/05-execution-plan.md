@@ -405,108 +405,115 @@ Merge drafts in the listed order after checks on their actual heads. A changed u
 
 ## Phase D execution plan
 
-This section schedules the [Phase D packages](03-design.md#phase-d-packages) in the order of their [scores](02-analysis.md#phase-d-scoring). The Phase C operating agreement and [stop rules](#admission-stop-rules-and-lead-handoff) still apply, with these later owner rules:
+This plan schedules the [Phase D packages](03-design.md#phase-d-packages). The Phase C operating agreement and [stop rules](#admission-stop-rules-and-lead-handoff) still apply, with these later owner rules:
 
-- **Row 96 (review).** CI only, except D1, which gets one independent review.
-- **Row 104 (lead).** The lead only manages.
-- **Row 105 (dispatch).** Dispatch every ready package at once, within load.
-- **Row 106 (merge).** Auto-merge after pre-merge CI.
-- **Row 107 (quota).** The other workspace has quota priority.
-- **Tests.** Run focused tests locally, and let exact-SHA CI give full coverage.
+- **Row 96.** Reviews are CI-only, except for one independent review each for D1 and D10.
+- **Row 104.** The lead only manages.
+- **Row 105.** Dispatch every ready package at once, within load.
+- **Row 106.** Merges use auto-merge after pre-merge CI.
+- **Row 107.** The other workspace has quota priority.
+- **Row 109.** Holds defer execution only.
 
-**Kickoff observation** (`peerhub diag --plan`, 7 Dec 10:44 KST).
+**What M1 gates.** M1 is 09:00 KST on 8 December. It gates the execution of #605 (D9a) and of #620 and #629 (D10) only. B13 and B14 shipped in v0.31.0 and are no longer held.
 
-| Pool | LEFT | Note |
-|---|---|---|
-| X-7D | 41% | 0 reset credits |
-| G-5H | 93% | |
-| G-7D | 50% | Next reset 13 Dec 11:04 KST |
-| C-7D | 19% | Hold. Resets in about 1 day 11 hours. |
-| 3P-7D | 0% | Out |
+**Kickoff observations** (`peerhub diag --plan` and `diag quota --json`, 7 December).
 
-**Free RAM was 2.3 GB, below the 6 GB floor.** While below the floor, there are no local V runs. The writer's exact-head sandbox receipt plus exact-SHA CI stands in for V. A writer is admitted only when `diag --plan` load allows it.
+| Pool | LEFT | Reset (KST) |
+|---|---:|---|
+| X-7D | 41% | 10 Dec 17:47 |
+| G-5H | 93% | 7 Dec 12:13 |
+| G-7D | 50% | 13 Dec 11:13 |
+| C-7D | 19%, hold | 8 Dec 22:00 |
+| 3P-7D | 0% | 10 Dec 09:23 |
 
-### Work breakdown and dependency pass
+Free RAM read 0.9 GB at 10:49, 2.3 GB at 10:44 and 4.4 GB around 11:30, against a 6 GB floor. Another workspace's job holds the memory.
 
-All units are in service hours. Hour 0 is kickoff, assumed to be 13:00 KST on Monday 7 December, with 8-hour working days. **M1** is the end of the owner hold at 09:00 KST on 8 December, which is hour 4. Durations follow the Phase C basis:
+### Memory-hold degraded mode
 
-- 0.75 h per X writer cycle and 0.5 h per review.
-- 0.25 h for CI and 0.25 h for the lead merge (L).
-- 0.25–0.5 h for focused V.
+A new local process may start only if projected free RAM after its peak stays at or above 6 GB. These bands assume a peak of 1.5 GB per peer process. The figure is unmeasured; read it from `diag --plan` load on the first start and recompute the bands.
 
-ES/EF use the latest predecessor. LS/LF come from a backward pass from 5.5 h. TF = LS − ES.
+| Band | Free RAM | Admitted | V |
+|---|---|---|---|
+| A | ≥ 10.5 GB | Up to three peer processes (cx or ag). This is where the three-writer cap comes from. | Focused local V, one at a time |
+| B | 7.5–10.5 GB | One peer process at a time, in the order of the serialized row below | Exact-SHA CI only |
+| C | < 7.5 GB | No peer starts. Lead-only units continue: D0, D8 and preparing review packets. | Exact-SHA CI on PRs already open |
 
-| WU | Scope | Seat | o / m / p | Predecessors | Successors | ES | EF | LS | LF | TF |
-|---|---|---|---|---|---|---:|---:|---:|---:|---:|
-| D0 | Close 24 unconditional close-candidates | lead | 0.5 / 1 / 2 | — | finish | 0 | 1 | 4.5 | 5.5 | 4.5 |
-| D1 | #716 and #695: W 2 × 0.75, V 0.5, R 0.5, CI + L 0.5 | X1, review on G | 2 / 3 / 6 | — | D4 | 0 | 3 | 0 | 3 | **0** |
-| D2 | #694 | X3 | 1 / 1.5 / 3 | — | finish | 0 | 1.5 | 4 | 5.5 | 4 |
-| D3 | #714 plus a grant qualification ask | X2 | 2 / 3.5 / 8 | — | D0b | 0 | 3.5 | 1.75 | 5.25 | 1.75 |
-| D4 | #689 | X1 | 1.5 / 2.5 / 5 | D1 | finish | 3 | 5.5 | 3 | 5.5 | **0** |
-| D5 | #705 evaluation | X3, read-only | 0.75 / 1 / 2 | — | D8 | 0 | 1 | 3.5 | 4.5 | 3.5 |
-| D6a | #681 design | X3, read-only | 0.75 / 1 / 2 | — | D8 | 0 | 1 | 3.5 | 4.5 | 3.5 |
-| D7 | WE-#42 hook | X3 | 1 / 1.5 / 3 | — | finish | 0 | 1.5 | 4 | 5.5 | 4 |
-| D8 | Record the D5 and D6a decisions in 03-design.md | lead | 0.75 / 1 / 2 | D5, D6a | finish | 1 | 2 | 4.5 | 5.5 | 3.5 |
-| D0b | Close #620, #629 and #676 | lead | 0.25 | M1, D3 | finish | 4 | 4.25 | 5.25 | 5.5 | 1.25 |
-| D9 (conditional) | #686 ag G-grant controls and #605 measurement, at most 5 G starts per rolling 5 h | G | 3 / 5 / 8 | M1, owner approval | #676 ag remainder | 4 | 9 | — | — | — |
+- **Changing bands.** Move up a band after two `diag --plan` samples at least 10 minutes apart, taken at lead action boundaries with no polling loop. Move down immediately.
+- **Wait estimate.** No end time is known for the other workspace's job; RAM rose from 0.9 to 4.4 GB within about an hour. At the next pact contact (row 107), ask its lead for the expected end. If the band is still C after one working hour, report to the owner with the serialized forecast.
 
-**Critical path: D1 → D4, 5.5 h likely.** D3 → D0b is near-critical with 1.25 h of float. The owner hold makes it critical only if D3 runs past 5.25 h. The shared-file table in the design has no overlap, so only the dependency and the seats serialize work. An approved D9 is off the funded path, but it moves the Phase D close to hour 9 (14:00 KST on 8 December).
+### Dependency pass
 
-### Resource witness and lanes
+Times are service hours from hour 0, the kickoff after #719 merges (assumed 13:00 KST on Monday 7 December). Working days run 8 hours, so M1 falls at hour 4.
 
-Start hours, likely case. Writers release their seat during V, R and CI.
+Every edge is a code or file dependency:
+
+- **D1 → D10:** `tools/release_ci.py` and `docs/requirements.md`.
+- **D4 → D10:** D10's ref deletion changes the ordered remote effects pinned at `test_release_flow_characterization.py:331`.
+- **D5 → D8:** the decision record needs the verdict.
+
+D1 → D4 is **not** an edge: `release_flow.py` never calls `find_candidate_run`.
+
+The dependency columns (ES, EF, TF) come from a backward pass from 7.75 h. The leveled columns are the Band A resource witness.
+
+| WU | Scope | Seat | o / m / p | Predecessors | ES | EF | TF | Leveled ES–EF | Leveled TF |
+|---|---|---|---|---|---:|---:|---:|---|---:|
+| D0 | Close 22 close-candidates | lead | 0.5 / 1 / 2 | — | 0 | 1 | 6.75 | 0–1 | 6.75 |
+| D1 | #716, #695. W 1.5, V 0.5, R 0.5, CI + L 0.5 | X1, G review | 2 / 3 / 6 | — | 0 | 3 | 1.75 | 0–3 | 0.75 (X1 is shared with D4) |
+| D2 | #694 | X3 | 1 / 1.5 / 3 | — | 0 | 1.5 | 6.25 | 2.25–4.5 | 3.25 |
+| D3 | #714 plus the grant qualification ask | X2 | 2 / 3.5 / 8 | — | 0 | 3.5 | 4.25 | 0–4.25 | 3.5 |
+| D4 | #689 | X1 | 1.5 / 2.5 / 5 | — | 0 | 2.5 | 2.25 | 1.5–4.0 | 0.75 |
+| D5 | #705 evaluation, read-only | X3 | 0.75 / 1 / 2 | — | 0 | 1 | 5.75 | 0–0.75 | 5.75 |
+| D7 | WE-#42 | X3 | 1.5 / 2.25 / 4.5 | — | 0 | 2.25 | 5.5 | 0.75–3.25 | 4.5 |
+| D8 | Record the D5 decision | lead | 0.75 / 1 / 2 | D5 | 1 | 2 | 5.75 | 1.0–2.0 | 5.75 |
+| D9a | #605. G 3 × 0.5, then X W 1.5, V 0.25, CI + L 0.5 | G, then X2 | 2.5 / 3.75 / 7 | M1 | 4 | 7.75 | **0** | 4.0–7.75 | **0** |
+| D10 | #620 items 1 and 5, #629 item 3. W 1.5, V 0.5, R 0.5, CI + L 0.5 | X1, G review | 2 / 3 / 6 | M1, D1, D4 | 4 | 7 | 0.75 | 4.0–7.0 | 0.75 |
+| D9b (gated) | #686. G 2 × 0.5, X 0.75, CI + L 0.5 | G, X2 | 1.5 / 2.5 / 5 | owner approval | 0 | 2.5 | 5.25 | 0–3.5 | 4.25 |
+
+**Critical path: M1 → D9a, 7.75 h likely.** The near-critical chain is D4 → D10 under leveling: 0.75 h of float, because D4 waits for X1 until hour 1.5. The read-only D5 starts at hour 0, and D8 follows its verdict.
 
 ```text
-X1    0 D1 W → 3.0 D4 W                       (D1 V 1.5, R 2.0, CI 2.5, L 2.75; D4 V 4.5, CI 5.0, L 5.25)
-X2    0 D3 W → 2.5 D3 qualification ask       (V 2.0, CI 3.5, L 3.75)
-X3    0 D2 W → 0.75 D7 W → 1.5 D5 → 2.25 D6a  (D2 V 0.75, L 1.25; D7 V 2.5, L 3.0)
-G     2.0 D1 review (ag.neon); D9 from 4.0 if approved
-C     none booked; cc only as a blocker fallback
-V     0.75 D2 → 1.5 D1 → 2.0 D3 → 2.5 D7 → 4.5 D4   (writer receipt + CI while RAM < 6 GB)
-Lead  0 D0 → merges as above → 4.0 D0b → 4.25 D8 (CI 4.75, L 5.0) → 5.25 D4 L
+X1    0 D1 W → 1.5 D4 W → 4.0 D10 W                 (D1: V 1.5, R 2.0, L 2.75 · D4: V 3.0, L 3.75 · D10: V 5.5, R 6.0, L 6.75)
+X2    0 D3 W → 2.5 D3 qualification → 5.5 D9a W     (D3: V 2.0, L 4.0 · D9a: V 7.0, L 7.5)
+X3    0 D5 → 0.75 D7 W → 2.25 D2 W                  (D7: V 2.5, L 3.0 · D2: V 3.5, L 4.25)
+G     0 D9b probes (if approved) → 2.0 D1 review → 4.0 D9a probes → 6.0 D10 review   (≤ 5 starts per rolling 5 h)
+Lead  0 D0 → 1.0 D8 → V and L slots above
 ```
-
-With resources the finish is still 5.5 h. The average concurrency is 16.25 h of work over 5.5 h, which is 2.95.
-
-### Batch gates
-
-| Batch | Units | Entry | Exit |
-|---|---|---|---|
-| D-1 | D0, D1, D2, D3, D5, D6a, D7 | This revision is merged. X is admissible, and load allows three X writers. G is admissible for the D1 review. | D1 is reviewed and merged. D2 and D7 are merged. The D3 qualification receipt exists. Both verdicts are filed. |
-| D-2 | D4, D8, D0b | D1 is merged. M1 has passed for D0b. | All funded units are merged, and the issues are closed or parked. NOW.md is updated at session close. |
-| D-3 (conditional) | D9 | The owner approves it, M1 has passed, and G-5H and G-7D are admissible. | Evidence files under `docs/adapters/evidence/tool-probe/`. #605 is updated, and #676 is re-evaluated. |
 
 ### Schedule estimate
 
 | Measure | Optimistic | Likely | Pessimistic | PERT |
 |---|---:|---:|---:|---:|
-| Critical path D1 → D4 (h) | 3.5 | 5.5 | 11 | 6.08 (σ 0.89; P85 7.0) |
-| Phase D finish (h) | 4.25 (M1 binds D0b) | 5.5 | 11 | 6.1 |
-| Calendar finish, KST | Tue 8 Dec 09:15 | Tue 8 Dec 10:30 | Tue 8 Dec 16:00 | P85 Tue 8 Dec 12:00 |
-| Funded work (service h / lane-days) | 10.5 / 1.3 | 16.25 / 2.0 | 33.5 / 4.2 | 18.2 / 2.27 |
+| Critical path (h) | 6.5 (M1 + D9a) | 7.75 | 12 (D1 → D10 at p) | 8.08 (σ 0.75; P85 8.9) |
+| Calendar finish, Band A (KST) | Tue 8 Dec 11:30 | Tue 8 Dec 12:45 | Tue 8 Dec 17:00 | P85 Tue 8 Dec 13:55 |
+| Serialized, Band B (h; finish KST) | — | 14.5 h; Wed 9 Dec 11:30 | — | — |
+| Funded work (service h / lane-days) | 14.5 / 1.8 | 22.5 / 2.8 | 45.5 / 5.7 | 25.0 / 3.1 |
 
-Phase D spans two calendar days, Monday and Tuesday. Hold the 5.5 h difference between the pessimistic and likely critical paths as the project buffer. A kickoff delayed by the RAM floor shifts every row by the wait.
+- **Band B arithmetic.** The serialized row adds up the peer-occupied hours (14.0, writes plus probes plus reviews) and adds the last CI and merge. Held units fill the slots after M1.
+- **Band C.** Time spent in Band C adds one-for-one.
+- **Approved D9b.** It adds 2.5 h, off the path in Band A and on it in Band B.
+- **Project buffer.** Hold 4.25 h, the pessimistic minus the likely critical path.
 
 ### Cost estimate
 
-| Pool | Starts | Token budget (Phase C cohort rates) | Debit assumption | Fit |
-|---|---:|---|---|---|
-| X | 11: 8 fresh, 3 resumed | 8 × 3M + 3 × 1.34M = 28.0M input, mostly cached; 88k output | 0.9–1.0 pp per ask (Phase C sensitivity, unmeasured): 9.9–11 pp, up to 13.2 pp with a 20% correction allowance | Pace cap (41 − 8) ÷ 11 = 3.0 pp per ask. At least 20 pp above the floor stays available for the other workspace's pact. |
-| G | 1 review; D9 adds 8 | 0.04M / 3.2k per review | ≤ 2 pp per start (Phase C conservative example) | The review fits G-5H at 93%. D9 spans two 5 h windows. |
-| C | 0 | — | — | Reserved. C-7D is at 19% and on hold. |
-| Local V | 4–5 focused runs | No pool | — | Runs only when free RAM is at least 6 GB. |
+**Phase C actual X debit.** X-7D fell from 47% to 41% between 20:00 on 6 December and 10:44 on 7 December, while the store recorded 97 cx asks in 48 streams. That is at most 0.062 pp per ask; any other use of the account only lowers it. Plan at 0.25 pp per ask, four times the observed mean, until classes are calibrated.
 
-The D5 and D6a read-only asks are budgeted at the writer rate, so the X row is an upper bound. Recalibrate the debit from the first two X asks, as Phase C did. No lead-token measurement was made; round 21 dropped it.
+| Pool | Starts by unit | Tokens (Phase C cohort rates) | Debit | Fit |
+|---|---|---|---|---|
+| X | D1 2, D2 1, D3 3, D4 2, D5 1, D7 2, D9a 2, D10 2 = **15**; D9b +1; row 108 roadmap review: cx.astra +1 per round | 9 fresh × 3M + 6 resumed × 1.34M = 35.0M input, 120k output; review 0.51M / 4.1k | 16 × 0.25 = 4.0 pp, or 4.8 pp with a 20% correction allowance | Headroom above the 8 pp floor is 33 pp. At least 28 pp stay for the other workspace's pact. |
+| G | D9a 3, D1 review 1, D10 review 1 = **5**; D9b +2 | Probes 2.44M / 12.2k each; reviews 0.04M / 3.2k | G-5H ≤ 2 pp per start (Phase C conservative). G-7D is unmeasured; book 1 pp per start, so 5–7 pp of 50%. | At most 5 starts per rolling 5 h |
+| C | 0 planned. Contingent: 1 reviewer fallback, and 1 cc.fable roadmap round (row 108) | Review 0.51M / 4.1k | — | Only after the 8 Dec 22:00 reset |
+| Local V | 8 focused runs in Band A | No pool | — | Band A only |
 
 ### Plan score
 
-No plan-scoring rubric existed in this set, so this one is new. Each criterion scores 0–5 against a fixed threshold.
+This set had no plan-scoring rubric. Each of the six criteria scores 0–5 against a fixed threshold, minus 1 for each listed gap. Parallelism was dropped as a criterion in round 21 and is not scored.
 
 | Criterion | 5 means | Phase D | Score |
 |---|---|---|---:|
-| Critical-path length | PERT P85 ≤ 1 working day (4 if ≤ 2, 3 if ≤ 3) | P85 is 7.0 h | 5 |
-| Parallelism | Average concurrency ≥ 3 (4 if ≥ 2.5) | 2.95 | 4 |
-| Risk coverage | Every build has a failing-first named test, every hold and release path is honored, and every exclusion has evidence or a trigger. Subtract 1 per gap. | Gap: the five Phase B shipped-pin closures (#567, #568, #573, #576, #559) cite registry lines and were not rerun in this pass. | 4 |
-| Review load | At most one independent review per release, safety or data-loss package, and none elsewhere | 1 review in total | 5 |
-| Quota fit | Booked debit ≤ 50% of headroom on measured debits (4 if the debit is assumed) | About 13 of 33 pp, but the debit is assumed | 4 |
-| **Total** | | | **22 / 25 (88)** |
+| Critical-path length | PERT P85 ≤ 1 working day (4 if ≤ 2 days) | 8.9 h | 4 |
+| Risk coverage | Every build has a failing-first test, and every release path has its review | Gaps: the writer RAM peak is assumed; the D7 envsync order is procedural and untested | 3 |
+| Review load | At most one independent review per release, safety or data-loss package | D1 and D10, one each | 5 |
+| Quota fit | Booked ≤ 50% of headroom on measured debits | X is measured (≤ 15% of headroom booked). G is unmeasured. | 4 |
+| Kickoff feasibility | All gates met at kickoff | Unmet: RAM is in Band C; #719 is in the row 108 review loop | 3 |
+| Owner gates | No open gate touches planned work | Open: the #686 live cost (D9b) | 4 |
+| **Total** | | | **23 / 30 (77)** |

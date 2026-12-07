@@ -4,7 +4,7 @@ The owner funded 18 packages for 17.25–31 engineering lane-days. The [executio
 
 ## Critical path
 
-Use the [forward/backward pass and resource-constrained schedule](05-execution-plan.md#schedule-and-resource-proof) for predecessors, float, merge order and completion forecast. B13 and B14 remain held until 8 December.
+Use the [forward/backward pass and resource-constrained schedule](05-execution-plan.md#schedule-and-resource-proof) for predecessors, float, merge order and completion forecast. B13 and B14 shipped in v0.31.0. The 8 December hold now gates execution of #605, #620 and #629 only ([Phase D](05-execution-plan.md#phase-d-execution-plan)).
 
 ## Owner decisions
 
@@ -25,21 +25,41 @@ Use the [forward/backward pass and resource-constrained schedule](05-execution-p
 
 ## Decision log · round 22
 
-The Phase D revision, 7 December 2026, at `93cc9113` (v0.31.0). It covers the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
+This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109. It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
 
-- **Funding.** D0–D7 are funded for 16.25 likely service hours (2.0 lane-days; PERT 2.27). The critical path is D1 → D4, 5.5 h. The likely finish is 10:30 KST on 8 December.
-- **Exclusions.** Rules E1–E6 apply.
-  - 27 items are close-candidates: 19 in PeerHub and 8 in workspace-env.
-  - 11 are parked, each with one trigger in the [parked register](appendix-conditional.md).
-  - #681's build scores 0.86, below the 2.0 funding line. Only the D6a design is funded.
-- **Holds.** The owner's 8 December holds stand. #620 and #629 close only after M1. #605 moves only through D9.
+- **Funding.** D0–D5, D7, D8, D9a and D10 are funded: 22.5 likely service hours, 2.8 lane-days (PERT 3.1).
+  - Critical path: M1 → D9a, 7.75 h.
+  - Likely finish: Tue 8 Dec 12:45 KST in RAM band A; Wed 9 Dec 11:30 serialized.
+- **Dispositions.** 11 included, 3 owner-gated, 22 close-candidates and 10 parked.
+  - Holds are schedule constraints only (row 109): #605 is D9a, and #620 items 1 and 5 plus #629 item 3 are D10. All of these execute from M1.
+  - #620 item 4 is excluded by its score (2.7), not by the hold.
 
-**Open owner decisions.** The recommended option is listed first. Without a reply, the lead takes the default.
+**Owner decisions.** The recommended option comes first. The lead applies the default without a reply, except where a fired trigger needs the owner's answer.
 
 | Question | Default (recommended) | Alternative |
 |---|---|---|
-| Close the 27 close-candidates with evidence comments? | Yes. D0 now, D0b after M1 and D3. | Keep them open until a second review of the evidence. |
-| Spend live G quota on #686 and #605 (D9)? This answers the round 21 question for the G grants only. | Authorize D9 from M1. At most 5 G starts per rolling 5 h, and the 3P cells stay unattempted. | Keep both parked until the owner names the binding and grant. |
-| #681 follow-up queue | D6a design only; park the build as B33. | Fund the build now, 2–6 lane-days. |
-| B16 remediation: one 1,023 s overrun in 18 eligible runs met its trigger once | Do not fund. Re-arm the trigger as two eligible overruns in one 20-run sample. | Fund remediation, 0.5–1 lane-day. |
-| #591 authenticated G3 evidence | Keep the round 21 default and park it as B32. | Fund signed capture now. |
+| Close the 22 close-candidates with evidence comments? | Yes, as D0 | Hold them for a second evidence review. |
+| Live G cost for #686 (D9b): 2 starts, finishing the #691 ag cells (round 21 question, G grants only) | Authorize. It scores 13.4 under row 102. | Keep #686 open until the owner names the binding and grant. |
+| #681 follow-up queue build, 2–6 lane-days, score 0.86 | Park it as B33. The design text stays in 03-design. | Fund the build now. |
+| The B16 remediation trigger fired (#571: 1,023 s, and PR runs at 1,253, 1,189 and 966 s) | **Owner answer required.** The recommendation is to re-arm the trigger at two eligible overruns in one 20-run sample, since remediation scores 2.4. The register keeps the original trigger until then. | Fund remediation, 0.5–1 lane-day. |
+| #591 authenticated G3 evidence | Keep the round 21 default and park it as B32. | Fund a signed capture now. |
+| WE-#31 envsync entries for the second workspace | Offer them to that workspace's lead at the next pact contact (row 107). | Add them in this workspace now. |
+
+**r2 changes** (round 1 required fixes):
+
+| Fix | Change |
+|---|---|
+| 1 Held issues | #605 is now D9a and #620/#629 are D10, each with requirement rows, scores, analysis and design. M1 gates execution only. Line 7 no longer holds B13/B14. |
+| 2 D1 → D4 | Dropped, since `release_flow.py` never calls `find_candidate_run`. The real edges are D1 → D10 (shared files) and D4 → D10 (release tape). The path and PERT were recomputed. |
+| 3 Resource path | Leveled ES/EF/TF columns added. D5 starts at hour 0, D8 follows its verdict, D7 runs before D2, and the three-writer cap is derived from RAM. |
+| 4 Memory hold | Bands A/B/C, a recovery rule, a wait-estimate rule and a serialized forecast added. |
+| 5 Evidence | Registry citations by row ID. #585 is moot (PR #581 closed unmerged). WE-#31 is parked. WE-#24 is E1/E2/E3. #571 is partial. #562 cites all three findings. Node IDs are tied to the `dda02e70` release CI. |
+| 6 #676 / #686 | #676 stays open as the umbrella. #686 is owner-gated D9b, scored under row 102. A new G disposition was added. |
+| 7 Scoring | All 46 items have a score or a reason. V and R have anchors, and C = min(Ce, Cf). E has a floor. The funding line is now 3.0. |
+| 8 D7 scope | Stale skip, the 150K/180K fallbacks, the handoff path and the envsync order added. |
+| 9 Reservations | Test files, `docs/requirements.md`, `changelog.d`, D9a/D9b/D10 files and the C fallback budget added. |
+| 10 Cost | Starts itemized by unit, the observed Phase C debit, reset times, row 108 rounds and G-7D debit added. |
+| 11 Plan score | Parallelism dropped. Kickoff and owner-gate criteria added, with −1 per gap. The score is now 77. |
+| 12 NOW.md | A reconciliation table was added to the intake, and five deferred entries were added to the register. |
+| 13 B16 | The original trigger was restored, and the decision was moved to the owner. |
+| Exclusions | The D6a ask and the parallelism criterion were dropped. The WE-#24 re-measurement is E3. #620 item 4 is excluded by score. |

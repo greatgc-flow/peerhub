@@ -537,85 +537,155 @@ Characterize injected config, environment, default markers and real store isolat
 
 ## Phase D packages
 
-The included rows of the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026) are grouped into packages. The base is `93cc9113` (v0.31.0). Proposed test names describe future work. Every PeerHub package adds its own `changelog.d/<id>.md` fragment. CI-only packages merge on green exact-SHA CI. D1 also needs one independent review from a different family than its writer.
+The included and owner-gated rows of the [Phase D intake](01-requirements.md#phase-d-intake--7-december-2026) are grouped into packages. The base is `93cc9113` (v0.31.0). Proposed test names describe future work.
 
-**Shared-file reservations.** No two packages write the same file. The lead is the only writer of the roadmap set.
+- Each PeerHub package adds its own `changelog.d/<id>.md` fragment.
+- CI-only packages merge on green exact-SHA CI.
+- D1 and D10 (release tooling) each get one independent review from a family other than the writer's: ag.neon when G is admissible. When G is not admissible, the review waits for G-5H to refill. One contingent cc.deepthink start is budgeted after the C-7D reset at 22:00 KST on 8 December.
+- Held packages (D9a, D10) start no work before M1 (09:00 KST, 8 December).
 
-| File | Owner |
+**Shared-file reservations.** One writer per file. A file shared across packages is passed on in the order given.
+
+| File | Owner, in order |
 |---|---|
-| `tools/release_ci.py`, `tools/live_gate.py` | D1 |
-| `peerhub/extensions/ask.py` (cc-rules preflight) | D2 |
+| `tools/release_ci.py`, `docs/requirements.md` | D1, then D10 |
+| `tools/live_gate.py`, `tests/tools/test_live_gate.py` (new), `tests/communication/package/test_release_ci.py` | D1 |
+| `peerhub/extensions/ask.py` (cc-rules preflight), `tests/communication/adapters/test_cc_rules.py` | D2 |
 | `tests/conftest.py`, `tests/communication/package/test_cx_scratch.py`, `tests/communication/package/test_compact_ask.py` | D3 |
-| `tests/communication/adapters/test_native_delivery_characterization.py`, `tests/communication/package/test_release_flow_characterization.py`, `tests/communication/bridge/test_orphan_settlement_characterization.py` | D4 |
-| workspace-env `workspace/.claude/settings.json` and `workspace/.claude/hooks/` | D7, with envsync propagating the synced copy |
+| `tests/communication/adapters/test_native_delivery_characterization.py`, `tests/communication/bridge/test_orphan_settlement_characterization.py` | D4 |
+| `tests/communication/package/test_release_flow_characterization.py` | D4, then D10 |
+| `tools/release_flow.py`, `tests/communication/package/test_release_flow.py` | D10 |
+| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new) | D9a |
+| `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b |
+| workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
+| `changelog.d/<package>.md` | Each package owns its own fragment. |
 | `docs/design/roadmap-2026-12/*.md` | lead (D8) |
 
 ### D0 tracker hygiene
 
-**Lane** · lead · no peer start. Close each close-candidate with a comment that names its evidence from the intake table. Close #620 and #629 after the 8 December hold (D0b), and #676 after D3 merges. **Acceptance** · each closed issue links its evidence row. Every parked item points to its register entry.
+**Lane** · lead · no peer start. Close the 22 close-candidates, each with a comment naming its evidence row. Parked items get a pointer to their register entry. #620, #629 and #676 close only when their packages deliver. **Acceptance** · every closed issue links its evidence.
 
 ### D1 release fixes
 
-**Lane** · P1 · S · cx.effort writer · one independent review (release tooling). Reviewer: ag.neon when G is admissible, otherwise cc.deepthink.
+**Lane** · P1 · S · cx.effort writer · one independent review.
 
-**Decision.** `find_candidate_run` takes `root: Path | None = None`, defaults to `Path.cwd()` and forwards it to `find_reusable_candidate`. `main()` passes the root it used to resolve the topology. `tools/live_gate.py:49` compares against `ALIASES.get(peer)`, so an alias selects its rows.
+**Decision.** `find_candidate_run` takes `root: Path | None = None`, which defaults to `Path.cwd()`, and forwards it to `find_reusable_candidate`. `main()` passes the root it resolved the topology from. `tools/live_gate.py:49` compares against `ALIASES.get(peer)`. D1 adds both tests to R-release-live-observation and to the release provenance row in `docs/requirements.md`.
 
 | Proposed test | Given | When | Then |
 |---|---|---|---|
-| `tests/communication/package/test_release_ci.py::test_find_candidate_run_uses_candidate_root` | the candidate root has the topology, and the cwd is another directory without it | `find_candidate_run(root=candidate)` | the topology is checked against the candidate, and the run is returned |
-| `tests/tools/test_live_gate.py::test_alias_peer_matches_subject_ref` (new file) | a row whose `subject_ref` is canonical, and the peer given as its alias | select the rows | the row is selected |
-| `tests/tools/test_live_gate.py::test_canonical_peer_still_matches` | the same row, and the canonical peer | select the rows | the row is selected |
+| `tests/communication/package/test_release_ci.py::test_find_candidate_run_uses_candidate_root` | The candidate root has the topology; the cwd is another directory | `find_candidate_run(root=candidate)` | The topology is checked against the candidate, and the run is returned |
+| `tests/tools/test_live_gate.py::test_alias_peer_matches_subject_ref` | A canonical `subject_ref` row, and the peer given as its alias | Select rows | The row is selected |
+| `tests/tools/test_live_gate.py::test_canonical_peer_still_matches` | The same row, and the canonical peer | Select rows | The row is selected |
 
 ### D2 cc rules lstat
 
-**Lane** · P2 · XS · cx.effort · CI only. **Decision.** `ask.py:316` uses `lstat()`, so an existing or dangling symlink is present. **Test** · `tests/communication/adapters/test_cc_rules.py::test_dangling_symlink_counts_as_present`. It skips when the host cannot create a symlink and runs on Linux CI.
+**Lane** · P2 · XS · cx.effort · CI only. **Decision.** `ask.py:316` uses `lstat()`. **Test** · `tests/communication/adapters/test_cc_rules.py::test_dangling_symlink_counts_as_present`. It skips when the host cannot create a symlink and runs on Linux CI.
 
 ### D3 cx scratch qualification
 
-**Lane** · P1 · S · cx.effort writer plus one cx.effort writable-grant qualification ask · CI only.
+**Lane** · P1 · S · cx.effort writer plus one writable-grant qualification ask · CI only.
 
-**Decision.** When `PEERHUB_TEST_SCRATCH` is set, `pytest_configure` points the basetemp at the scratch child before any `getbasetemp()`. Batch temp directories in `test_compact_ask.py` use `tmp_path`. The rejected alternative is adapter provisioning, which stays parked as B03b.
+**Decision.** With `PEERHUB_TEST_SCRATCH` set, `pytest_configure` points the basetemp at the scratch child before any `getbasetemp()`, and the batch temp directories in `test_compact_ask.py` use `tmp_path`. Adapter provisioning stays parked as B03b.
 
-**Tests.**
-
-- `tests/communication/package/test_cx_scratch.py::test_basetemp_is_under_scratch_child` (new).
-- The scratch set and `::test_fixture_uses_scratch_child` must return rc 0 on the real cx grant, with the external parent passed through `--add-dir`.
-
-A failed qualification evaluates the B03b trigger and does not loop.
+**Tests.** Add `tests/communication/package/test_cx_scratch.py::test_basetemp_is_under_scratch_child`. On the real cx grant, with the parent passed through `--add-dir`, the scratch set and `::test_fixture_uses_scratch_child` must return rc 0. A failed qualification evaluates the B03b trigger once and does not loop.
 
 ### D4 tape hardening
 
-**Lane** · P2 · S · cx.effort · CI only (tests only). It follows D1, so the release tape pins the fixed tree.
+**Lane** · P2 · S · cx.effort · CI only (tests only). There is no code dependency. The release tape records `release_flow` argv, while D1 changes only `release_ci` selection, which has no caller in `release_flow.py`. D10 later re-pins the tape for its new ref deletion.
 
-**Decision.** Fix #689 items 1–3: literal ordered argv per kind, the whole timeout event tuple, and full release argv using `return_bytes` and `fail_at_ordinal`. Recheck item 4 against the B07 flip in #699. Drop the duplicate only if `test_missing_job_baseline` still pins the same case.
+**Decision.** Fix #689 items 1–3: literal ordered argv per kind, the whole timeout tuple, and full release argv using `return_bytes` and `fail_at_ordinal`. Recheck item 4 against the B07 flip in #699.
 
-**Tests.** The existing node IDs stay. Add `test_native_delivery_characterization.py::test_timeout_event_tuple` and `test_release_flow_characterization.py::test_release_tape_full_argv`. Neither imports `SPECS`.
+**Tests.** Add `test_native_delivery_characterization.py::test_timeout_event_tuple` and `test_release_flow_characterization.py::test_release_tape_full_argv`. Neither may import `SPECS`.
 
 ### D5 plan-mode evaluation
 
-**Lane** · P2 · read-only cx.effort evaluation, at most 2 KB, then a lead decision under this heading (D8).
+**Lane** · P2 · read-only cx.effort ask, at most 2 KB. The lead records the decision under this heading (D8).
 
 **Questions.**
 
-- Which store writes an ask needs: delivery, claims and evidence.
-- Whether a scratch-store or store-free variant keeps the receipt, the replay and duplicate-start protection.
-- The read-only mode of each peer: cx `-s read-only`, agy plan mode and cc read-only tools.
-- Whether Claude Code plan mode can admit the command without widening its allowlist.
+- Which store writes an ask needs.
+- Whether a scratch or store-free variant keeps the receipt, the replay and duplicate-start protection.
+- The read-only mode of each peer.
+- Whether plan mode admits the command without widening its allowlist.
 
-**Acceptance.** The decision is either a build estimate with named tests or a close reason. If built, the first test is `tests/communication/package/test_plan_mode_ask.py::test_store_free_ask_writes_no_store_rows`.
+**Acceptance.** Either a build estimate with `tests/communication/package/test_plan_mode_ask.py::test_store_free_ask_writes_no_store_rows`, or a close reason.
 
-### D6a follow-up queue design
+### D7 handoff hook (workspace-env)
 
-**Lane** · P3 · read-only cx.effort design, at most 2 KB, then a lead decision (D8). The build stays parked as B33.
+**Lane** · P2 · S · cx.effort · CI only.
 
-**Reduced scope.**
+**Decision.** A SessionStart hook with matcher `clear` reads `_inbox/tmp/lanes/handoff.md`.
+
+- When the file is at most 12 hours old and not yet consumed, the hook prints it, up to 2 KB, and records its hash as consumed. Claude Code's own cap is 10,000 characters.
+- When the file is older or already consumed, the hook prints nothing.
+- The hook's fallbacks in `context_budget.py:62-63` become 150000/180000, matching row 103.
+- The owner still types `/clear` and one resume word.
+
+**Envsync order.** The writer edits only the source copy, `workspace-env/workspace/.claude/`, on its own branch. The lead rebases that branch on the latest envsync commit before merge and runs no session-close between dispatch and merge. The next session start applies the merged copy.
+
+**Tests** (in `workspace/.claude/hooks/`):
+
+- `test_handoff_inject.py::test_clear_injects_fresh_handoff_once`
+- `::test_stale_handoff_is_skipped`
+- `::test_missing_handoff_prints_nothing`
+- `::test_oversized_handoff_is_truncated_with_marker`
+- `test_context_budget.py::test_fallbacks_match_150k_180k`
+
+### D9a ag loaded paths (#605, from M1)
+
+**Lane** · P2 · S · three ag.standard G probe starts on the probe layout, then a cx.effort writer · CI only.
+
+**Analysis.** The methods and the proof rule are in the [scoring section](02-analysis.md#phase-d-scoring).
+
+**Evidence.** Record `docs/adapters/evidence/instructions/ag-1.5.25.json` with the method, the tokens seen and redacted paths (home becomes `~`, the workspace becomes `<ws>`).
+
+**Decision for each outcome.**
+
+| Outcome | `diag_instructions.py` change |
+|---|---|
+| Loaded paths are seen in the log or stream | `AG_METHOD` becomes the field's name, with confidence `exact` |
+| Sentinel echo only | The ag row lists the observed files with method `sentinel echo`, confidence `unverified` and agy version 1.5.25 |
+| Unobservable | No change. The lead files an upstream feature request for a headless loaded-path field. |
+
+**Test.** `tests/communication/diag/test_diag_instructions.py::test_ag_method_follows_evidence_for_installed_version`:
+
+- Evidence for 1.5.25 with 1.5.25 installed: the method comes from the evidence.
+- 1.5.26 installed: the row falls back to `documented discovery` and `unverified`.
+
+### D9b ag tool cells (#686, owner gate)
+
+**Lane** · P2 · XS · two G starts, one per ag grant · CI only.
+
+**Decision.** Rerun the `scratch` cell, which has no observation, and the `gh_executable` cell with `GH_CONFIG_DIR` set to an empty directory inside the workspace. Validate with `tools/tool_probe_evidence.py`, and update `ag-plan.json` and `ag-writable.json`. Then record the routing re-evaluation for B27, B30 and B03a under this heading.
+
+**Test.** The existing `tests/tools/test_tool_probe_evidence.py` validator nodes pass on the updated files. The 3P cells wait for 3P-7D.
+
+### D10 release follow-ups (#620 items 1 and 5, #629 item 3, from M1)
+
+**Lane** · P1 · S · cx.effort writer after D1 and D4 · one independent review.
+
+**Decision.**
+
+- **Item 1.** After the receipt is bound, `release_flow` deletes `refs/heads/rel/ci-<sha>` only when the ref's SHA equals the recorded head. A failed delete warns and never blocks publish.
+- **Item 5.** A test pins that `expected_before=None` accepts a dispatch run only for main-push callers.
+- **#629 item 3.** Add the route tests in `test_release_provenance_routes.py` (14 at `93cc9113`) to R-release-candidate-report-provenance, and remove the `verify_required_cases` path if it is dead.
+- **Tape.** Re-pin the release tape for the new delete call.
+
+| Proposed test | Then |
+|---|---|
+| `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
+| `::test_ref_kept_when_sha_differs` | No DELETE |
+| `tests/communication/package/test_release_ci.py::test_expected_before_none_is_main_push_only` | A dispatch run is accepted without a push record only on the main-push path |
+
+### #681 follow-up queue (owner gate)
+
+The design-only ask (D6a) was dropped in r2. This text is the design:
 
 - `ask --queue` stages a follow-up in the store and spends no quota.
-- The next PeerHub call on that stream delivers the staged messages as one turn, in order, after a clean terminal.
+- The next PeerHub call on that stream delivers the staged messages in order as one turn, after a clean terminal.
 - A tainted or uncertain turn delivers nothing, and the receipt says so.
 - Staged messages can be listed and cancelled.
-
-Out of scope: delivery with no PeerHub process.
+- Delivery with no PeerHub process is out of scope.
 
 **Proposed tests.**
 
@@ -623,14 +693,4 @@ Out of scope: delivery with no PeerHub process.
 - `::test_delivered_once_after_terminal`
 - `::test_not_delivered_after_uncertain`
 
-### D7 handoff hook (workspace-env)
-
-**Lane** · P2 · XS · cx.effort · CI only.
-
-**Decision.** A SessionStart hook with matcher `clear` prints the saved lead handoff once, up to 2 KB, and then marks it consumed. Claude Code's limit is 10,000 characters. The owner still types `/clear` and one resume word.
-
-**Tests** (beside `test_context_budget.py`):
-
-- `workspace/.claude/hooks/test_handoff_inject.py::test_clear_injects_handoff_once`
-- `::test_missing_handoff_prints_nothing`
-- `::test_oversized_handoff_is_truncated_with_marker`
+The build estimate is 2–6 lane-days. The owner decides whether to fund it or park it as B33.
