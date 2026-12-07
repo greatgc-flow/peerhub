@@ -45,14 +45,16 @@ import json
 import os
 import psutil
 import re
+import shutil
 import sys
 from datetime import datetime, timezone
 from functools import partial
 from types import SimpleNamespace
 
-psutil.virtual_memory = lambda: SimpleNamespace(available=16 * 2**30)
+psutil.virtual_memory = lambda: SimpleNamespace(available=16 * 2**30, total=32 * 2**30)
 psutil.cpu_percent = lambda *args, **kwargs: 12.0
 psutil.cpu_count = os.cpu_count = lambda *args, **kwargs: 8
+shutil.disk_usage = lambda path: SimpleNamespace(total=512 * 2**30, used=256 * 2**30, free=256 * 2**30)
 
 from peerhub.cli import monitor_view, view
 from peerhub.cli.app import build_parser, main
@@ -125,7 +127,7 @@ for topic in sorted(lesson['id'] for lesson in load_lessons()):
     outputs[name] = invoke(name, ['explain', topic])
 print(json.dumps(outputs))
 """
-# The older-checkout script is self-contained and its exact bytes identify fixture v2.
+# The older-checkout script is self-contained and its exact bytes identify fixture v3.
 # FIXTURE_DIGEST covers CAPTURE only. The same-checkout script runs verifier code, so the verifier commit binds it;
 # test_release_flow pins byte-for-byte output parity between the two scripts.
 CAPTURE = _CAPTURE_SETUP + _LEGACY_NORMALIZE + _CAPTURE_CLI + _LEGACY_HELP_PATHS + _CAPTURE_OUTPUT
@@ -138,7 +140,7 @@ _SAME_CHECKOUT_CAPTURE = (
     + _CAPTURE_OUTPUT
 )
 FIXTURE_DIGEST = hashlib.sha256(canonical_json({"variants": VARIANTS, "seed": SEED, "columns": COLUMNS,
-                                                 "clock": CLOCK, "capture": CAPTURE, "fixture_version": 2})).hexdigest()
+                                                 "clock": CLOCK, "capture": CAPTURE, "fixture_version": 3})).hexdigest()
 
 
 def capture_digest(outputs: dict[str, str]) -> str:

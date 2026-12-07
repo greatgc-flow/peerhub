@@ -866,7 +866,8 @@ def test_the_walk_stops_when_every_wanted_kind_was_found(tmp_path: Path, monkeyp
         return sum(not piece.startswith(b'{"pid"') for piece in parsed)  # the session file is parsed too
 
     assert one([tmp_path], text_on=False)["context_tokens"] == 1110
-    assert transcript_lines() == 1
+    assert transcript_lines() == 7 + 1  # session start reads forward once, then the tail stops at the last turn
+    assert parsed[-1] == parsed[-2] and b'"assistant"' in parsed[-1]
     parsed.clear()
     assert one([tmp_path], text_on=True)["title"] == "Early"
     assert transcript_lines() == 7  # no prompt line exists, so the walk reads every line
@@ -883,7 +884,8 @@ def test_the_session_fields(tmp_path: Path):
         "name": "docs-site-5a", "folder": "docs-site", "cwd": "D:/work/docs-site", "state": None,
         "state_since": NOW - 100, "started_at": STARTED, "version": "2.1.323", "active_at": NOW - 60,
         "model": "claude-fable-5-2", "context_tokens": 1110, "context_window": 1_000_000, "context_pct": 1110 * 100 / 1_000_000,
-        "context_at": iso("2026-11-15T00:08:28Z"), "title": None, "prompt_line": None, "said_line": "Done."}
+        "context_at": iso("2026-11-15T00:08:28Z"), "cache_read_tokens": 1000, "cache_write_tokens": 10,
+        "output_tokens": 5, "session_start_tokens": 1115, "title": None, "prompt_line": None, "said_line": "Done."}
 
 
 @pytest.mark.parametrize(("over", "key", "expected"), [

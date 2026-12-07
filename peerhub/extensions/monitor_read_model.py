@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, cast
 
-from peerhub import _version
+from peerhub import __version__
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions import monitor_activity, monitor_alerts, monitor_quota
@@ -520,7 +520,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                 "groups": output, "errors": errors, "alert_sources": alert_sources, "alerts": alerts,
                 "min_quota": monitor_quota.min_quota(pools) if pools is not None else None, "query_families": select_count,
                 **({"_efficiency": inspection} if efficiency else {}),
-                **({"_peerhub_version": _version.__version__,
+                **({"_peerhub_version": __version__,
                     "_human_observations": human_observations, "_human_peer_pools": mapped_pools,
                     "_human_quota_accounts": quota.accounts, **quota_age} if human else {})}
     finally:

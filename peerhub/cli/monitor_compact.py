@@ -390,7 +390,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     frame.leads, frame.leads_total = activity.leads, activity.leads_total
     frame.recent, frame.recent_short = activity.recent, activity.recent_short
     usable = payload.get("_usable_rows")
-    if isinstance(usable, list) and "usage" in selected_ids:
+    if "usage" in selected_ids:
         frame.tokens = monitor_token_lines(dict_items(usable), width, unicode)
     if (frame.recent or adaptive) and isinstance(usable, list) and usable:
         usable_rows = cast(list[dict[str, Any]], usable)

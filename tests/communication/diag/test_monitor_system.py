@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from peerhub import _version
 from peerhub.cli import app, monitor, store_select
 from peerhub.cli.monitor_view import render_grouped_frame
 from peerhub.core.migrations import get_migration_registry
@@ -18,20 +17,23 @@ from tests.communication.diag.test_monitor_section_order import _all_sections_pa
 
 
 @pytest.fixture
-def samples(monkeypatch):
+def samples(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     gb = 1024 ** 3
-    intervals = []
+    intervals: list[float | None] = []
 
-    def cpu_percent(*, interval):
+    def cpu_percent(*, interval: float | None) -> float:
         intervals.append(interval)
         return 33.0
 
-    monkeypatch.setattr(_version, "__version__", "0.31.0")
+    def disk_usage(_path: object) -> SimpleNamespace:
+        return SimpleNamespace(free=260 * gb, total=1900 * gb)
+
+    monkeypatch.setattr(monitor_system, "__version__", "0.31.0")
+    monkeypatch.setattr(monitor_read_model, "__version__", "0.31.0")
     monkeypatch.setattr(monitor_system.psutil, "cpu_percent", cpu_percent)
     monkeypatch.setattr(monitor_system.psutil, "virtual_memory",
                         lambda: SimpleNamespace(available=round(6.6 * gb), total=32 * gb))
-    monkeypatch.setattr(monitor_system.shutil, "disk_usage",
-                        lambda _: SimpleNamespace(free=260 * gb, total=1900 * gb))
+    monkeypatch.setattr(monitor_system.shutil, "disk_usage", disk_usage)
     return intervals
 
 

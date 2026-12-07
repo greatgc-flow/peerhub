@@ -7,7 +7,7 @@ from typing import Any
 
 import psutil
 
-from peerhub import _version
+from peerhub import __version__
 from peerhub.core.load_limits import CPU_SAMPLE_SECONDS
 
 _GB = 1024 ** 3
@@ -34,7 +34,7 @@ def system_group(db_path: str, *, cpu_interval: float | None = CPU_SAMPLE_SECOND
         pass
     return {
         "status": "OK",
-        "data": {"version": _version.__version__, "ram_free_gb": ram_free, "ram_total_gb": ram_total,
+        "data": {"version": __version__, "ram_free_gb": ram_free, "ram_total_gb": ram_total,
                  "cpu_busy_pct": cpu_busy, "disk_free_gb": disk_free, "disk_total_gb": disk_total},
         "coverage": {"read": "complete", "sample_size": None, "truncated": False, "reason": None},
     }

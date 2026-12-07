@@ -281,11 +281,11 @@ def _token_window(rows: list[dict[str, Any]], cache_read_pct: float | None) -> d
         totals[key] = sum(values) if values else None
     model_rows = [row for row in rows if row.get("model")]
     earliest = datetime.min.replace(tzinfo=timezone.utc)
-    latest = max(model_rows, key=lambda row: (row.get("measured_at") or earliest, row["model"]), default={})
+    latest = max(model_rows, key=lambda row: (row.get("measured_at") or earliest, row["model"]), default=None)
     cache_reads = [value for row in rows if (value := row.get("cache_read_tokens")) is not None]
     fresh = [row for row in rows if row.get("mode") == "fresh"]
     fresh_inputs = [value for row in fresh if (value := row.get("prompt_tokens")) is not None]
-    return {**totals, "model": latest.get("model"), "cache_read_pct": cache_read_pct,
+    return {**totals, "model": latest["model"] if latest is not None else None, "cache_read_pct": cache_read_pct,
             "cache_hits": sum(value > 0 for value in cache_reads) if cache_reads else None,
             "asks": len(rows), "uses": round(len(rows) / len(fresh)) if fresh else None,
             "fresh_in": median(fresh_inputs) if fresh_inputs else None}

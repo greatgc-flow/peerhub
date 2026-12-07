@@ -272,7 +272,10 @@ def test_cli_capture_real_help_and_offline_views():
     output = release_cli_capture.capture_checkout(release_flow.ROOT)
     assert "usage:" in output["help"]
     assert "usage:" in output["help monitor abandon"]
-    assert json.loads(output["monitor-json"])
+    assert json.loads(output["monitor-json"])["groups"]["system"]["data"] == {
+        "version": VERSION, "ram_free_gb": 16, "ram_total_gb": 32, "cpu_busy_pct": 12,
+        "disk_free_gb": 256, "disk_total_gb": 512,
+    }
     assert output["monitor-compact"] != output["monitor-expanded"]
     assert output == release_cli_capture.capture_checkout(release_flow.ROOT)
 
@@ -297,8 +300,8 @@ def test_cli_capture_matches_older_checkout_without_shared_tools(monkeypatch):
     monkeypatch.setattr(release_cli_capture.subprocess, "run", run_without_shared_tools)
     older = release_cli_capture.capture_checkout(checkout)
     assert release_receipt.canonical_json(current) == release_receipt.canonical_json(older)
-    # Fixture v2's digest identifies the historical embedded script byte for byte.
-    assert release_cli_capture.FIXTURE_DIGEST == "4ea18c7cf64373bf792a91a6bdada8b1dd55d5f775b61bfbaf142ddffaa0b30c"
+    # Fixture v3's digest pins the embedded script, including its monitor system samples.
+    assert release_cli_capture.FIXTURE_DIGEST == "641c23f3728009bcb0950a1408ff388d670fbd722b7c43c2fc49270f9958d1a7"
 
 
 def test_cli_capture_is_host_independent(monkeypatch, tmp_path):

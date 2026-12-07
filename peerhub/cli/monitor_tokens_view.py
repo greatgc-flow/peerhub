@@ -14,7 +14,7 @@ _COLUMNS = (Column("profile"), Column("model", elastic_floor=8), Column("in", ri
 
 
 def monitor_token_lines(rows: list[dict[str, Any]], width: int, unicode: bool) -> list[str]:
-    entries = []
+    entries: list[list[str]] = []
     for row in rows:
         facts = as_dict(row.get("tokens"))
         if not facts:

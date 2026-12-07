@@ -27,7 +27,7 @@ from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _r
 _INVENTORY_SHA256 = "74bd547df5361c52e18f8a5a6b9bab971ffe82bd732f69d24ab010d6c616fffd"
 _HELP_SHA256 = {
     "peerhub": "544c8865a2577fd968226c277b021db566b2c4f52e7bf002446e89b4c32e4b1e",
-    "monitor": "510c2c31a7c9da3b085c250927338270cfc7a16ea1b90b08939680d62243b377",
+    "monitor": "e626921b85e02000cac76749d55434e72ee8d3dbe12a9128e866a165a99c81be",
     "monitor-orphan-override": "f55650392bc066688ff5f657275987270b8c5aba5e9b0742ba22823233dab313",
     "review": "eb2e3e2a8654ee3441a3609a18ee8219a95de199f4b36c0013daddb44c630913",
     "review-summary": "61730d0a1942f03649dc697734804be82d753a78cdec1e33e71809d787fe1808",
