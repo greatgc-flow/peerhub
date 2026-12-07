@@ -62,7 +62,7 @@ def register_ask_parser(subparsers: Subparsers) -> None:
     ask_parser.add_argument("--model", help="Model to run; overrides the profile model")
     ask_parser.add_argument("--effort", help="Provider-specific reasoning effort override (default: use the selected profile's effort if set)")
     ask_parser.add_argument("-p", "--profile", help="Explicit Runtime Target profile; model/effort override its defaults")
-    ask_parser.add_argument("--web", action="store_true", help="Grant web tools to a read-only CLI peer (default: off)")
+    ask_parser.add_argument("--web", action="store_true", help="Grant web tools to a read-only CLI peer (default %(default)s)")
     ask_parser.add_argument("--writable", action="store_true", help="Let the peer write files in the workspace (default: read-only)")
     ask_parser.add_argument("--add-dir", action="append", default=[], metavar="DIR",
                             help="add an existing workspace directory (repeatable; cc/ag or cx with --writable)")

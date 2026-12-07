@@ -542,8 +542,9 @@ REGISTRY: dict[str, GuidanceEntry] = {
         meaning="The requested web grant was refused before launch.",
         why="Web tools are available only for read-only asks to CLI peers that support the grant.",
         recover=[{
-            "argv": ["peerhub", "ask", "--help"],
+            "argv": ["peerhub", "explain", "invalid_web_grant"],
             "purpose": "Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.",
+            "prereqs": "None.",
         }],
         avoid="Keep --web and --writable on separate asks.",
         docs="docs/permissions.md",

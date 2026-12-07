@@ -42,7 +42,7 @@ options:
                         profile's effort if set)
   -p, --profile PROFILE
                         Explicit Runtime Target profile; model/effort override its defaults
-  --web                 Grant web tools to a read-only CLI peer (default: off)
+  --web                 Grant web tools to a read-only CLI peer (default False)
   --writable            Let the peer write files in the workspace (default: read-only)
   --add-dir DIR         add an existing workspace directory (repeatable; cc/ag or cx with
                         --writable)

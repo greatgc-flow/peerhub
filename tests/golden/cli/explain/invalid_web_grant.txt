@@ -4,6 +4,7 @@ Why:           Web tools are available only for read-only asks to CLI peers that
 Exit Code:     2
 Avoid:         Keep --web and --writable on separate asks.
 Recovery Steps:
-  1. Command: peerhub ask --help
+  1. Command: peerhub explain invalid_web_grant
      Purpose: Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.
+     Prereqs: None.
 Documentation: docs/permissions.md
