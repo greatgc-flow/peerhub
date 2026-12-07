@@ -31,7 +31,7 @@ from peerhub.extensions.adapters.common import (
     run_version_probe,
 )
 from peerhub.extensions.adapters.profiles import enabled_launch_options
-from peerhub.extensions.adapters.registry import CC_SPEC, CX_SPEC
+from peerhub.extensions.adapters.registry import AG_SPEC, CC_SPEC, CX_SPEC
 from peerhub.extensions.instruction_evidence import normalized
 from peerhub.extensions.quota_probes.common import finish_probe, real_command, spawn_probe
 
@@ -514,21 +514,18 @@ def load_ag_evidence(version: str | None, evidence_dir: Path = _AG_EVIDENCE_DIR)
     confidence = data.get("confidence")
     if not isinstance(method, str) or confidence not in ("exact", "unknown", "unverified"):
         return None
-    global_match = data.get("global_line_match", "unobservable")
-    if not isinstance(global_match, bool) and global_match != "unobservable":
-        global_match = "unobservable"
+    global_match = data.get("global_line_match")
     return AgEvidence(
         version=version,
         method=method,
-        confidence=cast(Confidence, confidence),
-        global_line_match=global_match,
+        confidence=confidence,
+        global_line_match=global_match if isinstance(global_match, bool) else "unobservable",
     )
 
 
 def _ag_version(cwd: Path, env: Mapping[str, str]) -> str | None:
-    spec = SPECS["ag"]
     try:
-        command = resolve_binary(spec)
+        command = resolve_binary(AG_SPEC)
         if not command:
             return None
         cached = read_cached_cli_version(command, env)
@@ -538,7 +535,7 @@ def _ag_version(cwd: Path, env: Mapping[str, str]) -> str | None:
             return None
         probed = cached_cli_version(
             command, env,
-            lambda: run_version_probe(command, env=launch_environment(spec, env), cwd=str(cwd),
+            lambda: run_version_probe(command, env=launch_environment(AG_SPEC, env), cwd=str(cwd),
                                       timeout_s=5.0, max_bytes=4096),
             wait_s=1.0,
         )
