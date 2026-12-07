@@ -1,11 +1,13 @@
 """Pin scratch selection, isolation, cleanup and fresh process access."""
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -13,12 +15,160 @@ from uuid import uuid4
 
 import pytest
 
+from peerhub.extensions.adapters import cli_runtime, cx
 from peerhub.extensions.adapters.cli_runtime import PEER_ENV
 from peerhub.extensions.adapters.registry import CC_SPEC, CX_SPEC
 from tests import conftest as test_fixtures
 
 _CHECKOUT = Path(__file__).resolve().parents[3]
 _SCRATCH_ENV = "PEERHUB_TEST_SCRATCH"
+_SCRATCH_PARENT = "PEERHUB_TEST_SCRATCH_PARENT"
+
+
+@pytest.fixture
+def windows_scratch_launch(monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Mock, Mock, Mock]:
+    parent = _CHECKOUT.parent.resolve()
+    monkeypatch.setenv(_SCRATCH_PARENT, str(parent))
+    monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(cx, "_pin_entry", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(cx, "_directory_info", Mock(return_value=SimpleNamespace(
+        st_dev=1, st_ino=2, st_ctime_ns=3,
+    )))
+    monkeypatch.setattr(cx, "_checkout_roots", Mock(return_value={_CHECKOUT}))
+    mkdir = Mock()
+    monkeypatch.setattr(Path, "mkdir", lambda path: mkdir(path))
+    verify = Mock(return_value=True)
+    monkeypatch.setattr(cx._AskScratch, "verify", verify)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(cx, "_remove_scratch_entry", Mock())
+    monkeypatch.setattr(cx, "open_ask_job", Mock(return_value=Mock(active=Mock(return_value=False))))
+    monkeypatch.setattr(cli_runtime, "process_created", Mock(return_value=123.0))
+    monkeypatch.setattr(cli_runtime, "capture_process_identity", Mock(return_value="identity"))
+    process = Mock(return_value=Mock(pid=42, job_name="test-job", deadline=10.0))
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", process)
+    return parent, process, mkdir, verify
+
+
+def _launch(target: cli_runtime.CliRuntimeTarget, *, resume: bool = False) -> dict[str, object]:
+    if resume:
+        target.resume_session("session", vendor_session_id="vendor-session")
+    publish = Mock()
+    events = iter(target.deliver_supervised("session", SimpleNamespace(body="hello", stream_id="stream"), [], publish))
+    try:
+        assert next(events)[0] == "started"
+        data: dict[str, object] = publish.call_args.args[0]
+        return data
+    finally:
+        # Stop at the actual launch boundary, before a vendor reply is required.
+        close = getattr(events, "close")
+        close()
+
+
+def test_writable_scratch_grant_matches_env_on_fresh_and_resume(
+    windows_scratch_launch: tuple[Path, Mock, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent, process, mkdir, verify = windows_scratch_launch
+    stale = _CHECKOUT / "tests"
+    monkeypatch.setenv(_SCRATCH_ENV, str(stale))
+    other_grant = str(_CHECKOUT / "docs")
+    target = cli_runtime.CliRuntimeTarget(CX_SPEC.kind, _CHECKOUT, command=["codex"], writable=True,
+                                          add_dirs=[other_grant, stale])
+    for resume in (False, True):
+        launch = _launch(target, resume=resume)
+        argv = process.call_args.args[0]
+        env = process.call_args.kwargs["env"]
+        child = Path(env[_SCRATCH_ENV])
+        assert child.parent == parent and child != stale
+        assert _SCRATCH_PARENT not in env
+        assert mkdir.call_args.args[0] == child
+        assert verify.call_args.args[3] == (other_grant, str(child))
+        assert launch["test_scratch"] == {"status": "available", "allocation": child.name}
+        roots_prefix = "sandbox_workspace_write.writable_roots="
+        resume_roots = [json.loads(arg.removeprefix(roots_prefix)) for arg in argv if arg.startswith(roots_prefix)]
+        fresh_roots = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"]
+        if resume:
+            assert argv[argv.index("resume") + 1] == "vendor-session"
+            assert resume_roots == [[other_grant, str(child)]]
+            assert fresh_roots == []
+        else:
+            assert fresh_roots == [other_grant, str(child)]
+            assert resume_roots == []
+
+
+def test_two_writable_asks_get_disjoint_external_grants(
+    windows_scratch_launch: tuple[Path, Mock, Mock, Mock],
+) -> None:
+    parent, process, mkdir, _ = windows_scratch_launch
+    for _ in range(2):
+        target = cli_runtime.CliRuntimeTarget(CX_SPEC.kind, _CHECKOUT, command=["codex"], writable=True)
+        _launch(target)
+    children = [Path(args.kwargs["env"][_SCRATCH_ENV]) for args in process.call_args_list]
+    assert children[0] != children[1]
+    assert all(child.parent == parent and not child.is_relative_to(_CHECKOUT) for child in children)
+    assert mkdir.call_args_list == [call(child) for child in children]
+
+
+def test_readonly_ask_gets_no_scratch(
+    windows_scratch_launch: tuple[Path, Mock, Mock, Mock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent, process, mkdir, verify = windows_scratch_launch
+    monkeypatch.setenv(_SCRATCH_ENV, str(parent))
+    target = cli_runtime.CliRuntimeTarget(CX_SPEC.kind, _CHECKOUT, command=["codex"])
+    for resume in (False, True):
+        assert "test_scratch" not in _launch(target, resume=resume)
+        argv = process.call_args.args[0]
+        env = process.call_args.kwargs["env"]
+        assert _SCRATCH_ENV not in env and _SCRATCH_PARENT not in env
+        assert "--add-dir" not in argv and not any(arg.startswith("sandbox_workspace_write.writable_roots=") for arg in argv)
+    mkdir.assert_not_called()
+    verify.assert_not_called()
+
+
+def test_cleanup_holds_live_or_replaced_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = _CHECKOUT.parent / "synthetic-scratch-child"
+    directory = SimpleNamespace(st_dev=1, st_ino=3, st_ctime_ns=4, st_mode=stat.S_IFDIR)
+    kernel = Mock()
+    job = Mock(active=Mock(side_effect=[True, OSError("unknown"), False]))
+    monkeypatch.setattr(cx, "open_ask_job", Mock(return_value=job))
+    monkeypatch.setattr(cx, "_pin_entry", Mock(return_value=nullcontext((kernel, 1))))
+    monkeypatch.setattr(cx, "_entry_attributes", Mock(return_value=stat.FILE_ATTRIBUTE_DIRECTORY))
+    monkeypatch.setattr(Path, "lstat", Mock(return_value=directory))
+    for reason in ("worker_liveness", "worker_liveness", "identity_or_cleanup"):
+        scratch = cx._AskScratch(child, (1, 2, 4))  # pyright: ignore[reportPrivateUsage]
+        note = Mock()
+        scratch.track_worker("job")
+        scratch.cleanup(note)
+        note.assert_called_once_with("scratch_retained", allocation=child.name, reason=reason)
+    kernel.SetFileInformationByHandle.assert_not_called()
+    assert job.close.call_count == 3
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file paths and sharing flags")
+def test_cleanup_opens_literal_entries_and_pin_denies_write_and_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = _CHECKOUT.parent / "synthetic-scratch-child. "
+    kernel = Mock(CreateFileW=Mock(return_value=1), SetFileInformationByHandle=Mock(return_value=True))
+    monkeypatch.setattr(cx.ctypes, "WinDLL", Mock(return_value=kernel))
+    monkeypatch.setattr(Path, "lstat", Mock(return_value=SimpleNamespace(st_mode=stat.S_IFREG)))
+    with cx._pin_entry(child):  # pyright: ignore[reportPrivateUsage]
+        assert kernel.CreateFileW.call_args.args[1:3] == (0x81, 1)
+    cx._remove_scratch_entry(child)  # pyright: ignore[reportPrivateUsage]
+    assert kernel.CreateFileW.call_args.args[0] == "\\\\?\\" + str(child)
+    kernel.SetFileInformationByHandle.assert_called_once()
+
+
+def test_failed_restricted_token_probe_reports_tmp_path_not_run(
+    windows_scratch_launch: tuple[Path, Mock, Mock, Mock],
+) -> None:
+    _, process, mkdir, verify = windows_scratch_launch
+    verify.return_value = False
+    target = cli_runtime.CliRuntimeTarget(CX_SPEC.kind, _CHECKOUT, command=["codex"], writable=True)
+    launch = _launch(target)
+    assert launch["test_scratch"] == {
+        "status": "unavailable", "reason": "restricted_token_access", "affected_tmp_path": "NOT RUN",
+        "allocation": mkdir.call_args.args[0].name,
+    }
+    assert _SCRATCH_ENV not in process.call_args.kwargs["env"]
+    assert b"tmp_path tests as NOT RUN" in process.call_args.kwargs["stdin"]
+    assert "--add-dir" not in process.call_args.args[0]
 
 
 def _assert_no_scratch_allocations(

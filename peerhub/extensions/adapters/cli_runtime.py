@@ -16,10 +16,11 @@ import sys
 import threading
 import uuid
 from collections import deque
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from peerhub._model_config import ASK_CHECKPOINT_SECONDS, BATCH_CHAIN_ENV, BATCH_TIMEOUT_ENV, positive_seconds
 from peerhub.core.peer_kinds import SilenceMode, config_root_key, quota_config_root
@@ -45,6 +46,12 @@ def _now() -> str:
 
 PEER_ENV = "PEERHUB_PEER"  # peer CLI kind (cc, cx or ag) of a process started by `peerhub ask` or `batch`
 STREAM_ENV = "PEERHUB_STREAM"  # its conversation stream
+
+
+class _TestScratch(Protocol):
+    @property
+    def path(self) -> Path: ...
+    def track_worker(self, job_name: str | None) -> None: ...
 
 
 class CliRuntimeTarget:
@@ -74,6 +81,7 @@ class CliRuntimeTarget:
         if roots and self._spec.add_dir_needs_write and not writable:
             raise ValueError(f"--add-dir needs a writable {kind} ask")
         self._launch_options = options if roots else options - {"add_dir"}
+        self._allow_add_dir = "add_dir" in options
         missing = [d for d in roots if not Path(d).is_dir()]
         if missing:
             raise ValueError(f"--add-dir is not an existing directory: {missing[0]}")
@@ -402,64 +410,89 @@ class CliRuntimeTarget:
             base.extend(self._spec.chain_launch_args)
         with self._active_lock:
             requested_vendor_session = self._resume_sessions.get(external_session_id)
-        if stream:
-            argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, requested_vendor_session,
-                                                 options=self._launch_options, add_dirs=self.add_dirs, web=web)]
-            stdin_payload: bytes | None = ag.encode_user_line(prompt)
-        else:
-            argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
-                                            options=self._launch_options, add_dirs=self.add_dirs, web=web)]
-            stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
-        try:
-            check_argv(argv)
-        except ValueError as e:
-            raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
-
-        parser = IncrementalEventParser(self.runtime_kind, max_bytes=self._max_bytes, spec=self._spec)
-        proc: BoundedProcess | None = None
-
-        def mark_display_truncated() -> None:
-            if proc is not None:
-                proc.mark_display_truncated()
-
-        def emit(text: str) -> bool:
-            if self._on_output is None:
-                return False
-            try:
-                self._on_output(self._san.clean(text))
-                return True
-            except Exception:
-                self._on_output = None
-                display.mark_truncated()
-                return False
-
-        display = LiveOutput(self.runtime_kind, stream, self._max_bytes, emit, mark_display_truncated)
-
-        def display_callback(chunk: bytes) -> None:
-            if self._on_output is not None:
-                try:
-                    display.feed(chunk)
-                except Exception:
-                    self._on_output = None
-                    display.mark_truncated()
-            else:
-                display.mark_truncated()
-
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
         peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
-        capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
-                                                         self.add_dirs, resumed=requested_vendor_session is not None)
-        if capture is not None:
-            instrumented = [*argv[:len(base)], *capture.args, *argv[len(base):]]
-            try:
-                check_argv(instrumented)
-            except ValueError:
-                capture.close()
-                capture = None
-            else:
-                argv = instrumented
+        invocation = ExitStack()
+        capture = None
+        proc: BoundedProcess | None = None
+        launched = False
         try:
+            roots = self.add_dirs
+            scratch: _TestScratch | None = None
+            scratch_reason: str | None = None
+            allocation: str | None = None
+            prepare_scratch = getattr(self._spec, "prepare_test_scratch", None)
+            if prepare_scratch is not None:
+                roots, scratch, scratch_reason, allocation = prepare_scratch(
+                    invocation, base=base, workspace=self._workspace, env=peer_env, roots=roots,
+                    writable=self._writable, allow_add_dir=self._allow_add_dir, note=self._note,
+                )
+            scratch_evidence: dict[str, str] = {}
+            if scratch is not None:
+                scratch_evidence = {"status": "available", "allocation": scratch.path.name}
+            elif scratch_reason is not None:
+                scratch_evidence = {"status": "unavailable", "reason": scratch_reason, "affected_tmp_path": "NOT RUN"}
+                if allocation is not None:
+                    scratch_evidence["allocation"] = allocation
+                self._note("scratch_unavailable", reason=scratch_reason, affected_tmp_path="NOT RUN")
+                prompt = ("Windows cx scratch is unavailable. Report affected tmp_path tests as NOT RUN "
+                          "and hand them back to the lead.\n\n" + prompt)
+                if len(prompt.encode("utf-8")) > limit:
+                    raise PrespawnError("prompt exceeds the inline limit with the scratch-unavailable notice")
+            if stream:
+                argv = [*base, *ag.AgSpec.stream_argv(self._model, self._effort, self._writable, requested_vendor_session,
+                                                     options=self._launch_options, add_dirs=roots, web=web)]
+                stdin_payload: bytes | None = ag.encode_user_line(prompt)
+            else:
+                argv = [*base, *self._spec.argv(self._model, self._effort, prompt, self._writable, requested_vendor_session,
+                                                options=self._launch_options, add_dirs=roots, web=web)]
+                stdin_payload = prompt.encode("utf-8") if self._spec.stdin_prompt else None
+            try:
+                check_argv(argv)
+            except ValueError as e:
+                raise PrespawnError(san.clean(str(e), common.EXCERPT_CHARS)) from e
+
+            parser = IncrementalEventParser(self.runtime_kind, max_bytes=self._max_bytes, spec=self._spec)
+
+            def mark_display_truncated() -> None:
+                if proc is not None:
+                    proc.mark_display_truncated()
+
+            def emit(text: str) -> bool:
+                if self._on_output is None:
+                    return False
+                try:
+                    self._on_output(self._san.clean(text))
+                    return True
+                except Exception:
+                    self._on_output = None
+                    display.mark_truncated()
+                    return False
+
+            display = LiveOutput(self.runtime_kind, stream, self._max_bytes, emit, mark_display_truncated)
+
+            def display_callback(chunk: bytes) -> None:
+                if self._on_output is not None:
+                    try:
+                        display.feed(chunk)
+                    except Exception:
+                        self._on_output = None
+                        display.mark_truncated()
+                else:
+                    display.mark_truncated()
+
+            capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
+                                                             roots, resumed=requested_vendor_session is not None)
+            if capture is not None:
+                instrumented = [*argv[:len(base)], *capture.args, *argv[len(base):]]
+                try:
+                    check_argv(instrumented)
+                except ValueError:
+                    capture.close()
+                    capture = None
+                else:
+                    argv = instrumented
             if self._chain_workspace is not None and (
                 str(Path(self._workspace).resolve(strict=True)) != self._chain_workspace
                 or not self._spec.enforces_read_only(argv[len(base):])
@@ -475,11 +508,12 @@ class CliRuntimeTarget:
                 if external_session_id in self._active:
                     raise PrespawnError("delivery already running for session")
                 try:
-                    proc.start(suspended=publish_launch is not None)
+                    proc.start(suspended=publish_launch is not None or scratch is not None)
                 except BaseException:
                     proc.cancel_launch()
                     raise
                 self._active[external_session_id] = proc
+                launched = True
         except SpawnFailure as e:
             if capture is not None:
                 capture.close()
@@ -495,6 +529,9 @@ class CliRuntimeTarget:
             if capture is not None:
                 capture.close()
             raise
+        finally:
+            if not launched:
+                invocation.close()
         # ---- a process exists; only an explicit exec rejection proves the provider never started
         finished = False
         try:
@@ -502,14 +539,20 @@ class CliRuntimeTarget:
                 created = process_created(proc.pid)
             except Exception:  # process identity is best-effort evidence after spawn
                 created = None
-            process = dict(provider_pid=proc.pid, provider_created=created,
-                           provider_identity=capture_process_identity(proc.pid))
+            process: dict[str, object] = dict(provider_pid=proc.pid, provider_created=created,
+                                              provider_identity=capture_process_identity(proc.pid))
+            if scratch_evidence:
+                process["test_scratch"] = scratch_evidence
             if publish_launch is not None:
                 if process["provider_identity"] is None and (sys.platform.startswith("linux") or created is None):
                     raise RuntimeTargetError("could not verify the supervised launch process")
+            if publish_launch is not None or scratch is not None:
                 try:
-                    publish_launch({**process, "provider_job": proc.job_name, "deadline_monotonic": proc.deadline,
-                                    "limit_seconds": self._timeout_s})
+                    if scratch is not None:
+                        scratch.track_worker(proc.job_name)
+                    if publish_launch is not None:
+                        publish_launch({**process, "provider_job": proc.job_name, "deadline_monotonic": proc.deadline,
+                                        "limit_seconds": self._timeout_s})
                     proc.release_launch()
                 except LaunchDeadlineExpired:
                     proc.abort()
@@ -533,15 +576,18 @@ class CliRuntimeTarget:
             if capture is not None:
                 capture.finish(parser.parse_session_id())
         finally:
-            proc.cancel_launch()
-            if not finished:  # consumer stopped iterating (fenced/closed): never leave an orphan process
-                proc.abort()
-                self._note("aborted", pid=proc.pid, termination_confirmed=proc.termination_confirmed)
-                if capture is not None:
-                    capture.close()
-            with self._active_lock:
-                if self._active.get(external_session_id) is proc:
-                    del self._active[external_session_id]
+            try:
+                proc.cancel_launch()
+                if not finished:  # consumer stopped iterating (fenced/closed): never leave an orphan process
+                    proc.abort()
+                    self._note("aborted", pid=proc.pid, termination_confirmed=proc.termination_confirmed)
+                    if capture is not None:
+                        capture.close()
+            finally:
+                with self._active_lock:
+                    if self._active.get(external_session_id) is proc:
+                        del self._active[external_session_id]
+                invocation.close()
         if parser.oversized_count:
             self._note("event_counts", oversized_event_count=parser.oversized_count)
         display_truncated = res.display_truncated or display.truncated
@@ -650,6 +696,8 @@ class CliRuntimeTarget:
             "response": cleaned_response,
             **reply_evidence(terminal=True, answer_loss=not stream and answer_parser.answer_loss),
         }
+        if scratch_evidence:
+            payload["test_scratch"] = scratch_evidence
         if self._account is not None:
             payload["env_scrubbed"] = list(self.env_scrubbed)
         if not cleaned_response.strip():
