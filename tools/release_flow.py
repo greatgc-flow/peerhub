@@ -1310,6 +1310,7 @@ class ReleaseFlow:
         for attempt in range(positive_id(run["run_attempt"], "CI attempt"), 0, -1):
             pages = self.api(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "--paginate", "--slurp")
             seen: set[str] = set()
+            resolved: dict[str, int] = {}
             for page in pages:
                 for job in page["jobs"]:
                     name = job["name"]
@@ -1321,11 +1322,13 @@ class ReleaseFlow:
                     recorded = positive_id(job.get("run_attempt", attempt), "CI job attempt")
                     if recorded > attempt or job["status"] != "completed":
                         raise FlowError(f"invalid result for CI job {name!r} in run {run_id} attempt {attempt}")
-                    if recorded < attempt or job["conclusion"] == "skipped":
+                    if job["conclusion"] == "skipped":
                         continue
                     if job["conclusion"] != "success":
                         raise FlowError(f"CI job {name!r} did not succeed in run {run_id} attempt {attempt}")
-                    latest[name] = attempt
+                    # Actions may list a retained job under the later attempt.
+                    resolved[name] = recorded
+            latest.update(resolved)
             if latest.keys() == required:
                 return latest
         raise FlowError(f"CI run {run_id} is missing effective jobs: {', '.join(sorted(required - latest.keys()))}")
