@@ -1,13 +1,25 @@
 """Codex CLI arguments and terminal output."""
 from __future__ import annotations
 
+import ctypes
 import json
+import ntpath
+import os
 import re
+import stat
+import subprocess
+import sys
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
+from ctypes import wintypes
+from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
 from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_reply, parse_provider_events
-from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
+from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
+from peerhub.extensions.win_job import Job, open_ask_job
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
 # notice, not the end: the turn may still complete, and when it does not the failure inside is the cause.
@@ -15,6 +27,176 @@ _RECONNECT = re.compile(r"Reconnecting\.\.\.\s+(\d+)\s*/\s*(\d+)(?:\s+\((.*?)\)?
 _CONNECTION_BREAK = re.compile(r"stream\s+disconnected|connection\s+(?:reset|closed|lost)|error\s+sending\s+request", re.IGNORECASE)
 _CONTENT_FILTER_PREFIX = "This content was flagged for possible cybersecurity risk."
 _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
+_SCRATCH_PARENT = "PEERHUB_TEST_SCRATCH_PARENT"
+_SCRATCH_ENV = "PEERHUB_TEST_SCRATCH"
+_SCRATCH_PROBE = (
+    "from pathlib import Path; import sys; "
+    "directory = Path(sys.argv[1]) / 'restricted-token-probe'; directory.mkdir(); "
+    "file = directory / 'nonce'; nonce = bytes.fromhex(sys.argv[2]); "
+    "file.write_bytes(nonce); print(file.read_bytes().hex()); file.unlink(); directory.rmdir()"
+)
+
+
+def _literal_path(path: Path) -> Path:
+    # Names created by Windows native APIs can contain trailing dots/spaces.
+    # Preserve the directory entry's spelling when opening it for deletion.
+    name = str(path)
+    if name.startswith("\\\\?\\"):
+        return path
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
+@contextmanager
+def _pin_entry(path: Path, *, delete: bool = False) -> Generator[tuple[ctypes.CDLL, int]]:
+    """Open the entry itself and deny rename/replacement while inspecting its name."""
+    kernel: ctypes.CDLL = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    open_entry = kernel.CreateFileW
+    open_entry.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    open_entry.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    # Metadata-only opens do not participate in Windows share checks.
+    access = 0x80 | (0x10000 if delete else 1)  # READ_ATTRIBUTES | DELETE or LIST_DIRECTORY
+    # FILE_SHARE_READ, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+    handle = open_entry(str(path), access, 1, None, 3, 0x02200000, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        raise OSError("cannot pin scratch entry")
+    try:
+        yield kernel, handle
+    finally:
+        close(handle)
+
+
+def _entry_attributes(kernel: ctypes.CDLL, handle: int) -> int:
+    query = kernel.GetFileInformationByHandleEx
+    query.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    query.restype = wintypes.BOOL
+    attributes_and_tag = (wintypes.DWORD * 2)()
+    if not query(handle, 9, ctypes.byref(attributes_and_tag), ctypes.sizeof(attributes_and_tag)):
+        raise OSError("cannot query scratch attributes")  # FileAttributeTagInfo
+    return attributes_and_tag[0]
+
+
+def _real_directory(attributes: int) -> bool:
+    return bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY) and not bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _directory_info(path: Path, pin: tuple[ctypes.CDLL, int]) -> os.stat_result:
+    if not _real_directory(_entry_attributes(*pin)):
+        raise ValueError("scratch path contains a reparse point or non-directory")
+    return path.lstat()
+
+
+def _checkout_roots(workspace: Path) -> set[Path]:
+    workspace = workspace.resolve(strict=True)
+    roots = {workspace}
+    checked: set[Path] = set()
+    git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    for start in (workspace, Path(__file__).resolve().parent):
+        for directory in (start, *start.parents):
+            try:
+                (directory / ".git").lstat()
+            except FileNotFoundError:
+                continue
+            if directory in checked:
+                continue
+            checked.add(directory)
+            result = subprocess.run(
+                ["git", "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
+                env=git_env, capture_output=True, check=True, timeout=5,
+            )
+            worktrees = [Path(entry.removeprefix("worktree ")) for entry in
+                         result.stdout.decode("utf-8").split("\0") if entry.startswith("worktree ")]
+            if not worktrees or any(not tree.is_absolute() for tree in worktrees):
+                raise ValueError("cannot verify Git worktree paths")
+            roots.add(directory)
+            roots.update(tree.resolve() for tree in worktrees)
+    return roots
+
+
+def _identity(info: os.stat_result) -> tuple[int, int, int]:
+    return info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+
+
+def _remove_scratch_entry(path: Path, expected: tuple[int, int, int] | None = None) -> None:
+    # Keep the parent pinned during recursion and dispose of each entry by handle.
+    # A junction or symlink is opened and deleted as a leaf.
+    path = _literal_path(path)
+    with _pin_entry(path, delete=True) as (kernel, handle):
+        directory = _real_directory(_entry_attributes(kernel, handle))
+        if expected is not None and (not directory or _identity(path.lstat()) != expected):
+            raise ValueError("scratch allocation was replaced")
+        if directory:
+            for entry in path.iterdir():
+                _remove_scratch_entry(entry)
+        dispose = kernel.SetFileInformationByHandle
+        dispose.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+        dispose.restype = wintypes.BOOL
+        # FileDispositionInfoEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+        flags = wintypes.DWORD(0x13)
+        if not dispose(handle, 21, ctypes.byref(flags), ctypes.sizeof(flags)):
+            raise OSError("cannot dispose of scratch entry")
+
+
+class _AskScratch:
+    def __init__(self, path: Path, identity: tuple[int, int, int]) -> None:
+        self.path = path
+        self._identity = identity
+        self._jobs: list[Job] = []
+        self._uncertain = False
+
+    def track_worker(self, job_name: str | None) -> None:
+        # Called before release_launch. Keep a queryable handle even after wait()
+        # closes the runtime's handle.
+        self._uncertain = True
+        job = open_ask_job(job_name) if job_name else None
+        if job is None:
+            raise OSError("cannot verify scratch worker job")
+        self._jobs.append(job)
+        self._uncertain = False
+
+    def cleanup(self, note: Callable[..., None]) -> None:
+        try:
+            try:
+                worker_may_be_live = self._uncertain or any(job.active() for job in self._jobs)
+            except OSError:
+                worker_may_be_live = True
+            if worker_may_be_live:
+                note("scratch_retained", allocation=self.path.name, reason="worker_liveness")
+                return
+            _remove_scratch_entry(self.path, self._identity)
+        except (OSError, ValueError, RecursionError):
+            note("scratch_retained", allocation=self.path.name, reason="identity_or_cleanup")
+        else:
+            note("scratch_removed", allocation=self.path.name)
+        finally:
+            for job in self._jobs:
+                job.close()
+
+    def verify(self, base: list[str], workspace: str, env: dict[str, str], roots: tuple[str, ...]) -> bool:
+        nonce = uuid4().bytes
+        interpreter = getattr(sys, "_base_executable", sys.executable) or sys.executable
+        proc = BoundedProcess(
+            [*base, "-c", 'sandbox_mode="workspace-write"',
+             "-c", "sandbox_workspace_write.writable_roots=" + json.dumps(list(roots)),
+             "sandbox", "--",
+             interpreter, "-B", "-I", "-S", "-c", _SCRATCH_PROBE, str(self.path), nonce.hex()],
+            stdin=None, cwd=workspace, env=env, timeout_s=15, max_bytes=8192,
+        )
+        proc.start(suspended=True)
+        try:
+            self.track_worker(proc.job_name)
+            proc.release_launch()
+            result = proc.wait()
+        except BaseException:
+            proc.abort()
+            raise
+        return (result.returncode == 0 and not result.timed_out and not result.drain_timed_out
+                and nonce.hex().encode("ascii") in result.stdout.splitlines())
 
 
 class CxSpec(ProviderSpec):
@@ -76,6 +258,73 @@ class CxSpec(ProviderSpec):
                            file_only: bool = False) -> frozenset[str]:
         options = super().applicable_options(options, writable=writable, task_class=task_class, file_only=file_only)
         return options if writable else options - {"disable_workspace_network"}
+
+    def prepare_test_scratch(
+        self, stack: ExitStack, *, base: list[str], workspace: str, env: dict[str, str],
+        roots: tuple[str, ...], writable: bool, allow_add_dir: bool, note: Callable[..., None],
+    ) -> tuple[tuple[str, ...], _AskScratch | None, str | None, str | None]:
+        if sys.platform != "win32":
+            return roots, None, None, None
+        settings = {name.upper(): env.pop(name) for name in tuple(env)
+                    if name.upper() in {_SCRATCH_ENV, _SCRATCH_PARENT}}
+        stale = settings.get(_SCRATCH_ENV)
+        if stale and Path(stale).is_absolute():
+            try:
+                previous = Path(stale).resolve()
+                roots = tuple(root for root in roots if not Path(root).is_relative_to(previous))
+            except (OSError, ValueError):
+                pass
+        if not writable:
+            return roots, None, None, None
+        value = settings.get(_SCRATCH_PARENT)
+        if not value or not allow_add_dir:
+            return roots, None, "parent_unset" if not value else "grant_disabled", None
+        scratch = None
+        allocation = None
+        try:
+            parent = Path(value)
+            if (not parent.is_absolute() or parent.anchor.startswith(("\\\\?\\", "\\\\.\\"))
+                    or any(part == ".." or ntpath.isreserved(part) for part in parent.parts[1:])):
+                raise ValueError("scratch parent must be absolute")
+            with ExitStack() as pins:
+                ancestors: set[tuple[int, int, int]] = set()
+                for component in (*reversed(parent.parents), parent):
+                    pin = pins.enter_context(_pin_entry(component))
+                    info = _directory_info(component, pin)
+                    if info.st_ino:
+                        ancestors.add(_identity(info))
+                parent = parent.resolve(strict=True)
+                for tree in _checkout_roots(Path(workspace)):
+                    if parent.is_relative_to(tree):
+                        raise ValueError("scratch parent is inside a checkout")
+                    try:
+                        tree_identity = _identity(tree.stat())
+                    except FileNotFoundError:  # A prunable worktree has no filesystem identity.
+                        continue
+                    if tree_identity in ancestors:
+                        raise ValueError("scratch parent aliases a checkout")
+                stack.enter_context(pins.pop_all())
+            child = parent / f"peerhub-cx-ask-{uuid4().hex}"
+            child.mkdir()  # Inherit the approved parent's ACL.
+            allocation = child.name
+            note("scratch_allocated", allocation=allocation)
+            with ExitStack() as child_pin:
+                pin = child_pin.enter_context(_pin_entry(child))
+                identity = _identity(_directory_info(child, pin))
+                if not identity[1]:
+                    raise OSError("scratch filesystem did not supply a stable file ID")
+                scratch = _AskScratch(child, identity)
+                stack.callback(scratch.cleanup, note)
+                # Release the child pin before reopening it for deletion.
+                stack.enter_context(child_pin.pop_all())
+            granted = (*roots, str(child))
+            if not scratch.verify(base, workspace, env, granted):
+                return roots, None, "restricted_token_access", allocation
+            env[_SCRATCH_ENV] = str(child)
+            return granted, scratch, None, allocation
+        except (OSError, ValueError, subprocess.SubprocessError, WorkerStartFailure):
+            reason = "allocation_failed" if scratch is None else "restricted_token_access"
+            return roots, None, reason, allocation
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
