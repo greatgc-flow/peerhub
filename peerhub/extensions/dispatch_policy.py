@@ -20,7 +20,7 @@ from peerhub.extensions.adapters.profiles import DISPATCH_KEY, inspect_profile, 
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.diag import ReadonlyDiag
 from peerhub.extensions.diag_read_model import plan_pools
-from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state
+from peerhub.extensions.liveness import PROCESSES_DEAD, ask_process_state, claim_wrapper_alive
 
 
 class DispatchExcluded(ValueError):
@@ -149,8 +149,9 @@ class WorkspacePact:
     def _live(conn: sqlite3.Connection, *, reconcile: bool) -> list[str]:
         peers: list[str] = []
         for workspace, invocation, peer, owner, process in conn.execute("SELECT * FROM reservations").fetchall():
-            # A crash before launch evidence may have left a child. Only positive exit evidence frees it.
-            gone = process is not None and ask_process_state(owner, process, require_parent_exit=False) == PROCESSES_DEAD
+            # NULL is pre-launch. Even empty process evidence means launch may have occurred.
+            gone = (claim_wrapper_alive(owner) is False if process is None else
+                    ask_process_state(owner, process, require_parent_exit=False) == PROCESSES_DEAD)
             if not gone:
                 peers.append(cast(str, peer))
             elif reconcile:
@@ -205,20 +206,23 @@ class SlotReservation:
     workspace: str
     invocation: str
 
-    def record_process(self, process: Mapping[str, object]) -> None:
+    def record_process(self, process: Mapping[str, object]) -> bool:
         evidence = json.dumps({key: process[key] for key in _PROCESS_FIELDS if key in process})
-        self._write("UPDATE reservations SET process=? WHERE workspace=? AND invocation=?", (evidence,))
+        return self._write("UPDATE reservations SET process=? WHERE workspace=? AND invocation=?", (evidence,))
+
+    def release_unlaunched(self) -> None:
+        self._write("DELETE FROM reservations WHERE workspace=? AND invocation=? AND process IS NULL", ())
 
     def release(self) -> None:
         self._write("DELETE FROM reservations WHERE workspace=? AND invocation=?", ())
 
-    def _write(self, sql: str, values: tuple[str, ...]) -> None:
+    def _write(self, sql: str, values: tuple[str, ...]) -> bool:
         try:
             with closing(sqlite3.connect(self.ledger.as_uri() + "?mode=rw", uri=True, timeout=2)) as conn, conn:
-                conn.execute(sql, (*values, self.workspace, self.invocation))
+                return conn.execute(sql, (*values, self.workspace, self.invocation)).rowcount == 1
         except sqlite3.Error:
             # Keep the slot on a failed lifecycle update. A later admission can retry reconciliation.
-            pass
+            return False
 
 
 def stale_pool_warning(db: str | Path, profiles: Iterable[tuple[str, str, str, Path]],

@@ -6,7 +6,8 @@ import re
 import sqlite3
 import sys
 import time
-from typing import Any, Callable, Iterable, cast
+from contextlib import ExitStack
+from typing import TYPE_CHECKING, Any, Callable, Iterable, cast
 
 from peerhub.core.models import Record, json_digest
 from peerhub.core.peer_kinds import API_PEER_KINDS
@@ -17,11 +18,14 @@ from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STA
 from peerhub.extensions.bridge_errors import (
     InvocationMarkerError, NoDeliveryError, OffsetAckConflictError, SessionBridgeError, TerminalConflictError,
 )
-from peerhub.extensions.bridge_ledger import CycleResult, arm_ask_reaper
+from peerhub.extensions.bridge_ledger import CycleResult, DeadlineLaunch, arm_ask_reaper
 from peerhub.extensions.bridge_sessions import BridgeSessions
 from peerhub._reply_completeness import managed_reply, projected_reply_omission, unresolved_reply_lifecycle
 from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
 from peerhub.extensions.usage_normalization import usage_candidate_from_receipt, validate_provider_usage
+
+if TYPE_CHECKING:
+    from peerhub.extensions.dispatch_policy import SlotReservation, WorkspacePact
 
 
 class BridgeDelivery(BridgeSessions):
@@ -83,9 +87,10 @@ class BridgeDelivery(BridgeSessions):
         self._fire("claim.after_acquire")
         return self.run_cycle(token, runtime)
 
-    def run_cycle(self, token: ClaimToken, runtime: RuntimeTarget) -> CycleResult:
+    def run_cycle(self, token: ClaimToken, runtime: RuntimeTarget, *, pact: WorkspacePact | None = None,
+                  before_dispatch: Callable[[], None] | None = None) -> CycleResult:
         try:
-            result = self._run_cycle(token, runtime)
+            result = self._run_cycle(token, runtime, pact, before_dispatch)
         except OffsetAckConflictError as e:  # never report delivered/acked; terminal truth stays, next cycle re-acks
             infl = self._inflight(token)
             result = CycleResult("ack_failed", infl["record_id"] if infl else None, infl["delivery_id"] if infl else None,
@@ -107,7 +112,8 @@ class BridgeDelivery(BridgeSessions):
                 result.session = session_receipts.snapshot(row) if row is not None else None
         return result
 
-    def _run_cycle(self, token: ClaimToken, runtime: RuntimeTarget) -> CycleResult:
+    def _run_cycle(self, token: ClaimToken, runtime: RuntimeTarget, pact: WorkspacePact | None,
+                   before_dispatch: Callable[[], None] | None) -> CycleResult:
         peer, stream = token.peer_id, token.stream_id
         self._promote_unresolved(token)  # D-OWN-A4: recovery never re-invokes; a dangling invocation marker is MAY_HAVE_STARTED
         self._handle_unread_controls(token, runtime)  # durable intent first: before any session/runtime side effect
@@ -179,37 +185,48 @@ class BridgeDelivery(BridgeSessions):
             rec = self.store.project_current_reply(rec)
             if omission := projected_reply_omission(rec):
                 return self._reject_selector(token, rec, did, {"code": "delivery_failed", "message": omission["body"]})
-        execution_metadata = getattr(runtime, "execution_metadata", None)
-        if callable(execution_metadata):
-            metadata = cast("dict[str, Any]", execution_metadata(renew=lambda: self.claims.heartbeat(token)))
-            if metadata:
-                self._note(token, did, "execution_metadata", NOT_STARTED, **metadata)
-        if rec.kind == "prompt":
-            selector = rec.metadata.get("session_selector")
-            if selector not in ("latest", "fresh") and not (isinstance(selector, str) and re.fullmatch(r"sess:sess_[0-9a-f]{16}", selector)):
-                return self._reject_selector(token, rec, did, dict(code="legacy_selector_unsupported", message="Request lacks supported session selector metadata."))
-        self._fire("bridge.before_session_resolve")
-        gated = self._gate(token, runtime, rec, did)
-        if gated is not None:
-            return gated
-        try:
-            sess = self._resolve_session(token, runtime, rec, did)
-        except SessionBridgeError as exc:
-            return self._reject_selector(token, rec, did, dict(code=exc.code, message=str(exc)))
-        if isinstance(sess, CycleResult):
-            return sess
-        if sess is None:
-            self._note(token, did, "session_unavailable", NOT_STARTED, attempts=self.max_session_attempts)
-            return CycleResult("session_unavailable", rec.record_id, did, NOT_STARTED,
-                               detail={"attempts": self.max_session_attempts})
-        ext, gen = sess
-        self._fire("bridge.after_session_resolved")
-        catch_up = self._catch_up_for(token, rec, gen)
-        self._fire("bridge.before_marker")
-        gated = self._gate(token, runtime, rec, did)
-        if gated is not None:
-            return gated
-        return self._run_runtime(token, runtime, rec, did, ext, gen, catch_up)
+        with ExitStack() as cleanup:
+            slot = None
+            if pact is not None:
+                decision, slot = pact.reserve(runtime.runtime_kind, token.owner_id)
+                if not decision.allowed:
+                    return CycleResult("deferred", rec.record_id, did, NOT_STARTED,
+                                       detail={"reason": decision.reason, "error": decision.reason})
+                if slot is not None:
+                    cleanup.callback(slot.release_unlaunched)
+            if before_dispatch is not None:
+                before_dispatch()
+            execution_metadata = getattr(runtime, "execution_metadata", None)
+            if callable(execution_metadata):
+                metadata = cast("dict[str, Any]", execution_metadata(renew=lambda: self.claims.heartbeat(token)))
+                if metadata:
+                    self._note(token, did, "execution_metadata", NOT_STARTED, **metadata)
+            if rec.kind == "prompt":
+                selector = rec.metadata.get("session_selector")
+                if selector not in ("latest", "fresh") and not (isinstance(selector, str) and re.fullmatch(r"sess:sess_[0-9a-f]{16}", selector)):
+                    return self._reject_selector(token, rec, did, dict(code="legacy_selector_unsupported", message="Request lacks supported session selector metadata."))
+            self._fire("bridge.before_session_resolve")
+            gated = self._gate(token, runtime, rec, did)
+            if gated is not None:
+                return gated
+            try:
+                sess = self._resolve_session(token, runtime, rec, did)
+            except SessionBridgeError as exc:
+                return self._reject_selector(token, rec, did, dict(code=exc.code, message=str(exc)))
+            if isinstance(sess, CycleResult):
+                return sess
+            if sess is None:
+                self._note(token, did, "session_unavailable", NOT_STARTED, attempts=self.max_session_attempts)
+                return CycleResult("session_unavailable", rec.record_id, did, NOT_STARTED,
+                                   detail={"attempts": self.max_session_attempts})
+            ext, gen = sess
+            self._fire("bridge.after_session_resolved")
+            catch_up = self._catch_up_for(token, rec, gen)
+            self._fire("bridge.before_marker")
+            gated = self._gate(token, runtime, rec, did)
+            if gated is not None:
+                return gated
+            return self._run_runtime(token, runtime, rec, did, ext, gen, catch_up, slot, cleanup)
 
     def _reject_selector(self, token: ClaimToken, rec: Record, did: str, error: dict[str, str]) -> CycleResult:
         """Atomically consume only definitive unstarted request failures."""
@@ -277,7 +294,8 @@ class BridgeDelivery(BridgeSessions):
                         return r
                     self._cancel_attempt(token, r, cancelled[0], cancelled[1])
 
-    def _run_runtime(self, token: ClaimToken, runtime: RuntimeTarget, rec: Record, did: str, ext: str, gen: int, catch_up: list[Any]) -> CycleResult:
+    def _run_runtime(self, token: ClaimToken, runtime: RuntimeTarget, rec: Record, did: str, ext: str, gen: int,
+                     catch_up: list[Any], slot: SlotReservation | None, cleanup: ExitStack) -> CycleResult:
         started = False
         terminal: Any = None
         have_terminal = False
@@ -318,6 +336,21 @@ class BridgeDelivery(BridgeSessions):
             self._on_stream_budget()
 
         def publish_launch(process: dict[str, Any]) -> None:
+            if slot is not None:
+                if not slot.record_process(process):
+                    raise PrespawnError("workspace pact could not record launch evidence")
+                launch = DeadlineLaunch.read(json.dumps(process))
+                if launch is not None:
+                    # Keep the same tree witness open until delivery has cleaned up the provider.
+                    tree = cleanup.enter_context(launch.tree())
+                    if tree is not None:
+                        release = slot.release
+
+                        def release_if_empty() -> None:
+                            if launch.verdict(tree) == "empty":
+                                release()
+
+                        cleanup.callback(release_if_empty)
             if self.caller is not None and "deadline_monotonic" in process:
                 self._note(token, did, "launch_reserved", NOT_STARTED, invocation_no=invocation, **process)
                 arm_ask_reaper(self.claims.db_path, token, did, invocation, process, self.caller)
@@ -331,12 +364,19 @@ class BridgeDelivery(BridgeSessions):
         except StaleClaimError as e:
             self._late(token, did, "fenced_before_invoke", error=str(e))
             return CycleResult("fenced", rec.record_id, did, NOT_STARTED, session_generation=gen)
+        events = None
+        unfenced_slot = None
         try:
             # A direct Windows Bridge without an ask caller has no detached deadline to arm.
             supervised = (getattr(runtime, "deliver_supervised", None)
                           if self.caller is not None or sys.platform != "win32" else None)
             # Unsigned CLI billing needs only the binding above. The actual call uses the supervised path.
             events = None if callable(supervised) and not getattr(runtime, "billing_signed", True) else prepared_events
+            supervised_launch = events is None and callable(supervised)
+            # Supervised runtimes publish before opening the provider's gate. Other process runtimes need an intent fence.
+            unfenced_slot = slot if not supervised_launch and not getattr(runtime, "in_process", False) else None
+            if unfenced_slot is not None and not unfenced_slot.record_process({}):
+                raise PrespawnError("workspace pact could not record launch intent")
             if events is None:
                 events = (cast("Iterable[RuntimeEvent]", supervised(ext, rec, catch_up, publish_launch)) if callable(supervised)
                           else runtime.deliver(ext, rec, catch_up))
@@ -349,6 +389,8 @@ class BridgeDelivery(BridgeSessions):
                 kind = ev[0]
                 if kind == "started":
                     process = cast(dict[str, Any], ev[2]) if len(ev) > 2 and isinstance(ev[2], dict) else {}
+                    if unfenced_slot is not None and process:
+                        unfenced_slot.record_process(process)
                     with self.claims.fenced(token) as conn:
                         self._transition_in(conn, did, STARTED, "started", token=token, execution_id=ev[1],
                                             external_session_id=ext, session_generation=gen, invocation_no=invocation,
@@ -410,6 +452,8 @@ class BridgeDelivery(BridgeSessions):
                     break
         except PrespawnError as e:
             term_conf = getattr(e, "termination_confirmed", None)
+            if unfenced_slot is not None and not started:
+                last_termination_confirmed = True
             detail = {"error": str(e)}
             if term_conf is not None:
                 detail["termination_confirmed"] = term_conf
@@ -428,6 +472,7 @@ class BridgeDelivery(BridgeSessions):
             return CycleResult("failed_not_started", rec.record_id, did, NOT_STARTED, session_generation=gen, detail=detail)
         except RuntimeTargetError as e:
             term_conf = getattr(e, "termination_confirmed", None)
+            last_termination_confirmed = term_conf
             detail = {"error": str(e)}
             if term_conf is not None:
                 detail["termination_confirmed"] = term_conf
@@ -440,6 +485,11 @@ class BridgeDelivery(BridgeSessions):
             self._note(token, did, "runtime_error", STARTED, **evidence)
             self._mark_lost(token, "tainted")
             return CycleResult("uncertain", rec.record_id, did, STARTED, session_generation=gen, detail=detail)
+        finally:
+            if slot is not None and callable(close := getattr(events, "close", None)):
+                close()
+            if unfenced_slot is not None and last_termination_confirmed is True:
+                unfenced_slot.release()
         if have_refusal and refusal_payload is not None:
             reason = refusal_payload["reason"]
             reset_time = refusal_payload.get("reset_time")
