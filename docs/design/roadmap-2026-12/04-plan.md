@@ -25,13 +25,13 @@ Use the [forward/backward pass and resource-constrained schedule](05-execution-p
 
 ## Decision log · round 22
 
-This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109, as r3 after round 2 (84/100), and as r4 after round 3 (92/100). It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
+This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revised as r2 after the round 1 independent review (cc.fable, 59/100) and owner ledger rows 108–109, as r3 after round 2 (84/100), as r4 after round 3 (92/100), and as r5 to add the owner's #720. It is laid out in the [intake](01-requirements.md#phase-d-intake--7-december-2026), [scores](02-analysis.md#phase-d-scoring), [packages](03-design.md#phase-d-packages) and [schedule](05-execution-plan.md#phase-d-execution-plan).
 
-- **Funding.** D0–D5, D7, D8, D9a and D10 are funded: 22.5 likely service hours, 2.8 lane-days (PERT 3.1).
-  - Critical path with an on-time kickoff (by 14:30 Monday): M1 → D9a, finishing Tue 12:45.
-  - Critical path with a slipped kickoff, which is expected: D4 → D10, finishing kickoff + 6.25 h (Tue 15:15 for a Tuesday 09:00 start).
-  - Band B serialized finish: Wed 15:30.
-- **Dispositions.** 11 included, 3 owner-gated, 22 close-candidates and 10 parked.
+- **Funding.** D0–D5, D7, D8, D9a, D10 and D11 are funded: 26.0 likely service hours, 3.25 lane-days (PERT 3.64).
+  - Critical path with an on-time kickoff (by 14:00 Monday): M1 → D9a, finishing Tue 12:45.
+  - Critical path with a slipped kickoff, which is expected: D1 → D10 and the merge queue, finishing kickoff + 6.75 h (Tue 15:45 for a Tuesday 09:00 start).
+  - Band B serialized finish: Thu 10 Dec 09:45.
+- **Dispositions.** 47 items: 12 included, 3 owner-gated, 22 close-candidates and 10 parked.
   - Holds are schedule constraints only (row 109): #605 is D9a, and #620 items 1 and 5 plus #629 item 3 are D10. All of these execute from M1.
   - #620 item 4 is parked under E6 (no duplicate dispatch recorded; score 4.0), not by the hold.
 
@@ -89,3 +89,14 @@ This is the Phase D revision of 7 December 2026, at `93cc9113` (v0.31.0), revise
 | 3 Leveling | D4 moves to X3 at hour 0. The switch is now at 14:30 Monday. The on-time finish is fixed at Tue 12:45, and the slipped finish is K + 6.25 h. The one-for-one statement is corrected, and D9b sits on G, then X2, everywhere. |
 | 4 Plan score | Rescored to 25/30 (83): critical path 5, quota 5, risk 3. Kickoff (3) and owner gate (4) need events, not edits. |
 | Trivial | The README says r4. The on-time D10 optimistic value respects M1 (6.0 h). Three cc.fable rounds are booked as incurred. |
+
+**r5 changes** (owner request #720):
+
+| Area | Change |
+|---|---|
+| Requirements | #720 is added as TB-monitor-dashboard, I · D11. The intake now has 47 items. |
+| Analysis | A data-source table gives every requested datum a provider, file and field, marked available, derivable or unavailable. The three unavailable parts are parked as B35–B37. The priority ranking follows decision value. D11 scores 9.6 and is funded as an owner request. |
+| Design | D11 gets the read-model `system` group, a TOKENS strip, priority-ordered sections, an ASCII bar mockup and seven named tests. Its monitor-only file reservations conflict with no other unit, and it needs no registry row. |
+| Schedule | D11 runs on X3 from hour 1.5. The slipped critical path becomes D1 → D10 plus the merge queue, at K + 6.75 h, with the switch at 14:00 Monday. The on-time finish stays Tue 12:45. Band B finishes Thu 09:45. |
+| Cost | X rises to 18 starts and 4.5–5.4 pp. Funded work is 26.0 h, 3.25 lane-days. |
+| Plan score | 24/30 (80). The critical-path criterion falls to 4, because the slipped P85 is 8.4 h. |

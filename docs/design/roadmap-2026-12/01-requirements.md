@@ -690,7 +690,7 @@ Library adoption remains subject to the gates for REQ-EXT-006, REQ-SKL-002, REQ-
 
 ## Phase D intake · 7 December 2026
 
-Intake of every open item after v0.31.0 at `93cc9113`: 34 PeerHub issues, 11 workspace-env issues (`WE-`) and draft PR #506. One external guide-repository lesson (#60, rules hold only when in context and guarded) has no PeerHub action; it informs WE-#28 and is not counted. [Scores](02-analysis.md#phase-d-scoring), [design](03-design.md#phase-d-packages), [schedule](05-execution-plan.md#phase-d-execution-plan) and [decisions](04-plan.md#decision-log--round-22) use the package IDs below. Revision r2 applies the round 1 review and owner ledger row 109: an owner hold defers execution only, so held issues are included in full and the 8 December hold (M1) is a schedule constraint.
+Intake of every open item after v0.31.0 at `93cc9113`: 35 PeerHub issues (r5 adds the owner's #720), 11 workspace-env issues (`WE-`) and draft PR #506. One external guide-repository lesson (#60, rules hold only when in context and guarded) has no PeerHub action; it informs WE-#28 and is not counted. [Scores](02-analysis.md#phase-d-scoring), [design](03-design.md#phase-d-packages), [schedule](05-execution-plan.md#phase-d-execution-plan) and [decisions](04-plan.md#decision-log--round-22) use the package IDs below. Revision r2 applies the round 1 review and owner ledger row 109: an owner hold defers execution only, so held issues are included in full and the 8 December hold (M1) is a schedule constraint.
 
 **Dispositions.**
 
@@ -709,7 +709,7 @@ Intake of every open item after v0.31.0 at `93cc9113`: 34 PeerHub issues, 11 wor
 - **E6 speculative.** A hypothesis without a reproduction.
 - **Below the funding line.** An admissible item can also be excluded by its [score](02-analysis.md#phase-d-scoring).
 
-**46 items** · 11 I · 3 G · 22 C · 10 P. Registry citations use row IDs in `docs/requirements.md`. Every cited node exists in the tree (all 37 nodes in the cited rows were checked statically). All of them ran green in the v0.31.0 release-candidate CI on `dda02e70`, and `93cc9113` differs from that commit only in NOW.md.
+**47 items** · 12 I · 3 G · 22 C · 10 P. Registry citations use row IDs in `docs/requirements.md`. Every cited node exists in the tree (all 37 nodes in the cited rows were checked statically). All of them ran green in the v0.31.0 release-candidate CI on `dda02e70`, and `93cc9113` differs from that commit only in NOW.md.
 
 | ID | Repo | Capability | Requirement | Status | Disp. | Reason and evidence |
 |---|---|---|---|---|---|---|
@@ -720,6 +720,7 @@ Intake of every open item after v0.31.0 at `93cc9113`: 34 PeerHub issues, 11 wor
 | #689 | PH | Characterization | TB-characterization: tapes pin literal argv and whole event tuples. | partial | I · D4 | `test_native_delivery_characterization.py:73` reads `SPECS`; `test_release_flow_characterization.py:331` pins `cmd[:2]`. |
 | #705 | PH | Ask, permissions | TB-plan-mode-ask (new): decide on a store-free read-only ask in Claude Code plan mode. | missing | I · D5 | Owner request, 7 December. See [Plan mode](../../collaboration.md#plan-mode-claude-code). |
 | WE-#42 | WE | Lead workflow | A SessionStart `clear` hook injects a fresh lead handoff once. Stale handoffs are skipped, and the hook fallbacks match 150K/180K. | missing | I · D7 | The SessionStart hooks print hygiene and run envsync only. `context_budget.py:62-63` falls back to 100000/130000. |
+| #720 | PH | Quota, diagnostics and monitor | TB-monitor-dashboard (new): the monitor orders sections by decision value and adds bars for system basics (version, RAM, CPU, disk) and a token, cache and reuse strip. Each datum comes from an existing source or is marked unavailable. | partial | I · D11 | Owner request, 7 December. Quota, lead context, reuse, cache share and model are already shown (R-monitor-bar-resolution, R-mon-eff-context, RECENT `u<n>` and `c91%`). Version, RAM, CPU and disk are not ([data sources](02-analysis.md#720-data-sources)). |
 | #605 | PH | ag adapter | ASIS-ag-loaded-paths: ag diagnostics report the instruction paths agy actually loads. | missing | I · D9a, from M1 | G is admissible (G-5H 93%, G-7D 50%, 7 Dec 10:44). `diag_instructions.py:36` keeps `documented discovery`. |
 | #620 items 2–3 | PH | Release, CI | TB-release-ref: exact-SHA 422 acceptance and live-gate ancestry. | implemented | — | B14 #706, #715. `tools/release_flow.py:1003-1007` accepts 422 only at the same SHA. |
 | #620 item 1 | PH | Release, CI | ASIS-release-ref-retirement: a completed release retires `rel/ci-<sha>`. | missing | I · D10, from M1 | No code deletes the ref. `git ls-remote origin 'refs/heads/rel/*'` returned 0 on 7 Dec, so the gap is latent. |

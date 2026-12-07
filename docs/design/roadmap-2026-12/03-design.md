@@ -559,6 +559,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
 | `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
+| `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_layout.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py` | D11. No other Phase D unit touches monitor files. `core/load_limits.py` is read-only for D11. |
 | `changelog.d/<package>.md` | Each package owns its own fragment. |
 | `docs/design/roadmap-2026-12/*.md` | lead (D8) |
 
@@ -683,6 +684,50 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
 | `::test_ref_kept_when_sha_differs` | No DELETE |
 | `tests/communication/package/test_release_ci.py::test_expected_before_none_is_main_push_only` | A dispatch run is accepted without a push record only on the main-push path |
+
+### D11 monitor dashboard (#720)
+
+**Lane** · P2 · M · cx.effort writer, three cycles · CI only, because the change is not on a release, safety or data-loss path. There is no registry row: #720 is a request, not a standing rule, so pinning tests carry it.
+
+**Decision.** Add a `system` group to the monitor read model, built from the [derivable sources](02-analysis.md#720-data-sources):
+
+- **CPU** comes from a non-blocking `psutil.cpu_percent(interval=None)` sample per refresh. The first frame shows `?`.
+- **RAM** shows free and total, with a tick at the 6 GB floor.
+- **Disk** shows the store volume.
+
+Add a TOKENS strip per profile over the RECENT window: model, input, output, a cache-share bar, a hit dot, uses and fresh-turn input. Order sections by the [priority ranking](02-analysis.md#720-data-sources), through `monitor_layout.py`, so the height cut drops from the bottom. Unavailable data shows `?` and is never estimated.
+
+Mockup, ASCII glyphs, 100 columns:
+
+```text
+ OK · 2 running · 1 lead · min quota 41% cx X-7D ok                          PeerHub 0.31.0 · 11:15+09
+ SYSTEM  RAM  free  6.6/32G [####|...................] floor 6G !   CPU 33% [#####.......|...] warn 80%
+         DISK free 260/1900G [###.....................] 86% used
+ POOLS   cx X-7D   41% [#########|..............] ok    reset 12-10 17:47
+         ag G-5H   93% [######################..] ok    reset 12-07 12:13
+         ag G-7D   50% [############............] fast  reset 12-13 11:13
+         cc C-7D   19% [#####...................] hold  reset 12-08 22:00
+ RUNNING ● 4m cx.effort lead7 s-ab12 a-91f2 W
+ LEADS   lead7 busy 3m ctx 61% [######....] opus-5.5 "Phase D"
+ TOKENS 24h   model           in      out    cache                hit  uses  fresh-in
+   cx.effort  gpt-6.2-sol     35.0M   120k   [#########.] 91%     ●    u3    3.0M
+   ag.standard gemini-4-h-low 12.3M   61k    [#####.....] 48%     ●    u1    2.4M
+ RECENT  ● ok 3m cx.effort lead7 s-ab12 R u3 62k/6% c91% "reply"
+```
+
+**Tests** (`tests/communication/diag/test_monitor_system.py`, new):
+
+| Test | Given | Then |
+|---|---|---|
+| `::test_system_band_bars_and_floor_tick` | A fixed sample: 6.6 of 32 GB free, CPU 33%, disk 86% used, version 0.31.0 | Three bars. The RAM tick is at 6 GB with `!`. The version is at the right of line 1. |
+| `::test_cpu_sample_never_blocks_the_frame` | No prior sample | CPU shows `?`, and the frame makes no blocking `cpu_percent` call |
+| `::test_missing_psutil_renders_unknown` | psutil import fails | RAM and CPU show `?`; the rest of the frame is unchanged |
+| `::test_tokens_strip_cache_hit_and_uses` | cc, cx and ag asks with cache-read fields, and one ga ask without them | Hit `●` or `○` per profile, ga `?`, share bars, in/out, `u<n>`, model |
+| `::test_fresh_turn_input_is_labeled_not_onboarding` | Fresh and resumed asks | `fresh-in` shows only the fresh asks' median input |
+| `::test_sections_cut_by_priority` | A 24-row terminal | The verdict, POOLS, SYSTEM and RUNNING stay; RECENT and TOKENS drop first |
+| `::test_json_system_group` | `--json` | `groups.system.data` has `version`, `ram_free_gb`, `ram_total_gb`, `cpu_busy_pct`, `disk_free_gb`, `disk_total_gb` |
+
+`test_monitor_frame_golden.py` is regenerated once, and the diff is reviewed for order only.
 
 ### #681 follow-up queue (owner gate)
 

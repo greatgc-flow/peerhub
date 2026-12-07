@@ -323,7 +323,7 @@ This section scores every item in the [Phase D intake](01-requirements.md#phase-
 
 **C = min(Ce, Cf), using only the values 1.0, 0.7 and 0.5.** Ce is the estimate confidence: 1.0 when a comparable Phase C package was measured, 0.7 for an analog, 0.5 when unknown. Cf is the fix confidence: 1.0 when the location and test are known, 0.7 when the shape is known, 0.5 when it needs external evidence or discovery.
 
-**Funding line.** Fund an admissible item that scores **3.0 or more**. Admissible means its evidence is available, its consumer is named and no owner gate is open. The line is set by its own definition, not by the ranking: 3.0 is the score of one full lane-day of work with V + R = 6 at the lowest confidence, 0.5. Owner mandates (rows 102 and 109, #705) are funded at any score. Exclusion rules E1–E6 apply before the line. Capacity: the funded set fits the X and G pace caps in the [cost estimate](05-execution-plan.md#cost-estimate).
+**Funding line.** Fund an admissible item that scores **3.0 or more**. Admissible means its evidence is available, its consumer is named and no owner gate is open. The line is set by its own definition, not by the ranking: 3.0 is the score of one full lane-day of work with V + R = 6 at the lowest confidence, 0.5. Owner mandates (rows 102 and 109, #705, #720) are funded at any score. Exclusion rules E1–E6 apply before the line. Capacity: the funded set fits the X and G pace caps in the [cost estimate](05-execution-plan.md#cost-estimate).
 
 | Rank | Package · items | V | R | C (Ce/Cf) | Effort h, o/m/p | E | Score | Decision |
 |---:|---|---:|---:|---|---|---:|---:|---|
@@ -338,7 +338,8 @@ This section scores every item in the [Phase D intake](01-requirements.md#phase-
 | 9 | D4 · #689 | 2 | 3 | 0.7 (1.0/0.7) | 1.5 / 2.5 / 5 | 0.31 | 11.2 | fund |
 | 9 | D5 · #705, with D8 | 3 | 1 | 0.7 (0.7/0.7) | 1.5 / 2 / 4 | 0.25 | 11.2 | fund (owner request) |
 | 9 | D3 · #714 | 4 | 3 | 0.7 (0.7/0.7) | 2 / 3.5 / 8 | 0.44 | 11.2 | fund (row 102) |
-| 12 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
+| 12 | D11 · #720 monitor dashboard | 4 | 2 | 0.7 (0.7/0.7) | 2.5 / 3.5 / 8 | 0.44 | 9.6 | fund (owner request) |
+| 13 | D9a · #605 | 3 | 2 | 0.5 (0.7/0.5) | 2.5 / 3.75 / 7 | 0.47 | 5.3 | fund from M1 (row 109) |
 | — | #620 item 4 resume dispatch | 1 | 2 | 0.5 (0.7/0.5) | 2 / 3 / 6 | 0.375 | 4.0 | park E6, B14b (no duplicate dispatch recorded) |
 | — | WE-#31 second-workspace entries | 2 | 1 | 0.5 (0.5/0.7) | 0.5 / 4 / 8 | 0.5 | 3.0 | park E5: the other workspace decides |
 | — | #504 ag refusal | 1 | 2 | 0.5 | 2 / 4 / 8 | 0.5 | 3.0 | park E4: sample missing |
@@ -352,7 +353,7 @@ This section scores every item in the [Phase D intake](01-requirements.md#phase-
 | — | #681 follow-up queue build | 4 | 2 | 0.5 (0.5/0.7) | 16 / 28 / 48 | 3.5 | 0.86 | owner gate, B33 |
 | — | #591 authenticated G3 | 2 | 3 | 0.5 | 12 / 24 / 40 | 3.0 | 0.83 | park E5 |
 | — | #551 profile gaps | 2 | 1 | 0.5 | 8 / 16 / 32 | 2.0 | 0.75 | park E5 |
-| | **Funded total** (D9b excluded) | | | | **14.5 / 22.5 / 45.5** | **2.81** | | PERT 25.0 h = 3.13 lane-days |
+| | **Funded total** (D9b excluded) | | | | **17.0 / 26.0 / 53.5** | **3.25** | | PERT 29.1 h = 3.64 lane-days |
 
 D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 decision record.
 
@@ -374,5 +375,41 @@ D10 totals 2 / 3 / 6 h across its three items. D5 includes the lead's 1 h D8 dec
 - **#620 item 5.** A one-function test in the file D1 edits, so it follows D1.
 - **#629 item 3.** This is a registry-only change. Nit 2 is closed by `test_reuse_second_suite`. Nit 3 is checked: `verify_required_cases` is live (`tools/ci_platform.py:748`, called at `:785`, `:835` and `:1095`), so nothing is removed.
 - **#629 at this baseline.** Line 307 of this analysis described the routes at `a2641ecd` and is now annotated as superseded.
+
+### #720 data sources
+
+D11 adds no new data collection. Each datum requested in #720 is classified as follows:
+
+- **Available.** The monitor already reads it.
+- **Derivable.** A PeerHub or standard-library source exists but is not shown.
+- **Unavailable.** No provider reports it. These are parked, not estimated.
+
+| Datum | Status | Provider · file · field |
+|---|---|---|
+| PeerHub version | derivable | PeerHub · `peerhub/_version.py` `__version__`. The monitor already imports it for the Guide link (`cli/monitor_links.py:46`) but never prints it. |
+| CPU | derivable | psutil · `peerhub/core/load_limits.py` `read_resources().cpu_busy_pct`. It is used by `diag --plan` and `diag running`, not the monitor. The sample blocks for `CPU_SAMPLE_SECONDS` (0.25 s), so the monitor needs a non-blocking sample. |
+| Memory | derivable | `load_limits.free_ram_bytes()` gives `ram_free_gb`, with the 6 GB floor in `ram_min_gb`. Total RAM is not read yet (`psutil.virtual_memory().total`). |
+| Disk | derivable | No PeerHub source. Standard library `shutil.disk_usage` on the store's volume. |
+| Quota | available | POOLS (`extensions/monitor_quota.py`), `diag quota --json` `pools[].items[]` LEFT and `window.resets_at` |
+| Lead context | available for Claude Code leads | LEADS `ctx` from `extensions/lead_sessions.py` (Claude session files). **Unavailable** for cx or ag leads, which write no context count: park B37. |
+| Input and output tokens | available | `extensions/usage_normalization.py`: `provider_input_tokens` and `output_tokens`. The fields are cc `input_tokens`/`output_tokens`, cx `input_tokens`/`output_tokens` and ag `input_tokens`/`output_tokens`. RECENT shows input only; output is derivable. |
+| Onboarding tokens | derivable as a proxy | The input tokens of fresh (`F`) asks, from RECENT `R`/`F` and `provider_input_tokens`. The label is "fresh-turn input", because it includes the brief. The instruction or system-prompt share is **unavailable**: no provider reports it (park B35). |
+| Model in use | available / derivable | LEADS `model` for leads. For peers, the profile binding (`peerhub profile show`, packaged model profiles) keyed by the ask's profile. |
+| Reuse count | available | `extensions/monitor_sessions.py` `reuse_count` + `fresh_count` → `uses` (RECENT `u<n>`) |
+| Cache facts | available | cc `cache_read_input_tokens`, `cache_creation_input_tokens` and TTL fields; cx `cached_input_tokens`, `cache_write_input_tokens`; ag `cache_read_tokens`. Cache TTL and expiry for cx and ag are **unavailable**: park B36. |
+| Prompt-cache hit | derivable | Hit means cache-read tokens > 0 on the ask. RECENT already shows the cache-read share `c91%` (`cli/monitor_sections.py` `_usage_values`). For oa and ga the cached field is optional, so they show `?`. |
+
+**Priority ranking.** Sections are ranked by how directly they gate the lead's next dispatch. This extends the decided direction of [monitor-view-structure §6](../monitor-view-structure-0.30.md): height is claimed by decision value.
+
+1. The verdict line, with the version at its right end. It is static, so it costs no row.
+2. ALERTS, when any.
+3. POOLS: quota gates every start and the row 107 pact.
+4. SYSTEM (RAM, CPU, disk): it gates local starts. The memory hold blocked Phase D today.
+5. RUNNING: ask IDs stay visible.
+6. LEADS, with a context bar: the handoff threshold at 150K/180K.
+7. TOKENS: input, output, cache share, hit, uses and fresh-turn input. This explains cost but gates nothing.
+8. RECENT.
+
+The height cut removes sections from the bottom.
 
 **Cut order if X quota or RAM is short:** D4, then D5's evaluation ask (the D8 decision record waits). D3, D9a and D10 are mandated (rows 102 and 109) and move instead of being cut.
