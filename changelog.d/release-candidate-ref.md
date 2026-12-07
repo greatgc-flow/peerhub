@@ -1,2 +1,0 @@
-- Retire the SHA-named release candidate branch after verifying the published receipt. A moved ref or a failed deletion warns without stopping publication.
-- Limit dispatch selection without a matching push record to main-push reuse.

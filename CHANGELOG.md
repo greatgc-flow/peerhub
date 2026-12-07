@@ -8,6 +8,16 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-07
+
+- Select candidate CI runs using the candidate checkout's protected topology and match G3 quota observations when the selected peer is given by alias (#716, #695).
+- Record agy 1.5.25 instruction-loading evidence (sentinel echo, unverified) and use version-matched evidence in `diag --instructions`.
+- Show the PeerHub version and local RAM, CPU, and disk readings in `monitor`.
+- Show Claude lead cache reads, cache writes, output, and session-start tokens in LEADS.
+- Show per-profile 24-hour token usage and cache activity in TOKENS when the frame has room.
+- Retire the SHA-named release candidate branch after verifying the published receipt. A moved ref or a failed deletion warns without stopping publication.
+- Limit dispatch selection without a matching push record to main-push reuse.
+
 ## [0.31.0] - 2026-12-06
 
 - Keep `ask --receipt-only` within 1,000 bytes by omitting oversized optional receipt details when needed.
