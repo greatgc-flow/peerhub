@@ -556,7 +556,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tests/communication/adapters/test_native_delivery_characterization.py`, `tests/communication/bridge/test_orphan_settlement_characterization.py` | D4 |
 | `tests/communication/package/test_release_flow_characterization.py` | D4, then D10 |
 | `tools/release_flow.py`, `tests/communication/package/test_release_flow.py` | D10 |
-| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `docs/adapters/evidence/instructions/` (new). `~/.gemini/GEMINI.md` is read only. | D9a |
+| `peerhub/extensions/diag_instructions.py`, `tests/communication/diag/test_diag_instructions.py`, `peerhub/extensions/instruction_probes/` (new; moved from docs/adapters/evidence after v0.32.0 so the wheel ships it). `~/.gemini/GEMINI.md` is read only. | D9a |
 | `docs/adapters/evidence/tool-probe/ag-plan.json`, `ag-writable.json` | D9b (merged in PR #721) |
 | workspace-env `workspace/.claude/hooks/` and `workspace/.claude/settings.json` | D7. See the envsync order below. |
 | `peerhub/core/monitor_groups.py`, `peerhub/extensions/monitor_read_model.py`, `peerhub/extensions/monitor_system.py` (new), `peerhub/extensions/lead_sessions.py`, `peerhub/extensions/profile_stats.py` (aggregation helper), `peerhub/cli/monitor_system_view.py` (new), `peerhub/cli/monitor_leads_view.py`, `peerhub/cli/monitor_legend.py`, `peerhub/cli/monitor_compact.py`, `peerhub/cli/monitor_alert_view.py`, `peerhub/cli/monitor_sections.py`, `docs/monitor.md`, `tests/continuity/test_m2_m3_exit_gates.py`, `tests/communication/architecture/test_arch_extension_graph.py`, `tests/communication/diag/test_monitor_system.py` (new), `tests/communication/diag/test_monitor_frame_golden.py`, `tests/communication/fixtures/monitor/*.json` | D11. No other Phase D unit touches these. `core/load_limits.py` is read-only. |
@@ -569,11 +569,13 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 ### D1 release fixes
 
+**Status.** Done (2026-12-07, PR #727; v0.32.0).
+
 **Lane** · P1 · S · cx.effort writer · one independent review.
 
 **Decision.** `find_candidate_run` takes `root: Path | None = None`, which defaults to `Path.cwd()`, and forwards it to `find_reusable_candidate`. `main()` passes the root it resolved the topology from. `tools/live_gate.py:49` compares against `ALIASES.get(peer)`. D1 adds both tests to R-release-live-observation and to the release provenance row in `docs/requirements.md`.
 
-| Proposed test | Given | When | Then |
+| Test | Given | When | Then |
 |---|---|---|---|
 | `tests/communication/package/test_release_ci.py::test_find_candidate_run_uses_candidate_root` | The candidate root has the topology; the cwd is another directory | `find_candidate_run(root=candidate)` | The topology is checked against the candidate, and the run is returned |
 | `tests/tools/test_live_gate.py::test_alias_peer_matches_subject_ref` | A canonical `subject_ref` row, and the peer given as its alias | Select rows | The row is selected |
@@ -581,9 +583,13 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 ### D2 cc rules lstat
 
+**Status.** Done (2026-12-07, PR #732; v0.32.0).
+
 **Lane** · P2 · XS · cx.effort · CI only. **Decision.** `ask.py:316` uses `lstat()`. **Test** · `tests/communication/adapters/test_cc_rules.py::test_dangling_symlink_counts_as_present`. It skips when the host cannot create a symlink and runs on Linux CI.
 
 ### D3 cx scratch qualification
+
+**Status.** Done (2026-12-07, PR #729; v0.32.0).
 
 **Lane** · P1 · S · cx.effort writer plus one writable-grant qualification ask · CI only.
 
@@ -592,6 +598,8 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 **Tests.** Add `tests/communication/package/test_cx_scratch.py::test_basetemp_is_under_scratch_child`. On the real cx grant, with the parent passed through `--add-dir`, the scratch set and `::test_fixture_uses_scratch_child` must return rc 0. A failed qualification evaluates the B03b trigger once and does not loop.
 
 ### D4 tape hardening
+
+**Status.** Done (2026-12-07, PR #728; v0.32.0).
 
 **Lane** · P2 · S · cx.effort · CI only (tests only). There is no code dependency. The release tape records `release_flow` argv, while D1 changes only `release_ci` selection, which has no caller in `release_flow.py`. D10 later re-pins the tape for its new ref deletion.
 
@@ -616,6 +624,8 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 ### D7 handoff hook (workspace-env)
 
+**Status.** Done (2026-12-07, workspace-env PR #46).
+
 **Lane** · P2 · S · cx.effort · CI only.
 
 **Decision.** A SessionStart hook with matcher `clear` reads `_inbox/tmp/lanes/handoff.md`.
@@ -637,6 +647,8 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 ### D9a ag loaded paths (#605, from M1)
 
+**Status.** Done (2026-12-07, PR #733; v0.32.0).
+
 **Lane** · P2 · S · three ag.standard G probe starts on the probe layout, then a cx.effort writer · CI only.
 
 **Analysis.** The methods and the proof rule are in the [scoring section](02-analysis.md#phase-d-scoring).
@@ -647,7 +659,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 - For the global `~/.gemini/GEMINI.md`, the lead picks one distinctive existing line by reading the file. The probe is asked to quote its instruction line that starts with that line's first words, and the evidence records only a match boolean.
 - If the file is absent, or no line is distinctive, the global scope is recorded as unobservable. There is no write fallback.
 
-**Evidence.** Record `docs/adapters/evidence/instructions/ag-1.5.25.json` with the method, the tokens seen, redacted paths (home becomes `~`, the workspace becomes `<ws>`), and `global_line_match` as true, false or unobservable. No global file text is stored.
+**Evidence.** Record `peerhub/extensions/instruction_probes/ag-1.5.25.json` with the method, the tokens seen, redacted paths (home becomes `~`, the workspace becomes `<ws>`), and `global_line_match` as true, false or unobservable. No global file text is stored.
 
 **Decision for each outcome.** `candidate_scan` at `diag_instructions.py:200` is derived from `method == AG_METHOD`, so `AG_METHOD` stays the documented-discovery scan. An evidence-backed result uses a new constant, `AG_OBSERVED_METHOD`.
 
@@ -696,6 +708,8 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 
 ### D10 release follow-ups (#620 items 1 and 5, #629 item 3, from M1)
 
+**Status.** Done (2026-12-07, PR #734; v0.32.0).
+
 **Lane** · P1 · S · cx.effort writer after D1 and D4 · one independent review.
 
 **Decision.**
@@ -705,7 +719,7 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 - **#629 item 3.** Add the route tests in `test_release_provenance_routes.py` (14 at `93cc9113`) to R-release-candidate-report-provenance. Nit 3 is checked and needs no change: `verify_required_cases` is live (`tools/ci_platform.py:785`, `:835`, `:1095`).
 - **Tape.** Re-pin the release tape for the new delete call.
 
-| Proposed test | Then |
+| Test | Then |
 |---|---|
 | `tests/communication/package/test_release_flow.py::test_ref_retired_after_bound_receipt` | One atomic expected-SHA DELETE at the matching SHA; publish rc 0 even when the DELETE fails |
 | `::test_ref_kept_when_sha_differs` | No DELETE |
@@ -713,6 +727,8 @@ The included and owner-gated rows of the [Phase D intake](01-requirements.md#pha
 | `tests/communication/package/test_release_ci.py::test_expected_before_none_is_main_push_only` | A dispatch run is accepted without a push record only on the main-push path |
 
 ### D11 monitor dashboard (#720)
+
+**Status.** Done (2026-12-07, PR #731; v0.32.0).
 
 **Lane** · P2 · M · cx.effort writer, three cycles · CI only (not a release, safety or data-loss path). There is no registry row: #720 is a request, not a standing rule, so pinning tests carry it.
 
