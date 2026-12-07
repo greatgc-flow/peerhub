@@ -247,7 +247,7 @@ def test_the_gate_module_lists_name_only_real_extension_modules_and_never_the_m1
     assert set(M2_M3_MODULES) <= modules  # a renamed module must not silently escape the gate
     m1 = {"adapters", "ask", "billing_port", "bridge", "bridge_claims", "bridge_control", "bridge_delivery", "bridge_errors", "bridge_ledger",
           "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes",
-          "quota_types", "binary_resolution", "process_tree", "win_job", "diag", "diag_quota", "diag_readiness", "diag_running", "pool_health", "schema_guard",
+          "quota_types", "binary_resolution", "process_tree", "win_job", "run_worker", "diag", "diag_quota", "diag_readiness", "diag_running", "pool_health", "schema_guard",
           "quota_projection", "bridge_registry", "session_receipts", "ask_budgets", "delivery_projection_rebuild", "delivery_projections",
           "monitor_read_model", "delivery_reads", "usage_normalization", "runtime_contract",
           "caller", "liveness", "lead_sessions", "monitor_queries",
