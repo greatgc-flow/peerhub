@@ -175,33 +175,94 @@ def _process_command(name: str, argv: list[str]) -> str | None:
     return base if base in _PROVIDERS else None
 
 
-def blocking_processes(launcher: Path | None = None) -> list[dict[str, Any]]:
-    """Find plan blockers, or processes holding a specific Windows launcher open."""
-    blockers: list[dict[str, Any]] = []
-    for proc in psutil.process_iter():
+def _in_scripts(path: str, scripts: Path) -> bool:
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        return False
+    # Resolve the directory only: a venv interpreter can be a symlink to base Python.
+    try:
+        return candidate.parent.resolve().is_relative_to(scripts)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _python_runs_peerhub(argv: list[str], scripts: Path) -> bool:
+    args = iter(argv[1:])
+    for arg in args:
+        if arg.startswith("-m"):
+            return (arg[2:] or next(args, "")) in ("peerhub", "peerhub.cli")
+        if arg.startswith("-c"):
+            return False
+        if arg in ("-W", "-X"):
+            next(args, None)
+        elif not arg.startswith("-"):
+            return _process_name(arg) == "peerhub" and _in_scripts(arg, scripts)
+    return False
+
+
+def _scan_upgrade_processes(launcher: Path | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    scripts = (launcher.parent if launcher is not None else Path(sys.prefix) / (
+        "Scripts" if os.name == "nt" else "bin"
+    )).resolve()
+    pid = os.getpid()
+    ancestors: set[int] = set()
+    if launcher is None:
+        # The Windows launcher and venv redirector can remain alive while the plan runs.
         try:
-            name = proc.name()
-            if launcher is not None:
-                if name.lower() != launcher.name.lower():
-                    continue
-                try:
-                    if (exe := proc.exe()) and Path(exe) != launcher:
-                        continue
-                except psutil.AccessDenied:
-                    # Treat an unreadable peerhub.exe as a possible holder.
-                    pass
+            ancestors.update(proc.pid for proc in psutil.Process().parents())
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    blockers: list[dict[str, Any]] = []
+    informational: list[dict[str, Any]] = []
+    for proc in psutil.process_iter():
+        if proc.pid == pid:
+            continue
+        try:
+            try:
+                name = proc.name()
+            except psutil.AccessDenied:
+                name = ""
+            try:
+                exe = proc.exe()
+            except psutil.AccessDenied:
+                exe = None
             try:
                 argv = proc.cmdline()
             except psutil.AccessDenied:
                 argv = []
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
             continue
-        command = _process_command(name, argv)
-        if launcher is not None and (command is None or not command.startswith("peerhub")):
-            command = name
-        if command:
-            blockers.append(dict(pid=proc.pid, command=command))
-    return sorted(blockers, key=lambda row: row["pid"])
+        image_name = _process_name(exe or name)
+        command = _process_command(name or exe or "", argv)
+        image_in_target = exe is not None and _in_scripts(exe, scripts)
+        python = re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)*)?", image_name)
+        if python:
+            # On Windows the process image can be base Python even when argv[0] is the venv interpreter.
+            blocks = (image_in_target or bool(argv and _in_scripts(argv[0], scripts))) and (
+                not argv or _python_runs_peerhub(argv, scripts)
+            )
+        elif exe is None:
+            blocks = not name or image_name == "peerhub"
+        else:
+            blocks = image_in_target and (os.name == "nt" or image_name == "peerhub")
+        if blocks:
+            if (proc.pid in ancestors and command in (None, "peerhub (arguments unavailable)")
+                    and (python or (exe and image_name == "peerhub"))):
+                continue
+            if python:
+                label = "peerhub" if argv else "python (arguments unavailable)"
+            else:
+                label = Path(exe or name).name or "process name and executable unavailable"
+            blockers.append(dict(pid=proc.pid, command=command or label))
+        elif command or _process_name(name) == "peerhub" or not name:
+            informational.append(dict(pid=proc.pid, command=command or name or "process name unavailable"))
+    return sorted(blockers, key=lambda row: row["pid"]), sorted(informational, key=lambda row: row["pid"])
+
+
+def blocking_processes(launcher: Path) -> list[dict[str, Any]]:
+    """Find processes using the installation that owns the given launcher."""
+    blockers, _ = _scan_upgrade_processes(launcher)
+    return blockers
 
 
 def _shell(*argv: str) -> str:
@@ -338,7 +399,7 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
              command=_python("-c", backup, db_path, backup_path),
              restore=dict(step="To restore, stop all clients first.", command=restore)),
         dict(step="Upgrade PeerHub with the installer you originally used. Choose one."
-                  + (" On Windows, retry the upgrade once no peerhub.exe processes are running." if os.name == "nt" else ""),
+                  + (" On Windows, retry the upgrade after closing blockers from this installation." if os.name == "nt" else ""),
              command="pipx upgrade peerhub", alternatives=["uv tool upgrade peerhub", "python -m pip install -U peerhub"]),
         dict(step="Verify the upgraded CLI.", command="peerhub --version"),
         dict(step="Check the upgraded store.", command=_shell("peerhub", "--db", db_path, "diag", "health")),
@@ -354,8 +415,9 @@ def _upgrade_commands(db: Path) -> list[dict[str, Any]]:
 
 
 def _plan(db: Path) -> tuple[dict[str, Any], int]:
-    processes = blocking_processes()
-    report: dict[str, Any] = dict(status="BLOCKED", db=str(db), running_asks=[], processes=processes, commands=[], resume=[])
+    processes, informational = _scan_upgrade_processes()
+    report: dict[str, Any] = dict(status="BLOCKED", db=str(db), running_asks=[], processes=processes,
+                                  informational_processes=informational, commands=[], resume=[])
     try:
         if not db.is_file():
             return dict(report, status="UNAVAILABLE", error="Selected store is missing. Select an existing store with --db."), 5
@@ -404,6 +466,8 @@ def run_update(args: argparse.Namespace) -> int:
             print(f"Active ask lease: {row['stream']!r}, peer {row['peer']!r}")
         for proc in report["processes"]:
             print(f"Blocking process: PID {proc['pid']} {proc['command']}")
+        for proc in report["informational_processes"]:
+            print(f"Other process: PID {proc['pid']} {proc['command']}")
         if code == 0:
             print(report["next"])
         for num, step in enumerate(report["commands"], 1):
