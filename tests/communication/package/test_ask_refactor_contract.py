@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from itertools import count
 from pathlib import Path
@@ -37,13 +37,17 @@ class StoredTrace:
     invocations: int
 
 
+# A verified clean ask records the turn it followed as stream-level turn_lineage evidence (RT17, RT20: direct and
+# queued asks record their expected predecessor through the shared bridge boundary).
 SETTLED_TRACE = StoredTrace(
     ((PROMPT_ID, "prompt", None), (SECOND_RECORD_ID, "response", PROMPT_ID)),
     ((PROMPT_ID, "TERMINAL", 1),),
     ("attempt_created", "caller", "about_to_invoke", "started", "session_call", "terminal",
-     "session_telemetry", "response_appended", "offset_acked"),
+     "session_telemetry", "response_appended", "offset_acked", "turn_lineage"),
     1,
 )
+# An unverified terminal reply is not clean proof, so it records no lineage.
+UNVERIFIED_TRACE = replace(SETTLED_TRACE, evidence=SETTLED_TRACE.evidence[:-1])
 
 
 @dataclass(frozen=True)
@@ -99,7 +103,7 @@ def test_historical_exact(ask_tape: AskTape, monkeypatch: pytest.MonkeyPatch) ->
         seed.setattr(ask_tape.runtime, "deliver", legacy_delivery)
         rc, original, _ = ask_tape.cli("--class", "review", "--json", stream=stream, request=request)
     assert rc == 1 and json.loads(original)["reply_verification"] == "unverified"
-    assert ask_tape.trace() == SETTLED_TRACE
+    assert ask_tape.trace() == UNVERIFIED_TRACE
 
     monkeypatch.setattr(ask_tape.runtime, "deliver", lambda *_: pytest.fail("historical replay dispatched"))
     assert ask_tape.cli("--class", "review", "--verbose", stream=stream, request=request) == (
@@ -124,7 +128,7 @@ def test_historical_exact(ask_tape: AskTape, monkeypatch: pytest.MonkeyPatch) ->
     receipt, = json.loads(batch.format_receipt([row], batch_id=batch_id))["rows"]
     assert (receipt["inspect"], receipt["verdict"], receipt["response_record_id"]) == (True, None, SECOND_RECORD_ID)
     assert ask_tape.runtime.count("deliver") == 1
-    assert ask_tape.trace() == SETTLED_TRACE
+    assert ask_tape.trace() == UNVERIFIED_TRACE
 
 
 def test_cancelled_with_later_prompt(ask_tape: AskTape, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -30,3 +30,5 @@ tests.communication.bridge.test_init_benchmark
 tests.communication.bridge.test_bridge_init_reconciliation
 tests.communication.observation.test_windows_probe_job
 tests.communication.test_batch_run
+tests.communication.integration.test_followup_delivery
+tests.communication.integration.test_run_delivery
