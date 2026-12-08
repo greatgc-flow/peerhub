@@ -321,9 +321,12 @@ class SessionBlock:
         return f" ({lost} LOST)" if lost else ""
 
     def retained_fold(self) -> str:
-        """`+108 retained (3 LOST)`; empty without a retained row."""
+        """`+108 retained (3 LOST)`; `+? retained` when the live read's sample holds none but stopped before the
+        store's end (the viewport pages them in); empty otherwise."""
         count = max(len(self.retained), self.retained_total or 0)
-        return f"+{count} retained{self._lost_tail()}" if self.retained else ""
+        if count:
+            return f"+{count} retained{self._lost_tail()}"
+        return f"+? retained{self._lost_tail()}" if self.retained_more else ""
 
     def retained_heading(self) -> str:
         """`108 retained`, or `retained 100/108 loaded` while the store holds more rows than the view loaded."""

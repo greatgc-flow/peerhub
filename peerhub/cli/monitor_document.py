@@ -17,13 +17,15 @@ API (package D's viewport builds on it):
   `recent`, `leads`, `tokens`; `--expand` adds `detail:<group id>` blocks and `coverage`.
 - `build_document(payload, facts, *, layout, width, height=None, folds=None, ...) -> list[Row]`. `layout` is
   `compact`, `adaptive` or `expand`. `width` is the terminal width. With `height` (the terminal height in rows) the
-  compact and adaptive layouts close blocks in `SHRINK_ORDER` until the document fits `height - FRAME_TRAILING_ROWS
-  - FOOTER_ROWS` rows or every block is at its floor; with `None` (pipes, snapshots) only the caps apply.
+  adaptive layout closes blocks in `SHRINK_ORDER` until the document fits `height - FRAME_TRAILING_ROWS
+  - FOOTER_ROWS` rows or every block is at its floor; with `None` only the caps apply. The compact layout is the
+  printed frame of pipes and snapshots: it has no footer, always fits `COMPACT_MAX_LINES` rows and
+  `COMPACT_MAX_BYTES` bytes (file links give way first), and past the floors closes blocks to their headings, then
+  drops them, in `COMPACT_SHRINK_ORDER`. Its fold lines keep the released `+2 more (--expand)` text.
   `--expand` opens every fold and never fits a height. `folds` maps a group to True (open) or False (closed) and
   wins over the caps and the height fit. `notes` in `SHRINK_ORDER` stands for the `note` rows of every block.
-- `document_lines(rows)` is the static text; the renderer prints it for piped and snapshot `--expand`. The compact
-  pipe and the live frames still fit the frame with `monitor_compact.frame_line_ladder` until the viewport
-  (package D) paints a window of `build_document(..., height=...)`.
+- `document_lines(rows)` is the static text; the renderer prints it for the compact pipe and for piped and snapshot
+  `--expand`. The live viewport (package D) paints a window of the adaptive or expand document.
 """
 from __future__ import annotations
 
@@ -31,10 +33,15 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from peerhub.cli.monitor_compact import COMPACT_WIDTH, BLOCK_ORDER, SCOPED_BLOCK_ORDER, CompactFrame, FrameFacts, build_frame
+from peerhub.cli.monitor_compact import (
+    BLOCK_ORDER, COMPACT_MAX_BYTES, COMPACT_MAX_LINES, COMPACT_WIDTH, SCOPED_BLOCK_ORDER, CompactFrame, FrameFacts,
+    build_frame, frame_bytes,
+)
 from peerhub.cli.monitor_expanded import detail_blocks, detail_sections
 from peerhub.cli.monitor_format import limit_pool_families, omitted_pool_label, ordered_pools, pool_family_ranges
-from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, fit_frame_line, group_data, wrap_text
+from peerhub.cli.monitor_layout import (
+    FILE_HYPERLINK, FRAME_TRAILING_ROWS, fit_bytes, fit_frame_line, group_data, overflow, wrap_text,
+)
 from peerhub.cli.monitor_leads_view import LEADS_CAP, SESSIONS_CAP, SessionBlock
 from peerhub.cli.monitor_quota_view import POOLS_CAP
 from peerhub.cli.monitor_recent_view import RECENT_CAP, recent_asks
@@ -44,6 +51,11 @@ LAYOUTS = ("compact", "adaptive", "expand")
 FOOTER_ROWS = 1  # the viewport's one-line footer
 # Height is given back in this order: hints first, then retained and RECENT, POOLS families last (D1).
 SHRINK_ORDER = ("notes", "retained", "unregistered", "recent", "system", "sessions", "running", "pools")
+# The compact frame (pipes and snapshots) gives back the alerts, then the blocks below RECENT (rows, then the block),
+# and keeps its hints until SYSTEM is down to its heading, as the released frame did.
+COMPACT_TAIL = ("tokens", "leads")
+COMPACT_SHRINK_ORDER = ("alerts", *COMPACT_TAIL, "retained", "unregistered", "recent", "system", "notes", "empty",
+                        "sessions", "running", "pools")
 # The compact caps (D1 table); POOLS counts rows and admits whole families, the others count entries.
 CAPS: dict[str, int] = {"pools": POOLS_CAP, "running": RUNNING_CAP, "sessions": SESSIONS_CAP, "recent": RECENT_CAP,
                         "retained": 0, "unregistered": 0, "leads": LEADS_CAP}
@@ -67,6 +79,7 @@ class _Block:
     head: list[Row]
     units: list[list[Row]]  # an entry (a pool family, an ask) is shown or folded whole
     notes: list[Row] = field(default_factory=list[Row])  # hints after the entries
+    tail: list[Row] = field(default_factory=list[Row])  # compact POOLS: the gap line, shown and dropped with the rows
     top: list[Row] = field(default_factory=list[Row])  # hints right under the heading (the USABLE line of RECENT)
     hidden: int = 0  # rows counted by the block that the read did not load
     noun: str = ""
@@ -76,11 +89,12 @@ class _Block:
     open_head: Row | None = None  # the heading an opened retained or unregistered block gains
     cap: int | None = None  # the entries the compact caps admit, when the block computes them itself
     user: bool | None = None  # the user's fold state: True open, False closed
+    counted: bool = True  # False: the compact frame cuts the block without a fold line (RECENT, TOKENS)
 
     def fold(self) -> Row | None:
         rest = self.units[self.shown:]
         count = sum("#" not in row.id for unit in rest for row in unit) + self.hidden
-        if not count or (not self.shown and not self.zero_fold and self.head):
+        if not count or not self.counted or (not self.shown and not self.zero_fold and self.head):
             return None
         text = self.fold_text(rest, count) if self.fold_text else f"+{count} {self.noun}"
         return Row(f"fold:{self.group}", self.group, "fold", text, "closed")
@@ -93,7 +107,7 @@ class _Block:
             head = [Row(head[0].id, head[0].group, head[0].kind, head[0].text, "closed"), *head[1:]]
         fold = self.fold()
         return [*head, *self.top, *(row for unit in self.units[:self.shown] for row in unit),
-                *([fold] if fold else []), *self.notes]
+                *([fold] if fold else []), *self.notes, *(self.tail if self.shown else [])]
 
 
 def frame_columns(width: int, compact: bool) -> int:
@@ -107,35 +121,42 @@ def build_document(payload: dict[str, Any], facts: FrameFacts, *, layout: str, w
     """Build the monitor document for `layout` (see the module docstring)."""
     if layout not in LAYOUTS:
         raise ValueError(f"unknown monitor layout: {layout}")
-    expand, adaptive = layout == "expand", layout == "adaptive"
+    expand, adaptive, compact = layout == "expand", layout == "adaptive", layout == "compact"
     if expand:
         height = None  # --expand is complete at any height; the viewport scrolls it
     folds = dict(folds or {})
-    target = frame_columns(width, layout == "compact")
-    pool_width = max(int(layout == "compact"), width - 1)
+    target = frame_columns(width, compact)
+    pool_width = max(int(compact), width - 1)
     details = detail_sections(payload, facts) if expand or adaptive else None
     frame = build_frame(payload, facts, rich=rich, paint=paint, unicode=unicode, width=target, height=height,
                         keep=keep, expand=expand, pool_width=pool_width,
                         quota_refresh_peers=details.quota_refresh_peers if details else (),
-                        pool_priority={} if adaptive else None, uncapped=not expand)
+                        pool_priority={} if adaptive else None, uncapped=adaptive)
 
     def fit(line: str, columns: int = target) -> str:
         return fit_frame_line(line, columns, unicode, keep)
 
     header = [Row("head:attn", "header", "heading", fit(frame.verdict)),
               *(Row("head:status", "header", "heading", fit(line)) for line in frame.header[:1]),
-              *_lines("header", [fit(line) for line in frame.alerts or []], "note", "alerts"),
+              # a stopped refresh keeps its alerts ahead of the blocks in the compact frame
+              *_lines("header", [fit(line) for line in frame.alerts or []],
+                      "heading" if compact and frame.stopped else "note", "alerts"),
               *_lines("header", [fit(line) for line in frame.db_details], "note", "db")]
     if frame.pools is None:
         header.extend(_lines("header", [fit(part) for line in frame.pool_facts for part in wrap_text(line, target)],
                              "note", "facts"))
-    blocks = _blocks(frame, facts, fit, target=target, pool_width=target if expand else pool_width, expand=expand)
+    blocks = _blocks(frame, facts, fit, target=target, pool_width=target if expand else pool_width, expand=expand,
+                     compact=compact, unicode=unicode)
     for block in blocks:
         block.user = folds.get(block.group)
         block.shown = _initial(block, expand=expand)
+    if compact:
+        limit = COMPACT_MAX_LINES if height is None else min(COMPACT_MAX_LINES, height - FRAME_TRAILING_ROWS)
+        return _fit_compact(blocks, header, limit, frame=frame, fit=fit, unicode=unicode)
     tail = [Row("line:coverage", "coverage", "note", fit(details.footer))] if details else []
     if height is not None and not expand:
-        _fit_height(blocks, header, height - FRAME_TRAILING_ROWS - FOOTER_ROWS - len(tail))
+        limit = height - FRAME_TRAILING_ROWS - FOOTER_ROWS - len(tail)
+        _fit_height(blocks, header, lambda: _size(blocks, header) <= limit)
     rows = [*header, *(row for block in blocks for row in block.rows())]
     if details and expand:
         rows.extend(_detail_rows(payload, facts, details, rich=rich, paint=paint, unicode=unicode, target=target,
@@ -158,16 +179,22 @@ def _heading(group: str, line: str) -> Row:
 
 
 def _blocks(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str], *, target: int, pool_width: int,
-            expand: bool) -> list[_Block]:
+            expand: bool, compact: bool = False, unicode: bool = True) -> list[_Block]:
     order = BLOCK_ORDER if frame.system else SCOPED_BLOCK_ORDER
     blocks: list[_Block] = []
     activity = group_data(facts.groups, "activity")
+
+    def counted(noun: str) -> Callable[[list[list[Row]], int], str] | None:
+        """The compact frame's fold line, as the released pipe printed it: `+2 more (--expand)`."""
+        return (lambda _rest, count: overflow(count, noun, target, unicode)) if compact else None
+
     for key in order:
         group = _GROUP_OF.get(key, key)
         if key == "pools":
-            blocks.extend(_pool_block(frame, facts, fit, target=target, pool_width=pool_width))
+            blocks.extend(_pool_block(frame, facts, fit, target=target, pool_width=pool_width, compact=compact,
+                                      unicode=unicode))
         elif key == "actors":
-            blocks.extend(_session_blocks(frame.sessions, fit))
+            blocks.extend(_session_blocks(frame.sessions, fit, counted("sessions")))
         elif key in {"running", "recent"} and (lines := getattr(frame, key)):
             notes = frame.recent_notes if key == "recent" else 0
             head = [_heading(group, fit(lines[0]))]
@@ -176,8 +203,9 @@ def _blocks(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str], *, 
             ids = [f"ask:{row['_ask_id']}" for row in asks if row.get("_ask_id")]
             units = ([[Row(ask_id, group, "row", line)] for ask_id, line in zip(ids, body)]
                      if not expand and len(ids) == len(asks) == len(body) else [[row] for row in _lines(group, body)])
-            block = _Block(group, head, units, noun=key)
+            block = _Block(group, head, units, noun=key, fold_text=counted("more" if key == "running" else key))
             block.top = _lines(group, [fit(line) for line in lines[1:1 + notes]], "note", "usable")
+            block.counted = not (compact and key == "recent")
             if key == "running":
                 block.hidden = 0 if expand else max(0, frame.running_total - len(units))
                 if frame.running_hint and units:
@@ -188,10 +216,11 @@ def _blocks(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str], *, 
         elif key == "system" and frame.system:
             lines = [fit(line) for line in frame.system]
             blocks.append(_Block(group, [_heading(group, lines[0])], [[row] for row in _lines(group, lines[1:])],
-                                 noun="system rows"))
+                                 noun="system rows", fold_text=counted("system rows")))
         elif key in {"leads", "tokens"} and (lines := getattr(frame, key)):
             block = _Block(group, [_heading(group, fit(lines[0]))],
-                           [[row] for row in _lines(group, [fit(line) for line in lines[1:]])], noun=key)
+                           [[row] for row in _lines(group, [fit(line) for line in lines[1:]])], noun=key,
+                           fold_text=counted(key), counted=not (compact and key == "tokens"))
             if key == "leads" and not expand:
                 block.hidden = max(0, frame.leads_total - len(block.units))
             blocks.append(block)
@@ -199,7 +228,7 @@ def _blocks(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str], *, 
 
 
 def _pool_block(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str], *, target: int,
-                pool_width: int) -> list[_Block]:
+                pool_width: int, compact: bool = False, unicode: bool = True) -> list[_Block]:
     if frame.pools is None:
         return []
     head_lines = frame.pools if frame.pool_entries else frame.pools[:1]
@@ -208,20 +237,31 @@ def _pool_block(frame: CompactFrame, facts: FrameFacts, fit: Callable[..., str],
     units = [[Row(row_id, "pools", "row", fit(line, pool_width)) for row_id, line in zip(ids, entry)]
              for ids, entry in zip(frame.pool_ids, frame.pool_entries)]
     block = _Block("pools", head, units, fold_text=lambda rest, count: f"+{count} {omitted_pool_label(count, len(rest))}")
+    if compact and frame.pool_family_sizes:  # the compact frame lists the capped families; the fold counts the rest
+        block.zero_fold = True
+        block.hidden = max(0, frame.pools_total - sum("#" not in row.id for unit in units for row in unit))
+        families = len(frame.pool_family_sizes)
+        block.fold_text = lambda rest, count: overflow(
+            count, omitted_pool_label(count, families - block.shown), target, unicode)
     # POOLS_CAP counts rows and admits whole families (D1), the same rule as the fitted frame's
     block.cap = len(pool_family_ranges(limit_pool_families(ordered_pools(facts.pools, pending=True), POOLS_CAP)))
     notes = [] if frame.pool_entries else frame.pools[1:]
+    gap = [fit(line) for line in frame.pool_gap]
     block.notes = _lines("pools", [*(fit(line) for line in notes),
                                    *(fit(part) for line in frame.pool_facts for part in wrap_text(line, target)),
-                                   *(fit(line) for line in frame.pool_gap)], "note", "note")
+                                   *([] if compact else gap)], "note", "note")
+    if compact:
+        block.tail = _lines("pools", gap, "note", "gap")
     return [block]
 
 
-def _session_blocks(sessions: SessionBlock | None, fit: Callable[..., str]) -> list[_Block]:
+def _session_blocks(sessions: SessionBlock | None, fit: Callable[..., str],
+                    fold_text: Callable[[list[list[Row]], int], str] | None = None) -> list[_Block]:
     if sessions is None:
         return []
     live = _Block("sessions", [_heading("sessions", fit(sessions.heading))],
-                  [[Row(row_id, "sessions", "row", fit(text))] for row_id, text in sessions.shown], noun="sessions")
+                  [[Row(row_id, "sessions", "row", fit(text))] for row_id, text in sessions.shown], noun="sessions",
+                  fold_text=fold_text)
     if sessions.note:
         live.notes = _lines("sessions", [fit(sessions.note)], "note", "note")
     blocks = [live]
@@ -233,7 +273,8 @@ def _session_blocks(sessions: SessionBlock | None, fit: Callable[..., str]) -> l
         units = [[Row(row_id, group, "row", fit(text))] for row_id, text in rows]
         block = _Block(group, [], units, zero_fold=True, fold_text=lambda _rest, _count, text=fold: fit(text),
                        open_head=Row(f"head:{group}", group, "heading", fit(heading)))
-        block.hidden = int(sessions.partial and group == "unregistered" and not units)
+        # `+? ...`: a partial lookup, or a live sample that holds no retained row but stopped before the store's end
+        block.hidden = int(not units and (sessions.partial if group == "unregistered" else sessions.retained_more))
         blocks.append(block)
     return blocks
 
@@ -250,29 +291,88 @@ def _initial(block: _Block, *, expand: bool) -> int:
     return len(block.units) if cap is None else min(cap, len(block.units))
 
 
-def _fit_height(blocks: list[_Block], header: list[Row], limit: int) -> None:
-    """Close entries in SHRINK_ORDER, one at a time, until the document fits `limit` rows."""
+def _size(blocks: list[_Block], header: list[Row]) -> int:
+    return len(header) + sum(len(block.rows()) for block in blocks)
+
+
+def _fit_height(blocks: list[_Block], header: list[Row], fits: Callable[[], bool],
+                order: Sequence[str] = SHRINK_ORDER) -> bool:
+    """Close entries in `order`, one at a time, until `fits()`; False when every block is at its floor. `alerts` drops
+    the alert notes of the header, `empty` the blocks without data but POOLS (`RUNNING 0`); a COMPACT_TAIL block keeps
+    one row, then goes whole."""
     by_group = {block.group: block for block in blocks}
-
-    def size() -> int:
-        return len(header) + sum(len(block.rows()) for block in blocks)
-
-    for group in SHRINK_ORDER:
+    for group in order:
+        if fits():
+            return True
+        if group == "alerts":
+            header[:] = [row for row in header if not (row.kind == "note" and row.id.startswith("line:header:alerts"))]
+        if group == "empty":
+            blocks[:] = [block for block in blocks
+                         if block.units or block.hidden or block.user is not None or block.group == "pools"]
         if group == "notes":
             for block in reversed(blocks):
                 for notes in (block.notes, block.top):
-                    while notes and size() > limit:
+                    while notes and not fits():
                         notes.pop()
-            while size() > limit and any(row.kind == "note" for row in header):
+            while not fits() and any(row.kind == "note" for row in header):
                 header.pop(max(index for index, row in enumerate(header) if row.kind == "note"))
             continue
         block = by_group.get(group)
-        if block is None or block.user is not None:
+        if block is None or block.user is not None or block not in blocks:
             continue
-        while size() > limit and block.shown > FLOORS.get(group, 0):
+        while not fits() and block.shown > (1 if group in COMPACT_TAIL else FLOORS.get(group, 0)):
             block.shown -= 1
-        if size() <= limit:
-            return
+        if group in COMPACT_TAIL and not fits():
+            blocks.remove(block)
+        if fits():
+            return True
+    return fits()
+
+
+def _fit_compact(blocks: list[_Block], header: list[Row], limit: int, *, frame: CompactFrame,
+                 fit: Callable[..., str], unicode: bool) -> list[Row]:
+    """The compact frame: at most `limit` rows and COMPACT_MAX_BYTES bytes. Past the floors of COMPACT_SHRINK_ORDER,
+    every block closes to its heading, then the blocks go; POOLS goes last, and the verdict and status line after it."""
+    if limit < 2:
+        return []
+    by_group = {block.group: block for block in blocks}
+    system = by_group.get("system")
+    verdict = Row(header[0].id, "header", "heading", fit(frame.verdict_without_system or frame.verdict))
+
+    def rows() -> list[Row]:
+        top = header if system is None or system in blocks else [verdict, *header[1:]]  # line 1 takes the RAM state
+        return [*top, *(row for block in blocks for row in block.rows())]
+
+    def fits() -> bool:
+        lines = [row.text for row in rows()]
+        return len(lines) <= limit and min(frame_bytes(lines), frame_bytes(_unlinked(lines))) <= COMPACT_MAX_BYTES
+
+    if not _fit_height(blocks, header, fits, COMPACT_SHRINK_ORDER):
+        # Past the floors: every block closes to its heading with its count, then the blocks go; POOLS goes last.
+        groups = [*(group for group in SHRINK_ORDER[1:] if group != "pools"), "pools"]
+        for group, close in [*((group, True) for group in groups), *((group, False) for group in groups)]:
+            block = by_group.get(group)
+            if fits():
+                break
+            if group == "pools":  # the alerts of a stopped refresh give way before POOLS does
+                header[:] = [row for row in header if not row.id.startswith("line:header:alerts")]
+            if block not in blocks:
+                continue
+            if close:
+                block.shown = 0 if block.head else block.shown
+            else:
+                blocks.remove(block)
+    found = rows()
+    if not fits():
+        budget = max(0, COMPACT_MAX_BYTES // 2 - 1)
+        found = [Row(row.id, row.group, row.kind, fit_bytes(row.text, budget, unicode)) for row in found[:2]]
+    if frame_bytes([row.text for row in found]) > COMPACT_MAX_BYTES:
+        found = [Row(row.id, row.group, row.kind, FILE_HYPERLINK.sub(r"\1", row.text), row.fold) for row in found]
+    return found
+
+
+def _unlinked(lines: list[str]) -> list[str]:
+    return [FILE_HYPERLINK.sub(r"\1", line) for line in lines]
 
 
 def _detail_rows(payload: dict[str, Any], facts: FrameFacts, details: Any, *, rich: bool, paint: bool,

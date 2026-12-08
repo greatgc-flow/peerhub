@@ -251,10 +251,11 @@ def test_recent_and_retained_shrink_first():
     def counts(rows: list[Any]) -> Counter[str]:
         return Counter(row.group for row in rows if row.kind == "row")
 
-    full = counts(document(payload))
+    # the adaptive layout: the compact one also caps the frame at COMPACT_MAX_LINES rows
+    full = counts(document(payload, layout="adaptive"))
     first_loss: list[str] = []
     for height in range(30, 7, -1):
-        rows = document(payload, height=height)
+        rows = document(payload, layout="adaptive", height=height)
         if height >= 24:
             assert len(rows) <= height - FRAME_TRAILING_ROWS - 1
         lost = counts(rows)
@@ -273,4 +274,6 @@ def test_pools_survive_150_recent_asks():
 def test_hidden_families_fold_into_one_line():
     rows = document(doc_payload(pools=(2, 2, 2, 4, 4)), height=40)
     assert len(with_id(rows, "pool:")) == 6
-    assert [row.text for row in with_id(rows, "fold:pools")] == ["+8 pools (2 families)"]
+    assert [row.text for row in with_id(rows, "fold:pools")] == ["+8 pools (2 families) (--expand)"]  # the pipe's text
+    adaptive = document(doc_payload(pools=(2, 2, 2, 4, 4)), layout="adaptive", height=40)
+    assert [row.text for row in with_id(adaptive, "fold:pools")] == ["+8 pools (2 families)"]

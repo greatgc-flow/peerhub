@@ -753,6 +753,51 @@ def test_retained_block_pages_through_every_stored_session(tmp_path):
     assert monitor._read_retained_page(harness.db_path, payload, pages, "retained") is False
 
 
+def test_retained_paging_starts_when_the_sample_holds_no_retained_row(tmp_path):
+    """#799: 120 idle sessions fill the 100-row sample, so it holds none of the 30 retained ones. The block still shows
+    `+? retained`; opening it reads the first page from its fold line."""
+    from peerhub.cli.monitor_viewport import ViewState
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.harness.bridge import BridgeHarness
+
+    harness = BridgeHarness(tmp_path / "workspace")
+    bseed(harness)
+    now = harness.clock.now()
+    sessions = [(f"live-{n:03}", f"external-{n}", n + 1, now - 10) for n in range(120)]
+    sessions += [(f"old-{n:03}", f"external-old-{n}", 200 + n, now - 4000) for n in range(30)]
+    with harness.cs.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
+            "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at,workspace_generation) "
+            "VALUES (?,'owned','b','cc',?,?,'fp','{}',1,'ACTIVE',?,?,?)",
+            [(*row, row[-1] - 1, harness.ws.generation()) for row in sessions])
+    payload = {**monitor_read_model.render_monitor_frame(harness.db_path, ["activity", "context"], read_at=now,
+                                                         human=True),
+               "selected_groups": ["activity", "context"]}
+    assert {actor["liveness"] for actor in payload["groups"]["context"]["data"]["actors"]} == {"idle"}
+    pages: dict[str, object] = {}
+    reads: list[str] = []
+
+    def build(folds):
+        return monitor_view.document_rows(monitor._with_retained_pages(payload, pages), view="plain", width=100,
+                                          folds=folds)
+
+    def load_more(group: str) -> None:
+        reads.append(group)
+        if monitor._read_retained_page(harness.db_path, payload, pages, group):
+            view.update(build(view.folds))
+
+    view = ViewState(build({}), 10, load_more=load_more, build=build)
+    assert [row.text for row in view.rows if row.id == "fold:retained"] == ["+? retained"]
+    while view.focus_id != "fold:retained":
+        view.handle("down")
+    assert reads == []  # a closed block reads nothing
+    view.handle("enter")
+    retained = [row for row in view.rows if row.group == "retained" and row.kind == "row"]
+    assert reads == ["retained"] and len(retained) == 30
+    assert [row.text for row in view.rows if row.id == "head:retained"] == ["30 retained"]
+
+
 def test_live_loop_wires_load_more_and_the_tokens_pane(monkeypatch, tmp_path):
     """#799: the live viewport gets the retained page read, and [Tokens] lists the usable rows of the shown read even
     when the usage group is not selected."""
