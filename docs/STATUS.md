@@ -33,6 +33,7 @@ and module deletion have no release slot. Issue #681 is the named consumer activ
 - `backup`
 - `boundary`
 - `eval`
+- `followup_import`
 - `followup_queue`
 - `host`
 - `manifest`
