@@ -1,0 +1,10 @@
+usage: peerhub followup list [-h] [--all] [--after AFTER] [--json] stream
+
+positional arguments:
+  stream         Stream to list
+
+options:
+  -h, --help     show this help message and exit
+  --all          Include delivered and cancelled history
+  --after AFTER  Sequence cursor from the previous page
+  --json         Machine-readable JSON output

@@ -627,3 +627,78 @@ REGISTRY["profile_check_failed"] = GuidanceEntry(
     docs="docs/model-profiles/README.md#profile-change-checklist",
     exits=[{"code": 1, "context": "At least one confirmed finding."}],
 )
+
+# Follow-up queue holds and busy reasons (`followup show`, `followup list`, `run work`). A hold keeps the text.
+_FOLLOWUP_SHOW = {"argv": ["peerhub", "followup", "show", "QUEUE_ID", "--full"],
+                  "purpose": "Read the entry's anchor, revision, hold reason and prompt",
+                  "prereqs": "Run as the caller that queued it, in the same workspace generation."}
+_FOLLOWUP_REQUEUE = {"argv": ["peerhub", "followup", "cancel", "QUEUE_ID", "--expected-revision", "0"],
+                     "purpose": "Cancel the held entry at its shown revision, then queue its text as a new follow-up "
+                                "behind the newest turn",
+                     "prereqs": "Use the revision followup show reports, and read the newest turn first."}
+_FOLLOWUP_STREAM = {"argv": ["peerhub", "diag", "health", "--stream", "STREAM"],
+                    "purpose": "Check whether the stream's newest turn already carries the batch prompt or reply",
+                    "prereqs": "Inspect the stream before queueing the same text again."}
+_FOLLOWUP_DRAIN = {"argv": ["peerhub", "run", "work"],
+                   "purpose": "Deliver the queue in the foreground once the stream is free",
+                   "prereqs": "Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only."}
+_FOLLOWUP_SAFE = "Nothing started for this hold; do not edit queue tables or the stream to force delivery."
+_FOLLOWUP_STARTED = ("The batch may have reached the provider; it is never replayed automatically. Do not queue the "
+                     "same text again until the stream shows it did not run.")
+_FOLLOWUP_EXIT = [{"code": 0, "context": "Reported as a follow-up hold or busy reason; the command itself succeeded."}]
+for _code, _meaning, _why, _recover, _avoid in (
+    ("predecessor_unproven", "A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn.",
+     "The newest turn has no verified predecessor link, or the stream gained turns after the entry anchored an empty stream.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), _FOLLOWUP_SAFE),
+    ("predecessor_unrelated", "A queued follow-up holds: its anchor is not an ancestor of the newest turn.",
+     "The recorded lineage from the newest turn ends without reaching the turn the entry was queued behind.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), _FOLLOWUP_SAFE),
+    ("predecessor_uncertain", "A queued follow-up holds because a turn on the stream ended uncertain or unclean.",
+     "Dispatching after a turn that may still be running or failed could answer the wrong context.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_SAFE),
+    ("generation_changed", "A queued follow-up holds: a turn since its anchor ran in another workspace generation.",
+     "The workspace was restored or replaced, so the recorded lineage crosses a generation boundary.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), _FOLLOWUP_SAFE),
+    ("binding_changed", "A queued follow-up holds: a turn since its anchor ran under another peer binding.",
+     "The session, model or account binding changed on the stream after the entry was queued.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), _FOLLOWUP_SAFE),
+    ("frontier_unrelated", "The queue's dispatch frontier is not an ancestor of the newest turn, so the stream holds.",
+     "A turn outside the verified chain replaced the turn the previous batch was delivered after.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_SAFE),
+    ("ancestry_unbounded", "A queued follow-up holds: more than 64 turns separate its anchor from the newest turn.",
+     "The ancestry walk is bounded, so an older anchor cannot be proven without a newer verified frontier.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), _FOLLOWUP_SAFE),
+    ("stream_generation_changed", "Queued follow-ups hold because their stream was deleted and created again.",
+     "Each entry records the stream's creation time; a recreated stream is a different conversation.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), _FOLLOWUP_SAFE),
+    ("prompt_too_large", "A queued follow-up holds because its prompt exceeds the 65,536-byte batch limit.",
+     "Imported or older entries can predate the limit; later entries wait behind the held head.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), "Split the text into smaller follow-ups; do not raise the limit locally."),
+    ("started_unreconciled", "A claimed follow-up batch holds: its invocation was reserved but no verified reply exists.",
+     "The worker exited or the ask ended without a clean terminal receipt, so the provider may have run.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_STARTED),
+    ("prompt_appended_unreserved", "A claimed follow-up batch holds: its prompt was stored but no invocation was reserved.",
+     "The worker stopped between storing the batch prompt and reserving the invocation; a later ask may deliver it.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_STARTED),
+    ("delivered_outside_reservation", "Another ask delivered a batch prompt outside the batch's own invocation.",
+     "The stored batch prompt was an earlier pending record when another ask ran, so its invocation was adopted.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_STARTED),
+    ("stream_claimed", "Queued follow-ups wait because a running ask holds the stream claim.",
+     "A live claim means the newest turn is still running; it is not treated as a failed predecessor.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_DRAIN), "Do not bypass the claim or queue duplicates; run the drain after the turn ends."),
+    ("queued_worker_unavailable", "The follow-up is durably queued, but no worker is running to deliver it.",
+     "Detached delivery stays off pending host qualification; only a foreground drain delivers queued entries.",
+     (_FOLLOWUP_DRAIN, _FOLLOWUP_SHOW), "Do not resend the prompt with ask; the queued entry is delivered by the drain."),
+    ("legacy_import_unproven", "An imported legacy follow-up holds: the old store recorded no caller, binding or anchor proof.",
+     "The legacy queue predates these facts, and import never fills missing history from today's defaults.",
+     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), "Do not edit imported rows; owner reconciliation keeps the original auditable."),
+    ("legacy_import_claimed", "An imported legacy follow-up holds: the old store had already claimed it.",
+     "A legacy claim may have started a provider, and import has no proof that it did not.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_STARTED),
+    ("legacy_import_unknown_state", "An imported legacy follow-up holds: the old store recorded an unknown state.",
+     "Import keeps unknown states held rather than guessing whether the entry ran.",
+     (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_STARTED),
+):
+    REGISTRY[_code] = GuidanceEntry(code=_code, meaning=_meaning, why=_why, recover=list(_recover), avoid=_avoid,
+                                    docs="docs/commands.md", exits=_FOLLOWUP_EXIT)
+

@@ -1,0 +1,13 @@
+Guidance Code: binding_changed
+Meaning:       A queued follow-up holds: a turn since its anchor ran under another peer binding.
+Why:           The session, model or account binding changed on the stream after the entry was queued.
+Exit Code:     0
+Avoid:         Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+Recovery Steps:
+  1. Command: peerhub followup show QUEUE_ID --full
+     Purpose: Read the entry's anchor, revision, hold reason and prompt
+     Prereqs: Run as the caller that queued it, in the same workspace generation.
+  2. Command: peerhub followup cancel QUEUE_ID --expected-revision 0
+     Purpose: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn
+     Prereqs: Use the revision followup show reports, and read the newest turn first.
+Documentation: docs/commands.md

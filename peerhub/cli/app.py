@@ -10,7 +10,9 @@ from typing import Any, cast
 from peerhub._console import tolerant_streams
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub._version import __version__
-from peerhub.cli import account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, observation_cmd, profile_cmd, run_cmd, session_cmd
+from peerhub.cli import (
+    account_cmd, ask_cmd, batch_cmd, core_cmd, diag_cmd, followup_cmd, observation_cmd, profile_cmd, run_cmd, session_cmd,
+)
 from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
 from peerhub.cli.explain_cmd import register_explain_parser, run_explain
@@ -49,6 +51,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     account_cmd.register_account_parser(subparsers)
     batch_cmd.register_batch_parser(subparsers)
     run_cmd.register_run_parser(subparsers)
+    followup_cmd.register_followup_parser(subparsers)
     profile_cmd.register_profile_parser(subparsers)
     ask_cmd.register_outcome_parser(subparsers)
     session_cmd.register_session_parser(subparsers)
@@ -95,6 +98,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return batch_cmd.run_batch(args)
         case "run":
             return run_cmd.run_run(args)
+        case "followup":
+            return followup_cmd.run_followup(args)
         case "profile":
             return profile_cmd.run_profile(args)
         case "outcome":
@@ -136,7 +141,7 @@ def _select_command_store(args: argparse.Namespace, explicit_db: bool) -> None:
 
 def _report_command_missing_store(args: argparse.Namespace) -> bool:
     monitor_action = getattr(args, "monitor_action", None)
-    check_selected_store = args.subcommand in {"show", "result"} or (
+    check_selected_store = args.subcommand in {"show", "result", "followup"} or (
         args.subcommand == "monitor" and monitor_action == "orphan-override"
     )
     # Diag and batch check their own stores after validating their inputs.
@@ -177,12 +182,12 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
     chain_binding_payload = pop_chain_binding()
     tolerant_streams()
     parser = build_parser(prog=prog)
-    actual = sys.argv[1:] if argv is None else argv
+    actual = followup_cmd.normalize_argv(sys.argv[1:] if argv is None else argv)
     if not actual:
         print(render_guide())
         return 0
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(actual)
     except SystemExit as exc:
         if exc.code == INVALID_ARGUMENTS_EXIT and _ask_json_requested(actual):
             return ask_cmd.report_ask_parse_error(exc)

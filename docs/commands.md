@@ -90,8 +90,25 @@ These commands require `PEERHUB_RUN_WORKER=1`, a caller identity and a workspace
 | `run inbox` | List unread completions and holds. Use `--ack` to acknowledge every row shown. |
 | `run await` | Read completions past `--after CURSOR` and wait up to `--timeout SECONDS` if none are ready. |
 | `run ack` | Advance the durable inbox cursor to `CURSOR`. |
+| `run work` | Deliver this caller's pending runs and queued follow-ups once in the foreground, then exit. It reconciles batches whose owner exited and never replays a possibly started one. No scheduler or detached mode exists. |
 
-Use `--json` for a `run_id` or `cursor` object from submit or ack, or an array of completion rows from inbox or await.
+Use `--json` for a `run_id` or `cursor` object from submit or ack, or an array of completion rows from inbox or await. `run work --json` returns `runs_settled` and one `followups` row per stream with its recovery counts and batch outcomes.
+
+## Follow-up queue
+
+Queue prompts behind a stream's newest turn. These commands touch only the follow-up tables in the selected store and never start a provider. They resolve the same caller and workspace generation as `run`; an unknown queue ID and another caller's queue ID return the same `followup_not_found` error.
+
+| Command | Purpose |
+|---|---|
+| `followup` | Queue, inspect, revise, cancel and import follow-ups. `followup STREAM ...` is short for `followup enqueue STREAM ...`. |
+| `followup enqueue` | Snapshot `--prompt-file F` behind the newest turn of `STREAM`, or behind no turn on an empty stream. Reuse `--request-id ID` to retry the same submission. `--peer PEER` names the answering peer when the stream has no single delivered peer; `--allow-heavy` consents to a HEAVY stream for this entry. |
+| `followup list` | List `STREAM`'s pending, claimed and held entries in FIFO order with IDs, states, revisions, reasons and locators, never prompts. `--all` adds delivered and cancelled history; `--after SEQ` reads the next page. |
+| `followup show` | Show one entry, its hold reason and next action. `--full` adds the current prompt text. |
+| `followup revise` | Replace a pending entry's prompt from `--prompt-file F` at `--expected-revision N`. `--request-id ID` makes the revision idempotent; `--allow-heavy` is this revision's HEAVY consent. |
+| `followup cancel` | Cancel a pending or held entry at `--expected-revision N`. An entry whose invocation was reserved cannot be cancelled. |
+| `followup import` | Import a legacy dedicated follow-up store `SOURCE` read-only and print the import report. Entries without current proof are held; a repeated import creates nothing. |
+
+A pending entry reports `queued_worker_unavailable` until `PEERHUB_RUN_WORKER=1 peerhub run work` delivers it. Held entries keep their text and name a reason; `peerhub explain REASON` gives the recovery. `diag health --stream STREAM` adds a `followups` line with the caller's queue count, head state and next action.
 
 ## Diagnostics and observation
 

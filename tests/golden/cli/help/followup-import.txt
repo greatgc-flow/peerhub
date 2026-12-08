@@ -1,0 +1,8 @@
+usage: peerhub followup import [-h] [--json] source
+
+positional arguments:
+  source      Path to the legacy follow-up database (opened read-only)
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

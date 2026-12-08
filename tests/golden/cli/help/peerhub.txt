@@ -1,15 +1,17 @@
 usage: peerhub [-h] [--version] [--db DB] [--json]
-               {peer,stream,record,offset,ask,account,batch,run,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,result,review} ...
+               {peer,stream,record,offset,ask,account,batch,run,followup,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,result,review} ...
 
 PeerHub CLI
 
 positional arguments:
-  {peer,stream,record,offset,ask,account,batch,run,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,result,review}
+  {peer,stream,record,offset,ask,account,batch,run,followup,profile,outcome,session,observation,monitor,diag,update,explain,guide,show,result,review}
     peer                Peer commands
     ask                 Deliver one prompt through the durable Session Bridge
     account             Manage account-bound cc/cx peers
     batch               Flat bounded-parallel asks
     run                 Submit detached runs and read the completion inbox (disabled by default)
+    followup            Queue follow-up prompts behind a stream's newest turn (never starts a
+                        provider)
     profile             Inspect effective local model profiles (read-only)
     outcome             Append an outcome correction to a stored ask
     session             Inspect retained sessions (read-only)

@@ -41,6 +41,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 |---|---|---|---|---|
 | `abandoned` | 1 | An operator closed the stranded ask and recorded the queue decision. | `peerhub monitor abandon --stream STREAM_ID --ask RECORD_ID` (Read the workspace evidence, queued prompts and any recorded closure) | Apply only after inspection, with --apply --cause TEXT and either --queue keep or --queue cancel. Closure never authorizes a retry of the abandoned delivery. |
 | `account_invalid` | 1 | Account binding or launch validation failed before provider execution. | `peerhub account show --peer PEER_ID --show-root` (Inspect the binding and correct the reported validation problem) | Do not overwrite or reuse a binding for another login; bind a new peer and root. |
+| `ancestry_unbounded` | 0 | A queued follow-up holds: more than 64 turns separate its anchor from the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `ask_blocked_uncertain` | 1 | New request on this stream is blocked because an earlier record on the stream ended in an uncertain state. | `peerhub diag health --stream STREAM_ID` (Inspect the blocked stream and review uncommitted evidence) | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. For the stranded STARTED ask, review the closure preview before deciding how to continue. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds for new work (long reviews: 1800 or more). |
 | `ask_cas_conflict` | 3 | A compare-and-swap revision check failed. | `peerhub diag health --stream STREAM_ID` (Inspect current stream state before retrying the original request) | Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first. |
 | `ask_claim_held` | 1 | A concurrent ask operation or active lease currently holds the delivery claim for this peer and stream. | `peerhub diag health --stream STREAM_ID` (Inspect store connectivity and stream activity (note: diag health checks store and stream records, not active in-memory leases or claims)) | Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs. |
@@ -57,26 +58,42 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `ask_stream_peer_mismatch` | 2 | The target stream is already bound to a different ask target peer. | `peerhub stream list` (Inspect existing streams and select or create a stream for this peer) | Do not mix multiple target peers on the same ask stream or force --fresh to override stream peer binding. |
 | `ask_uncertain` | 1 | Request started execution on the peer adapter but ended without terminal certainty (e.g. timeout or abort). | `peerhub diag health --stream STREAM_ID` (Inspect stream health and check for uncommitted or partial activity) | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims. Continuing work on this stream is blocked to prevent split-brain execution; start a new stream for subsequent work. If the ask used the default timeout, do not retry on the same stream; start a new stream with explicit --timeout-seconds (long reviews: 1800 or more). |
 | `ask_unexpected_failure` | 1 or 2 (context-dependent) | An unclassified or unexpected error occurred during ask dispatch. | `peerhub diag health` (Inspect diagnostic evidence and stream state) | Do not retry destructive actions or invent unverified recovery commands. |
+| `binding_changed` | 0 | A queued follow-up holds: a turn since its anchor ran under another peer binding. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `cas_conflict` | 3 | The offset revision changed before the update. | `peerhub offset get --peer PEER --stream STREAM` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `delivered_outside_reservation` | 0 | Another ask delivered a batch prompt outside the batch's own invocation. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `delivery_failed` | 1 | The command failed before returning a usable result. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `diag_unavailable` | 4 or 5 (context-dependent) | Diagnostic evidence is unavailable or incomplete. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `dispatch_excluded` | 2 | Owner policy excluded the resolved adapter kind before dispatch. | `peerhub diag --plan` (Choose an eligible peer) | Retrying another profile of the excluded peer applies the same exclusion. |
+| `frontier_unrelated` | 0 | The queue's dispatch frontier is not an ancestor of the newest turn, so the stream holds. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
+| `generation_changed` | 0 | A queued follow-up holds: a turn since its anchor ran in another workspace generation. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `idempotency_conflict` | 2 | The request conflicts with an existing idempotency key. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `incomplete` | 1 | The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit; the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Read the reason, then rephrase or use another profile or peer on a new stream) | Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream. |
 | `invalid_arguments` | 2 | The command arguments were rejected. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `invalid_manifest` | 1 | Batch validation failed before any worker was launched. | `peerhub batch run tasks.json --batch-id BATCH_ID --max-parallel 1 --dry-run` (Correct the reported validation error and validate the manifest) | Do not change the batch identifier to bypass an uncertain earlier execution. |
 | `invalid_web_grant` | 2 | The requested web grant was refused before launch. | `peerhub explain invalid_web_grant` (Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.) | Keep --web and --writable on separate asks. |
+| `legacy_import_claimed` | 0 | An imported legacy follow-up holds: the old store had already claimed it. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
+| `legacy_import_unknown_state` | 0 | An imported legacy follow-up holds: the old store recorded an unknown state. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
+| `legacy_import_unproven` | 0 | An imported legacy follow-up holds: the old store recorded no caller, binding or anchor proof. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Do not edit imported rows; owner reconciliation keeps the original auditable. |
 | `monitor_efficiency_unavailable` | 1 | The actor reference could not be resolved in the current monitor sample. | `peerhub monitor --snapshot --expand` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `peer_not_found` | 1 | The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter). | `peerhub peer list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `predecessor_uncertain` | 0 | A queued follow-up holds because a turn on the stream ended uncertain or unclean. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
+| `predecessor_unproven` | 0 | A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
+| `predecessor_unrelated` | 0 | A queued follow-up holds: its anchor is not an ancestor of the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `profile_check_failed` | 1 | A model, effort, fallback or installed CLI version disagrees with the profile configuration. | `peerhub profile check --json` (Read the failing profile and evidence) | Keep the observed version and card evidence tied to a real check. |
 | `profile_config_error` | 1 | The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry. | `peerhub profile list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `prompt_appended_unreserved` | 0 | A claimed follow-up batch holds: its prompt was stored but no invocation was reserved. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
+| `prompt_too_large` | 0 | A queued follow-up holds because its prompt exceeds the 65,536-byte batch limit. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Split the text into smaller follow-ups; do not raise the limit locally. |
+| `queued_worker_unavailable` | 0 | The follow-up is durably queued, but no worker is running to deliver it. | `peerhub run work` (Deliver the queue in the foreground once the stream is free) | Do not resend the prompt with ask; the queued entry is delivered by the drain. |
 | `quota_blocked` | 2 | The provider refused this profile's quota pool and its reset has not passed, so the ask was refused before any provider call. | `peerhub diag --plan` (Pick a profile on a pool that is not blocked, or read when this one resets) | Do not retry the same profile before the reset; it spends nothing but delays the work. |
 | `request_rejected` | 2 | An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent. | `peerhub explain PROFILE` (Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask) | Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery. |
 | `schema_version_error` | 6 | The selected store uses an unsupported schema version. | `peerhub guide` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `session_not_found` | 1 | The selected retained session does not exist. | `peerhub session list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `started_unreconciled` | 0 | A claimed follow-up batch holds: its invocation was reserved but no verified reply exists. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `storage_busy` | 4 | The batch could not read a locked store to check dispatch policy. Retry after the lock clears. | `peerhub diag health` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `storage_corrupt` | 4 | The selected store could not complete a storage operation. | `peerhub diag integrity` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `store_missing` | 5 | The selected database does not exist. | `peerhub explain store-missing` (Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe) | Do not create a substitute store when you intend to use existing data. |
+| `stream_claimed` | 0 | Queued follow-ups wait because a running ask holds the stream claim. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Do not bypass the claim or queue duplicates; run the drain after the turn ends. |
+| `stream_generation_changed` | 0 | Queued follow-ups hold because their stream was deleted and created again. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `stream_heavy` | 2 | The ask would resume a session at or above its resumed-turn budget, so it was refused before any provider call. | `peerhub diag health --stream STREAM` (Read the session's verdict, resumed turns and drift) | Do not pass --allow-heavy by habit; it is for a short final follow-up on the same diff, and it is recorded. |
 | `stream_not_found` | 1 | The selected stream does not exist in this store. | `peerhub stream list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `truncated` | 1 | The reply of an API peer (ca, oa, ga) was cut at its output limit (16,000 tokens for ca and oa; 32,000 for ga); the ask is not delivered. | `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE` (Ask again on a new stream with a narrower question or a request for a shorter answer, the text inlined) | Do not treat the cut text as a complete reply, and do not ask again on the same stream (it is refused: one ask per stream). |
@@ -102,6 +119,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub account show --peer PEER_ID --show-root`: Inspect the binding and correct the reported validation problem (Prerequisites: Use the intended peer and selected store.)
 - **Avoid**: Do not overwrite or reuse a binding for another login; bind a new peer and root.
 - **Documentation**: [docs/accounts.md](accounts.md)
+
+#### `ancestry_unbounded`
+
+- **Exit Code**: 0
+- **Meaning**: A queued follow-up holds: more than 64 turns separate its anchor from the newest turn.
+- **Why**: The ancestry walk is bounded, so an older anchor cannot be proven without a newer verified frontier.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `ask_blocked_uncertain`
 
@@ -272,6 +300,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Do not retry destructive actions or invent unverified recovery commands.
 - **Documentation**: [docs/remote-ask.md](remote-ask.md)
 
+#### `binding_changed`
+
+- **Exit Code**: 0
+- **Meaning**: A queued follow-up holds: a turn since its anchor ran under another peer binding.
+- **Why**: The session, model or account binding changed on the stream after the entry was queued.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
+
 #### `cas_conflict`
 
 - **Exit Code**: 3
@@ -281,6 +320,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub offset get --peer PEER --stream STREAM`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+
+#### `delivered_outside_reservation`
+
+- **Exit Code**: 0
+- **Meaning**: Another ask delivered a batch prompt outside the batch's own invocation.
+- **Why**: The stored batch prompt was an earlier pending record when another ask ran, so its invocation was adopted.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `delivery_failed`
 
@@ -313,6 +363,28 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub diag --plan`: Choose an eligible peer (Prerequisites: Use the calling workspace and the intended store.)
 - **Avoid**: Retrying another profile of the excluded peer applies the same exclusion.
 - **Documentation**: [docs/config-hierarchy.md#dispatch-exclusions](config-hierarchy.md#dispatch-exclusions)
+
+#### `frontier_unrelated`
+
+- **Exit Code**: 0
+- **Meaning**: The queue's dispatch frontier is not an ancestor of the newest turn, so the stream holds.
+- **Why**: A turn outside the verified chain replaced the turn the previous batch was delivered after.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `generation_changed`
+
+- **Exit Code**: 0
+- **Meaning**: A queued follow-up holds: a turn since its anchor ran in another workspace generation.
+- **Why**: The workspace was restored or replaced, so the recorded lineage crosses a generation boundary.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `idempotency_conflict`
 
@@ -364,6 +436,39 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Keep --web and --writable on separate asks.
 - **Documentation**: [docs/permissions.md](permissions.md)
 
+#### `legacy_import_claimed`
+
+- **Exit Code**: 0
+- **Meaning**: An imported legacy follow-up holds: the old store had already claimed it.
+- **Why**: A legacy claim may have started a provider, and import has no proof that it did not.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `legacy_import_unknown_state`
+
+- **Exit Code**: 0
+- **Meaning**: An imported legacy follow-up holds: the old store recorded an unknown state.
+- **Why**: Import keeps unknown states held rather than guessing whether the entry ran.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `legacy_import_unproven`
+
+- **Exit Code**: 0
+- **Meaning**: An imported legacy follow-up holds: the old store recorded no caller, binding or anchor proof.
+- **Why**: The legacy queue predates these facts, and import never fills missing history from today's defaults.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Do not edit imported rows; owner reconciliation keeps the original auditable.
+- **Documentation**: [docs/commands.md](commands.md)
+
 #### `monitor_efficiency_unavailable`
 
 - **Exit Code**: 1
@@ -384,6 +489,39 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
 
+#### `predecessor_uncertain`
+
+- **Exit Code**: 0
+- **Meaning**: A queued follow-up holds because a turn on the stream ended uncertain or unclean.
+- **Why**: Dispatching after a turn that may still be running or failed could answer the wrong context.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `predecessor_unproven`
+
+- **Exit Code**: 0
+- **Meaning**: A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn.
+- **Why**: The newest turn has no verified predecessor link, or the stream gained turns after the entry anchored an empty stream.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `predecessor_unrelated`
+
+- **Exit Code**: 0
+- **Meaning**: A queued follow-up holds: its anchor is not an ancestor of the newest turn.
+- **Why**: The recorded lineage from the newest turn ends without reaching the turn the entry was queued behind.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
+
 #### `profile_check_failed`
 
 - **Exit Code**: 1
@@ -403,6 +541,39 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub profile list`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+
+#### `prompt_appended_unreserved`
+
+- **Exit Code**: 0
+- **Meaning**: A claimed follow-up batch holds: its prompt was stored but no invocation was reserved.
+- **Why**: The worker stopped between storing the batch prompt and reserving the invocation; a later ask may deliver it.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `prompt_too_large`
+
+- **Exit Code**: 0
+- **Meaning**: A queued follow-up holds because its prompt exceeds the 65,536-byte batch limit.
+- **Why**: Imported or older entries can predate the limit; later entries wait behind the held head.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Split the text into smaller follow-ups; do not raise the limit locally.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `queued_worker_unavailable`
+
+- **Exit Code**: 0
+- **Meaning**: The follow-up is durably queued, but no worker is running to deliver it.
+- **Why**: Detached delivery stays off pending host qualification; only a foreground drain delivers queued entries.
+- **Safe Recovery Actions**:
+  1. `peerhub run work`: Deliver the queue in the foreground once the stream is free (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: Do not resend the prompt with ask; the queued entry is delivered by the drain.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `quota_blocked`
 
@@ -445,6 +616,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
 
+#### `started_unreconciled`
+
+- **Exit Code**: 0
+- **Meaning**: A claimed follow-up batch holds: its invocation was reserved but no verified reply exists.
+- **Why**: The worker exited or the ask ended without a clean terminal receipt, so the provider may have run.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run.
+- **Documentation**: [docs/commands.md](commands.md)
+
 #### `storage_busy`
 
 - **Exit Code**: 4
@@ -474,6 +656,28 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub explain store-missing`: Pass --db PATH, set PEERHUB_DB, or run from the main checkout; see the store-missing lesson for the recipe (Prerequisites: Identify the intended store before selecting it or explicitly creating a new one.)
 - **Avoid**: Do not create a substitute store when you intend to use existing data.
 - **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
+
+#### `stream_claimed`
+
+- **Exit Code**: 0
+- **Meaning**: Queued follow-ups wait because a running ask holds the stream claim.
+- **Why**: A live claim means the newest turn is still running; it is not treated as a failed predecessor.
+- **Safe Recovery Actions**:
+  1. `peerhub diag health --stream STREAM`: Check whether the stream's newest turn already carries the batch prompt or reply (Prerequisites: Inspect the stream before queueing the same text again.)
+  2. `peerhub run work`: Deliver the queue in the foreground once the stream is free (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
+- **Avoid**: Do not bypass the claim or queue duplicates; run the drain after the turn ends.
+- **Documentation**: [docs/commands.md](commands.md)
+
+#### `stream_generation_changed`
+
+- **Exit Code**: 0
+- **Meaning**: Queued follow-ups hold because their stream was deleted and created again.
+- **Why**: Each entry records the stream's creation time; a recreated stream is a different conversation.
+- **Safe Recovery Actions**:
+  1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+- **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `stream_heavy`
 

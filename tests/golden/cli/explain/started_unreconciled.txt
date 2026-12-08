@@ -1,0 +1,13 @@
+Guidance Code: started_unreconciled
+Meaning:       A claimed follow-up batch holds: its invocation was reserved but no verified reply exists.
+Why:           The worker exited or the ask ended without a clean terminal receipt, so the provider may have run.
+Exit Code:     0
+Avoid:         The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run.
+Recovery Steps:
+  1. Command: peerhub diag health --stream STREAM
+     Purpose: Check whether the stream's newest turn already carries the batch prompt or reply
+     Prereqs: Inspect the stream before queueing the same text again.
+  2. Command: peerhub followup show QUEUE_ID --full
+     Purpose: Read the entry's anchor, revision, hold reason and prompt
+     Prereqs: Run as the caller that queued it, in the same workspace generation.
+Documentation: docs/commands.md

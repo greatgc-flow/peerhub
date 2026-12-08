@@ -289,7 +289,36 @@ EXCEPTION_CONTROL_FLOW_ALLOWLIST: dict[str, str] = {
     "UnicodeError": "Brief decoding converts it to a validation error. Response output handles it with a same-request retry hint.",
     "FileNotFoundError": "OSError subclass: a read snapshot of a store file that does not exist; handled like OSError.",
     "TypeError": "Standard library type error caught during internal argument validation.",
+    "_Refused": "followup_cmd's own refusal carries its error code, exit status and hint to one error line.",
+    "ImportConflict": "followup import reports a conflicting legacy import as followup_import_conflict; nothing was imported.",
 }
+
+# Follow-up hold and busy reasons are stored or reported values, not error lines. Each registered reason must be a
+# string literal in the module that emits it, and every follow-up hold entry in the registry must be listed here.
+FOLLOWUP_REASONS = {
+    "extensions/followup_delivery.py": {
+        "predecessor_unproven", "predecessor_unrelated", "predecessor_uncertain", "generation_changed", "binding_changed",
+        "ancestry_unbounded", "frontier_unrelated", "started_unreconciled", "prompt_appended_unreserved",
+        "delivered_outside_reservation", "stream_claimed"},
+    "extensions/followup_queue.py": {"prompt_too_large", "stream_generation_changed"},
+    "extensions/followup_import.py": {"legacy_import_unproven", "legacy_import_claimed", "legacy_import_unknown_state"},
+    "cli/followup_cmd.py": {"queued_worker_unavailable"},
+}
+
+
+def _followup_reason_codes() -> set[str]:
+    import ast
+
+    root = Path(__file__).resolve().parents[3] / "peerhub"
+    for module, reasons in FOLLOWUP_REASONS.items():
+        tree = ast.parse((root / module).read_text(encoding="utf-8"))
+        literals = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        assert reasons <= literals, f"{module} no longer emits {sorted(reasons - literals)}"
+    codes = set().union(*FOLLOWUP_REASONS.values())
+    held = {code for code, entry in REGISTRY.items()
+            if [exit["context"] for exit in entry.exits][:1] == ["Reported as a follow-up hold or busy reason; the command itself succeeded."]}
+    assert held == codes, f"follow-up reasons and registry disagree: {sorted(held ^ codes)}"
+    return codes
 
 EXCEPTION_FALLBACK_ALLOWLIST: dict[str, str] = {
     "BoundaryConflictError": "Internal bridge state boundary conflict falls back to generic unexpected failure.",
@@ -556,6 +585,7 @@ def test_inventory_driven_ask_path_outcomes_cover_entire_registry():
     assert code == "ask_unexpected_failure"
     emitted_codes.add(code)
 
+    emitted_codes.update(_followup_reason_codes())
     direct_codes = _standalone_validation_error_codes()
     assert set(DISPATCH_CLI_ERRORS.values()) <= direct_codes
     emitted_codes.update(direct_codes)

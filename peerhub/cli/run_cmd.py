@@ -7,13 +7,14 @@ import sqlite3
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from peerhub.cli.run_scope import RUNS_DB, read_run_generation, run_caller_id, run_scope
 from peerhub.cli.support import error_line
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
+    from peerhub.extensions.run_worker import RunScope, RunStore, Wake
 
 
 def register_run_parser(subparsers: Subparsers) -> None:
@@ -30,6 +31,7 @@ def register_run_parser(subparsers: Subparsers) -> None:
     wait.add_argument("--timeout", type=float, default=0, help="Seconds to wait (default %(default)s)")
     ack = actions.add_parser("ack", help="Advance the durable inbox cursor")
     ack.add_argument("cursor", help="Cursor from the last inbox row read")
+    actions.add_parser("work", help="Deliver this caller's pending runs and queued follow-ups in the foreground, then exit")
 
 
 def run_run(args: argparse.Namespace) -> int:
@@ -67,6 +69,8 @@ def run_run(args: argparse.Namespace) -> int:
                 print(json.dumps({"run_id": run_id}) if json_output else run_id)
                 wake.signal()
                 return 0
+            case "work":
+                return _work(args.db, store, scope, wake, json_output)
             case "ack":
                 try:
                     cursor = store.ack(scope, args.cursor)
@@ -94,4 +98,31 @@ def run_run(args: argparse.Namespace) -> int:
     else:
         for row in rows:
             print(f"{row.cursor}\t{row.run_id}\t{row.stream}\t{row.outcome}")
+    return 0
+
+
+def _work(db: str, store: RunStore, scope: RunScope, wake: Wake, json_output: bool) -> int:
+    """One foreground drain: reconcile and launch runs, then recover and deliver queued follow-ups. No scheduler."""
+    from peerhub.cli import followup_cmd
+    from peerhub.extensions import ask as ask_module, run_launcher, run_worker
+
+    def ask_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return ask_module.ask(*args, **kwargs)
+
+    settled = run_worker.run_pending(store, scope, run_launcher.BridgeLauncher(db, ask_fn=ask_fn), wake,
+                                     run_launcher.owner_alive, run_launcher.bridge_receipt(db))
+    try:
+        from peerhub.extensions.followup_queue import FollowupScope
+    except ImportError:
+        streams: list[dict[str, Any]] = []
+    else:
+        streams = followup_cmd.drain(db, FollowupScope(scope.caller, scope.generation), ask_fn=ask_fn)
+    if json_output:
+        print(json.dumps({"runs_settled": settled, "followups": streams}))
+        return 0
+    print(f"runs_settled\t{settled}")
+    for stream in streams:
+        for outcome in stream["outcomes"]:
+            print(f"{stream['stream']}\t{stream['peer']}\t{outcome['status']}\t{outcome['reason'] or '-'}"
+                  f"\t{outcome['receipt_ref'] or '-'}")
     return 0
