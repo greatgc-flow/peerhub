@@ -12,6 +12,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from peerhub._console import TraceView
 from peerhub.cli.monitor_document import Row
 
 REVERSE, RESET = "\x1b[7m", "\x1b[0m"
@@ -241,6 +242,12 @@ class ViewState:
         if height is not None:
             self.height = height
         self._adopt(list(rows), self.rows)
+
+    def trace_view(self) -> TraceView:
+        """Focus and scroll for the key trace: the row id, its kind, `top` and the body height."""
+        row = next((row for row in self.rows if row.id == self.focus_id), None)
+        kind = None if row is None else "heading" if row.kind == "heading" else "row" if row.kind == "row" else "action"
+        return TraceView(row.id if row else None, kind, self.top, self.body)
 
     # -- painting ---------------------------------------------------------------------------------------------
     def footer(self) -> str:

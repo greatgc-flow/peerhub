@@ -13,7 +13,7 @@ from peerhub.cli.monitor_compact import (
     frame_bytes,
     frame_line_ladder,
 )
-from peerhub.cli.monitor_document import build_document, document_lines, frame_columns
+from peerhub.cli.monitor_document import Row, build_document, document_lines, frame_columns
 from peerhub.cli.monitor_expanded import detail_sections, fit_with_details
 from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, as_dict, cell_width
 from peerhub.cli.monitor_links import (
@@ -54,12 +54,44 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     if details:
         return fit_with_details(frame, payload, facts, details, rich=rich, paint=paint, unicode=unicode,
                                 target=target, height=height, keep=keep, expand=section_details, adaptive=adaptive)
+    # The compact pipe keeps the ladder: the document's compact layout differs from it (see the D2 report).
     ladder = frame_line_ladder(frame, target, unicode, keep, pool_width=pool_width)
     return fit_compact(ladder, frame.verdict, width=target, height=height, unicode=unicode)
 
 
 def _pool_priority(facts: FrameFacts) -> dict[tuple[str, str], int]:
     return {pool_key(row): {"out": 0, "low": 1}.get(row["state"], 2 if row["aged"] else 3) for row in facts.pools}
+
+
+def prepare_payload(payload: dict[str, Any], *, view: str, links: bool,
+                    adaptive: bool = False) -> tuple[dict[str, Any], dict[tuple[str, str], int] | None]:
+    """The payload as every human layout reads it, and the pool priority of the last read (adaptive frames)."""
+    enabled = view == "rich" and links and monitor_links_enabled(os.environ)
+    guide_url = guide_link_url(os.environ) if enabled else None
+    store = as_dict(payload.get("store_selection"))
+    priority = None
+    if adaptive and payload.get("display_elapsed_seconds"):
+        # Display ages and reset countdowns advance while the priority of the last read stays fixed.
+        read = {**payload, "display_elapsed_seconds": 0.0}
+        priority = _pool_priority(FrameFacts.read(with_retained_quota(display_retired_windows(read))))
+    return {**with_retained_quota(display_retired_windows(payload)),
+            "_guide_url": guide_url,
+            "_state_doc_url": guide_text_url({}) if enabled else None,
+            "_db_url": file_link_url(store.get("path")) if enabled else None,
+            "_profile_urls": payload.get("_profile_urls") if enabled else None,
+            "_file_links": enabled and os.environ.get("PEERHUB_MONITOR_TEXT", "").strip().lower() != "off"}, priority
+
+
+def document_rows(payload: dict[str, Any], *, view: str = "rich", color: bool = False, unicode: bool = True,
+                  width: int = 100, height: int | None = None, expand: bool = False, text_encoding: str | None = None,
+                  links: bool = False, adaptive: bool = True, folds: dict[str, bool] | None = None) -> list[Row]:
+    """The document the live viewport windows. `height` is the frame height, as for `render_grouped_frame`."""
+    payload, _ = prepare_payload(payload, view=view, links=links, adaptive=adaptive)
+    rich = view == "rich"
+    layout = "expand" if expand else "adaptive" if adaptive else "compact"
+    return build_document(payload, FrameFacts.read(payload), layout=layout, width=width, height=height, folds=folds,
+                          rich=rich, paint=color and rich and "NO_COLOR" not in os.environ, unicode=unicode,
+                          keep=text_encoding)
 
 
 def render_grouped_frame(payload: dict[str, Any], *, view: str = "rich", color: bool = False,
@@ -71,20 +103,8 @@ def render_grouped_frame(payload: dict[str, Any], *, view: str = "rich", color: 
     `text_encoding` is the output's encoding: without `unicode`, text cells keep what it can encode (A5).
     `links` indicates a VT terminal for the rich view. The link opt-out applies to both views.
     The plain Guide trailer uses a spare line when the header has no Guide link."""
-    enabled = view == "rich" and links and monitor_links_enabled(os.environ)
-    guide_url = guide_link_url(os.environ) if enabled else None
-    store = as_dict(payload.get("store_selection"))
-    priority = None
-    if adaptive and payload.get("display_elapsed_seconds"):
-        # Display ages and reset countdowns advance while the priority of the last read stays fixed.
-        read = {**payload, "display_elapsed_seconds": 0.0}
-        priority = _pool_priority(FrameFacts.read(with_retained_quota(display_retired_windows(read))))
-    payload = {**with_retained_quota(display_retired_windows(payload)),
-               "_guide_url": guide_url,
-               "_state_doc_url": guide_text_url({}) if enabled else None,
-               "_db_url": file_link_url(store.get("path")) if enabled else None,
-               "_profile_urls": payload.get("_profile_urls") if enabled else None,
-               "_file_links": enabled and os.environ.get("PEERHUB_MONITOR_TEXT", "").strip().lower() != "off"}
+    payload, priority = prepare_payload(payload, view=view, links=links, adaptive=adaptive)
+    guide_url = payload["_guide_url"]
     lines = render_frame(payload, view=view, color=color, unicode=unicode, width=width, height=height,
                          expand=expand, keep=text_encoding, adaptive=adaptive, pool_priority=priority)
     columns = frame_columns(width, not (expand or adaptive))
