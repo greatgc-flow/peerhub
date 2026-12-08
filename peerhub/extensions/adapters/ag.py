@@ -25,7 +25,7 @@ _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
 # PowerShell also splits bare words on these whitespace characters, takes dashes as parameter prefixes and runs
 # hashtable values in @{...}. They are literal characters (no escapes) so agy's regex engine reads them the same way.
 _CURLY_QUOTES = "‘’‚‛“”„"
-_POWERSHELL_BARE_EXTRA = "\x0b\x0c\x85\xa0  - –—―    　﻿@{}"
+_POWERSHELL_BARE_EXTRA = "  ᠎ - –—―    　﻿@{}"
 _BARE_EXCLUDED = rf"""{_SHELL_METACHARACTERS}"' \t{_CURLY_QUOTES}{_POWERSHELL_BARE_EXTRA}"""
 _QUOTED_EXCLUDED = r'"$`%!\r\n' + _CURLY_QUOTES
 _QUOTED_ARG = f'"[^{_QUOTED_EXCLUDED}]*"'
