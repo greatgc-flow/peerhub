@@ -124,6 +124,8 @@ Use `--observation-db PATH` with `diag --plan` or `diag quota` to read observati
 
 `diag --plan --pick` prints one line with a candidate profile, its limiting pool and the observed reserve. It considers profiles with verified mappings and eligible measured pools, skips omitted windows, and honors the workspace exclusions. It orders candidates by available class-specific usable rate, then by limiting reserve and profile ID. If none qualify, it prints `PICK profile=- pool=-` with the reason. Use the full plan for task fit and machine load.
 
+`diag --plan` prints the budgeted decision view; `--plan --all` restores the full plan. `START` lines follow `RUN`, and the last line is always `USABLE`. `--pick` skips top-tier profiles unless `--tier top` is given, and breaks ties cx, then ag, then cc. `--monitor summary` prints a decision summary of about 2,000 bytes and is the default; `--monitor all` restores the full embedded snapshot, a breaking change for scripts that parse it. Bare `diag --json` reports `streams` with total, by_state and sample, and the full list under `--all`.
+
 `diag --plan --brief` shows peer, pool, effective LEFT and action for up to four usable pools, followed by a single blocked-pool line.
 
 Use `diag --plan --json` for scripts. JSON preserves numeric precision.
