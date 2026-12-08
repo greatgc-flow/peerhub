@@ -12,7 +12,9 @@ from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, frame_verdict
-from peerhub.cli.monitor_format import limit_pool_families, ordered_pools, pool_family_ranges, pool_gap, pool_heading, pool_key
+from peerhub.cli.monitor_format import (
+    limit_pool_families, omitted_pool_label, ordered_pools, pool_family_ranges, pool_gap, pool_heading, pool_key,
+)
 from peerhub.cli.monitor_layout import (
     FILE_HYPERLINK,
     FRAME_TRAILING_ROWS,
@@ -193,8 +195,8 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
             if key == "pools" and frame.pool_family_sizes:
                 hidden_rows, hidden_families = frame.hidden_pools(len(rows))
                 if hidden_rows:
-                    noun = "family" if hidden_families == 1 else "families"
-                    lines.append(overflow(hidden_rows, f"pools ({hidden_families} {noun})", width, unicode))
+                    noun = omitted_pool_label(hidden_rows, hidden_families)
+                    lines.append(overflow(hidden_rows, noun, width, unicode))
             elif 0 < len(rows) < total:
                 lines.append(overflow(total - len(rows), noun, width, unicode))
             if key == "running" and rows and frame.running_hint:

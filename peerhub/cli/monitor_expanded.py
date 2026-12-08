@@ -24,7 +24,7 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
     view_separator,
 )
-from peerhub.cli.monitor_format import pool_key
+from peerhub.cli.monitor_format import omitted_pool_label, pool_key
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER
 from peerhub.cli.monitor_links import link_profiles
 from peerhub.cli.monitor_quota_view import account_failed, account_rows, display_peer_quotas, quota_refresh_facts
@@ -275,9 +275,8 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     hidden_pool_rows, hidden_pool_families = frame.hidden_pools(visible_pool_families)
     if hidden_pool_rows:
         if hidden_pool_families:
-            kind = "family" if hidden_pool_families == 1 else "families"
-            noun = "pool" if hidden_pool_rows == 1 else "pools"
-            hidden = Counter({f"{noun} ({hidden_pool_families} {kind})": hidden_pool_rows, **hidden})
+            noun = omitted_pool_label(hidden_pool_rows, hidden_pool_families)
+            hidden = Counter({noun: hidden_pool_rows, **hidden})
         else:
             hidden["pools"] = hidden_pool_rows
     if frame.system and system_index not in shown:

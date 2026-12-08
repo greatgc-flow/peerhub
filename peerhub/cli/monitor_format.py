@@ -263,6 +263,12 @@ def limit_pool_families(ordered: list[tuple[dict[str, Any], int]], cap: int) -> 
     return ordered[:end]
 
 
+def omitted_pool_label(pool_count: int, family_count: int) -> str:
+    pool = "pool" if pool_count == 1 else "pools"
+    family = "family" if family_count == 1 else "families"
+    return f"{pool} ({family_count} {family})"
+
+
 _POOL_MARGIN_WIDTH = 8
 _POOL_COLUMN_GAP = "  "
 POOL_NOTE_INDENT = "       "  # under the pool name of a child row ("    └─ ")
