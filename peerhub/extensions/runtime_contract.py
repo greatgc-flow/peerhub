@@ -33,10 +33,13 @@ class RuntimeTargetError(RuntimeError):
     """Ambiguous runtime failure (process/session may have started)."""
 
     def __init__(self, message: str = "", *, termination_confirmed: bool | None = None,
-                 provider_telemetry: object = None) -> None:
+                 provider_telemetry: object = None, worker_exit: dict[str, Any] | None = None,
+                 reason: str | None = None) -> None:
         super().__init__(message)
         self.termination_confirmed = termination_confirmed
         self.provider_telemetry = provider_telemetry
+        self.worker_exit = worker_exit
+        self.reason = reason
 
 
 class PrespawnError(RuntimeTargetError):

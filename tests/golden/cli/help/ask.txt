@@ -2,8 +2,9 @@ usage: peerhub ask [-h] [--query-file PATH] [--role-file PATH] [--stream STREAM_
                    [--request-id REQUEST_ID] [--fresh] [--session HANDLE] [--downstream-of OLD]
                    [--author-peer AUTHOR] [-w WORKSPACE] [--model MODEL] [--effort EFFORT]
                    [-p PROFILE] [--web] [--writable] [--add-dir DIR]
-                   [--class {vote,review,lookup,plan,implement,other}] [--expect-paths GLOB]
-                   [--allow-heavy] [--timeout-seconds TIMEOUT_SECONDS]
+                   [--class {vote,review,lookup,plan,implement,other}]
+                   [--usage-phase {readiness,work}] [--expect-paths GLOB] [--allow-heavy]
+                   [--timeout-seconds TIMEOUT_SECONDS]
                    [--silence-timeout-seconds SILENCE_TIMEOUT_SECONDS]
                    [--max-output-bytes MAX_OUTPUT_BYTES] [--dry-run] [--final-only]
                    [--receipt-only] [--quiet] [--verbose] [--response-out FILE] [--probe-quota]
@@ -48,6 +49,8 @@ options:
                         --writable)
   --class {vote,review,lookup,plan,implement,other}
                         Task class recorded with the ask, so profile stats compare like with like
+  --usage-phase {readiness,work}
+                        Attribute usage to a readiness or work attempt in ask JSON
   --expect-paths, --expect-glob GLOB
                         Post-write check with --writable: report changes outside the globs as
                         scope_breach. Other files stay writable. Repeat or separate globs with

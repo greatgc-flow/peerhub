@@ -205,6 +205,8 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     record = SimpleNamespace(body="question")
     first = list(adapter.deliver(session, record, []))
     expected = {"response": "OK", "vendor_session": {"id": "opaque.A_1:-", "source": source},
+                "worker_exit": {"exit_code": 0, "stdout_truncated": False,
+                                "output_truncated": False, "display_truncated": False},
                 **reply_evidence(terminal=True, answer_loss=False)}
     if kind in ("cx", "ag"):
         expected["usage"] = {"input_tokens": 200, "cached_input_tokens": 150, "output_tokens": 10}
