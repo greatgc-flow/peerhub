@@ -1639,6 +1639,136 @@
       ]
     },
     {
+      "command": "run ack",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "cursor",
+          "flags": [
+            "cursor"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "run await",
+      "options": [
+        {
+          "default": null,
+          "dest": "after",
+          "flags": [
+            "--after"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": 0,
+          "dest": "timeout",
+          "flags": [
+            "--timeout"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "run inbox",
+      "options": [
+        {
+          "default": false,
+          "dest": "ack",
+          "flags": [
+            "--ack"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "run submit",
+      "options": [
+        {
+          "default": null,
+          "dest": "ask_json",
+          "flags": [
+            "--ask-json"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "request_key",
+          "flags": [
+            "--request-key"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "stream",
+          "flags": [
+            "stream"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "session list",
       "options": [
         {
@@ -2363,6 +2493,21 @@
     },
     {
       "command": "review",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "run",
       "options": [
         {
           "default": "==SUPPRESS==",

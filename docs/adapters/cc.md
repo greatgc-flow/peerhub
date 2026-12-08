@@ -15,8 +15,14 @@
 Create invocations are equivalent to:
 
 ```text
-claude.cmd -p - --output-format stream-json --verbose --strict-mcp-config --disable-slash-commands --no-chrome [--model MODEL] [--effort EFFORT] [--permission-mode acceptEdits] --append-system-prompt NOTE
+claude.cmd --settings SETTINGS -p - --output-format stream-json --verbose --strict-mcp-config --disable-slash-commands --no-chrome [--model MODEL] [--effort EFFORT] [--permission-mode acceptEdits] [--allowedTools WebSearch WebFetch] --append-system-prompt NOTE
 ```
+
+`SETTINGS` is a per-ask `settings.json` in a fresh temporary directory. It holds the Bash grant
+(`permissions.allow`) and its denies (`permissions.deny`), plus the `InstructionsLoaded` hook when PeerHub can
+record it. PeerHub removes the directory when the ask ends. The rules contain characters that a `.cmd` launcher
+rejects, and in argv they would fill the cmd.exe line limit (#786). If the file cannot be written or passed, the
+ask fails before launch.
 
 `NOTE` (`cc.HEADLESS_NOTE`) keeps the foreground rule as a backstop (#545) because nothing wakes the run after its turn ends.
 It also tells the run that the workspace is already its working directory and that it should avoid starting a command with
@@ -28,9 +34,13 @@ cannot wait for one. The tool event records the request, which may have been den
 Workspace facts (R-adapter-boundary): `workspace_access` = `write`, `read_only_isolation` = `provider_policy`. A read-only
 ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch` counts it as a writer unless the task sets
 `"overlap": "read"` ([batch](../batch.md)).
-Give read-only asks only read-only command rules. Treat pytest as write-capable
-because an allowed pytest command wrote scratch files during the read-only probe.
-Read-only grants have no scratch. See [web access](../permissions.md#web-access).
+Both modes may run repository pytest and Pyright checks. Pytest executes trusted
+repository code and can write scratch files. Use repository-relative pytest paths.
+Granted commands take plain unquoted arguments. PeerHub denies any argument with a brace, `~`, `$`, `%`, a backslash,
+a quote or a backtick, because Bash expansion and quoting can rebuild a denied flag or path. It also
+denies bundled boolean short options for pytest, Pyright and gh (`-q -x`, not `-qx`).
+A search pattern with spaces needs a regex such as `a.b`.
+Read-only asks receive no PeerHub scratch grant. See [web access](../permissions.md#web-access).
 
 See [effective model profile settings](../config-hierarchy.md#model-profiles), the
 [refresh manifest](../model-profiles/model-profiles.json), and the
@@ -59,63 +69,18 @@ for refresh commands, usage report rendering and vendor limitations.
 
 ## Headless cc peers: read/test allow rules
 
-Headless cc cannot answer approval prompts, so a read or test command without an
-allow rule is denied and the review reports NOT RUN. Adapt the example
-`.claude/settings.local.json` to the grant. For read-only asks, use only rules
-that cannot write. On writable asks, scratch works only through an allowed
-pytest node under the shipped allow list. Running `python -c` needs approval.
-
-```json
-{
-  "permissions": {
-    "allow": [
-      "Bash(python -m pytest:*)",
-      "Bash(python -m pyright:*)",
-      "Bash(git status:*)",
-      "Bash(git diff:*)",
-      "Bash(git log:*)",
-      "Bash(git show:*)",
-      "Bash(gh issue view:*)",
-      "Bash(gh pr view:*)",
-      "Bash(gh run view:*)",
-      "Bash(python -m peerhub guide:*)",
-      "Bash(python -m peerhub explain:*)",
-      "Bash(python -m peerhub profile:*)",
-      "Bash(git blame:*)",
-      "Bash(git rev-parse:*)",
-      "Bash(git merge-base:*)",
-      "Bash(git rev-list:*)",
-      "Bash(git ls-tree:*)",
-      "Bash(gh pr diff:*)",
-      "Bash(gh pr checks:*)",
-      "PowerShell(python -m pytest:*)",
-      "PowerShell(python -m pyright:*)",
-      "PowerShell(git status:*)",
-      "PowerShell(git diff:*)",
-      "PowerShell(git log:*)",
-      "PowerShell(git show:*)",
-      "PowerShell(gh issue view:*)",
-      "PowerShell(gh pr view:*)",
-      "PowerShell(gh run view:*)"
-    ]
-  }
-}
-```
-
-`gh` is unavailable in normal cc asks, which inherit the user's config outside
-the workspace. To reproduce the version probe in a disposable clone, set
-`GH_CONFIG_DIR` to an empty workspace directory and add `Bash(gh --version)`
-and `PowerShell(gh --version)` to the clone's allow list.
-Applying the settings recipe to real settings requires owner approval.
-
-The `guide`, `explain` and `profile` rules, `git blame|rev-parse|merge-base|rev-list|ls-tree` and `gh pr diff|checks` are offline or read-only reads; add the same entries as `PowerShell(...)` for PowerShell.
-Use one plain command per call in reviewer prompts. Run it from the workspace and omit directory changes,
-chaining, pipes and redirection. Claude Code evaluates the parts of a compound Bash command separately.
+PeerHub supplies the same [Bash rules](../permissions.md#cc-claude-code) on
+each fresh and resumed ask. The grant covers search, Git display, read-only
+GitHub CLI, pytest and Pyright. Writable asks also enable workspace edits.
+The shipped grant uses argv and requires no per-checkout settings file.
+Commands that need approval are denied in headless mode. Use one plain
+command per call and report unavailable checks as NOT RUN. Claude Code
+evaluates the parts of a compound Bash command separately.
 
 Inspect `denied_actions` for the rejected command (redacted to 120 characters). Match the intended command in
 your settings, such as `Bash(peerhub --version)`. Check the exact form the peer attempted before changing a rule.
 
-For writable implementation asks, `cc_allow_rules=absent` means the worker's
+For additional local rules, `cc_allow_rules=absent` means the worker's
 local rules file was missing at launch preflight. `unchecked` covers existing
 files and cases where PeerHub could not determine whether the file was missing.
 A `denied_empty` result with `next_action=copy_cc_rules` gives the primary

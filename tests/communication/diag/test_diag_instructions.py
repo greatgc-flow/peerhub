@@ -253,8 +253,9 @@ def test_cc_normal_delivery_attaches_hook_and_binds_it_to_terminal_session(monke
     invocations = []
     args = ["--settings", str(ROOT / "fixture-settings.json")]
 
-    def capture(*_args, resumed):
+    def capture(*_args, resumed, settings):
         attempts.append(resumed)
+        assert settings is not None and settings["permissions"]["allow"]  # #786: the grant shares the hook file
         return SimpleNamespace(args=args, finish=finished.append)
 
     def process(argv, **kwargs):

@@ -66,10 +66,11 @@ def _events(folder: Path) -> list[dict[str, object]]:
 
 @dataclass
 class Capture:
+    """One ask's settings directory. Without a hook scope (`location` None) it only carries launch settings."""
     directory: tempfile.TemporaryDirectory[str]
-    location: Path
+    location: Path | None
     watched: tuple[Path, ...]
-    signature: str
+    signature: str | None
     started_at: float
 
     @property
@@ -82,7 +83,7 @@ class Capture:
 
     def finish(self, session: str | None) -> None:
         try:
-            if session is None or cache.signature(self.watched) != self.signature:
+            if self.location is None or session is None or cache.signature(self.watched) != self.signature:
                 return
             rows: list[dict[str, object]] = []
             paths: list[Path] = []
@@ -101,20 +102,34 @@ class Capture:
             self.close()
 
 
-def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
-                    add_dirs: tuple[str, ...], *, resumed: bool, clock: Callable[[], float] = time.time) -> Capture | None:
-    directory = None
+def _hook_scope(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
+                add_dirs: tuple[str, ...], resumed: bool) -> tuple[Path, tuple[Path, ...], str] | None:
     try:
         scope = _scope(base, cwd, env, options, add_dirs, resumed)
         if scope is None:
             return None
         location, watched = scope
         signature = cache.signature(watched)
-        if signature is None:
-            return None
+        return None if signature is None else (location, watched, signature)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def prepare_capture(base: list[str], cwd: Path, env: Mapping[str, str], options: frozenset[str],
+                    add_dirs: tuple[str, ...], *, resumed: bool, clock: Callable[[], float] = time.time,
+                    settings: Mapping[str, object] | None = None) -> Capture | None:
+    """Write one ask's `--settings` file: `settings` (the launch permissions) plus the hook when its scope is known.
+    None when neither applies or the file cannot be written."""
+    hook = _hook_scope(base, cwd, env, options, add_dirs, resumed)
+    if hook is None and settings is None:
+        return None
+    directory = None
+    try:
         directory = tempfile.TemporaryDirectory()
         folder = Path(directory.name)
-        (folder / "settings.json").write_text(json.dumps(_settings(folder)), encoding="ascii")
+        content = {**(settings or {}), **(_settings(folder) if hook is not None else {})}
+        (folder / "settings.json").write_text(json.dumps(content), encoding="ascii")
+        location, watched, signature = hook if hook is not None else (None, (), None)
         return Capture(directory, location, watched, signature, clock())
     except (OSError, ValueError, RuntimeError):
         if directory is not None:

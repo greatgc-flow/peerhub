@@ -1,18 +1,34 @@
-"""Qualification run store.
+"""Run store, worker loop and completion inbox.
 
-Resolve run IDs within (caller, workspace generation). A process-lifetime
-claim carries a fence that reserve_invocation, complete and recover must match. Commit the
-bridge invocation ID before launch. Settle with its terminal receipt locator
-via complete, then read the result via completion. After proving the owner
+Dispatch is off unless PEERHUB_RUN_WORKER=1 (see enabled). The store lives in a
+dedicated database beside core.db. E2 and E3 consume the runs table: one row
+per run_id with state (pending, claimed, completed, held), fence,
+invocation_id, receipt_ref ("bridge:<seq>" when settled from a bridge receipt)
+and done_seq, the inbox cursor. holds_fence lets a follower deliver only while
+its claim is current. A process-lifetime claim carries a fence that
+reserve_invocation, complete and recover must match. Commit the bridge
+invocation ID before launch. Settle with its terminal receipt locator via
+complete, then read the result via completion. After proving the owner
 exited, reconcile any matching receipt before calling recover. Only a claim
 without a reserved invocation can return to pending.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+import os
+from pathlib import Path
 import sqlite3
 import time
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import uuid4
+
+from peerhub.extensions.process_tree import capture_process_identity
+
+ENABLE_ENV = "PEERHUB_RUN_WORKER"
+
+
+def enabled(env: dict[str, str] | None = None) -> bool:
+    return (os.environ if env is None else env).get(ENABLE_ENV) == "1"
 
 
 INBOX_PAGE_SIZE = 64
@@ -158,10 +174,15 @@ class RunStore(RunInbox):
                     invocation_id INTEGER,
                     receipt_ref TEXT,
                     done_seq INTEGER,
+                    owner_pid INTEGER,
+                    owner_identity TEXT,
                     PRIMARY KEY (caller, generation, request_key)
                 )
             """)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+            for name, kind in (("owner_pid", "INTEGER"), ("owner_identity", "TEXT")):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
             if "done_seq" not in columns:
                 conn.execute("ALTER TABLE runs ADD COLUMN done_seq INTEGER")
                 # Qualification databases predate inbox ordering. Use their existing
@@ -201,13 +222,22 @@ class RunStore(RunInbox):
                 raise ValueError("request key already binds a different ask snapshot")
             return str(row[0])
 
-    def claim(self, scope: RunScope, run_id: str) -> Claim | None:
+    def pending(self, scope: RunScope) -> list[str]:
+        rows = self._conn.execute("""
+            SELECT run_id FROM runs
+            WHERE caller = ? AND generation = ? AND state = 'pending' ORDER BY rowid
+        """, (scope.caller, scope.generation)).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def claim(
+        self, scope: RunScope, run_id: str, owner_pid: int | None = None, owner_identity: str | None = None,
+    ) -> Claim | None:
         with self._conn:
             row = self._conn.execute("""
-                UPDATE runs SET state = 'claimed', fence = fence + 1
+                UPDATE runs SET state = 'claimed', fence = fence + 1, owner_pid = ?, owner_identity = ?
                 WHERE caller = ? AND generation = ? AND run_id = ? AND state = 'pending'
                 RETURNING fence, stream, ask_json
-            """, (scope.caller, scope.generation, run_id)).fetchone()
+            """, (owner_pid, owner_identity, scope.caller, scope.generation, run_id)).fetchone()
             return Claim(scope, run_id, row[0], row[1], row[2], None) if row else None
 
     def active_claim(self, scope: RunScope, run_id: str) -> Claim | None:
@@ -216,6 +246,22 @@ class RunStore(RunInbox):
             WHERE caller = ? AND generation = ? AND run_id = ? AND state = 'claimed'
         """, (scope.caller, scope.generation, run_id)).fetchone()
         return Claim(scope, run_id, row[0], row[1], row[2], row[3]) if row else None
+
+    def claimed(self, scope: RunScope) -> list[tuple[Claim, int | None, str | None]]:
+        """Return each claimed run with the PID and process identity that claimed it."""
+        rows = self._conn.execute("""
+            SELECT run_id, fence, stream, ask_json, invocation_id, owner_pid, owner_identity FROM runs
+            WHERE caller = ? AND generation = ? AND state = 'claimed' ORDER BY rowid
+        """, (scope.caller, scope.generation)).fetchall()
+        return [(Claim(scope, r[0], r[1], r[2], r[3], r[4]), r[5], r[6]) for r in rows]
+
+    def holds_fence(self, claim: Claim) -> bool:
+        """Report whether claim is still the current lease; deliver only while true."""
+        row = self._conn.execute("""
+            SELECT 1 FROM runs
+            WHERE caller = ? AND generation = ? AND run_id = ? AND state = 'claimed' AND fence = ?
+        """, (claim.scope.caller, claim.scope.generation, claim.run_id, claim.fence)).fetchone()
+        return row is not None
 
     def reserve_invocation(self, claim: Claim, invocation_id: int) -> bool:
         return self._update_claim(
@@ -260,3 +306,52 @@ class RunStore(RunInbox):
                     AND fence = ? AND {condition}
             """, (*values, claim.scope.caller, claim.scope.generation, claim.run_id, claim.fence, *condition_values))
             return result.rowcount == 1
+
+
+class Wake:
+    """Bounded signal file holding a counter; a missed signal is recovered by re-reading the store."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def signal(self) -> None:
+        self._path.write_text(str(self.mark() + 1), encoding="ascii")
+
+    def mark(self) -> int:
+        try:
+            return int(self._path.read_text(encoding="ascii") or 0)
+        except (FileNotFoundError, ValueError):
+            return 0
+
+
+
+class Launcher(Protocol):
+    def __call__(self, claim: Claim, reserve: Callable[[int], bool]) -> tuple[int, str] | None:
+        """Call reserve(invocation_id) before the provider starts; return (id, receipt_ref) once settled."""
+
+
+def run_pending(
+    store: RunStore, scope: RunScope, launch: Launcher, wake: Wake,
+    owner_alive: Callable[[int | None, str | None], bool], receipt_for: Callable[[int], str | None],
+) -> int:
+    """Reconcile claims whose owner exited, then launch pending runs; return runs settled."""
+    settled = 0
+    for claim, owner, identity in store.claimed(scope):
+        if owner_alive(owner, identity):
+            continue
+        receipt = None if claim.invocation_id is None else receipt_for(claim.invocation_id)
+        if claim.invocation_id is not None and receipt is not None:
+            settled += store.complete(claim, claim.invocation_id, receipt)
+        elif store.recover(claim) and claim.invocation_id is not None:
+            settled += 1
+    for run_id in store.pending(scope):
+        claim = store.claim(scope, run_id, os.getpid(), capture_process_identity(os.getpid()))
+        if claim is None:
+            continue
+        # An exception leaves the claim for owner-exit reconciliation: the provider may have started.
+        result = launch(claim, lambda invocation, held=claim: store.reserve_invocation(held, invocation))
+        if result is not None and store.complete(claim, result[0], result[1]):
+            settled += 1
+    if settled:
+        wake.signal()
+    return settled

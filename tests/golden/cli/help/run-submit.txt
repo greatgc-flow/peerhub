@@ -1,0 +1,11 @@
+usage: peerhub run submit [-h] --request-key REQUEST_KEY --ask-json ASK_JSON [--json] stream
+
+positional arguments:
+  stream                Stream the run belongs to
+
+options:
+  -h, --help            show this help message and exit
+  --request-key REQUEST_KEY
+                        Idempotency key; a retry returns the same run ID
+  --ask-json ASK_JSON   Immutable ask parameters as a JSON object
+  --json                Machine-readable JSON output
