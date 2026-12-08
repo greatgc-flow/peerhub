@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 import sqlite3
 from threading import Barrier
@@ -7,7 +8,11 @@ from threading import Barrier
 import pytest
 
 from peerhub.core.schema_version import SchemaVersionError
-from peerhub.extensions.followup_queue import SCHEMA_VERSION, FollowupScope, FollowupStore
+from peerhub.extensions.followup_queue import (
+    LEGACY_NOT_RECORDED, PAGE_LIMIT, SCHEMA_VERSION, FollowupScope, FollowupStore, Submission,
+    advance_frontier_sql, canonical_submission, claim_prefix_sql, ensure_schema, list_page_sql, read_frontier_sql,
+    schema_layout, settle_sql, stage_sql,
+)
 
 SCOPE = FollowupScope("lead", "gen1")
 
@@ -43,7 +48,10 @@ def test_staging_spends_no_quota(tmp_path: Path) -> None:
         assert [e.prompt for e in store.entries(SCOPE, "lane")] == [None]
         assert wakes and set(wakes) == {"lane"}
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == {"followups", "followup_revisions", "sqlite_sequence"}
+        assert tables == {
+            "followups", "followup_revisions", "followup_batches", "followup_frontiers", "followup_imports",
+            "followup_schema", "sqlite_sequence",
+        }
 
 
 def test_idle_enqueue_races_direct_ask() -> None:
@@ -378,9 +386,9 @@ def test_followup_batch_utf8_limit_includes_separator_and_holds_legacy_head() ->
         assert store.reserve_invocation(batch, 1)
         assert store.settle(batch, 1, "prompt:1", "receipt:1")
 
-        # A pre-limit v1 queue may already have retained an oversized prompt.
+        # A pre-limit v1 queue may already have retained an oversized prompt and recorded no submission digest.
         with conn:
-            conn.execute("UPDATE followups SET prompt = ? WHERE queue_id = ?", (text + "🪶x", rest))
+            conn.execute("UPDATE followups SET prompt = ?, submission_digest = NULL WHERE queue_id = ?", (text + "🪶x", rest))
         assert stage(store, "tail", text + "🪶x") == rest
         later = stage(store, "later", "safe")
         claimed = store.claim_prefix(SCOPE, "lane", "sg1", lambda: pytest.fail("oversized head started"))
@@ -404,3 +412,177 @@ def test_oversized_legacy_hold_persists_in_autocommit_mode(tmp_path: Path, heavy
             assert reader.execute("SELECT state, hold_reason FROM followups WHERE queue_id = ?", (head,)).fetchone() == (
                 "held", "prompt_too_large",
             )
+
+
+LEGACY_V1_DDL = """
+    CREATE TABLE followups (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, caller TEXT NOT NULL, generation TEXT NOT NULL,
+        request_key TEXT NOT NULL, queue_id TEXT NOT NULL UNIQUE, stream TEXT NOT NULL,
+        stream_generation TEXT NOT NULL, predecessor TEXT NOT NULL, prompt TEXT NOT NULL,
+        allow_heavy INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', batch_id TEXT,
+        invocation_id INTEGER, hold_reason TEXT, prompt_ref TEXT, receipt_ref TEXT,
+        UNIQUE (caller, generation, request_key)
+    );
+"""
+LEGACY_V2_DDL = """
+    ALTER TABLE followups ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE followup_revisions (
+        queue_id TEXT NOT NULL REFERENCES followups(queue_id), caller TEXT NOT NULL, generation TEXT NOT NULL,
+        revision INTEGER NOT NULL, request_key TEXT NOT NULL, prompt_digest BLOB NOT NULL,
+        allow_heavy INTEGER NOT NULL, prior_prompt TEXT NOT NULL, prior_allow_heavy INTEGER NOT NULL,
+        PRIMARY KEY (queue_id, revision), UNIQUE (caller, generation, request_key)
+    );
+"""
+
+
+def layout_of(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'followup%'")]
+    return {table: {r[1] for r in conn.execute(f"PRAGMA table_info({table})")} for table in tables}
+
+
+def test_queue_helpers_join_caller_transaction_and_leave_core_version(tmp_path: Path) -> None:
+    path = tmp_path / "bridge.db"
+    with closing(sqlite3.connect(path, autocommit=True)) as conn:
+        conn.execute("CREATE TABLE bridge_claims (stream_id TEXT PRIMARY KEY, owner_id TEXT)")
+        conn.execute("PRAGMA user_version = 4")  # stands in for Core schema v4
+        for commit in (False, True):
+            conn.execute("BEGIN IMMEDIATE")
+            ensure_schema(conn)
+            queue_id = stage_sql(conn, SCOPE, "r1", "lane", "sg1", "turn1", "A", now=1.0)
+            result = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=2.0, claim_fence="g1:c1")
+            conn.execute("INSERT INTO bridge_claims VALUES ('lane', 'queue')")
+            assert conn.in_transaction and result.batch is not None
+            assert [e.queue_id for e in result.batch.entries] == [queue_id]
+            conn.execute("COMMIT" if commit else "ROLLBACK")  # e.g. a failed stream-claim check
+            if not commit:
+                assert schema_layout(conn) == 0 and conn.execute("SELECT * FROM bridge_claims").fetchall() == []
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert schema_layout(conn) == SCHEMA_VERSION
+        assert conn.execute("SELECT state FROM followups").fetchall() == [("claimed",)]
+        assert conn.execute("SELECT claim_fence, claimed_at FROM followup_batches").fetchone() == ("g1:c1", 2.0)
+        with pytest.raises(SchemaVersionError):  # the dedicated wrapper refuses a Core database
+            FollowupStore(conn)
+
+
+def test_future_queue_marker_is_refused_before_mutation() -> None:
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as conn:
+        conn.execute("BEGIN")
+        ensure_schema(conn)
+        conn.execute("UPDATE followup_schema SET version = ?", (SCHEMA_VERSION + 1,))
+        conn.execute("COMMIT")
+        before = conn.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall()
+        conn.execute("BEGIN")
+        with pytest.raises(SchemaVersionError, match="follow-up queue"):
+            ensure_schema(conn)
+        assert conn.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall() == before
+        conn.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize("legacy", [1, 2])
+def test_dedicated_legacy_queue_upgrades_to_fresh_layout(tmp_path: Path, legacy: int) -> None:
+    fresh = tmp_path / "fresh.db"
+    with closing(sqlite3.connect(fresh)) as conn:
+        FollowupStore(conn)
+        expected = layout_of(conn)
+    path = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(path, autocommit=True)) as conn:
+        conn.executescript(LEGACY_V1_DDL + (LEGACY_V2_DDL if legacy == 2 else "") + f"PRAGMA user_version = {legacy};")
+        conn.execute("""
+            INSERT INTO followups (seq, caller, generation, request_key, queue_id, stream, stream_generation,
+                predecessor, prompt, allow_heavy, state) VALUES (5, 'lead', 'gen1', 'k', 'old', 'lane', 'sg1', 't0', 'é', 0,
+                'claimed')
+        """)
+        assert schema_layout(conn) == legacy
+        store = FollowupStore(conn, clock=lambda: 9.0)
+        assert layout_of(conn) == expected and conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        old = store.inspect(SCOPE, "old", with_prompt=True)
+        assert old is not None
+        assert (old.seq, old.state, old.prompt, old.anchor, old.legacy_note, old.created_at, old.submission_digest) == (
+            5, "claimed", "é", "t0", LEGACY_NOT_RECORDED, None, None)
+        new = store.inspect(SCOPE, stage(store, "n", "N"))
+        assert new is not None and (new.legacy_note, new.created_at, new.seq) == (None, 9.0, 6)
+
+
+def test_original_submission_identity_survives_revision() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        facts = Submission(store_lineage="store-1", anchor_receipt="bridge:4", peer_id="cx", binding="b1",
+                           model="m", effort="high", mode="readonly", grants=("web", "rg"), grant_fingerprint="fp")
+        queue_id = store.stage(SCOPE, "r", "lane", "sg1", "turn1", "hello", submission=facts)
+        reordered = Submission(**{**facts.__dict__, "grants": ("rg", "web")})
+        assert store.stage(SCOPE, "r", "lane", "sg1", "turn1", "hello", submission=reordered) == queue_id
+        assert store.revise(SCOPE, queue_id, "rev", 0, "edited", allow_heavy=True) == 1
+        assert store.stage(SCOPE, "r", "lane", "sg1", "turn1", "hello", submission=facts) == queue_id
+        for changed in ({"model": "other"}, {"effort": None}, {"grant_fingerprint": "fp2"}, {"binding": "b2"},
+                        {"anchor_receipt": "bridge:5"}, {"grants": ("web",)}):
+            with pytest.raises(ValueError, match="different follow-up"):
+                store.stage(SCOPE, "r", "lane", "sg1", "turn1", "hello", submission=Submission(**{**facts.__dict__, **changed}))
+        with pytest.raises(ValueError, match="different follow-up"):
+            store.stage(SCOPE, "r", "lane", "sg1", "turn1", "hello")
+        entry = store.inspect(SCOPE, queue_id)
+        body = canonical_submission(SCOPE, "lane", "sg1", "turn1", "hello", False, facts)
+        assert entry is not None and entry.submission_digest == sha256(body).digest()
+        assert conn.execute("SELECT submission, model, effort, grant_fingerprint FROM followups").fetchone() == (
+            body, "m", "high", "fp")
+        assert entry.revision == 1 and entry.anchor == "turn1"
+
+
+def test_followup_list_pages_by_seq_cursor_and_shows_history() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        ids = [stage(store, str(i), str(i)) for i in range(PAGE_LIMIT + 5)]
+        assert store.cancel(SCOPE, ids[0])
+        seen: list[str] = []
+        after = 0
+        while True:
+            page = store.page(SCOPE, "lane", after_seq=after, limit=10_000)
+            assert len(page.entries) <= PAGE_LIMIT
+            seen += [e.queue_id for e in page.entries]
+            if page.next_after is None:
+                break
+            after = page.next_after
+        assert seen == ids[1:]
+        stage(store, "late", "late")  # later enqueue appears after the cursor, never before
+        history = list_page_sql(conn, SCOPE, "lane", limit=2, include_terminal=True)
+        assert [(e.queue_id, e.state) for e in history.entries] == [(ids[0], "cancelled"), (ids[1], "pending")]
+        assert history.next_after == history.entries[-1].seq
+        assert list_page_sql(conn, FollowupScope("other", "gen1"), "lane", include_terminal=True).entries == ()
+
+
+def test_dispatch_frontier_cas_is_separate_from_enqueue_anchor() -> None:
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as conn:
+        FollowupStore(conn)
+        conn.execute("BEGIN")
+        head = stage_sql(conn, SCOPE, "a", "lane", "sg1", "turn1", "A", now=1.0)
+        assert advance_frontier_sql(conn, SCOPE, "lane", "sg1", expected=None, frontier="turn2", receipt="bridge:2", now=2.0)
+        assert not advance_frontier_sql(conn, SCOPE, "lane", "sg1", expected="turn1", frontier="turn3", receipt=None, now=3.0)
+        lost = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=4.0, check_frontier=True, expected_frontier="turn1")
+        assert lost.batch is None and lost.held_reason == "frontier_changed"
+        assert [r[0] for r in conn.execute("SELECT state FROM followups")] == ["pending"]
+        won = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=4.0, check_frontier=True, expected_frontier="turn2")
+        assert won.batch is not None and won.batch.frontier == "turn2"
+        assert won.batch.entries[0].anchor == "turn1"
+        assert conn.execute("SELECT members, frontier FROM followup_batches").fetchone() == (f'[["{head}",0]]', "turn2")
+        conn.execute("UPDATE followups SET invocation_id = 1")
+        assert settle_sql(conn, won.batch, 1, "p", "r", now=5.0, locator="lane@3", delivered_at=5.0)
+        assert advance_frontier_sql(conn, SCOPE, "lane", "sg1", expected="turn2", frontier="turn3", receipt="r", now=5.0)
+        frontier = read_frontier_sql(conn, SCOPE, "lane")
+        assert frontier is not None and (frontier.frontier, frontier.version) == ("turn3", 2)
+        conn.execute("COMMIT")
+
+
+def test_admit_recheck_stops_prefix_without_bypass() -> None:
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as conn:
+        FollowupStore(conn)
+        conn.execute("BEGIN")
+        ids = [stage_sql(conn, SCOPE, key, "lane", "sg1", "t", key, now=1.0) for key in ("a", "revoked", "c")]
+        head = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=2.0, admit=lambda e: "pact_unknown")
+        assert head.batch is None and head.held_reason == "pact_unknown"
+        assert [r[0] for r in conn.execute("SELECT state FROM followups")] == ["pending"] * 3
+        result = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=2.0,
+                                  admit=lambda e: "grant_revoked" if e.prompt == "revoked" else None)
+        assert result.batch is not None and [e.queue_id for e in result.batch.entries] == ids[:1]
+        assert result.held_reason == "grant_revoked"
+        blocked = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=3.0, admit=lambda e: "grant_revoked")
+        assert blocked.batch is None and blocked.held_reason == "batch_in_flight"
+        conn.execute("ROLLBACK")
