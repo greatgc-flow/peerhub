@@ -1,1 +1,0 @@
-- Document the current residual issue and PR scope, source/document gaps, implementation contracts, red-first acceptance cases and independent design-readiness review; correct the ag permission page's workspace-confinement claim. Runtime behavior is unchanged.

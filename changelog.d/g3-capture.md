@@ -1,1 +1,0 @@
-- Add opt-in signed G3 quota and JUnit captures for release audits. Release run and publish verify submitted captures with an operator-pinned OpenSSH public key, and authentic live failures remain observational.

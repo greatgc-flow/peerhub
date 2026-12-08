@@ -1,1 +1,0 @@
-- Catch CRLF in tracked text during local pre-PR checks and CI, with named files and a repair command. Require LF in writable peer briefs and delegated writer prompts.

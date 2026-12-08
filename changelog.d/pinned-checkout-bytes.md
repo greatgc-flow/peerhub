@@ -1,1 +1,0 @@
-- Keep tracked text and CLI integration pins stable across Git line-ending settings while preserving exact-byte checks for sealed specs, packaged schemas and release artifacts.
