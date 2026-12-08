@@ -1,0 +1,8 @@
+usage: peerhub run ack [-h] [--json] cursor
+
+positional arguments:
+  cursor      Cursor from the last inbox row read
+
+options:
+  -h, --help  show this help message and exit
+  --json      Machine-readable JSON output

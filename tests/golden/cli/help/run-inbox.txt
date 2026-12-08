@@ -1,0 +1,6 @@
+usage: peerhub run inbox [-h] [--ack] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --ack       Acknowledge every row shown
+  --json      Machine-readable JSON output

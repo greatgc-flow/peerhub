@@ -48,7 +48,7 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
 
 
 def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
-               stream="s", reply="complete answer", phase=None, malformed_usage=False):
+               stream="s", reply="complete answer", phase=None, malformed_usage=False, acked=1, run=False):
     db = Path(__file__)
     monkeypatch.setenv("PEERHUB_OWNER", "fixture-reader")
     trace = []
@@ -75,9 +75,12 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         conn.execute(
             "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
             "attempt,certainty,claim_generation,execution_id,result_json,response_record_id,acked) "
-            "VALUES ('d',1,?,'cx',?,1,1,'TERMINAL',1,'e',?,?,1)",
-            (stream, PROMPT, json.dumps(dict(proof, response=reply)), RESPONSE),
+            "VALUES ('d',1,?,'cx',?,1,1,'TERMINAL',1,'e',?,?,?)",
+            (stream, PROMPT, json.dumps(dict(proof, response=reply)), RESPONSE, acked),
         )
+        if run:
+            conn.execute("CREATE TABLE runs (run_id TEXT, state TEXT, receipt_ref TEXT)")
+            conn.execute("INSERT INTO runs VALUES ('run-1','completed','bridge:1')")
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
                      (stream, json.dumps(dict(v=1, owner=owner))))
         if phase:
@@ -280,3 +283,32 @@ def test_result_keeps_verified_reply_when_the_optional_meter_is_malformed(monkey
     assert fields["response"] == "complete answer"
     assert fields["usage"]["delivery_id"] == "d"
     assert set(fields["usage"]["meter"].values()) == {None}
+
+
+@pytest.mark.parametrize("identifier", [PROMPT, RESPONSE, "s@2", "run-1"])
+def test_result_run_id_matches_the_other_identifiers(monkeypatch, capsys, identifier):
+    db, _ = _seed_show(monkeypatch, run=True)
+    assert main(["--db", str(db), "result", identifier, "--full", "--json"]) == 0
+    fields = json.loads(capsys.readouterr().out)
+    assert (fields["prompt_id"], fields["response"]) == (PROMPT, "complete answer")
+
+
+@pytest.mark.parametrize("identifier", [PROMPT, RESPONSE, "s@2", "run-1"])
+def test_result_foreign_run_is_unknown(monkeypatch, capsys, identifier):
+    db, _ = _seed_show(monkeypatch, owner="fixture-other", run=True)
+    assert main(["--db", str(db), "result", identifier, "--json"]) == 1
+    foreign = capsys.readouterr()
+    assert main(["--db", str(db), "result", "rec-000000000099", "--json"]) == 1
+    assert capsys.readouterr() == foreign
+
+
+@pytest.mark.parametrize("kwargs", [{"verified": False}, {"acked": 0}])
+@pytest.mark.parametrize("identifier", [PROMPT, "s@1", "run-1"])
+def test_result_holds_partial_or_unacknowledged_reply_without_content(monkeypatch, capsys, kwargs, identifier):
+    db, _ = _seed_show(monkeypatch, run=True, **kwargs)
+    assert main(["--db", str(db), "result", identifier, "--full", "--json"]) == 3
+    assert json.loads(capsys.readouterr().out) == {
+        "prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified"}
+    assert main(["--db", str(db), "result", identifier, "--full"]) == 3
+    assert "complete answer" not in capsys.readouterr().out
+    assert main(["--db", str(db), "result", RESPONSE, "--full", "--json"]) == 1

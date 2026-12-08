@@ -26,6 +26,7 @@ HIDDEN_COMPAT_OPTIONS = {
 # The parser leaves these values unresolved. The help describes the runtime rule.
 CONTEXTUAL_DEFAULTS = {
     ("ask", "--effort"): None,
+    ("run await", "--after"): None,  # the acknowledged cursor
     ("ask", "--silence-timeout-seconds"): UNSET,
     ("diag running", "--limit"): None,
     ("diag", "--workspace"): None,
