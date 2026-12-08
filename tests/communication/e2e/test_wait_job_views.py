@@ -48,7 +48,7 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
 
 
 def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
-               stream="s", reply="complete answer", phase=None):
+               stream="s", reply="complete answer", phase=None, malformed_usage=False):
     db = Path(__file__)
     monkeypatch.setenv("PEERHUB_OWNER", "fixture-reader")
     trace = []
@@ -81,8 +81,9 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
                      (stream, json.dumps(dict(v=1, owner=owner))))
         if phase:
-            telemetry = {"provider_kind": "cx", "usage": {"scope": "delivery", "coverage": {"state": "MEASURED"},
-                         "normalized": {"provider_input_tokens": 20, "cached_input_tokens": 0, "output_tokens": 4}}}
+            usage = {"scope": "delivery", "coverage": {"state": "MEASURED"},
+                     "normalized": {"provider_input_tokens": 20, "cached_input_tokens": 0, "output_tokens": 4}}
+            telemetry = {"provider_kind": "cx", "usage": None if malformed_usage else usage}
             conn.execute(
                 "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) "
                 "VALUES ('d',?,'cx','session_telemetry',?)",
@@ -270,3 +271,12 @@ def test_result_reuses_the_same_durable_attempt_meter_for_each_alias(monkeypatch
             "meter": {"input_tokens": 20, "cached_input_tokens": 0, "uncached_input_tokens": 20,
                       "output_tokens": 4},
         }
+
+
+def test_result_keeps_verified_reply_when_the_optional_meter_is_malformed(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, phase="work", malformed_usage=True)
+    assert main(["--db", str(db), "result", PROMPT, "--full", "--json"]) == 0
+    fields = json.loads(capsys.readouterr().out)
+    assert fields["response"] == "complete answer"
+    assert fields["usage"]["delivery_id"] == "d"
+    assert set(fields["usage"]["meter"].values()) == {None}

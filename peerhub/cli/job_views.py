@@ -118,7 +118,7 @@ def _read_verified(
             row = _verified_response(conn, args.record_id, lineage, aliases=aliases) if lineage else None
             if row is not None and caller_relation(reader, caller_facts(row["caller_detail"]) or {})[0] != MINE:
                 row = None
-            if aliases and row is not None:
+            if aliases and args.json and row is not None:
                 from peerhub.extensions.ask_budgets import read_phase_usage
 
                 meter = read_phase_usage(conn, row["delivery_id"])
