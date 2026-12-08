@@ -147,3 +147,25 @@ def test_down_across_loaded_boundary_loads_one_page():
     view.update(doc(108), height=10)
     seen += _walk(view, 20)
     assert len({*seen}) == 109 and asked == ["retained"]
+
+
+def test_unknown_retained_total_reads_until_the_rows_grow():
+    """#799: `retained 3/? loaded` asks once; a page that only reports the total asks for the next page at once."""
+    def doc(loaded: int, total: str) -> list[Row]:
+        head = f"retained {loaded}/{total} loaded" if total != str(loaded) else f"{loaded} retained"
+        return [Row("head:retained", "retained", "heading", head, "open"),
+                *(Row(f"actor:r{n}", "retained", "row", f"r{n}") for n in range(loaded))]
+
+    pages = iter([doc(3, "5"), doc(5, "5")])
+    asked: list[str] = []
+
+    def load_more(group: str) -> None:
+        asked.append(group)
+        view.update(next(pages), height=10)
+
+    view = ViewState(doc(3, "?"), height=10, load_more=load_more)
+    seen = _walk(view, 3)
+    assert asked == ["retained", "retained"] and seen[-1] == "actor:r2"
+    seen += _walk(view, 5)
+    assert [row.text for row in view.rows][0] == "5 retained" and len({*seen} - {"head:retained"}) == 5
+    assert asked == ["retained", "retained"]
