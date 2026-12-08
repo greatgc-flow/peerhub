@@ -1,4 +1,26 @@
-# PeerHub baseline and phase B roadmap · 6 December 2026
+# PeerHub roadmap — current residual design
+
+## Start here — 8 December 2026
+
+This branch reviews all remaining PeerHub work at main `5b80943f66844eff85669a9a6c61ae82ceccd303`: **13 open issues, 18 comments, four open PRs**, active design obligations and deferred triggers. Latest published release is **v0.34.0**; later main code and candidate-only features are identified separately. This is a documentation/design delivery, not implementation or issue closure.
+
+| Need | Canonical entry |
+|---|---|
+| Complete scope and exceptions | [Current intake: 68 issue atoms + 14 integration/candidate items](01-requirements.md#current-residual-intake--8-december-2026) |
+| Source versus docs / PRs / release | [Current gap analysis, evidence and scoring](02-analysis.md#current-source-and-document-gaps--8-december-2026) |
+| Build-ready contracts and test cases | [Current package status](06-phase-e.md#current-package-status--8-december-2026), [transaction/grant contracts and RT01–RT52](06-phase-e.md#residual-implementation-contract--8-december-2026) |
+| Monitor detail | [Design 08: existing 50-case TDD plan](08-monitor-tui.md) |
+| Order, owners and gates | [Current delivery plan](04-plan.md#current-delivery-order--8-december-2026) |
+| Conditional work | [Reconciled parked register](appendix-conditional.md) and [library/deferred status](../../STATUS.md) |
+| Resume work | [NOW](../../../NOW.md) |
+
+Read these current sections first and follow older sections only when a cited contract requires them. Do not load the entire historic 516-row catalog for an ordinary slice. Product requirements remain in `docs/requirements.md`; proposed intake/test IDs become regression pins only in their implementation change. This avoids a second product registry.
+
+The critical gaps are an enforceable runtime grant boundary, actual worker/queue/bridge integration, scoped result lookup, monitor navigation/liveness, and clearly gated empirical evidence. Five later #506 findings and #786's read-only Python conflict are explicit landing gates. The [score](02-analysis.md#residual-design-scoring) measures completeness of this design; it does not certify the current product as 90% complete.
+
+## Historical baseline and Phase B–D record
+
+The following overview preserves the 6–7 December source identities, counts and decisions. Its old active counts, status labels and schedules are not current.
 
 PeerHub aims to let equally capable peers collaborate efficiently and return work the lead can verify. The [outcome measures](02-analysis.md#north-star-baseline) track both delivery cost and whether the work arrived intact. Resolve line anchors with `git show a2641ecd:PATH`. The design branch is at `269ef612`. The two trees differ in 104 files, including docs/adapters/cc.md, AGENTS.md and peerhub/cli/app.py (git diff --shortstat). Earlier measurements name their own revision.
 

@@ -206,7 +206,18 @@ def test_process_scan_classifies_invocations():
     assert _process_command("node", ["node", "/usr/bin/codex.js", "exec"]) == "codex"
 
 
-def test_process_scan_finds_the_target_launcher(monkeypatch):
+@pytest.fixture
+def scan_process_id(monkeypatch):
+    from peerhub.cli import update
+
+    # The fake process table needs its own caller identity. A small real PID
+    # in a test worker can otherwise collide with an unrelated sample row.
+    caller_id = 100
+    monkeypatch.setattr(update, "os", SimpleNamespace(**{**vars(os), "getpid": lambda: caller_id}))
+    return caller_id
+
+
+def test_process_scan_finds_the_target_launcher(monkeypatch, scan_process_id):
     from peerhub.cli import update
 
     launcher = Path.cwd() / "host" / "Scripts" / "peerhub.exe"
@@ -231,6 +242,8 @@ def test_process_scan_finds_the_target_launcher(monkeypatch):
         SimpleNamespace(pid=27, name=unreadable, exe=lambda: str(launcher), cmdline=unreadable),
         SimpleNamespace(pid=28, name=unreadable, exe=unreadable, cmdline=unreadable),
         SimpleNamespace(pid=29, name=unreadable, exe=lambda: str(other.with_name("tool.exe")), cmdline=unreadable),
+        SimpleNamespace(pid=scan_process_id, name=lambda: "peerhub.exe", exe=lambda: str(launcher),
+                        cmdline=lambda: [str(launcher), "update", "--plan"]),
     ]
     monkeypatch.setattr(update.psutil, "process_iter", lambda: iter(processes))
     assert update.blocking_processes(launcher) == [
@@ -246,6 +259,7 @@ def test_process_scan_finds_the_target_launcher(monkeypatch):
 
 
 @pytest.mark.parametrize("denied", [True, False])
+@pytest.mark.usefixtures("scan_process_id")
 def test_process_scan_blocks_target_python_without_arguments(monkeypatch, denied):
     from peerhub.cli import update
 
@@ -266,6 +280,7 @@ def test_process_scan_blocks_target_python_without_arguments(monkeypatch, denied
     assert update.blocking_processes(launcher) == [{"pid": 25, "command": "python (arguments unavailable)"}]
 
 
+@pytest.mark.usefixtures("scan_process_id")
 def test_plan_scopes_processes_to_its_installation(monkeypatch, capsys):
     from peerhub.cli import update
 

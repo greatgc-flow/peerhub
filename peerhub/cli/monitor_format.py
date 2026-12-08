@@ -200,8 +200,7 @@ def pool_key(row: dict[str, Any]) -> tuple[str, str]:
     return str(row["peer"]), str(row["pool_ref"])
 
 
-def ordered_pools(rows: list[dict[str, Any]], *, pending: bool = False,
-                  priority: Mapping[tuple[str, str], int] | None = None) -> list[tuple[dict[str, Any], int]]:
+def ordered_pools(rows: list[dict[str, Any]], *, pending: bool = False) -> list[tuple[dict[str, Any], int]]:
     """Sort POOLS by each family's weekly parent, retaining all reported windows."""
     placeholders = [row for row in rows if pending and is_reset_pending(row)]
     # An old disabled short window still appears as aged evidence in expanded QUOTA.
@@ -232,8 +231,7 @@ def ordered_pools(rows: list[dict[str, Any]], *, pending: bool = False,
             listed.setdefault(id(parent), []).append(row)
     for children_rows in listed.values():
         children_rows.sort(key=lambda row: (id(row) in scoped,
-                                            -parse_window(str(row["pool"]))[0], str(row["pool"]),
-                                            pool_key(row) if priority is not None else ("", "")))
+                                            -parse_window(str(row["pool"]))[0], str(row["pool"])))
 
     def use_first(row: dict[str, Any]) -> tuple[int, float, str, str]:
         peer, name = str(row["peer"]), str(row["pool"])
@@ -245,35 +243,30 @@ def ordered_pools(rows: list[dict[str, Any]], *, pending: bool = False,
             return 1, 0, peer, name
         return 0, pace if POOLS_USE_FIRST_ASCENDING else -pace, peer, name
 
-    if priority is None:
-        tops.sort(key=use_first)
-    groups = [pool_tree(top, listed) for top in tops]
-    if priority is not None:
-        def group_key(group: list[tuple[dict[str, Any], int]]) -> tuple[int, tuple[str, str]]:
-            return min((priority.get(key, 3), key) for key in (pool_key(row) for row, _ in group))
-
-        groups.sort(key=group_key)
-    return [entry for group in groups for entry in group]
+    tops.sort(key=use_first)
+    return [entry for top in tops for entry in pool_tree(top, listed)]
 
 
-def limit_pool_rows(ordered: list[tuple[dict[str, Any], int]], cap: int) -> list[tuple[dict[str, Any], int]]:
-    """Keep parents and tighter child windows ahead of nonbinding short windows when space is capped."""
-    if len(ordered) <= cap:
-        return ordered
-    parents: list[dict[str, Any]] = []
-    preferred: list[int] = []
-    deferred: list[int] = []
-    for index, (row, depth) in enumerate(ordered):
-        del parents[depth:]
-        short = parse_window(str(row["pool"]))[0] < WEEK_SECONDS
-        if parents and short and row["state"] not in {QUOTA_NA, "low", "out"}:
-            parent = parents[-1]
-            tighter = has_pool_value(row) and has_pool_value(parent) and row["remaining"] < parent["remaining"]
-            (preferred if tighter else deferred).append(index)
-        else:
-            preferred.append(index)
-        parents.append(row)
-    return [ordered[i] for i in sorted((preferred + deferred)[:cap])]
+def pool_family_ranges(ordered: list[tuple[dict[str, Any], int]]) -> list[tuple[int, int]]:
+    """Return the row range of each root and all of its descendants."""
+    starts = [index for index, (_, depth) in enumerate(ordered) if depth == 0]
+    return list(zip(starts, [*starts[1:], len(ordered)])) if starts else []
+
+
+def limit_pool_families(ordered: list[tuple[dict[str, Any], int]], cap: int) -> list[tuple[dict[str, Any], int]]:
+    """Take a prefix of intact families, even when the first family exceeds the cap."""
+    end = 0
+    for start, stop in pool_family_ranges(ordered):
+        if start and stop > cap:
+            break
+        end = stop
+    return ordered[:end]
+
+
+def omitted_pool_label(pool_count: int, family_count: int) -> str:
+    pool = "pool" if pool_count == 1 else "pools"
+    family = "family" if family_count == 1 else "families"
+    return f"{pool} ({family_count} {family})"
 
 
 _POOL_MARGIN_WIDTH = 8

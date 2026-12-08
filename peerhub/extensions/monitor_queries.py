@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from contextlib import closing
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
@@ -320,23 +321,81 @@ def peer_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
                         "ORDER BY peer_id LIMIT ?", (PEER_CAP + 1,)).fetchall()
 
 
+SESSION_PAGE_SIZE = 100
+EMPTY_SESSION_CURSOR = ("", "", "", 0)
+
+
+@dataclass(frozen=True)
+class RetainedSelection:
+    generation: str | None
+    stream_id: str | None
+    peer_id: str | None
+    read_at: float
+    idle_after: float
+    active_handles: tuple[str, ...]
+    lost_handles: tuple[str, ...]
+
+
+def _retained_source(selection: RetainedSelection, *, has_lineage: bool) -> tuple[str, tuple[object, ...]]:
+    filters = [
+        "h.created_at<=?",
+        "(h.state IN ('TOMBSTONED', 'LOST') OR h.last_seen NOT BETWEEN ? AND ? "
+        "OR h.session_handle IN (SELECT value FROM lost_handles))",
+        "h.session_handle NOT IN (SELECT value FROM json_each(?))",
+    ]
+    values: list[object] = [json.dumps(selection.lost_handles), selection.read_at,
+                            selection.idle_after, selection.read_at, json.dumps(selection.active_handles)]
+    if selection.generation is not None:
+        filters.append("h.workspace_generation=?" if has_lineage else "0")
+        if has_lineage:
+            values.append(selection.generation)
+    for column, match in (("stream_id", selection.stream_id), ("peer_id", selection.peer_id)):
+        if match is not None:
+            filters.append(f"h.{column}=?")
+            values.append(match)
+    return (
+        "WITH lost_handles AS (SELECT value FROM json_each(?)), "
+        "eligible AS (SELECT h.rowid AS retained_rowid,h.*, "
+        "(h.state='LOST' OR (h.state<>'TOMBSTONED' AND h.tombstoned_at IS NULL "
+        "AND h.session_handle IN (SELECT value FROM lost_handles))) AS is_lost "
+        "FROM bridge_session_history h WHERE " + " AND ".join(filters) + "), "
+        "totals AS (SELECT COUNT(*) AS total, COALESCE(SUM(is_lost),0) AS lost FROM eligible) ",
+        tuple(values),
+    )
+
+
 def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
-                 after: tuple[str, str, str, int] | None = None, before: int | None = None) -> list[sqlite3.Row]:
+                 after: tuple[str, str, str, int] | None = None, before: int | None = None,
+                 include_lineage: bool = False, retained: RetainedSelection | None = None) -> list[sqlite3.Row]:
     # Older delivery tables can still provide scoped receipts. Ask attribution needs a delivery linked to the handle.
     has_handle = any(row[1] == "session_handle" for row in conn.execute("PRAGMA main.table_info(bridge_deliveries)"))
+    has_lineage = (include_lineage or retained is not None) and any(
+        row[1] == "workspace_generation" for row in conn.execute("PRAGMA main.table_info(bridge_session_history)"))
     delivery_proof = (
         "AND EXISTS (SELECT 1 FROM bridge_deliveries d WHERE d.delivery_id=e.delivery_id "
         "AND d.session_handle=h.session_handle AND d.session_generation=h.session_generation "
         "AND d.stream_id=h.stream_id AND d.peer_id=h.peer_id AND d.certainty=e.certainty AND d.certainty='TERMINAL') "
     ) if has_handle else ""
     page_filter = "WHERE rowid < ? " if before is not None else ""
-    source = f"SELECT rowid,* FROM bridge_session_history {page_filter}ORDER BY rowid DESC LIMIT 101"
+    source = f"SELECT rowid,* FROM bridge_session_history {page_filter}ORDER BY rowid DESC LIMIT {SESSION_PAGE_SIZE + 1}"
     order = "h.rowid DESC"
     params: tuple[object, ...] = () if before is None else (before,)
-    if after is not None:
+    prefix = ""
+    total = "(SELECT COUNT(*) FROM bridge_session_history) AS total_sessions"
+    if retained is not None:
+        prefix, params = _retained_source(retained, has_lineage=has_lineage)
+        stream, peer, _, generation = after or EMPTY_SESSION_CURSOR
+        source = (
+            "SELECT retained_rowid AS rowid,* FROM eligible WHERE (stream_id,peer_id,session_generation)>(?,?,?) "
+            f"ORDER BY stream_id,peer_id,session_generation LIMIT {SESSION_PAGE_SIZE + 1}"
+        )
+        params += (stream, peer, generation)
+        order = "h.stream_id,h.peer_id,h.session_generation"
+        total = "(SELECT total FROM totals) AS total_sessions,(SELECT lost FROM totals) AS total_lost"
+    elif after is not None:
         # The history uniqueness key also serves the continuation seek.
         source = ("SELECT rowid,* FROM bridge_session_history WHERE (stream_id,peer_id,session_generation)>(?,?,?) "
-                  "ORDER BY stream_id,peer_id,session_generation LIMIT 101")
+                  f"ORDER BY stream_id,peer_id,session_generation LIMIT {SESSION_PAGE_SIZE + 1}")
         params = (after[0], after[1], after[3])
         order = "h.stream_id,h.peer_id,h.session_generation"
     if active is not None:
@@ -349,17 +408,33 @@ def session_rows(conn: sqlite3.Connection, *, active: list[str] | None = None,
         )
         params = (json.dumps(active),)
     return conn.execute(
-        "SELECT h.rowid AS page_key,h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
+        prefix
+        + "SELECT h.rowid AS page_key,h.session_handle,h.stream_id,h.peer_id,h.session_generation,h.runtime_kind,h.state,h.resumable,"
         "h.last_seen,h.created_at,h.tombstoned_at,COALESCE(s.binding_json, h.binding) AS binding_json,"
         "s.latest_telemetry_seq,s.reuse_count,s.fresh_count,e.detail,h.vendor_session_id,"
         + ("e.delivery_id," if has_handle else "NULL AS delivery_id,") +
-        "(SELECT COUNT(*) FROM bridge_session_history) AS total_sessions "
+        ("h.workspace_generation," if has_lineage else "NULL AS workspace_generation,") +
+        total + " "
         f"FROM ({source}) h "
         "LEFT JOIN bridge_session_monitor_stats s ON s.session_handle=h.session_handle "
         "LEFT JOIN bridge_evidence e ON e.seq=s.latest_telemetry_seq AND e.kind='session_telemetry' "
         "AND e.stream_id=h.stream_id AND e.peer_id=h.peer_id "
         + delivery_proof + f"ORDER BY {order}", params
     ).fetchall()
+
+
+def session_claim_states(conn: sqlite3.Connection, claims: dict[str, str]) -> dict[str, str]:
+    """Resolve activity only through the delivery's exact session identity."""
+    if not claims or not any(row[1] == "session_handle" for row in conn.execute("PRAGMA main.table_info(bridge_deliveries)")):
+        return {}
+    rows = conn.execute(
+        "SELECT d.session_handle, MAX(a.value='active') FROM json_each(?) a "
+        "JOIN bridge_deliveries d ON d.delivery_id=a.key "
+        "JOIN bridge_session_history h ON h.session_handle=d.session_handle AND h.session_generation=d.session_generation "
+        "AND h.stream_id=d.stream_id AND h.peer_id=d.peer_id GROUP BY d.session_handle",
+        (json.dumps(claims),),
+    ).fetchall()
+    return {str(row[0]): "active" if row[1] else "lost" for row in rows}
 
 
 def delivery_scope_rows(conn: sqlite3.Connection, start_day: str, end_day: str) -> list[sqlite3.Row]:

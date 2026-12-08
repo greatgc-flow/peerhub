@@ -1,5 +1,228 @@
 # Requirements at a2641ecd
 
+## Current residual intake — 8 December 2026
+
+This section is the current requirements entry point. The 516-row As-Is catalog below is a **historical snapshot at `a2641ecd`**, not a statement that today's residual work is implemented. The current audit freezes main at [`5b80943f66844eff85669a9a6c61ae82ceccd303`](https://github.com/greatgc-flow/peerhub/commit/5b80943f66844eff85669a9a6c61ae82ceccd303). The current product registry has **331 rows** versus 291 at that earlier baseline; 40 added rows are preserved in `docs/requirements.md`. Do not add proposed tests to the product registry as if they were implemented pins.
+
+Scope: all 13 open issues, all 18 issue comments, all four open PRs and their discussions/checks, active Phase E and monitor design obligations, and the conditional registers. REST `issues?state=open&per_page=100` returned 17 entries on page 1 and none on page 2. PRs are removed from the issue count. Every `I...` requirement below is an intake identifier, not a shipped regression guarantee. The audit yields **68 atomic issue requirements**, plus candidate/integration requirements below.
+
+| Open issue | Remaining scope / completed subitems | Contract and test group |
+|---|---|---|
+| [#504](https://github.com/greatgc-flow/peerhub/issues/504) | Versioned `error_message` proof; original items 2–4, direct-error narrowing and reset fixes already shipped | E12; RT35–RT36 |
+| [#551](https://github.com/greatgc-flow/peerhub/issues/551) | Discriminating quality/effort grid, regex repeat, refusal cohort; duplicate-model facts and December 3 PONG records already exist | E13; RT37–RT40 |
+| [#586](https://github.com/greatgc-flow/peerhub/issues/586) | Matched local test scheduling experiment | E14; RT41–RT42 |
+| [#676](https://github.com/greatgc-flow/peerhub/issues/676) | Mode/operation parity and current regression closure; accepted cx/API limitations preserved | E4, E18, E19; RT01–RT10, RT29–RT34 |
+| [#681](https://github.com/greatgc-flow/peerhub/issues/681) | Reachable durable follow-up, revise, atomic real ask integration and recovery; helper storage is on main | E1–E3; RT11–RT25 |
+| [#686](https://github.com/greatgc-flow/peerhub/issues/686) | Four 3P binding/grant cells; G cells complete | E4; RT33–RT34 |
+| [#755](https://github.com/greatgc-flow/peerhub/issues/755) | Declarative grants, validated override layers and parity/denial explanation | E18; RT07–RT10 |
+| [#759](https://github.com/greatgc-flow/peerhub/issues/759) | Capability UX, safe denied-operation continuation and Windows child-tempfile case; upgrade/glob/scratch foundations shipped | E19; RT29–RT32 |
+| [#779](https://github.com/greatgc-flow/peerhub/issues/779) | Expanded frame, retained liveness, leads/context, navigation and AI diag | [Design 08](08-monitor-tui.md); RT26–RT28 plus its tests 1–50 |
+| [#784](https://github.com/greatgc-flow/peerhub/issues/784) | Writable cc checks without read-only code execution; candidate #786 needs scope correction | E18; RT01–RT02 |
+| [#787](https://github.com/greatgc-flow/peerhub/issues/787) | Path alias/TOCTOU boundary and honest confinement claims | E18; RT03–RT04 |
+| [#788](https://github.com/greatgc-flow/peerhub/issues/788) | Read-only Git index/helper effects | E18; RT05 |
+| [#789](https://github.com/greatgc-flow/peerhub/issues/789) | Runtime-enforced grammar, not merely ask-time regex/diagnostics | E18; RT06–RT07 |
+
+The [current contract and TDD catalog](06-phase-e.md#residual-implementation-contract--8-december-2026) owns RT IDs. The [analysis](02-analysis.md#current-source-and-document-gaps--8-december-2026) separates existing helpers, candidate-only code, unimplemented behavior and unmeasured host/provider facts.
+
+### Open PR disposition at the audit snapshot
+
+All four PRs reported `mergeable=false`; that is a snapshot, not a permanent status. No merge, close or release is authorized by this design delivery. Re-fetch head, base, checks and review findings before implementation integration.
+
+| PR | Exact candidate head | Latest inspected `ci-pass` | Remaining gate |
+|---|---|---|---|
+| [#506](https://github.com/greatgc-flow/peerhub/pull/506), draft | `fefda130e9b6c123a7cbb82a97111991e4c6c603` | [success on old candidate](https://github.com/greatgc-flow/peerhub/actions/runs/46097164926) | Five later review findings; named Engram WP6 consumer; reduce scope; refresh against current main |
+| [#782](https://github.com/greatgc-flow/peerhub/pull/782), draft | `fed427557e3efa302dc51c3574e78ea3ab0d4aac` | [failure](https://github.com/greatgc-flow/peerhub/actions/runs/47950191742) | Seven reported Pyright unknown-type errors; guessed run-table lookup; align E1 reader contract and prove scope |
+| [#783](https://github.com/greatgc-flow/peerhub/pull/783) | `15219c6c5765cf3b598b42f1726ecf004c447ae0` | [failure](https://github.com/greatgc-flow/peerhub/actions/runs/47952211651) | Integration-manifest / command-effect proofs; stage 2b provider launcher; native Windows qualification. Comment records a review/fix/recheck, not an approval of future changes |
+| [#786](https://github.com/greatgc-flow/peerhub/pull/786) | `ee2778c131191cabb6176a81d3467a7a5422ebfe` | [success](https://github.com/greatgc-flow/peerhub/actions/runs/47958537868) | `CcSpec.argv` adds pytest/Pyright unconditionally, conflicting with #784 read-only requirement; no submitted independent review at snapshot |
+
+PR #786 refers to later Q1/Q3/Q4 owner decisions without their text. Record any explicit exception before changing the #784 read-only contract or #755 network scope. Until then the implementation plan keeps Python execution writable-only and does not add blanket GitHub/network permissions.
+
+### Atomic issue requirements
+
+
+### #504 — versioned ag refusal evidence (proposed P2)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/504
+
+Corrected evidence: https://github.com/greatgc-flow/peerhub/issues/504#issuecomment-7253059919 and https://github.com/greatgc-flow/peerhub/issues/504#issuecomment-7305814361
+
+- **I504-1** Locate and pin the existing redacted agy 1.5.20 stream sample, including transport, version, exit 3, init, ordered indices/types (`user_input`, `error_message`), result status/error and reported zero counters. Do not fabricate a terminal fixture from a prose comment and call it captured evidence.
+- **I504-2** Determine the accepted state/shape of `error_message` and whether it proves pre-work failure. If complete versioned trace is unavailable, explicitly keep the classifier conservative and mark evidence unavailable.
+- **I504-3** Recognize only the validated direct terminal error or the allowed stderr source. Preserve the no-tool/contiguous-step/framing/finished-step proof; zero counters alone are insufficient.
+- **I504-4** Replay known-valid refusal and negative cases: quota text in response content only, tool before refusal, missing step, reordered/conflicting steps, truncated output, unknown step and malformed terminal. All ambiguous cases remain uncertain rather than NOT_EXECUTED.
+
+Frozen source anchor: `peerhub/extensions/adapters/ag.py::quota_refusal_before_work` at line 722; stream parser rejects unknown `STEP_TYPES`. E12 owns the existing design. Fresh provider capture remains conditional; try retained redacted evidence first.
+
+### #551 — profile quality, effort and availability evidence (proposed P2)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/551; expanded owner requirements in comments 7342967817 and 7359114228.
+
+- **I551-1** Run a clean matched Sol xhigh/high hard comparison, discarding corrupt runs and recording exact model, CLI, requested and observed effort, task/grader revisions, grant, elapsed time and usage. Existing Sol routing remains medium/high with xhigh after a verified miss until a supported decision changes it.
+- **I551-2** Re-run Hydrogen's poor regex case against the same frozen grader, retaining the earlier 18/115 result and new evidence rather than replacing history.
+- **I551-3** Decompose the reported 11 ag.effort refusals / 1,393 asks by failure class, binding/version, grant, cause and retry outcome. Denominator and cohort must be explicit; quality, availability, policy denial and quota refusal must not be conflated.
+- **I551-4** Run a quality case for admitted ca/oa/ga bindings or explicitly classify each as availability-only. A PONG and a handful of asks do not support a quality rank.
+- **I551-5** Complete a discriminating stage-2 benchmark using the existing canonical methodology in `docs/benchmarks/effort-review-2026-12-02/README.md`: fresh private multi-file packages; defects with failing tests and reference fixes; decoys; blind cross-family judgment; deduped defect matching; validation of out-of-key findings and regrading.
+- **I551-6** Preserve the owner-requested staged effort grid across main models (Sonnet, Opus, Sol, Hydrogen, Neon), including unavailable/not-supported cells. Stage-1 grid results already exist; don't mislabel them missing. Stage-2 full comparisons remain needed and are quota-gated. Three runs per admitted setting and matched tasks are part of the recorded methodology.
+- **I551-7** Apply the preregistered stage-2 inference rules: cluster bootstrap over packages; higher effort needs positive CI and >=5 pp recall gain with precision non-inferiority within 5 pp; lower effort needs recall non-inferiority within 5 pp and >=30% cost reduction; use Holm across pairs. Saturation or insufficient power yields inconclusive, not a routing decision. The original comment also requires no lost defects across at least three paired runs before lowering effort; reconcile any policy change explicitly.
+- **I551-8** Retain model-family identity facts in batch/gate output and fail a gated verdict closed on missing target hash, required seats, verdict or negative-case proof. Unknown model identity stays unknown. E13 records item 5 as shipped; verify existing implementation/tests rather than reimplementing.
+- **I551-9** Keep PONG evidence separate and dated; cc's observed effort is null even when the requested effort is known. December 3 evidence is already stored, so any new ping is freshness qualification, not restoration of missing history.
+
+Dependency: existing opt-in and available quota; private benchmark artifacts are not authorized to be copied into this public repo. E13 links the canonical benchmark contract and now carries the refusal breakdown and expanded scope.
+
+### #586 — matched local scheduling measurements (proposed P2)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/586; E14 is the canonical proposal.
+
+- **I586-1** Name measurement ownership and freeze SHA, interpreter/dependencies, test-node inventory, host and recorded peer-lane load.
+- **I586-2** Measure the full 2×2 matrix: serial versus bounded concurrent tests, without and with active peers. E14 currently specifies one/two workers and two repetitions per cell in reversed order.
+- **I586-3** Use separate stores and scratch; record setup, queue/idle time, total wall time, peak memory/pressure, worker count, flakiness and reruns. Testing a moving checkout invalidates the cell.
+- **I586-4** Prove identical collected/completed node sets and outcomes. Choose the fastest repeatable cap that respects the host RAM floor; retain serial when inconclusive. Document async versus queue decisions and the measurement limitations.
+
+Evidence cannot be replaced by a host-independent invented worker count or by hosted CI timing (#571).
+
+### #676 — tool parity umbrella (proposed P1; depends on child fixes)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/676; formal dispositions: https://github.com/greatgc-flow/peerhub/issues/722#issuecomment-7472486581
+
+- **I676-1** Maintain per binding × mode × operation capability evidence and distinguish instruction limitations, provisioning/configuration, permission policy, OS sandbox and provider refusal.
+- **I676-2** Read-only remains non-mutating and confined to its justified trust boundary. Tests/type-checks are code execution and belong to writable/trusted grants. No arbitrary shell for ag or cc without an OS sandbox.
+- **I676-3** Provision/compile per-ask grants consistently for fresh/resume paths without requiring ad hoc `.claude/settings.local.json`; preserve stronger user denies.
+- **I676-4** Preserve accepted limitations: cx read-only no scratch; ag plan scratch unavailable; ga/oa/ca local-tool loop not supported. Do not claim these are unexplained parity bugs.
+- **I676-5** Complete #686 3P conformance cells and requalify the current cc writable remedy (#784/#786). A prior probe on a different grant or CLI version cannot prove current parity.
+- **I676-6** Keep denied action/command receipts bounded/redacted and show applicable allowed operations before execution. Routing may use only capabilities proved for the binding and grant, not transfer another binding's 7/7.
+- **I676-7** Reconcile the umbrella closure checklist against current #755/#784/#787/#788/#789 and the Windows child-tempfile failure in #759. Completing #686 alone is no longer enough to claim universal safe parity.
+
+### #681 — durable next-turn messages (proposed P1)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/681; E1/E2 design in `06-phase-e.md`; older rejected alternatives in #552 comments.
+
+- **I681-1** Public staging command accepts a busy stream and snapshots the prompt bound to caller, workspace generation, stream generation and predecessor. Same request key + same body is idempotent; mismatch is rejected. Staging spends zero provider quota.
+- **I681-2** Several eligible entries form a FIFO prefix delivered once as the next resume turn; entries arriving after claim remain for the next batch. Direct ask and queued resume share one stream admission/claim boundary.
+- **I681-3** Owner can list, inspect, **revise**, and cancel unclaimed messages. Revision is explicitly in the issue and is absent from the baseline store API; choose and document a revision CAS or an explicit immutable replacement contract, preserving order and audit history.
+- **I681-4** Delivery rechecks health, grants, quota/pact and predecessor/binding compatibility. HEAVY requires consent on every included entry. Blocked head holds FIFO rather than allowing later entries to bypass it.
+- **I681-5** Taint, uncertainty, generation mismatch or ambiguous start holds messages durably. Automatic retarget/replay is prohibited; fresh-stream rebrief is an explicit operator action after checking partial writes.
+- **I681-6** Survive lead restart; healthy supervised worker wakes on committed enqueue and settlement, scans durable pending rows after restart, and does not need a new lead call. A lost wake cannot lose pending intent.
+- **I681-7** Report queue ID/state, queued time, delivered time, delivery request ID, session handle/locator and terminal receipt without exposing prompt content in generic inboxes; include queue status in scoped `diag health --stream`.
+- **I681-8** Crash/race tests cover enqueue/idempotency, edit-or-cancel versus claim, direct ask versus queue both orders, provider start boundary, lease expiration, missed wake, restart and uncertain writable turn. Assert actual provider-start counts with a fake provider; no exactly-once claim without boundary evidence.
+
+Current source is library-only queue storage and run storage (`followup_cmd.py` and `run_cmd.py` are absent at audit base). E1 stage 2a exists only in PR #783, E3 run lookup only in draft #782. Do not label library tests as reachable CLI completion. `docs/STATUS.md` explicitly freezes `followup_queue` absent the named consumer/acceptance exception; #681 is that authorized named need.
+
+### #686 — remaining third-party tool qualification (proposed P2, conditional)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/686#issuecomment-7472979619
+
+- **I686-1** Four distinct cells: sonnet-plan, sonnet-writable, opus-plan, opus-writable, after actual 3P readmission and applicable live authorization. Record CLI, binding, grant and seven step outcomes per cell.
+- **I686-2** Writable accepts 7/7 including scratch nonce write/read and gh return code 0. Plan accepts 6/7 with gh return code 0 and only the documented scratch child_failed errno 2 as expected.
+- **I686-3** Validate evidence with existing `tools/tool_probe_evidence.py`; unavailable/refused cells remain open. G-grant evidence or PONG cannot substitute for 3P tool evidence.
+- **I686-4** Only then consider routing unstarted work to those bindings and update #676's conformance evidence. Preserve the owner no-transfer rule.
+
+### #755 — declarative command grants (proposed P1; parser foundation first)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/755
+
+- **I755-1** Versioned declarative catalog defines command classes, argument grammar and mode/binding support; no unreviewed arbitrary shell prefix.
+- **I755-2** Workspace/user overrides can add safe classes/commands without a release, but undergo the same parser, path and side-effect validation. Invalid/ambiguous override fails closed with no partial effective grant. Define precedence, schema upgrades, limits and rollback.
+- **I755-3** Adapters render the same semantic policy to native CLI capabilities. If a renderer cannot express a constraint, report unavailable or use a proved broker; do not silently broaden.
+- **I755-4** `diag permissions --parity` shows per peer/mode classes and effective source/provenance; denial suggests an actionable catalog entry only if safe, otherwise states why it is denied.
+- **I755-5** Golden rendering, adversarial parser/override tests, read-only/writable matrix, fresh/resume equivalence, inherited stronger denies and unknown-version behavior are acceptance coverage.
+
+Conflict to resolve: issue text says GitHub network is out of scope, while newer PR #786 claims read-only gh under later owner Q1/Q3/Q4. Preserve a dated explicit exception/decision rather than silently applying old E11 or granting blanket network access. Docs `permissions.md` keeps `--web` read-only and forbids combining it with `--writable`; source investigation must establish whether this changed.
+
+### #759 — research affordances, Windows upgrade and sandbox feedback (proposed P1/P2 by subitem)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/759, comments 7498943940 and 7499169487.
+
+- **I759-1** Show search, page open and file download capabilities separately. Unsupported download/open should offer a supported publisher-page/abstract path, without claiming unread contents or silently elevating network grant.
+- **I759-2** Include exact permitted tools/commands in the brief. A denied operation should preserve task intent and permit a supported next selection only under the existing delivery/replay safety contract; an uncertain writable invocation must not be replayed automatically.
+- **I759-3** Keep the #780 merged glob/rg guidance regression pins. Test unsafe expansion and program-running flags as siblings, including read-only rules. Do not reopen the already-fixed `git ls-files tests/*update*` symptom as wholly missing.
+- **I759-4** Upgrade preflight distinguishes blockers in the target environment from other venv/program processes; waits for normal job completion and gives retry steps. #772 is closed, so verify current implementation before adding new work. Do not terminate unrelated processes or automatically run pip.
+- **I759-5** Reproduce the remaining Windows child-process/tempfile write failure under writable cx: direct folder writes can work while a subprocess within tempfile gets WinError 5 even with TEMP under the lane. Record failing operation, sandbox mode, resolved scratch/grant, restricted token and minimal reproducer. Preserve denied safety boundary; do not change global ACLs to make tests pass.
+- **I759-6** Supply a replay command and distinguish NOT RUN from test failure; test fresh/resumed grants, inherited permissions and cleanup. E9 merged scratch allocation is a foundation, not proof this later case is fixed.
+
+The public paper links in the issue illustrate that research workload; they do not create a PeerHub RAG implementation requirement.
+
+### #779 — bounded monitor, liveness and lead clarity (proposed P1)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/779. Canonical newer design: `docs/design/roadmap-2026-12/08-monitor-tui.md`.
+
+- **I779-1** At terminal height 50 with six pools, 108 sessions and 150 recent asks, fully show pool families first and then running/active work; cap/fold retained sessions and recent history with reachable paging. Apply the same PACE order in adaptive/default, compact, expanded and pipe output.
+- **I779-2** Derive display liveness from current process/turn/recent activity evidence; a retained mapping labelled ACTIVE 18 days ago is not current activity. Keep stored state separate from derived liveness and preserve explicit unknowns.
+- **I779-3** Collapse unregistered leads into one summary by default, disambiguate duplicate labels with stable identity and define busy/total lead counts. Detail/focus can expand them without losing row identity on refresh.
+- **I779-4** Verify #773's last-main-call context/window fix reaches expanded views; unavailable context is not guessed from cumulative session token counts.
+- **I779-5** Carry the full latest monitor plan: unique stable focus, navigation over hidden rows, Windows virtual-key/VT and repeat decoding, mode restoration on all exits, help/details, same semantic JSON and exact complete-output byte budgets for AI diag. These are source/document gaps discovered with this monitor issue, not unrelated polish.
+- **I779-6** Reuse the latest design's 50 named red/pin tests, A/B/C/D/E/F/H file ownership, scoped page read, no DB access during purely local key movement, and host-capture distinction. Test the specific 6/108/150 regression plus resize/tick/focus stability.
+
+Closed #777 covers compact pool allocation only, not all newer design requirements. The current newer document labels proposed tests; pin names are not executed evidence.
+
+### #784 — writable cc tests/type-checks (proposed P1; candidate PR #786)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/784 and https://github.com/greatgc-flow/peerhub/pull/786
+
+- **I784-1** Per-ask writable cc grants permit trusted `python -m pytest` and `python -m pyright` with plain validated arguments, including actual interpreter resolution on supported hosts.
+- **I784-2** Read-only cc never receives code-execution permission merely to match writable peers. Preserve user denies and current scope; `acceptEdits` alone is not a shell command grant.
+- **I784-3** Render brief and native settings consistently for fresh/resume paths, without requiring persistent workspace settings. Pin positive grants and denial of chaining/expansion/output escapes/program-running flags.
+- **I784-4** Review PR #786 against exact head; independent safety review required. A statement `Closes #784` is not main implementation. Qualify the installed writable test path without a lead doing the tests on its behalf.
+
+### #787 — symlink/junction escape (proposed P0 design priority)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/787
+
+- **I787-1** Enforce resolved path containment for read/search path operands, including file symlinks, directory symlinks, Windows junctions/reparse components, traversal and path replacement races; specify unsupported capability behavior.
+- **I787-2** If CLI-native static rules cannot enforce containment, explicitly choose a safe broker/OS boundary or deny unsupported reads. A tokenizer only addresses grammar and cannot establish filesystem containment. Do not claim regex relative-path checks enforce a sandbox.
+- **I787-3** Test an internal alias to an external sentinel, direct external/drive/UNC operands, internal valid link policy, swapped links between check/use and Windows junction behavior. Verify absence of external sentinel content, not only a denial string.
+
+The frozen main `docs/permissions.md` claimed relative operands prevent outside reads. This documentation branch corrects that wording; runtime link/containment enforcement remains outstanding. Choosing merely documented workspace trust is an issue-proposed option, not permission to claim a hard boundary; preserve #676's no broadening requirement.
+
+### #788 — Git status side effects (proposed P0 design priority)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/788
+
+- **I788-1** Prevent read-only Git display commands from optional index writes, fsmonitor/hooks and configured external helpers. Decide a trusted wrapper with fixed safe options/environment or omit unsupported commands; do not expose arbitrary caller `-c` overrides.
+- **I788-2** Verify `git --no-optional-locks -c core.fsmonitor=false status` behavior on supported Git/hosts before promising it is sufficient for all Git operations. Review sibling diff/log/show/ls-files configuration effects, pager and external diff/textconv.
+- **I788-3** Snapshot `.git/index` bytes and use harmless fsmonitor/hook sentinel fixtures; read-only status must preserve bytes and never run the sentinel. Cover executable configuration, fresh/resumed grants, error paths and Windows.
+
+### #789 — tokenizer checked allowlist (proposed P0/P1; prerequisite to #755)
+
+Source: https://github.com/greatgc-flow/peerhub/issues/789
+
+- **I789-1** Replace regex-only security decisions with a well-defined command grammar/tokenizer for the actual supported runner. The issue proposes dual POSIX/PowerShell parsing and deny on disagreement/expansion; reconcile Windows cmd/native execution semantics explicitly.
+- **I789-2** Validate command, flags, values and paths token-by-token; deny shell chaining, expansion/substitution, redirection, unquoted globs/braces and escape ambiguities. Preserve safe quoted search/glob literals only where actual runner interpretation is proven.
+- **I789-3** Retain the complete #780 regression corpus (unquoted glob, brace expansion, escaped space, rg -z, --search-zip prefixes, --pre, --hostname-bin, config env) and add differential/property testing over parser/renderer behavior.
+- **I789-4** Specify where validation executes for each provider-generated command. Validating only the initial ask cannot validate later shell commands. If a provider has only static native rules and no callable interception, deny the unsupported grammar or use an explicitly qualified broker; do not describe an unenforceable Python tokenizer as active protection.
+- **I789-5** Keep filesystem containment and Git side-effect protections separate (#787/#788), because successful tokenization cannot prove them. Require independent safety review and per-adapter negative evidence.
+
+
+
+### Candidate and integration requirements beyond issue bullets
+
+| ID | Required outcome | Contract / planned oracle |
+|---|---|---|
+| RUN-1 | Durable immutable submission, caller/generation scope and bridge-owned execution fence; same request/digest reuses run | E1; RT11–RT13 |
+| RUN-2 | Real provider launcher, durable hold on ambiguity, native Windows lead teardown/worker restart qualification; one automatic start at most per fenced invocation | E1; RT12–RT14 |
+| RUN-3 | Scoped completion inbox with bounded pages, monotone explicit ACK, lost-wake recovery and no private prompt content | E1; RT15 |
+| RESULT-1 | Prompt, reply, locator and run resolve through supported scoped readers and verified bridge proof; partial/foreign evidence never becomes a successful result | E3; RT24–RT25 |
+| LANE-1 | Retry-safe approved sibling worktree, exact head, role/grant brief and result locator | E11; RT43 |
+| LANE-2 | PR tracking observes exact head/checks and surfaces an authorized decision; no automatic merge authorization follows from CLEAN | E11; RT44 |
+| OPS-1 | Existing host pact requires shared path/owners/caps acceptance and real concurrent start qualification | E10; RT45 |
+| OPS-2 | Existing G3 signing code needs named audit consumer/trust-root rollout evidence; synthetic key proof is not operational adoption | E17; RT46 |
+| DOC-1 | Release/source/design/candidate evidence remains distinct; current entry points and links are coherent and all intake IDs have a test or explicit evidence gate | Analysis and plan; RT52 |
+
+The [latest #506 review disposition](https://github.com/greatgc-flow/peerhub/pull/506#issuecomment-7250054356) overrides optimistic earlier PR prose. These findings remain **candidate defects**, not main regressions:
+
+| ID | Candidate acceptance before any future landing | Planned oracle |
+|---|---|---|
+| ACT-1 | Export `reply_to` only when it resolves inside the explicitly requested stream scope | RT47: private path/cross-stream ID never leaves the scoped page |
+| ACT-2 | Scope cursor heads with exactly the item predicates | RT48: unrelated stream writes do not change an empty scoped cursor |
+| ACT-3 | Derive verified delivery/truncation from immutable `response_appended` evidence | RT49: caller-authored matching response/key cannot claim bridge provenance |
+| ACT-4 | Parse explicit DB selection structurally, before store lookup | RT50: positional `-- --db` cannot satisfy the global option |
+| ACT-5 | Resolve managed lineage through a DB file alias without expanding stream scope | RT51: alias and real DB share lineage; foreign/replaced target is rejected |
+
+Keep explicit single-stream export, bounded checkpoints and `peerhub.activity/1.0` golden exchange. Defer `activity show`, wildcard cursors and receiver crash orchestration unless the named receiver proves a need. If an affected surface is removed by that scope cut, its negative test proves the public surface is absent; retained shared parser/cursor/provenance paths still receive the regression. The already-shipped backup fix is not reintroduced.
+
+### Historical baseline starts below
+
+The following 6–7 December catalogs, measurements and Phase D decisions retain their original revision and meaning. They do not overwrite the current intake, closed-issue reconciliation or implementation limits above. Read only a linked historical section when it explains a current contract.
+
 Each ID appears once under the capability that owns its observable result. The 291 registry rows and all 188 M1/M2/M3 contract IDs are represented. The source owns full option combinations and edge conditions. The evidence column gives representative collected node IDs, relative to the repository root. The numbered owner IDs retain their original spelling. See the [status and evidence rules](README.md).
 
 **516 As-Is requirements** · 497 implemented · 11 partial · 8 missing.

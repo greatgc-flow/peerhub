@@ -132,7 +132,8 @@ def test_adaptive_viewport_keeps_running_ids_and_pools_before_recent(output, vt,
     assert len(plain.splitlines()) <= 17
     assert all(cell_width(line) < width for line in plain.splitlines())
     assert all(f"{i:012x}" in plain for i in range(1, 5))
-    assert all(pool in plain for pool in ("3P-7D", "A-7D", "X-5H"))
+    assert all(pool in plain for pool in ("3P-7D", "3P-5H", "A-7D"))
+    assert "2 pools (1 family)" in plain.splitlines()[-1]
     assert "RECENT 4" not in plain and "4 recent" in plain.splitlines()[-1]
     assert "QUOTA " not in plain
     assert re.search(r"^\+\d+ hidden: .+ \(--expand\)$", plain, re.MULTILINE)
@@ -151,7 +152,10 @@ def test_adaptive_pools_claim_rows_before_recent(pool_count: int) -> None:
     assert f"POOLS {pool_count}" in screen
     pool_rows = re.findall(r"(?m)^ ag (\S+-7D) ", screen)
     assert len(pool_rows) == min(pool_count, POOLS_CAP)
-    assert "3P-7D" in pool_rows and len(set(pool_rows)) == len(pool_rows)
+    assert len(set(pool_rows)) == len(pool_rows)
+    assert ("3P-7D" in pool_rows) == (pool_count <= POOLS_CAP)
+    if pool_count <= POOLS_CAP:
+        assert pool_rows[-1] == "3P-7D"
     assert "done-000" in screen and "done-149" not in screen
     assert "recent" in lines[-1] and "(--expand)" in lines[-1]
     if pool_count > POOLS_CAP:
@@ -173,16 +177,18 @@ def test_adaptive_order_follows_read_facts_and_survives_resize():
         return pools, ids
 
     pools, asks = ordered(100, 50)
-    assert pools[:3] == ["X-7D", "X-5H", "3P-7D"]
-    assert pools.index("3P-7D") < pools.index("A-7D")
-    assert asks == [f"{i:012x}" for i in range(1, 5)]
+    assert pools == ["C-7D", "C-5H", "A-7D", "3P-7D", "3P-5H", "G-5H", "F-7D"]
+    assert asks == [f"{i:012x}" for i in (4, 1, 2, 3)]
     activity["asks"].reverse()
     capacity["observations"].reverse()
-    payload["display_elapsed_seconds"] = 600  # fresh measurements age past their TTL
     assert ordered(100, 50) == (pools, asks)
+    payload["display_elapsed_seconds"] = 600  # fresh measurements age past their TTL
+    aged_pools, aged_asks = ordered(100, 50)
+    assert aged_pools == ["C-7D", "C-5H", "A-7D", "X-7D", "X-5H", "3P-7D", "3P-5H", "G-5H"]
+    assert aged_asks == asks
     short_pools, short_asks = ordered(80, 15)
-    assert short_pools == pools[:len(short_pools)]
-    assert short_asks == asks
+    assert short_pools == aged_pools[:len(short_pools)]
+    assert short_asks and short_asks == asks[:len(short_asks)]
     payload.pop("display_elapsed_seconds")
     child = next(row for row in capacity["observations"] if str(row.get("pool_ref")).endswith("C-5H"))
     reading = {"remaining_fraction": 0.01}
@@ -228,11 +234,19 @@ def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
         return _console.ANSI_ESCAPE.sub("", snapshot(monkeypatch, "tty100", "default", height=height))
 
     short, tall = frame(19), frame(37)
-    assert re.search(r"(?m)^ cx X-7D .*\n +└─ X-5H +× out", tall)
+    assert "pool_out: cx X-5H" in tall.splitlines()[0]
+    assert "2 pools (1 family)" in tall.splitlines()[-1]
     assert re.search(r"(?m)^ cc C-7D .*\n +└─ C-5H ", tall)
     assert re.search(r"(?m)^ ag A-7D .*~9m", tall)
     assert not re.search(r"\bAGE\b|\b10s\b", tall)
-    assert tall.index("   └─ X-5H") < tall.index("ag 3P-7D") < tall.index("ag A-7D")
+    assert tall.index("ag A-7D") < tall.index("ag 3P-7D") < tall.index("   └─ 3P-5H")
     for note in ("cx reset credits", "gap vs ", "monitor open ID"):
         assert note in tall and note not in short
-    assert tall.index("000000000004") < tall.index("monitor open ID") < tall.index("RECENT 4")
+    assert tall.index("000000000004") < tall.index("000000000001") < tall.index("monitor open ID") < tall.index("RECENT 4")
+
+
+def test_short_adaptive_frame_keeps_an_overdue_run_visible() -> None:
+    payload = detail_payload()
+    payload["selected_groups"] = ["activity", "capacity"]
+    screen = render_grouped_frame(payload, width=80, height=13, adaptive=True)
+    assert re.search(r"(?m)^.*overdue +000000000004\b", screen)

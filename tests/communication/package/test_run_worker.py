@@ -3,11 +3,12 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 from unittest.mock import MagicMock
 
 import pytest
 
-from peerhub.extensions.run_worker import Completion, RunScope, RunStore
+from peerhub.extensions.run_worker import Completion, InboxRow, RunInbox, RunScope, RunStore
 from tools import qualify_run_worker as qualification
 
 
@@ -65,7 +66,7 @@ def test_qualification_receipt_uses_observed_evidence(
     monkeypatch: pytest.MonkeyPatch, failure: str | None, message: str,
 ) -> None:
     files = {name: MagicMock(spec=Path) for name in (
-        "task.xml", "submitted", "provider-ready", "worker.pid", "owner-exited", "worker-settled", "provider-starts",
+        "task.xml", "submitted", "provider-ready", "worker.pid", "owner-exited", "provider-starts",
     )}
     root = MagicMock(spec=Path)
     root.__truediv__.side_effect = files.__getitem__
@@ -73,7 +74,6 @@ def test_qualification_receipt_uses_observed_evidence(
     files["submitted"].read_text.return_value = "observed-run"
     files["provider-ready"].is_file.return_value = True
     files["worker.pid"].read_text.return_value = "123"
-    files["worker-settled"].is_file.return_value = failure != "restart"
     files["provider-starts"].read_text.return_value = "start\nstart\n" if failure == "provider" else "start\n"
 
     child = MagicMock()
@@ -85,12 +85,15 @@ def test_qualification_receipt_uses_observed_evidence(
     job.terminate.return_value = failure != "teardown"
     old_worker = MagicMock()
     old_worker.is_running.return_value = True
-    store = MagicMock()
-    store.__enter__.return_value.completion.return_value = Completion("held", qualification.INVOCATION, None)
+    reader = MagicMock()
+    reader.__enter__.return_value.await_page.return_value = (
+        [] if failure == "restart" else [InboxRow("observed-run", "fake-lane", "held")]
+    )
+    reader.__enter__.return_value.completion.return_value = Completion("held", qualification.INVOCATION, None)
     monkeypatch.setattr(qualification.subprocess, "Popen", MagicMock(return_value=process))
     monkeypatch.setattr(qualification, "Job", MagicMock(return_value=job))
     monkeypatch.setattr(qualification.psutil, "Process", MagicMock(return_value=old_worker))
-    monkeypatch.setattr(qualification, "store", MagicMock(return_value=store))
+    monkeypatch.setattr(qualification, "read_inbox", MagicMock(return_value=reader))
     monkeypatch.setattr(qualification, "TIMEOUT", 0)
     monkeypatch.setattr(qualification.ET.ElementTree, "write", MagicMock())
     monkeypatch.setattr(qualification.subprocess, "check_output", MagicMock(return_value='"user","sid"'))
@@ -146,5 +149,184 @@ def test_lost_worker_after_provider_start_holds_without_replay(tmp_path: Path) -
         with qualification.store(tmp_path) as runs:
             assert runs.completion(qualification.SCOPE, run_id) == result
             assert runs.claim(qualification.SCOPE, run_id) is None
+        assert not (tmp_path / "worker-settled").exists()
     finally:
         worker.stop()
+
+
+def _settle(runs: RunStore, scope: RunScope, key: str, invocation: int) -> str:
+    run_id = runs.submit(scope, key, "lane", "{}")
+    claim = runs.claim(scope, run_id)
+    assert claim is not None
+    assert runs.reserve_invocation(claim, invocation)
+    assert runs.complete(claim, invocation, f"bridge:{invocation}")
+    return run_id
+
+
+def test_inbox_rejects_foreign_and_unknown_ack_and_paging_cursors(tmp_path: Path) -> None:
+    ada = RunScope("ada", "generation")
+    ben = RunScope("ben", "generation")
+    stale = RunScope("ada", "previous")
+    database = tmp_path / "runs.db"
+    with closing(sqlite3.connect(database)) as conn:
+        runs = RunStore(conn)
+        first = _settle(runs, ada, "first", 1)
+        foreign = _settle(runs, ben, "foreign", 2)
+        last = _settle(runs, ada, "last", 3)
+        pending = runs.submit(ada, "pending", "lane", "{}")
+        for scope, ident in ((ada, foreign), (ben, first), (stale, first), (ada, pending), (ada, "unknown")):
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                runs.ack(scope, ident)
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                runs.inbox(scope, after=ident)
+        assert [row.run_id for row in runs.inbox(ada, limit=1)] == [first]
+        assert [row.run_id for row in runs.inbox(ada, after=first, limit=1)] == [last]
+        assert runs.ack(ada, last) == last
+        assert runs.ack(ada, first) == last
+
+    with closing(sqlite3.connect(database)) as conn:
+        reopened = RunStore(conn)
+        assert reopened.inbox(ada) == []
+        assert [row.run_id for row in reopened.inbox(ben)] == [foreign]
+
+
+def test_inbox_cursor_recovers_missed_wake_in_caller_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database)) as writer:
+        runs = RunStore(writer)
+        first = _settle(runs, scope, "first", 1)
+        runs.ack(scope, first)
+        _settle(runs, RunScope(scope.caller, "previous"), "stale", 2)
+        foreign = _settle(runs, RunScope("other", scope.generation), "foreign", 3)
+
+        second = None
+
+        def settle_without_signal(delay: float) -> None:
+            nonlocal second
+            assert 0 < delay <= 1
+            assert second is None
+            second = _settle(runs, scope, "second", 4)
+
+        monkeypatch.setattr(time, "sleep", settle_without_signal)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader:
+            inbox = RunInbox(reader)
+            assert inbox.await_page(scope, timeout=0) == []
+            page = inbox.await_page(scope, timeout=1)
+            assert second is not None and [row.run_id for row in page] == [second]
+            assert inbox.await_page(scope, after=first, timeout=0) == page
+            assert inbox.await_page(scope, after=page[-1].cursor, timeout=0) == []
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                inbox.await_page(scope, after=foreign, timeout=1)
+            assert inbox.inbox(scope) == page
+
+
+@pytest.mark.parametrize("timeout", [-1, float("nan"), float("inf"), 1_000_000])
+def test_inbox_await_rejects_unbounded_wait(timeout: float) -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        with pytest.raises(ValueError, match="invalid inbox timeout"):
+            RunInbox(conn).await_page(RunScope("ada", "generation"), timeout=timeout)
+
+
+def test_inbox_await_bounds_sqlite_lock_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scope = RunScope("ada", "generation")
+    database = tmp_path / "runs.db"
+    with closing(sqlite3.connect(database)) as writer:
+        run_id = _settle(RunStore(writer), scope, "first", 1)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=20)) as reader:
+            writer.execute("BEGIN EXCLUSIVE")
+
+            def release_after_poll(delay: float) -> None:
+                assert 0 < delay <= 1
+                assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 0
+                writer.rollback()
+
+            monkeypatch.setattr(time, "sleep", release_after_poll)
+            inbox = RunInbox(reader)
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                inbox.await_page(scope, timeout=0)
+            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 20_000
+            assert [row.run_id for row in inbox.await_page(scope, timeout=1)] == [run_id]
+            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 20_000
+
+
+def test_inbox_bounds_page_and_returns_scoped_lifecycle(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database)) as conn:
+        runs = RunStore(conn)
+        last = _settle(runs, scope, "first", 1)
+        ids = [last] + [_settle(runs, scope, f"key-{i}", i) for i in range(2, 90)]
+        first_page = runs.inbox(scope)
+        assert 0 < len(first_page) < len(ids)
+        assert first_page[0].cursor == last
+        remaining = runs.inbox(scope, after=first_page[-1].cursor)
+        assert [r.run_id for r in first_page + remaining] == ids
+        with pytest.raises(ValueError, match="page limit"):
+            runs.inbox(scope, limit=10_000)
+        run_id = runs.submit(scope, "held", "lane", '{"writable":false}')
+        assert runs.lookup_run(scope, run_id).state == "pending"
+        claim = runs.claim(scope, run_id)
+        assert claim is not None and runs.lookup_run(scope, run_id).state == "claimed"
+        assert runs.reserve_invocation(claim, 91) and runs.recover(claim)
+        held = runs.lookup_run(scope, run_id)
+        assert (held.state, held.stream, held.invocation_id, held.receipt_ref) == ("held", "lane", 91, None)
+        completed = runs.lookup_run(scope, last)
+        assert (completed.state, completed.invocation_id, completed.receipt_ref) == ("completed", 1, "bridge:1")
+        assert runs.lookup_run(RunScope("ada", "next"), run_id) is None
+        assert not hasattr(held, "ask_json")
+
+
+def test_inbox_migrates_qualification_completions_without_requeueing(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database)) as conn:
+        conn.executescript("""
+            CREATE TABLE runs (
+                caller TEXT NOT NULL, generation TEXT NOT NULL, request_key TEXT NOT NULL,
+                run_id TEXT NOT NULL UNIQUE, stream TEXT NOT NULL, ask_json TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending', fence INTEGER NOT NULL DEFAULT 0,
+                invocation_id INTEGER, receipt_ref TEXT, PRIMARY KEY (caller, generation, request_key)
+            );
+            INSERT INTO runs VALUES
+                ('ada', 'generation', 'first', 'held', 'lane', '{}', 'held', 1, 1, NULL),
+                ('ada', 'generation', 'second', 'pending', 'lane', '{}', 'pending', 0, NULL, NULL),
+                ('ada', 'generation', 'third', 'done', 'lane', '{}', 'completed', 1, 3, 'bridge:3');
+        """)
+        runs = RunStore(conn)
+        assert [row.run_id for row in runs.inbox(scope)] == ["held", "done"]
+        assert runs.completion(scope, "held") == Completion("held", 1, None)
+        assert runs.claim(scope, "held") is None
+        assert runs.ack(scope, "held") == "held"
+        received = _settle(runs, scope, "live", 4)
+        assert [row.run_id for row in RunStore(conn).inbox(scope)] == ["done", received]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+
+
+def test_run_store_commits_schema_on_an_idle_autocommit_connection(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database, autocommit=True)) as conn:
+        runs = RunStore(conn)
+        assert not conn.in_transaction
+        run_id = _settle(runs, scope, "done", 1)
+        with closing(sqlite3.connect(database, timeout=0)) as other:
+            assert [row.run_id for row in RunStore(other).inbox(scope)] == [run_id]
+
+
+def test_run_store_rolls_back_an_incomplete_migration(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+
+    def deny_cursor_table(action, name, *_):
+        if action == sqlite3.SQLITE_CREATE_TABLE and name == "run_cursors":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    with closing(sqlite3.connect(database, autocommit=True)) as conn:
+        conn.set_authorizer(deny_cursor_table)
+        with pytest.raises(sqlite3.DatabaseError):
+            RunStore(conn)
+        conn.set_authorizer(None)
+        assert not conn.in_transaction
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'runs'").fetchone() is None
+        assert RunStore(conn).inbox(RunScope("ada", "generation")) == []

@@ -23,8 +23,8 @@ ARGV = {
         "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
         "This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
         "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
-        "The working directory is already the workspace: start no command with `cd`, because the allow rules "
-        "deny a compound command.",
+        "The working directory is already the workspace. Use one plain command per call, "
+        "without `cd`, chaining, pipes or redirection.",
     ],
     "cx": [
         "fake.exe", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",

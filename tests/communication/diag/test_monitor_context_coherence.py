@@ -1,6 +1,7 @@
 """Context sample coherence at the public monitor boundary."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -233,6 +234,7 @@ def test_shared_session_evidence_codex_lead_and_peer_generations(
     from peerhub.cli.monitor_leads_view import expanded_leads
     from peerhub.core.peer_kinds import config_root_key
     from peerhub.extensions.caller import detect_caller
+    from peerhub.extensions import monitor_activity
     from peerhub.extensions.monitor_read_model import render_monitor_frame
     from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime, _start_telemetry_delivery
     from tests.communication.harness.bridge import BridgeHarness
@@ -244,6 +246,7 @@ def test_shared_session_evidence_codex_lead_and_peer_generations(
     harness = BridgeHarness(tmp_path / "workspace")
     _, delivery = _start_telemetry_delivery(harness, _ProviderTelemetryRuntime("cx"))
     registration = detect_caller({"CODEX_THREAD_ID": CX_THREAD, "CODEX_HOME": str(root)})
+    registration.update(caller_pid=1, caller_created=1.0)
     if foreign:
         registration["host"] = "other host"
     with harness.cs.transaction() as conn:
@@ -265,8 +268,11 @@ def test_shared_session_evidence_codex_lead_and_peer_generations(
             "state": "partial", "unreadable": 1, "not_read": 0}
 
     selected = ["activity", "context"]
-    machine = render_monitor_frame(harness.db_path, selected, read_at=harness.clock.now(), lead_reader=cc_lead)
-    human = render_monitor_frame(harness.db_path, selected, read_at=harness.clock.now(), lead_reader=cc_lead, human=True)
+    monkeypatch.setattr(monitor_activity, "ask_process_state", lambda *_: "alive")
+    options = {"read_at": harness.clock.now(), "lead_reader": cc_lead,
+               "liveness": lambda host, *_: host == registration["host"] and not foreign}
+    machine = render_monitor_frame(harness.db_path, selected, **options)
+    human = render_monitor_frame(harness.db_path, selected, human=True, **options)
     page = machine["groups"]["context"]["data"]["session_evidence"]
     assert page == human["groups"]["context"]["data"]["session_evidence"]
     actors = machine["groups"]["context"]["data"]["actors"]
@@ -278,6 +284,7 @@ def test_shared_session_evidence_codex_lead_and_peer_generations(
         cx = next(actor for actor in actors if actor["role"] == "lead" and actor["binding"]["provider"] == "cx")
         assert (cx["used_tokens"], cx["limit_tokens"], cx["basis"], cx["limit_source"]) == (
             55_424, 475_000, "last_call_input", "reported")
+        assert (cx["liveness"], cx["liveness_basis"]) == ("active", "caller_process")
     machine_leads = machine["groups"]["activity"]["data"]["leads"]
     assert all("_context_evidence" not in (lead["session"] or {}) for lead in machine_leads)
     assert (page["total"], page["returned"], page["partial"]) == (4, 4, 2 if foreign else 1)
@@ -311,3 +318,97 @@ def test_claude_lead_context_counts_each_cache_component_once() -> None:
     facts = _tail_facts(tail, 0, False)
     context = _inspection_context(facts["context_evidence"], {"claude-test": 100}, [], cut=False)
     assert (context["tokens"], context["window"], context["percent"]) == (40, 100, 40)
+
+
+@pytest.fixture
+def liveness_store(tmp_path):
+    from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime, _start_telemetry_delivery
+    from tests.communication.harness.bridge import BridgeHarness
+
+    harness = BridgeHarness(tmp_path / "workspace")
+    _start_telemetry_delivery(harness, _ProviderTelemetryRuntime())
+    with harness.cs.transaction() as conn:
+        conn.execute("UPDATE bridge_session_history SET state='ACTIVE'")
+    return harness
+
+
+def _peer_actor(harness, *, read_at: float):
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+
+    frame = render_monitor_frame(harness.db_path, ["activity", "context"], read_at=read_at)
+    return next(actor for actor in frame["groups"]["context"]["data"]["actors"] if actor["role"] == "peer")
+
+
+def test_stored_active_18_days_old_is_retained(liveness_store):
+    actor = _peer_actor(liveness_store, read_at=liveness_store.clock.now() + 18 * 86400)
+    assert (actor["state"], actor["liveness"], actor["liveness_basis"]) == ("ACTIVE", "retained", "none")
+
+
+def test_running_ask_with_live_process_is_active(liveness_store, monkeypatch):
+    from peerhub.extensions import monitor_activity
+
+    monkeypatch.setattr(monitor_activity, "ask_process_state", lambda *_: "alive")
+    actor = _peer_actor(liveness_store, read_at=liveness_store.clock.now())
+    assert (actor["liveness"], actor["liveness_basis"]) == ("active", "running_ask")
+
+
+@pytest.mark.parametrize(("age", "expected"), [(300, "idle"), (301, "retained")])
+def test_idle_boundary_is_300_seconds_inclusive(liveness_store, age, expected):
+    actor = _peer_actor(liveness_store, read_at=liveness_store.clock.now() + age)
+    assert (actor["liveness"], actor["liveness_basis"]) == (expected, "last_seen" if expected == "idle" else "none")
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("overdue", "retained"),
+    ("dead", "lost"),
+    ("foreign_lineage", "unknown"),
+    ("future", "unknown"),
+])
+def test_overdue_dead_or_wrong_generation_is_never_active(liveness_store, monkeypatch, case, expected):
+    from peerhub.extensions import monitor_activity
+    from peerhub.extensions.liveness import PROCESSES_DEAD
+
+    now = liveness_store.clock.now()
+    monkeypatch.setattr(monitor_activity, "ask_process_state", lambda *_: PROCESSES_DEAD if case == "dead" else "alive")
+    if case == "overdue":
+        now += 301
+    elif case == "foreign_lineage":
+        Path(liveness_store.db_path).with_name("workspace.generation").write_text("another-lineage", encoding="utf-8")
+    elif case == "future":
+        with liveness_store.cs.transaction() as conn:
+            conn.execute("UPDATE bridge_session_history SET last_seen=?", (now + 1,))
+    actor = _peer_actor(liveness_store, read_at=now)
+    assert actor["liveness"] == expected
+
+
+@pytest.mark.parametrize(("host", "namespace", "caller_alive", "expected"), [
+    ("local-host", "local-ns", None, "active"),
+    ("another-host", "local-ns", True, "idle"),
+    ("local-host", "another-ns", True, "idle"),
+    ("local-host", "local-ns", False, "idle"),
+])
+def test_registered_lead_claim_requires_matching_process_domain(
+    liveness_store, monkeypatch, host, namespace, caller_alive, expected,
+):
+    from peerhub.extensions import monitor_activity
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+
+    monkeypatch.setattr(monitor_activity, "_this_host", lambda: "local-host")
+    monkeypatch.setattr(monitor_activity, "_this_ns", lambda: "local-ns")
+    session = "a" * 32
+    registration = {"v": 1, "tool": "cc", "session": session, "label": "lead", "host": host, "ns": namespace,
+                    "ask_pid": 1, "ask_created": 1.0}
+    with liveness_store.cs.transaction() as conn:
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "SELECT delivery_id,stream_id,peer_id,'caller','STARTED',? FROM bridge_deliveries",
+                     (json.dumps(registration),))
+
+    def registrations(**_):
+        return [{"key": hashlib.sha256(session.encode()).hexdigest(), "alive": True}], {
+            "state": "read", "unreadable": 0, "not_read": 0}
+
+    frame = render_monitor_frame(liveness_store.db_path, ["activity", "context"],
+                                 read_at=liveness_store.clock.now(), lead_reader=registrations,
+                                 liveness=lambda *args: caller_alive)
+    lead = next(actor for actor in frame["groups"]["context"]["data"]["actors"] if actor["role"] == "lead")
+    assert (lead["activity"]["running"], lead["liveness"]) == (1, expected)

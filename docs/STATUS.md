@@ -4,6 +4,8 @@
 
 ## Current source: v0.34.0
 
+The 8 December audit freezes main at `5b80943f66844eff85669a9a6c61ae82ceccd303`, after the v0.34.0 release target `d20befcf5c1f4718b3aa73c2975365fcfdb9716a`. Source version, published release, candidate PR and installed-host version are separate facts. See the [current residual intake](design/roadmap-2026-12/01-requirements.md#current-residual-intake--8-december-2026), [source/document gaps](design/roadmap-2026-12/02-analysis.md#current-source-and-document-gaps--8-december-2026) and [implementation/TDD contract](design/roadmap-2026-12/06-phase-e.md#residual-implementation-contract--8-december-2026).
+
 ## Remaining work
 
 The [issue resolution note](history/design/issue-resolution-2026-10-18.md) records deferred top-level `peerhub readiness` (#145), lazy imports, the queue/provider timing split, and arbitrary-model monitor/readiness integration (#194). Reopen deferred [review trade-offs](history/design/audit-0.26.0-regressions.md) (#424) when a trigger or user report appears.
@@ -19,7 +21,7 @@ Existing consumers, public imports, compatibility, stored formats, tests,
 and release checks remain supported. Reopen a frozen module only to address
 a named consumer's failing acceptance case, fulfill a compatibility
 obligation, or fix a security or correctness defect. Speculative features
-and module deletion have no release slot.
+and module deletion have no release slot. Issue #681 is the named consumer activating only the follow-up queue production path under E2; its current helper remains outside the CLI closure until that integration lands. Other frozen modules remain governed by the triggers below.
 
 <!-- frozen-modules:start -->
 - `a2a`
@@ -55,7 +57,7 @@ and module deletion have no release slot.
 
 | Item | Start trigger / decision |
 |---|---|
-| Interactive TUI for monitor | Owner asks after the visual refresh settles. |
+| Monitor TUI follow-on (activated) | The owner request is present: [design 08](design/roadmap-2026-12/08-monitor-tui.md) now owns A–H implementation and acceptance. This is active scope, not a future generic TUI trigger. |
 | Store schema v2 slices | A feature needs a non-additive schema change; current schema is v4. |
 | DB lineage/provenance | Cross-store comparison becomes a recurring need. |
 | `peerhub diag peers` capability probe | [Peer limits](adapters/peer-cli-reference.md#sandbox-and-event-limits) drifts too often. |

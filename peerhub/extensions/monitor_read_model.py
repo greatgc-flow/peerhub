@@ -1,9 +1,6 @@
 """Assemble a grouped monitor frame from one read-only SQLite snapshot."""
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
 import json
 import os
 import re
@@ -14,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, cast
 
 from peerhub import __version__
+from peerhub.core.scalars import finite_number
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.core.peer_kinds import API_PEER_KINDS, peer_kind
 from peerhub.extensions import monitor_activity, monitor_alerts, monitor_quota
@@ -22,34 +20,27 @@ from peerhub.extensions.adapters.profiles import packaged_defaults_meta
 from peerhub.extensions.ask_budgets import ask_delivery_tokens
 from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.monitor_queries import (
-    PEER_CAP, delivery_scope_rows, no_bridge_monitor_tables, peer_rows, recent_quota_payloads,
+    EMPTY_SESSION_CURSOR, PEER_CAP, delivery_scope_rows, no_bridge_monitor_tables, peer_rows, recent_quota_payloads,
+    session_claim_states,
 )
-from peerhub.extensions.monitor_sessions import current_profile, monitor_workspace, read_session_groups
+from peerhub.extensions.monitor_sessions import (
+    SessionPageError as SessionPageError,
+    actor_context, current_profile, decode_monitor_text, decode_session_cursor, encode_session_cursor, evidence_digest,
+    monitor_workspace, peer_session_actor, read_session_groups, session_scope_key, workspace_generation,
+)
 from peerhub.extensions.monitor_system import system_group
 from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
 from peerhub.extensions.quota_read_model import pool_states
 
 
-class SessionPageError(ValueError):
-    """A continuation cursor is invalid for the selected store."""
-
-
-def _decode_text(raw: bytes) -> str:
-    return raw.decode("utf-8", "replace")
-
-
 EFFICIENCY_REF = re.compile(r"(lead|peer_session)-([0-9a-f]{12})-([0-9a-f]{12})-([0-9a-f]{8,64})", re.ASCII | re.IGNORECASE)
-
-
-def _digest(value: object) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode("ascii")).hexdigest()
 
 
 def efficiency_index(kind: str, scope_key: str, entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
     """Build a digest-prefix index for one bounded publishing sample."""
-    scope = _digest(scope_key)[:12]
+    scope = evidence_digest(scope_key)[:12]
     identities = sorted(digest for digest, _ in entries)
-    sample = _digest(identities)[:12]
+    sample = evidence_digest(identities)[:12]
     neighbors = {
         digest: (identities[i - 1] if i else "", identities[i + 1] if i + 1 < len(identities) else "")
         for i, digest in enumerate(identities)
@@ -80,31 +71,6 @@ def resolve_efficiency_ref(ref: str, index: dict[str, Any]) -> dict[str, Any]:
     return {"version": 1, "status": "UNAVAILABLE", "reason": reason}
 
 
-def _context_scope(db_path: Path, workspace: str | Path | None) -> str:
-    info = db_path.stat()
-    generation, reason = monitor_activity._workspace_generation(str(db_path))  # pyright: ignore[reportPrivateUsage]
-    return _digest((os.path.normcase(str(db_path)), info.st_dev, info.st_ino,
-                    os.path.normcase(str(monitor_workspace(str(db_path), workspace).resolve())), generation, reason))
-
-
-def _session_cursor(cursor: str, scope: str) -> tuple[str, str, str, int] | None:
-    if len(cursor) > 4096:
-        return None
-    try:
-        data: object = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
-    except (ValueError, binascii.Error, RecursionError):
-        return None
-    if not isinstance(data, list):
-        return None
-    items = cast(list[object], data)
-    if len(items) == 5:
-        scope_key, stream, peer, handle, generation = items
-        if (scope_key == scope and isinstance(stream, str) and isinstance(peer, str) and isinstance(handle, str)
-                and type(generation) is int and 0 <= generation < 2**63):
-            return stream, peer, handle, generation
-    return None
-
-
 def _session_evidence(activity: dict[str, Any], sessions: list[dict[str, Any]], page: dict[str, Any],
                       scope: str, now: float) -> dict[str, Any]:
     leads = activity["leads"]
@@ -124,42 +90,28 @@ def _session_evidence(activity: dict[str, Any], sessions: list[dict[str, Any]], 
     peer_rows = [
         {"kind": "peer", "stream": row["stream_id"], "peer": row["peer_id"], "handle": row["handle"],
          "generation": row["generation"], "provider": row["provider"], "active": row["handle"] in page.get("active", ()),
-         "context": _actor_context(row["telemetry"]["context"], now)}
+         "context": actor_context(row["telemetry"]["context"], now)}
         for row in sessions
     ]
     rows = sorted(lead_rows + peer_rows, key=lambda row: not row["active"])
     read: dict[str, Any] = activity.get("leads_read") or {}
     total = len(leads) + page.get("total", 0)
-    cursor = (base64.urlsafe_b64encode(json.dumps([scope, *page["last"]], separators=(",", ":")).encode()).decode()
+    cursor = (encode_session_cursor(scope, page["last"])
               if page.get("has_more") and page.get("last") else None)
     return {"items": rows, "total": total, "returned": len(rows),
             "partial": sum(row["context"].get("tokens") is None or row["context"].get("window") is None for row in rows),
             "lead_read": read, "next": cursor}
 
 
-def _actor_context(context: dict[str, Any], now: float) -> dict[str, Any]:
-    observed = context["observed_at"]
-    reason = context["reason"]
-    if observed is not None and observed > now:
-        reason = "clock_skew"
-    elif context["state"] == "MEASURED" and context["window_tokens"] is None:
-        reason = "window_unknown"
-    return {"tokens": context.get("last_input_tokens", context["occupancy_tokens"]),
-            "window": context["window_tokens"], "percent": context["percent"], "at": observed,
-            "source": context["source"], "window_source": context.get("window_source"),
-            "basis": "occupancy_estimate" if context["state"] == "ESTIMATED" else "last_call_input",
-            "reason": reason, "age_s": max(0.0, now - observed) if observed is not None else None}
-
-
 def _session_efficiency(sessions: list[dict[str, Any]], scope: str, now: float) -> dict[str, Any]:
     entries: list[tuple[str, dict[str, Any]]] = []
     for row in sessions:
         context = row["telemetry"]["context"]
-        identity = _digest((row["provider"], row["configured_binding"], row["handle"], row["generation"]))
+        identity = evidence_digest((row["provider"], row["configured_binding"], row["handle"], row["generation"]))
         entries.append((identity, {"as_of": now, "provider": row["provider"], "generation": row["generation"],
                                    "binding": row["configured_binding"], "last_seen": row["last_seen"],
                                    "resolved_model": row["telemetry"]["resolved_model"], "turns": row["uses"],
-                                   "context": _actor_context(context, now)}))
+                                   "context": actor_context(context, now)}))
     return efficiency_index("peer_session", scope, entries)
 
 
@@ -441,15 +393,29 @@ def _current_version_facts(stored: dict[str, Any], sys_dir: Path | None) -> dict
 
 
 def _context_actors(sessions: list[dict[str, Any]], activity: dict[str, Any] | None,
-                    scope: str, now: float, active_handles: Collection[str]) -> list[dict[str, Any]]:
+                    scope: str, now: float, active_handles: Collection[str], *,
+                    claims: dict[str, str], running_leads: dict[str, bool | None], generations: dict[str, str | None],
+                    lineage: tuple[str | None, str | None]) -> list[dict[str, Any]]:
     actors: list[dict[str, Any]] = []
     for lead in (activity or {}).get("leads", []):
         session: dict[str, Any] = lead.get("session") or {}
         evidence: dict[str, Any] = session.get("_context_evidence") or {}
         used = evidence.get("tokens", session.get("context_tokens"))
         limit = evidence.get("window", session.get("context_window"))
+        alive = session.get("alive")
+        active_at = finite_number(session.get("active_at"), overflow_is_missing=True)
+        registered = bool(session) and evidence.get("reason") not in (
+            "missing_registration", "ambiguous_registration", "thread_index_unavailable", "thread_index_schema", "thread_mismatch",
+        )
+        caller_alive = running_leads.get(lead["_key"])
+        running = lead["_key"] in running_leads and caller_alive is not False
+        observed_alive = alive is True or (alive is None and caller_alive is True)
+        if registered and observed_alive and (active_at is None or active_at <= now):
+            lead_liveness = "active" if running else "idle"
+        else:
+            lead_liveness = "retained" if alive is False else "unknown"
         actors.append({
-            "role": "lead", "id": _digest((scope, "lead", lead["_key"])), "label": lead.get("label"),
+            "role": "lead", "id": evidence_digest((scope, "lead", lead["_key"])), "label": lead.get("label"),
             "binding": {"provider": session.get("tool", lead.get("tool")), "model": session.get("model")},
             "state": session.get("state") or ("unknown" if session else "unregistered"),
             "used_tokens": used, "limit_tokens": limit,
@@ -462,23 +428,15 @@ def _context_actors(sessions: list[dict[str, Any]], activity: dict[str, Any] | N
                       "no_context_measurement" if used is None else "window_unknown" if limit is None else None),
             "activity": {"last_seen": session.get("active_at"), "running": lead.get("running"),
                          "last_ask_at": lead.get("last_ask_at"), "alive": session.get("alive")},
-            "resume": None,
+            "resume": None, "liveness": lead_liveness,
+            "liveness_basis": "caller_process" if lead_liveness in ("active", "idle") else "none",
         })
+    generation, lineage_error = lineage
     for session in sessions:
-        ctx = _actor_context(session["telemetry"]["context"], now)
-        stream, handle, generation = session["stream_id"], session["handle"], session["generation"]
-        limit, used = ctx["window"], ctx["tokens"]
-        actors.append({
-            "role": "peer", "id": _digest((scope, "peer", stream, session["peer_id"], handle, generation)),
-            "label": f"{session['peer_id']} {stream}", "stream_id": stream, "handle": handle, "generation": generation,
-            "binding": {"provider": session["provider"], **session["configured_binding"]}, "state": session["state"],
-            "used_tokens": used, "limit_tokens": limit, "percent": ctx.get("percent"),
-            "basis": ctx["basis"] if used is not None else None,
-            "limit_source": (ctx["window_source"] or "reported") if limit is not None else None,
-            "observed_at": ctx["at"], "reason": ctx["reason"],
-            "activity": {"last_seen": session["last_seen"], "running": handle in active_handles},
-            "resume": {key: session[key] for key in ("resumable", "uses", "execution_mode")},
-        })
+        handle = session["handle"]
+        in_scope = lineage_error is None and (generation is None or generations.get(handle) == generation)
+        actors.append(peer_session_actor(session, scope, now, running=handle in active_handles,
+                                         claim=claims.get(handle), in_scope=in_scope))
     return sorted(actors, key=lambda actor: not (actor["activity"].get("running") or actor["activity"].get("alive")))
 
 
@@ -502,10 +460,12 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
     now = time.time() if read_at is None else read_at
     end_day = datetime.fromtimestamp(now, timezone.utc).date()
     start_day = (end_day - timedelta(days=29)).isoformat()
-    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0, isolation_level=None)
+    database = Path(db_path).resolve()
+    retained_source = _retained_source(database, workspace) if human and "context" in groups else None
+    conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     # A stored "\ud800" escape makes json_extract return invalid UTF-8; decode it with U+FFFD instead of failing the fetch.
-    conn.text_factory = _decode_text
+    conn.text_factory = decode_monitor_text
     quota_conn = conn
     output: dict[str, Any] = {}
     inspection: dict[str, Any] = {}
@@ -530,7 +490,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             quota_conn = sqlite3.connect(Path(observation_db).resolve().as_uri() + "?mode=ro", uri=True,
                                          timeout=5.0, isolation_level=None)
             quota_conn.row_factory = sqlite3.Row
-            quota_conn.text_factory = _decode_text
+            quota_conn.text_factory = decode_monitor_text
             quota_conn.execute("PRAGMA query_only=ON")
             quota_conn.execute("BEGIN")
             quota_schema = int(quota_conn.execute("PRAGMA user_version").fetchone()[0])
@@ -544,10 +504,10 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                                                               output=output, errors=errors)
                          if "activity" in groups else None)
         active: list[str] = activity_data.pop("_active_deliveries", []) if activity_data is not None else []
-        session_page: dict[str, Any] | None = {} if {"activity", "context"} <= set(groups) else None
-        session_scope = _context_scope(Path(db_path).resolve(), workspace) if session_page is not None else None
+        session_page: dict[str, Any] | None = {} if "context" in groups else None
+        session_scope = session_scope_key(Path(db_path).resolve(), workspace) if {"activity", "context"} <= set(groups) else None
         cursor = session_before if isinstance(session_before, str) else session_after
-        after = (("", "", "", 0) if cursor is None else _session_cursor(cursor, session_scope)
+        after = (EMPTY_SESSION_CURSOR if cursor is None else decode_session_cursor(cursor, session_scope)
                  ) if session_scope is not None else None
         if cursor is not None and after is None:
             raise SessionPageError("session page cursor does not match the selected store")
@@ -567,6 +527,16 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             context_activity = monitor_activity.read_activity_group(
                 conn, db_path, now, human=False, text_on=False, liveness=liveness, process_probe=process_probe,
                 output={}, errors={})
+        claims = (context_activity or {}).pop("_session_claims", {})
+        running_leads = (context_activity or {}).pop("_running_leads", {})
+        claim_states: dict[str, str] = {}
+        if "context" in output and claims and "sessions" not in errors:
+            try:
+                claim_states = session_claim_states(conn, claims)
+            except sqlite3.Error as exc:
+                if not no_bridge_monitor_tables(conn, exc):
+                    errors["context"] = type(exc).__name__
+                    output["context"]["status"] = "ERROR"
         store_data: dict[str, int | None] = {"schema_version": schema, "database_size_bytes": None}
         try:
             store_data["database_size_bytes"] = Path(db_path).stat().st_size
@@ -605,7 +575,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         scope = None
         if efficiency and ("activity" in groups or "context" in groups):
             try:
-                scope = _context_scope(Path(db_path).resolve(), workspace)
+                scope = session_scope_key(Path(db_path).resolve(), workspace)
             except OSError:
                 inspection["reason"] = "scope_unavailable"
         if scope is not None and "context" in output and "sessions" not in errors:
@@ -653,17 +623,22 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
             actor_scope = session_scope
             if actor_scope is None:
                 try:
-                    actor_scope = _context_scope(Path(db_path).resolve(), workspace)
+                    actor_scope = session_scope_key(Path(db_path).resolve(), workspace)
                 except OSError:
-                    actor_scope = _digest((db_path, str(workspace)))
+                    actor_scope = evidence_digest((db_path, str(workspace)))
             context_data = output["context"]["data"]
             active_handles = session_page.get("active", ()) if session_page is not None else ()
-            context_data["actors"] = _context_actors(sessions, context_activity, actor_scope, now, active_handles)
+            context_data["actors"] = _context_actors(
+                sessions, context_activity, actor_scope, now, active_handles, claims=claim_states, running_leads=running_leads,
+                generations=(session_page or {}).get("generations", {}), lineage=workspace_generation(str(Path(db_path).resolve())),
+            )
             context_data["lead_coverage"] = context_activity.get("leads_read") if context_activity else None
             if session_page is not None and session_scope is not None:
                 evidence = _session_evidence(activity_data or {"leads": []}, sessions, session_page, session_scope, now)
                 context_data["session_evidence"] = evidence
                 context_data["session_page"]["next_before"] = evidence["next"]
+            if retained_source != actor_scope or "context" in errors or "sessions" in errors:
+                retained_source = None
         if activity_data is not None:
             for lead in activity_data["leads"]:
                 lead.pop("_key", None)
@@ -679,10 +654,13 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                                              failures=[(key, str(value).split(":")[0]) for key, value in errors.items()
                                                        if key != "scope_cap"],
                                              now=now)
+        if retained_source is not None and retained_source != _retained_source(database, workspace):
+            retained_source = None
         return {"schema_version": "2.0", "status": "PARTIAL" if errors else "OK", "read_at": now,
                 "groups": output, "store": store_data, "errors": errors, "alert_sources": alert_sources, "alerts": alerts,
                 "min_quota": monitor_quota.min_quota(pools) if pools is not None else None, "query_families": select_count,
                 **({"_efficiency": inspection} if efficiency else {}),
+                **({"_retained_session_source": retained_source} if retained_source is not None else {}),
                 **({"_peerhub_version": __version__,
                     "_human_observations": human_observations, "_human_peer_pools": mapped_pools,
                     "_human_quota_accounts": quota.accounts, **quota_age} if human else {})}
@@ -692,3 +670,12 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         conn.close()
+
+
+def _retained_source(db_path: Path, workspace: str | Path | None) -> str | None:
+    if workspace_generation(str(db_path))[1] is None:
+        try:
+            return session_scope_key(db_path, workspace)
+        except OSError:
+            pass
+    return None

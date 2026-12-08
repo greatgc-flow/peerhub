@@ -340,3 +340,42 @@ def test_monitor_read_boundary_revalidates_persisted_session_binding(tmp_path):
     item = frame["groups"]["sessions"]["data"]["items"][0]
     assert item["configured_binding"] == {"profile": None, "model": "safe-model", "effort": None}
     assert "api_key=do-not-leak" not in json.dumps(frame)
+
+
+@pytest.fixture
+def actor_frame(tmp_path):
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+    from tests.communication.bridge.test_retained_sessions import _ProviderTelemetryRuntime, _start_telemetry_delivery
+    from tests.communication.harness.bridge import BridgeHarness
+
+    harness = BridgeHarness(tmp_path / "workspace")
+    _start_telemetry_delivery(harness, _ProviderTelemetryRuntime())
+    with harness.cs.transaction() as conn:
+        conn.execute("UPDATE bridge_session_history SET state='ACTIVE'")
+    return render_monitor_frame(harness.db_path, ["activity", "context"], read_at=harness.clock.now() + 301)
+
+
+def test_json_keeps_state_and_adds_liveness(actor_frame):
+    frame = json.loads(json.dumps(actor_frame))
+    actor = frame["groups"]["context"]["data"]["actors"][0]
+    assert frame["schema_version"] == "2.0"
+    assert actor["state"] == "ACTIVE"
+    assert (actor["liveness"], actor["liveness_basis"]) == ("retained", "none")
+
+
+def test_monitor_json_key_set_is_unchanged(actor_frame):
+    assert set(actor_frame) == {
+        "schema_version", "status", "read_at", "groups", "store", "errors", "alert_sources",
+        "alerts", "min_quota", "query_families",
+    }
+    groups = actor_frame["groups"]
+    assert set(groups) == {"activity", "context"}
+    assert set(groups["context"]) == {"status", "data", "coverage"}
+    assert set(groups["context"]["data"]) == {
+        "sessions", "sample_size", "truncated", "session_page", "actors", "lead_coverage", "session_evidence",
+    }
+    for actor in groups["context"]["data"]["actors"]:
+        assert set(actor) - {"liveness", "liveness_basis"} == {
+            "role", "id", "label", "stream_id", "handle", "generation", "binding", "state", "used_tokens",
+            "limit_tokens", "percent", "basis", "limit_source", "observed_at", "reason", "activity", "resume",
+        }
