@@ -174,8 +174,9 @@ def test_expand_shows_every_pool_without_a_cap_or_an_overflow_line():
     assert {row.split()[1] for row in rows if "└─" in row} == {"X-5H", "3P-5H", "C-5H"}
     compact_rows = [" ".join(row.split()[:2]) for row in block("\n".join(small), "pools")[1:]
                     if re.match(r"^ +(?:\w+ |[└├]─ )[A-Z0-9]+-\d+[HD] +", row)]
-    assert compact_rows == [" ".join(row.split()[:2]) for row in rows if not re.search(r"\b3P-5H\b", row)]
-    assert len(compact_rows) == POOLS_CAP
+    assert compact_rows == [" ".join(row.split()[:2]) for row in rows[:7]]
+    assert len(compact_rows) < POOLS_CAP
+    assert "+2 pools (1 family) (--expand)" in small
     assert not any(name in row for row in rows for name in ("X-30D", "G-7D"))
 
 

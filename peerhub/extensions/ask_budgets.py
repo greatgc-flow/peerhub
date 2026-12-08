@@ -73,9 +73,14 @@ def install_ask_metrics(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+def _meter_fields(value: object) -> Mapping[str, Any]:
+    return cast(Mapping[str, Any], value) if isinstance(value, Mapping) else {}
+
+
 def _token_counts(telemetry: Mapping[str, Any]) -> dict[str, int | None]:
-    usage = telemetry.get("usage", {})
-    normalized: dict[str, int] = usage.get("normalized", {}) if usage.get("coverage", {}).get("state") == "MEASURED" else {}
+    usage = _meter_fields(telemetry.get("usage"))
+    coverage = _meter_fields(usage.get("coverage"))
+    normalized: Mapping[str, Any] = _meter_fields(usage.get("normalized")) if coverage.get("state") == "MEASURED" else {}
     cc = telemetry.get("provider_kind") == "cc"
     counts = {
         "input_tokens": normalized.get("uncached_input_tokens" if cc else "provider_input_tokens"),
@@ -111,12 +116,12 @@ def ask_tokens(
     telemetry: Mapping[str, Any], previous: Mapping[str, Any] | None = None,
 ) -> dict[str, int | None]:
     """Convert measured delivery evidence into counters attributable to one ask."""
-    scope = telemetry.get("usage", {}).get("scope")
+    scope = _meter_fields(telemetry.get("usage")).get("scope")
     counts = _token_counts(telemetry)
     if scope == "delivery":
         return _ask_counts(telemetry, counts)
     if (scope != "session_cumulative" or previous is None
-            or previous.get("usage", {}).get("scope") != scope
+            or _meter_fields(previous.get("usage")).get("scope") != scope
             or any(previous.get(key) != telemetry.get(key) for key in ("provider_kind", "handle", "generation"))):
         return dict.fromkeys(counts)
     baseline = _token_counts(previous)
@@ -159,7 +164,7 @@ def ask_delivery_tokens(
     conn: sqlite3.Connection, delivery_id: str | None, telemetry: Mapping[str, Any],
 ) -> dict[str, int | None]:
     previous = None
-    if delivery_id is not None and telemetry.get("usage", {}).get("scope") == "session_cumulative":
+    if delivery_id is not None and _meter_fields(telemetry.get("usage")).get("scope") == "session_cumulative":
         prior = _previous_session_delivery(conn, delivery_id)
         if prior is None and _session_mode(conn, delivery_id) == "fresh":
             return _ask_counts(telemetry, _token_counts(telemetry))  # #502: a fresh session starts at zero

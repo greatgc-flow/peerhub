@@ -1,5 +1,7 @@
 # Monitor TUI and AI diag view · order, navigation, folding and token budget
 
+**8 December residual audit:** this remains the canonical monitor pre-TDD design. At main `5b80943f66844eff85669a9a6c61ae82ceccd303`, its proposed tests 1–50 are acceptance plans, not newly executed evidence. Issue [#779](https://github.com/greatgc-flow/peerhub/issues/779) and I779-1–6 map here; the consolidated [RT26–RT28](06-phase-e.md#red-first-acceptance-catalog) add the exact 50-row / six-pool / 108-session / 150-recent regression and evidence-level distinction. The existing A–H ownership and host-capture decision remain authoritative. The earlier 6–7 December statuses in other roadmap files do not supersede this design.
+
 8 December 2026 · round 3, final (the build starts from this version) · follow-on to [design 07, M3b](07-monitor-and-fixes.md#m3b--focus-and-input). Scope stops just before TDD: decisions, contracts, mockups, first failing tests and work packages. Line references are to this worktree (`ef142b37`).
 
 A lead opening `peerhub monitor` must see the pool to spend first, tell a live session from retained history, and reach every row with the keyboard. An agent running `peerhub diag --plan` must get the same decision in a few hundred tokens.
@@ -7,7 +9,7 @@ A lead opening `peerhub monitor` must see the pool to spend first, tell a live s
 **Inputs and their limits.** This revision applies the round-1 review (R1–R6 and both nits), the owner decisions of 2026-12-08 (D1–D4) and the five required changes of the final review (F1–F5). There is no further review round. Two inputs were not available in any authoring session and are stated here so that nobody reads more into the doc than it contains:
 
 - The requirements audit `monitor-reqs.md` was read at gate 0b. All `audit id` cells in the [traceability table](#traceability) are filled from audit §§1 and 6b; R3, R4 and R6 are design-process items with no audit id. Gate 0b is done (2026-12-08).
-- `peerhub diag` could not be executed, so the diag byte sizes on main are not measured here. The only baseline figure is the owner's "8 KB". The budgets in [AI diag view](#ai-diag-view) are targets pinned by tests; the first step of work package E records the measured baseline on the shared fixture.
+- `peerhub diag` could not be executed, so the diag byte sizes on main are not measured here. The only baseline figure is the owner's "8 KB". The budgets in [AI diag view](#d4--ai-diag-view) are targets pinned by tests; the first step of work package E records the measured baseline on the shared fixture.
 
 ## Diagnosis
 

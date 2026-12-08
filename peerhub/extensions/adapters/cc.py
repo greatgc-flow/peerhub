@@ -16,8 +16,8 @@ from peerhub.extensions.adapters.telemetry import cc_main_event
 # Keep the foreground reminder and background-request detection as backstops because nothing wakes an ended headless turn.
 HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
                  "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
-                 "The working directory is already the workspace. Use one plain command per call, without `cd`, chaining, "
-                 "pipes or redirection.")
+                 "The working directory is already the workspace. Use one plain command per call, "
+                 "without `cd`, chaining, pipes or redirection.")
 BACKGROUND_CAUSE = "the run requested a background task (it may have been denied), and a headless turn cannot wait for one"
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 

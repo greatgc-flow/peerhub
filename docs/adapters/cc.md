@@ -64,9 +64,11 @@ each fresh and resumed ask. The grant covers search, Git display, read-only
 GitHub CLI, pytest and Pyright. Writable asks also enable workspace edits.
 The shipped grant uses argv and requires no per-checkout settings file.
 Commands that need approval are denied in headless mode. Use one plain
-command per call and report unavailable checks as NOT RUN.
+command per call and report unavailable checks as NOT RUN. Claude Code
+evaluates the parts of a compound Bash command separately.
 
-Inspect `denied_actions` for the rejected command (redacted to 120 characters). An exact rule such as `Bash(peerhub --version)` also rejects a command that adds `cd`, redirects output or uses a pipe. Prefer a narrow prefix such as `Bash(peerhub:*)`. In #303 the observed difference may have been command shape.
+Inspect `denied_actions` for the rejected command (redacted to 120 characters). Match the intended command in
+your settings, such as `Bash(peerhub --version)`. Check the exact form the peer attempted before changing a rule.
 
 For additional local rules, `cc_allow_rules=absent` means the worker's
 local rules file was missing at launch preflight. `unchecked` covers existing

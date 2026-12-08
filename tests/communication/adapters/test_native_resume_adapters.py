@@ -3,6 +3,7 @@ import json
 import os
 import re
 from pathlib import Path
+from string import ascii_letters
 from types import SimpleNamespace
 
 import pytest
@@ -109,6 +110,27 @@ CC_GRANT_ARGV = [
     'Bash(*"/*)', 'Bash(*"\\*)', 'Bash(*"..)', 'Bash(*".. *)', 'Bash(*"../*)', 'Bash(*"..\\*)',
     "Bash(*'/*)", "Bash(*'\\*)", "Bash(*'..)", "Bash(*'.. *)", "Bash(*'../*)", "Bash(*'..\\*)",
     'Bash(*.."*)', "Bash(*..'*)",
+]
+CC_BASH_PREFIXES = [rule[len("Bash("):-len(":*)")]
+                    for rule in CC_GRANT_ARGV[1:CC_GRANT_ARGV.index("--disallowedTools")]]
+# #786: quoted or escaped flags and nonlocal python targets, denied for every cc ask.
+CC_QUOTE_DENY_ARGV = [
+    'Bash(*"-*)', "Bash(*'-*)", "Bash(*\\-*)",
+    *(f"Bash({command}{boundary}-*{char}*)" for command in CC_BASH_PREFIXES
+      for boundary in (" ", " * ") for char in ('"', "'", "\\")),
+    *(f"Bash(python *{char}*)" for char in ("~", "$", "%", "`", "\\")),
+    *(f"Bash(python *{separator}{letter}:**)" for separator in (" ", "=", '"', "'") for letter in ascii_letters),
+    *(f"Bash(python *{quote}{suffix})" for quote in ('"', "'") for suffix in (":**", "./*", "..*")),
+    'Bash(python *.".*)', "Bash(python *.'.*)",
+]
+# #786: report and config options that write files, denied for read-only asks only.
+CC_READ_ONLY_DENY_ARGV = [
+    *(f"Bash(python -m pytest *{option}*)" for option in (
+        "--junitxml", "--junit-xml", "--result-log", "--basetemp", "--override-ini",
+        "--html", "--log-file", "--json-report", "--cov-report", "--debug", "--cache-clear",
+        "cache_dir", "addopts",
+    )),
+    "Bash(python * -o*)", "Bash(python -m pyright *--outputjson*)", "Bash(python -m pyright *--createstub*)",
 ]
 
 

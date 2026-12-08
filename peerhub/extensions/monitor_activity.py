@@ -9,7 +9,6 @@ import re
 import sqlite3
 import sys
 from collections import Counter
-from pathlib import Path
 from typing import Any, Callable, cast
 
 from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
@@ -26,7 +25,7 @@ from peerhub.extensions.monitor_queries import (
     TEXT_MAX_CHARS,
     activity_rows,
 )
-from peerhub.extensions.monitor_sessions import public_telemetry, rollout_context
+from peerhub.extensions.monitor_sessions import public_telemetry, rollout_context, workspace_generation as _workspace_generation
 from peerhub.extensions.monitor_values import (
     activity_lines,
     display_text,
@@ -42,15 +41,6 @@ _ERROR_KINDS = ("prespawn_failure", "request_rejected", "refusal_detected", "con
 _UNSURE_KINDS = ("no_terminal", "start_uncertain", "session_tainted", "invocation_unresolved_recovered", "fenced_before_invoke",
                  "fenced_mid_delivery", "stale_terminal_callback", "terminal")  # plus every runtime_* kind: the provider may have run
 BAD_ASK_STATES = ("empty", "error", "unsure")
-
-
-def _workspace_generation(db_path: str) -> tuple[str | None, str | None]:
-    """The lineage of this store, read exactly as `diag running` reads it (diag_running.py); no file means every generation matches."""
-    path = Path(db_path).parent / "workspace.generation"
-    try:
-        return (path.read_text(encoding="utf-8") if path.is_file() else None), None
-    except OSError:
-        return None, "workspace.generation unreadable"
 
 
 def _this_host() -> str | None:
@@ -124,9 +114,13 @@ def _lead(caller: dict[str, Any], secrets: list[str]) -> dict[str, Any]:
     key = hashlib.sha256(basis.encode("utf-8", "replace")).hexdigest()  # a lone surrogate never raises
     lead = {"label": display_text(caller["label"], 40, secrets) or "?", "tool": caller["tool"], "id": key[:8], "key": key}
     if native:
-        local = caller["host"] == _this_host() and caller.get("ns") is not None and caller["ns"] == _this_ns()
-        lead["_codex_registration"] = (session, caller.get("codex_root_key")) if local else None
+        lead["_codex_registration"] = (session, caller.get("codex_root_key")) if _local_process_domain(caller) else None
     return lead
+
+
+def _local_process_domain(caller: dict[str, Any]) -> bool:
+    namespace = caller.get("ns")
+    return caller["host"] == _this_host() and namespace is not None and namespace == _this_ns()
 
 
 def _binding_fields(binding: object) -> tuple[str | None, str | None, str | None]:
@@ -245,9 +239,10 @@ def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: s
     open_row = state in ("run", ORPHAN_RUNNING) or (state == "overdue" and expires_at >= now - ALERT_WINDOW_S)
     peer = display_text(r["peer_id"], 64, secrets) or "?"
     lead = _lead(caller, secrets) if caller is not None and r["wsgen_match"] else None
+    local_lead = state == "run" and caller is not None and _local_process_domain(caller)
     if not r["is_detail"]:
         return {"state": state, "peer": peer, "lead": lead,
-                "_delivery": r["delivery_id"] if r["wsgen_match"] else None} if open_row else None
+                "_local_lead": local_lead, "_delivery": r["delivery_id"] if r["wsgen_match"] else None} if open_row else None
 
     try:
         started_at = _started_at(r["start_detail"])
@@ -326,6 +321,7 @@ def _ask_row(conn: sqlite3.Connection, r: sqlite3.Row, now: float, *, cx_root: s
         "ask_line": lines["ask_line"], "reply_line": lines["reply_line"],
         "ask_line_long": lines["ask_line_long"], "reply_line_long": lines["reply_line_long"],
         "note": note, "reasons": reasons, "session": session,
+        "_local_lead": local_lead,
         "_delivery": r["delivery_id"] if r["wsgen_match"] else None,
     }
     if state == PROCESSES_DEAD:
@@ -389,13 +385,28 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
     cx_root = quota_config_root("cx", os.environ)
     built: list[dict[str, Any]] = []
     additional_running: list[dict[str, Any]] = []
+    session_claims: dict[str, str] = {}
+    running_leads: dict[str, bool | None] = {}
     for r in rows:
         if r["seq"] is None:  # scope coverage without a delivery
             continue
         ask = _ask_row(conn, r, now, cx_root=cx_root, gen_reason=gen_reason, human=human, text_on=text_on, secrets=secrets,
                        liveness=liveness, probe=probe)
         if ask is not None:
+            local_lead = ask.pop("_local_lead")
             (built if r["is_detail"] else additional_running).append(ask)
+            if gen_reason is None and r["wsgen_match"] and not r["sup"] and r["claim_generation"] == r["c_generation"]:
+                if ask["state"] == "run":
+                    session_claims[str(r["delivery_id"])] = "active"
+                    if local_lead and ask["lead"] is not None:
+                        key = ask["lead"]["key"]
+                        alive = ask.get("alive")
+                        if alive is True or (alive is False and running_leads.get(key) is None):
+                            running_leads[key] = alive
+                        else:
+                            running_leads.setdefault(key, None)
+                elif ask["state"] in (PROCESSES_DEAD, ORPHAN_RUNNING):
+                    session_claims[str(r["delivery_id"])] = "lost"
     main = [a for a in built if not a["superseded"]]
     running: list[dict[str, Any]] = []
     ended: list[dict[str, Any]] = []
@@ -428,6 +439,8 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
     return {
         "asks": asks,
         "_active_deliveries": [did for did in active_deliveries if did is not None],
+        "_session_claims": session_claims,
+        "_running_leads": running_leads,
         "leads": list(leads.values()),  # still keyed: `_merge_leads` merges, orders and removes the digest
         "counts": {"running": len(all_running), "overdue": sum(1 for a in all_running if a["state"] == "overdue"),
                    "by_peer": dict(sorted(Counter(a["peer"] for a in all_running).items())),

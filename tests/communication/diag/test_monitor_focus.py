@@ -11,6 +11,7 @@ from peerhub import _console
 from peerhub.cli import monitor
 from peerhub.cli.monitor_focus import FocusState, find_targets
 from peerhub.extensions import monitor_read_model
+from tests.communication.diag.fake_console import FakeKernel32, key
 from tests.communication.diag.test_monitor_plain_golden import full_payload
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "monitor" / "frames.json"
@@ -142,11 +143,16 @@ def _watch(monkeypatch, keys, *, render=None):
     reads, writes = [], []
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setattr(_console, "enable_vt", lambda: True)
-    monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: writes.append(frame))
+
+    def write(self, frame):
+        writes.append(frame)
+        return True
+
+    monkeypatch.setattr(_console.FrameOutput, "write", write)
     monkeypatch.setattr(monitor, "_render_human_frame", render or (lambda *a, **kw: DASHBOARD))
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: reads.append(1) or full_payload())
-    monkeypatch.setattr(monitor, "_open_keys", lambda: keys)
+    monkeypatch.setattr(monitor, "_open_keys", lambda trace: keys)
     args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=0, interval=3600,
                               peers=["cc"], no_probe=True, sys_dir=None, timeout=15, allow_agy_token_use=False)
     return args, reads, writes
@@ -173,6 +179,19 @@ def test_cleanup_after_a_render_error(monkeypatch):
     assert keys.closed and not keys.timeouts
 
 
+def test_cleanup_after_focus_initialization_error(monkeypatch):
+    keys = FakeKeys([])
+    args, _, _ = _watch(monkeypatch, keys)
+
+    def boom():
+        raise RuntimeError("focus initialization")
+
+    monkeypatch.setattr("peerhub.cli.monitor_focus.FocusState", boom)
+    with pytest.raises(RuntimeError, match="focus initialization"):
+        monitor._run_monitor_grouped_watch(args, ["capacity"], {})
+    assert keys.closed
+
+
 def test_no_input_handler_for_pipes_and_dumb_terminals(monkeypatch):
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     assert _console.KeyReader.open() is None
@@ -180,3 +199,85 @@ def test_no_input_handler_for_pipes_and_dumb_terminals(monkeypatch):
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setenv("TERM", "dumb")
     assert _console.KeyReader.open() is None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_live_loop_trace_records_focus_resize_and_repaint(monkeypatch, capsys, enabled):
+    kernel = FakeKernel32([key(0x28), key(0x22), key(0x41, "%")], [key(0x28)], [key(0x51, "q")])
+    open_keys = monitor._open_keys
+    args, reads, writes = _watch(monkeypatch, None, render=lambda *a, **kw: DASHBOARD + "\nprivate-lane-id\n")
+    monkeypatch.setattr(monitor, "_open_keys", open_keys)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("PEERHUB_MONITOR_KEY_TRACE", "1" if enabled else "0")
+    open_reader = _console.KeyReader.open
+    monkeypatch.setattr(_console.KeyReader, "open", lambda **kw: open_reader(kernel=kernel, **kw))
+
+    now, calls = 0.0, 0
+    wait = _console.KeyReader.wait
+
+    def advance(reader, remaining):
+        nonlocal now, calls
+        calls += 1
+        assert calls <= 5, "the q key must quit the watch"
+        if calls in (2, 4):
+            now += remaining
+            return []
+        return wait(reader, remaining)
+
+    monkeypatch.setattr(_console.KeyReader, "wait", advance)
+    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (100, 30 if now < 2 else 20)))
+    cleanup = []
+    monkeypatch.setattr(_console.FrameOutput, "close", lambda self: cleanup.append(kernel.mode))
+    emit = _console.KeyTrace.emit
+
+    def emit_after_restore(trace):
+        assert cleanup == [0x0207]
+        emit(trace)
+
+    monkeypatch.setattr(_console.KeyTrace, "emit", emit_after_restore)
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
+    assert len(reads) == 1 and len(writes) == 5
+    err = capsys.readouterr().err
+    if not enabled:
+        assert err == ""
+        return
+    assert "private-lane-id" not in err and "%" not in err
+    events = [json.loads(line) for line in err.splitlines()]
+    assert events[0]["stage"] == "open" and events[0]["backend"] == "win-records"
+    changes = [e for e in events if e["stage"] == "apply"]
+    assert [e["cause"] for e in changes] == ["tick", "key:down", "key:pgdn", "tick", "key:down", "resize"]
+    assert [e["repaint_count"] for e in changes] == [1, 1, 2, 3, 4, 5]
+    assert changes[1]["before"]["row"] != changes[1]["after"]["row"]
+    assert changes[-1]["before"]["body_height"] > changes[-1]["after"]["body_height"]
+    assert all(point["top"] == 0 and point["row"][1:].isdigit()
+               for event in changes for point in (event["before"], event["after"]) if point["row"])
+    assert events[-1] == {"stage": "restore", "backend": "win-records", "ok": True}
+
+
+def test_live_trace_does_not_count_suppressed_terminal_writes(monkeypatch, capsys):
+    now = 0.0
+    write = _console.FrameOutput.write
+
+    class ClampedKeys(FakeKeys):
+        def wait(self, timeout):
+            nonlocal now
+            if len(self.batches) == 2:
+                return self.batches.pop(0)
+            if now == 0:
+                now += timeout
+                return []
+            return self.batches.pop(0)
+
+    args, _, _ = _watch(monkeypatch, ClampedKeys([["up"], ["q"]]))
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("PEERHUB_MONITOR_KEY_TRACE", "1")
+    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(_console.FrameOutput, "write", write)
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    changes = [e for e in events if e["stage"] == "apply"]
+    assert [(e["cause"], e["repainted"], e["repaint_count"]) for e in changes] == [
+        ("tick", True, 1), ("key:up", False, 1), ("tick", False, 1),
+    ]

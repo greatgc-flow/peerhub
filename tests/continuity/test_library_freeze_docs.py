@@ -8,7 +8,7 @@ from tests.continuity.test_m2_m3_exit_gates import M2_MODULES, M3_MODULES, REPO
 
 
 def test_status_matches_unreached_modules():
-    assert (len(M2_MODULES), len(M3_MODULES)) == (19, 12)
+    assert (len(M2_MODULES), len(M3_MODULES)) == (20, 12)
     graph = edges()
     reached = {"ask", "batch", "diag", "monitor_read_model"}
     pending = list(reached)
@@ -18,7 +18,7 @@ def test_status_matches_unreached_modules():
         pending.extend(dependencies)
 
     frozen = (set(M2_MODULES) | set(M3_MODULES)) - reached
-    assert len(frozen) == 26, f"four-root freeze scope changed: {sorted(frozen)}"
+    assert len(frozen) == 27, f"four-root freeze scope changed: {sorted(frozen)}"
 
     status = (REPO / "docs" / "STATUS.md").read_text(encoding="utf-8")
     _, start, section = status.partition("<!-- frozen-modules:start -->")

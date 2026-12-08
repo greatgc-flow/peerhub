@@ -1,18 +1,25 @@
 # Now
 
-Read this first: current state and next steps. Recent flow is the top of CHANGELOG.md and `git log --oneline -10`.
-Update it only at release or session close. Keep it under 30 lines.
+Read this first for current state and next steps. Release history is in CHANGELOG.md.
 
-Updated: 2026-12-07
+Updated: 2026-12-08
 
 ## State
 
-- Latest release is [v0.33.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.33.0) (2026-12-07, PR #742): read-only `--web` grant for cx, cc and ag, and a narrow command grant for writable ag asks. See the [changelog](CHANGELOG.md) for release history.
-- Roadmap 2026-12 Phase D ([execution plan](docs/design/roadmap-2026-12/05-execution-plan.md)) is complete: D1 (#727), D2 (#732), D3 (#729), D4 (#728), D5→D8 (#730, #705 closed), D7 (workspace-env #46), D9a (#733), D10 (#734), D11 (#731), and #726 (#736); ledger rows 110–115 recorded.
-- `feat/activity-export-v1-20261128` (#506) stays in draft until the Engram WP6 receiver exists.
+- Published [v0.34.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.34.0) targets `d20befcf`. Main `5b80943f` is the audited base. [Draft #791](https://github.com/greatgc-flow/peerhub/pull/791) continues [design #790](https://github.com/greatgc-flow/peerhub/pull/790).
+- W0 / RT52 reconciled 13 issues, 18 comments, 68 issue atoms, 14 integration items and 52 RT cases. Independent score 99/100. Frozen candidates #782 `fed42755` and #783 `15219c6c` failed CI. #786 `ee2778c1` passed CI with a read-only Python and GitHub scope conflict. #506 `fefda130` passed CI with five additional review findings.
+- W1 corrected cc compound-command guidance without widening grants. Strict ag enforcement is unavailable on this executor. The catalog depends on a qualified runtime interface. Native grant checks are NOT RUN.
+- W2 qualification reads scoped lifecycle and restart settlement from durable SQLite records, with bounded inbox pages, waits and explicit ACK. Public CLI, wake integration, the approved launcher and target-host Windows supervision remain open.
+- W3 qualification has bounded FIFO batches, idempotent revisions, version-checked cancellation, scoped terminal inspection and an atomic dedicated v1 upgrade. Production bridge transaction/frontier, production import and CLI remain open.
+- W4 adds verified prompt/reply/position lookup and durable attempt meters when recorded. Run-ID lookup and held results remain open.
+- W5 adds shared PACE order, overdue-row visibility, Windows key transport, live trace, actor liveness and scoped retained-page reads. Full viewport and page wiring, diagnostic budgets and native host capture remain open.
+- Independent reviewed implementation slices scored 98–100/100 with blocking findings corrected. This range applies only to those slices. Full-roadmap score and qualification remain open.
+- Branch `feat/residual-followthrough-20261208` continues #791 at `4b7cf67e`. Linux exit confirmation now rechecks observed process-group absence for up to 100 ms after reap. A controlled local stress probe confirmed 100/100 terminations after the change. Qualification still records uncertain termination when absence is unproved.
+- W5's pool cap and frame fitting preserve complete families and count omissions. The live trace observes cached keyboard repaints and resize without row text. Current Linux and Windows evidence is tracked in [draft #793](https://github.com/greatgc-flow/peerhub/pull/793).
 
 ## Next (ordered)
 
-1. Roadmap Phase E ([design](docs/design/roadmap-2026-12/06-phase-e.md), owner decisions in workspace ledger rows 119-122): start E5 (#629), E1 qualification and E8; then E2 (#681) and E3; E4 (#686, then close #676) after `3P-7D` resets on 10 Dec 09:23 KST.
-2. Verify-and-close: E6 (#620) and E7 (#571) check safeguards already on main.
-3. Deferred work and triggers: see the [parked register](docs/design/roadmap-2026-12/appendix-conditional.md) and [status register](docs/STATUS.md) (including [#506](https://github.com/greatgc-flow/peerhub/pull/506) activity export, profile/PONG checks under B12, and sample-gated items).
+1. Start with the [delivery order](docs/design/roadmap-2026-12/04-plan.md#current-delivery-order--8-december-2026) and [RT contracts](docs/design/roadmap-2026-12/06-phase-e.md#residual-implementation-contract--8-december-2026). Finish W1–W4 and [design 08](docs/design/roadmap-2026-12/08-monitor-tui.md) using the corrected candidate seams.
+2. W6 update and scratch controls passed locally. The target-host cx child-tempfile repro remains NOT RUN. W7 requires the four outstanding 3P cells after actual readmission, scoped live authorization and matching cohorts. The recorded reset is 10 December 09:23 KST.
+3. W8 requires W2–W4 and authorized E10 host-pact activation. W9 remains conditional on the named Engram receiver and the G3 consumer/operator trust root. See the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md).
+4. Keep the implementation PRs in draft until the applicable gates pass. Follow the [release workflow](docs/release-workflow.md) after owner approval, merge and green exact-main CI. Production tag, hosted release dry run and PyPI verification are NOT RUN.

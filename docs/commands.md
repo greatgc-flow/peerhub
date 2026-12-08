@@ -49,6 +49,7 @@ Keep the same body, timestamp, and idempotency key when retrying an append.
 | `ask` | Send a prompt to a peer or preview it with `--dry-run`. |
 | `show` | Look up retained job evidence in the selected store. |
 | `show ask` | Read a scoped, verified reply with `show ask PROMPT_ID --full`. |
+| `result` | Read a verified ask result by prompt ID, reply ID or `STREAM@POSITION`. Use `--full` for the reply and `--json` for attempt usage when recorded. |
 | `review` | Inspect framed scoring reviews. |
 | `review summary` | Print one score and finding-count line per UTF-8 review file, in input order. Use `--json` for an array of the summaries. |
 | `outcome` | Record whether an ask was accepted, rejected, or retried. |
