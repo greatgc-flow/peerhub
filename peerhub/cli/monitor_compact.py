@@ -509,7 +509,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
             for credit in dict_items(capacity.get("reset_credits"))
         )
     profile_urls = as_dict(payload.get("_profile_urls"))
-    ordered = ordered_pools(rows, pending=True, priority=pool_priority)
+    ordered = ordered_pools(rows, pending=True)
     if ordered:
         shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
         if pool_priority is not None:

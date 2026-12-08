@@ -1,0 +1,1 @@
+- Use the same family PACE order in the default terminal monitor, compact output, expanded output and pipes.
