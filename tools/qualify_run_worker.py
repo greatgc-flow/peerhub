@@ -17,7 +17,7 @@ from xml.etree import ElementTree as ET
 
 import psutil
 
-from peerhub.extensions.run_worker import Completion, RunScope, RunStore
+from peerhub.extensions.run_worker import Completion, RunInbox, RunScope, RunStore
 from peerhub.extensions.win_job import CREATE_BREAKAWAY_FROM_JOB, Job
 
 SCOPE = RunScope("qualification", "scratch-v1")
@@ -26,10 +26,21 @@ CHECKOUT = Path(__file__).resolve().parents[1]
 TIMEOUT = 20
 
 
+def _store_path(root: Path) -> Path:
+    return root / "runs.db"
+
+
 @contextmanager
 def store(root: Path) -> Iterator[RunStore]:
-    with closing(sqlite3.connect(root / "runs.db")) as conn:
+    with closing(sqlite3.connect(_store_path(root))) as conn:
         yield RunStore(conn)
+
+
+@contextmanager
+def read_inbox(root: Path) -> Iterator[RunInbox]:
+    uri = _store_path(root).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as conn:
+        yield RunInbox(conn)
 
 
 def submit(root: Path) -> str:
@@ -68,9 +79,10 @@ def worker(root: Path) -> None:
             claim = runs.active_claim(SCOPE, run_id)
             if claim is None or not runs.recover(claim):
                 raise RuntimeError("restart could not reconcile the stopped worker's claim")
+            if claim.invocation_id is not None:
+                return
         claim = runs.claim(SCOPE, run_id)
         if claim is None:
-            (root / "worker-settled").touch()
             return
         if not runs.reserve_invocation(claim, INVOCATION):
             raise RuntimeError("lost the launch fence")
@@ -115,16 +127,17 @@ def exercise_restart(
     (root / "owner-exited").touch()
     start()
 
-    worker_restarted = wait_for("restart settlement", lambda: (root / "worker-settled").is_file())
-    with store(root) as runs:
-        result = runs.completion(SCOPE, run_id)
+    with read_inbox(root) as inbox:
+        if not any(row.run_id == run_id for row in inbox.await_page(SCOPE, timeout=TIMEOUT)):
+            raise TimeoutError("waiting for restart settlement")
+        result = inbox.completion(SCOPE, run_id)
     if result != Completion("held", INVOCATION, None):
         raise RuntimeError(f"unexpected qualification outcome: {result}")
     starts = (root / "provider-starts").read_text(encoding="ascii").splitlines()
     provider_starts = len(starts)
     if starts != ["start"]:
         raise RuntimeError("expected exactly one fake provider start")
-    return result, worker_restarted, provider_starts
+    return result, True, provider_starts
 
 
 def exercise_windows(root: Path, start: Callable[[], None], stop: Callable[[], None]) -> dict[str, str | bool | int]:

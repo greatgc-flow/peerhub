@@ -1579,6 +1579,41 @@
       ]
     },
     {
+      "command": "result",
+      "options": [
+        {
+          "default": false,
+          "dest": "full",
+          "flags": [
+            "--full"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "record_id",
+          "flags": [
+            "record_id"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "review summary",
       "options": [
         {
@@ -1632,7 +1667,7 @@
       "command": "run await",
       "options": [
         {
-          "default": 0,
+          "default": null,
           "dest": "after",
           "flags": [
             "--after"

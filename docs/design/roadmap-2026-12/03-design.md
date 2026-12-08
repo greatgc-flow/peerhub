@@ -1,5 +1,7 @@
 # Design at a2641ecd
 
+**Current design entry:** the historical As-Is/Phase B/D material below remains bound to its named revisions. Current residual contracts, migration decisions and red-first cases are in [Phase E](06-phase-e.md#residual-implementation-contract--8-december-2026); the monitor contract is [design 08](08-monitor-tui.md). Current status and exceptions are in the [intake](01-requirements.md#current-residual-intake--8-december-2026). Do not interpret an old “new file” reservation or open issue count as today's source state.
+
 ## As-Is
 
 ### One request, several identities

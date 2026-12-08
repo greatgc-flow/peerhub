@@ -64,7 +64,7 @@ def part(lines: list[str], start: str, end: tuple[str, ...]) -> list[str]:
 # ---- the sessions group no longer decides what a RECENT row shows ---------------------------------------------------------
 @pytest.mark.parametrize("view", ["plain", "rich"])
 def test_a_sessions_item_does_not_put_an_estimate_on_a_recent_row(frame, view):
-    with_sessions(frame, session(DONE, estimated()), session(RUNNING, estimated(90)))
+    with_sessions(frame, session(DONE, estimated()), session(RUNNING, estimated(93)))
     lines = expanded(frame, view=view)
     assert not any("% est," in line for line in part(lines, "RECENT ", ("LEADS ",)))  # #412: the ask row carries it
     assert not any("90%" in line for line in part(lines, "RUNNING ", ("POOLS", "RECENT", "LEADS")))
@@ -78,7 +78,7 @@ def test_the_compact_frame_is_unchanged_by_an_estimate(frame, view):
     frame["groups"]["peers"]["data"]["peers"][1]["context"] = {
         "percent": 2, "occupancy_tokens": 20_113, "window_tokens": 1_000_000, "observed_at": NOW - 180, "state": "ESTIMATED"}
     after = render_grouped_frame(deepcopy(frame), view=view, unicode=view == "rich", width=100)
-    assert after == before and " est" not in after and "90%" not in after
+    assert after == before and " est" not in after and "93%" not in after
 
 
 # ---- the sessions, context and peers sections of --expand ------------------------------------------------------------

@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence, cast
 
-from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_POLL_SECONDS,
+from peerhub._model_config import (NATIVE_DISPLAY_SECONDS, NATIVE_DRAIN_SECONDS, NATIVE_EXIT_CONFIRMATION_SECONDS, NATIVE_POLL_SECONDS,
                                    NATIVE_REAP_SECONDS, packaged_total_seconds, positive_seconds, without_batch_timeout)
 from peerhub.extensions import win_job
 from peerhub.extensions.process_tree import descendants_stopped, kill_process_tree, snapshot_descendants
@@ -431,7 +431,21 @@ class BoundedProcess:
         if not signalled or process.poll() is None:
             return False
         try:
-            return not self._job.active() if self._job is not None else descendants_stopped(process.pid, self._kill_descendants)
+            if self._job is not None:
+                return not self._job.active()
+            observed = self._kill_descendants
+            if observed is None:
+                return False
+            grace = NATIVE_EXIT_CONFIRMATION_SECONDS if sys.platform.startswith("linux") else 0
+            deadline = time.monotonic() + grace
+            # Linux may reap the session leader before its killed descendants
+            # disappear. Require the same absence proof on every observation.
+            while not descendants_stopped(process.pid, observed):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                time.sleep(min(NATIVE_POLL_SECONDS, remaining))
+            return True
         except OSError:
             return False
 
@@ -610,7 +624,7 @@ class BoundedProcess:
                     p.wait(timeout=NATIVE_REAP_SECONDS)
                 except subprocess.TimeoutExpired:
                     pass
-        # One shared deadline bounds the drain and the stdin writer (#367): timeout + reap (10 s) + 5 s.
+        # One deadline bounds pipe draining and stdin completion after reaping and exit verification (#367).
         alive = p.poll() is None
         deadline = time.monotonic() + (0.2 if alive else NATIVE_DRAIN_SECONDS)
         drain_timed_out = alive

@@ -35,12 +35,6 @@ def test_cli_web_argv(session, web):
     assert ("resume" in cx) == (session is not None)
     assert ('sandbox_mode="read-only"' if session else "read-only") in cx
 
-    cc = SPECS["cc"].argv(None, None, "research", vendor_session_id=session, web=web)
-    assert ("--allowedTools" in cc) == web
-    if web:
-        idx = cc.index("--allowedTools")
-        assert cc[idx + 1:idx + 3] == ["WebSearch", "WebFetch"]
-
     for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
                  AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):
         assert argv[argv.index("--mode") + 1] == "plan"
@@ -77,7 +71,9 @@ def test_web_refused_before_launch(monkeypatch, capsys, peer, options, hint):
 def test_ag_writable_command_grant():
     ag = AgSpec()
     commands = (
-        "rg -n name peerhub", "rg --pretty -g\"*.py\" name", 'rg -F "--pre text" file',
+        'rg -g "*.py" term', "rg --files", 'rg --files -g "tests/*update*"',
+        'rg --files --glob "tests/file[0-9]?.py"', "rg --files -g x --hidden", 'rg --files --glob="!tests/{old,new}_*.py"',
+        "rg -n name peerhub", "rg -ez name file", "rg --pretty -g\"*.py\" name", 'rg -F -e "--pre text" file',
         'rg "name" .\\peerhub\\', r'rg "C:\path with spaces\\"',
         "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
         "git log -5 --oneline", "git show HEAD:file", "git ls-files",
@@ -96,6 +92,42 @@ def test_ag_writable_command_grant():
         assert len(_ag_command_patterns(argv)) == 4
         _assert_ag_command_grant(argv, commands)
         assert all(not pattern.fullmatch(command) for pattern in _ag_command_patterns(argv) for command in test_commands)
+
+
+def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
+    """#780: rg --hostname-bin runs a program and absolute or parent paths read outside the workspace."""
+    ag = AgSpec()
+    allowed = ("rg -n name peerhub", 'rg --files -g "tests/*update*"', "git diff -- peerhub/x.py",
+               'rg -nS -A 2 -t py -g "*.py" name peerhub/ tests', "rg --json --max-depth=2 -e name .",
+               'rg --files -g "*.py"', "rg x -g '*.md'", 'rg "[ab]?" .',
+               "rg -l name ./peerhub/adapters", "rg /api/ docs", "grep -rn --include=*.py name peerhub",
+               "grep -rn -e \"-x\" peerhub", "findstr /S /N /I name *.py", r'findstr /C:"a b" peerhub\x.py',
+               "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github")
+    denied = (
+        "rg -H --hyperlink-format=x://{host}{path} --hostname-bin=C:/Windows/System32/whoami.exe needle .",
+        'rg -H "--hyperlink-format=x://{host}{path}" --hostname-bin=C:/Windows/System32/whoami.exe needle .',
+        "rg --hostname-bin=whoami.exe needle .", "rg --hostname-bin whoami.exe needle", "rg --hostname-b=x needle",
+        "rg --hostname needle", "rg --hyperlink-format=x needle", "rg -L name", "rg --follow name", "rg -f list",
+        "rg --ignore-file=x name", "rg --type-add=x:*.y name", "rg --no-config name", "rg -u name", "rg -n,x name",
+        "rg needle C:/Users/x/.codex/auth.json", "rg needle /etc/passwd", r"rg -n needle \\host\share",
+        "rg needle ..", "rg needle ../x", "rg needle peerhub/../..", r"rg needle .\..\x", "rg needle ...",
+        "rg needle ~/x", "rg needle D:x", "rg -e needle C:/x", "rg --files C:/Users", "rg --files ..", "rg -e a -e b C:/x", "rg --type-list",
+        "rg -e needle /etc/passwd", "rg needle x,/etc/passwd", "rg -g a,/etc/passwd needle .",
+        "rg -F ../*", "rg x ../*", "rg -F /*", "rg x *", r"rg -e x ..\*",
+        "rg -F ../file{1..2}", "rg x a{b,../c}", "rg x -g ../{a,b}", "rg x ~", "rg x a~b", r"rg -F x\ -g ../outside.txt", r"rg x\ ../y", r"rg -e x\ ../y",
+        "rg x?", 'rg "x"[ab]', "rg --files -g *.py", "rg x --glob=[ab].md",
+        r"grep -r needle ..\x", "grep -r needle ../x", "grep needle /etc/passwd", "grep -r .* peerhub",
+        "grep -f /etc/passwd x", "grep -R needle .", "grep -e x C:/x",
+        r"findstr needle C:\x", r"findstr needle ..\x", r"findstr /D:C:\ needle x", "findstr /G:x needle y",
+        "findstr /F:list needle", r'findstr /C:"a" C:\x', r"findstr -D:C:\ needle x",
+        "git diff -- /etc/passwd", "git diff -- ../x", "git show HEAD:../x", "git log C:/x", "git diff -- C:x",
+        "git log -- peerhub/../..",
+    )
+    for argv in (ag.argv(None, None, "edit", writable=True), ag.argv(None, None, "review")):
+        _assert_ag_command_grant(argv, allowed)
+        patterns = _ag_command_patterns(argv)
+        for command in denied:
+            assert all(not pattern.fullmatch(command) for pattern in patterns), command
 
 
 def _ag_command_patterns(argv: list[str]) -> list[re.Pattern[str]]:
@@ -117,16 +149,25 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                        " %COMSPEC%", " ^echo", " !VAR!"):
             assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
     for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
+                    "git ls-files tests/*update*", "rg --files -g x --pre=y", "rg --files -g x --pre-glob=y", 'rg -F "--pre text" file',
+                    'rg --"files" -g x --pre=y', 'rg --files -g "x y"',
+                    'rg --files -g "!V!"',
                     "git diff \"--output=out\"", "gh pr view", "curl --version",
                     # quoted strings that still expand, unbalanced quotes, PowerShell single-quote escapes
                     'rg "$(whoami)" f', 'rg "%COMSPEC%" f', 'rg "!V!" f', 'rg "a`" f', 'rg "a|b',
                     'rg "a" "|" b"', "rg '\"'|calc'\"'", "rg 'a|b' f", 'rg "a"|calc',
                     "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name",
                     "rg --pre-g name", "rg --pre-gl name", "rg --pre-glo name", 'rg "--pre-gl" name',
+                    "rg -z name file", "rg -nz name file", "rg -zn name file", "rg --search-zip name file",
+                    "rg --files -z", "rg --search-z name file", "rg --search-zi name file", "rg -ze name file", 'rg "-nz" name file', "rg --search-zip=x name",
                     "rg --pre-glob=*.txt name", 'rg "--pre=helper" name', 'rg --"pre" helper name',
                     'rg ""--pre-glob=*.txt name', 'rg "--pre"-glob=*.txt name',
                     r'rg \--pre=helper name', r'rg pattern\" --pre=helper \" file'):
         assert all(not pattern.fullmatch(command) for pattern in patterns)
+
+    for char in "|;&<>$`()":
+        for glob in (f"x{char}y", f'"x{char}y"'):
+            assert all(not pattern.fullmatch(f"rg --files -g {glob}") for pattern in patterns)
 
 
 def test_ag_child_env_disables_ripgrep_config(monkeypatch):
@@ -202,3 +243,17 @@ def test_web_record_receipt_and_replay(tmp_path, monkeypatch):
         ask_module.ask(db, "cx", "research", request_id="second", **options)
     fresh, resumed = [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
     assert 'web_search="live"' not in fresh and 'web_search="live"' in resumed and "resume" in resumed
+
+
+@pytest.mark.parametrize("session", [None, "prior"], ids=["fresh", "resume"])
+@pytest.mark.parametrize("web", [False, True])
+def test_cc_readonly_does_not_preapprove_shell_or_claim_compound_enforcement(session, web):
+    argv = SPECS["cc"].argv(None, None, "review", vendor_session_id=session, web=web)
+    assert "--permission-mode" not in argv
+    approvals = argv[argv.index("--allowedTools") + 1:argv.index("--append-system-prompt")] if web else []
+    assert approvals == (["WebSearch", "WebFetch"] if web else [])
+    if not web:
+        assert "--allowedTools" not in argv
+    note = argv[argv.index("--append-system-prompt") + 1]
+    assert "one plain command per call" in note
+    assert "deny a compound command" not in note

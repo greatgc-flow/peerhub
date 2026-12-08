@@ -23,7 +23,7 @@ def test_inventory_file_equals_the_real_parser():
     assert committed == json.loads(inv.render(inv.derive()))
     assert [c["command"] for c in committed["commands"]] == [
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
-        "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "review summary",
+        "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
         "run ack", "run await", "run inbox", "run submit", "session list", "session show", "show ask", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
@@ -508,6 +508,23 @@ def _show_group_json(e):
     assert code == 5 and json.loads(out)["status"] == "UNAVAILABLE"
 
 
+def _result_effect(e, field):
+    from tests.communication.e2e.test_wait_job_views import PROMPT, RESPONSE, _seed_show
+
+    with pytest.MonkeyPatch.context() as patch:
+        db, _ = _seed_show(patch)
+        if field == "record_id":
+            assert e.j(db, "result", RESPONSE)["prompt_id"] == PROMPT
+            assert e.j(db, "result", "s@3", code=1)["reason"] == "unknown_id"
+        elif field == "--full":
+            assert "response" not in e.j(db, "result", PROMPT)
+            assert e.j(db, "result", PROMPT, "--full")["response"] == "complete answer"
+        else:
+            code, out, err = e.run(db, "result", PROMPT)
+            assert code == 0 and "verified s@2" in out and not err
+            assert e.j(db, "result", PROMPT)["locator"] == "s@2"
+
+
 def _review_effect(e, field):
     from tests.communication.package.test_lead_output_contract import _review
 
@@ -564,6 +581,8 @@ def _override_effect(e, field):
 EFFECT.update({f"show ask {flag}": lambda e, flag=flag: _show_effect(e, flag)
                for flag in ("record_id", "--full", "--json")})
 EFFECT["show --json"] = _show_group_json
+EFFECT.update({f"result {field}": lambda e, field=field: _result_effect(e, field)
+               for field in ("record_id", "--full", "--json")})
 EFFECT["review summary paths"] = lambda e: _review_effect(e, "paths")
 EFFECT["review --json"] = lambda e: _review_effect(e, "group")
 EFFECT["review summary --json"] = lambda e: _review_effect(e, "summary")
@@ -641,7 +660,7 @@ def _run_timeout_effect(e):
     timeouts = []
     with pytest.MonkeyPatch.context() as patch:
         db = _run_workspace(e, patch)
-        patch.setattr(run_worker.Wake, "wait", lambda self, seen, timeout: timeouts.append(timeout))
+        patch.setattr(run_worker.RunInbox, "await_page", lambda self, scope, *, after=None, timeout=0: timeouts.append(timeout) or [])
         assert e.run(db, "run", "await") == (0, "", "")
         assert e.run(db, "run", "await", "--timeout", "0.25") == (0, "", "")
     assert timeouts == [0, 0.25]
@@ -689,7 +708,9 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
     code, out, err = run(capsys, "unused.db", *argv, "--help")
     assert code == 0 and out.startswith(("usage: peerhub", "usage: peerhub-m1")) and "Traceback" not in err
     for o in leaf["options"]:
-        label = "PROMPT_ID" if argv == ["show", "ask"] and o["dest"] == "record_id" else o["flags"][0]
+        label = o["flags"][0]
+        if o["dest"] == "record_id":
+            label = {("show", "ask"): "PROMPT_ID", ("result",): "ID"}.get(tuple(argv), label)
         assert label in out, (leaf["command"], o)
     if argv[0] == "diag":
         assert "example" in out.lower()  # public diag leaves carry copyable examples
