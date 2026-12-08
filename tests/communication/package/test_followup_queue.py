@@ -4,7 +4,8 @@ import sqlite3
 
 import pytest
 
-from peerhub.extensions.followup_queue import FollowupScope, FollowupStore
+from peerhub.core.schema_version import SchemaVersionError
+from peerhub.extensions.followup_queue import SCHEMA_VERSION, FollowupScope, FollowupStore
 
 SCOPE = FollowupScope("lead", "gen1")
 
@@ -137,7 +138,66 @@ def test_uncertain_writable_turn_retains_followups() -> None:
         assert store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch is None
         (entry,) = store.entries(SCOPE, "lane", with_prompt=True)
         assert (entry.queue_id, entry.state, entry.hold_reason, entry.prompt) == (queue_id, "held", "uncertain", "A secret")
+        assert store.cancel(SCOPE, queue_id)
         changed = stage(store, "b", "B")
         assert store.claim_prefix(SCOPE, "lane", "sg2", lambda: True).held_reason == "stream_generation_changed"
         assert {e.state for e in store.entries(SCOPE, "lane")} == {"held"} and changed
-        assert store.cancel(SCOPE, queue_id)
+
+
+def test_staging_after_hold_is_not_claimed_ahead_of_held_head() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        stage(store, "a", "A")
+        assert store.hold_stream(SCOPE, "lane", "uncertain") == 1
+        stage(store, "b", "B")
+        starts: list[int] = []
+        result = store.claim_prefix(SCOPE, "lane", "sg1", lambda: starts.append(1) is None)
+        assert result.batch is None and result.held_reason == "uncertain" and not starts
+        assert [e.state for e in store.entries(SCOPE, "lane")] == ["held", "pending"]
+
+
+def test_claimed_batch_blocks_later_claims() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        stage(store, "a", "A")
+        assert store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch is not None
+        stage(store, "b", "B")
+        assert store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch is None
+
+
+def test_hold_batch_moves_live_claim_to_held() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        stage(store, "a", "A")
+        stage(store, "b", "B")
+        batch = store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch
+        assert batch is not None and store.reserve_invocation(batch, 3)
+        assert store.hold_batch(batch, "uncertain") == 2
+        assert not store.settle(batch, 3, "p", "r")
+        got = store.entries(SCOPE, "lane", with_prompt=True)
+        assert {(e.state, e.hold_reason) for e in got} == {("held", "uncertain")}
+        assert [e.prompt for e in got] == ["A", "B"]
+        assert store.hold_batch(batch, "again") == 0
+
+
+def test_cancel_refuses_started_entry() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        queue_id = stage(store, "a", "A")
+        batch = store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch
+        assert batch is not None and store.reserve_invocation(batch, 4)
+        assert store.recover(SCOPE, "lane") == 1
+        assert not store.cancel(SCOPE, queue_id)
+        assert store.entries(SCOPE, "lane")[0].state == "held"
+
+
+def test_schema_version_stamped_and_future_refused(tmp_path: Path) -> None:
+    path = tmp_path / "q.db"
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+        FollowupStore(conn)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        FollowupStore(conn)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with closing(sqlite3.connect(path)) as conn, pytest.raises(SchemaVersionError):
+        FollowupStore(conn)

@@ -14,6 +14,11 @@ from dataclasses import dataclass
 import sqlite3
 from uuid import uuid4
 
+from peerhub.core.schema_version import SchemaVersionError, future_schema_message
+
+# The queue lives in its own database; this version is independent of the Core schema.
+SCHEMA_VERSION = 1
+
 # E1 seam: the worker wake. Called after every committed enqueue and release.
 WorkerWake = Callable[[str], None]
 
@@ -66,6 +71,9 @@ class FollowupStore:
     def __init__(self, conn: sqlite3.Connection, wake: WorkerWake | None = None) -> None:
         self._conn = conn
         self._wake = wake
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version > SCHEMA_VERSION:
+            raise SchemaVersionError(future_schema_message(version, SCHEMA_VERSION))
         with conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS followups (
@@ -88,6 +96,9 @@ class FollowupStore:
                     UNIQUE (caller, generation, request_key)
                 )
             """)
+            # Migration steps: version 0 -> 1 is the table above; later steps gate on `version` here.
+            if version < SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def stage(
         self, scope: FollowupScope, request_key: str, stream: str, stream_generation: str,
@@ -121,11 +132,15 @@ class FollowupStore:
         return [_entry(row, with_prompt) for row in rows]
 
     def cancel(self, scope: FollowupScope, queue_id: str) -> bool:
-        """Win only while unclaimed. Claim and cancel race on the same state transition."""
+        """Win only while unclaimed. Claim and cancel race on the same state transition.
+
+        An entry with a reserved invocation may already have been delivered: refuse it.
+        """
         with self._conn:
             return self._conn.execute("""
                 UPDATE followups SET state = 'cancelled'
                 WHERE caller = ? AND generation = ? AND queue_id = ? AND state IN ('pending', 'held')
+                  AND invocation_id IS NULL
             """, (scope.caller, scope.generation, queue_id)).rowcount == 1
 
     def hold_stream(self, scope: FollowupScope, stream: str, reason: str) -> int:
@@ -135,6 +150,14 @@ class FollowupStore:
                 UPDATE followups SET state = 'held', hold_reason = ?
                 WHERE caller = ? AND generation = ? AND stream = ? AND state = 'pending'
             """, (reason, scope.caller, scope.generation, stream)).rowcount
+
+    def hold_batch(self, batch: Batch, reason: str) -> int:
+        """Move a claimed batch whose turn ended tainted or uncertain to held. Text and invocation stay."""
+        with self._conn:
+            return self._conn.execute("""
+                UPDATE followups SET state = 'held', hold_reason = ?
+                WHERE batch_id = ? AND state = 'claimed'
+            """, (reason, batch.batch_id)).rowcount
 
     def claim_prefix(
         self, scope: FollowupScope, stream: str, stream_generation: str,
@@ -148,6 +171,13 @@ class FollowupStore:
         with self._conn:
             if not self._conn.in_transaction:
                 self._conn.execute("BEGIN IMMEDIATE")
+            blocker = self._conn.execute("""
+                SELECT state, hold_reason FROM followups
+                WHERE caller = ? AND generation = ? AND stream = ? AND state IN ('held', 'claimed')
+                ORDER BY seq LIMIT 1
+            """, (scope.caller, scope.generation, stream)).fetchone()
+            if blocker is not None:  # per-stream FIFO: an unsettled head blocks everything behind it
+                return ClaimResult(None, blocker[1] or "batch_in_flight")
             rows = self._conn.execute("""
                 SELECT queue_id, stream_generation, allow_heavy FROM followups
                 WHERE caller = ? AND generation = ? AND stream = ? AND state = 'pending'
