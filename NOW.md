@@ -10,7 +10,9 @@ Updated: 2026-12-08
 - Latest published release: [v0.34.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.34.0), target `d20befcf`; audited main is `5b80943f` with later unreleased changes.
 - [Residual design](docs/design/roadmap-2026-12/README.md): 13 open issues, 18 comments, four open PRs; 68 issue atoms plus 14 integration/candidate requirements. Branch `docs/residual-pre-tdd-20261208` changes documentation only.
 - E5/E6/E7/E8/E9/E15/E16 code/verification is complete as scoped; E10/E17 code exists with operational activation gates. E1/E2 are helper foundations, E3 is a draft and E11 remains design-only.
-- PRs #782/#783 have failing inspected candidate CI; #786 is green but has a readonly-Python scope conflict; #506 remains draft with five review findings and a named-receiver gate.
+- Implementation checkpoint branch: `feat/residual-tdd-20261208`, starting from design PR #790 (`bba5489c`) over main `5b80943f`.
+- W0 / RT52: independent reconciliation 99/100, zero safety findings. Verified 13 issues, 18 comments, 68 issue atoms, 14 integration/candidate items, 52 RT cases and zero broken relative links. The review found and this checkpoint corrects the post-review NOW heading record.
+- Frozen heads and hosted CI: #782 `fed42755` failed (47950191742), #783 `15219c6c` failed (47952211651), #786 `ee2778c1` passed (47958537868) with a read-only Python scope conflict. #506 `fefda130` passed (46097164926), with five review findings and a named-receiver gate.
 
 ## Next (ordered)
 
