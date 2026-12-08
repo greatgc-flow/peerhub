@@ -35,12 +35,6 @@ def test_cli_web_argv(session, web):
     assert ("resume" in cx) == (session is not None)
     assert ('sandbox_mode="read-only"' if session else "read-only") in cx
 
-    cc = SPECS["cc"].argv(None, None, "research", vendor_session_id=session, web=web)
-    assert ("--allowedTools" in cc) == web
-    if web:
-        idx = cc.index("--allowedTools")
-        assert cc[idx + 1:idx + 3] == ["WebSearch", "WebFetch"]
-
     for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
                  AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):
         assert argv[argv.index("--mode") + 1] == "plan"
@@ -249,3 +243,17 @@ def test_web_record_receipt_and_replay(tmp_path, monkeypatch):
         ask_module.ask(db, "cx", "research", request_id="second", **options)
     fresh, resumed = [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
     assert 'web_search="live"' not in fresh and 'web_search="live"' in resumed and "resume" in resumed
+
+
+@pytest.mark.parametrize("session", [None, "prior"], ids=["fresh", "resume"])
+@pytest.mark.parametrize("web", [False, True])
+def test_cc_readonly_does_not_preapprove_shell_or_claim_compound_enforcement(session, web):
+    argv = SPECS["cc"].argv(None, None, "review", vendor_session_id=session, web=web)
+    assert "--permission-mode" not in argv
+    approvals = argv[argv.index("--allowedTools") + 1:argv.index("--append-system-prompt")] if web else []
+    assert approvals == (["WebSearch", "WebFetch"] if web else [])
+    if not web:
+        assert "--allowedTools" not in argv
+    note = argv[argv.index("--append-system-prompt") + 1]
+    assert "one plain command per call" in note
+    assert "deny a compound command" not in note
