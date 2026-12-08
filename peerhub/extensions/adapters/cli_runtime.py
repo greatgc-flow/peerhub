@@ -482,15 +482,22 @@ class CliRuntimeTarget:
                 else:
                     display.mark_truncated()
 
+            # #786: settings the launch must carry (cc's Bash grant) share the per-ask capture file.
+            settings = self._spec.launch_settings(writable=self._writable)
             capture = self._spec.prepare_instruction_capture(base, Path(self._workspace), peer_env, self._launch_options,
-                                                             roots, resumed=requested_vendor_session is not None)
+                                                             roots, resumed=requested_vendor_session is not None,
+                                                             settings=settings)
+            if capture is None and settings is not None:
+                raise PrespawnError(f"cannot write the {self.runtime_kind} launch settings file")
             if capture is not None:
                 instrumented = [*argv[:len(base)], *capture.args, *argv[len(base):]]
                 try:
                     check_argv(instrumented)
-                except ValueError:
+                except ValueError as e:
                     capture.close()
                     capture = None
+                    if settings is not None:
+                        raise PrespawnError(san.clean(f"cannot pass the launch settings file: {e}", common.EXCERPT_CHARS)) from e
                 else:
                     argv = instrumented
             if self._chain_workspace is not None and (

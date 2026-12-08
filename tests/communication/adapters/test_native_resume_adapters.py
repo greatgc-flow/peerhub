@@ -1,12 +1,16 @@
 """Stage 1 native session identities, argv, binding and static adapter capability."""
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
+from string import ascii_letters
 from types import SimpleNamespace
 
 import pytest
 
-from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
+from peerhub.extensions.adapters import CliRuntimeTarget, cc_instructions, cli_runtime, common
+from peerhub.extensions.adapters import process as process_module
 from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.adapters.ag import AgSpec
@@ -76,18 +80,228 @@ def test_session_id_at_length_limit_and_missing_output(kind, sample):
         assert SPECS[kind].parse_session_id(stdout) is None
 
 
+# #786: the cc Bash grant and its denies travel in the per-ask `--settings` file, not in argv.
+CC_ALLOW = [
+    "Bash(python -m pytest:*)", "Bash(python -m pyright:*)",
+    "Bash(rg:*)", "Bash(grep:*)", "Bash(findstr:*)", "Bash(git status:*)", "Bash(git diff:*)",
+    "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-files:*)", "Bash(git grep:*)",
+    "Bash(gh issue view:*)", "Bash(gh issue list:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)",
+    "Bash(gh pr diff:*)", "Bash(gh pr checks:*)", "Bash(gh run view:*)", "Bash(gh run list:*)",
+]
+CC_BASE_DENY = [
+    "Bash(rg *--pre)", "Bash(rg *--pre *)", "Bash(rg *--pre=*)",
+    "Bash(rg *--pre-glob)", "Bash(rg *--pre-glob *)", "Bash(rg *--pre-glob=*)",
+    "Bash(rg *-*z*)", "Bash(rg *--search-zip*)", "Bash(rg *--hostname-bin*)",
+    "Bash(git -c*)", "Bash(git --config-env*)", "Bash(git *--output*)",
+    "Bash(git *--ext-diff*)", "Bash(git *--textconv*)",
+    "Bash(git grep -*O*)", "Bash(git grep * -*O*)", "Bash(git grep *--open-files-in-pager*)",
+    *(f"Bash(gh {command}:*)" for command in (
+        "actions-cache", "alias", "api", "attestation", "auth", "browse", "cache", "codespace",
+        "completion", "config", "extension", "gist", "gpg-key", "label", "org", "project", "release",
+        "repo", "ruleset", "search", "secret", "ssh-key", "status", "variable", "workflow",
+        "issue close", "issue comment", "issue create", "issue delete", "issue edit", "issue lock",
+        "issue pin", "issue reopen", "issue transfer", "issue unlock", "issue unpin",
+        "pr checkout", "pr close", "pr comment", "pr create", "pr edit", "pr lock", "pr merge",
+        "pr ready", "pr reopen", "pr review", "pr unlock", "pr update-branch",
+        "run cancel", "run delete", "run download", "run rerun", "run watch",
+    )),
+    "Bash(gh -*)", "Bash(gh *--web*)", "Bash(gh * -w)", "Bash(gh * -w *)",
+]
+CC_BASH_PREFIXES = [rule[len("Bash("):-len(":*)")] for rule in CC_ALLOW]
+# #786: bundled gh -w, shell quoting, escaping and expansion characters in any argument,
+# and nonlocal targets, denied for every cc ask.
+CC_QUOTE_DENY = [
+    *(f"Bash(gh * -{first}{second}*)" for first in "acdhvw" for second in "acdhvw"),
+    "Bash(*{*)", "Bash(*}*)", "Bash(*~*)", "Bash(*$*)", "Bash(*%*)", "Bash(*`*)",
+    'Bash(*"*)', "Bash(*'*)", "Bash(*\\*)",
+    "Bash(python *:/*)", "Bash(rg *:/*)", "Bash(grep *:/*)", "Bash(findstr *:/*)", "Bash(git *:/*)",
+    "Bash(*/../*)", "Bash(*/..)", "Bash(*/.. *)",
+    "Bash(* /*)", "Bash(* ..)", "Bash(* .. *)", "Bash(* ../*)",
+    "Bash(*=/*)", "Bash(*=..)", "Bash(*=.. *)", "Bash(*=../*)",
+    *(f"Bash(python *{separator}{letter}:**)" for separator in (" ", "=") for letter in ascii_letters),
+]
+# #786: report and config options that write files, denied for read-only asks only.
+CC_READ_ONLY_DENY = [
+    *(f"Bash(python -m pytest *{option}*)" for option in (
+        "--junitxml", "--junit-xml", "--result-log", "--resultlog", "--basetemp", "--rootdir",
+        "--override-ini", "--html", "--log-file", "--json-report", "--cov", "--debug", "--cache-clear",
+        "cache_dir", "addopts", "log_file",
+    )),
+    "Bash(python * -o*)",
+    *(f"Bash(python * -{first}{second}*)" for first in "hlqsvVxo" for second in "hlqsvVxo"),
+    "Bash(python -m pyright *--outputjson*)", "Bash(python -m pyright *--createstub*)",
+]
+
+
+def cc_settings(*, writable: bool) -> dict:
+    """The golden per-ask cc settings file content."""
+    deny = [*CC_BASE_DENY, *CC_QUOTE_DENY, *([] if writable else CC_READ_ONLY_DENY)]
+    return {"permissions": {"allow": CC_ALLOW, "deny": deny}}
+
+
 @pytest.mark.parametrize("writable", [False, True])
-def test_cc_fresh_and_resume_argv(writable):
+def test_cc_fresh_and_resume_argv(writable: bool) -> None:
     spec = CcSpec()
     common = ["--model", "m-test", "--effort", "high"]
     if writable:
         common += ["--permission-mode", "acceptEdits"]
     prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--disable-slash-commands"]
     tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
-    assert spec.argv("m-test", "high", "question", writable) == prefix + common + tail
+    fresh = spec.argv("m-test", "high", "question", writable)
+    assert fresh[:len(prefix + common)] == prefix + common
+    assert fresh[-len(tail):] == tail
     resumed = spec.argv("m-test", "high", "question", writable, "opaque.A_1:-")
-    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + common + tail
+    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + fresh[len(prefix):]
     assert "latest" not in resumed and "--last" not in resumed
+    assert not [arg for arg in resumed if arg.startswith("Bash(")] and "--disallowedTools" not in resumed
+    assert spec.launch_settings(writable=writable) == cc_settings(writable=writable)
+
+
+def _cc_grant_allows(command: str, *, writable: bool) -> bool:
+    settings = CcSpec().launch_settings(writable=writable)
+    assert settings is not None
+    permissions = settings["permissions"]
+    allow_rules, deny_rules = permissions["allow"], permissions["deny"]
+
+    def matches(rule: str) -> bool:
+        pattern = rule.removeprefix("Bash(").removesuffix(")")
+        if pattern.endswith(":*"):
+            prefix = pattern.removesuffix(":*")
+            return command == prefix or command.startswith(prefix + " ")
+        return re.fullmatch(re.escape(pattern).replace(r"\*", ".*"), command) is not None
+
+    return any(map(matches, allow_rules)) and not any(map(matches, deny_rules))
+
+
+@pytest.mark.parametrize("command", [
+    'git grep "-Osh" .', "git grep -'O'sh .", r"git grep \-Osh .",
+    'rg --"pre"=sh .', "rg '--pre'=sh .", r"rg --p\re=sh .",
+    "rg --pre=sh .", "git grep -Osh .",
+])
+def test_cc_denies_shell_helper_flags(command):
+    assert not _cc_grant_allows(command, writable=False)
+    assert not _cc_grant_allows(command, writable=True)
+
+
+@pytest.mark.parametrize("module", ["pytest", "pyright"])
+@pytest.mark.parametrize("target", [
+    "~/x.py", "$HOME/x.py", "%USERPROFILE%/x.py", r"C:..\x.py", "c:x.py",
+    "/x.py", r"\x.py", "C:/x.py", r"C:\x.py", "../x.py", "dir/../x.py", "dir/..",
+    '"/x.py"', '""/x.py', '"C":x.py', '."."/x.py',
+])
+def test_cc_denies_nonlocal_check_targets(module, target):
+    command = f"python -m {module} {target}"
+    assert not _cc_grant_allows(command, writable=False)
+    assert not _cc_grant_allows(command, writable=True)
+
+
+@pytest.mark.parametrize("command", [
+    "python -m pytest --junitxml=x", "python -m pytest --junit-xml x",
+    "python -m pytest --result-log x", "python -m pytest --basetemp=x",
+    "python -m pytest tests -o cache_dir=x", "python -m pytest -qocache_dir=x",
+    "python -m pytest --override-ini=cache_dir=x", "python -m pytest --html=x",
+    "python -m pytest --log-file x", "python -m pytest --json-report-file=x",
+    "python -m pyright --outputjson > x", "python -m pyright --outputjson",
+    # #786 re-review: bundled -o clusters and the remaining report and rootdir options.
+    "python -m pytest -qo cache_dir=x", "python -m pytest tests -vo log_file=x",
+    "python -m pytest -qqo addopts=x", "python -m pytest tests -xqocache_dir=x",
+    "python -m pytest -o log_file=x", "python -m pytest --rootdir=x", "python -m pytest --rootdir x",
+    "python -m pytest --resultlog=x", "python -m pytest --cov=peerhub", "python -m pytest --cov-report=html",
+])
+def test_cc_read_only_denies_report_options(command):
+    assert not _cc_grant_allows(command, writable=False)
+
+
+@pytest.mark.parametrize("command", [
+    # Brace expansion rebuilds a denied target from plain pieces.
+    "python -m pytest {/,}x.py", "python -m pytest {..,}/x.py", "rg -n name {/,}etc",
+    "grep -rn name {..,.}", "findstr name {C:,}x", "git grep name {/,}x", "git diff {..,}/x",
+    # Home, variable and command expansion for every granted prefix, not only python.
+    "rg -n name ~", "rg -n name $HOME", "grep -rn name %USERPROFILE%", "findstr name `pwd`",
+    "git show HEAD:$X", "gh pr view ${N}", "git log ~/x",
+    # Quoting and escaping are denied wherever they appear (#786 nit, documented).
+    'rg "a|b" -n file', "rg 'a' file", r"rg a\ b file", 'python -m pytest "tests/x.py::test_a" -q',
+    # Bundled gh -w.
+    "gh pr view 1 -cw", "gh issue view 1 -wc", "gh pr list -dw", "gh run view 1 -vw",
+])
+def test_cc_denies_shell_expansion_and_bundled_web(command):
+    assert not _cc_grant_allows(command, writable=False)
+    assert not _cc_grant_allows(command, writable=True)
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_cc_grants_plain_checks_and_search(writable):
+    for command in (
+        "python -m pytest --version", "python -m pytest tests -q -p no:cacheprovider --tb=line",
+        "python -m pytest tests/x.py::test_a[b-c] -q -x", "python -m pyright peerhub",
+        "rg -n name peerhub", "rg -n -e a -e b file", "git grep -n name", "git status --short",
+        "gh pr view 1 -c", "gh pr view 1 --json title,reviews", "gh run list -L 5",
+    ):
+        assert _cc_grant_allows(command, writable=writable)
+    assert _cc_grant_allows("python -m pytest --junitxml=x", writable=True)
+    assert _cc_grant_allows("python -m pytest -qo cache_dir=x", writable=True)
+
+
+CC_LAUNCHER = r"C:\Users\peer\AppData\Roaming\npm\claude.cmd"
+CC_SETTINGS_ARGS = ["--settings", r"C:\Users\peer\AppData\Local\Temp\tmpa1b2c3d4\settings.json"]
+
+
+def _cc_launches():
+    spec = CcSpec()
+    options = frozenset(spec.option_turn_args)
+    add_dirs = (r"D:\work\space\peerhub", r"D:\work\space\workspace-env")
+    for writable in (False, True):
+        for session in (None, "0f8c2e7a-5b1d-4c9e-a3f6-2d7b9e1c4a58"):
+            for web in (False, True):
+                argv = spec.argv("claude-opus-5-5", "xhigh", "question", writable, session,
+                                 options=options, add_dirs=add_dirs, web=web)
+                yield [CC_LAUNCHER, *CC_SETTINGS_ARGS, *argv]
+
+
+def test_cc_launch_argv_passes_the_cmd_wrapper_check(monkeypatch):
+    """#786: claude.cmd runs through cmd.exe, so no argument may carry a character check_argv rejects."""
+    monkeypatch.setattr(process_module.sys, "platform", "win32")
+    with pytest.raises(ValueError, match="unsafe for a .cmd wrapper"):
+        process_module.check_argv([CC_LAUNCHER, "Bash(*%*)"])
+    for argv in _cc_launches():
+        process_module.check_argv(argv)
+
+
+def test_cc_launch_command_line_stays_short():
+    """#786: the rules left argv, so the cmd.exe line (limit 8191) holds only flags, ids, roots and the note."""
+    for argv in _cc_launches():
+        assert len(subprocess.list2cmdline(argv)) < 2000
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_cc_settings_file_pins_the_grant_and_denies(writable, tmp_path, monkeypatch):
+    settings = CcSpec().launch_settings(writable=writable)
+    assert settings == cc_settings(writable=writable)
+    assert settings is not None
+    deny = settings["permissions"]["deny"]
+    assert {"Bash(*%*)", 'Bash(*"*)', "Bash(*\\*)", "Bash(gh * -cw*)"} <= set(deny)
+    read_only = {"Bash(python -m pytest *--rootdir*)", "Bash(python -m pytest *--resultlog*)",
+                 "Bash(python -m pytest *--cov*)", "Bash(python -m pytest *log_file*)", "Bash(python * -qo*)"}
+    assert read_only.isdisjoint(deny) if writable else read_only <= set(deny)
+    # Without a hook scope the per-ask file carries the settings alone and is removed with the ask.
+    monkeypatch.setattr(cc_instructions.tempfile, "tempdir", str(tmp_path))
+    capture = CcSpec().prepare_instruction_capture(["fake.exe"], tmp_path, {}, frozenset(), (), resumed=False,
+                                                   settings=settings)
+    assert capture is not None and capture.args[0] == "--settings"
+    path = Path(capture.args[1])
+    assert path.parent.parent == tmp_path and json.loads(path.read_text(encoding="ascii")) == settings
+    capture.finish("session")
+    assert not path.parent.exists()
+
+
+def test_cc_brief_names_command_grant_classes() -> None:
+    spec = CcSpec()
+    writable = common.assemble_brief("Implementer", "Fix the adapter.", spec.brief_tools_for(writable=True), writable=True)
+    read_only = common.assemble_brief("Reviewer", "Review the adapter.", spec.brief_tools_for(writable=False))
+    grant = "TOOLS: Search, Git display, read-only gh, pytest (relative paths only), Pyright."
+    assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [grant]
+    assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [grant + " Workspace edits allowed."]
+    assert common.launch_environment(spec, {"RIPGREP_CONFIG_PATH": "rg.conf"}, model_turn=True)["RIPGREP_CONFIG_PATH"] == ""
 
 
 @pytest.mark.parametrize("writable", [False, True])
@@ -173,7 +387,15 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     spec = SPECS[kind]
     prefix = ["fake.exe", *spec.launch_prefix(options=options)]
     prompt = f"TOOLS: {spec.brief_tools_for(writable=True)}\n\nquestion" if kind == "ag" else "question"
-    assert invocations[-1][0] == [*prefix, *spec.argv(None, None, prompt, writable=(kind == "ag"), options=options)]
+
+    def launched(index=-1):
+        argv = invocations[index][0]
+        if kind != "cc":
+            return argv
+        assert argv[len(prefix)] == "--settings"  # #786: the per-ask grant file follows the launch prefix
+        return [*prefix, *argv[len(prefix) + 2:]]
+
+    assert launched() == [*prefix, *spec.argv(None, None, prompt, writable=(kind == "ag"), options=options)]
     assert adapter.can_resume is True and adapter.resumable is True
     assert SPECS[kind].can_resume is True
     assert adapter.resume_session(session) == "missing"
@@ -182,12 +404,12 @@ def test_terminal_candidate_and_explicit_binding(kind, sample, source, monkeypat
     resumed = list(adapter.deliver(session, record, []))[-1][1]
     assert resumed.pop("provider_telemetry") == telemetry
     assert resumed == expected
-    assert invocations[-1][0] == [*prefix, *spec.argv(
+    assert launched() == [*prefix, *spec.argv(
         None, None, prompt, writable=(kind == "ag"), vendor_session_id="opaque.A_1:-", options=options)]
     assert invocations[-1][1]["stdin"] == (None if kind == "ag" else b"question")
     # Vendor bindings do not leak to a different local session.
     list(adapter.deliver(adapter.create_session(), record, []))
-    assert invocations[-1][0] == invocations[0][0]
+    assert launched() == launched(0)
     if kind == "cc":
         for _, options in invocations:
             child_env = options["env"]

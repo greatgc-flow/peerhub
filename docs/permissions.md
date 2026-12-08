@@ -11,7 +11,7 @@ records later measurements.
 
 | Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
 |---|---|---|---|---|
-| `cc` | headless `-p` with the applicable Claude Code rules | `--permission-mode acceptEdits` | `--allowedTools WebSearch WebFetch` | Claude Code permission rules |
+| `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
 | `cx` | `-s read-only` (resume uses `-c sandbox_mode="read-only"`), with shell network access disabled | `-s workspace-write` (resume uses `-c sandbox_mode="workspace-write"`) with `sandbox_workspace_write.network_access=false` by default | `-c web_search="live"` on fresh and resumed turns | the Codex sandbox and provider-side search |
 | `ag` | `--mode plan` with the per-ask search and Git display grant below | `--mode accept-edits` with search, Git display and Python checks | `--settings` allows `read_url(*)` and `search_web(*)` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
@@ -46,6 +46,28 @@ agy 1.5.25.
 
 ## cc (Claude Code)
 
+Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
+The grant covers `python -m pytest`, `python -m pyright`, `rg`, `grep`, `findstr`,
+`git status|diff|log|show|ls-files|grep`, `gh issue view|list`,
+`gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
+GitHub CLI use for peers. These rules apply to cc.
+
+Claude Code checks each segment of a chain or pipeline separately. Use one plain
+command per call. PeerHub clears `RIPGREP_CONFIG_PATH` and denies `rg --pre`,
+`--pre-glob`, `-z`/`--search-zip` and `--hostname-bin`. Git denials cover
+config overrides, `--output`, `--ext-diff`, `--textconv` and
+`git grep -O`/`--open-files-in-pager`. Other `gh` forms fall outside the
+allow rules and require approval in headless mode. Explicit denials also cover
+common write commands, `gh api`, alias and extension management, and browser flags.
+Keep inherited permissions narrow because they can independently allow commands.
+
+Read-only cc asks may execute repository tests. The owner recorded an exception on
+2026-12-08 for writable ag and cc asks to edit and run pytest without an OS sandbox.
+Use only repository-relative paths for pytest. Claude Bash globs catch common
+literal spellings of absolute and parent paths, with possible false positives such
+as slash-prefixed options and search terms. They cannot validate parsed paths,
+shell expansion, symlink targets or paths opened by the tests.
+
 An unreadable settings layer yields UNKNOWN. A risky rule found in a readable layer still yields WARN and includes its fix.
 
 - **Where:** `settings.json` in the Claude configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), plus
@@ -54,8 +76,8 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 - **Baseline:** allow exact display commands, such as `Bash(git status)`, `Bash(git diff)` and `Bash(git log --oneline)`.
   A prefix rule such as `Bash(git diff:*)` also allows arguments that write (`git diff --output=FILE`), so treat
   argument-bearing prefixes as a separate trust decision.
-  A test run is trusted code execution, not a read: `Bash(python -m pytest:*)` lets tests write caches, reports
-  (`--junitxml`) or anything the tests do, so allow it only in workspaces whose tests you trust. Do not allow broad
+  A pytest run executes trusted code with access to caches, reports and files.
+  Use the grant in workspaces whose tests you trust. Do not allow broad
   prefixes that write or publish, such as `Bash(gh pr *)`, `Bash(git push:*)` or `Bash(rm:*)`. A peer under your
   workspace uses these rules without asking you.
 - **Check:** `claude --version`, then read the effective rules in each file above.
