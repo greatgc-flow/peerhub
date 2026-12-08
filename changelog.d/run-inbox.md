@@ -1,1 +1,1 @@
-- Add `peerhub run submit|inbox|await|ack` with a fenced run store and a durable completion cursor. Detached runs stay disabled unless `PEERHUB_RUN_WORKER=1`; no provider launcher is wired yet (E1 stage 2).
+- Add `peerhub run submit|inbox|await|ack` with JSON output, a fenced run store and a durable completion cursor. Detached runs stay disabled unless `PEERHUB_RUN_WORKER=1`. Provider launch wiring is pending.

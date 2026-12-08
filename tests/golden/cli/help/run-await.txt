@@ -1,0 +1,7 @@
+usage: peerhub run await [-h] [--after AFTER] [--timeout TIMEOUT] [--json]
+
+options:
+  -h, --help         show this help message and exit
+  --after AFTER      Cursor from a previous inbox row (default 0)
+  --timeout TIMEOUT  Seconds to wait (default 0)
+  --json             Machine-readable JSON output

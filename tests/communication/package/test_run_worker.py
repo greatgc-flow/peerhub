@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from peerhub.cli import run_cmd
+from peerhub.extensions import caller
 from peerhub.extensions.run_worker import Claim, Completion, RunScope, RunStore, Wake, await_inbox, run_pending
 from tools import qualify_run_worker as qualification
 
@@ -280,7 +281,7 @@ def test_cli_refuses_without_session_or_owner_token(
 ) -> None:
     monkeypatch.setenv("PEERHUB_RUN_WORKER", "1")
     (tmp_path / "workspace.generation").write_text("gen", encoding="utf-8")
-    monkeypatch.setattr(run_cmd, "detect_caller", lambda: {"session": None, "owner": None, "label": "shared-folder"})
+    monkeypatch.setattr(caller, "detect_caller", lambda: {"session": None, "owner": None, "label": "shared-folder"})
     assert run_cmd.run_run(_run_args(tmp_path)) == 2
     assert "run_caller_unidentified" in capsys.readouterr().err
     assert not (tmp_path / "runs.db").exists()
@@ -290,7 +291,7 @@ def test_cli_refuses_without_workspace_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("PEERHUB_RUN_WORKER", "1")
-    monkeypatch.setattr(run_cmd, "detect_caller", lambda: {"session": "s1"})
+    monkeypatch.setattr(caller, "detect_caller", lambda: {"session": "s1"})
     assert run_cmd.run_run(_run_args(tmp_path)) == 2
     assert "run_generation_missing" in capsys.readouterr().err
 
@@ -300,6 +301,6 @@ def test_cli_ack_past_highest_sequence_is_rejected(
 ) -> None:
     monkeypatch.setenv("PEERHUB_RUN_WORKER", "1")
     (tmp_path / "workspace.generation").write_text("gen", encoding="utf-8")
-    monkeypatch.setattr(run_cmd, "detect_caller", lambda: {"session": "s1"})
+    monkeypatch.setattr(caller, "detect_caller", lambda: {"session": "s1"})
     assert run_cmd.run_run(_run_args(tmp_path, "ack", cursor=1000)) == 2
     assert "run_ack_rejected" in capsys.readouterr().err

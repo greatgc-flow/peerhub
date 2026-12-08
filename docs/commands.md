@@ -78,6 +78,20 @@ peerhub ask <peer> --query-file NOW.md --query-file task.md --writable --stream 
 
 CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota when evidence is missing or older than 15 minutes. It waits at most one second for the refresh.
 
+## Detached runs
+
+These commands require `PEERHUB_RUN_WORKER=1`, a caller identity and a workspace generation beside the selected store.
+
+| Command | Purpose |
+|---|---|
+| `run` | Submit detached work and read the caller's completion inbox. |
+| `run submit` | Save `STREAM` and the immutable ask parameters from `--ask-json OBJECT`. Reuse `--request-key KEY` to retry the same submission. |
+| `run inbox` | List unread completions and holds. Use `--ack` to acknowledge every row shown. |
+| `run await` | Read completions past `--after CURSOR` and wait up to `--timeout SECONDS` if none are ready. |
+| `run ack` | Advance the durable inbox cursor to `CURSOR`. |
+
+Use `--json` for a `run_id` or `cursor` object from submit or ack, or an array of completion rows from inbox or await.
+
 ## Diagnostics and observation
 
 `peerhub diag` reads the store and committed evidence once. See [session setup](collaboration.md#before-the-first-ask) for when to read the plan. When asks finished in the last 24 hours, the plan's text ends with `usable 24h (failed/asks, in/ok): ...`. It shows usable rate, failed over finished asks and input tokens per usable reply by profile in at most 200 bytes, cut at a profile boundary with `+N`. For a read-only human view, use `peerhub monitor --snapshot`. For a live TTY watch with probes, use [monitor](monitor.md).

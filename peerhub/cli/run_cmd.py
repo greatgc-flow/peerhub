@@ -5,12 +5,11 @@ import argparse
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from peerhub.cli.support import error_line
-from peerhub.extensions import run_worker
-from peerhub.extensions.caller import detect_caller
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
@@ -29,17 +28,23 @@ def register_run_parser(subparsers: Subparsers) -> None:
     wait.add_argument("--after", type=int, default=0, help="Cursor from a previous inbox row (default %(default)s)")
     wait.add_argument("--timeout", type=float, default=0, help="Seconds to wait (default %(default)s)")
     ack = actions.add_parser("ack", help="Advance the durable inbox cursor")
-    ack.add_argument("cursor", type=int)
+    ack.add_argument("cursor", type=int, help="Cursor from the last inbox row read")
 
 
 def run_run(args: argparse.Namespace) -> int:
+    try:
+        from peerhub.extensions import caller, run_worker
+    except ImportError:
+        error_line("run_unavailable", "the run worker extension is unavailable")
+        return 5
+
     if not run_worker.enabled():
         error_line("run_disabled", f"detached runs are off; set {run_worker.ENABLE_ENV}=1 after row 101 approval")
         return 2
     base = Path(args.db).parent
-    detail = detect_caller()
-    caller = str(detail.get("session") or detail.get("owner") or "")
-    if not caller:
+    detail = caller.detect_caller()
+    caller_id = str(detail.get("session") or detail.get("owner") or "")
+    if not caller_id:
         error_line("run_caller_unidentified", "no session or owner token; a label is not an identity")
         return 2
     try:
@@ -49,8 +54,9 @@ def run_run(args: argparse.Namespace) -> int:
     if not generation:
         error_line("run_generation_missing", "workspace.generation is missing or empty beside the database")
         return 2
-    scope = run_worker.RunScope(caller, generation)
+    scope = run_worker.RunScope(caller_id, generation)
     wake = run_worker.Wake(base / "runs.wake")
+    json_output = getattr(args, "json", False)
     with closing(sqlite3.connect(base / "runs.db", timeout=30)) as conn:
         store = run_worker.RunStore(conn)
         match args.run_action:
@@ -58,18 +64,20 @@ def run_run(args: argparse.Namespace) -> int:
                 try:
                     if not isinstance(json.loads(args.ask_json), dict):
                         raise ValueError("ask must be a JSON object")
-                    print(store.submit(scope, args.request_key, args.stream, args.ask_json))
+                    run_id = store.submit(scope, args.request_key, args.stream, args.ask_json)
                 except ValueError as error:
                     error_line("run_submit_rejected", str(error))
                     return 2
+                print(json.dumps({"run_id": run_id}) if json_output else run_id)
                 wake.signal()
                 return 0
             case "ack":
                 try:
-                    print(store.ack(scope, args.cursor))
+                    cursor = store.ack(scope, args.cursor)
                 except ValueError as error:
                     error_line("run_ack_rejected", str(error))
                     return 2
+                print(json.dumps({"cursor": cursor}) if json_output else cursor)
                 return 0
             case "await":
                 rows = run_worker.await_inbox(store, scope, wake, args.after, args.timeout)
@@ -77,6 +85,9 @@ def run_run(args: argparse.Namespace) -> int:
                 rows = store.inbox(scope)
                 if args.ack and rows:
                     store.ack(scope, rows[-1].cursor)
-    for row in rows:
-        print(f"{row.cursor}\t{row.run_id}\t{row.stream}\t{row.outcome}\t{row.next_action}")
+    if json_output:
+        print(json.dumps([asdict(row) for row in rows]))
+    else:
+        for row in rows:
+            print(f"{row.cursor}\t{row.run_id}\t{row.stream}\t{row.outcome}\t{row.next_action}")
     return 0
