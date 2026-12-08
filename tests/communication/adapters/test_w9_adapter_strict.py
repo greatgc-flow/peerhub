@@ -39,7 +39,7 @@ def test_stdin_provider_delivers_full_25k_history_within_budget(mk, kind):
 
 
 def test_ag_25k_history_within_its_argv_limit_is_delivered_whole(mk):
-    hist = "".join(f"line{i:05d}-" + "h" * 20 + "\n" for i in range(900))
+    hist = "".join(f"line{i:05d}-" + "h" * 20 + "\n" for i in range(840))  # under the 28,000-byte Windows argv limit
     drain(mk("ag").deliver("s", rec("now"), [SimpleNamespace(record_id="r0", body=hist, author_peer_id="a")]))
     assert hist in calls(mk.log)[0]["prompt"]
 

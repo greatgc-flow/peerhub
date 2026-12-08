@@ -1,6 +1,6 @@
 Guidance Code: ask_prompt_too_large
 Meaning:       The prompt exceeds the provider inline byte limit; no provider process started.
-Why:           Every provider has a 1,000,000-byte inline maximum and receives the prompt on stdin. Only ag on the argv transport (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) has a lower limit: 30,000 bytes on Windows, 120,000 bytes on POSIX. The byte count includes injected catch-up history.
+Why:           Every provider has a 1,000,000-byte inline maximum and receives the prompt on stdin. Only ag on the argv transport (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) has a lower limit: 28,000 bytes on Windows, 120,000 bytes on POSIX. The byte count includes injected catch-up history.
 Exit Code:     1
 Avoid:         Do not retry an unchanged over-limit prompt or reuse its request-id for a changed prompt.
 Recovery Steps:
