@@ -386,20 +386,23 @@ def earlier_pending_record(conn: sqlite3.Connection, stream_id: str, peer_id: st
     """A record the bridge would deliver to the peer before a new prompt, or None.
 
     That is an unacknowledged delivery, or a record from another author after the peer's offset that is not a
-    control and has no acknowledged delivery. Conservative: an unknown record kind counts. ``own_key`` (the caller's
-    own request key) never counts, so a stored prompt can continue."""
-    row = conn.execute("SELECT d.acked, r.idempotency_key, d.record_id FROM bridge_deliveries d JOIN records r "
+    control and has no acknowledged delivery. Conservative: an unknown record kind counts. When the caller's own
+    request (``own_key``) is already stored, only records positioned before it count, so that prompt can continue."""
+    own = None if own_key is None else conn.execute(
+        "SELECT position FROM records WHERE stream_id=? AND idempotency_key=?", (stream_id, own_key)).fetchone()
+    before = (1 << 63) - 1 if own is None else int(own[0])
+    row = conn.execute("SELECT d.acked, r.position, d.record_id FROM bridge_deliveries d JOIN records r "
                        "ON r.record_id=d.record_id WHERE d.stream_id=? AND d.peer_id=? ORDER BY d.seq DESC LIMIT 1",
                        (stream_id, peer_id)).fetchone()
-    if row is not None and not row[0] and row[1] != own_key:
+    if row is not None and not row[0] and int(row[1]) < before:
         return str(row[2])
     offset = conn.execute("SELECT read_through_position FROM offsets WHERE stream_id=? AND peer_id=?",
                           (stream_id, peer_id)).fetchone()
-    row = conn.execute("SELECT r.record_id FROM records r WHERE r.stream_id=? AND r.position>? AND r.author_peer_id<>? "
-                       "AND r.kind NOT LIKE 'control.%' AND r.idempotency_key IS NOT ? AND NOT EXISTS (SELECT 1 FROM "
+    row = conn.execute("SELECT r.record_id FROM records r WHERE r.stream_id=? AND r.position>? AND r.position<? "
+                       "AND r.author_peer_id<>? AND r.kind NOT LIKE 'control.%' AND NOT EXISTS (SELECT 1 FROM "
                        "bridge_deliveries d WHERE d.record_id=r.record_id AND d.peer_id=? AND d.acked=1) "
                        "ORDER BY r.position LIMIT 1",
-                       (stream_id, offset[0] if offset is not None else 0, peer_id, own_key, peer_id)).fetchone()
+                       (stream_id, offset[0] if offset is not None else 0, before, peer_id, peer_id)).fetchone()
     return None if row is None else str(row[0])
 
 

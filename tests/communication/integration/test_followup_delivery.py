@@ -443,3 +443,49 @@ def test_unsafe_lineage_steps_hold_with_their_reason(env, case, reason):
     latest = Turn(links[0][0], "synthetic", 10**9, True)
     with closing(sqlite3.connect(db)) as conn:
         assert ancestry_reason(conn, STREAM, PEER, "x0", latest, gen) == reason
+
+
+def test_a_binding_change_after_the_verified_frontier_holds(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["first"], anchor)
+    assert deliver(env).status == "delivered"  # creates the verified frontier under the first binding
+    stage(db, scope, ["second"], anchor)  # anchored at the frontier base
+    runtime.set_binding("model-b/profile-2")
+    assert direct_ask(db, PEER, "other binding", stream_id=STREAM, request_id="b", workspace=db.parent,
+                      runtime=runtime)["status"] == "delivered"
+    assert frontier(db, scope) == rows(db, "SELECT prompt_ref FROM followups WHERE seq=1")[0][0]  # did not advance
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason) == ("held", "binding_changed")
+    assert starts(runtime.counter) == 3
+
+
+def test_an_uncertain_running_turn_holds_before_reporting_an_earlier_record(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    runtime.crash = "after_start"
+    with pytest.raises(CrashInjected):
+        ask(db, PEER, "crashes", stream_id=STREAM, request_id="c", workspace=db.parent, runtime=runtime)
+    runtime.crash = None
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason) == ("held", "predecessor_uncertain")
+    assert starts(runtime.counter) == 2
+
+
+def test_adopting_a_batch_prompt_another_ask_still_runs_waits_for_its_settlement(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    with pytest.raises(CrashInjected):
+        deliver(env, ask_fn=crash_before_reserve)
+    expire_claims(db)
+    runtime.hold = threading.Event()
+    runtime.entered.clear()
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(ask, db, PEER, "direct", stream_id=STREAM, request_id="later", workspace=db.parent,
+                              runtime=runtime)
+        assert runtime.entered.wait(GUARD)
+        assert recover_stream(db, scope, STREAM, PEER, owner_alive=dead) == {"deferred": 1}
+        assert states(db) == ["claimed"]
+        runtime.hold.set()
+        assert running.result(GUARD)["status"] == "pending_earlier_record"
+    assert recover_stream(db, scope, STREAM, PEER, owner_alive=dead) == {"repaired": 1}
+    assert states(db) == ["delivered"] and starts(runtime.counter) == 2

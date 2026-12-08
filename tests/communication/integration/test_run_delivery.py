@@ -207,3 +207,22 @@ def test_a_run_prompt_delivered_by_another_ask_is_adopted_not_relaunched(env):
     assert drain(env, alive=dead) == 1  # back to pending, relaunched, and the delivered invocation adopted
     assert store.lookup_run(SCOPE, run_id).state == "completed"
     assert starts(runtime.counter) == 1
+
+
+def test_a_record_after_the_stored_run_prompt_does_not_block_its_continuation(env):
+    db, store, runtime, _ = env
+    run_id = store.submit(SCOPE, "k", "s", ASK)
+
+    def crash_before_reserve(*args: Any, on_invocation: Any, **kwargs: Any) -> dict[str, Any]:
+        def hook(*_hook_args: Any) -> bool:
+            raise CrashInjected("before_reserve")
+        return ask(*args, on_invocation=hook, **kwargs)
+
+    with pytest.raises(CrashInjected):
+        drain(env, BridgeLauncher(db, ask_fn=crash_before_reserve, runtime=runtime, workspace=db.parent))
+    CoreStore(db).append_record(stream_id="s", author_peer_id="user", kind="prompt", body="after", targets=["p"],
+                                idempotency_key="after-1", metadata={"session_selector": "latest"},
+                                created_at=utc_now_iso())
+    assert drain(env, alive=dead) == 1  # released, relaunched: the later record is not earlier than its prompt
+    assert store.lookup_run(SCOPE, run_id).state == "completed"
+    assert starts(runtime.counter) == 1
