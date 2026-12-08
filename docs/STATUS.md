@@ -10,7 +10,7 @@ The [issue resolution note](history/design/issue-resolution-2026-10-18.md) recor
 
 ### M2/M3 library feature freeze
 
-New feature work is frozen in the 26 modules below. They are outside the
+New feature work is frozen in the 27 modules below. They are outside the
 transitive import closure of `ask`, `batch`, `diag`, and `monitor_read_model`,
 including deferred imports. The five reached M2 modules stay active
 (`accounts`, `batch`, `billing`, `billing_secret`, and `chain_storage`).
@@ -31,6 +31,7 @@ and module deletion have no release slot.
 - `backup`
 - `boundary`
 - `eval`
+- `followup_queue`
 - `host`
 - `manifest`
 - `mcp`
