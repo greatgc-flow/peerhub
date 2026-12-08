@@ -48,7 +48,8 @@ def _operand_start(bare_excluded: str, lead: str = "") -> str:
 
 def _operand_tail(bare_excluded: str) -> str:
     bare = rf"(\\*[^{bare_excluded}])*"
-    return rf'({bare}(\\\\)*"{_QUOTED_BODY})*{bare}\\*'
+    # An odd trailing backslash escapes the next space in a POSIX shell and merges two arguments.
+    return rf'({bare}(\\\\)*"{_QUOTED_BODY})*{bare}(\\\\)*'
 
 
 def _relative_path(chars: str, separators: str) -> str:

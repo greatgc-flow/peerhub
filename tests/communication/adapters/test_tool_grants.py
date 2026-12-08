@@ -120,7 +120,7 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
         "rg needle ~/x", "rg needle D:x", "rg -e needle C:/x", "rg --files C:/Users", "rg --files ..", "rg -e a -e b C:/x", "rg --type-list",
         "rg -e needle /etc/passwd", "rg needle x,/etc/passwd", "rg -g a,/etc/passwd needle .",
         "rg -F ../*", "rg x ../*", "rg -F /*", "rg x *", r"rg -e x ..\*",
-        "rg -F ../file{1..2}", "rg x a{b,../c}", "rg x -g ../{a,b}", "rg x ~", "rg x a~b",
+        "rg -F ../file{1..2}", "rg x a{b,../c}", "rg x -g ../{a,b}", "rg x ~", "rg x a~b", r"rg -F x\ -g ../outside.txt", r"rg x\ ../y", r"rg -e x\ ../y",
         "rg x?", 'rg "x"[ab]', "rg --files -g *.py", "rg x --glob=[ab].md",
         r"grep -r needle ..\x", "grep -r needle ../x", "grep needle /etc/passwd", "grep -r .* peerhub",
         "grep -f /etc/passwd x", "grep -R needle .", "grep -e x C:/x",
