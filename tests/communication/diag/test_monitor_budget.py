@@ -1,6 +1,8 @@
 """#374 H2: one budget function owns the size of the compact monitor frame (width, height, 24 lines, 8,192 bytes)."""
 from __future__ import annotations
 
+import hashlib
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -178,3 +180,97 @@ def test_ascii_frame_is_at_most_2400_bytes(frame):  # noqa: F811
     screen = render_grouped_frame(frame, view="plain", unicode=False, width=100)
     assert screen.isascii() and len(screen.splitlines()) <= 24
     assert len(screen.encode("utf-8")) <= 2400
+
+
+# Design 08 D1: the document model (`build_document`) owns the block order, the caps and the height order.
+FAMILY_SPECS = (("cc", "C", -20.0), ("cc", "F", -10.0), ("cx", "X", 0.0), ("ag", "G", 10.0), ("ag", "A", 20.0))
+SHRINK_ORDER = ("retained", "recent", "system", "sessions", "running", "pools")
+DOC_SYSTEM = {"version": "0.0.1.dev0", "ram_free_gb": 6.6, "ram_total_gb": 32, "cpu_busy_pct": 33,
+              "disk_free_gb": 260, "disk_total_gb": 1900, "gpu_status": "ok",
+              "gpus": [{"index": 0, "name": "Mock GPU", "utilization_pct": 72, "vram_used_mib": 8192,
+                        "vram_total_mib": 12288}]}
+
+
+def family_pools(*sizes: int) -> list[dict[str, Any]]:
+    """One family per size, in PACE order: a weekly parent and `size - 1` shorter child windows."""
+    return [pool(peer, f"{family}-{window}", .5, pace=pace if window == "7D" else None)
+            for (peer, family, pace), size in zip(FAMILY_SPECS, sizes) for window in ("7D", "5H", "2H", "1D")[:size]]
+
+
+def actor(label: str, liveness: str = "idle", *, role: str = "peer", key: str | None = None,
+          state: str | None = None) -> dict[str, Any]:
+    unregistered = role == "lead" and liveness == "unknown"
+    return {"role": role, "id": key or hashlib.sha256(label.encode()).hexdigest()[:16], "label": label,
+            "state": state or ("unregistered" if unregistered else "LOST" if liveness == "lost" else "ACTIVE"),
+            "used_tokens": 1000, "limit_tokens": 200_000, "binding": {"model": "mock"},
+            "reason": "no_registered_session" if unregistered else None,
+            "activity": {"last_seen": NOW - 30}, "liveness": liveness,
+            "liveness_basis": "none" if liveness in {"retained", "unknown"} else "last_seen"}
+
+
+def doc_payload(*, pools: tuple[int, ...] = (2, 2), running: int = 0, ended: int = 0,
+                actors: list[dict[str, Any]] | None = None, system: bool = True) -> dict[str, Any]:
+    from tests.communication.diag.test_monitor_plain_golden import _payload
+    asks = ([ask(name=f"run-{i}", elapsed=60.0 + i) for i in range(running)]
+            + [ask("ok", name=f"done-{i}", age=60.0 + i, exact=True, reply_line="done") for i in range(ended)])
+    for index, row in enumerate(asks):
+        row["_ask_id"] = f"{index:012x}"
+    payload = _payload(asks, family_pools(*pools))
+    payload["selected_groups"] = [*payload["selected_groups"], "context", "system"]
+    if actors is not None:
+        payload["groups"]["context"] = {"status": "OK", "data": {
+            "actors": actors, "lead_coverage": {"state": "read", "unreadable": 0, "not_read": 0}}}
+    if system:
+        payload["groups"]["system"] = {"status": "OK", "data": DOC_SYSTEM}
+    return payload
+
+
+def document(payload: dict[str, Any], *, layout: str = "compact", width: int = 120, **kw: Any) -> list[Any]:
+    from peerhub.cli.monitor_compact import FrameFacts
+    from peerhub.cli.monitor_document import build_document
+    return build_document(payload, FrameFacts.read(payload), layout=layout, width=width, **kw)
+
+
+def with_id(rows: list[Any], prefix: str) -> list[Any]:
+    return [row for row in rows if row.id.startswith(prefix) and "#" not in row.id]
+
+
+def body_groups(rows: list[Any]) -> list[str]:
+    return list(dict.fromkeys(row.group for row in rows if row.group != "header"))
+
+
+def test_blocks_claim_height_in_owner_order():
+    rows = document(doc_payload(running=2, ended=2, actors=[actor("one", "active"), actor("two")]), height=30)
+    assert body_groups(rows) == ["pools", "running", "sessions", "system", "recent"]
+
+
+def test_recent_and_retained_shrink_first():
+    payload = doc_payload(pools=(2, 2, 2), running=5, ended=5,
+                          actors=[actor(f"s{i}", "active" if i < 2 else "idle") for i in range(6)])
+
+    def counts(rows: list[Any]) -> Counter[str]:
+        return Counter(row.group for row in rows if row.kind == "row")
+
+    full = counts(document(payload))
+    first_loss: list[str] = []
+    for height in range(30, 7, -1):
+        rows = document(payload, height=height)
+        if height >= 24:
+            assert len(rows) <= height - FRAME_TRAILING_ROWS - 1
+        lost = counts(rows)
+        first_loss.extend(group for group in SHRINK_ORDER if lost[group] < full[group] and group not in first_loss)
+    assert first_loss == sorted(first_loss, key=SHRINK_ORDER.index)
+    assert first_loss[:2] == ["recent", "system"]
+    assert "pools" in first_loss
+
+
+def test_pools_survive_150_recent_asks():
+    rows = document(doc_payload(pools=(2, 2, 2), ended=150, actors=[]), height=30)
+    assert len(with_id(rows, "pool:")) == 6
+    assert not with_id(rows, "fold:pools")
+
+
+def test_hidden_families_fold_into_one_line():
+    rows = document(doc_payload(pools=(2, 2, 2, 4, 4)), height=40)
+    assert len(with_id(rows, "pool:")) == 6
+    assert [row.text for row in with_id(rows, "fold:pools")] == ["+8 pools (2 families)"]

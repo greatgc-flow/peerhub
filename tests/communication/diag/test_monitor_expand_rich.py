@@ -714,3 +714,25 @@ def test_rendering_does_not_change_the_payload(build):
         render_grouped_frame(payload, view="rich", expand=True, **kw)
     assert payload == before
     assert json.dumps(payload, sort_keys=True, default=str) == json.dumps(before, sort_keys=True, default=str)
+
+
+@pytest.mark.parametrize("source", ["pipe", "document"])
+def test_static_expand_is_complete_and_unwindowed(monkeypatch, source):
+    """Design 08 test 47: static --expand lists every loaded pool and actor, unwindowed and without controls."""
+    from tests.communication.diag import test_monitor_frame_golden as golden
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload, document, family_pools
+    actors = [actor("live-a", "active"), actor("live-b"), actor("live-c"),
+              *(actor(f"old-{i:03d}", "lost" if i < 3 else "retained") for i in range(108))]
+    payload = doc_payload(pools=(2, 2, 2, 4, 4), actors=actors)
+    if source == "document":
+        screens = [[row.text for row in document(payload, layout="expand", height=height)] for height in (None, 20)]
+    else:
+        monkeypatch.setattr(golden, "detail_payload", lambda: deepcopy(payload))
+        screens = [golden.snapshot(monkeypatch, "pipe", "expand", height=height).splitlines() for height in (20, 60)]
+    assert screens[0] == screens[1]
+    text = "\n".join(screens[0])
+    assert all(re.search(rf"\b{re.escape(row['pool_ref'].rpartition(':')[2])}\b", text)
+               for row in family_pools(2, 2, 2, 4, 4))
+    assert all(item["label"] in text for item in actors)
+    assert "\x1b" not in text and not any(line.startswith(">") for line in screens[0])
+    assert not re.search(r"rows \d+.\d+/\d+", text)

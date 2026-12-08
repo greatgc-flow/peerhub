@@ -135,7 +135,7 @@ def test_system_fits_after_alerts_and_pools(samples, adaptive):
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["selected_groups"].append("system")
     screen = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(screen)[:3] == ["POOLS", "SYSTEM", "RUNNING"]
+    assert heads(screen)[:3] == ["POOLS", "RUNNING", "SYSTEM"]
 
 
 def test_json_all_includes_system(samples, monitor_cli):
@@ -243,9 +243,9 @@ def test_sections_cut_by_priority(samples, token_rows, adaptive):
     payload["groups"]["system"] = monitor_system.system_group("fixture.db")
     payload["_usable_rows"] = token_rows
     full = render_grouped_frame(payload, width=100, expand=True)
-    assert heads(full)[:6] == ["POOLS", "SYSTEM", "RUNNING", "RECENT", "LEADS", "TOKENS"]
+    assert heads(full)[:6] == ["POOLS", "RUNNING", "SYSTEM", "RECENT", "LEADS", "TOKENS"]
     short = render_grouped_frame(payload, width=100, height=24, adaptive=adaptive)
-    assert heads(short)[:3] == ["POOLS", "SYSTEM", "RUNNING"]
+    assert heads(short)[:3] == ["POOLS", "RUNNING", "SYSTEM"]
     assert "TOKENS" not in heads(short)
     assert "PeerHub 0.31.0" in short.splitlines()[0]
     heights = {section: min(height for height in range(1, 60) if section in heads(

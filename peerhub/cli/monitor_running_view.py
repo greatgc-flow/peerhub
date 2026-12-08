@@ -130,6 +130,11 @@ def _ask_lines(row: dict[str, Any], fields_width: int, text_width: int, unicode:
     return lines + wrapped
 
 
+def running_order(running: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every running ask, overdue first, then by ask ID: the order of the uncapped RUNNING rows."""
+    return sorted(running, key=lambda row: (row.get("state") != "overdue", str(row.get("_ask_id") or "")))
+
+
 def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str | None = None, *,
                     rich: bool = False, paint: bool = False, links: bool = False,
                     adaptive: bool = False) -> tuple[list[str], int]:
@@ -138,8 +143,7 @@ def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str |
 
     running = ask_split(data)[0]
     head, total = running_head(data, running, unicode, keep)
-    shown = (sorted(running, key=lambda row: (row.get("state") != "overdue", str(row.get("_ask_id") or "")))
-             if adaptive else running[:RUNNING_CAP])
+    shown = running_order(running) if adaptive else running[:RUNNING_CAP]
     flags = [_flag(row) for row in shown]
     flagged = any(flags)
     first = 1 if flagged else 0
