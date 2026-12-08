@@ -73,6 +73,7 @@ ALLOWED: dict[str, set[str]] = {
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
     "batch": {"chain_storage", "process_tree", "runtime_contract"},
+    "followup_import": {"followup_queue"},
     "followup_queue": set(),
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
@@ -171,6 +172,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
     families = (
         {"a2a", "a2a_http", "a2a_journal"},
         {"batch", "chain_storage"},
+        {"followup_import", "followup_queue"},
         {"skills", "skill_models", "skill_projection", "skill_source"},
         {"orchestration", "orchestration_deadline", "orchestration_journal", "orchestration_model"},
     )
