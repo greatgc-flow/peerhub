@@ -22,6 +22,16 @@ def ok(r):
     return json.loads(r.stdout)
 
 
+def test_run_help_and_unavailable_worker_with_extensions_disabled(monkeypatch):
+    monkeypatch.setenv("PEERHUB_RUN_WORKER", "1")
+    argv = [sys.executable, "-m", "tests.communication.harness.core_only", "--db", "unused.db", "run"]
+    help_result = subprocess.run([*argv, "ack", "--help"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert help_result.returncode == 0 and "Cursor from the last inbox row read" in help_result.stdout
+    result = subprocess.run([*argv, "inbox"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 5 and "[run_unavailable]" in result.stderr
+    assert "Traceback" not in result.stderr and "LOADED_EXTENSIONS:[]" in result.stderr
+
+
 @pytest.mark.catalog_id("E2E-009")
 def test_e2e_009_core_remains_useful_with_all_extensions_disabled(tmp_path):
     db = tmp_path / "core.db"
