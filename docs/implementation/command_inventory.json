@@ -2121,6 +2121,16 @@
       "options": [
         {
           "default": false,
+          "dest": "show_all",
+          "flags": [
+            "--all"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": false,
           "dest": "brief",
           "flags": [
             "--brief"
@@ -2180,14 +2190,14 @@
           "takes_value": false
         },
         {
-          "default": false,
+          "default": null,
           "dest": "monitor",
           "flags": [
             "--monitor"
           ],
           "positional": false,
           "required": false,
-          "takes_value": false
+          "takes_value": true
         },
         {
           "default": null,
@@ -2228,6 +2238,16 @@
           "positional": false,
           "required": false,
           "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "tier",
+          "flags": [
+            "--tier"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
         },
         {
           "default": null,

@@ -147,11 +147,12 @@ def test_plan_monitor_and_snapshot_share_frozen_evidence(monkeypatch: pytest.Mon
 
     assert app.main(["diag", "--plan", "--json"]) == 0
     default = json.loads(capsys.readouterr().out)
-    assert "monitor" not in default and reads == []
+    # Design 08 D4: one read of the decision groups gives HOST and the alerts; the snapshot stays out of the plan.
+    assert "monitor" not in default and len(reads) == 1 and default["host"]["gpus"][0]["vram_total_gib"] == 12
     for option in ("--pick", "--brief"):
         assert app.main(["diag", "--plan", option]) == 0
         capsys.readouterr()
-    assert reads == []
+    assert len(reads) == 1
 
     assert app.main(["monitor", "--snapshot", "--json"]) == 0
     snap = json.loads(capsys.readouterr().out)

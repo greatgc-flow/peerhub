@@ -1,0 +1,267 @@
+"""Design 08 D4: the AI diag view fits its byte budgets and keeps one decision per line kind."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from peerhub._version import __version__
+from peerhub.cli import diag_cmd
+from peerhub.cli.app import main
+from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
+from peerhub.core.load_limits import ResourceSample, load_snapshot
+from peerhub.extensions.diag import DiagnosticReport, Section
+from peerhub.extensions.dispatch_policy import PACT_PATH_ENV, StartDecision
+from tests.communication.diag.test_diag_plan_339 import DAY, HOUR, NOW, _item
+
+pytestmark = [pytest.mark.unit]
+
+GIB = 1024 ** 3
+WEEK = 7 * DAY
+# Baseline on b433262f, measured on this fixture before the change: --plan text 976 bytes, --plan --json 15,157,
+# --plan --json --monitor 16,035 (stub monitor snapshot), bare --json 27,017.
+TEXT_BYTES, JSON_BYTES, SUMMARY_BYTES, BARE_BYTES = 2400, 6000, 2000, 4000
+# 12 pools in 5 families (X, C, F, G, 3P); X-1D and G-1D are n/a.
+POOLS = [("cx", "X-7D", .624, WEEK, 3 * DAY), ("cx", "X-5H", .81, 5 * HOUR, 2 * HOUR),
+         ("cc", "C-7D", .215, WEEK, 5 * DAY), ("cc", "C-5H", .9, 5 * HOUR, HOUR),
+         ("cc", "F-7D", .5, WEEK, 4 * DAY), ("cc", "F-5H", .7, 5 * HOUR, HOUR),
+         ("ag", "G-7D", .7, WEEK, 2 * DAY), ("ag", "G-5H", .6, 5 * HOUR, HOUR),
+         ("ag", "3P-7D", 0.0, WEEK, 5 * DAY), ("ag", "3P-5H", .5, 5 * HOUR, HOUR)]
+NA_POOLS = [("cx", "X-1D"), ("ag", "G-1D")]
+PROFILES = {"cx.default": ["X-5H", "X-7D"], "cx.fast": ["X-5H", "X-7D"], "cx.astra": ["X-5H", "X-7D"],
+            "ag.default": ["G-5H", "G-7D"], "ag.hydrogen": ["G-5H", "G-7D"], "ag.third": ["3P-5H", "3P-7D"],
+            "cc.standard": ["C-5H", "C-7D"], "cc.fable": ["F-5H", "F-7D", "C-7D"]}
+TOP_TIER = {"cx.astra", "ag.hydrogen", "cc.fable"}  # the packaged top_tier profiles
+ALERTS = [{"code": "a1", "kind": "failed", "subject": "cx.default review", "age_s": 60.0, "severity": "high",
+           "id": "a1:ask-1", "ask": "ask-1"},
+          {"code": "a3", "kind": "pool_out", "subject": "3P-7D", "age_s": None, "severity": "high", "id": "a3:3P-7D"},
+          {"code": "a5", "kind": "token_expiring", "subject": "cx", "age_s": None, "severity": "low", "id": "a5:cx"}]
+GPUS = [{"index": 0, "name": "gpu", "utilization_pct": 72, "vram_used_mib": 8192, "vram_total_mib": 12288},
+        {"index": 1, "name": "gpu", "utilization_pct": 5, "vram_used_mib": 512, "vram_total_mib": 8192}]
+DESIGN_KEYS = {"schema_version", "read_at", "host", "running", "peers", "start_admission", "alerts", "pools",
+               "profiles", "pick", "usable", "omitted"}
+SUMMARY_KEYS = {"v", "at", "run", "peers", "leads", "start_deferred", "alerts", "pool_cols", "pools",
+                "pools_omitted", "pick", "usable", "more"}
+
+
+def _observations() -> list[dict[str, object]]:
+    items = [_item(peer, pool, left, span=span, elapsed=elapsed) for peer, pool, left, span, elapsed in POOLS]
+    items += [_item(peer, pool, None, span=DAY, elapsed=HOUR, state="ABSENT", reason="not reported by provider")
+              for peer, pool in NA_POOLS]
+    return items
+
+
+def _quota_report(*_a: object, **_k: object) -> DiagnosticReport:
+    return DiagnosticReport("OK", NOW, {}, {
+        "observations": Section("observations", "OK", {"items": _observations()}),
+        "resource_pools": Section("resource_pools", "OK", {"pools": []})})
+
+
+class _Diag:
+    def __init__(self, *_a: object, **_k: object) -> None:
+        pass
+
+    def render(self, *_a: object, **_k: object) -> DiagnosticReport:
+        streams = [{"stream_id": f"stream-{i:02d}", "title": f"work item {i}", "state": "open" if i % 4 else "closed",
+                    "revision": i, "head_position": i * 3, "record_count": i * 3, "members": ["cx", "lead"],
+                    "offsets": {"cx": i, "lead": i}} for i in range(40)]
+        peers = [{"peer_id": peer, "display_name": peer, "adapter_ref": peer, "created_at": "2026-11-01T00:00:00Z"}
+                 for peer in ("cx", "ag", "cc")]
+        return DiagnosticReport("OK", NOW, {"records_total": 120, "observations_total": 12}, {
+            "peers": Section("peers", "OK", {"peers": peers}),
+            "streams": Section("streams", "OK", {"streams": streams}),
+            "resource_pools": Section("resource_pools", "OK", {"pools": []}),
+            "observations": Section("observations", "OK", {"items": _observations()})})
+
+
+def _profiles(catalog: list[dict[str, object]] | None = None):
+    by_pool: dict[str, list[str]] = {}
+    for name, pools in PROFILES.items():
+        for pool in pools:
+            by_pool.setdefault(pool, []).append(name)
+        if catalog is not None:
+            catalog.append({"profile": name, "fields": {}, "card": None, "mapped_pools": pools, "mapping": "verified",
+                            "tier": "top" if name in TOP_TIER else "standard"})
+    return dict(PROFILES), {pool: sorted(names) for pool, names in by_pool.items()}
+
+
+class _Pact:
+    @classmethod
+    def configured(cls) -> _Pact:
+        return cls()
+
+    def preview(self, peers):
+        return {peer: StartDecision(False, "at cap 3/3") if peer == "cc" else StartDecision(True, "within pact")
+                for peer in peers}
+
+
+@pytest.fixture
+def diag_plan_fixture(tmp_path, monkeypatch):
+    """3 peers, 12 pools in 5 families (2 n/a), 8 profiles, 3 alerts, 2 GPUs, 4 running asks, 40 streams."""
+    db = tmp_path / "store.db"
+    db.write_bytes(b"")
+    monkeypatch.delenv(PACT_PATH_ENV, raising=False)
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **k: False)
+    monkeypatch.setattr("peerhub.extensions.diag_quota.read_quota_snapshot", _quota_report)
+    monkeypatch.setattr("peerhub.extensions.diag.ReadonlyDiag", _Diag)
+    monkeypatch.setattr("peerhub.extensions.diag_running.sample_load", lambda *a, **k: load_snapshot(
+        {"cx": 1, "cc": 3}, ResourceSample(16 * GIB, 33.0, 12), {"X-5H": 1, "X-7D": 1, "C-5H": 3, "C-7D": 3}))
+    monkeypatch.setattr("peerhub.extensions.adapters.profiles.dispatch_exclusions", lambda *a, **k: {})
+    monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", _profiles)
+    monkeypatch.setattr(diag_cmd, "_instruction_section", lambda args: ({"instruction_files": {"status": "OK"}}, ""))
+    system = {"version": __version__, "ram_free_gb": 16.0, "ram_total_gb": 32.0, "cpu_busy_pct": 33.0,
+              "gpu_status": "ok", "gpu_observed_at": NOW, "gpu_reason": None, "gpus": [dict(gpu) for gpu in GPUS]}
+    monkeypatch.setattr("peerhub.extensions.monitor_read_model.render_monitor_frame", lambda *a, **k: {
+        "schema_version": "2.0", "status": "OK", "read_at": NOW, "errors": {}, "alerts": list(ALERTS),
+        "groups": {"system": {"status": "OK", "data": system}}})
+    return db
+
+
+def _run(db: Path, capsys, *argv: str) -> str:
+    assert main(["--db", str(db), "diag", *argv]) == 0
+    return capsys.readouterr().out
+
+
+def _kinds(text: str) -> list[str]:
+    return [line.split()[0] for line in text.splitlines() if line and not line.startswith((" ", "("))]
+
+
+def test_plan_text_within_2400_bytes_with_required_lines(diag_plan_fixture, capsys):
+    out = _run(diag_plan_fixture, capsys, "--plan")
+    assert len(out.encode()) <= TEXT_BYTES, len(out.encode())
+    lines = out.splitlines()
+    kinds = _kinds(out)
+    assert kinds[:2] == ["HOST", "RUN"] and kinds.count("ALERT") == len(ALERTS)
+    order = [kind for kind in dict.fromkeys(kinds) if kind in {"HOST", "RUN", "ALERT", "POOL", "PICK", "USABLE"}]
+    assert order == ["HOST", "RUN", "ALERT", "POOL", "PICK", "USABLE"]
+    assert all("->" in line for line in lines if line.startswith("ALERT"))
+    assert lines[0].startswith(f"HOST  peerhub {__version__}") and "GPU0 72%" in lines[0] and "GPU1 5%" in lines[0]
+    assert "(2 n/a pools omitted; --all lists them)" in lines
+    assert not any("X-1D" in line or "G-1D" in line for line in lines)
+    roots = [line.split()[1] for line in lines if re.match(r"(cx|ag|cc) \S+ ", line)]
+    assert roots[-1] == "3P-7D"  # the out family sorts last (D1 order)
+
+
+# Lead decision 2026-12-08: --plan --json and bare --json keep every existing key and shape, so the design
+# budgets (JSON_BYTES, BARE_BYTES) wait on retiring them (#796). Until then these ceilings stop further growth.
+LEGACY_JSON_CEILING, LEGACY_BARE_CEILING = 20000, 32000  # host temp paths vary the size
+
+
+def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
+    data = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
+    assert DESIGN_KEYS <= set(data) and {"load", "legend", "gaps", "config_files"} <= set(data)
+    assert {pool["pool"] for pool in data["pools"]} >= {pool for _, pool in NA_POOLS}  # the existing rows stay
+    assert data["omitted"] == {"na_pools": len(NA_POOLS), "streams": None}
+    assert data["host"]["version"] == __version__ and data["host"]["upgrade"] == "unknown"
+    assert [gpu["util_pct"] for gpu in data["host"]["gpus"]] == [72, 5] and data["host"]["gpus"][0]["vram_total_gib"] == 12
+    assert data["running"] == {"used": 4, "cap": None}
+    assert data["peers"] == [{"peer": "cx", "used": 1, "cap": None}, {"peer": "ag", "used": 0, "cap": None},
+                             {"peer": "cc", "used": 3, "cap": None}]
+    assert [alert["code"] for alert in data["alerts"]] == ["a1", "a3", "a5"]
+    assert all(alert["action"] for alert in data["alerts"]) and data["pick"]["profile"] == data["usable"][0]
+    assert {name for name, facts in data["profiles"].items() if facts["tier"] == "top"} == TOP_TIER
+
+
+def test_plan_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):
+    out = _run(diag_plan_fixture, capsys, "--plan", "--json")
+    assert len(out.encode()) <= LEGACY_JSON_CEILING, len(out.encode())
+    data = json.loads(out)
+    assert DESIGN_KEYS <= set(data)
+
+
+def test_plan_monitor_summary_within_2000_bytes(diag_plan_fixture, capsys):
+    out = _run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "summary")
+    assert len(out.encode()) <= SUMMARY_BYTES, len(out.encode())
+    summary = json.loads(out)
+    assert set(summary) == SUMMARY_KEYS
+    assert summary["run"] == [4, None] and summary["pools_omitted"] == 0
+    assert summary["pool_cols"] == ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets_at", "action"]
+    assert [row[0] for row in summary["pools"][-2:]] == ["quota:ag:3P-7D", "quota:ag:3P-5H"]  # the out family last
+    assert summary["pick"][0] == summary["usable"][0]
+    refs = [row[0] for row in summary["pools"]]
+    assert len(refs) == len(set(refs)) == len(POOLS)  # each pool once, n/a pools dropped
+    stored = {f"quota:{peer}:{pool}": left * 100 for peer, pool, left, _, _ in POOLS}
+    for ref, _, left, _, _, resets_at, action in summary["pools"]:
+        assert left == stored[ref] and action in {"use", "ok", "rest", "wait"}
+        assert datetime.fromisoformat(resets_at).utcoffset().total_seconds() == 0
+    full = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "all"))
+    assert "selected_groups" in full["monitor"]
+    bare = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor"))
+    assert bare["monitor"] == full["monitor"]  # lead decision: the bare flag keeps the full projection
+    assert "pools" in bare and "load" in bare
+
+
+def test_pick_skips_top_tier_and_orders_cx_ag_cc(diag_plan_fixture, capsys, monkeypatch):
+    pick = _run(diag_plan_fixture, capsys, "--plan", "--pick").strip()
+    name = pick.split()[1].removeprefix("profile=")
+    assert name not in TOP_TIER and name == "cx.default"  # cx.default and cx.fast tie: the profile id breaks it
+    top = _run(diag_plan_fixture, capsys, "--plan", "--pick", "--tier", "top").strip()
+    assert top.split()[1] == "profile=cx.astra"  # equal pools: the top tier is admitted, cx first
+    even = [(peer, f"{family}-{window}", left, span, elapsed) for peer, family in (("cx", "X"), ("ag", "G"), ("cc", "C"))
+            for window, left, span, elapsed in (("7D", .6, WEEK, 3 * DAY), ("5H", .8, 5 * HOUR, 2 * HOUR))]
+    monkeypatch.setattr(f"{__name__}.POOLS", even)
+    tied = _run(diag_plan_fixture, capsys, "--plan", "--pick").strip()
+    assert tied.split()[1] == "profile=cx.default"  # equal candidates across peers: cx, then ag, then cc
+    monkeypatch.delitem(PROFILES, "cx.default")
+    monkeypatch.delitem(PROFILES, "cx.fast")
+    assert _run(diag_plan_fixture, capsys, "--plan", "--pick").split()[1] == "profile=ag.default"
+
+
+def test_packaged_top_tier_profiles_carry_the_top_tier():
+    catalog: list[dict[str, object]] = []
+    diag_cmd._diagnostic_profiles(catalog)
+    tiers = {str(entry["profile"]): entry["tier"] for entry in catalog}
+    assert {name for name, tier in tiers.items() if tier == "top"} == TOP_TIER
+
+
+def test_bare_json_summarizes_streams(diag_plan_fixture, capsys):
+    data = json.loads(_run(diag_plan_fixture, capsys, "--json"))
+    streams = data["streams"]
+    assert set(streams) == {"total", "by_state", "sample"} and streams["total"] == 40
+    assert streams["by_state"] == {"closed": 10, "open": 30} and streams["sample"] == [f"stream-{i:02d}" for i in range(5)]
+    assert len(data["sections"]["streams"]["data"]["streams"]) == 40  # the existing section stays
+    full = json.loads(_run(diag_plan_fixture, capsys, "--json", "--all"))
+    assert len(full["sections"]["streams"]["data"]["streams"]) == 40
+
+
+def test_bare_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):
+    out = _run(diag_plan_fixture, capsys, "--json")
+    assert len(out.encode()) <= LEGACY_BARE_CEILING, len(out.encode())
+
+
+def test_plan_keeps_start_admission(diag_plan_fixture, capsys, monkeypatch):
+    out = _run(diag_plan_fixture, capsys, "--plan")
+    assert "START" not in _kinds(out)
+    assert json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))["start_admission"] is None
+    monkeypatch.setattr("peerhub.extensions.dispatch_policy.WorkspacePact", _Pact)
+    kinds = _kinds(_run(diag_plan_fixture, capsys, "--plan"))
+    assert kinds[kinds.index("RUN") + 1:kinds.index("ALERT")] == ["START"] * len(BUILTIN_PEER_KINDS) == ["START"] * kinds.count("START")
+    data = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
+    assert data["start_admission"]["cc"]["allowed"] is False
+    summary = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "summary"))
+    assert summary["start_deferred"] == {"cc": "at cap 3/3"}
+
+
+def test_plan_text_ends_with_usable_line(diag_plan_fixture, capsys, monkeypatch):
+    lines = _run(diag_plan_fixture, capsys, "--plan").splitlines()
+    usable = lines[-1].split()
+    assert usable[0] == "USABLE" and usable[2] == "profiles:"
+    data = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
+    assert usable[1] == f"{len(data['usable'])}/{len(PROFILES)}" and usable[3:] == data["usable"]
+    pick = next(line for line in lines if line.startswith("PICK"))
+    assert pick.split()[1] == usable[3] == data["pick"]["profile"]
+    for name in list(PROFILES):
+        monkeypatch.setitem(PROFILES, name, ["3P-5H", "3P-7D"])
+    last = _run(diag_plan_fixture, capsys, "--plan").splitlines()[-1]
+    assert re.fullmatch(r"USABLE 0/8 profiles; next: \S+ \S+ resets in \S+ \(.+Z\)", last), last
+
+
+def test_pick_output_shape_is_unchanged(diag_plan_fixture, capsys):
+    out = _run(diag_plan_fixture, capsys, "--plan", "--pick")
+    assert len(out.splitlines()) == 1
+    assert re.fullmatch(r"PICK profile=\S+ pool=quota:\S+ reason=eligible left=\S+%\n", out), out
+    assert "START" not in out and "USABLE" not in out

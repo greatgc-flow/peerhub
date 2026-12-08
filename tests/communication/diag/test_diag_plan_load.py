@@ -57,7 +57,7 @@ def test_plan_json_and_text_carry_load(plan_store, capsys, monkeypatch):  # noqa
     assert data["load"]["active"] == 0 and data["pools"]
     assert data["load"]["unmapped"] == 0
     assert all(data["load"][key] == value for key, value in RESOURCES.facts().items())
-    assert main(["--db", str(plan_store), "diag", "--plan"]) == 0
+    assert main(["--db", str(plan_store), "diag", "--plan", "--all"]) == 0
     out = capsys.readouterr().out
     assert L.format_load(data["load"]) in out
     assert "unmapped" not in out

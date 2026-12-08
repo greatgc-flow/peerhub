@@ -35,7 +35,7 @@ def test_plan_choice_uses_policy_freshness_cards_and_class(capsys, monkeypatch):
 
     monkeypatch.setattr("peerhub.extensions.profile_stats.read_profile_stats", stats)
     argv = ["--db", __file__, "diag", "--plan"]
-    assert main(argv + ["--class", "review"]) == 0
+    assert main(argv + ["--class", "review", "--all"]) == 0
     text = capsys.readouterr().out
     assert PLAN_ORDER in text.splitlines()[0] and f"{EXCLUDED_LABEL}: ag" in text
     assert "stale (refresh: peerhub observation refresh --peers cx): cx X-5H" in text
@@ -44,7 +44,7 @@ def test_plan_choice_uses_policy_freshness_cards_and_class(capsys, monkeypatch):
     assert "/ avoid: long jobs" in text and "also uses X-5H stale" in text
     assert "pool mapping unverified" in text and text.count(" | usable ") == 1
     assert f"usable 100% ({PLAN_MIN_CLASS_SAMPLES})" in text
-    assert main(argv) == 0 and " | usable " not in capsys.readouterr().out
+    assert main(argv + ["--all"]) == 0 and " | usable " not in capsys.readouterr().out
     assert main(argv + ["--class", "review", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["min_class_samples"] == PLAN_MIN_CLASS_SAMPLES and data["task_class"] == "review"
@@ -81,12 +81,12 @@ def test_plan_peer_filter_uses_builtin_or_registered_kind_for_policy_and_profile
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.dispatch_exclusions", lambda: exclusions)
 
     args = ["--db", __file__, "diag", "--plan", "--peer", peer]
-    assert main(args) == 0
+    assert main(args + ["--all"]) == 0
     text = capsys.readouterr().out
     assert "unknown (refresh: peerhub observation refresh --peers cx): cx X-7D" in text
     assert "cc C-7D" not in text
     exclusions.update(cx=[Path("models.toml")], cc=[Path("models.toml")])
-    assert main(args) == 0
+    assert main(args + ["--all"]) == 0
     assert f"{EXCLUDED_LABEL}: cx" in capsys.readouterr().out.splitlines()
     assert main([*args, "--json"]) == 0
     data = json.loads(capsys.readouterr().out)

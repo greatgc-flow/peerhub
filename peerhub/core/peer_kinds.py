@@ -32,6 +32,7 @@ CLI_PEER_ALIASES = {"cx": "codex", "cc": "claude", "ag": "agy"}
 API_PEER_KINDS = ("ca", "oa", "ga")  # Claude API through ant, OpenAI and Gemini
 BUILTIN_PEER_KINDS = (*CLI_PEER_ALIASES, *API_PEER_KINDS)
 QUOTA_CAPABLE_PEERS = tuple(CLI_PEER_ALIASES)  # CLI peers have quota probes, in default collection order
+DISPATCH_PEER_ORDER = ("cx", "ag", "cc")  # PACE routing order: diag --pick ties and the plan RUN line
 
 # Default root, runtime environment variable, probe-only override.
 _QUOTA_CONFIG_ROOTS: dict[str, tuple[str, str | None, str | None]] = {

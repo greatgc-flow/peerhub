@@ -240,7 +240,7 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     assert data["load"]["active_by_relation"] == {"mine": 1, "other": 1, "unknown": 1}
 
     monkeypatch.setenv("COLUMNS", "180")
-    assert main(argv) == 0
+    assert main([*argv, "--all"]) == 0
     out = capsys.readouterr().out
     assert all(field not in out for field in FACT_FIELDS - {"fast"})
     weekly = next(row for row in data["pools"] if row["pool"] == "G-7D")

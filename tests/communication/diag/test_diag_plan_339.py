@@ -96,7 +96,7 @@ diag_quota.read_quota_snapshot = lambda *args, **kwargs: _report(
 diag_running.sample_load = lambda *args, **kwargs: load_snapshot({}, ResourceSample())
 profiles.list_profiles = lambda *args, **kwargs: []
 from peerhub.cli.app import main
-raise SystemExit(main(["--db", "caf\\u00e9.db", "diag", "--plan"]))
+raise SystemExit(main(["--db", "caf\\u00e9.db", "diag", "--plan", "--all"]))
 """
     result = subprocess.run([sys.executable, "-c", script], cwd=REPO, capture_output=True,
                             env=clean_env({"PYTHONIOENCODING": "ascii:strict"}), timeout=15)
@@ -339,6 +339,9 @@ def plan_store(tmp_path, monkeypatch):
     # Class-level guards: provider CLIs are subprocesses, provider APIs are sockets; refresh needs one of them.
     monkeypatch.setattr(subprocess.Popen, "__init__", forbid)
     monkeypatch.setattr(socket.socket, "connect", forbid)
+    # HOST reads GPUs through nvidia-smi, a local probe rather than a provider; keep it out of this guard.
+    monkeypatch.setattr("peerhub.extensions.monitor_system.probe_gpus", lambda **_k: {
+        "gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": "utility_unavailable", "gpus": []})
     monkeypatch.setenv("COLUMNS", "200")
     return db
 
@@ -365,7 +368,7 @@ def test_cli_plan_reads_observation_override_without_a_selected_store(plan_store
 
 
 def test_cli_plan_table(plan_store, capsys):
-    assert main(["--db", str(plan_store), "diag", "--plan"]) == 0
+    assert main(["--db", str(plan_store), "diag", "--plan", "--all"]) == 0
     out = capsys.readouterr().out
     assert PLAN_BUDGET_COLUMN in out and "C-7D" in out and "spend" in out
 
