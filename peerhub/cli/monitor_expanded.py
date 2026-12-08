@@ -199,7 +199,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     """Admit whole entries by priority and render the admitted rows in section order."""
     heads: list[list[str]] = []
     entries: list[tuple[int, int, str, list[str]]] = []
-    active, critical, quota, routing, problems, actions, detail = range(7)
+    active, running_floor, critical, quota, routing, problems, actions, detail = range(8)
 
     def add(name: str, head: list[str], rows: list[list[str]], tier: int, *,
             first: int = 0, rest: int | None = None, rest_name: str | None = None) -> None:
@@ -226,7 +226,10 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     head, running = frame.section("running")
     if head:
         hint = [wrap_text(frame.running_hint, target)] if frame.running_hint else []
-        add("running", head, running + hint, critical, first=len(running), rest=detail, rest_name="open hint")
+        # Keep an identifiable running ask visible even when POOLS fills its budget.
+        add("running", head, running, running_floor, first=1, rest=critical)
+        if hint:
+            add("open hint", [], hint, detail)
     add("usable", [], singles(frame.usable), routing)
     add("recent", *frame.section("recent"), routing)
     add("leads", *frame.section("leads"), detail)

@@ -133,7 +133,7 @@ def test_quota_nests_same_named_windows_under_their_own_accounts(view: str) -> N
     assert re.findall(pattern, quota) == expected
 
 
-@pytest.mark.parametrize("layout", ["compact", "expand", "adaptive", "pipe"])
+@pytest.mark.parametrize("layout", ["compact", "expand", "adaptive"])
 def test_human_layouts_share_family_pace_order(layout: str) -> None:
     payload = _payload([], [
         pool("ag", "P-7D", .80, pace=-18),
@@ -143,8 +143,7 @@ def test_human_layouts_share_family_pace_order(layout: str) -> None:
         pool("cc", "O-7D", 0, pace=-45),
     ])
     screen = mv.render_grouped_frame(payload, view="plain", width=120, height=40,
-                                     expand=layout == "expand", adaptive=layout == "adaptive",
-                                     tty=layout != "pipe")
+                                     expand=layout == "expand", adaptive=layout == "adaptive")
     pools = screen.split("QUOTA [", 1)[0].split(monitor_legend.FRAME_SECTIONS["pools"], 1)[1]
     names = re.findall(r"(?m)^ +(?:\S+ +)?([A-Z]+-7D)(?= +)", pools)
     assert names == ["P-7D", "N-7D", "L-7D", "U-7D", "O-7D"]

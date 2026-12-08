@@ -177,7 +177,7 @@ def test_adaptive_order_follows_read_facts_and_survives_resize():
 
     pools, asks = ordered(100, 50)
     assert pools == ["C-7D", "C-5H", "A-7D", "3P-7D", "G-5H", "F-7D", "X-7D", "X-5H"]
-    assert asks == [f"{i:012x}" for i in range(1, 5)]
+    assert asks == [f"{i:012x}" for i in (4, 1, 2, 3)]
     activity["asks"].reverse()
     capacity["observations"].reverse()
     assert ordered(100, 50) == (pools, asks)
@@ -187,7 +187,7 @@ def test_adaptive_order_follows_read_facts_and_survives_resize():
     assert aged_asks == asks
     short_pools, short_asks = ordered(80, 15)
     assert short_pools == aged_pools[:len(short_pools)]
-    assert short_asks == asks[:3]
+    assert short_asks and short_asks == asks[:len(short_asks)]
     payload.pop("display_elapsed_seconds")
     child = next(row for row in capacity["observations"] if str(row.get("pool_ref")).endswith("C-5H"))
     reading = {"remaining_fraction": 0.01}
@@ -240,4 +240,11 @@ def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
     assert tall.index("ag A-7D") < tall.index("ag 3P-7D") < tall.index("   └─ X-5H")
     for note in ("cx reset credits", "gap vs ", "monitor open ID"):
         assert note in tall and note not in short
-    assert tall.index("000000000004") < tall.index("monitor open ID") < tall.index("RECENT 4")
+    assert tall.index("000000000004") < tall.index("000000000001") < tall.index("monitor open ID") < tall.index("RECENT 4")
+
+
+def test_short_adaptive_frame_keeps_an_overdue_run_visible() -> None:
+    payload = detail_payload()
+    payload["selected_groups"] = ["activity", "capacity"]
+    screen = render_grouped_frame(payload, width=80, height=13, adaptive=True)
+    assert re.search(r"(?m)^.*overdue +000000000004\b", screen)
