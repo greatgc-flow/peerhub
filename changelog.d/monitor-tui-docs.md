@@ -1,0 +1,1 @@
+- Document the monitor viewport keys, focus identity, height order and the budgeted `diag --plan` view (design 08 F).

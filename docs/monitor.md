@@ -388,14 +388,17 @@ A fresh account plan can fill in a quota note via `display_plan` and `plan_sourc
 
 ## Terminal layout and detail levels
 
-- The default terminal frame puts POOLS, SYSTEM, SESSIONS and WORK below the header. Active session
-  context has space reserved ahead of extra pools and history. `+N hidden` counts omitted entries.
+- The default terminal frame puts POOLS, RUNNING, SESSIONS, SYSTEM and RECENT below the header. `WORK` is now
+  `RUNNING`. POOLS_CAP counts rows and admits whole families, never splitting one. Blocks shrink in this order:
+  notes, retained, unregistered, recent, system, sessions, running, pools. RECENT and retained sessions give up rows
+  first and POOLS last. `+N hidden` counts omitted entries.
 - **`--compact`** (also the default for pipes) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`.
   The verdict reports RAM status when SYSTEM cannot fit. POOLS and running entries use
   `POOLS_CAP` and `RUNNING_CAP`.
 - **`--expand`** opens ATTN and DB details, lists every loaded pool and adds quota, peer,
-  execution, session, usage and context details. Use the Guide or `peerhub explain monitor-states`
-  for the pool glossary. A clipped frame reports hidden rows when space allows.
+  execution, session, usage and context details. Use the Guide, the `?` help pane or
+  `peerhub explain monitor-states` for the pool glossary. On a live terminal the expanded document fits the height and
+  scrolls, so every row stays reachable; a static `--expand` and a pipe stay complete and unclipped.
 - `--view plain` (the default for pipes) is ASCII and never coloured; `--view rich` is the default on a terminal.
   `--snapshot` draws one frame and exits.
 
@@ -424,7 +427,7 @@ registered lead transcripts without refreshing providers.
 
 ## Narrow and small terminals
 
-Active session context and running work take priority over RECENT when space is limited.
+Active session context and running work take priority over RECENT when space is limited. Retained sessions yield first.
 
 - **Width.** POOLS and QUOTA share one width priority (`POOL_WIDTH_PRIORITY` in `peerhub/cli/monitor_format.py`): the
   bar is the last column to go, and the more static a fact, the earlier it goes. A narrowing terminal drops FAMILY (and
@@ -454,16 +457,21 @@ finite watch, snapshots and dumb terminals read nothing. Every action is read-on
 
 | Key | Action |
 |---|---|
-| Tab, Shift-Tab | next or previous target: ATTN, DB, POOLS help, Tokens, Guide, groups, rows and the Result locator |
-| Up, Down, Page Up, Page Down | move one row or one page |
-| Enter, Space | open the selected detail; Guide shows the Guide link and Result shows `peerhub monitor open ID` for the last run ID you opened |
-| Esc | close the detail; focus returns to the same row |
-| Ctrl-C | exit and restore the terminal |
+| Up, Down | previous or next row of the document, across groups |
+| PgUp, PgDn | move by the body height |
+| Home, End | first or last row |
+| Tab, Shift-Tab | next or previous group heading, wrapping |
+| Right, Enter, Space | open the focused fold, detail or action; Left collapses the block |
+| `e` | expand or collapse all folds |
+| `?` | help pane with the keys and the pool glossary; Esc closes it and focus returns to the same row |
+| `q`, Ctrl-C | exit and restore the terminal |
 
-The focused row is reversed. Keys repaint at once from the last frame without reading the store, and refresh deadlines
-still run under repeated keys. Focus follows the row across ticks and resizes. Set `PEERHUB_MONITOR_MOUSE=1` to map a
-left click to Enter on the row or link under it; mouse reporting is off by default, so terminal text selection and OSC 8
-links keep working, and it is restored on exit.
+The focused row is reversed and carries a `>` marker in a reserved column. Keys repaint at once from the last frame
+without reading the store, and refresh deadlines still run under repeated keys. The focus follows the row id, not the
+line number, across ticks, folds, resizes and paging. Retained sessions are folded and a fold row loads more on
+request; SESSIONS shows liveness (`active`, `idle` up to 300 s, `retained`) and the stored state stays in detail and
+JSON. Set `PEERHUB_MONITOR_MOUSE=1` to map a left click to Enter on the row or link under it; mouse reporting is off
+by default, so terminal text selection and OSC 8 links keep working, and it is restored on exit.
 
 ## The Guide link
 
