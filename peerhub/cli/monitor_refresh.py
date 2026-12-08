@@ -50,10 +50,19 @@ def refresh_with_profile_pools(db_path: str | Path, peers: Sequence[str], **opti
 
 
 def _recent_quota_peers(db_path: str | Path, max_age: float) -> set[str]:
-    from peerhub.extensions.diag_quota import quota_items
+    from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope, quota_items
 
-    return {item["subject_ref"] for item in quota_items(db_path)
-            if item["subject_ref"] is not None and item["age_seconds"] is not None and item["age_seconds"] <= max_age}
+    scopes: dict[str, str | None] = {}
+    recent: set[str] = set()
+    for item in quota_items(db_path):
+        peer = item["subject_ref"]
+        if peer is None or item["age_seconds"] is None or item["age_seconds"] > max_age:
+            continue
+        if peer not in scopes:
+            scopes[peer] = probe_quota_scope(peer)
+        if not foreign_scope(item, scopes[peer]):  # another account's probe does not refresh this one (#816)
+            recent.add(peer)
+    return recent
 
 
 def monitor_auto_probe(args: argparse.Namespace) -> bool:

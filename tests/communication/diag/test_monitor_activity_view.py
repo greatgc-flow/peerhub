@@ -228,7 +228,7 @@ def test_flag_column_appears_only_when_a_row_has_a_flag(frame, alive, state, fla
     running = section(lines, "RUNNING")
     flagged = next(line for line in running if line.endswith("rank-374-r1/cc"))
     assert flagged.split()[0] == flag
-    plain = running[1]
+    plain = next(line for line in running[1:] if line.endswith("review-api"))  # overdue rows come first (D1)
     assert plain[:1 + len(flag)].strip() == "" and plain.split()[:2] == ["-", "16m"]  # an empty flag cell, not a shifted row
     columns = {line.index("cc.") if "cc." in line else line.index("cx.") for line in running[1:]}
     assert len(columns) == 1  # the flag column aligns every row

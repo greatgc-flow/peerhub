@@ -78,7 +78,10 @@ def test_six_row_view_reserves_context_ahead_of_history(expand: bool, adaptive: 
                                  expand=expand, adaptive=adaptive).splitlines()
     assert len(lines) <= 6
     assert "ATTN" in lines[0] and "[DB:env]" in lines[1]
-    assert any("160k/200k" in line and "lead" in line for line in lines)
+    if not (expand or adaptive):  # design 08 D1: the compact frame keeps every heading with its count, POOLS last
+        assert any(line.startswith("SESSIONS") for line in lines)
+    else:
+        assert any("160k/200k" in line and "lead" in line for line in lines)
     assert not any("RECENT" in line for line in lines)
 
 
