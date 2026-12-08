@@ -188,7 +188,7 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
     expected = f"peerhub {VERSION}\n".encode()
     version = [str(cli), "--version"]
     diag = [str(cli), "diag", "running", "--json"]
-    pip = [str(python), "-m", "pip", "install", "-U", f"peerhub=={VERSION}"]
+    pip = [str(python), "-m", "pip", "install", "-U", "--no-cache-dir", f"peerhub=={VERSION}"]
     report = {"status": "OK", "basis": "lease", "rows": [{"state": "active"}], "truncated": False}
     installed = old
     commands = []
@@ -330,6 +330,36 @@ def test_only_http_404_is_treated_as_release_absence():
     with pytest.raises(release_flow.FlowError, match="Forbidden"):
         flow.release_by_id(RELEASE_ID)
     assert not sleeps
+
+
+@pytest.mark.parametrize("outcome", ["recovers", "exhausts", "client-error", "write", "mutation"])
+def test_gh_reads_retry_transient_5xx_with_bounded_backoff(outcome):
+    jobs = f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/1/jobs"
+    status = 404 if outcome == "client-error" else 502
+    calls = []
+
+    def run(cmd, *, cwd, timeout=None):
+        calls.append(cmd)
+        if outcome == "recovers" and len(calls) == 3:
+            return subprocess.CompletedProcess(cmd, 0, b"[]")
+        return subprocess.CompletedProcess(cmd, 1, b"", f"gh: Bad Gateway (HTTP {status})".encode())
+
+    sleeps = []
+    flow = release_flow.ReleaseFlow(VERSION, Path("."), run, sleeps.append)
+    flow.repo = REPO
+    if outcome == "recovers":
+        assert flow.api(jobs.removeprefix(f"repos/{REPO}/"), "--paginate", "--slurp") == []
+        assert sleeps == list(release_flow.release_ci.GH_RETRY_DELAYS[:2])
+        return
+    with pytest.raises(release_flow.FlowError, match=f"HTTP {status}"):
+        if outcome == "write":
+            flow.api("releases", "--method", "POST", "--input", "body.json")
+        elif outcome == "mutation":
+            flow.checked(flow.api_request("graphql", "-f", "query= mutation { addStar }"))
+        else:
+            flow.api(jobs.removeprefix(f"repos/{REPO}/"), "--paginate", "--slurp")
+    expected = len(release_flow.release_ci.GH_RETRY_DELAYS) + 1 if outcome == "exhausts" else 1
+    assert len(calls) == expected and len(sleeps) == expected - 1
 
 
 def prepared_proof(head=SHA):

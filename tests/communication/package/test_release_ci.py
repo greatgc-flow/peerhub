@@ -297,10 +297,10 @@ def test_carried_over_job_keeps_its_own_attempt(actions_api):
 def test_actions_api_paginates_and_propagates_failure(monkeypatch):
     def fetch(args, **kwargs):
         assert args[:4] == ["gh", "api", "--paginate", "--slurp"]
-        assert kwargs["check"] is True
+        assert kwargs["check"] is False
         assert kwargs["encoding"] == "utf-8" and kwargs["timeout"] == 30
         if args[-1] == RUNS:
-            assert kwargs["stderr"] is None
+            assert kwargs["stderr"] == subprocess.PIPE
             pages = [{"workflow_runs": [{"id": 1}]}, {"workflow_runs": [{"id": 2}]}]
         else:
             assert args[-1] == f"repos/{REPO}/releases"
@@ -320,6 +320,65 @@ def test_actions_api_paginates_and_propagates_failure(monkeypatch):
         release_ci.find_candidate_run(REPO, SHA)
     with pytest.raises(subprocess.CalledProcessError):
         release_ci.fetch_releases(REPO)
+
+
+
+def test_actions_api_retries_transient_5xx_but_not_4xx(monkeypatch, capsys):
+    calls, sleeps = [], []
+    monkeypatch.setattr(release_ci.time, "sleep", sleeps.append)
+
+    def flaky(args, **kwargs):
+        assert kwargs["stderr"] == subprocess.PIPE
+        calls.append(args)
+        if len(calls) < 3:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502: Bad Gateway (https://api.github.com/x)")
+        return subprocess.CompletedProcess(args, 0, json.dumps([{"jobs": [{"id": 1}]}]), "gh: notice\n")
+
+    monkeypatch.setattr(release_ci.subprocess, "run", flaky)
+    # Default github_rows (capture_stderr=False) still sees gh's stderr and echoes it.
+    assert release_ci.github_rows(f"repos/{REPO}/actions/runs/1/attempts/1/jobs", "jobs") == [{"id": 1}]
+    assert len(calls) == 3 and sleeps == list(release_ci.GH_RETRY_DELAYS[:2])
+    assert capsys.readouterr().err == "gh: notice\n"
+
+    def not_found(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+
+    calls.clear(), sleeps.clear()
+    monkeypatch.setattr(release_ci.subprocess, "run", not_found)
+    with pytest.raises(subprocess.CalledProcessError):
+        release_ci.fetch_releases(REPO)
+    assert len(calls) == 1 and not sleeps
+
+    def outage(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, b"", b"gh: Service Unavailable (HTTP 503)")
+
+    calls.clear()
+    monkeypatch.setattr(release_ci.subprocess, "run", outage)
+    with pytest.raises(subprocess.CalledProcessError):
+        release_ci.download_release_asset(REPO, 7)
+    assert len(calls) == len(release_ci.GH_RETRY_DELAYS) + 1 and len(sleeps) == len(release_ci.GH_RETRY_DELAYS)
+
+
+
+@pytest.mark.parametrize(("path", "flags", "read"), [
+    ("repos/o/r/releases", ("--paginate", "--slurp"), True),
+    ("repos/o/r/releases/assets/1", ("-H", "Accept: application/octet-stream"), True),
+    ("repos/o/r/actions/variables/X", ("--include",), True),
+    ("graphql", ("--paginate", "-f", "query= query { viewer { login } }", "-f", "owner=o"), True),
+    ("graphql", ("-f", "query=\n  mutation { addStar }"), False),
+    ("graphql", ("--raw-field", "query=mutation{x}"), False),
+    ("repos/o/r/releases", ("--method", "POST"), False),
+    ("repos/o/r/releases", ("--method=POST",), False),
+    ("repos/o/r/releases", ("-XPOST",), False),
+    ("repos/o/r/releases", ("--input", "body.json"), False),
+    ("repos/o/r/pulls", ("--field", "head=x"), False),
+    ("repos/o/r/pulls", ("-f", "head=x"), False),
+    ("repos/o/r/releases", ("-H",), False),
+])
+def test_gh_retry_allows_only_read_flags(path, flags, read):
+    assert release_ci.is_read_only_gh_api(path, flags) is read
 
 
 def _init_protected_repo(root: Path) -> str:

@@ -31,7 +31,7 @@ can set with `PEERHUB_DB`. An unavailable lease report stops the upgrade. If
 the report shows lease-active asks, the flow exits 3 with `host upgrade pending`
 and prints the exact pip command. After the asks finish, rerun the same
 `--publish` command to recheck leases and resume without publishing again.
-The flow runs `python -m pip install -U peerhub==X.Y.Z` in the host venv and
+The flow runs `python -m pip install -U --no-cache-dir peerhub==X.Y.Z` in the host venv and
 requires the host `peerhub --version` to report `X.Y.Z` before it succeeds.
 
 Use the [current handoff](../NOW.md) when closing the release.
