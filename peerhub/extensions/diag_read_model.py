@@ -681,6 +681,7 @@ def plan_profile_facts(catalog: list[dict[str, Any]], stats: list[dict[str, Any]
     for entry in catalog:
         name, card = entry["profile"], entry["card"]
         fact: dict[str, Any] = {"pools": entry["mapped_pools"], "mapping": entry["mapping"],
+                                "tier": entry.get("tier", "standard"),
                                 "card": {k: card[k]["value"] for k in ("use_for", "avoid_for") if k in card}
                                 if card is not None else None}
         if row := by_profile.get(name):

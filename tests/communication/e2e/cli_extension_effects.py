@@ -286,10 +286,13 @@ def diag_plan(e):
     seed_running_caller(db)
     before = db.read_bytes()
     # --plan replaces the dashboard with the per-pool action table, read from stored observations only.
+    # HOST reads GPUs through nvidia-smi, a local probe rather than a provider; it is stubbed under the spawn guard.
     with patch.dict(os.environ, {OWNER_ENV: "current-lead", "COLUMNS": "180"}), \
-         patch("subprocess.Popen", side_effect=AssertionError("diag --plan must not spawn providers")):
+         patch("subprocess.Popen", side_effect=AssertionError("diag --plan must not spawn providers")), \
+         patch("peerhub.extensions.monitor_system.probe_gpus", return_value=NO_GPU):
         result = e.j(db, "diag", "--plan", "--json")
-        code, table, err = e.run(db, "diag", "--plan")
+        code, table, err = e.run(db, "diag", "--plan", "--all")
+        compact_code, compact, compact_err = e.run(db, "diag", "--plan")
     with patch("peerhub.cli.diag_cmd._instruction_section", return_value=({}, "")):
         dash = e.j(db, "diag", "--json")
         _, dashboard, _ = e.run(db, "diag")
@@ -299,7 +302,41 @@ def diag_plan(e):
     assert result["load"]["active"] == counts["other"] == 1
     assert "asks owned by another caller 1" in table
     assert code == 0 and not err and "ACTION " in table and PLAN_BUDGET_COLUMN not in dashboard
+    assert compact_code == 0 and not compact_err and compact.startswith("HOST ") and "ACTION " not in compact
+    assert compact.splitlines()[-1].startswith("USABLE ") and "view-peer view-5H" in compact
     assert db.read_bytes() == before
+
+
+def diag_all_effect(e):
+    db = e.fresh()
+    seed_view_pool(db)
+    with patch("peerhub.extensions.monitor_system.probe_gpus", return_value=NO_GPU):
+        code, full, err = e.run(db, "diag", "--plan", "--all")
+        _, compact, _ = e.run(db, "diag", "--plan")
+    assert code == 0 and not err and "ACTION " in full and not full.startswith("HOST ")
+    assert compact.startswith("HOST ") and "ACTION " not in compact
+
+
+def diag_tier_effect(e):
+    from peerhub.extensions.observation import ObservationStore
+    from tests.communication.e2e.test_cli_diag_quota import seed
+
+    db = e.fresh()
+    ObservationStore(db)
+    ref = "quota:view-peer:view-5H"
+    seed(db, pools=[(ref, "QUOTA")], rows=[("view-peer", "quota", ref, "MEASURED", 5, {"remaining_fraction": 0.5}, "view")])
+
+    def profiles(catalog=None):
+        if catalog is not None:
+            catalog.append({"profile": "view-peer.top", "fields": {}, "card": None, "mapped_pools": ["view-5H"],
+                            "mapping": "verified", "tier": "top"})
+        return {"view-peer.top": ["view-5H"]}, {"view-5H": ["view-peer.top"]}
+
+    with patch("peerhub.cli.diag_cmd._diagnostic_profiles", profiles):
+        _, standard, _ = e.run(db, "diag", "--plan", "--pick")
+        code, top, err = e.run(db, "diag", "--plan", "--pick", "--tier", "top")
+    assert standard.startswith("PICK profile=- pool=- ")
+    assert code == 0 and not err and top.startswith(f"PICK profile=view-peer.top pool={ref} ")
 
 
 def diag_pick_effect(e):
@@ -310,15 +347,21 @@ def diag_pick_effect(e):
 
 
 def diag_monitor_effect(e):
+    from peerhub.cli.diag_plan_view import DECISION_GROUPS
+    from peerhub.core.monitor_groups import DEFAULT_GROUPS
+
     db = e.fresh()
     seed_view_pool(db)
     before = db.read_bytes()
     frame = {"schema_version": "2.0", "status": "PARTIAL"}
     with patch("peerhub.extensions.monitor_read_model.render_monitor_frame", return_value=frame) as render:
         assert "monitor" not in e.j(db, "diag", "--plan")
-        render.assert_not_called()
+        render.assert_called_once()  # design 08: one read of the decision groups, never embedded
+        assert render.call_args.args[1] == list(DECISION_GROUPS)
         snapshot = e.j(db, "diag", "--plan", "--monitor")["monitor"]
-        render.assert_called_once()
+        assert render.call_count == 2 and render.call_args.args[1] == list(DEFAULT_GROUPS)
+        summary = e.j(db, "diag", "--plan", "--monitor", "summary")
+        assert "monitor" not in summary and summary["pool_cols"][0] == "ref" and render.call_count == 3
     assert {key: snapshot[key] for key in frame} == frame
     assert db.read_bytes() == before
 
@@ -429,6 +472,9 @@ def session_selector_effect(e, option):
             exact = e.j(db, "ask", "cx", "third", "--session", first["session"]["handle"], "--json")
             assert exact["session"]["handle"] == first["session"]["handle"]
             assert exact["session"]["mode"] == "resumed"
+
+
+NO_GPU = {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": "utility_unavailable", "gpus": []}
 
 
 def seed_view_pool(db):
@@ -1017,6 +1063,8 @@ EFFECT["batch run --chain"] = batch_chain_effect
 EFFECT["diag --json"] = diag_json
 EFFECT["diag --plan"] = diag_plan
 EFFECT["diag --monitor"] = diag_monitor_effect
+EFFECT["diag --all"] = diag_all_effect
+EFFECT["diag --tier"] = diag_tier_effect
 for _option in ("--instructions", "--workspace", "--cc-account", "--cx-account"):
     EFFECT[f"diag {_option}"] = lambda e, option=_option: diag_instruction_effect(e, option)
 EFFECT["diag --pick"] = diag_pick_effect

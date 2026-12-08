@@ -1,0 +1,278 @@
+"""Design 08 D4: the decision view of `diag --plan` (compact text, additive JSON keys and the --monitor summary)."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from typing import Any, cast
+
+from peerhub.cli.monitor_format import ordered_pools
+from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
+from peerhub.core.quota_policy import format_left_percent
+from peerhub.core.scalars import finite_number
+from peerhub.core.text import clean_text, format_duration
+from peerhub.extensions.dispatch_policy import StartDecision
+from peerhub.extensions.quota_windows import pool_family
+
+PLAN_DO = {"spend": "use", "hold": "ok", "rest": "rest", "blocked": "wait"}
+USABLE_SHOWN = 6
+SUMMARY_POOLS_CAP = 12
+SUMMARY_POOL_COLS = ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets_at", "action"]
+SUMMARY_MORE = ["--monitor capacity", "--monitor activity", "--monitor sessions", "--monitor system", "--monitor all"]
+_GIB_PER_MIB = 1 / 1024
+DECISION_GROUPS = ("activity", "capacity", "system")  # the monitor groups behind the alerts, leads and HOST
+
+
+def _peer_rank(peer: str) -> int:
+    return DISPATCH_PEER_ORDER.index(peer) if peer in DISPATCH_PEER_ORDER else len(DISPATCH_PEER_ORDER)
+
+
+def _utc(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _reset_text(read_at: float, seconds: float | None) -> str:
+    if seconds is None:
+        return "?"
+    at = datetime.fromtimestamp(read_at + seconds, timezone.utc)
+    return f"in {format_duration(max(0.0, seconds))} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
+
+
+def plan_candidates(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
+                    include_top: bool = False) -> list[dict[str, Any]]:
+    """Eligible profiles in --pick order: highest usable rate, most left, then the dispatch peer order, then the id."""
+    profiles = cast(dict[str, dict[str, Any]], data["profiles"])
+    by_ref: dict[str, list[dict[str, Any]]] = {}
+    for pool in cast(list[dict[str, Any]], data["pools"]):
+        by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
+    ranked: list[tuple[tuple[float, float, int, str], dict[str, Any]]] = []
+    for name, facts in profiles.items():
+        peer = name.partition(".")[0]
+        if (peer in deferred_kinds or facts.get("excluded") or facts.get("mapping") != "verified"
+                or (facts.get("tier") == "top" and not include_top)):
+            continue
+        refs = [pool if pool.startswith("quota:") else f"quota:{peer}:{pool}" for pool in facts["pools"]]
+        readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
+        if any(ref not in by_ref for ref in refs) or not readings or any(row["group"] != "eligible" for row in readings):
+            continue
+        limiting = min(readings, key=lambda row: (row.get("effective_left_pct", row["left_pct"]), row["resource_pool_ref"]))
+        left = limiting.get("effective_left_pct", limiting["left_pct"])
+        rate = facts.get("usable_pct", 0)
+        ranked.append(((-rate, -left, _peer_rank(peer), name),
+                       {"profile": name, "pool": limiting["resource_pool_ref"], "left_pct": left,
+                        "pace_pp": limiting.get("pace_pt"), "usable_pct": facts.get("usable_pct")}))
+    return [entry for _, entry in sorted(ranked, key=lambda item: item[0])]
+
+
+def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int]], int]:
+    """Non-n/a plan pools once per ref, in the monitor's D1 order, and the count of n/a pools."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    na = 0
+    for row in cast(list[dict[str, Any]], data["pools"]):
+        ref = str(row["resource_pool_ref"])
+        if row["action"] == "n/a":
+            na += 1
+            continue
+        if ref in seen:
+            continue
+        seen.add(ref)
+        health = row["health"]
+        left = finite_number(row.get("effective_left_pct"))
+        state = str(health["state"])
+        rows.append({"peer": row["peer"], "pool": row["pool"], "pool_ref": ref, "state": state,
+                     "aged": bool(row["stale"]), "reason": "", "retired": False, "family": pool_family(str(row["pool"])),
+                     "profiles": row.get("profiles") or [], "pace_pt": row.get("pace_pt"),
+                     "health": {"stale": bool(row["stale"]), "state": state,
+                                "remaining_fraction": None if left is None else left / 100},
+                     "_plan": row})
+    return ordered_pools(rows), na
+
+
+def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
+    plan = cast(dict[str, Any], row["_plan"])
+    reset = finite_number(plan.get("resets_in_seconds"))
+    return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
+            "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
+            "resets_at": None if reset is None else _utc(read_at + reset),
+            "resets_in_s": None if reset is None else int(reset), "action": PLAN_DO.get(str(plan["action"]), "wait")}
+
+
+def _alert_action(alert: Mapping[str, Any]) -> str:
+    ask = alert.get("ask")
+    if isinstance(ask, str) and ask:
+        return f"peerhub monitor open {clean_text(ask)}"
+    return f"peerhub explain {clean_text(alert.get('code') or 'monitor-states')}"
+
+
+def _group_data(frame: Mapping[str, Any] | None, group: str) -> dict[str, Any] | None:
+    groups = cast(dict[str, Any], (frame or {}).get("groups") or {})
+    data = cast(dict[str, Any], groups.get(group) or {}).get("data")
+    return cast(dict[str, Any], data) if isinstance(data, dict) else None
+
+
+def _host(frame: Mapping[str, Any] | None, version: str) -> dict[str, Any]:
+    data = _group_data(frame, "system") or {}
+    gpus = [{"index": gpu.get("index"), "util_pct": gpu.get("utilization_pct"),
+             "vram_used_gib": None if gpu.get("vram_used_mib") is None else gpu["vram_used_mib"] * _GIB_PER_MIB,
+             "vram_total_gib": None if gpu.get("vram_total_mib") is None else gpu["vram_total_mib"] * _GIB_PER_MIB}
+            for gpu in cast(list[dict[str, Any]], data.get("gpus") or [])]
+    # No source reads the latest release without a network call, so the upgrade state stays unknown here.
+    return {"version": data.get("version") or version, "latest": None, "upgrade": "unknown",
+            "cpu_pct": data.get("cpu_busy_pct"), "ram_free_gib": data.get("ram_free_gb"),
+            "ram_total_gib": data.get("ram_total_gb"), "gpus": gpus}
+
+
+def _leads(frame: Mapping[str, Any] | None) -> list[int] | None:
+    leads = (_group_data(frame, "activity") or {}).get("leads")
+    if not isinstance(leads, list):
+        return None
+    rows = cast(list[dict[str, Any]], leads)
+    return [sum((finite_number(lead.get("running")) or 0) > 0 for lead in rows), len(rows)]
+
+
+def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None,
+                  admission: Mapping[str, StartDecision], deferred_kinds: frozenset[str], version: str,
+                  include_top: bool = False) -> dict[str, Any]:
+    """The design 08 decision fields. Sources that do not exist yet (caps, the latest release) stay None."""
+    read_at = float(cast(float, data["read_at"]))
+    load = cast(dict[str, Any], data.get("load") or {})
+    peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
+    ordered, na = _ordered(data)
+    candidates = plan_candidates(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    profiles = cast(dict[str, dict[str, Any]], data["profiles"])
+    usable = {entry["profile"] for entry in candidates}
+    raw_alerts = (frame or {}).get("alerts")
+    alerts = None if not isinstance(raw_alerts, list) else [
+        {"code": alert.get("code"), "subject": alert.get("subject"), "kind": alert.get("kind"),
+         "severity": alert.get("severity"), "action": _alert_action(alert)}
+        for alert in cast(list[dict[str, Any]], raw_alerts)]
+    return {
+        "read_at": read_at,
+        "host": _host(frame, version),
+        "running": {"used": load.get("active"), "cap": None},
+        "peers": [{"peer": peer, "used": peers[peer].get("active"), "cap": None}
+                  for peer in sorted(peers, key=lambda peer: (_peer_rank(peer), peer))],
+        "leads": _leads(frame),
+        "start_admission": {peer: {"allowed": decision.allowed, "reason": decision.reason}
+                            for peer, decision in admission.items()} or None,
+        "alerts": alerts,
+        "pools": [{**_design_pool(row, read_at), "depth": depth} for row, depth in ordered],
+        "profiles": [{"name": name, "pools": facts["pools"], "eligible": name in usable,
+                      "usable_pct": facts.get("usable_pct"), "tier": facts.get("tier", "standard")}
+                     for name, facts in profiles.items()],
+        "pick": None if not candidates else {"profile": candidates[0]["profile"], "pool": candidates[0]["pool"],
+                                             "reason": "eligible"},
+        "candidates": candidates,
+        "usable": [entry["profile"] for entry in candidates],
+        "omitted": {"na_pools": na},
+    }
+
+
+def plan_json_fields(decision: Mapping[str, Any], *, streams: int | None = None) -> dict[str, Any]:
+    """Additive top-level keys for `diag --plan --json`; the existing keys keep their shape."""
+    fields = {key: decision[key] for key in ("host", "running", "peers", "alerts", "pick", "usable")}
+    fields["omitted"] = {**decision["omitted"], "streams": streams}
+    fields["start_admission"] = decision["start_admission"]
+    return fields
+
+
+def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
+    """`diag --plan --json --monitor summary`: decision fields only, pools as rows under `pool_cols`."""
+    pools = cast(list[dict[str, Any]], decision["pools"])
+    admission = cast(dict[str, dict[str, Any]], decision["start_admission"] or {})
+    pick = decision["pick"]
+
+    def pool_row(pool: dict[str, Any]) -> list[Any]:
+        reset = pool["resets_in_s"]
+        return [pool["ref"], pool["state"], pool["left_pct"], pool["pace_pp"],
+                None if reset is None else format_duration(reset), pool["resets_at"], pool["action"]]
+
+    return {"v": "2.0", "at": _utc(decision["read_at"]),
+            "run": [decision["running"]["used"], decision["running"]["cap"]],
+            "peers": {row["peer"]: [row["used"], row["cap"]] for row in decision["peers"]},
+            "leads": decision["leads"],
+            "start_deferred": {peer: row["reason"] for peer, row in admission.items() if not row["allowed"]},
+            "alerts": [[alert["code"], alert["subject"], alert["action"]]
+                       for alert in cast(list[dict[str, Any]], decision["alerts"] or [])],
+            "pool_cols": SUMMARY_POOL_COLS, "pools": [pool_row(pool) for pool in pools[:SUMMARY_POOLS_CAP]],
+            "pools_omitted": max(0, len(pools) - SUMMARY_POOLS_CAP),
+            "pick": None if pick is None else [pick["profile"], pick["pool"]],
+            "usable": decision["usable"], "more": SUMMARY_MORE}
+
+
+def _count(value: object) -> str:
+    return "?" if value is None else str(value)
+
+
+def _gib(value: object) -> str:
+    number = finite_number(value)
+    return "?" if number is None else f"{number:.1f}"
+
+
+def _host_line(host: Mapping[str, Any]) -> str:
+    cpu = finite_number(host["cpu_pct"])
+    parts = [f"HOST  peerhub {clean_text(host['version'])} (update check n/a)", f"CPU {'?' if cpu is None else f'{cpu:.0f}%'}",
+             f"RAM {_gib(host['ram_free_gib'])}/{_gib(host['ram_total_gib'])}G free"]
+    gpus = cast(list[dict[str, Any]], host["gpus"])
+    for gpu in gpus:
+        util = finite_number(gpu["util_pct"])
+        parts.append(f"GPU{_count(gpu['index'])} {'?' if util is None else f'{util:.0f}%'} "
+                     f"{_gib(gpu['vram_used_gib'])}/{_gib(gpu['vram_total_gib'])}G")
+    if not gpus:
+        parts.append("GPU n/a")
+    return "  ".join(parts)
+
+
+def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
+    labels = [("  " * pool["depth"]) + f"{clean_text(pool['peer'])} {clean_text(pool['ref'].rsplit(':', 1)[-1])}"
+              for pool in pools]
+    width = max([len("POOL"), *map(len, labels)])
+    lines = [f"{'POOL':<{width}}  STATE  {'LEFT':>6}  {'PACE':>4}  {'RESET':<22}  DO"]
+    for label, pool in zip(labels, pools):
+        left = finite_number(pool["left_pct"])
+        pace = finite_number(pool["pace_pp"])
+        lines.append(f"{label:<{width}}  {clean_text(pool['state']):<5}  "
+                     f"{'?' if left is None else f'{left:.1f}%':>6}  {'?' if pace is None else f'{pace:+.0f}':>4}  "
+                     f"{_reset_text(read_at, pool['resets_in_s']):<22}  {pool['action']}")
+    return lines
+
+
+def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> str:
+    names = cast(list[str], decision["usable"])
+    count = f"USABLE {len(names)}/{len(decision['profiles'])} profiles"
+    if names:
+        shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
+        return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
+    timed = [pool for pool in pools if pool["resets_in_s"] is not None]
+    if not timed:
+        return f"{count}; next: unknown"
+    soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
+    label = f"{clean_text(soon['peer'])} {clean_text(soon['ref'].rsplit(':', 1)[-1])}"
+    return f"{count}; next: {label} resets {_reset_text(decision['read_at'], soon['resets_in_s'])}"
+
+
+def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str]) -> str:
+    """HOST, RUN, START, ALERT, POOL, PICK; USABLE is always the last line."""
+    read_at = float(decision["read_at"])
+    peers = " ".join(f" {clean_text(row['peer'])} {_count(row['used'])}" for row in decision["peers"])
+    lines = [_host_line(decision["host"]), f"RUN   {_count(decision['running']['used'])} (cap n/a) {peers}", *admission_lines]
+    alerts = cast(list[dict[str, Any]] | None, decision["alerts"])
+    if alerts is None:
+        lines.append("ALERT alerts unread -> peerhub monitor")
+    for alert in alerts or []:
+        lines.append(f"ALERT {clean_text(alert['subject'])}: {clean_text(alert['kind'])} -> {alert['action']}")
+    pools = cast(list[dict[str, Any]], decision["pools"])
+    lines.extend(_pool_lines(pools, read_at))
+    na = decision["omitted"]["na_pools"]
+    if na:
+        lines.append(f"({na} n/a pool{'s' if na != 1 else ''} omitted; --all lists them)")
+    candidates = cast(list[dict[str, Any]], decision["candidates"])
+    if candidates:
+        best = candidates[0]
+        pace = finite_number(best["pace_pp"])
+        lines.append(f"PICK  {clean_text(best['profile'])}  pool={clean_text(best['pool'])}  "
+                     f"left={format_left_percent(best['left_pct'] / 100)}" + ("" if pace is None else f"  pace={pace:+.0f}"))
+    else:
+        lines.append("PICK  -  no profile has eligible measured pools")
+    lines.append(_usable_line(decision, pools))
+    return "\n".join(lines)

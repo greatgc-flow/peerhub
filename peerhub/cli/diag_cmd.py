@@ -17,10 +17,14 @@ from peerhub.cli.support import error_line
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.peer_kinds import TASK_CLASSES
 from peerhub.core.quota_policy import PLAN_MIN_CLASS_SAMPLES, format_left_percent
+from peerhub.core.monitor_groups import GROUP_IDS
 from peerhub.core.text import clean_text
 
 if TYPE_CHECKING:
     from peerhub.cli.arguments import Subparsers
+
+
+MONITOR_VIEWS = ("summary", "all", *GROUP_IDS)
 
 
 class _DiagRunningHelpFormatter(argparse.HelpFormatter):
@@ -66,9 +70,13 @@ def register_diag_parser(subparsers: Subparsers) -> None:
     diag_parser.add_argument("--plan", action="store_true",
                              help="Decision facts from stored observations, in pool group, then profile id order. "
                                   "Target to reset (%%/h) is JSON target_pct_per_hour. PACE(pp) is JSON pace_pt.")
-    diag_parser.add_argument("--monitor", action="store_true",
-                             help="With --plan --json, include the read-only monitor snapshot")
+    diag_parser.add_argument("--monitor", nargs="?", const="all", choices=MONITOR_VIEWS, metavar="VIEW",
+                             help="With --plan --json, include the read-only monitor snapshot (VIEW all, the bare flag), "
+                                  "one monitor group, or print only the decision summary (VIEW summary)")
     diag_parser.add_argument("--pick", action="store_true", help="With --plan, print one eligible profile, pool and reason")
+    diag_parser.add_argument("--tier", choices=("top",), help="With --plan, also consider top-tier profiles for PICK")
+    diag_parser.add_argument("--all", dest="show_all", action="store_true",
+                             help="With --plan text, print the full plan, n/a pools included")
     diag_parser.add_argument("--brief", action="store_true", help="With --plan, print only usable and blocked pools")
     diag_parser.add_argument("--class", dest="plan_class", choices=TASK_CLASSES,
                              help=f"With --plan, show usable reply rates for this class at {PLAN_MIN_CLASS_SAMPLES} or more finished asks")
@@ -209,13 +217,15 @@ def _nonnegative_seconds(value: str) -> int:
 
 
 def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[dict[str, list[str]], dict[str, list[str]] | None]:
-    from peerhub.extensions.adapters.profiles import known_model_pools, list_profiles, profile_pool_mapping
+    from peerhub.extensions.adapters.profiles import (known_model_pools, list_profiles, packaged_profile_layer,
+                                                      profile_pool_mapping)
 
     pools_of_profile: dict[str, list[str]] = {}
     profiles_by_pool: dict[str, list[str]] = {}
     try:
         profiles = list_profiles(Path.cwd(), include_pool_source=True, include_meta=True)
         registry = known_model_pools(Path.cwd())
+        packaged = cast(dict[str, dict[str, Any]], packaged_profile_layer().get("profiles") or {})
     except Exception as exc:  # any broken profile config must not hide a healthy diagnostic report
         print(f"Warning: profiles unavailable ({type(exc).__name__}); run peerhub profile check.", file=sys.stderr, flush=True)
         return pools_of_profile, None  # #498: no profile map, so the scoped weekly cap follows pool refs
@@ -224,7 +234,8 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
         refs, verified = profile_pool_mapping(profile["fields"], registry)
         pools = [ref.rsplit(":", 1)[-1] for ref in refs]
         if catalog is not None:
-            catalog.append({**profile, "mapped_pools": pools, "mapping": "verified" if verified else "unverified"})
+            catalog.append({**profile, "mapped_pools": pools, "mapping": "verified" if verified else "unverified",
+                            "tier": "top" if packaged.get(name, {}).get("top_tier") is True else "standard"})
         pools_of_profile[name] = pools
         for pool in pools:
             profiles_by_pool.setdefault(pool, []).append(name)
@@ -233,28 +244,18 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
     return pools_of_profile, profiles_by_pool
 
 
-def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] = frozenset()) -> str:
-    profiles = cast(dict[str, dict[str, Any]], data["profiles"])
-    pools = cast(list[dict[str, Any]], data["pools"])
-    by_ref: dict[str, list[dict[str, Any]]] = {}
-    for pool in pools:
-        by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
-    candidates: list[tuple[float, float, str, str]] = []
-    for name, facts in profiles.items():
-        if name.partition(".")[0] in deferred_kinds or facts.get("excluded") or facts.get("mapping") != "verified":
-            continue
-        refs = [pool if pool.startswith("quota:") else f"quota:{name.partition('.')[0]}:{pool}" for pool in facts["pools"]]
-        readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
-        if any(ref not in by_ref for ref in refs) or not readings or any(row["group"] != "eligible" for row in readings):
-            continue
-        limiting = min(readings, key=lambda row: (row.get("effective_left_pct", row["left_pct"]), row["resource_pool_ref"]))
-        left = limiting.get("effective_left_pct", limiting["left_pct"])
-        candidates.append((-facts.get("usable_pct", 0), -left, name, limiting["resource_pool_ref"]))
+def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
+                     include_top: bool = False) -> str:
+    from peerhub.cli.diag_plan_view import plan_candidates
+
+    candidates = plan_candidates(data, deferred_kinds=deferred_kinds, include_top=include_top)
     if not candidates:
         return "PICK profile=- pool=- reason=no profile has eligible measured pools"
-    rate, left, name, ref = min(candidates)
-    evidence = f" usable={-rate:g}%" if rate else ""
-    return f"PICK profile={clean_text(name)} pool={clean_text(ref)} reason=eligible left={format_left_percent(-left / 100)}{evidence}"
+    best = candidates[0]
+    rate = best["usable_pct"]
+    evidence = f" usable={rate:g}%" if rate else ""
+    return (f"PICK profile={clean_text(best['profile'])} pool={clean_text(best['pool'])} "
+            f"reason=eligible left={format_left_percent(best['left_pct'] / 100)}{evidence}")
 
 
 def render_plan_brief(data: dict[str, object]) -> str:
@@ -278,22 +279,41 @@ def _instruction_section(args: argparse.Namespace) -> tuple[dict[str, object], s
     return {"instruction_files": report}, format_instructions(report) if not args.json else ""
 
 
-def _plan_monitor(args: argparse.Namespace, store: dict[str, str], *, read_at: float,
-                  observation_db: str | None, load: dict[str, Any] | None) -> dict[str, Any]:
+def _plan_frame(db: str, groups: list[str], *, read_at: float, observation_db: str | None,
+                load: dict[str, Any] | None) -> dict[str, Any]:
     from peerhub.cli.monitor import _lead_reader  # pyright: ignore[reportPrivateUsage]
-    from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_IDS
     from peerhub.extensions.monitor_read_model import render_monitor_frame
 
-    groups = list(DEFAULT_GROUPS)
     try:
-        monitor = render_monitor_frame(args.db, groups, read_at=read_at, observation_db=observation_db,
-                                       load=load, lead_reader=_lead_reader)
+        return render_monitor_frame(db, groups, read_at=read_at, observation_db=observation_db,
+                                    load=load, lead_reader=_lead_reader)
     except (sqlite3.Error, OSError, SchemaVersionError) as exc:
-        monitor = {"schema_version": "2.0", "status": "FAILED", "errors": {"store": type(exc).__name__}}
+        return {"schema_version": "2.0", "status": "FAILED", "errors": {"store": type(exc).__name__}}
+
+
+def _plan_monitor(args: argparse.Namespace, store: dict[str, str], *, read_at: float,
+                  observation_db: str | None, load: dict[str, Any] | None) -> dict[str, Any]:
+    from peerhub.core.monitor_groups import DEFAULT_GROUPS
+
+    view = getattr(args, "monitor", None)
+    groups = list(DEFAULT_GROUPS) if view in (None, "all") else [view]
+    monitor = _plan_frame(args.db, groups, read_at=read_at, observation_db=observation_db, load=load)
     return {**monitor, "selected_groups": groups, "available_groups": list(GROUP_IDS),
             "preference": {"status": "OK", "source": "packaged", "reason": None},
             "store_selection": store,
             **({"observation_store": {"path": observation_db}} if observation_db is not None else {})}
+
+
+def _stream_summary(data: dict[str, object]) -> dict[str, object]:
+    """Design 08: stream totals by state and the first five ids, next to the full section."""
+    section = cast(dict[str, Any], cast(dict[str, Any], data["sections"]).get("streams") or {})
+    streams = cast(list[dict[str, Any]], cast(dict[str, Any], section.get("data") or {}).get("streams") or [])
+    by_state: dict[str, int] = {}
+    for stream in streams:
+        state = str(stream.get("state"))
+        by_state[state] = by_state.get(state, 0) + 1
+    return {"total": len(streams), "by_state": dict(sorted(by_state.items())),
+            "sample": [stream.get("stream_id") for stream in streams[:5]]}
 
 
 def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -311,6 +331,10 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("diag --pick requires --plan and text output")
     if args.brief and (not args.plan or args.pick or args.json):
         parser.error("diag --brief requires --plan and text output without --pick")
+    if args.tier and (not args.plan or args.brief):
+        parser.error("diag --tier requires --plan without --brief")
+    if args.show_all and (args.action is not None or args.plan and (args.json or args.pick or args.brief)):
+        parser.error("diag --all applies to diag --plan text or to diag without a subcommand")
     if args.instructions:
         instructions, formatted = _instruction_section(args)
         emit(instructions, True) if args.json else print(formatted)
@@ -333,8 +357,6 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     store = {"path": str(Path(args.db).resolve()), "source": getattr(args, "db_source", "unknown")}  # #338: resolved
     store_note = env_override_note(store["path"], store["source"])
     if args.plan:  # #339: read-only, stored observations only (no refresh, no provider call)
-        from dataclasses import asdict
-
         from peerhub._console import FrameOutput
         from peerhub.cli.ask_cmd import resolve_peer_kind
         from peerhub.cli.view import render_plan
@@ -376,34 +398,45 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             kind: kind for kind in BUILTIN_PEER_KINDS}
         pact = WorkspacePact.configured()
         admission = pact.preview(subjects.values()) if pact is not None else {}
-        admission_lines = [
-            f"START {clean_text(peer)} {'allowed' if admission[kind].allowed else 'deferred'}: "
-            f"{clean_text(admission[kind].reason)}" for peer, kind in sorted(subjects.items()) if kind in admission
-        ]
+        by_peer = {peer: admission[kind] for peer, kind in sorted(subjects.items()) if kind in admission}
+        admission_lines = [f"START {clean_text(peer)} {'allowed' if decision.allowed else 'deferred'}: "
+                           f"{clean_text(decision.reason)}" for peer, decision in by_peer.items()]
+        deferred = frozenset(kind for kind, decision in admission.items() if not decision.allowed)
         load = None
         if not (args.pick or args.brief):
             load = (sample_load(args.db, pools_of_profile=pools_of_profile, read_at=rep.read_at) if args.monitor
                     else sample_load(args.db, pools_of_profile=pools_of_profile))
-        if args.json or args.pick or args.brief:
+        if not args.show_all:
             monitor = (_plan_monitor(args, store, read_at=rep.read_at, observation_db=obs_db, load=load)
-                       if args.monitor else None)
+                       if args.monitor not in (None, "summary") else None)
             data = plan_data(rep, store, load, profiles_by_pool, peers=peers, profile_kinds=profile_kinds,
                              profile_facts=profile_facts,
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
                              task_class=args.plan_class, monitor=monitor)
             if args.pick:
-                deferred = frozenset(kind for kind, decision in admission.items() if not decision.allowed)
-                plan_output = render_plan_pick(data, deferred_kinds=deferred)
+                plan_output = render_plan_pick(data, deferred_kinds=deferred, include_top=args.tier == "top")
                 if deferred and plan_output.startswith("PICK profile=-"):
                     reasons = sorted({admission[kind].reason for kind in deferred})
                     plan_output += "; " + ", ".join(map(clean_text, reasons))
             elif args.brief:
                 plan_output = render_plan_brief(data)
             else:
-                data["config_files"] = config_files
-                if admission:
-                    data["start_admission"] = {peer: asdict(admission[kind]) for peer, kind in sorted(subjects.items())}
-                plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
+                from peerhub._version import __version__
+                from peerhub.cli.diag_plan_view import DECISION_GROUPS, plan_decision, plan_json_fields, plan_summary, render_plan_text
+
+                # One monitor read gives HOST (SYSTEM), the alerts and the leads; --monitor all already holds it.
+                frame = monitor if monitor is not None and set(DECISION_GROUPS) <= set(monitor["selected_groups"]) else (
+                    _plan_frame(args.db, list(DECISION_GROUPS), read_at=rep.read_at, observation_db=obs_db, load=load))
+                decision = plan_decision(data, frame=frame, admission=by_peer, deferred_kinds=deferred, version=__version__,
+                                         include_top=args.tier == "top")
+                if not args.json:
+                    plan_output = render_plan_text(decision, admission_lines=admission_lines)
+                elif args.monitor == "summary":
+                    plan_output = json.dumps(plan_summary(decision), separators=(",", ":"), ensure_ascii=True)
+                else:
+                    data["config_files"] = config_files
+                    data.update(plan_json_fields(decision))
+                    plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
                                       store_note=store_note, load=load, profiles_by_pool=profiles_by_pool,
@@ -411,7 +444,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                                       separate_observation_store=obs_db is not None and obs_db != args.db,
                                       unicode=(sys.stdout.encoding or "").lower().startswith("utf"),
                                       profile_facts=profile_facts, excluded=frozenset(exclusions), task_class=args.plan_class)
-        if admission_lines and not (args.json or args.pick):
+        if admission_lines and (args.brief or args.show_all):
             plan_output = "\n".join([plan_output, *admission_lines])
         print(plan_output, flush=True)
         return 6 if rep.error and rep.error.startswith("SchemaVersionError") else 0 if rep.status == "OK" else 4
@@ -425,6 +458,7 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         instructions, formatted = _instruction_section(args)
         if args.json:
             data = dashboard_data(rep, profiles_by_pool=profiles_by_pool)
+            data["streams"] = _stream_summary(data)
             data["store_selection"] = store
             data.update(instructions)
             print(json.dumps(data, indent=2, ensure_ascii=True), flush=True)
