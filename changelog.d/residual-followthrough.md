@@ -1,0 +1,1 @@
+- Allow a bounded Linux process-tree check after termination so a reaping race does not prematurely report an unconfirmed exit.
