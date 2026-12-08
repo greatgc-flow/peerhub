@@ -27,7 +27,8 @@ from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, Provider
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED
 from peerhub.extensions.bridge_ledger import ASK_KEY_PREFIX as _ASK_KEY_PREFIX
-from peerhub.extensions.bridge_ledger import BridgeLedger, CycleResult, reap_dead_asks
+from peerhub.extensions.bridge_ledger import (BridgeLedger, CycleResult, InvocationReservation, Turn, delivery_turn, latest_turn,
+                                              reap_dead_asks, record_turn_lineage, turn_lineage)
 from peerhub.extensions.bridge_sessions import normalize_session_selector
 from peerhub._reply_completeness import (
     linked_reply_proof_sql, reply_link_sql, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
@@ -668,6 +669,27 @@ def _refuse_heavy_resume(read_store: Callable[[], Any], target: RuntimeTarget, p
             f"(--fresh --stream NEW --query-file HANDOFF.md) or pass --allow-heavy to resume anyway")
 
 
+def _settle_turn(conn: sqlite3.Connection, sid: str, peer_id: str, delivery_id: str, predecessor: Turn | None,
+                 generation: str, binding: object, on_settled: Callable[[sqlite3.Connection, Turn, str | None], None] | None) -> None:
+    """Record a clean turn's expected predecessor once, then run the settlement hook in the same transaction.
+
+    Lineage is written only from verified proof and only while no other turn followed the predecessor read at claim
+    time; a replay after later turns keeps whatever lineage was recorded (or none)."""
+    turn = delivery_turn(conn, delivery_id)
+    if turn is None or not turn.clean:
+        return
+    if turn_lineage(conn, sid, peer_id, turn.record_id) is None:
+        current = latest_turn(conn, sid, peer_id, exclude_record=turn.record_id)
+        same = (current is None) if predecessor is None else (current is not None and current.delivery_id == predecessor.delivery_id)
+        if not same or (predecessor is not None and predecessor.seq >= turn.seq):
+            return
+        record_turn_lineage(conn, sid, peer_id, turn, predecessor.record_id if predecessor is not None else None,
+                            workspace_generation=generation, binding=binding if isinstance(binding, str) else None)
+    lineage = turn_lineage(conn, sid, peer_id, turn.record_id)
+    if on_settled is not None and lineage is not None:
+        on_settled(conn, turn, lineage.get("predecessor"))
+
+
 def provider_traits(kind: str | None) -> ProviderTraits | None:
     """The workspace facts of a built-in peer kind (a CLI spec or an API target class), or None for an unknown kind.
     Shared code asks these instead of naming a provider (R-adapter-boundary)."""
@@ -714,7 +736,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         before_dispatch: Callable[[Path, str], None] | None = None,
         query_file: str | Path | None = None, notice_alias: bool = False,
         dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None,
-        _chain_binding: str | None = None, orphan_receipts: bool = False) -> dict[str, Any]:
+        _chain_binding: str | None = None, orphan_receipts: bool = False, claim_owner: str | None = None,
+        on_invocation: InvocationReservation | None = None,
+        on_settled: Callable[[sqlite3.Connection, Turn, str | None], None] | None = None,
+        before_append: Callable[[sqlite3.Connection], None] | None = None) -> dict[str, Any]:
+    """Ask one peer over the Session Bridge.
+
+    Integration seams (no default caller): ``claim_owner`` renews a stream claim the caller already holds under that
+    owner ID; ``on_invocation`` reserves the bridge invocation inside its marker transaction before any provider start
+    (see ``InvocationReservation``); ``on_settled(conn, turn, predecessor)`` runs in the fenced settlement transaction
+    of this ask's own verified clean terminal turn, after its expected predecessor was recorded as turn lineage;
+    ``before_append(conn)`` runs in the prompt-append transaction under the claim and may raise to store nothing.
+    """
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
     InvalidWebGrant.check_mode(web=web, writable=writable)
@@ -1053,15 +1086,20 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
     # Runtime events may be silent until completion; keep the claim alive for the bounded run.
     lease_sec = ask_lease_seconds(policy.total_seconds, getattr(target, "timeout_s", None))
     caller = detect_caller(query_file=query_file, workspace=execution_workspace, include_parent=True)
-    bridge = Bridge(store, claims, owner_id=f"ask-{uuid.uuid4().hex}", lease_sec=lease_sec, caller=caller,
+    bridge = Bridge(store, claims, owner_id=claim_owner or f"ask-{uuid.uuid4().hex}", lease_sec=lease_sec, caller=caller,
                     stream_budget=limits, on_stream_budget=on_stream_budget, timeout_policy=applied_policy)
+    bridge.invocation_reservation = on_invocation
+    follows: dict[str, Turn | None] = {}  # the turn this ask follows, read under its stream claim
+
     def prepare_claim(conn: sqlite3.Connection, generation: str, now: float) -> None:
         if conn.execute("SELECT 1 FROM bridge_claims c JOIN bridge_claim_callers a "
                         "ON a.stream_id=c.stream_id AND a.peer_id=c.peer_id AND a.claim_generation=c.generation "
                         "WHERE c.workspace_generation=? AND c.expires_at>? "
                         "AND json_extract(a.detail,'$.downstream_initial_from')=?", (generation, now, sid)).fetchone():
             raise ClaimHeldError(f"an initial downstream ask holds a claim for predecessor {sid!r}")
-        stored = _request_record(conn, sid, author, key) is not None
+        own = _request_record(conn, sid, author, key)
+        stored = own is not None
+        follows["predecessor"] = latest_turn(conn, sid, peer_id, exclude_record=own["record_id"] if own is not None else None)
         digest = reservation_digest(generation)
         initial = _check_downstream_reservation(conn, db, sid, downstream_of, digest,
                                                request_stored=stored, generation=generation, now=now)
@@ -1138,6 +1176,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                           request_stored=previous is not None, generation=token.workspace_generation)
             _refuse_second_ask(conn, target, sid, author, key)  # again under the claim: the stream is reserved before anything is sent
             _check_stream_peer(conn, sid, peer_id)
+            if before_append is not None:
+                before_append(conn)
             if previous is None:  # R-ask-blocked-no-append: a new prompt would only queue behind an uncertain turn
                 tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 factory, conn.row_factory = conn.row_factory, sqlite3.Row
@@ -1276,6 +1316,18 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 source, target_path = cc_rules_paths
                 result.update(next_action="copy_cc_rules", rules_source=str(source), rules_target=str(target_path))
         _add_stream_budget(result, db, target, workspace or Path.cwd())
+        if result.get("delivery_id") is not None and result.get("record_id") == rec.record_id:
+            try:
+                with read_snapshot(db) as conn:  # an ordinary replay or failed turn takes no writer lock
+                    turn = delivery_turn(conn, result["delivery_id"])
+                    settle = turn is not None and turn.clean and (
+                        on_settled is not None or turn_lineage(conn, sid, peer_id, turn.record_id) is None)
+                if settle:
+                    with claims.fenced(token) as conn:
+                        _settle_turn(conn, sid, peer_id, result["delivery_id"], follows.get("predecessor"),
+                                     token.workspace_generation, prompt_metadata.get("binding"), on_settled)
+            except Exception as exc:  # the committed turn stays authoritative; a missing lineage only holds queues
+                result["lineage_error"] = type(exc).__name__
         if not terminal and not refused:
             # Operation timing is activity evidence, never manufactured provider usage/quota.
             from peerhub.extensions.observation import ObservationStore
