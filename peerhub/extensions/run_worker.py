@@ -10,11 +10,16 @@ reserve_invocation, complete and recover must match. Commit the bridge
 invocation ID before launch. Settle with its terminal receipt locator via
 complete, then read the result via completion. After proving the owner
 exited, reconcile any matching receipt before calling recover. Only a claim
-without a reserved invocation can return to pending.
+without a reserved invocation can return to pending. A request key binds the
+canonical JSON digest of its ask (ask_digest): a retry with reordered keys or
+different whitespace returns the same run, a changed field conflicts. Rows from
+before ask_digest compare by canonicalizing their stored ask_json.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -35,6 +40,29 @@ INBOX_PAGE_SIZE = 64
 INBOX_MAX_WAIT_SECONDS = 30
 _INBOX_POLL_SECONDS = 0.1
 _NEXT_SEQUENCE = "(SELECT COALESCE(MAX(done_seq), 0) + 1 FROM runs)"
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("ask has a duplicate key")
+    return obj
+
+
+def ask_digest(ask_json: str) -> str:
+    """SHA-256 of the canonical ask: sorted keys, compact separators, UTF-8, no NaN or duplicate keys."""
+    ask = json.loads(ask_json, object_pairs_hook=_unique_object)
+    canonical = json.dumps(ask, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _same_ask(stored_digest: str | None, stored_json: str, ask_json: str, digest: str) -> bool:
+    if stored_digest is not None:
+        return stored_digest == digest
+    try:  # A row from before ask_digest stored only the raw snapshot.
+        return ask_digest(stored_json) == digest
+    except ValueError:
+        return stored_json == ask_json
 
 
 @dataclass(frozen=True)
@@ -139,9 +167,11 @@ class RunInbox:
             conn.execute(f"PRAGMA busy_timeout={busy_timeout}").close()
 
     def _cursor_sequence(self, scope: RunScope, cursor: str) -> int:
+        """Resolve a settled run in scope; pending, claimed, foreign and unknown runs are indistinguishable."""
         row = self._conn.execute("""
             SELECT done_seq FROM runs
             WHERE caller = ? AND generation = ? AND run_id = ? AND done_seq IS NOT NULL
+                AND state IN ('completed', 'held')
         """, (scope.caller, scope.generation, cursor)).fetchone()
         if row is None:
             raise ValueError("unknown settled cursor")
@@ -176,11 +206,12 @@ class RunStore(RunInbox):
                     done_seq INTEGER,
                     owner_pid INTEGER,
                     owner_identity TEXT,
+                    ask_digest TEXT,
                     PRIMARY KEY (caller, generation, request_key)
                 )
             """)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
-            for name, kind in (("owner_pid", "INTEGER"), ("owner_identity", "TEXT")):
+            for name, kind in (("owner_pid", "INTEGER"), ("owner_identity", "TEXT"), ("ask_digest", "TEXT")):
                 if name not in columns:
                     conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
             if "done_seq" not in columns:
@@ -207,18 +238,23 @@ class RunStore(RunInbox):
             raise
 
     def submit(self, scope: RunScope, request_key: str, stream: str, ask_json: str) -> str:
-        """Commit the serialized ask snapshot before returning its opaque ID."""
+        """Commit the serialized ask snapshot before returning its opaque ID.
+
+        Retrying the key with the same stream and canonical ask returns the same ID;
+        a changed stream or ask (mode, binding or any other field) raises ValueError.
+        """
+        digest = ask_digest(ask_json)
         with self._conn:
             self._conn.execute("""
-                INSERT INTO runs (caller, generation, request_key, run_id, stream, ask_json)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO runs (caller, generation, request_key, run_id, stream, ask_json, ask_digest)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (caller, generation, request_key) DO NOTHING
-            """, (scope.caller, scope.generation, request_key, uuid4().hex, stream, ask_json))
+            """, (scope.caller, scope.generation, request_key, uuid4().hex, stream, ask_json, digest))
             row = self._conn.execute("""
-                SELECT run_id, stream, ask_json FROM runs
+                SELECT run_id, stream, ask_json, ask_digest FROM runs
                 WHERE caller = ? AND generation = ? AND request_key = ?
             """, (scope.caller, scope.generation, request_key)).fetchone()
-            if row[1:] != (stream, ask_json):
+            if row[1] != stream or not _same_ask(row[3], row[2], ask_json, digest):
                 raise ValueError("request key already binds a different ask snapshot")
             return str(row[0])
 
@@ -283,7 +319,11 @@ class RunStore(RunInbox):
         )
 
     def ack(self, scope: RunScope, cursor: str) -> str:
-        """Advance only to an existing settled run owned by the same caller and generation."""
+        """Advance only to an existing settled run owned by the same caller and generation.
+
+        A future ACK (a run not yet completed or held) is rejected rather than
+        skipping completions that settle later; an older cursor never moves it back.
+        """
         with self._conn:
             sequence = self._cursor_sequence(scope, cursor)
             self._conn.execute("""
@@ -326,13 +366,38 @@ class Wake:
 
 
 class Launcher(Protocol):
-    def __call__(self, claim: Claim, reserve: Callable[[int], bool]) -> tuple[int, str] | None:
-        """Call reserve(invocation_id) before the provider starts; return (id, receipt_ref) once settled."""
+    """Frozen launch seam that run_pending calls once per run it has just claimed.
+
+    The run claim is already committed under claim.fence when launch is called.
+    A production launcher must, in order:
+    1. take the bridge stream claim and reserve the bridge invocation ID;
+    2. call reserve(invocation_id) and continue only if it returns True. False
+       means the fence was lost: start no provider and return None;
+    3. call ask() for claim.stream with the immutable claim.ask_json;
+    4. return (invocation_id, "bridge:<seq>") once that invocation has a terminal
+       receipt, or None when it has none yet.
+    Raising or returning None leaves the claim for owner-exit reconciliation,
+    which never replays a reserved invocation. Only launch may start a provider.
+    """
+
+    def __call__(self, claim: Claim, reserve: Callable[[int], bool], /) -> tuple[int, str] | None: ...
+
+
+class ReceiptLookup(Protocol):
+    """Frozen reconciliation seam for a claim whose owner has exited.
+
+    Given a reserved bridge invocation ID, return its terminal receipt locator
+    ("bridge:<seq>") or None when no terminal receipt exists. It only reads the
+    bridge ledger: it never starts a provider or writes the run store. A hit
+    completes the run; a miss holds it without replay.
+    """
+
+    def __call__(self, invocation_id: int, /) -> str | None: ...
 
 
 def run_pending(
     store: RunStore, scope: RunScope, launch: Launcher, wake: Wake,
-    owner_alive: Callable[[int | None, str | None], bool], receipt_for: Callable[[int], str | None],
+    owner_alive: Callable[[int | None, str | None], bool], receipt_for: ReceiptLookup,
 ) -> int:
     """Reconcile claims whose owner exited, then launch pending runs; return runs settled."""
     settled = 0

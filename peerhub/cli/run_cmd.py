@@ -9,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from peerhub.cli.run_scope import RUNS_DB, read_run_generation, run_caller_id, run_scope
 from peerhub.cli.support import error_line
 
 if TYPE_CHECKING:
@@ -43,21 +44,16 @@ def run_run(args: argparse.Namespace) -> int:
         return 2
     base = Path(args.db).parent
     detail = caller.detect_caller()
-    caller_id = str(detail.get("session") or detail.get("owner") or "")
-    if not caller_id:
+    if not run_caller_id(detail):
         error_line("run_caller_unidentified", "no session or owner token; a label is not an identity")
         return 2
-    try:
-        generation = (base / "workspace.generation").read_text(encoding="utf-8").strip()
-    except OSError:
-        generation = ""
-    if not generation:
+    scope = run_scope(detail, read_run_generation(args.db))
+    if scope is None:
         error_line("run_generation_missing", "workspace.generation is missing or empty beside the database")
         return 2
-    scope = run_worker.RunScope(caller_id, generation)
     wake = run_worker.Wake(base / "runs.wake")
     json_output = getattr(args, "json", False)
-    with closing(sqlite3.connect(base / "runs.db", timeout=30)) as conn:
+    with closing(sqlite3.connect(base / RUNS_DB, timeout=30)) as conn:
         store = run_worker.RunStore(conn)
         match args.run_action:
             case "submit":
