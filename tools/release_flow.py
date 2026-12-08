@@ -303,7 +303,7 @@ class ReleaseFlow:
 
     def api_request(self, path: str, *flags: str) -> CommandResult:
         command = release_ci.github_api_command(path, *flags, hostname="github.com")
-        if {"-X", "--method", "--input"} & set(flags) or (path != "graphql" and {"-f", "-F"} & set(flags)):
+        if not release_ci.is_read_only_gh_api(path, flags):
             return self.run(command, cwd=self.root, timeout=60)  # never repeat a write
         return release_ci.retry_transient_gh(lambda: self.run(command, cwd=self.root, timeout=60), self.sleep)
 

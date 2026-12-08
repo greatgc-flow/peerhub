@@ -332,7 +332,7 @@ def test_only_http_404_is_treated_as_release_absence():
     assert not sleeps
 
 
-@pytest.mark.parametrize("outcome", ["recovers", "exhausts", "client-error", "write"])
+@pytest.mark.parametrize("outcome", ["recovers", "exhausts", "client-error", "write", "mutation"])
 def test_gh_reads_retry_transient_5xx_with_bounded_backoff(outcome):
     jobs = f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/1/jobs"
     status = 404 if outcome == "client-error" else 502
@@ -354,6 +354,8 @@ def test_gh_reads_retry_transient_5xx_with_bounded_backoff(outcome):
     with pytest.raises(release_flow.FlowError, match=f"HTTP {status}"):
         if outcome == "write":
             flow.api("releases", "--method", "POST", "--input", "body.json")
+        elif outcome == "mutation":
+            flow.checked(flow.api_request("graphql", "-f", "query= mutation { addStar }"))
         else:
             flow.api(jobs.removeprefix(f"repos/{REPO}/"), "--paginate", "--slurp")
     expected = len(release_flow.release_ci.GH_RETRY_DELAYS) + 1 if outcome == "exhausts" else 1

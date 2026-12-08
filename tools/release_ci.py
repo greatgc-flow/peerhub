@@ -91,11 +91,35 @@ def retry_transient_gh(call: Callable[[], subprocess.CompletedProcess[Any]],
     return call()
 
 
+_GH_READ_SWITCHES = {"--paginate", "--slurp", "--include", "-i"}
+_GH_READ_OPTIONS = {"-H", "--header", "-q", "--jq"}
+_GH_FIELDS = {"-f", "--raw-field", "-F", "--field"}
+
+
+def is_read_only_gh_api(path: str, flags: Sequence[str]) -> bool:
+    """Allow only known read flags; GraphQL fields may carry a non-mutation query."""
+    values = iter(flags)
+    for flag in values:
+        if flag in _GH_READ_SWITCHES:
+            continue
+        if flag in _GH_READ_OPTIONS or (path == "graphql" and flag in _GH_FIELDS):
+            value = next(values, None)
+            if value is None or (flag in _GH_FIELDS
+                                 and value.startswith("query=") and value[6:].lstrip().startswith("mutation")):
+                return False
+            continue
+        return False
+    return True
+
+
 def _github_json(endpoint: str, *flags: str, capture_stderr: bool = True) -> Any:
+    # Always capture stderr: gh reports "HTTP 502" only there, not in the response body.
     proc = retry_transient_gh(lambda: subprocess.run(
         github_api_command(endpoint, *flags), check=False, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE if capture_stderr else None, encoding="utf-8", timeout=30,
+        stderr=subprocess.PIPE, encoding="utf-8", timeout=30,
     ))
+    if not capture_stderr and proc.stderr:
+        sys.stderr.write(proc.stderr)
     proc.check_returncode()
     return json.loads(proc.stdout)
 
