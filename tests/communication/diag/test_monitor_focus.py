@@ -281,3 +281,12 @@ def test_live_trace_does_not_count_suppressed_terminal_writes(monkeypatch, capsy
     assert [(e["cause"], e["repainted"], e["repaint_count"]) for e in changes] == [
         ("tick", True, 1), ("key:up", False, 1), ("tick", False, 1),
     ]
+
+
+def test_lookalike_rows_keep_distinct_focus_identity():
+    state = FocusState(rows=10, columns=40)
+    state.update("ATTN ok\nsession 1 busy\nsession 2 busy\n", rows=10, columns=40)
+    state.move(2)
+    assert state.targets[state.index].text == "session 2 busy"
+    state.update("ATTN ok\nsession 1 busy\nsession 3 busy\n", rows=10, columns=40)
+    assert state.targets[state.index].text == "session 3 busy"

@@ -46,6 +46,7 @@ def classify(index: int, text: str) -> str:
 def find_targets(lines: list[str]) -> list[Target]:
     """Targets in reading order: one per non-blank row, plus the header Guide link as its own target."""
     targets: list[Target] = []
+    seen: dict[str, int] = {}
     for index, line in enumerate(lines):
         text = ANSI_ESCAPE.sub("", line).rstrip()
         if not text.strip():
@@ -53,6 +54,9 @@ def find_targets(lines: list[str]) -> list[Target]:
         kind = classify(index, text)
         run = _RUN_ID.search(text)
         key = run[0] if run else re.sub(r"\d+", "", text)[:30]
+        seen[f"{kind}:{key}"] = seen.get(f"{kind}:{key}", 0) + 1
+        if seen[f"{kind}:{key}"] > 1:  # look-alike rows (digits only differ) keep distinct identities (K2)
+            key = f"{key}#{seen[f'{kind}:{key}']}"
         targets.append(Target(kind, index, 0, visible_len(text), f"{kind}:{key}", text))
         for span, label, found in (("guide", GUIDE_TEXT, text.rfind(GUIDE_TEXT)), ("tokens", "[Tokens]", text.find("[Tokens]"))):
             if kind != span and found > 0 and (span == "tokens" or index < _HEADER_ROWS):
