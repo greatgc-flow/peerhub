@@ -473,7 +473,7 @@ def test_06b_unusable_probe_is_undetermined_without_caching_bad_output(kit, brid
 
 def test_07_detected_argv_cap_fires_before_spawn(kit):
     limit = AgSpec.max_prompt_bytes
-    assert limit == (30_000 if sys.platform == "win32" else 120_000)
+    assert limit == (28_000 if sys.platform == "win32" else 120_000)
     with pytest.raises(PrespawnError, match=f"exceeding the ag inline limit of {limit} bytes"):
         _drain(kit.target(stream=False), "x" * (limit + 1))
     assert kit.launches == 0
@@ -1508,3 +1508,11 @@ def test_e_f_a_line_separator_in_the_terminal_event_keeps_the_names(kit):
 def test_refusal_reset_formats_the_extractor_emits_are_trusted(value):
     from peerhub.extensions.adapters.ag import _RESET_VALUE
     assert _RESET_VALUE.fullmatch(value)
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_ag_argv_with_a_max_prompt_fits_the_windows_command_line(writable):
+    """A prompt at the Windows inline limit plus the grant rules must stay under CreateProcess's 32,767 chars."""
+    import subprocess
+    argv = AgSpec().argv(None, None, "x" * 28_000, writable=writable)
+    assert len(subprocess.list2cmdline(argv)) < 32_767 - 256

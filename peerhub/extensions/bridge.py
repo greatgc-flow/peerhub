@@ -22,7 +22,7 @@ class Bridge(BridgeDelivery):
         self._timeout_policy = timeout_policy
         self.owner_id, self.lease_sec = owner_id, lease_sec
         self.max_session_attempts, self.catch_up_limit, self.ack_retries = max_session_attempts, catch_up_limit, ack_retries
-        # Leave room for the current ask and prompt headers within AG's 30,000-byte Windows inline limit.
+        # Leave room for the current ask and prompt headers within AG's 28,000-byte Windows inline limit.
         self.catch_up_budget = catch_up_budget if catch_up_budget is not None else CatchUpBudget(max_records=catch_up_limit, max_bytes=DEFAULT_CATCH_UP_BYTES)
         self._hook = fault_hook
         if isinstance(stream_budget, tuple):  # the pre-#502 (prompt_tokens, resumed_turns) pair: keep its turn limit
