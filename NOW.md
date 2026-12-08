@@ -1,18 +1,20 @@
 # Now
 
-Read this first: current state and next steps. Recent flow is the top of CHANGELOG.md and `git log --oneline -10`.
-Update it only at release or session close. Keep it under 30 lines.
+Read this first for current state and next steps; release history is in CHANGELOG.md.
+Update at release or session close. Keep this file under 30 lines.
 
-Updated: 2026-12-07
+Updated: 2026-12-08
 
 ## State
 
-- Latest release is [v0.33.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.33.0) (2026-12-07, PR #742): read-only `--web` grant for cx, cc and ag, and a narrow command grant for writable ag asks. See the [changelog](CHANGELOG.md) for release history.
-- Roadmap 2026-12 Phase D ([execution plan](docs/design/roadmap-2026-12/05-execution-plan.md)) is complete: D1 (#727), D2 (#732), D3 (#729), D4 (#728), D5→D8 (#730, #705 closed), D7 (workspace-env #46), D9a (#733), D10 (#734), D11 (#731), and #726 (#736); ledger rows 110–115 recorded.
-- `feat/activity-export-v1-20261128` (#506) stays in draft until the Engram WP6 receiver exists.
+- Latest published release: [v0.34.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.34.0), target `d20befcf`; audited main is `5b80943f` with later unreleased changes.
+- [Residual design](docs/design/roadmap-2026-12/README.md): 13 open issues, 18 comments, four open PRs; 68 issue atoms plus 14 integration/candidate requirements. Branch `docs/residual-pre-tdd-20261208` changes documentation only.
+- E5/E6/E7/E8/E9/E15/E16 code/verification is complete as scoped; E10/E17 code exists with operational activation gates. E1/E2 are helper foundations, E3 is a draft and E11 remains design-only.
+- PRs #782/#783 have failing inspected candidate CI; #786 is green but has a readonly-Python scope conflict; #506 remains draft with five review findings and a named-receiver gate.
 
-## Next (ordered)
+## Next
 
-1. Roadmap Phase E ([design](docs/design/roadmap-2026-12/06-phase-e.md), owner decisions in workspace ledger rows 119-122): start E5 (#629), E1 qualification and E8; then E2 (#681) and E3; E4 (#686, then close #676) after `3P-7D` resets on 10 Dec 09:23 KST.
-2. Verify-and-close: E6 (#620) and E7 (#571) check safeguards already on main.
-3. Deferred work and triggers: see the [parked register](docs/design/roadmap-2026-12/appendix-conditional.md) and [status register](docs/STATUS.md) (including [#506](https://github.com/greatgc-flow/peerhub/pull/506) activity export, profile/PONG checks under B12, and sample-gated items).
+1. Use the [current delivery order](docs/design/roadmap-2026-12/04-plan.md#current-delivery-order--8-december-2026) and [contracts / RT01–RT52](docs/design/roadmap-2026-12/06-phase-e.md#residual-implementation-contract--8-december-2026); refresh remote heads before implementation.
+2. Correct cc mode grants and prove ag enforcement; finish E1 production boundary, then reachable E2 queue/revision and E3 result lookup. Monitor follows [design 08](docs/design/roadmap-2026-12/08-monitor-tui.md).
+3. Run native/live/benchmark evidence only under its documented activation gates. Four 3P cells remain after actual readmission; recorded reset is 10 Dec 09:23 KST. #676 also depends on newer grant/Windows regressions.
+4. Read [analysis and scoring](docs/design/roadmap-2026-12/02-analysis.md#residual-design-scoring) for evidence limits and the [conditional register](docs/design/roadmap-2026-12/appendix-conditional.md) for parked work.

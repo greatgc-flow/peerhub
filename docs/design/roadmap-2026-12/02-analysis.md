@@ -1,5 +1,111 @@
 # Architecture and code health at a2641ecd
 
+## Current source and document gaps — 8 December 2026
+
+Frozen main: [`5b80943f66844eff85669a9a6c61ae82ceccd303`](https://github.com/greatgc-flow/peerhub/commit/5b80943f66844eff85669a9a6c61ae82ceccd303). Latest published release inspected: [v0.34.0](https://github.com/greatgc-flow/peerhub/releases/tag/v0.34.0), published `2026-12-07T22:55:29Z` (8 December 07:55:29 KST), target `d20befcf5c1f4718b3aa73c2975365fcfdb9716a`. Main contains later commits; the same source version string does not make those commits part of the release. No installed user host was inspected.
+
+The [current requirements](01-requirements.md#current-residual-intake--8-december-2026) cover 13 open issues / 18 comments, four PRs and the two deferred registers. The source has 331 durable-registry rows (40 more than the 291-row historical baseline). `git diff --shortstat a2641ecd 5b80943f` reports 323 changed files, 24,756 insertions and 3,964 deletions. Consequently, the old **516 requirements / 497 implemented** counts below are historical, not recalculated current readiness. A requirement pin's presence proves a test exists; its scope and actual execution still need checking.
+
+### Evidence levels
+
+| Level | What it establishes | What it does not establish |
+|---|---|---|
+| Source + deterministic fixture | The inspected code and named behavior at the frozen SHA | Current installed provider behavior or a native Windows observation |
+| Helper/API test | Library storage, parser or serialization semantics within that harness | A reachable CLI, supervised launch or real bridge transaction |
+| Candidate PR + CI | Candidate-only behavior and that exact check run | Main/release availability, absence of later review defects, merge authorization |
+| Captured binding/grant evidence | The recorded operation for that CLI/model/grant/version | Another binding/mode/version, normal grants different from the dedicated probe |
+| Design RT ID | A planned acceptance case and oracle | An implemented or executed test |
+
+### Main, documentation and required change
+
+| Area | Main or candidate evidence | Document/status mismatch | Required delta / acceptance |
+|---|---|---|---|
+| Current handoff | `_version.py`, release tag and post-tag commits | NOW still advertised v0.33.0 and E5/E6/E7 starters | Update NOW/current roadmap while retaining historical snapshots; distinguish released/main/candidate |
+| cc check grant | Main `adapters/cc.py::CcSpec.argv` only selects `acceptEdits`; #786 `ee2778c` adds all `_BASH_COMMANDS` unconditionally | Candidate claims to close writable-check issue, but gives readonly pytest/Pyright too | Mode-specific grants; resolve absent Q1/Q3/Q4 text without assuming permission; RT01–RT02 |
+| ag lexical paths | `adapters/ag.py` builds anchored regex rules, not resolved-path enforcement | `permissions.md` said relative paths prevent outside reads | Correct prose now; runtime boundary for link/TOCTOU cases, RT03–RT04 |
+| Git “display” | `_GIT_COMMANDS` includes bare status/diff/log/show/ls-files | Read-only label omits index/config/helper effects | Controlled execution/config or unavailable class; observe bytes/process effects, RT05 |
+| Tokenizer/catalog | `AgSpec._turn_options` runs before launch; `diag_permissions.py` is a settings heuristic | A new tokenizer in config loading alone could be mistaken for execution enforcement | Fixed per-command broker/qualified hook or deny unsupported class; shared catalog with no permission expansion, RT06–RT10 |
+| E1 run supervision | `run_worker.py::RunStore` is a qualification store; `qualify_run_worker.py` uses fake provider; #783 has stage 2a | Phase E outcome reads like a complete background service | Launcher still missing; bridge authority, native lifecycle proof, durable projections and inbox, RT11–RT15 |
+| E2 queue | `followup_queue.py` dedicated DB, v1; tests use a `Stream` stub for the race | `claim_prefix` calls a callback inside its own transaction; actual `ask` claims through a different DB connection | Production extension rows and claim CAS in one bridge transaction; no Core schema overwrite, RT17/RT21/RT23 |
+| Queue product surface | Helper has stage/list/cancel/hold; no revise, timestamps, binding fingerprint or public command | Issue #681 explicitly asks to revise and report delivery/session facts | Complete immutable intent + revision CAS, bounded FIFO, real delivery/health/receipt, RT16–RT23 |
+| Result lookup | Main has no `result`; #782 `_prompt_for` guesses `runs` in the bridge DB | E1 candidate stores a separate run index | Supported scoped reader interface, verified relation and partial/unknown behavior, RT24–RT25 |
+| Monitor | `monitor_compact.py` trim ladder removes pools before actors; `monitor_read_model.py` republishes lifecycle ACTIVE | A retained 18-day mapping looks live; “TUI deferred” conflicts with funded design 08 | Derived liveness, bounded/scrollable document, stable identity and exact diag budget; design 08 tests 1–50 + RT26–RT28 |
+| Research/Windows | #780 glob pins; `update.py` installation-scoped blockers; E9 scratch is present | Newer child-tempfile WinError 5 may be hidden by older E9 success | Separate operation facts and child-process reproducer; no retry/ACL escalation, RT29–RT32 |
+| Tool parity | G and old cc cells exist; accepted #722 cx/API limits | E4 claimed four 3P cells would finish #676; newer grant regressions exist | Current binding/mode/operation matrix and all child dispositions; RT33–RT34 |
+| Refusal sample | `ag.py::quota_refusal_before_work`, direct-error/no-tool tests | Original four issue bullets look equally open | Only missing versioned `error_message` evidence remains; preserve conservative parser, RT35–RT36 |
+| Quality/scheduling | Old PONG/hard/stage-2 pilot and local runner foundations exist | E13's short pair proposal omits full effort grid/refusal cohort; local timing unmeasured | Existing discriminating benchmark method + matched local experiment; RT37–RT42 |
+| Lane dispatch | No `peerhub/cli/lane_cmd.py` or `lane` registration | E11 is design-only despite shipped E8–E10 prerequisites | Retry-safe worktree/brief/result/PR observation, RT43–RT44 |
+| Operational activation | Host pact (#769) and G3 signing (#771) code exists; external workspace-env R2 hook/host state was not inspected | Code presence could be mistaken for accepted shared path/trust-root rollout | Existing-code qualification gates, not a second implementation, RT45–RT46 |
+| Activity export | Only draft #506; latest review comment gives five defects and scope cut | Long green CI history obscures later review's 70/100 and owner hold | ACT-1–ACT-5 + receiver-required scope; RT47–RT51; do not merge/score-average away defects |
+
+Paths above are relative to the repository at the frozen main unless a candidate SHA is named. The [source tree](https://github.com/greatgc-flow/peerhub/tree/5b80943f66844eff85669a9a6c61ae82ceccd303), [#786 diff](https://github.com/greatgc-flow/peerhub/pull/786/files), [#506 latest disposition](https://github.com/greatgc-flow/peerhub/pull/506#issuecomment-7250054356) and [current PR inventory](01-requirements.md#open-pr-disposition-at-the-audit-snapshot) provide the primary evidence.
+
+### Closed or shipped work that must not be built twice
+
+| Package | Evidence/disposition at current source | Remaining boundary |
+|---|---|---|
+| E5 | #747/#765; #629 closed; `release_flow verify-local` exists | Diagnostic route never authorizes hosted publication |
+| E6 | #620 closed with [verification](https://github.com/greatgc-flow/peerhub/issues/620#issuecomment-7497215086) | Duplicate dispatch reconciliation remains conditional B14b |
+| E7 | #571 closed with [verification](https://github.com/greatgc-flow/peerhub/issues/571#issuecomment-7497214083) | Historical sample includes one 1,023 s outlier; do not promise every full run ≤15 minutes |
+| E8 | #750 and #754 pre-PR gates on main | Run the applicable route; no new equivalent command |
+| E9 | #763 per-ask scratch on main | Later #759 child-tempfile operation still needs exact host evidence |
+| E10 | #769 host pact on main | Activation/paired-workspace proof is operational, not inferred from repository code |
+| E15 | #766/#774 logical-text and tracked LF fixes on main | Preserve raw-byte exceptions and current generators |
+| E16 | #770 bounded terminal receipts / attempt-phase usage on main | Do not invent provider-internal meters or widen phase semantics |
+| E17 | #771 capture-origin signing on main | Named consumer and trusted capture key rollout not observed |
+| #722 / #723 | Closed; [accepted limitations](https://github.com/greatgc-flow/peerhub/issues/722#issuecomment-7472486581) and #725 wording | Historical probe scope is not current readonly execution permission |
+| #515 / #516 | Writable workspace diff stage 1 and denied-command display shipped | Provider command/test trace and optional diagnostic probe keep their own triggers |
+
+### Validation and limits
+
+Audit runtime: disposable Linux environment, CPython **3.14.10**, pytest **9.2.0**, dependencies declared by `.[dev]`. No real provider calls, provider credentials, user store, Windows host, external benchmark data or Engram consumer were used. This environment is suitable for deterministic source inspection; Windows is the product's qualified platform.
+
+Executed command (with `PEERHUB_LIVE=0 PEERHUB_SOAK=0`):
+
+```text
+python -m pytest -q -p no:cacheprovider tests/communication/package/test_followup_queue.py tests/communication/package/test_run_worker.py tests/communication/adapters/test_tool_grants.py tests/communication/adapters/test_cc_rules.py tests/communication/adapters/test_ag_stdin_stream.py tests/communication/diag/test_monitor_pool_order.py
+```
+
+Result: **232 passed, 1 skipped, 43.08 s**. The skipped case is `test_denied_breakaway_lead_teardown_then_worker_restart_windows` (native Windows Job Objects). This is a focused baseline, not a full suite or proof of the new RT integrations. In particular, the passing queue race uses a stub; RT17 intentionally requires the real bridge.
+
+The repository pre-PR route also completed with exit 0 on the documentation candidate: `python -m tools.ci_local pre-pr --base origin/main --test tests/communication/package/test_co_change.py`. Its tests reported **58 passed, 1 intentionally skipped ratchet-maintenance case** (`PEERHUB_RATCHET_FREEZE` is not enabled). Recovery registry, extension registration, architecture, changelog, provider ratchet, generated CLI/help/inventory/reference/profile parity, integration manifest and co-change checks passed. Generators left no changed outputs. `tools.check_doc_links` reports **0 broken relative links**, including correction of design 08's pre-existing AI-diag anchor; `git diff --check` passed. These checks do not run the optional full product suite or native provider qualification.
+
+Planned acceptance RT01–RT52, design-08 new cases, native Windows console/sandbox/scheduler, real grant cells, live model comparisons, matched target-host scheduling and WP6 receiver integration are **NOT RUN** in this documentation delivery. Their explicit start/stop/evidence conditions make the design actionable without pretending those capabilities are complete.
+
+### Residual design scoring
+
+Score **design readiness**, separately from implementation, release readiness, model benchmark scores and old product scores. Use one fixed rubric across rounds. A hard blocker overrides the numeric threshold: missing issue coverage, an unsafe/unenforceable permission promise, cross-scope disclosure, ambiguous replay, unqualified “implemented” claims, or an unidentified irreversible migration prevents acceptance even at 90+. No score is awarded merely for length or invented tests.
+
+| Criterion | Weight | Observable basis | Baseline independent score |
+|---|---:|---|---:|
+| Requirement completeness | 20 | All open bodies/comments + candidate findings + active/conditional obligations, with scope and exception retained | 13 |
+| Source/document traceability | 15 | Frozen main/candidate/release distinction, concrete source/test mapping and current entry points | 8 |
+| Contract implementability | 20 | Identity/state/data/interface/migration decisions; enforceable grants; failure/recovery semantics | 15 |
+| TDD specificity | 20 | Red-first stimuli and observable oracles, real transaction/process seams, platform/negative/property cases | 14 |
+| Sequence and ownership | 10 | Dependency DAG, one file owner, existing candidate reuse and explicit activation gates | 8 |
+| Safety and compatibility | 10 | Scope, mode, replay, deny precedence, rollback and old-store compatibility | 6 |
+| Verification and honesty | 5 | Observed evidence/limits, meaningful checks, independent review and coherent links | 3 |
+| **Total** | **100** | **Pass requires ≥90 and zero unresolved hard blockers** | **67** |
+
+**Round 0 — existing main, independent documentation/PR reviewer: OBJECT, 67/100.** Deductions: missing #755/#787–#789 and #506 gates; stale E/NOW/conditional state; library-versus-CLI and cross-DB atomicity ambiguity; #681 revise omission; incomplete E13 scope; missing failure oracles. SAFETY blockers: #786 readonly Python, #506's five defects omitted from landing gate, and transferring old dedicated probe grants to normal readonly capability claims.
+
+**Round 1 — consolidated candidate:** three independent read-only reviewers scored requirement coverage **92**, source/contracts **92**, and documentation/PR integration **89**. Conservative score: **89/100, OBJECT**. The source reviewer retained a hard migration-safety blocker despite the arithmetic score exceeding 90. No averaging was used to waive it.
+
+| Finding | Correction in the next candidate | Confirmation oracle |
+|---|---|---|
+| Legacy v1 import can lack historical authorization/identity facts | Exact revision-zero/digest mapping, historical unknowns, source/ID conflict rejection and mandatory hold until scoped reconciliation | Authentic v1 pending/claimed/terminal fixture, duplicate/conflicting import, zero starts and Core-version preservation (RT23) |
+| Immutable predecessor conflicts with direct-ask and multi-batch continuation | Separate original enqueue anchor from a CAS-fenced dispatch frontier; advance only through verified clean compatible descendants | Direct winner, 32+1 split, late enqueue, stale/foreign/uncertain frontier and original retry (RT16–RT21) |
+| Navigation read oracle conflicts with page loading | Zero store reads within cache, one scoped read at boundary with repeated-key coalescing | Design 08 plus RT28 row-100→101 case |
+| Current-state wording and fired cc telemetry trigger | Baseline permission claim identified as corrected prose; retained cc writer telemetry evidence investigation replaces stale activation trigger | Current intake/conditional register and RT52 |
+| Combined measurement node overstates lane prerequisites | Only required grant qualification gates operational lane dispatch | W7 experiments do not gate W8/offline work |
+| Evidence and external-state precision | Pre-PR results recorded; external workspace-env R2 is explicitly unverified; final review record will identify the confirmed candidate | Exact candidate review and final tree/remote verification |
+
+**Round 2 — corrected candidate: independent confirmation pending.** The preceding fixes are documentation changes only. The final score is reported only after reviewers confirm the corrected frozen candidate and no hard blocker remains. Original implementation/live/native/consumer gates remain open.
+
+### Historical analysis starts below
+
+The following a2641ecd baseline and Phase D scoring are retained as dated evidence. They do not describe today's source counts, current implementation state or this delivery's score.
+
 PeerHub stores the conversation and evidence locally, delegates execution to a selected peer and lets the caller decide what to do with the result. One immutable prompt can have several delivery attempts and several observations. A new process, a new session, an accepted reply and a read-through offset each answer a different question. `peerhub/core/store.py:492`, `peerhub/extensions/bridge_ledger.py:641`, `peerhub/extensions/bridge_sessions.py:216`, `peerhub/extensions/ask_budgets.py:14`.
 
 The compact-output and change-cost tables use 269ef612, the issue-to-merge join uses 42e14649, and the source inventory and test collection use a2641ecd.

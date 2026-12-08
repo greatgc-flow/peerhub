@@ -1,5 +1,7 @@
 # Phase E · monitor, empty lanes and release close-out
 
+**8 December status:** M1/M2/M3a/M3b and R1 foundations have shipped through the v0.34.0 cycle; later fixes also exist on main. Their presence does not implement [design 08](08-monitor-tui.md), which owns current ordering, liveness, navigation, scoped paging and AI diag contracts. Follow the [current source gap table](02-analysis.md#current-source-and-document-gaps--8-december-2026) and E19 for the remaining Windows/research incident; older screenshots and layout reservations below are historical inputs. R2 belongs to workspace-env; its external hook implementation/host activation was not verified by this PeerHub-only audit and is not asserted shipped here.
+
 7 December 2026 · companion to [Phase E](06-phase-e.md). A lead deciding whether to start or resume work needs four readings together: actionable problems, remaining quota, host headroom and the remaining context of the actual sessions. A human gets them on the first screen. An agent gets the same evidence in one read-only JSON response. Keep the existing block bars, pool ordering, evidence rules and watch refresh policy.
 
 ## Current screen, in reading order

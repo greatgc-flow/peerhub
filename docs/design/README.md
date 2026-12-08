@@ -4,6 +4,8 @@
 
 ## Current decisions and contracts
 
+- **Active** — [December residual design](roadmap-2026-12/README.md) is the current entry for all open issues/PRs, source/document differences, contracts, red-first tests and independent scoring at main `5b80943f`. Earlier phase snapshots remain dated evidence. [Monitor TUI design 08](roadmap-2026-12/08-monitor-tui.md) owns the detailed current monitor work.
+
 - **Active** — [Monitor pace health and caller ownership](monitor-pace-health-2026-11-23.md) records the quota column grammar and ownership rules used by the [monitor guide](../monitor.md) and `peerhub explain caller-ownership`.
 - **Active** — [Inbound A2A server](a2a-inbound-server.md) records the deferred proposal and the conditions for implementation referenced by the [remote ask guide](../remote-ask.md).
 - **Deferred** — Per-peer prompt-cache TTL has [start triggers](../STATUS.md#deferred-backlog-start-triggers) and an [archived measurement plan](../history/design/backlog-cache-ttl-2026-11-20.md).
