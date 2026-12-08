@@ -24,8 +24,8 @@ _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
 # #815: PowerShell treats curly quotes as ASCII quotes, so a curly quote could end a string the matcher saw as bare.
 # PowerShell also splits bare words on these whitespace characters, takes dashes as parameter prefixes and runs
 # hashtable values in @{...}. They are literal characters (no escapes) so agy's regex engine reads them the same way.
-_CURLY_QUOTES = "‘’‚‛“”„"
-_POWERSHELL_BARE_EXTRA = "  ᠎ - –—―    　﻿@{}"
+_CURLY_QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
+_POWERSHELL_BARE_EXTRA = "\x0b\x0c\x85\xa0\u1680\u180e\u2000-\u200a\u2013\u2014\u2015\u2028\u2029\u202f\u205f\u3000\ufeff@{}"
 _BARE_EXCLUDED = rf"""{_SHELL_METACHARACTERS}"' \t{_CURLY_QUOTES}{_POWERSHELL_BARE_EXTRA}"""
 _QUOTED_EXCLUDED = r'"$`%!\r\n' + _CURLY_QUOTES
 _QUOTED_ARG = f'"[^{_QUOTED_EXCLUDED}]*"'

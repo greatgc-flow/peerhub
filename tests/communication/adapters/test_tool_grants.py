@@ -107,7 +107,7 @@ def test_ag_writable_command_grant():
     'rg “x"; calc; "”', 'grep “x"; calc; "” file', 'findstr „x"; calc; "” file',
     "rg \u2018x; calc\u2019 file", 'rg "a\u201d; calc; \u201cb" file', "rg n \u201cfile\u201d",
     # PowerShell whitespace splits a bare word into a flag; @{...} values run as statements; dashes prefix parameters.
-    *(f"rg x{ws}--pre=calc ." for ws in "\x0b\x0c\x85\xa0\u1680\u2003\u202f\u205f\u3000"),
+    *(f"rg x{ws}--pre=calc ." for ws in "\x0b\x0c\x85\xa0\u1680\u180e\u2003\u202f\u205f\u3000"),
     "grep x\u00a0-r .", "findstr x\u00a0/G:C:/secret .", "python -m pytest @{a=calc}", "findstr @{a=calc} .",
     "rg \u2013-pre=calc .",
 ])
