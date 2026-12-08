@@ -10,11 +10,14 @@ without a reserved invocation can return to pending.
 
 from dataclasses import dataclass
 import sqlite3
+import time
 from typing import Literal
 from uuid import uuid4
 
 
 INBOX_PAGE_SIZE = 64
+INBOX_MAX_WAIT_SECONDS = 30
+_INBOX_POLL_SECONDS = 0.1
 _NEXT_SEQUENCE = "(SELECT COALESCE(MAX(done_seq), 0) + 1 FROM runs)"
 
 
@@ -60,11 +63,86 @@ class InboxRow:
         return self.run_id
 
 
-class RunStore:
-    """Use a dedicated qualification database and an idle connection."""
+class RunInbox:
+    """Read an initialized qualification database, including on a read-only connection."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+
+    def completion(self, scope: RunScope, run_id: str) -> Completion | None:
+        run = self.lookup_run(scope, run_id)
+        if run is None or run.state not in ("completed", "held") or run.invocation_id is None:
+            return None
+        return Completion(run.state, run.invocation_id, run.receipt_ref)
+
+    def lookup_run(self, scope: RunScope, run_id: str) -> RunStatus | None:
+        """Read scoped lifecycle evidence without returning the submitted intent."""
+        row = self._conn.execute("""
+            SELECT state, stream, invocation_id, receipt_ref FROM runs
+            WHERE caller = ? AND generation = ? AND run_id = ?
+        """, (scope.caller, scope.generation, run_id)).fetchone()
+        return RunStatus(*row) if row else None
+
+    def inbox(self, scope: RunScope, *, after: str | None = None, limit: int = INBOX_PAGE_SIZE) -> list[InboxRow]:
+        """Return a bounded page after a scoped cursor or the durable acknowledgement."""
+        if not 1 <= limit <= INBOX_PAGE_SIZE:
+            raise ValueError("invalid inbox page limit")
+        floor = self._cursor_sequence(scope, after) if after is not None else self._acked_sequence(scope)
+        rows = self._conn.execute("""
+            SELECT run_id, stream, state FROM runs
+            WHERE caller = ? AND generation = ? AND done_seq > ?
+            ORDER BY done_seq LIMIT ?
+        """, (scope.caller, scope.generation, floor, limit))
+        return [InboxRow(*row) for row in rows]
+
+    def await_page(
+        self, scope: RunScope, *, after: str | None = None, limit: int = INBOX_PAGE_SIZE, timeout: float = 0,
+    ) -> list[InboxRow]:
+        """Check committed rows until the deadline using a dedicated connection with no active statements."""
+        if not 0 <= timeout <= INBOX_MAX_WAIT_SECONDS:
+            raise ValueError("invalid inbox timeout")
+        conn = self._conn
+        if conn.in_transaction:
+            raise ValueError("inbox await requires an idle connection")
+        busy_timeout = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        conn.execute("PRAGMA busy_timeout=0").close()
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    page = self.inbox(scope, after=after, limit=limit)
+                except sqlite3.OperationalError as exc:
+                    if ((getattr(exc, "sqlite_errorcode", 0) & 0xff) != sqlite3.SQLITE_BUSY
+                            or time.monotonic() >= deadline):
+                        raise
+                else:
+                    if page or time.monotonic() >= deadline:
+                        return page
+                time.sleep(max(0, min(_INBOX_POLL_SECONDS, deadline - time.monotonic())))
+        finally:
+            conn.execute(f"PRAGMA busy_timeout={busy_timeout}").close()
+
+    def _cursor_sequence(self, scope: RunScope, cursor: str) -> int:
+        row = self._conn.execute("""
+            SELECT done_seq FROM runs
+            WHERE caller = ? AND generation = ? AND run_id = ? AND done_seq IS NOT NULL
+        """, (scope.caller, scope.generation, cursor)).fetchone()
+        if row is None:
+            raise ValueError("unknown settled cursor")
+        return int(row[0])
+
+    def _acked_sequence(self, scope: RunScope) -> int:
+        row = self._conn.execute("""
+            SELECT acked FROM run_cursors WHERE caller = ? AND generation = ?
+        """, (scope.caller, scope.generation)).fetchone()
+        return int(row[0]) if row else 0
+
+
+class RunStore(RunInbox):
+    """Use a dedicated qualification database and an idle connection."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        super().__init__(conn)
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("""
@@ -158,32 +236,6 @@ class RunStore:
             (), "1 = 1", (),
         )
 
-    def completion(self, scope: RunScope, run_id: str) -> Completion | None:
-        run = self.lookup_run(scope, run_id)
-        if run is None or run.state not in ("completed", "held") or run.invocation_id is None:
-            return None
-        return Completion(run.state, run.invocation_id, run.receipt_ref)
-
-    def lookup_run(self, scope: RunScope, run_id: str) -> RunStatus | None:
-        """Read scoped lifecycle evidence without returning the submitted intent."""
-        row = self._conn.execute("""
-            SELECT state, stream, invocation_id, receipt_ref FROM runs
-            WHERE caller = ? AND generation = ? AND run_id = ?
-        """, (scope.caller, scope.generation, run_id)).fetchone()
-        return RunStatus(*row) if row else None
-
-    def inbox(self, scope: RunScope, *, after: str | None = None, limit: int = INBOX_PAGE_SIZE) -> list[InboxRow]:
-        """Return a bounded page after a scoped cursor or the durable acknowledgement."""
-        if not 1 <= limit <= INBOX_PAGE_SIZE:
-            raise ValueError("invalid inbox page limit")
-        floor = self._cursor_sequence(scope, after) if after is not None else self._acked_sequence(scope)
-        rows = self._conn.execute("""
-            SELECT run_id, stream, state FROM runs
-            WHERE caller = ? AND generation = ? AND done_seq > ?
-            ORDER BY done_seq LIMIT ?
-        """, (scope.caller, scope.generation, floor, limit))
-        return [InboxRow(*row) for row in rows]
-
     def ack(self, scope: RunScope, cursor: str) -> str:
         """Advance only to an existing settled run owned by the same caller and generation."""
         with self._conn:
@@ -196,21 +248,6 @@ class RunStore:
                 SELECT run_id FROM runs WHERE caller = ? AND generation = ? AND done_seq = ?
             """, (scope.caller, scope.generation, self._acked_sequence(scope))).fetchone()
             return str(row[0])
-
-    def _cursor_sequence(self, scope: RunScope, cursor: str) -> int:
-        row = self._conn.execute("""
-            SELECT done_seq FROM runs
-            WHERE caller = ? AND generation = ? AND run_id = ? AND done_seq IS NOT NULL
-        """, (scope.caller, scope.generation, cursor)).fetchone()
-        if row is None:
-            raise ValueError("unknown settled cursor")
-        return int(row[0])
-
-    def _acked_sequence(self, scope: RunScope) -> int:
-        row = self._conn.execute("""
-            SELECT acked FROM run_cursors WHERE caller = ? AND generation = ?
-        """, (scope.caller, scope.generation)).fetchone()
-        return int(row[0]) if row else 0
 
     def _update_claim(
         self, claim: Claim, update: str, values: tuple[int | str, ...],

@@ -3,11 +3,12 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 from unittest.mock import MagicMock
 
 import pytest
 
-from peerhub.extensions.run_worker import Completion, RunScope, RunStore
+from peerhub.extensions.run_worker import Completion, InboxRow, RunInbox, RunScope, RunStore
 from tools import qualify_run_worker as qualification
 
 
@@ -65,7 +66,7 @@ def test_qualification_receipt_uses_observed_evidence(
     monkeypatch: pytest.MonkeyPatch, failure: str | None, message: str,
 ) -> None:
     files = {name: MagicMock(spec=Path) for name in (
-        "task.xml", "submitted", "provider-ready", "worker.pid", "owner-exited", "worker-settled", "provider-starts",
+        "task.xml", "submitted", "provider-ready", "worker.pid", "owner-exited", "provider-starts",
     )}
     root = MagicMock(spec=Path)
     root.__truediv__.side_effect = files.__getitem__
@@ -73,7 +74,6 @@ def test_qualification_receipt_uses_observed_evidence(
     files["submitted"].read_text.return_value = "observed-run"
     files["provider-ready"].is_file.return_value = True
     files["worker.pid"].read_text.return_value = "123"
-    files["worker-settled"].is_file.return_value = failure != "restart"
     files["provider-starts"].read_text.return_value = "start\nstart\n" if failure == "provider" else "start\n"
 
     child = MagicMock()
@@ -85,12 +85,15 @@ def test_qualification_receipt_uses_observed_evidence(
     job.terminate.return_value = failure != "teardown"
     old_worker = MagicMock()
     old_worker.is_running.return_value = True
-    store = MagicMock()
-    store.__enter__.return_value.completion.return_value = Completion("held", qualification.INVOCATION, None)
+    reader = MagicMock()
+    reader.__enter__.return_value.await_page.return_value = (
+        [] if failure == "restart" else [InboxRow("observed-run", "fake-lane", "held")]
+    )
+    reader.__enter__.return_value.completion.return_value = Completion("held", qualification.INVOCATION, None)
     monkeypatch.setattr(qualification.subprocess, "Popen", MagicMock(return_value=process))
     monkeypatch.setattr(qualification, "Job", MagicMock(return_value=job))
     monkeypatch.setattr(qualification.psutil, "Process", MagicMock(return_value=old_worker))
-    monkeypatch.setattr(qualification, "store", MagicMock(return_value=store))
+    monkeypatch.setattr(qualification, "read_inbox", MagicMock(return_value=reader))
     monkeypatch.setattr(qualification, "TIMEOUT", 0)
     monkeypatch.setattr(qualification.ET.ElementTree, "write", MagicMock())
     monkeypatch.setattr(qualification.subprocess, "check_output", MagicMock(return_value='"user","sid"'))
@@ -146,6 +149,7 @@ def test_lost_worker_after_provider_start_holds_without_replay(tmp_path: Path) -
         with qualification.store(tmp_path) as runs:
             assert runs.completion(qualification.SCOPE, run_id) == result
             assert runs.claim(qualification.SCOPE, run_id) is None
+        assert not (tmp_path / "worker-settled").exists()
     finally:
         worker.stop()
 
@@ -184,6 +188,66 @@ def test_inbox_rejects_foreign_and_unknown_ack_and_paging_cursors(tmp_path: Path
         reopened = RunStore(conn)
         assert reopened.inbox(ada) == []
         assert [row.run_id for row in reopened.inbox(ben)] == [foreign]
+
+
+def test_inbox_cursor_recovers_missed_wake_in_caller_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database)) as writer:
+        runs = RunStore(writer)
+        first = _settle(runs, scope, "first", 1)
+        runs.ack(scope, first)
+        _settle(runs, RunScope(scope.caller, "previous"), "stale", 2)
+        foreign = _settle(runs, RunScope("other", scope.generation), "foreign", 3)
+
+        second = None
+
+        def settle_without_signal(delay: float) -> None:
+            nonlocal second
+            assert 0 < delay <= 1
+            assert second is None
+            second = _settle(runs, scope, "second", 4)
+
+        monkeypatch.setattr(time, "sleep", settle_without_signal)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader:
+            inbox = RunInbox(reader)
+            assert inbox.await_page(scope, timeout=0) == []
+            page = inbox.await_page(scope, timeout=1)
+            assert second is not None and [row.run_id for row in page] == [second]
+            assert inbox.await_page(scope, after=first, timeout=0) == page
+            assert inbox.await_page(scope, after=page[-1].cursor, timeout=0) == []
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                inbox.await_page(scope, after=foreign, timeout=1)
+            assert inbox.inbox(scope) == page
+
+
+@pytest.mark.parametrize("timeout", [-1, float("nan"), float("inf"), 1_000_000])
+def test_inbox_await_rejects_unbounded_wait(timeout: float) -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        with pytest.raises(ValueError, match="invalid inbox timeout"):
+            RunInbox(conn).await_page(RunScope("ada", "generation"), timeout=timeout)
+
+
+def test_inbox_await_bounds_sqlite_lock_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scope = RunScope("ada", "generation")
+    database = tmp_path / "runs.db"
+    with closing(sqlite3.connect(database)) as writer:
+        run_id = _settle(RunStore(writer), scope, "first", 1)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=20)) as reader:
+            writer.execute("BEGIN EXCLUSIVE")
+
+            def release_after_poll(delay: float) -> None:
+                assert 0 < delay <= 1
+                assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 0
+                writer.rollback()
+
+            monkeypatch.setattr(time, "sleep", release_after_poll)
+            inbox = RunInbox(reader)
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                inbox.await_page(scope, timeout=0)
+            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 20_000
+            assert [row.run_id for row in inbox.await_page(scope, timeout=1)] == [run_id]
+            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 20_000
 
 
 def test_inbox_bounds_page_and_returns_scoped_lifecycle(tmp_path: Path) -> None:
