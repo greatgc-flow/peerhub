@@ -1,0 +1,18 @@
+usage: peerhub followup STREAM --prompt-file F --request-id ID | peerhub followup {enqueue,list,show,revise,cancel,import} ...
+
+positional arguments:
+  {enqueue,list,show,revise,cancel,import}
+    enqueue             Queue a prompt; `followup STREAM ...` is the same command unless STREAM is
+                        named like an action, such as list
+    list                List queued entries in FIFO order (IDs, states and locators, no prompts)
+    show                Show one entry, its hold reason and next action
+    revise              Replace a pending entry's prompt at the expected revision
+    cancel              Cancel a pending or held entry at the expected revision
+    import              Import a legacy dedicated follow-up store; unproven entries hold
+
+options:
+  -h, --help            show this help message and exit
+  --json                Machine-readable JSON output
+
+examples: peerhub followup s1 --prompt-file next.md --request-id f1 | peerhub followup list s1 |
+PEERHUB_RUN_WORKER=1 peerhub run work

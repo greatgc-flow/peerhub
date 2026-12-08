@@ -182,6 +182,9 @@ def _format_health_text(result: dict[str, Any], *, db: str, db_source: str, obs_
                     detail = (f"unknown ({overlap['reason']})" if dirty is None
                               else ", ".join(clean_text(path) for path in dirty) or "none")
                     lines.append(f"dirty overlap: {detail}")
+            if isinstance(result.get("followups"), dict):
+                from peerhub.cli.followup_cmd import queue_health_line
+                lines.append(queue_health_line(cast(dict[str, Any], result["followups"])))
             if ref := cast("dict[str, Any] | None", result.get("last_refusal")):
                 reset = f" reset={ref['reset_time']}" if ref.get("reset_time") else ""
                 lines.append(f"last_refusal: {ref.get('reason') or '-'} ({ref.get('task_outcome') or '-'}){reset}")
@@ -546,6 +549,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 from peerhub.extensions.stream_health import stream_health
                 touches = list(dict.fromkeys(args.touches)) if args.touches is not None else None
                 result["health"] = stream_health(args.db, args.stream_id, peer=args.health_peer, touches=touches)
+                from peerhub.cli.followup_cmd import queue_health
+                if (queue := queue_health(args.db, args.stream_id)) is not None:
+                    result["followups"] = queue
         else:
             rep = diag.render(["peers", "streams", "resource_pools", "observations"])
             if rep.status == "FAILED":

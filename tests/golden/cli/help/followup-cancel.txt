@@ -1,0 +1,10 @@
+usage: peerhub followup cancel [-h] --expected-revision EXPECTED_REVISION [--json] queue_id
+
+positional arguments:
+  queue_id              Queue ID
+
+options:
+  -h, --help            show this help message and exit
+  --expected-revision EXPECTED_REVISION
+                        Revision shown by followup show
+  --json                Machine-readable JSON output

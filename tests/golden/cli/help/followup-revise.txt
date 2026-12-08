@@ -1,0 +1,18 @@
+usage: peerhub followup revise [-h] --prompt-file PROMPT_FILE
+                               --expected-revision EXPECTED_REVISION --request-id REQUEST_ID
+                               [--allow-heavy] [--json]
+                               queue_id
+
+positional arguments:
+  queue_id              Queue ID
+
+options:
+  -h, --help            show this help message and exit
+  --prompt-file PROMPT_FILE
+                        UTF-8 file holding the new prompt
+  --expected-revision EXPECTED_REVISION
+                        Revision shown by followup show
+  --request-id REQUEST_ID
+                        Idempotency key for this revision
+  --allow-heavy         Consent to a HEAVY stream for this revision
+  --json                Machine-readable JSON output

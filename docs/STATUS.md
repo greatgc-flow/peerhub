@@ -21,7 +21,7 @@ Existing consumers, public imports, compatibility, stored formats, tests,
 and release checks remain supported. Reopen a frozen module only to address
 a named consumer's failing acceptance case, fulfill a compatibility
 obligation, or fix a security or correctness defect. Speculative features
-and module deletion have no release slot. Issue #681 is the named consumer activating only the follow-up queue production path under E2; its current helper remains outside the CLI closure until that integration lands. Other frozen modules remain governed by the triggers below.
+and module deletion have no release slot. Issue #681 is the named consumer activating only the follow-up queue production path under E2; the `peerhub followup` and `peerhub run work` commands now reach it (W3 P6), while it stays outside the four-root ask/batch/diag/monitor closure below. Other frozen modules remain governed by the triggers below.
 
 <!-- frozen-modules:start -->
 - `a2a`

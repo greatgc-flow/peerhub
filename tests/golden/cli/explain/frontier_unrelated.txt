@@ -1,0 +1,13 @@
+Guidance Code: frontier_unrelated
+Meaning:       The queue's dispatch frontier is not an ancestor of the newest turn, so the stream holds.
+Why:           A turn outside the verified chain replaced the turn the previous batch was delivered after.
+Exit Code:     0
+Avoid:         Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+Recovery Steps:
+  1. Command: peerhub diag health --stream STREAM
+     Purpose: Check whether the stream's newest turn already carries the batch prompt or reply
+     Prereqs: Inspect the stream before queueing the same text again.
+  2. Command: peerhub followup show QUEUE_ID --full
+     Purpose: Read the entry's anchor, revision, hold reason and prompt
+     Prereqs: Run as the caller that queued it, in the same workspace generation.
+Documentation: docs/commands.md

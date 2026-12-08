@@ -1,11 +1,13 @@
-usage: peerhub run [-h] [--json] {submit,inbox,await,ack} ...
+usage: peerhub run [-h] [--json] {submit,inbox,await,ack,work} ...
 
 positional arguments:
-  {submit,inbox,await,ack}
+  {submit,inbox,await,ack,work}
     submit              Commit an ask snapshot and print its run ID
     inbox               List unread completions and holds for this caller
     await               Wait for completions after a cursor
     ack                 Advance the durable inbox cursor
+    work                Deliver this caller's pending runs and queued follow-ups in the
+                        foreground, then exit
 
 options:
   -h, --help            show this help message and exit

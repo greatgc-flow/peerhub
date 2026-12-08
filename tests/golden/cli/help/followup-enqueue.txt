@@ -1,0 +1,17 @@
+usage: peerhub followup enqueue [-h] --prompt-file PROMPT_FILE --request-id REQUEST_ID
+                                [--peer PEER] [--allow-heavy] [--json]
+                                stream
+
+positional arguments:
+  stream                Stream whose newest turn the prompt follows
+
+options:
+  -h, --help            show this help message and exit
+  --prompt-file PROMPT_FILE
+                        UTF-8 file holding the prompt
+  --request-id REQUEST_ID
+                        Idempotency key; a retry returns the same queue ID
+  --peer PEER           Peer that answers on the stream; required unless the stream has exactly
+                        one delivered peer
+  --allow-heavy         Consent to a HEAVY stream for this entry
+  --json                Machine-readable JSON output

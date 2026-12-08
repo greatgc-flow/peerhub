@@ -1,0 +1,9 @@
+usage: peerhub followup show [-h] [--full] [--json] queue_id
+
+positional arguments:
+  queue_id    Queue ID
+
+options:
+  -h, --help  show this help message and exit
+  --full      Include the current prompt text
+  --json      Machine-readable JSON output

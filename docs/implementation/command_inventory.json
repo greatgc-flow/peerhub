@@ -817,6 +817,276 @@
       ]
     },
     {
+      "command": "followup cancel",
+      "options": [
+        {
+          "default": null,
+          "dest": "expected_revision",
+          "flags": [
+            "--expected-revision"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "queue_id",
+          "flags": [
+            "queue_id"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "followup enqueue",
+      "options": [
+        {
+          "default": false,
+          "dest": "allow_heavy",
+          "flags": [
+            "--allow-heavy"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "peer",
+          "flags": [
+            "--peer"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "prompt_file",
+          "flags": [
+            "--prompt-file"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "stream",
+          "flags": [
+            "stream"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "followup import",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "source",
+          "flags": [
+            "source"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "followup list",
+      "options": [
+        {
+          "default": 0,
+          "dest": "after",
+          "flags": [
+            "--after"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": false,
+          "dest": "include_terminal",
+          "flags": [
+            "--all"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "stream",
+          "flags": [
+            "stream"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "followup revise",
+      "options": [
+        {
+          "default": false,
+          "dest": "allow_heavy",
+          "flags": [
+            "--allow-heavy"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "expected_revision",
+          "flags": [
+            "--expected-revision"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "prompt_file",
+          "flags": [
+            "--prompt-file"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "request_id",
+          "flags": [
+            "--request-id"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "queue_id",
+          "flags": [
+            "queue_id"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "followup show",
+      "options": [
+        {
+          "default": false,
+          "dest": "full",
+          "flags": [
+            "--full"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "queue_id",
+          "flags": [
+            "queue_id"
+          ],
+          "positional": true,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "guide",
       "options": [
         {
@@ -1769,6 +2039,21 @@
       ]
     },
     {
+      "command": "run work",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
       "command": "session list",
       "options": [
         {
@@ -2258,6 +2543,21 @@
           "positional": false,
           "required": false,
           "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "followup",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
         }
       ]
     },

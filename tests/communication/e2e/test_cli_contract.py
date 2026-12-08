@@ -22,9 +22,10 @@ def test_inventory_file_equals_the_real_parser():
     committed = json.loads(inv.INVENTORY.read_text(encoding="utf-8"))
     assert committed == json.loads(inv.render(inv.derive()))
     assert [c["command"] for c in committed["commands"]] == [
-        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
+        "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain",
+        "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
         "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
-        "run ack", "run await", "run inbox", "run submit", "session list", "session show", "show ask", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
+        "run ack", "run await", "run inbox", "run submit", "run work", "session list", "session show", "show ask", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
 def test_inventory_detects_divergence_positive_control(monkeypatch):
@@ -100,7 +101,7 @@ def env(tmp_path, capsys):
         assert c == code, (a, c, err[-300:])
         return json.loads(out) if out.strip() else None
 
-    e.fresh, e.j, e.run = fresh, j, lambda db, *a: run(capsys, db, *a)
+    e.fresh, e.j, e.run, e.capsys = fresh, j, lambda db, *a: run(capsys, db, *a), capsys
     return e
 
 
@@ -671,6 +672,41 @@ EFFECT["run --json"] = _run_submit_effect
 EFFECT.update(dict.fromkeys(("run await --after", "run ack cursor", "run inbox --ack",
                              "run await --json", "run ack --json", "run inbox --json"), _run_inbox_effect))
 EFFECT["run await --timeout"] = _run_timeout_effect
+_FOLLOWUP_PROVEN: set[str] = set()
+
+
+def _followup_effect(name):
+    """Each option is proven by the public follow-up scenario that exercises it; one run per scenario and process."""
+    def effect(e):
+        from tests.communication.e2e import test_cli_followup as followup
+
+        if name in _FOLLOWUP_PROVEN:
+            return
+        from peerhub.extensions import run_worker
+
+        with pytest.MonkeyPatch.context() as patch:
+            e.n += 1
+            tmp = e.tmp / f"followup{e.n}"
+            tmp.mkdir()
+            patch.setenv(run_worker.ENABLE_ENV, "1")
+            getattr(followup, name)(followup.World(tmp, e.capsys, patch))
+        _FOLLOWUP_PROVEN.add(name)
+    return effect
+
+
+_FOLLOWUP_KEYS = {
+    "test_enqueue_is_idempotent_starts_nothing_and_the_drain_delivers_fifo": (
+        "followup --json", "followup enqueue stream", "followup enqueue --prompt-file", "followup enqueue --request-id",
+        "followup enqueue --json", "followup list stream", "followup list --all", "followup list --after",
+        "followup list --json", "followup show queue_id", "followup show --full", "followup show --json", "run work --json"),
+    "test_empty_stream_anchors_no_turn_and_peer_selection_is_explicit": ("followup enqueue --peer", "followup enqueue --allow-heavy"),
+    "test_revise_and_cancel_race_on_revision_and_foreign_ids_read_as_unknown": (
+        "followup revise queue_id", "followup revise --prompt-file", "followup revise --expected-revision",
+        "followup revise --request-id", "followup revise --allow-heavy", "followup revise --json",
+        "followup cancel queue_id", "followup cancel --expected-revision", "followup cancel --json"),
+    "test_import_prints_the_report_holds_unproven_rows_and_is_idempotent": ("followup import source", "followup import --json"),
+}
+EFFECT.update({key: _followup_effect(name) for name, keys in _FOLLOWUP_KEYS.items() for key in keys})
 
 
 def test_every_published_option_has_an_effect_proof():

@@ -1,0 +1,13 @@
+Guidance Code: stream_generation_changed
+Meaning:       Queued follow-ups hold because their stream was deleted and created again.
+Why:           Each entry records the stream's creation time; a recreated stream is a different conversation.
+Exit Code:     0
+Avoid:         Nothing started for this hold; do not edit queue tables or the stream to force delivery.
+Recovery Steps:
+  1. Command: peerhub followup show QUEUE_ID --full
+     Purpose: Read the entry's anchor, revision, hold reason and prompt
+     Prereqs: Run as the caller that queued it, in the same workspace generation.
+  2. Command: peerhub followup cancel QUEUE_ID --expected-revision N
+     Purpose: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn
+     Prereqs: N is the revision followup show reports; read the newest turn first.
+Documentation: docs/commands.md
