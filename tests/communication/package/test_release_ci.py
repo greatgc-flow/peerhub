@@ -297,7 +297,7 @@ def test_carried_over_job_keeps_its_own_attempt(actions_api):
 def test_actions_api_paginates_and_propagates_failure(monkeypatch):
     def fetch(args, **kwargs):
         assert args[:4] == ["gh", "api", "--paginate", "--slurp"]
-        assert kwargs["check"] is True
+        assert kwargs["check"] is False
         assert kwargs["encoding"] == "utf-8" and kwargs["timeout"] == 30
         if args[-1] == RUNS:
             assert kwargs["stderr"] is None
@@ -320,6 +320,42 @@ def test_actions_api_paginates_and_propagates_failure(monkeypatch):
         release_ci.find_candidate_run(REPO, SHA)
     with pytest.raises(subprocess.CalledProcessError):
         release_ci.fetch_releases(REPO)
+
+
+
+def test_actions_api_retries_transient_5xx_but_not_4xx(monkeypatch):
+    calls, sleeps = [], []
+    monkeypatch.setattr(release_ci.time, "sleep", sleeps.append)
+
+    def flaky(args, **kwargs):
+        calls.append(args)
+        if len(calls) < 3:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502: Bad Gateway (https://api.github.com/x)")
+        return subprocess.CompletedProcess(args, 0, json.dumps([[{"id": 1}]]))
+
+    monkeypatch.setattr(release_ci.subprocess, "run", flaky)
+    assert release_ci.fetch_releases(REPO) == [{"id": 1}]
+    assert len(calls) == 3 and sleeps == list(release_ci.GH_RETRY_DELAYS[:2])
+
+    def not_found(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+
+    calls.clear(), sleeps.clear()
+    monkeypatch.setattr(release_ci.subprocess, "run", not_found)
+    with pytest.raises(subprocess.CalledProcessError):
+        release_ci.fetch_releases(REPO)
+    assert len(calls) == 1 and not sleeps
+
+    def outage(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, b"", b"gh: Service Unavailable (HTTP 503)")
+
+    calls.clear()
+    monkeypatch.setattr(release_ci.subprocess, "run", outage)
+    with pytest.raises(subprocess.CalledProcessError):
+        release_ci.download_release_asset(REPO, 7)
+    assert len(calls) == len(release_ci.GH_RETRY_DELAYS) + 1 and len(sleeps) == len(release_ci.GH_RETRY_DELAYS)
 
 
 def _init_protected_repo(root: Path) -> str:

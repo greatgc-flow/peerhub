@@ -12,11 +12,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, cast
@@ -50,6 +51,8 @@ BOOTSTRAP_VERSION = "0.30.5"
 BOOTSTRAP_BASE_TAG = "v0.30.4"
 RECEIPT_ASSET_NAME = "release-receipt.json"
 REQUIRED_RELEASE_ASSETS = (RECEIPT_ASSET_NAME,)
+GH_RETRY_DELAYS = (2.0, 5.0, 10.0)
+_GH_TRANSIENT = re.compile(rb"HTTP 50[0234]\b|\AHTTP/\S+ 50[0234]\b")
 
 
 class CandidateRef(TypedDict):
@@ -69,11 +72,31 @@ def github_api_command(endpoint: str, *flags: str, hostname: str | None = None) 
     return ["gh", "api", *host, *flags, endpoint]
 
 
+def is_transient_gh_failure(result: subprocess.CompletedProcess[Any]) -> bool:
+    """Return whether a failed gh call reported a transient HTTP 500, 502, 503 or 504."""
+    if not result.returncode:
+        return False
+    return any(_GH_TRANSIENT.search(out.encode() if isinstance(out, str) else out)
+               for out in (result.stderr, result.stdout) if out)
+
+
+def retry_transient_gh(call: Callable[[], subprocess.CompletedProcess[Any]],
+                       sleep: Callable[[float], None] | None = None) -> subprocess.CompletedProcess[Any]:
+    """Run a read-only gh call, retrying transient 5xx failures with bounded backoff; 4xx is never retried."""
+    for delay in GH_RETRY_DELAYS:
+        result = call()
+        if not is_transient_gh_failure(result):
+            return result
+        (sleep or time.sleep)(delay)
+    return call()
+
+
 def _github_json(endpoint: str, *flags: str, capture_stderr: bool = True) -> Any:
-    proc = subprocess.run(
-        github_api_command(endpoint, *flags), check=True, stdout=subprocess.PIPE,
+    proc = retry_transient_gh(lambda: subprocess.run(
+        github_api_command(endpoint, *flags), check=False, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE if capture_stderr else None, encoding="utf-8", timeout=30,
-    )
+    ))
+    proc.check_returncode()
     return json.loads(proc.stdout)
 
 
@@ -490,8 +513,10 @@ def read_run_json_artifact(
     artifact_id, digest = row["id"], row.get("digest", "")
     if type(artifact_id) is not int or artifact_id < 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError(f"invalid CI artifact identity for {name}")
-    proc = subprocess.run(github_api_command(f"repos/{repo}/actions/artifacts/{artifact_id}/zip"),
-                          check=True, capture_output=True, timeout=30)
+    proc = retry_transient_gh(lambda: subprocess.run(
+        github_api_command(f"repos/{repo}/actions/artifacts/{artifact_id}/zip"),
+        check=False, capture_output=True, timeout=30))
+    proc.check_returncode()
     if "sha256:" + hashlib.sha256(proc.stdout).hexdigest() != digest:
         raise ValueError(f"CI artifact digest mismatch for {name}")
     with zipfile.ZipFile(io.BytesIO(proc.stdout)) as archive:
@@ -892,10 +917,11 @@ def fetch_release_by_id(repo: str, release_id: int) -> dict[str, Any]:
 
 
 def download_release_asset(repo: str, asset_id: int) -> bytes:
-    proc = subprocess.run(
+    proc = retry_transient_gh(lambda: subprocess.run(
         github_api_command(f"repos/{repo}/releases/assets/{asset_id}", "-H", "Accept: application/octet-stream"),
-        check=True, capture_output=True, timeout=60,
-    )
+        check=False, capture_output=True, timeout=60,
+    ))
+    proc.check_returncode()
     return proc.stdout
 
 

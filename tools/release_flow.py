@@ -303,7 +303,9 @@ class ReleaseFlow:
 
     def api_request(self, path: str, *flags: str) -> CommandResult:
         command = release_ci.github_api_command(path, *flags, hostname="github.com")
-        return self.run(command, cwd=self.root, timeout=60)
+        if {"-X", "--method", "--input"} & set(flags) or (path != "graphql" and {"-f", "-F"} & set(flags)):
+            return self.run(command, cwd=self.root, timeout=60)  # never repeat a write
+        return release_ci.retry_transient_gh(lambda: self.run(command, cwd=self.root, timeout=60), self.sleep)
 
     def api_bytes(self, endpoint: str, *flags: str) -> bytes:
         return self.checked(self.api_request(f"repos/{self.repo}/{endpoint}", *flags))
@@ -1798,7 +1800,7 @@ class ReleaseFlow:
             if (report.get("status") != "OK" or report.get("basis") != "lease"
                     or not isinstance(report.get("rows"), list) or type(report.get("truncated")) is not bool):
                 raise FlowError("could not verify lease-active asks with peerhub diag running")
-            pip = [str(python), "-m", "pip", "install", "-U", f"peerhub=={self.version}"]
+            pip = [str(python), "-m", "pip", "install", "-U", "--no-cache-dir", f"peerhub=={self.version}"]
             command = ("& " if windows else "") + format_shell_command(pip)
             if report["rows"] or report["truncated"]:
                 raise HostUpgradePending(f"host upgrade pending (lease-active asks). After they finish, rerun "
