@@ -427,7 +427,7 @@ registered lead transcripts without refreshing providers.
 
 ## Narrow and small terminals
 
-Running work and active sessions take priority over RECENT and retained sessions when space is limited.
+Active session context and running work take priority over RECENT when space is limited. Retained sessions yield first.
 
 - **Width.** POOLS and QUOTA share one width priority (`POOL_WIDTH_PRIORITY` in `peerhub/cli/monitor_format.py`): the
   bar is the last column to go, and the more static a fact, the earlier it goes. A narrowing terminal drops FAMILY (and
