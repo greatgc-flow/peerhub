@@ -19,7 +19,7 @@ One characterization package consumes four in-flight captures. Their inline char
 4. [Plan](04-plan.md) orders those lanes, reserves shared files and identifies the decisions that need owner input.
 5. [Active lane contracts](05-contracts.md) contain the installed-binding observations, current control results, operator recovery protocol, capture fixtures and receipt bytes. The [conditional register](appendix-conditional.md) lists the evidence needed to open deferred work; the active lanes do not implement speculative schemas.
 6. [Phase E design](06-phase-e.md) covers lead dispatch, queued follow-ups, local verification and release close-out.
-7. [Monitor TUI](08-monitor-tui.md) defines live navigation, bounded group budgets and session evidence after 0.34.0.
+7. [Monitor TUI and AI diag view](08-monitor-tui.md) defines one PACE pool order, scrolling and folding for every row, session liveness, the Windows key path and the `diag --plan` token budgets after 0.34.0.
 
 ## Relationship to canonical sources
 
