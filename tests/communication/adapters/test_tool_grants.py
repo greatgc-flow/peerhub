@@ -105,7 +105,11 @@ def test_ag_writable_command_grant():
 
 @pytest.mark.parametrize("command", [
     'rg “x"; calc; "”', 'grep “x"; calc; "” file', 'findstr „x"; calc; "” file',
-    "rg ‘x; calc’ file", 'rg "a”; calc; “b" file', "rg n “file”",
+    "rg \u2018x; calc\u2019 file", 'rg "a\u201d; calc; \u201cb" file', "rg n \u201cfile\u201d",
+    # PowerShell whitespace splits a bare word into a flag; @{...} values run as statements; dashes prefix parameters.
+    *(f"rg x{ws}--pre=calc ." for ws in "\x0b\x0c\x85\xa0\u1680\u2003\u202f\u205f\u3000"),
+    "grep x\u00a0-r .", "findstr x\u00a0/G:C:/secret .", "python -m pytest @{a=calc}", "findstr @{a=calc} .",
+    "rg \u2013-pre=calc .",
 ])
 def test_ag_grant_denies_curly_quotes_powershell_reads_as_quotes(command):
     """#815: PowerShell treats curly quotes as quotes; the matcher must not read them as bare characters."""

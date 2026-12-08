@@ -1,1 +1,1 @@
-- ag command grants deny curly quote characters, which PowerShell treats as quotes and could use to split a granted command (#815).
+- ag command grants deny curly quotes, PowerShell-only whitespace (NBSP, vertical tab, Unicode spaces), Unicode dashes and `@{}` in bare words, which PowerShell could use to split a granted command or run a statement (#815).
