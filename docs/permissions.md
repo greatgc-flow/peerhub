@@ -46,11 +46,11 @@ agy 1.5.25.
 
 ## cc (Claude Code)
 
-Both modes receive Bash prefix rules via argv on each fresh and resumed ask.
+Both modes receive Bash prefix rules on each fresh and resumed ask, in a per-ask `--settings` file.
 The grant covers `python -m pytest`, `python -m pyright`, `rg`, `grep`, `findstr`,
 `git status|diff|log|show|ls-files|grep`, `gh issue view|list`,
 `gh pr view|list|diff|checks` and `gh run view|list`. The owner permits read-only
-GitHub CLI use for peers. These argv rules apply to cc.
+GitHub CLI use for peers. These rules apply to cc.
 
 Claude Code checks each segment of a chain or pipeline separately. Use one plain
 command per call. PeerHub clears `RIPGREP_CONFIG_PATH` and denies `rg --pre`,

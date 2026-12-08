@@ -21,7 +21,7 @@ from peerhub.extensions.adapters.process import ProcessResult
 from peerhub.extensions.runtime_contract import PrespawnError
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.adapters.test_native_resume_adapters import (
-    CC_BASH_PREFIXES, CC_GRANT_ARGV, CC_QUOTE_DENY_ARGV, CC_READ_ONLY_DENY_ARGV, CX,
+    CC_BASE_DENY, CC_BASH_PREFIXES, CC_QUOTE_DENY, CC_READ_ONLY_DENY, CX,
 )
 
 WORKSPACE = Path(__file__).parent
@@ -39,10 +39,10 @@ def test_cli_web_argv(session, web):
     assert ('sandbox_mode="read-only"' if session else "read-only") in cx
 
     cc = SPECS["cc"].argv(None, None, "research", vendor_session_id=session, web=web)
-    assert cc.count("--allowedTools") == 1
-    allowed = cc[cc.index("--allowedTools") + 1:cc.index("--disallowedTools")]
-    assert "Bash(python -m pytest:*)" in allowed
-    assert [tool for tool in allowed if tool.startswith("Web")] == (["WebSearch", "WebFetch"] if web else [])
+    assert cc.count("--allowedTools") == (1 if web else 0) and "--disallowedTools" not in cc
+    allowed = cc[cc.index("--allowedTools") + 1:cc.index("--append-system-prompt")] if web else []
+    assert allowed == (["WebSearch", "WebFetch"] if web else [])
+    assert "Bash(python -m pytest:*)" in SPECS["cc"].launch_settings(writable=False)["permissions"]["allow"]
 
     for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
                  AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):
@@ -259,18 +259,17 @@ def test_web_record_receipt_and_replay(tmp_path, monkeypatch):
 def test_cc_readonly_preapproves_only_the_enumerated_shell_grant_and_claims_no_compound_enforcement(session, web):
     """#786 replaces "no shell approval" with a fixed per-ask Bash prefix grant; nothing beyond it is approved."""
     argv = SPECS["cc"].argv(None, None, "review", vendor_session_id=session, web=web)
-    assert "--permission-mode" not in argv
-    assert argv.count("--allowedTools") == argv.count("--disallowedTools") == argv.count("--append-system-prompt") == 1
-    allowed = argv.index("--allowedTools")
-    denied = argv.index("--disallowedTools")
+    assert "--permission-mode" not in argv and "--disallowedTools" not in argv
+    assert argv.count("--append-system-prompt") == 1
     end = argv.index("--append-system-prompt")
-    approvals = argv[allowed + 1:denied]
-    assert approvals == [f"Bash({prefix}:*)" for prefix in CC_BASH_PREFIXES] + (["WebSearch", "WebFetch"] if web else [])
+    assert argv[argv.index("--allowedTools") + 1:end] == ["WebSearch", "WebFetch"] if web else "--allowedTools" not in argv
+    # #786: the shell grant and its denies travel in the per-ask settings file.
+    permissions = SPECS["cc"].launch_settings(writable=False)["permissions"]
+    assert permissions["allow"] == [f"Bash({prefix}:*)" for prefix in CC_BASH_PREFIXES]
     # No bare Bash, no wildcard prefix and no other tool: every shell approval is one literal command prefix.
     for prefix in CC_BASH_PREFIXES:
         assert prefix.split()[0] in ("python", "rg", "grep", "findstr", "git", "gh") and not set("*?[]\"'\\") & set(prefix)
-    assert argv[denied + 1:end] == [*CC_GRANT_ARGV[CC_GRANT_ARGV.index("--disallowedTools") + 1:],
-                                    *CC_QUOTE_DENY_ARGV, *CC_READ_ONLY_DENY_ARGV]
+    assert permissions["deny"] == [*CC_BASE_DENY, *CC_QUOTE_DENY, *CC_READ_ONLY_DENY]
     note = argv[end + 1]
     assert "one plain command per call" in note
     assert "compound" not in note.lower() and "compound" not in CcSpec().brief_tools_for(writable=False).lower()

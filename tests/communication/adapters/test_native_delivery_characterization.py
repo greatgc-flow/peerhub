@@ -1,4 +1,5 @@
 """B24 batch 0: native delivery tape. Frozen observations of CliRuntimeTarget.deliver (cc/cx/ag) before extraction."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ from peerhub.extensions.adapters.ag import AgSpec
 from peerhub.extensions.adapters.process import ProcessResult, SpawnFailure
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, reply_evidence
 from tests.communication.adapters.test_native_resume_adapters import (
-    CC_GRANT_ARGV, CC_QUOTE_DENY_ARGV, CC_READ_ONLY_DENY_ARGV,
+    cc_settings,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.platform_sensitive]
@@ -23,12 +24,13 @@ USAGE = {"input_tokens": 200, "cached_input_tokens": 150, "output_tokens": 10}
 ARGV = {
     "cc": [
         "fake.exe", "-p", "-", "--output-format", "stream-json", "--verbose",
-        "--strict-mcp-config", "--disable-slash-commands", "--no-chrome",
-        *CC_GRANT_ARGV, *CC_QUOTE_DENY_ARGV, *CC_READ_ONLY_DENY_ARGV, "--append-system-prompt",
+        "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
         "This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
         "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
         "The working directory is already the workspace. Use one plain command per call, "
-        "without `cd`, chaining, pipes or redirection.",
+        "without `cd`, chaining, pipes or redirection. Pass plain unquoted arguments without quotes, "
+        "backslashes, braces, tildes, dollar or percent signs or backticks, "
+        "and write short options separately (-q -x, not -qx).",
     ],
     "cx": [
         "fake.exe", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
@@ -46,9 +48,13 @@ class Tape:
 
     def __init__(self, stdout: bytes, chunks: list[bytes] | None = None, **result: object) -> None:
         self.stdout, self.chunks, self.result, self.calls, self.launches = stdout, chunks, result, [], []
+        self.settings: list[tuple[Path, object]] = []
 
     def __call__(self, argv, **kw):
         self.launches.append((list(argv), kw["stdin"]))
+        if argv[1] == "--settings":  # #786: read the per-ask settings file while the launch still owns it
+            path = Path(argv[2])
+            self.settings.append((path, json.loads(path.read_text(encoding="ascii"))))
         self.calls.append("construct")
         feed = kw["on_stdout"]
 
@@ -98,6 +104,11 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
     if kind == "ag":
         assert argv[-2] == "--settings"
         argv = argv[:-2]
+    if kind == "cc":
+        path, settings = tape.settings[0]
+        assert argv[1:3] == ["--settings", str(path)] and settings == cc_settings(writable=False)
+        assert not path.exists()  # removed with the ask
+        argv = [argv[0], *argv[3:]]
     assert (argv, stdin) == (ARGV[kind], None if kind == "ag" else b"question")
     assert tape.calls == ["construct", "start", "wait", f"feed:{len(sample)}", "cancel_launch"]
 

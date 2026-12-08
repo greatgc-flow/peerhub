@@ -17,7 +17,9 @@ from peerhub.extensions.adapters.telemetry import cc_main_event
 HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
                  "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
                  "The working directory is already the workspace. Use one plain command per call, "
-                 "without `cd`, chaining, pipes or redirection.")
+                 "without `cd`, chaining, pipes or redirection. Pass plain unquoted arguments without quotes, "
+                 "backslashes, braces, tildes, dollar or percent signs or backticks, "
+                 "and write short options separately (-q -x, not -qx).")
 BACKGROUND_CAUSE = "the run requested a background task (it may have been denied), and a headless turn cannot wait for one"
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
 
@@ -40,6 +42,15 @@ _GH_DENIED_PREFIXES = (
     "gh pr merge", "gh pr ready", "gh pr reopen", "gh pr review", "gh pr unlock", "gh pr update-branch",
     "gh run cancel", "gh run delete", "gh run download", "gh run rerun", "gh run watch",
 )
+_SHELL_CHARS = ("{", "}", "~", "$", "%", "`", '"', "'", "\\")
+
+
+def _short_clusters(command: str, letters: str) -> tuple[str, ...]:
+    """Deny short-option clusters such as `-qo`. A cluster can carry a denied letter only after
+    boolean options, so denying any two-letter start drawn from those letters covers every length."""
+    return tuple(f"{command} * -{first}{second}*" for first in letters for second in letters)
+
+
 _BASH_DENIES = (
     "rg *--pre", "rg *--pre *", "rg *--pre=*",
     "rg *--pre-glob", "rg *--pre-glob *", "rg *--pre-glob=*",
@@ -49,34 +60,38 @@ _BASH_DENIES = (
     "git grep -*O*", "git grep * -*O*", "git grep *--open-files-in-pager*",
     *(f"{command}:*" for command in _GH_DENIED_PREFIXES),
     "gh -*", "gh *--web*", "gh * -w", "gh * -w *",
-    # Match common literal argument spellings. Claude globs do not parse paths.
+    # Bundled -w: deny every cluster of gh's boolean short options (-a -c -d -h -v -w).
+    *_short_clusters("gh", "acdhvw"),
+    # #786: one rule for every granted command. Bash quoting, escaping and expansion can rebuild
+    # a denied flag or path from plain pieces, so deny those characters in any argument.
+    *(f"*{char}*" for char in _SHELL_CHARS),
+    # Match the remaining literal path spellings. Claude globs do not parse paths.
     *(f"{command} *:/*" for command in ("python", "rg", "grep", "findstr", "git")),
-    "*:\\*", "*/../*", "*/..", "*/.. *", "*\\..\\*", "*\\..", "*\\.. *",
-    *(f"*{separator}{path}" for separator in (" ", "=", '"', "'")
-      for path in ("/*", "\\*", "..", ".. *", "../*", "..\\*")),
-    '*.."*', "*..'*",
-    # Reject shell quoting or escaping around flags before Bash can join the pieces.
-    # The wildcard can span arguments, so put quoted values before flags when possible.
-    *(f"*{char}-*" for char in ('"', "'", "\\")),
-    *(f"{command}{boundary}-*{char}*" for command in _BASH_COMMANDS
-      for boundary in (" ", " * ") for char in ('"', "'", "\\")),
+    "*/../*", "*/..", "*/.. *",
+    *(f"*{separator}{path}" for separator in (" ", "=") for path in ("/*", "..", ".. *", "../*")),
     # Only pytest and Pyright are granted under the python prefix.
-    *(f"python *{char}*" for char in ("~", "$", "%", "`", "\\")),
     # A terminal :* is Claude's command-prefix operator, so use a glob after the colon.
-    *(f"python *{separator}{letter}:**" for separator in (" ", "=", '"', "'") for letter in ascii_letters),
-    # Keep ordinary quoted relative targets, but deny quotes splitting path markers.
-    *(f"python *{quote}{suffix}" for quote in ('"', "'") for suffix in (":**", "./*", "..*")),
-    *(f"python *.{quote}.*" for quote in ('"', "'")),
+    *(f"python *{separator}{letter}:**" for separator in (" ", "=") for letter in ascii_letters),
 )
 _BASH_READ_ONLY_DENIES = (
     *(f"python -m pytest *{option}*" for option in (
-        "--junitxml", "--junit-xml", "--result-log", "--basetemp", "--override-ini",
-        "--html", "--log-file", "--json-report", "--cov-report", "--debug", "--cache-clear",
-        "cache_dir", "addopts",
+        "--junitxml", "--junit-xml", "--result-log", "--resultlog", "--basetemp", "--rootdir",
+        "--override-ini", "--html", "--log-file", "--json-report", "--cov", "--debug", "--cache-clear",
+        "cache_dir", "addopts", "log_file",
     )),
-    "python * -o*",
+    # Bundled -o: deny every cluster of pytest's boolean short options (-h -l -q -s -v -V -x) and -o.
+    "python * -o*", *_short_clusters("python", "hlqsvVxo"),
     "python -m pyright *--outputjson*", "python -m pyright *--createstub*",
 )
+
+
+def permission_settings(*, writable: bool) -> dict[str, Any]:
+    """The per-ask Bash grant and its denies as Claude Code settings. #786: they travel in a `--settings` file
+    because the rules hold characters a .cmd launcher rejects and would overflow the cmd.exe line limit."""
+    deny = [f"Bash({pattern})" for pattern in _BASH_DENIES]
+    if not writable:
+        deny += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
+    return {"permissions": {"allow": [f"Bash({command}:*)" for command in _BASH_COMMANDS], "deny": deny}}
 
 
 def requests_background_task(event: dict[str, Any]) -> bool:
@@ -124,8 +139,11 @@ class CcSpec(ProviderSpec):
 
     def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
                                     options: frozenset[str], add_dirs: tuple[str, ...],
-                                    *, resumed: bool) -> InstructionCapture | None:
-        return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed)
+                                    *, resumed: bool, settings: Mapping[str, Any] | None = None) -> InstructionCapture | None:
+        return prepare_capture(base, cwd, env, options, add_dirs, resumed=resumed, settings=settings)
+
+    def launch_settings(self, *, writable: bool) -> dict[str, Any] | None:
+        return permission_settings(writable=writable)
 
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:
@@ -165,12 +183,9 @@ class CcSpec(ProviderSpec):
             a += ["--effort", effort]
         if writable:
             a += ["--permission-mode", "acceptEdits"]
-        a += ["--allowedTools", *(f"Bash({command}:*)" for command in _BASH_COMMANDS)]
+        # The Bash grant and its denies go in the per-ask settings file (`launch_settings`).
         if web:
-            a += ["WebSearch", "WebFetch"]
-        a += ["--disallowedTools", *(f"Bash({pattern})" for pattern in _BASH_DENIES)]
-        if not writable:
-            a += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
+            a += ["--allowedTools", "WebSearch", "WebFetch"]
         for directory in add_dirs:
             a += ["--add-dir", directory]
         return [*a, "--append-system-prompt", HEADLESS_NOTE]

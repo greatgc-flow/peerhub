@@ -15,8 +15,14 @@
 Create invocations are equivalent to:
 
 ```text
-claude.cmd -p - --output-format stream-json --verbose --strict-mcp-config --disable-slash-commands --no-chrome [--model MODEL] [--effort EFFORT] [--permission-mode acceptEdits] --allowedTools ALLOW ... --disallowedTools DENY ... --append-system-prompt NOTE
+claude.cmd --settings SETTINGS -p - --output-format stream-json --verbose --strict-mcp-config --disable-slash-commands --no-chrome [--model MODEL] [--effort EFFORT] [--permission-mode acceptEdits] [--allowedTools WebSearch WebFetch] --append-system-prompt NOTE
 ```
+
+`SETTINGS` is a per-ask `settings.json` in a fresh temporary directory. It holds the Bash grant
+(`permissions.allow`) and its denies (`permissions.deny`), plus the `InstructionsLoaded` hook when PeerHub can
+record it. PeerHub removes the directory when the ask ends. The rules contain characters that a `.cmd` launcher
+rejects, and in argv they would fill the cmd.exe line limit (#786). If the file cannot be written or passed, the
+ask fails before launch.
 
 `NOTE` (`cc.HEADLESS_NOTE`) keeps the foreground rule as a backstop (#545) because nothing wakes the run after its turn ends.
 It also tells the run that the workspace is already its working directory and that it should avoid starting a command with
@@ -30,6 +36,10 @@ ask relies on headless deny-by-default permissions, not an OS sandbox, so `batch
 `"overlap": "read"` ([batch](../batch.md)).
 Both modes may run repository pytest and Pyright checks. Pytest executes trusted
 repository code and can write scratch files. Use repository-relative pytest paths.
+Granted commands take plain unquoted arguments. PeerHub denies any argument with a brace, `~`, `$`, `%`, a backslash,
+a quote or a backtick, because Bash expansion and quoting can rebuild a denied flag or path. It also
+denies bundled boolean short options for pytest, Pyright and gh (`-q -x`, not `-qx`).
+A search pattern with spaces needs a regex such as `a.b`.
 Read-only asks receive no PeerHub scratch grant. See [web access](../permissions.md#web-access).
 
 See [effective model profile settings](../config-hierarchy.md#model-profiles), the
