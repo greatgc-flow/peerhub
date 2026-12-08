@@ -168,15 +168,18 @@ def _native_request_key(conn: sqlite3.Connection, source: Path) -> None:
     conn.execute("COMMIT")
 
 
-@pytest.mark.parametrize("setup", [_change_source_row, _native_queue_id, _native_request_key])
-def test_conflicting_source_or_queue_id_refuses_without_overwrite(tmp_path: Path, setup) -> None:
+@pytest.mark.parametrize(("setup", "reason"), [
+    (_change_source_row, "source row q1 changed since its import; stop the legacy follow-up store"),
+    (_native_queue_id, "destination queue ID q4 already belongs"), (_native_request_key, "request key of q5"),
+])
+def test_conflicting_source_or_queue_id_refuses_without_overwrite(tmp_path: Path, setup, reason: str) -> None:
     source = legacy_store(tmp_path / "legacy.db")
     with closing(core_db(tmp_path / "bridge.db")) as conn:
         setup(conn, source)
         state = dump(conn)
-        with pytest.raises(ImportConflict, match="nothing was imported"):
+        with pytest.raises(ImportConflict, match="nothing was imported") as refused:
             import_legacy_store(conn, source, now=5.0)
-        assert dump(conn) == state and not conn.in_transaction
+        assert reason in str(refused.value) and dump(conn) == state and not conn.in_transaction
 
 
 def test_partial_failure_rolls_back_every_row(tmp_path: Path) -> None:
@@ -287,3 +290,52 @@ def test_import_starts_no_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     snapshot = read_source_snapshot(source)
     with closing(core_db(tmp_path / "bridge.db")) as conn:
         assert import_legacy_store(conn, source, now=1.0).snapshot_digest == snapshot.digest
+
+
+def test_utf16_source_imports_exact_utf8_prompt_bytes(tmp_path: Path) -> None:
+    source = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(source, autocommit=True)) as conn:
+        conn.execute("PRAGMA encoding = 'UTF-16le'")
+        conn.execute("CREATE TABLE unrelated (x)")  # the encoding is fixed when the file is first written
+    legacy_store(source, ROWS[:2])
+    with closing(core_db(tmp_path / "bridge.db")) as conn:
+        with closing(sqlite3.connect(source)) as check:
+            assert check.execute("PRAGMA encoding").fetchone()[0] == "UTF-16le"
+        assert import_legacy_store(conn, source, now=1.0).created == 2
+        assert conn.execute("SELECT CAST(prompt AS BLOB) FROM followups ORDER BY seq").fetchall() == [
+            (str(ROWS[0][5]).encode("utf-8"),), ("claimed 字".encode("utf-8"),)]
+        digest = conn.execute("SELECT migration_prompt_digest FROM followup_imports WHERE source_queue_id = 'q2'")
+        assert digest.fetchone()[0] == sha256(MIGRATION_PROMPT_LABEL + "claimed 字".encode("utf-8")).digest()
+
+
+@pytest.mark.parametrize(("encoding", "stored", "message"), [
+    ("UTF-8", "X'66ff'", "not valid UTF-8"),  # invalid byte
+    ("UTF-8", "X'eda080'", "not valid UTF-8"),  # UTF-8-encoded lone surrogate
+    ("UTF-16le", "X'00d8'", "not valid UTF-16LE"),  # lone high surrogate
+])
+def test_undecodable_prompt_refuses_the_whole_import(tmp_path: Path, encoding: str, stored: str, message: str) -> None:
+    source = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(source, autocommit=True)) as conn:
+        conn.execute(f"PRAGMA encoding = '{encoding}'")
+        conn.execute("CREATE TABLE unrelated (x)")
+    legacy_store(source, ROWS[:1])
+    with closing(sqlite3.connect(source, autocommit=True)) as conn:
+        conn.execute(f"""
+            INSERT INTO followups (caller, generation, request_key, queue_id, stream, stream_generation, predecessor,
+                prompt, allow_heavy) VALUES ('lead', 'gen1', 'bad', 'qbad', 'lane', 'sg1', 't0', CAST({stored} AS TEXT), 0)
+        """)
+    with closing(core_db(tmp_path / "bridge.db")) as conn:
+        with pytest.raises(ImportConflict, match=message):
+            import_legacy_store(conn, source, now=1.0)
+        assert schema_layout(conn) == 0 and not conn.in_transaction
+
+
+def test_empty_legacy_source_writes_nothing(tmp_path: Path) -> None:
+    source = legacy_store(tmp_path / "legacy.db", ())
+    with closing(core_db(tmp_path / "bridge.db")) as conn:
+        conn.execute("BEGIN")
+        ensure_schema(conn)
+        conn.execute("COMMIT")
+        report = import_legacy_store(conn, source, now=1.0)
+        assert (report.source_db_identity, report.entries, report.created) == (None, (), 0)
+        assert dump(conn) == [[], [], []]

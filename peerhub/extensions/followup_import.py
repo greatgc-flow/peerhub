@@ -16,10 +16,13 @@ claimed rows may already have run, so both are imported as held. Delivered and
 cancelled rows stay historical; a legacy delivered flag is not new bridge proof.
 
 ``import_snapshot_sql`` follows the queue transaction contract: it runs inside a
-caller-owned writer transaction, never commits or rolls back, and validates every
-row before its first write. A conflicting import key, a destination queue ID or
-request key owned by another entry, or an unreadable prompt refuses the whole
-import. Re-importing the same rows returns their existing receipts and writes
+caller-owned writer transaction and never commits or rolls back. It may create
+the queue tables before it validates rows, so the caller must roll back on any
+exception (``import_legacy_store`` does). It validates every row before inserting
+any. A conflicting import key, a destination queue ID or request key owned by
+another entry, or an unreadable prompt refuses the whole import. A legacy row that
+changed after its import (a legacy worker still running) refuses too: stop the
+legacy store first. Re-importing the same rows returns their existing receipts and writes
 nothing. ``import_legacy_store`` wraps both steps in one ``BEGIN IMMEDIATE``
 transaction. Nothing here starts a provider or touches ``PRAGMA user_version``.
 """
@@ -50,7 +53,7 @@ _TERMINAL = ("delivered", "cancelled")
 
 
 class ImportConflict(ValueError):
-    """The import was refused before any write; the destination is unchanged."""
+    """The import was refused; after the caller's rollback the destination is unchanged."""
 
 
 @dataclass(frozen=True)
@@ -128,8 +131,14 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _raw(value: Any) -> bytes:
-    return value.encode("utf-8", "surrogatepass") if isinstance(value, str) else bytes(value)
+def _raw(value: Any, codec: str) -> bytes:
+    """Return stored text as UTF-8 bytes: exact for a UTF-8 database, strictly re-encoded for UTF-16."""
+    if codec == "utf-8":
+        return bytes(value)
+    try:
+        return bytes(value).decode(codec).encode("utf-8")
+    except UnicodeError:
+        raise ImportConflict(f"source text is not valid {codec.upper()}: nothing was imported") from None
 
 
 def _utf8(value: Any, what: str) -> str:
@@ -147,13 +156,18 @@ def migration_prompt_digest(prompt: bytes) -> bytes:
 def read_source_snapshot(path: str | os.PathLike[str]) -> SourceSnapshot:
     """Read a legacy dedicated queue through a read-only connection inside one read transaction."""
     uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, autocommit=True)) as source:
-        source.execute("PRAGMA query_only = ON")
-        source.execute("BEGIN")
-        try:
-            return _snapshot(source)
-        finally:
-            source.execute("ROLLBACK")
+    try:
+        with closing(sqlite3.connect(uri, uri=True, autocommit=True)) as source:
+            source.execute("PRAGMA query_only = ON")
+            source.execute("BEGIN")
+            try:
+                return _snapshot(source)
+            finally:
+                source.execute("ROLLBACK")
+    except sqlite3.OperationalError as exc:
+        raise ImportConflict(
+            f"cannot read the legacy follow-up store read-only ({exc}); stop its writers, let it recover its "
+            "journal, or copy it to a local disk with its -wal file: nothing was imported") from exc
 
 
 def _snapshot(source: sqlite3.Connection) -> SourceSnapshot:
@@ -166,23 +180,23 @@ def _snapshot(source: sqlite3.Connection) -> SourceSnapshot:
     if layout == SCHEMA_VERSION:
         raise ImportConflict("source is already follow-up schema 3; open it directly: nothing was imported")
     revision = "revision" if layout == 2 else "0"
-    # CAST yields the stored bytes; a UTF-16 database stores other bytes, so read text and encode it there.
-    raw = "CAST({} AS BLOB)" if str(source.execute("PRAGMA encoding").fetchone()[0]) == "UTF-8" else "{}"
+    # CAST yields the stored bytes in the database text encoding (UTF-8 or UTF-16).
+    codec = str(source.execute("PRAGMA encoding").fetchone()[0]).lower()
     audit: dict[str, list[tuple[int, str, bytes, int, bytes, int]]] = {}
     if layout == 2:
-        for row in source.execute(f"""
-            SELECT queue_id, revision, request_key, prompt_digest, allow_heavy, {raw.format("prior_prompt")},
+        for row in source.execute("""
+            SELECT queue_id, revision, request_key, prompt_digest, allow_heavy, CAST(prior_prompt AS BLOB),
                 prior_allow_heavy FROM followup_revisions ORDER BY queue_id, revision
         """):
             audit.setdefault(str(row[0]), []).append(
-                (int(row[1]), str(row[2]), bytes(row[3]), int(row[4]), _raw(row[5]), int(row[6])))
+                (int(row[1]), str(row[2]), bytes(row[3]), int(row[4]), _raw(row[5], codec), int(row[6])))
     rows = tuple(
-        SourceRow(int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6]), str(r[7]), _raw(r[8]),
+        SourceRow(int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6]), str(r[7]), _raw(r[8], codec),
                   int(r[9]), str(r[10]), _text(r[11]), None if r[12] is None else int(r[12]), _text(r[13]),
                   _text(r[14]), _text(r[15]), int(r[16]), tuple(audit.get(str(r[1]), ())))
         for r in source.execute(f"""
             SELECT seq, queue_id, caller, generation, request_key, stream, stream_generation, predecessor,
-                {raw.format("prompt")}, allow_heavy, state, batch_id, invocation_id, hold_reason, prompt_ref,
+                CAST(prompt AS BLOB), allow_heavy, state, batch_id, invocation_id, hold_reason, prompt_ref,
                 receipt_ref, {revision} FROM followups ORDER BY seq
         """)
     )
@@ -238,7 +252,10 @@ def _check_new(conn: sqlite3.Connection, row: SourceRow) -> None:
 
 
 def import_snapshot_sql(conn: sqlite3.Connection, snapshot: SourceSnapshot, *, now: float) -> ImportReport:
-    """Import a snapshot inside the caller's writer transaction. Raises only before the first write."""
+    """Import a snapshot inside the caller's writer transaction; roll it back on any exception.
+
+    Rows are validated before any is inserted, but ``ensure_schema`` may already have run DDL.
+    """
     ensure_schema(conn)
     identity = snapshot.identity
     done: dict[str, ImportedEntry] = {}
@@ -253,7 +270,9 @@ def import_snapshot_sql(conn: sqlite3.Connection, snapshot: SourceSnapshot, *, n
             _check_new(conn, row)
             fresh.append(row)
         elif bytes(prior[1]) != row.digest:
-            raise ImportConflict(f"source row {row.queue_id} changed since its import: nothing was imported")
+            raise ImportConflict(
+                f"source row {row.queue_id} changed since its import; stop the legacy follow-up store (no worker "
+                "may write it) and import a quiescent copy: nothing was imported")
         else:
             done[row.queue_id] = ImportedEntry(row.queue_id, str(prior[0]), str(prior[3]), _text(prior[4]),
                                                str(prior[2]), created=False)
