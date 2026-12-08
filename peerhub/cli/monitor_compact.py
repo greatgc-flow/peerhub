@@ -12,7 +12,7 @@ from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, frame_verdict
-from peerhub.cli.monitor_format import ordered_pools, pool_gap, pool_heading, pool_key
+from peerhub.cli.monitor_format import limit_pool_rows, ordered_pools, pool_gap, pool_heading, pool_key
 from peerhub.cli.monitor_layout import (
     FILE_HYPERLINK,
     FRAME_TRAILING_ROWS,
@@ -35,6 +35,7 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_legend import FRAME_SECTION_ORDER, SCOPED_SECTION_ORDER
 from peerhub.cli.monitor_links import GUIDE_TEXT, location_lines, osc_link
 from peerhub.cli.monitor_quota_view import (
+    POOLS_CAP,
     frame_consumers,
     frame_pools,
     pool_section,
@@ -510,12 +511,13 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     profile_urls = as_dict(payload.get("_profile_urls"))
     ordered = ordered_pools(rows, pending=True, priority=pool_priority)
     if ordered:
+        shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
         if pool_priority is not None:
             # Admit a critical child together with the rows that precede it in its tree.
-            frame.priority_pools = max((i for i, (row, _) in enumerate(ordered, 1)
+            frame.priority_pools = max((i for i, (row, _) in enumerate(shown, 1)
                                         if pool_priority.get(pool_key(row), 3) < 3), default=0)
         frame.pools, frame.pool_entries, notes = pool_section(
-            ordered, rows, pool_width, unicode, keep, rich=rich, paint=paint, expand=expand or adaptive,
+            shown, rows, pool_width, unicode, keep, total=len(ordered), rich=rich, paint=paint,
             guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
         frame.pools_total = len(ordered)
         if notes:

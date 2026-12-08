@@ -233,7 +233,7 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
     return pools_of_profile, profiles_by_pool
 
 
-def render_plan_pick(data: dict[str, object]) -> str:
+def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] = frozenset()) -> str:
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     pools = cast(list[dict[str, Any]], data["pools"])
     by_ref: dict[str, list[dict[str, Any]]] = {}
@@ -241,7 +241,7 @@ def render_plan_pick(data: dict[str, object]) -> str:
         by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
     candidates: list[tuple[float, float, str, str]] = []
     for name, facts in profiles.items():
-        if facts.get("excluded") or facts.get("mapping") != "verified":
+        if name.partition(".")[0] in deferred_kinds or facts.get("excluded") or facts.get("mapping") != "verified":
             continue
         refs = [pool if pool.startswith("quota:") else f"quota:{name.partition('.')[0]}:{pool}" for pool in facts["pools"]]
         readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
@@ -333,15 +333,20 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     store = {"path": str(Path(args.db).resolve()), "source": getattr(args, "db_source", "unknown")}  # #338: resolved
     store_note = env_override_note(store["path"], store["source"])
     if args.plan:  # #339: read-only, stored observations only (no refresh, no provider call)
+        from dataclasses import asdict
+
         from peerhub._console import FrameOutput
         from peerhub.cli.ask_cmd import resolve_peer_kind
         from peerhub.cli.view import render_plan
+        from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
         from peerhub.extensions.diag_read_model import plan_data
         from peerhub.extensions.diag_running import sample_load
+        from peerhub.extensions.dispatch_policy import WorkspacePact
 
         rep = diag_quota.read_quota_snapshot(obs_db or args.db, include_quota_samples=True)
         peers = frozenset(args.plan_peers or ())
-        profile_kinds = frozenset(kind for peer in peers if (kind := resolve_peer_kind(args.db, peer, offline=True)))
+        kinds = {peer: resolve_peer_kind(args.db, peer, offline=True) for peer in peers}
+        profile_kinds = frozenset(kind for kind in kinds.values() if kind)
         from peerhub.extensions.adapters.profiles import DispatchConfigError, dispatch_exclusions, profile_config_paths
         from peerhub.extensions.diag_read_model import plan_profile_facts
         from peerhub.extensions.profile_stats import read_profile_stats
@@ -367,6 +372,14 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             except (OSError, ValueError, sqlite3.Error, SchemaVersionError):
                 pass
         profile_facts = plan_profile_facts(catalog, stats)
+        subjects = {peer: kind or peer for peer, kind in kinds.items()} if peers else {
+            kind: kind for kind in BUILTIN_PEER_KINDS}
+        pact = WorkspacePact.configured()
+        admission = pact.preview(subjects.values()) if pact is not None else {}
+        admission_lines = [
+            f"START {clean_text(peer)} {'allowed' if admission[kind].allowed else 'deferred'}: "
+            f"{clean_text(admission[kind].reason)}" for peer, kind in sorted(subjects.items()) if kind in admission
+        ]
         load = None
         if not (args.pick or args.brief):
             load = (sample_load(args.db, pools_of_profile=pools_of_profile, read_at=rep.read_at) if args.monitor
@@ -379,11 +392,17 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                              exclusions={kind: list(map(str, paths)) for kind, paths in exclusions.items()},
                              task_class=args.plan_class, monitor=monitor)
             if args.pick:
-                plan_output = render_plan_pick(data)
+                deferred = frozenset(kind for kind, decision in admission.items() if not decision.allowed)
+                plan_output = render_plan_pick(data, deferred_kinds=deferred)
+                if deferred and plan_output.startswith("PICK profile=-"):
+                    reasons = sorted({admission[kind].reason for kind in deferred})
+                    plan_output += "; " + ", ".join(map(clean_text, reasons))
             elif args.brief:
                 plan_output = render_plan_brief(data)
             else:
                 data["config_files"] = config_files
+                if admission:
+                    data["start_admission"] = {peer: asdict(admission[kind]) for peer, kind in sorted(subjects.items())}
                 plan_output = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
         else:
             plan_output = render_plan(rep, width=FrameOutput.width(), store_path=store["path"], store_source=store["source"],
@@ -392,6 +411,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                                       separate_observation_store=obs_db is not None and obs_db != args.db,
                                       unicode=(sys.stdout.encoding or "").lower().startswith("utf"),
                                       profile_facts=profile_facts, excluded=frozenset(exclusions), task_class=args.plan_class)
+        if admission_lines and not (args.json or args.pick):
+            plan_output = "\n".join([plan_output, *admission_lines])
         print(plan_output, flush=True)
         return 6 if rep.error and rep.error.startswith("SchemaVersionError") else 0 if rep.status == "OK" else 4
     if args.action is None:

@@ -777,7 +777,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                 elif tables:
                     raise StorageCorruptError("database does not contain the communication Core schema; v0 support is archived on branch legacy/v0-main-final")
         from peerhub.extensions.adapters.profiles import dispatch_exclusions
-        from peerhub.extensions.dispatch_policy import check_dispatch
+        from peerhub.extensions.dispatch_policy import WorkspacePact, check_dispatch
 
         kind = peer_kind(adapter_ref, peer_id)
         exclusions = dispatch_exclusions(workspace)
@@ -1200,12 +1200,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             if writable and runtime is None:
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         else:
-            if (before_dispatch is not None and runtime is None and account_binding is None
-                    and kind in SPECS and peer_kind(None, peer_id) == kind):
-                try:
-                    before_dispatch(db, kind)
-                except Exception:
-                    pass  # Advisory collection must not strand the persisted prompt.
+            def refresh_before_dispatch() -> None:
+                if (before_dispatch is not None and runtime is None and account_binding is None
+                        and kind in SPECS and peer_kind(None, peer_id) == kind):
+                    try:
+                        before_dispatch(db, kind)
+                    except Exception:
+                        pass  # Advisory collection must not strand the persisted prompt.
+
             traits = provider_traits(kind)  # a provider with a workspace gets its changes observed after a writable ask
             observe = (writable and runtime is None and traits is not None and traits.workspace_access != "none"
                        and execution_workspace is not None)
@@ -1214,7 +1216,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             check_cc_rules = writable and task_class == "implement" and spec is not None and spec.needs_rules_preflight
             if check_cc_rules:
                 cc_rules_paths = _missing_cc_rules(execution_workspace or workspace or Path.cwd())
-            result = asdict(bridge.run_cycle(token, target))
+            result = asdict(bridge.run_cycle(token, target, pact=WorkspacePact.configured(),
+                                            before_dispatch=refresh_before_dispatch))
             if quota_pools and result.get("record_id") == rec.record_id:  # not an earlier queued ask's turn
                 from peerhub.extensions.quota_refusal import record_refusal
                 try:

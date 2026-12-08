@@ -572,6 +572,7 @@ class HttpRuntimeTarget(ApiRuntimeTarget):
     the silence timeout, when given, limits one socket operation.
     """
 
+    in_process = True
     silence_mode = "socket_operation"
     key_env: str
     url: str

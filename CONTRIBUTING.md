@@ -21,6 +21,25 @@ Before opening a pull request, [run the local pre-PR checks](#local-pre-pr-check
 Run the full local suite when investigating a broader regression. Hosted CI
 supplies full deterministic coverage and Pyright evidence for release preparation.
 
+### Checkout bytes and hash pins
+
+Git stores and checks out tracked text with LF through `.gitattributes`, including
+on Windows with `core.autocrlf` enabled. Run
+`python -m tools.ci_check_tracked_text` to check the index and checkout. Use
+`python -m tools.ci_check_tracked_text --fix` to convert flagged checkout files
+to LF. For a flagged index entry, stage its normalized file with
+`git add --renormalize -- <path>`.
+
+- **Logical text.** Hash UTF-8 bytes after replacing CRLF with LF at pin
+  generation and verification. The I00 CLI inventory and help pins use this
+  rule for rendered output and the checked-in goldens. Structured JSON digests
+  use their existing canonical serializers.
+- **Exact bytes.** The M1 manifest and checksums, its sealed CSVs and the
+  packaged schema copies bind exact file bytes. Their Git attributes preserve
+  the stored bytes. Binary payloads, backups, release archives, reports,
+  receipts and protected Git inputs also use exact-byte hashes. A newline
+  edit changes their digest.
+
 Code and requirements registry changes run the full deterministic Windows
 suite on Python 3.14 and 3.15, with the reviewed platform-sensitive inventory
 and serial latency checks on 3.14. Prose-only pull requests and main pushes
@@ -41,7 +60,8 @@ unstaged and untracked paths against the local base. For ordinary prose it check
 relative links. Check changed prose claims against source or recorded evidence
 and get one fresh reader.
 
-The normal route checks recovery and extension registrations, architecture and
+Both routes check tracked text for LF first. The normal route checks recovery
+and extension registrations, architecture and
 the provider-branch ratchet. It regenerates CLI help and explain snapshots, the
 command inventory, guidance and lessons references and model profile views.
 Monitor changes also refresh monitor snapshots, and spec changes refresh the

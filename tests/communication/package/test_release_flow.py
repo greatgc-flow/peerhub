@@ -180,7 +180,7 @@ class Fake:
 
 @pytest.mark.parametrize("failure", [None, "unavailable", "mismatch", "non-object", "blocking-process", "sharing-violation"])
 def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, failure):
-    windows = sys.platform == "win32" or failure in ("blocking-process", "sharing-violation")
+    windows = sys.platform == "win32" or failure in (None, "blocking-process", "sharing-violation")
     host = Path.cwd() / "host venv" / "Scripts"
     cli = host / ("peerhub.exe" if windows else "peerhub")
     python = host / ("python.exe" if windows else "python")
@@ -211,14 +211,16 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
 
     flow = release_flow.ReleaseFlow(VERSION, Path.cwd(), run, lambda _: None)
     monkeypatch.setattr(release_flow, "os", SimpleNamespace(name="nt" if windows else "posix"))
-    process = {"pid": 321, "command": "peerhub monitor"}
-    processes = [process] if failure == "blocking-process" else []
+    def process(pid, image, *args):
+        return SimpleNamespace(pid=pid, name=lambda: image.name, exe=lambda: str(image),
+                               cmdline=lambda: [str(image), *args])
 
-    def blockers(launcher):
-        assert launcher == cli
-        return processes
-
-    monkeypatch.setattr(release_flow.update, "blocking_processes", blockers)
+    foreign = host.parent.with_name("foreign venv") / host.name
+    processes = [process(317, foreign / cli.name, "ask"), process(318, foreign / "codex.exe"),
+                 process(319, foreign / "claude.exe")]
+    if failure == "blocking-process":
+        processes.append(process(321, cli, "monitor"))
+    monkeypatch.setattr(release_flow.update.psutil, "process_iter", lambda: iter(processes))
     alias = Path.cwd() / "bin" / cli.name
     resolve = Path.resolve
     monkeypatch.setattr(Path, "resolve", lambda path, **kw: cli if path == alias else resolve(path, **kw))
@@ -248,9 +250,9 @@ def test_host_upgrade_checks_leases_and_verifies_version(monkeypatch, capsys, fa
     elif failure in ("blocking-process", "sharing-violation"):
         with pytest.raises(release_flow.HostUpgradePending, match="host upgrade pending") as pending:
             flow.upgrade_host()
-        reason = "PID 321 peerhub monitor" if processes else "peerhub.exe is locked (WinError 32)"
+        reason = "PID 321 peerhub monitor" if failure == "blocking-process" else "Windows reported a sharing violation (WinError 32)"
         assert reason in str(pending.value)
-        assert "Once no peerhub.exe processes are running" in str(pending.value)
+        assert "After closing blockers from this installation" in str(pending.value)
         assert str(pending.value).splitlines()[-1] == retry
         assert commands == [version, diag] * 2 + ([pip] if failure == "sharing-violation" else [])
     else:

@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from tests.communication.package.test_orphan_operator_exit import (  # noqa: F40
     DB, blocked_ask, hold, ledger, orphan_tape,
 )
 from tests.communication.package.test_receipt_budget import FAILURE, SUCCESS, _result
+from tools import ci_check_tracked_text, command_inventory
 
 
 _INVENTORY_SHA256 = "959ba5bc06c0569f2aa23efdb4566b126d575ea8bae2d73474309eb380705eba"
@@ -87,8 +89,76 @@ def test_undeclared_help_removal_is_reported():
         [], [("show ask", "--existing")], 1)
 
 
+def _text_pin(data: bytes) -> str:
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def test_logical_text_pins_ignore_checkout_endings() -> None:
+    golden = command_inventory.ROOT / "tests" / "golden" / "cli" / "help"
+    pins = {command_inventory.INVENTORY: _INVENTORY_SHA256}
+    pins.update({golden / f"{name}.txt": digest for name, digest in _HELP_SHA256.items()})
+    for path, expected in pins.items():
+        lf = path.read_bytes().replace(b"\r\n", b"\n")
+        assert _text_pin(lf) == _text_pin(lf.replace(b"\n", b"\r\n")) == expected, path
+        assert _text_pin(lf.replace(b"\n", b"\r\n", 1)) == expected, path
+        assert _text_pin(lf + b"x") != expected, path
+
+
+@pytest.mark.parametrize("line_endings", [True, False])
+def test_raw_pin_rejects_line_endings_and_byte_edits(monkeypatch: pytest.MonkeyPatch, line_endings: bool) -> None:
+    from tools import release_ci
+
+    root = command_inventory.ROOT
+    plan = root / release_ci.SHARD_PLAN_REL
+    raw = plan.read_bytes()
+    expected = hashlib.sha256(subprocess.check_output(
+        ["git", "show", f"HEAD:{release_ci.SHARD_PLAN_REL}"], cwd=root,
+    )).hexdigest()
+    release_ci.resolve_candidate_topology(plan=plan, plan_sha256=expected)
+
+    def read_bytes(_: Path) -> bytes:
+        return raw.replace(b"\n", b"\r\n") if line_endings else raw + b" "
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    with pytest.raises(release_ci.CandidateVerificationError, match="differs from the protected candidate plan"):
+        release_ci.resolve_candidate_topology(plan=plan, plan_sha256=expected)
+
+
+def test_tracked_text_lf_guard(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    entries = (
+        b"i/lf    w/crlf  attr/text=auto eol=lf\tworktree name.txt\0"
+        b"i/mixed w/lf    attr/text=auto eol=lf\tindex name.txt\0"
+        b"i/lf    w/lf    attr/text=auto eol=lf\tclean.txt\0"
+        b"i/crlf  w/crlf  attr/-text            \tfrozen.csv\0"
+        b"i/-text w/-text attr/text=auto eol=lf\tbinary.dat\0"
+    )
+
+    def git(cmd: list[str], *, timeout: int) -> bytes:
+        assert cmd == ["git", "ls-files", "--eol", "-z"]
+        assert timeout > 0
+        return entries
+
+    monkeypatch.setattr(ci_check_tracked_text.subprocess, "check_output", git)
+    assert ci_check_tracked_text.main([]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "Tracked text must use LF (worktree): worktree name.txt",
+        "Tracked text must use LF (index): index name.txt",
+        "Fix worktree: python -m tools.ci_check_tracked_text --fix",
+        "Fix index: git --literal-pathspecs add --renormalize -- 'index name.txt'",
+    ]
+
+
+def test_tracked_text_lf_guard_fails_closed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def git(cmd: list[str], *, timeout: int) -> bytes:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(ci_check_tracked_text.subprocess, "check_output", git)
+    assert ci_check_tracked_text.main([]) == 1
+    assert "Tracked text LF check failed" in capsys.readouterr().err
+
+
 def test_public_integration_manifest():
-    from tools import command_inventory, cli_snapshot
+    from tools import cli_snapshot
 
     manifest_flags = {path: flags for _, commands, _, _ in _SLOTS.values() for path, flags in commands.items()}
     inventory = json.loads(command_inventory.INVENTORY.read_text(encoding="utf-8"))
@@ -96,7 +166,7 @@ def test_public_integration_manifest():
     actual_flags = {node["command"]: {flag for option in node["options"] for flag in option["flags"]}
                     for node in [*inventory["groups"], *inventory["commands"]] if node["command"] in manifest_flags}
     assert actual_flags == manifest_flags
-    assert hashlib.sha256(command_inventory.render(inventory).encode()).hexdigest() == _INVENTORY_SHA256
+    assert _text_pin(command_inventory.render(inventory).encode("utf-8")) == _INVENTORY_SHA256
 
     root = command_inventory.ROOT
     expected_edges = {edge for _, _, edges, _ in _SLOTS.values() for edge in edges}
@@ -116,7 +186,7 @@ def test_public_integration_manifest():
         assert "tests/communication/package/test_integration_manifest.py::" in line
 
     captured = cli_snapshot.capture()
-    assert {path: hashlib.sha256(captured[f"help/{path}.txt"].encode()).hexdigest()
+    assert {path: _text_pin(captured[f"help/{path}.txt"].encode("utf-8"))
             for path in _HELP_SHA256} == _HELP_SHA256
 
 

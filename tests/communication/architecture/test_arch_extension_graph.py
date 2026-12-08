@@ -19,7 +19,7 @@ ALLOWED: dict[str, set[str]] = {
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
     "bridge": {"bridge_claims", "bridge_delivery", "bridge_schema", "bridge_sessions", "catchup"},
     "bridge_delivery": {"ask_budgets", "billing_port", "bridge_claims", "bridge_control", "bridge_errors", "bridge_ledger",
-                        "bridge_sessions", "runtime_contract", "session_receipts", "usage_normalization"},
+                        "bridge_sessions", "dispatch_policy", "runtime_contract", "session_receipts", "usage_normalization"},
     "bridge_ledger": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_errors", "bridge_registry",
                       "delivery_projections", "delivery_reads", "liveness", "process_tree", "runtime_contract", "schema_guard", "session_receipts", "win_job"},
     "bridge_schema": {"ask_budgets", "bridge_claims", "bridge_control", "bridge_registry", "schema_guard"},
@@ -62,7 +62,7 @@ ALLOWED: dict[str, set[str]] = {
     "diag_instructions": {"accounts", "adapters", "instruction_evidence", "quota_probes"},
     "diag_readiness": {"adapters", "diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_running": {"caller", "delivery_reads", "diag", "liveness", "workspace_changes"},
-    "dispatch_policy": {"accounts", "adapters", "diag", "diag_read_model"},
+    "dispatch_policy": {"accounts", "adapters", "caller", "diag", "diag_read_model", "liveness"},
     "diag_quota": {"diag", "observation_model", "quota_projection", "quota_windows"},
     "diag_read_model": {"adapters", "billing_port", "diag", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
     "quota_projection": {"observation_model"},
