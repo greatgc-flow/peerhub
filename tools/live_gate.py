@@ -55,7 +55,7 @@ def _selected_peer_deferred(peer: str) -> bool:
         {**row, "subject_ref": peer} for row in section.data.get("items", [])
         if ALIASES.get(row.get("subject_ref")) == kind
     )
-    for row in diag_quota.current_probe_captures(by_subject):
+    for row in diag_quota.current_probe_captures(by_subject, scope_for=lambda _: scope):
         defer, reason = g3_quota_deferral(diag_quota.quota_capture_row(row), scope, now, ttl)
         if defer:
             print(f"G3 observationally deferred for {peer} ({reason}, {row['resource_pool_ref']})", file=sys.stderr)
