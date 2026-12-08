@@ -18,7 +18,7 @@ TASK = "Review the diff and report unavailable checks."
 AG_READ_COMMANDS = "rg, grep, findstr, git status, git diff, git log, git show, git ls-files"
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
-    "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only supported arguments and skip rg --pre and --pre-glob. "
+    "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags and relative workspace paths (no drive, leading slash or ..). "
     "User deny rules still apply. A denied command ends the ask."
 )
 CX_TOOLS = (

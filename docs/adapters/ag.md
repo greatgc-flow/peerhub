@@ -95,7 +95,8 @@ scratch directory; edit approval does not establish workspace trust.
 
 PeerHub supplies search, file listing and Git display allow rules in both modes. Use
 `rg --files -g PATTERN` to list files and `rg -g PATTERN TERM` to search with a glob.
-Keep `*` and `?` out of Git and grep arguments. The pytest and pyright rules require
+Keep `*` and `?` out of Git and grep arguments. Search flags are an allowlist and paths
+must be relative to the workspace, with no drive, leading slash or `..`. The pytest and pyright rules require
 `--writable`. See [ag command grants](../permissions.md#writable-command-grant) and
 [read-only web access](../permissions.md#web-access).
 

@@ -78,8 +78,8 @@ def test_ag_writable_command_grant():
     ag = AgSpec()
     commands = (
         "rg -g *.py term", "rg --files", "rg --files -g tests/*update*",
-        "rg --files --glob tests/file[0-9]?.py", 'rg --files --glob="!tests/{old,new}_*.py"',
-        "rg -n name peerhub", "rg -ez name file", "rg --pretty -g\"*.py\" name", 'rg -F "--pre text" file',
+        "rg --files --glob tests/file[0-9]?.py", "rg --files -g x --hidden", 'rg --files --glob="!tests/{old,new}_*.py"',
+        "rg -n name peerhub", "rg -ez name file", "rg --pretty -g\"*.py\" name", 'rg -F -e "--pre text" file',
         'rg "name" .\\peerhub\\', r'rg "C:\path with spaces\\"',
         "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
         "git log -5 --oneline", "git show HEAD:file", "git ls-files",
@@ -98,6 +98,38 @@ def test_ag_writable_command_grant():
         assert len(_ag_command_patterns(argv)) == 4
         _assert_ag_command_grant(argv, commands)
         assert all(not pattern.fullmatch(command) for pattern in _ag_command_patterns(argv) for command in test_commands)
+
+
+def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
+    """#780: rg --hostname-bin runs a program and absolute or parent paths read outside the workspace."""
+    ag = AgSpec()
+    allowed = ("rg -n name peerhub", "rg --files -g tests/*update*", "git diff -- peerhub/x.py",
+               "rg -nS -A 2 -t py -g *.py name peerhub/ tests", "rg --json --max-depth=2 -e name .",
+               "rg -l name ./peerhub/adapters", "rg /api/ docs", "grep -rn --include=*.py name peerhub",
+               "grep -rn -e \"-x\" peerhub", "findstr /S /N /I name *.py", r'findstr /C:"a b" peerhub\x.py',
+               "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github")
+    denied = (
+        "rg -H --hyperlink-format=x://{host}{path} --hostname-bin=C:/Windows/System32/whoami.exe needle .",
+        'rg -H "--hyperlink-format=x://{host}{path}" --hostname-bin=C:/Windows/System32/whoami.exe needle .',
+        "rg --hostname-bin=whoami.exe needle .", "rg --hostname-bin whoami.exe needle", "rg --hostname-b=x needle",
+        "rg --hostname needle", "rg --hyperlink-format=x needle", "rg -L name", "rg --follow name", "rg -f list",
+        "rg --ignore-file=x name", "rg --type-add=x:*.y name", "rg --no-config name", "rg -u name", "rg -n,x name",
+        "rg needle C:/Users/x/.codex/auth.json", "rg needle /etc/passwd", r"rg -n needle \\host\share",
+        "rg needle ..", "rg needle ../x", "rg needle peerhub/../..", r"rg needle .\..\x", "rg needle ...",
+        "rg needle ~/x", "rg needle D:x", "rg -e needle C:/x", "rg --files C:/Users", "rg --files ..", "rg -e a -e b C:/x", "rg --type-list",
+        "rg -e needle /etc/passwd", "rg needle x,/etc/passwd", "rg -g a,/etc/passwd needle .",
+        r"grep -r needle ..\x", "grep -r needle ../x", "grep needle /etc/passwd", "grep -r .* peerhub",
+        "grep -f /etc/passwd x", "grep -R needle .", "grep -e x C:/x",
+        r"findstr needle C:\x", r"findstr needle ..\x", r"findstr /D:C:\ needle x", "findstr /G:x needle y",
+        "findstr /F:list needle", r'findstr /C:"a" C:\x', r"findstr -D:C:\ needle x",
+        "git diff -- /etc/passwd", "git diff -- ../x", "git show HEAD:../x", "git log C:/x", "git diff -- C:x",
+        "git log -- peerhub/../..",
+    )
+    for argv in (ag.argv(None, None, "edit", writable=True), ag.argv(None, None, "review")):
+        _assert_ag_command_grant(argv, allowed)
+        patterns = _ag_command_patterns(argv)
+        for command in denied:
+            assert all(not pattern.fullmatch(command) for pattern in patterns), command
 
 
 def _ag_command_patterns(argv: list[str]) -> list[re.Pattern[str]]:
@@ -119,8 +151,8 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                        " %COMSPEC%", " ^echo", " !VAR!"):
             assert all(not pattern.fullmatch(command + suffix) for pattern in patterns)
     for command in ("python -c pass", "git push", "git diff --output=out", "git diff --ext-diff", "git diff *",
-                    "git ls-files tests/*update*", "rg --files -g x --pre=y", "rg --files -g x --pre-glob=y",
-                    'rg --"files" -g x --pre=y', "rg --files -g x --hidden", 'rg --files -g "x y"',
+                    "git ls-files tests/*update*", "rg --files -g x --pre=y", "rg --files -g x --pre-glob=y", 'rg -F "--pre text" file',
+                    'rg --"files" -g x --pre=y', 'rg --files -g "x y"',
                     'rg --files -g "!V!"',
                     "git diff \"--output=out\"", "gh pr view", "curl --version",
                     # quoted strings that still expand, unbalanced quotes, PowerShell single-quote escapes

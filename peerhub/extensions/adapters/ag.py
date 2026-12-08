@@ -26,72 +26,70 @@ _QUOTED_EXCLUDED = r'"$`%!\r\n'
 _QUOTED_ARG = f'"[^{_QUOTED_EXCLUDED}]*"'
 _ARG_PART = f"([^{_BARE_EXCLUDED}]|{_QUOTED_ARG})"
 _COMMAND_ARGS = rf"( +{_ARG_PART}+)* *"
-_RG_PREPROCESSOR = "--pre"
-_RG_PREPROCESSOR_GLOB = "--pre-glob"
-_RG_FILES = "--files"
-_RG_SEARCH_ZIP = "--search-zip"
-# Short flags that take a value; a cluster may not carry z (-z runs decompression programs) before one of these.
-_RG_VALUE_FLAGS = "efgmtTABCEjMrd"
-_RG_PLAIN_FLAGS = "".join(c for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                          if c != "z" and c not in _RG_VALUE_FLAGS)
-_RG_SHORT_CLUSTER = f"-[{_RG_PLAIN_FLAGS}]*[{_RG_VALUE_FLAGS}]"
-_RG_SHORT_FLAGS = f"-[{_RG_PLAIN_FLAGS}]+"
+# #780: rg, grep and findstr take an explicit flag allowlist; every other flag is denied, including rg --pre,
+# -z/--search-zip and --hostname-bin, which run programs. One pattern slot precedes the paths. Paths are bare relative
+# workspace paths from a small character set: no drive, root, home, UNC or `..` segment. Use positive regex syntax
+# for agy's command rules and keep them short: the settings payload shares ag's Windows argv budget with the prompt.
+# Quotes after an odd number of backslashes can be literal, so such quotes never match and cannot hide another
+# argument. Bare commas stay out because PowerShell splits a,b into two arguments.
+_QUOTED_ARG_EXCLUDED = _QUOTED_EXCLUDED + r"\\"
+_QUOTED_BODY = rf"(\\*[^{_QUOTED_ARG_EXCLUDED}])*(\\\\)*" + '"'
+_RG_BARE_EXCLUDED = _BARE_EXCLUDED + r"\\,"
+# Git for Windows grep expands bare wildcards itself (.* can yield ..), so grep keeps them inside quotes.
+_GREP_BARE_EXCLUDED = _RG_BARE_EXCLUDED + r"*?\[\]{}"
 
 
-def _rg_safe_prefix(excluded: str) -> str:
-    """Keep preprocessors out of rg and reserve --files for its listing rule."""
-    blocked_next = {_RG_PREPROCESSOR: "=", _RG_PREPROCESSOR_GLOB: "=", _RG_FILES: "=", _RG_SEARCH_ZIP: "="}
-    for option in (_RG_PREPROCESSOR_GLOB, _RG_FILES, _RG_SEARCH_ZIP):
-        for index, char in enumerate(option):
-            prefix = option[:index]
-            chars = blocked_next.get(prefix, "")
-            if char not in chars:
-                blocked_next[prefix] = chars + char
-    blocked_next.pop("-", None)  # single-dash arguments use the short-flag cluster rule instead
-    parts = [f"{prefix}[^{excluded}{re.escape(chars)}]" for prefix, chars in blocked_next.items()]
-    return "|".join([*parts, _RG_SHORT_CLUSTER])
+def _operand_start(bare_excluded: str, lead: str = "") -> str:
+    """The first character of an argument, which cannot be a character in lead once quotes are removed."""
+    return rf'\\*[^{bare_excluded}{lead}]|"\\*[^{_QUOTED_ARG_EXCLUDED}{lead}]{_QUOTED_BODY}'
 
 
-# Use positive regex syntax for agy's command rules. Require a safe prefix before
-# accepting mixed bare and quoted parts so that e.g. --"pre" cannot bypass the check.
-# Quotes after an odd number of backslashes can be literal. Match those quotes
-# conservatively so an apparent quoted argument cannot hide another option.
-_RG_BARE_EXCLUDED = _BARE_EXCLUDED + r"\\"
-_RG_QUOTED_EXCLUDED = _QUOTED_EXCLUDED + r"\\"
-_RG_BARE_CHAR = f"[^{_RG_BARE_EXCLUDED}]"
-_RG_QUOTED_CHAR = f"[^{_RG_QUOTED_EXCLUDED}]"
-_RG_BARE_BODY = rf"(\\*{_RG_BARE_CHAR})*"
-_RG_QUOTED_BODY = rf"(\\*{_RG_QUOTED_CHAR})*"
-_RG_PAIRED_BACKSLASHES = r"(\\\\)*"
-_RG_ARG_TAIL = rf'({_RG_BARE_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}")*{_RG_BARE_BODY}\\*'
-_RG_SHORT_PREFIX = ("(-|--|--p|--pr|--pre-|--f|--fi|--fil|--file"
-                    f"|--s|--se|--sea|--sear|--searc|--search|--search-|{_RG_SHORT_FLAGS})")
-_RG_ARG = (
-    rf'("")*(({_rg_safe_prefix(_RG_BARE_EXCLUDED)}|\\\\|\\[^{_RG_BARE_EXCLUDED}-]){_RG_ARG_TAIL}'
-    rf'|"({_rg_safe_prefix(_RG_QUOTED_EXCLUDED)}|\\+{_RG_QUOTED_CHAR})'
-    rf'{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_ARG_TAIL}'
-    rf'|{_RG_SHORT_PREFIX}("")*|"{_RG_SHORT_PREFIX}?"("")*)'
-)
-_RG_ARGS = rf"( +{_RG_ARG})* *"
-# A single ! supports negation without forming a cmd delayed-expansion pair.
-_RG_GLOB_CHAR = r"[a-zA-Z0-9*?\[\]{},./_-]"
-_RG_GLOB = rf"({_RG_GLOB_CHAR}+|{_RG_GLOB_CHAR}*!{_RG_GLOB_CHAR}*)"
-_RG_FILE_ARGS = rf' +{_RG_FILES}( +((-g|--glob) +|--glob=)({_RG_GLOB}|"{_RG_GLOB}"))? *'
+def _operand_tail(bare_excluded: str) -> str:
+    bare = rf"(\\*[^{bare_excluded}])*"
+    return rf'({bare}(\\\\)*"{_QUOTED_BODY})*{bare}\\*'
+
+
+def _relative_path(chars: str, separators: str) -> str:
+    """A bare relative path without a drive, root, home, UNC, leading dash or all-dot segment other than `.`."""
+    return (rf"(\.|\.*[a-zA-Z0-9_+{chars}][a-zA-Z0-9_.+{chars}-]*)"
+            rf"([{separators}]+(\.|\.*[a-zA-Z0-9_+{chars}-][a-zA-Z0-9_.+{chars}-]*))*[{separators}]*")
+
+
+def _search_args(flags: str, value_flag: str, bare_excluded: str, lead: str, path: str, listing: str = "") -> str:
+    """Flags, then a pattern, a value flag such as -e or a listing flag, then flags and paths."""
+    pattern = (rf"({value_flag}({_operand_start(bare_excluded)})|{_operand_start(bare_excluded, lead)})"
+               f"{_operand_tail(bare_excluded)}{listing}")
+    return rf"( +({flags}))* +({pattern})( +({flags}|{path}))* *"
+
+
+_GLOB = r'(!?[a-zA-Z0-9_*?\[\]{}./-]+|"!?[a-zA-Z0-9_*?\[\]{},./-]+")'
+_RG_PLAIN = "-[nNiSswxFlcvHIop]*"
+_RG_FLAGS = (f"{_RG_PLAIN}[nNiSswxFlcvHIop]|({_RG_PLAIN}[ABCm] *|--max-depth(=| +))[0-9]+|{_RG_PLAIN}[tT] *[a-z0-9]+"
+             f"|({_RG_PLAIN}g *|--glob(=| +)){_GLOB}|--(hidden|json|heading|no-heading|trim|pretty|no-ignore-vcs|color=never)")
+_RG_ARGS = _search_args(_RG_FLAGS, f"{_RG_PLAIN}e *", _RG_BARE_EXCLUDED, "-", _relative_path("", r"\\/"), "|--files")
+_GREP_PLAIN = "-[niwxFElLcvHhoqsrI]*"
+_GREP_FLAGS = f"{_GREP_PLAIN}[niwxFElLcvHhoqsrI]|{_GREP_PLAIN}[ABCm] *[0-9]+|--include={_GLOB}"
+# Git for Windows grep may treat backslashes as escapes, so grep paths use forward slashes only.
+_GREP_ARGS = _search_args(_GREP_FLAGS, f"{_GREP_PLAIN}e *", _GREP_BARE_EXCLUDED, "-", _relative_path("", "/"))
+# findstr expands * and ? itself within the named directory; /D:, /F: and /G: read other places and stay denied.
+_FINDSTR_ARGS = _search_args("/[BbEeLlRrSsIiXxVvNnMmOoPp]+", "/[Cc]:", _RG_BARE_EXCLUDED, "/-",
+                             _relative_path("*?", r"\\/"))
 # Some Git display commands accept flags that write files or invoke external helpers.
-_GIT_EXCLUDED = rf""" {_SHELL_METACHARACTERS}\t'"\\*?\[\]"""
+_GIT_REV = "[a-zA-Z0-9_][a-zA-Z0-9_.~@-]*"
 _GIT_ARGS = (
     r"( +(--|--short|--porcelain(=v[12])?|--branch|--oneline|--stat|--name-only|--name-status|--cached|--staged"
     r"|--check|--summary|--no-color|--no-ext-diff|--no-textconv|--max-count(=[0-9]+)?"
     r"|--untracked-files=(no|normal|all)|-[0-9]+|-sb|-s|-b|-n|-uno"
-    rf"|[^{_GIT_EXCLUDED}-][^{_GIT_EXCLUDED}]*))*"
+    rf"|({_GIT_REV}[a-zA-Z0-9_.~@-](/{_GIT_REV})*:)?({_relative_path('', '/')}|{_GIT_REV}(/{_GIT_REV})*)))*"
 )
 _SEARCH_COMMANDS = ("grep", "findstr")
 _GIT_COMMANDS = ("status", "diff", "log", "show", "ls-files")
 _CHECK_COMMANDS = ("python -m pytest", "python -m pyright")
 _READ_ONLY_COMMANDS = ("rg", *_SEARCH_COMMANDS, *(f"git {command}" for command in _GIT_COMMANDS))
 _READ_ONLY_COMMAND_RULES = (
-    f"command(regex:^rg({_RG_FILE_ARGS}|{_RG_ARGS})$)",
-    *(f"command(regex:^{command}{_COMMAND_ARGS}$)" for command in _SEARCH_COMMANDS),
+    f"command(regex:^rg({_RG_ARGS})$)",
+    f"command(regex:^grep({_GREP_ARGS})$)",
+    f"command(regex:^findstr({_FINDSTR_ARGS})$)",
     f"command(regex:^git ({'|'.join(_GIT_COMMANDS)}){_GIT_ARGS}$)",
 )
 _WRITABLE_COMMAND_RULES = (
@@ -134,7 +132,7 @@ class AgSpec(common.ProviderSpec):
     include_tools_in_prompt = True
     brief_tools = (
         "Use the file reader for workspace reads. Run one plain command per shell call. "
-        "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only supported arguments and skip rg --pre and --pre-glob. "
+        "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags and relative workspace paths (no drive, leading slash or ..). "
         "User deny rules still apply. A denied command ends the ask."
     )
     can_resume = True

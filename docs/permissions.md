@@ -91,9 +91,13 @@ Both ag modes pass one `--settings` payload with anchored `command(regex:...)` a
 redirection, quotes and line breaks. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`
 (literal inside double quotes in cmd and PowerShell), so search patterns such as `rg -n "a|b"` work; `$`, backtick,
 `%`, `!` and line breaks stay excluded because they still expand there (#746). Git accepts common display options such as `--short` and `--oneline`. Options such as
-`--output` and `--ext-diff` are outside the grant. The `rg` rules exclude `--pre` and `--pre-glob` to block preprocessors.
+`--output` and `--ext-diff` are outside the grant. `rg`, `grep` and `findstr` accept only allowlisted search and display flags, such as rg `-n -i -S -w -F -l -c -v -o`,
+`-A/-B/-C/-m N`, `-t/-T TYPE`, `-g GLOB`, `-e PATTERN`, `--files`, `--hidden` and `--json`, grep `-rn` and
+`--include=GLOB`, and findstr `/S /N /I /C:`. Every other flag is denied, including rg `--pre`, `-z` and
+`--hostname-bin`, which run programs (#780). Path arguments must be bare relative paths with no drive, leading `/` or
+`\`, `~` or `..` segment, so asks cannot read files outside the workspace; Git pathspecs follow the same rule.
 Use `rg --files` with an optional `-g PATTERN`, `--glob PATTERN` or `--glob=PATTERN` to list files.
-Listing patterns allow ASCII letters, digits and `* ? [ ] { } , . / - _`, plus a single `!` for negation.
+Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside double quotes.
 Use `rg -g PATTERN TERM` to search with a glob. Keep `*` and `?` out of Git and grep arguments.
 The grant assumes the caller trusts the workspace's code
 and CLI configuration. Agy merges the payload with user settings and user deny rules take precedence, as
