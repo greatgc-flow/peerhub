@@ -1,0 +1,1 @@
+- Grant both Claude Code ask modes pytest, Pyright, workspace search, Git inspection and read-only GitHub CLI commands per ask. Writable asks also enable workspace edits (#784).

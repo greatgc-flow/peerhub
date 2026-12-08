@@ -36,10 +36,10 @@ def test_cli_web_argv(session, web):
     assert ('sandbox_mode="read-only"' if session else "read-only") in cx
 
     cc = SPECS["cc"].argv(None, None, "research", vendor_session_id=session, web=web)
-    assert ("--allowedTools" in cc) == web
-    if web:
-        idx = cc.index("--allowedTools")
-        assert cc[idx + 1:idx + 3] == ["WebSearch", "WebFetch"]
+    assert cc.count("--allowedTools") == 1
+    allowed = cc[cc.index("--allowedTools") + 1:cc.index("--disallowedTools")]
+    assert "Bash(python -m pytest:*)" in allowed
+    assert [tool for tool in allowed if tool.startswith("Web")] == (["WebSearch", "WebFetch"] if web else [])
 
     for argv in (AgSpec().argv(None, None, "research", vendor_session_id=session, web=web),
                  AgSpec.stream_argv(None, None, vendor_session_id=session, web=web)):

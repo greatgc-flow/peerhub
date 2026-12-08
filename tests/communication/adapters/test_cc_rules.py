@@ -58,12 +58,7 @@ def test_brief_command_spelling(monkeypatch):
     assert main([*common, "batch", "run", str(manifest), "--batch-id", "briefs", "--max-parallel", "1"]) == 0
     assert len(prompts) == 2
     for prompt in prompts:
-        assert "Read-only asks have no scratch and allow only read-only commands." in prompt
-        assert "Treat pytest as write-capable." in prompt
-        assert "For writable asks, use python -m pytest for authorized tests" in prompt
-        assert "python -m pyright for authorized type checks." in prompt
-        assert "Scratch works only through an allowed pytest node." in prompt
-        assert "gh is unavailable in normal asks." in prompt
+        assert "\nTOOLS: Search, Git display, read-only gh, pytest (relative paths only), Pyright.\n" in prompt
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError, PermissionError, None], ids=["missing", "inaccessible", "present"])

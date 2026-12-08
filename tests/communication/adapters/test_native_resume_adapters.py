@@ -76,18 +76,64 @@ def test_session_id_at_length_limit_and_missing_output(kind, sample):
         assert SPECS[kind].parse_session_id(stdout) is None
 
 
+CC_GRANT_ARGV = [
+    "--allowedTools", "Bash(python -m pytest:*)", "Bash(python -m pyright:*)",
+    "Bash(rg:*)", "Bash(grep:*)", "Bash(findstr:*)", "Bash(git status:*)", "Bash(git diff:*)",
+    "Bash(git log:*)", "Bash(git show:*)", "Bash(git ls-files:*)", "Bash(git grep:*)",
+    "Bash(gh issue view:*)", "Bash(gh issue list:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)",
+    "Bash(gh pr diff:*)", "Bash(gh pr checks:*)", "Bash(gh run view:*)", "Bash(gh run list:*)",
+    "--disallowedTools",
+    "Bash(rg *--pre)", "Bash(rg *--pre *)", "Bash(rg *--pre=*)",
+    "Bash(rg *--pre-glob)", "Bash(rg *--pre-glob *)", "Bash(rg *--pre-glob=*)",
+    "Bash(rg *-*z*)", "Bash(rg *--search-zip*)", "Bash(rg *--hostname-bin*)",
+    "Bash(git -c*)", "Bash(git --config-env*)", "Bash(git *--output*)",
+    "Bash(git *--ext-diff*)", "Bash(git *--textconv*)",
+    "Bash(git grep -*O*)", "Bash(git grep * -*O*)", "Bash(git grep *--open-files-in-pager*)",
+    *(f"Bash(gh {command}:*)" for command in (
+        "actions-cache", "alias", "api", "attestation", "auth", "browse", "cache", "codespace",
+        "completion", "config", "extension", "gist", "gpg-key", "label", "org", "project", "release",
+        "repo", "ruleset", "search", "secret", "ssh-key", "status", "variable", "workflow",
+        "issue close", "issue comment", "issue create", "issue delete", "issue edit", "issue lock",
+        "issue pin", "issue reopen", "issue transfer", "issue unlock", "issue unpin",
+        "pr checkout", "pr close", "pr comment", "pr create", "pr edit", "pr lock", "pr merge",
+        "pr ready", "pr reopen", "pr review", "pr unlock", "pr update-branch",
+        "run cancel", "run delete", "run download", "run rerun", "run watch",
+    )),
+    "Bash(gh -*)", "Bash(gh *--web*)", "Bash(gh * -w)", "Bash(gh * -w *)",
+    "Bash(python *:/*)", "Bash(rg *:/*)", "Bash(grep *:/*)", "Bash(findstr *:/*)", "Bash(git *:/*)",
+    "Bash(*:\\*)", "Bash(*/../*)", "Bash(*/..)", "Bash(*/.. *)",
+    "Bash(*\\..\\*)", "Bash(*\\..)", "Bash(*\\.. *)",
+    "Bash(* /*)", "Bash(* \\*)", "Bash(* ..)", "Bash(* .. *)", "Bash(* ../*)", "Bash(* ..\\*)",
+    "Bash(*=/*)", "Bash(*=\\*)", "Bash(*=..)", "Bash(*=.. *)", "Bash(*=../*)", "Bash(*=..\\*)",
+    'Bash(*"/*)', 'Bash(*"\\*)', 'Bash(*"..)', 'Bash(*".. *)', 'Bash(*"../*)', 'Bash(*"..\\*)',
+    "Bash(*'/*)", "Bash(*'\\*)", "Bash(*'..)", "Bash(*'.. *)", "Bash(*'../*)", "Bash(*'..\\*)",
+    'Bash(*.."*)', "Bash(*..'*)",
+]
+
+
 @pytest.mark.parametrize("writable", [False, True])
-def test_cc_fresh_and_resume_argv(writable):
+def test_cc_fresh_and_resume_argv(writable: bool) -> None:
     spec = CcSpec()
     common = ["--model", "m-test", "--effort", "high"]
     if writable:
         common += ["--permission-mode", "acceptEdits"]
+    common += CC_GRANT_ARGV
     prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--disable-slash-commands"]
     tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
     assert spec.argv("m-test", "high", "question", writable) == prefix + common + tail
     resumed = spec.argv("m-test", "high", "question", writable, "opaque.A_1:-")
     assert resumed == prefix + ["--resume", "opaque.A_1:-"] + common + tail
     assert "latest" not in resumed and "--last" not in resumed
+
+
+def test_cc_brief_names_command_grant_classes() -> None:
+    spec = CcSpec()
+    writable = common.assemble_brief("Implementer", "Fix the adapter.", spec.brief_tools_for(writable=True), writable=True)
+    read_only = common.assemble_brief("Reviewer", "Review the adapter.", spec.brief_tools_for(writable=False))
+    grant = "TOOLS: Search, Git display, read-only gh, pytest (relative paths only), Pyright."
+    assert [line for line in read_only.splitlines() if line.startswith("TOOLS:")] == [grant]
+    assert [line for line in writable.splitlines() if line.startswith("TOOLS:")] == [grant + " Workspace edits allowed."]
+    assert common.launch_environment(spec, {"RIPGREP_CONFIG_PATH": "rg.conf"}, model_turn=True)["RIPGREP_CONFIG_PATH"] == ""
 
 
 @pytest.mark.parametrize("writable", [False, True])

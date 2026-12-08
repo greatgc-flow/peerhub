@@ -15,10 +15,46 @@ from peerhub.extensions.adapters.telemetry import cc_main_event
 # Keep the foreground reminder and background-request detection as backstops because nothing wakes an ended headless turn.
 HEADLESS_NOTE = ("This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
                  "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
-                 "The working directory is already the workspace: start no command with `cd`, because the allow rules "
-                 "deny a compound command.")
+                 "The working directory is already the workspace. Use one plain command per call, without `cd`, chaining, "
+                 "pipes or redirection.")
 BACKGROUND_CAUSE = "the run requested a background task (it may have been denied), and a headless turn cannot wait for one"
 _BACKGROUND_TOOLS = ("Monitor",)  # tools that only wait for a background task
+
+# Claude Code checks each segment of a compound Bash command independently.
+_BASH_COMMANDS = (
+    "python -m pytest", "python -m pyright", "rg", "grep", "findstr",
+    "git status", "git diff", "git log", "git show", "git ls-files", "git grep",
+    "gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
+    "gh run view", "gh run list",
+)
+_GH_DENIED_PREFIXES = (
+    "gh actions-cache", "gh alias", "gh api", "gh attestation", "gh auth", "gh browse", "gh cache",
+    "gh codespace", "gh completion", "gh config", "gh extension", "gh gist", "gh gpg-key",
+    "gh label", "gh org", "gh project", "gh release", "gh repo", "gh ruleset", "gh search",
+    "gh secret", "gh ssh-key", "gh status", "gh variable", "gh workflow",
+    "gh issue close", "gh issue comment", "gh issue create", "gh issue delete",
+    "gh issue edit", "gh issue lock", "gh issue pin", "gh issue reopen", "gh issue transfer",
+    "gh issue unlock", "gh issue unpin",
+    "gh pr checkout", "gh pr close", "gh pr comment", "gh pr create", "gh pr edit", "gh pr lock",
+    "gh pr merge", "gh pr ready", "gh pr reopen", "gh pr review", "gh pr unlock", "gh pr update-branch",
+    "gh run cancel", "gh run delete", "gh run download", "gh run rerun", "gh run watch",
+)
+_BASH_DENIES = (
+    "rg *--pre", "rg *--pre *", "rg *--pre=*",
+    "rg *--pre-glob", "rg *--pre-glob *", "rg *--pre-glob=*",
+    # Bash globs have no token-bounded wildcard. Cover bundled -z conservatively.
+    "rg *-*z*", "rg *--search-zip*", "rg *--hostname-bin*",
+    "git -c*", "git --config-env*", "git *--output*", "git *--ext-diff*", "git *--textconv*",
+    "git grep -*O*", "git grep * -*O*", "git grep *--open-files-in-pager*",
+    *(f"{command}:*" for command in _GH_DENIED_PREFIXES),
+    "gh -*", "gh *--web*", "gh * -w", "gh * -w *",
+    # Match common literal argument spellings. Claude globs do not parse paths.
+    *(f"{command} *:/*" for command in ("python", "rg", "grep", "findstr", "git")),
+    "*:\\*", "*/../*", "*/..", "*/.. *", "*\\..\\*", "*\\..", "*\\.. *",
+    *(f"*{separator}{path}" for separator in (" ", "=", '"', "'")
+      for path in ("/*", "\\*", "..", ".. *", "../*", "..\\*")),
+    '*.."*', "*..'*",
+)
 
 
 def requests_background_task(event: dict[str, Any]) -> bool:
@@ -37,19 +73,17 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 class CcSpec(ProviderSpec):
     supports_web = True
-    brief_tools = (
-        "Use tools named in your grant. Read-only asks have no scratch and allow only read-only commands. "
-        "Treat pytest as write-capable. For writable asks, use python -m pytest for authorized tests "
-        "and python -m pyright for authorized type checks. Scratch works only through an allowed pytest node. "
-        "gh is unavailable in normal asks."
-    )
+    brief_tools = "Search, Git display, read-only gh, pytest (relative paths only), Pyright."
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     needs_rules_preflight = True
     workspace_access, read_only_isolation = "write", "provider_policy"  # headless deny-by-default permissions: a policy, not a sandbox
     win_names, session_source = ("claude.cmd", "claude.exe"), "cc.result.session_id"
     launch_env = {"DISABLE_AUTOUPDATER": "1"}  # R-cli-no-self-update (Claude Code env docs)
-    turn_env = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    turn_env = {
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "RIPGREP_CONFIG_PATH": "",  # rg ignores an empty path.
+    }
     turn_args = ("--strict-mcp-config", "--disable-slash-commands")
     nonpersistent_option = "no_session_persistence"
     option_turn_args = {
@@ -62,6 +96,9 @@ class CcSpec(ProviderSpec):
     ping_option_names = frozenset({"no_chrome"})
 
     background_cause = BACKGROUND_CAUSE
+
+    def brief_tools_for(self, *, writable: bool) -> str | None:
+        return f"{self.brief_tools} Workspace edits allowed." if writable else self.brief_tools
 
     def prepare_instruction_capture(self, base: list[str], cwd: Path, env: Mapping[str, str],
                                     options: frozenset[str], add_dirs: tuple[str, ...],
@@ -106,10 +143,12 @@ class CcSpec(ProviderSpec):
             a += ["--effort", effort]
         if writable:
             a += ["--permission-mode", "acceptEdits"]
+        a += ["--allowedTools", *(f"Bash({command}:*)" for command in _BASH_COMMANDS)]
+        if web:
+            a += ["WebSearch", "WebFetch"]
+        a += ["--disallowedTools", *(f"Bash({pattern})" for pattern in _BASH_DENIES)]
         for directory in add_dirs:
             a += ["--add-dir", directory]
-        if web:
-            a += ["--allowedTools", "WebSearch", "WebFetch"]
         return [*a, "--append-system-prompt", HEADLESS_NOTE]
 
     def parse(self, stdout: str) -> str:
