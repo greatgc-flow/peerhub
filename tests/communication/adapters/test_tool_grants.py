@@ -111,7 +111,10 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
                'rg --files -g "*.py"', "rg x -g '*.md'", 'rg "[ab]?" .',
                "rg -l name ./peerhub/adapters", "rg /api/ docs", "grep -rn --include=*.py name peerhub",
                "grep -rn -e \"-x\" peerhub", "findstr /S /N /I name *.py", r'findstr /C:"a b" peerhub\x.py',
-               "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github")
+               "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github",
+               # #807: single-quoted rg patterns with paths
+               "rg -n 'def truncated_display' 07_TOOLS", "rg -n 'abc' .", r"rg -n '^def f\(x\b' a.py src/",
+               "rg -e 'a b' x", "rg -n 'x' -g '*.md'", r"rg 'a\.\.' f", r"rg -F 'a b\.py' tests")
     denied = (
         "rg -H --hyperlink-format=x://{host}{path} --hostname-bin=C:/Windows/System32/whoami.exe needle .",
         'rg -H "--hyperlink-format=x://{host}{path}" --hostname-bin=C:/Windows/System32/whoami.exe needle .',
@@ -125,6 +128,12 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
         "rg -F ../*", "rg x ../*", "rg -F /*", "rg x *", r"rg -e x ..\*",
         "rg -F ../file{1..2}", "rg x a{b,../c}", "rg x -g ../{a,b}", "rg x ~", "rg x a~b", r"rg -F x\ -g ../outside.txt", r"rg x\ ../y", r"rg -e x\ ../y",
         "rg x?", 'rg "x"[ab]', "rg --files -g *.py", "rg x --glob=[ab].md",
+        # #807: cmd splits single-quoted words, so each later word is an operand; PowerShell escapes a trailing backslash
+        "rg 'a ../x' .", "rg 'a --pre=x' .", "rg '--pre=x' .", "rg -e '-x' .", "rg 'a C:/x' .", "rg 'a C:x' .",
+        "rg 'a /etc/passwd' f", r"rg 'a \\host\s' f", "rg 'a ~/x' f", "rg 'a b..' f", "rg 'a b.' f", "rg 'a x/../..' f",
+        r"rg 'a\' x", r"rg 'a b\' x", r"rg 'a\' --pre=x 'b' .", "rg 'a' ../x", "rg 'a' /etc", "rg 'a'b f", "rg a'b' f",
+        "rg 'a b' 'c' f", "rg 'a|b' f", "rg 'a&b' f", "rg 'a>b' f", "rg '%x%' f", "rg '!x!' f", "rg '$(x)' f",
+        "rg 'a`b' f", "rg 'a\"b' f", "rg 'a’b' f", "rg 'a' -g 'x y'", "rg ''", "rg ' a' f", "rg 'a  -x' f",
         r"grep -r needle ..\x", "grep -r needle ../x", "grep needle /etc/passwd", "grep -r .* peerhub",
         "grep -f /etc/passwd x", "grep -R needle .", "grep -e x C:/x",
         r"findstr needle C:\x", r"findstr needle ..\x", r"findstr /D:C:\ needle x", "findstr /G:x needle y",
