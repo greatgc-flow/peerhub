@@ -243,3 +243,19 @@ def test_followup_batch_utf8_limit_includes_separator_and_holds_legacy_head() ->
         assert [(row.queue_id, row.state) for row in store.entries(SCOPE, "lane")] == [
             (rest, "held"), (later, "pending"),
         ]
+
+
+@pytest.mark.parametrize("heavy", [False, True])
+def test_oversized_legacy_hold_persists_in_autocommit_mode(tmp_path: Path, heavy: bool) -> None:
+    database = tmp_path / "followups.db"
+    with closing(sqlite3.connect(database, autocommit=True)) as conn:
+        store = FollowupStore(conn)
+        head = stage(store, "head", "intact")
+        conn.execute("UPDATE followups SET prompt = ? WHERE queue_id = ?", ("x" * 65537, head))
+        result = store.claim_prefix(SCOPE, "lane", "sg1", lambda: pytest.fail("legacy head dispatched"), heavy=heavy)
+        assert result.batch is None and result.held_reason == "prompt_too_large"
+        assert not conn.in_transaction
+        with closing(sqlite3.connect(database, timeout=0)) as reader:
+            assert reader.execute("SELECT state, hold_reason FROM followups WHERE queue_id = ?", (head,)).fetchone() == (
+                "held", "prompt_too_large",
+            )

@@ -9,8 +9,8 @@ holds entries with their text intact. A claimed batch with a reserved invocation
 is never replayed: recover turns it into a hold for E1 reconciliation.
 """
 
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Generator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import sqlite3
 from uuid import uuid4
@@ -67,6 +67,19 @@ class ClaimResult:
 def _entry(row: tuple[object, ...], with_prompt: bool) -> Entry:
     return Entry(str(row[0]), str(row[1]), str(row[2]), int(str(row[3])), bool(row[4]),
                  None if row[5] is None else str(row[5]), str(row[6]) if with_prompt else None)
+
+
+@contextmanager
+def _claim_transaction(conn: sqlite3.Connection) -> Generator[None]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        if conn.in_transaction:
+            conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 class FollowupStore:
@@ -175,9 +188,7 @@ class FollowupStore:
         acquire_stream runs inside the queue transaction and returns False when a
         direct ask holds the stream; the rollback leaves every entry pending.
         """
-        with self._conn:
-            if not self._conn.in_transaction:
-                self._conn.execute("BEGIN IMMEDIATE")
+        with _claim_transaction(self._conn):
             blocker = self._conn.execute("""
                 SELECT state, hold_reason FROM followups
                 WHERE caller = ? AND generation = ? AND stream = ? AND state IN ('held', 'claimed')
@@ -210,9 +221,6 @@ class FollowupStore:
             blocked = None
             with closing(rows):
                 for queue_id, allow_heavy, prompt in rows:
-                    if heavy and not allow_heavy:
-                        blocked = "heavy_consent_required"
-                        break
                     prompt_size = len(prompt.encode("utf-8")) if prompt is not None else BATCH_UTF8_LIMIT + 1
                     if prompt_size > BATCH_UTF8_LIMIT and not prefix:
                         self._conn.execute("""
@@ -220,6 +228,9 @@ class FollowupStore:
                             WHERE queue_id = ?
                         """, (queue_id,))
                         blocked = "prompt_too_large"
+                        break
+                    if heavy and not allow_heavy:
+                        blocked = "heavy_consent_required"
                         break
                     cost = prompt_size + (len(_BATCH_SEPARATOR) if prefix else 0)
                     if size + cost > BATCH_UTF8_LIMIT:
@@ -229,7 +240,7 @@ class FollowupStore:
             if not prefix:
                 return ClaimResult(None, blocked)
             if not acquire_stream():
-                self._conn.rollback()
+                self._conn.execute("ROLLBACK")
                 return ClaimResult(None, "stream_busy")
             batch_id = uuid4().hex
             marks = ",".join("?" * len(prefix))
