@@ -65,8 +65,8 @@ class RunStore:
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     caller TEXT NOT NULL,
@@ -101,6 +101,11 @@ class RunStore:
                     PRIMARY KEY (caller, generation)
                 )
             """)
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
     def submit(self, scope: RunScope, request_key: str, stream: str, ask_json: str) -> str:
         """Commit the serialized ask snapshot before returning its opaque ID."""

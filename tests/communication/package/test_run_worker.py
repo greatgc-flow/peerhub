@@ -237,3 +237,32 @@ def test_inbox_migrates_qualification_completions_without_requeueing(tmp_path: P
         received = _settle(runs, scope, "live", 4)
         assert [row.run_id for row in RunStore(conn).inbox(scope)] == ["done", received]
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+
+
+def test_run_store_commits_schema_on_an_idle_autocommit_connection(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database, autocommit=True)) as conn:
+        runs = RunStore(conn)
+        assert not conn.in_transaction
+        run_id = _settle(runs, scope, "done", 1)
+        with closing(sqlite3.connect(database, timeout=0)) as other:
+            assert [row.run_id for row in RunStore(other).inbox(scope)] == [run_id]
+
+
+def test_run_store_rolls_back_an_incomplete_migration(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+
+    def deny_cursor_table(action, name, *_):
+        if action == sqlite3.SQLITE_CREATE_TABLE and name == "run_cursors":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    with closing(sqlite3.connect(database, autocommit=True)) as conn:
+        conn.set_authorizer(deny_cursor_table)
+        with pytest.raises(sqlite3.DatabaseError):
+            RunStore(conn)
+        conn.set_authorizer(None)
+        assert not conn.in_transaction
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'runs'").fetchone() is None
+        assert RunStore(conn).inbox(RunScope("ada", "generation")) == []
