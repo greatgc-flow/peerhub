@@ -440,7 +440,7 @@ class _StuckPopen:
                          ids=["never-exits", "exits-0-after-failed-kill", "exits-0-on-its-own"])
 def test_failed_kill_with_blocked_pipes_is_bounded_and_never_closes_a_blocked_pipe(tmp_path, bridge_h, monkeypatch,
                                                                                     returncode, after_kill):
-    """#366 B1 test 16 / #367: wait() is bounded by timeout + reap (10 s) + 5 s and never closes a pipe in use.
+    """#366 B1 test 16 / #367: a failed kill and blocked pipes still obey the wait budget.
 
     The kill always reports failure; `after_kill` is the exit code the main process then has (None: still running).
     """
@@ -591,3 +591,38 @@ def test_runtime_port_launch_without_windows_process_group_constant(monkeypatch,
                 assert "start_new_session" not in launched
         finally:
             adapter.cancel(job.job_id)
+
+
+@pytest.mark.parametrize("settles", [True, False], ids=["delayed-exit", "still-present"])
+def test_linux_exit_confirmation_rechecks_within_a_bounded_window(monkeypatch, settles):
+    now = 1.0
+    delays = []
+
+    def sleep(seconds):
+        nonlocal now
+        delays.append(seconds)
+        now += seconds
+
+    check = Mock(side_effect=[False, True] if settles else None, return_value=False)
+    monkeypatch.setattr(process, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(process, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(process, "descendants_stopped", check)
+    runner = BoundedProcess(["fake-peer"], stdin=None, cwd=".", env={})
+    runner._kill_descendants = {77: 12.0}
+    child = SimpleNamespace(pid=42, poll=lambda: -9)
+
+    assert runner._confirmed_exit(child, True) is settles
+    assert check.call_count >= 2
+    assert check.call_args_list == [call(42, {77: 12.0})] * check.call_count
+    assert 0 < sum(delays) <= 0.101
+
+
+@pytest.mark.parametrize(("signalled", "polled", "observed"), [(False, -9, {}), (True, None, {}), (True, -9, None)])
+def test_linux_exit_confirmation_requires_kill_reap_and_snapshot(monkeypatch, signalled, polled, observed):
+    check = Mock(return_value=True)
+    monkeypatch.setattr(process, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(process, "descendants_stopped", check)
+    runner = BoundedProcess(["fake-peer"], stdin=None, cwd=".", env={})
+    runner._kill_descendants = observed
+    assert not runner._confirmed_exit(SimpleNamespace(pid=42, poll=lambda: polled), signalled)
+    check.assert_not_called()

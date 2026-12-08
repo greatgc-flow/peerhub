@@ -149,8 +149,8 @@ def test_the_pools_rule_keeps_the_word_pools_and_the_column_titles():
     assert monitor_quota_view.POOLS_USE_FIRST_HINT in line
     titles = [word for word in line.replace(monitor_quota_view.POOLS_USE_FIRST_HINT, "").split() if word in monitor_format._POOL_COLUMNS]
     assert titles == ["STATE", "LEFT", "PACE(pp)", monitor_legend.POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY"]
-    rows = [text for text in strip(rich(full_payload(), width=width)).splitlines() if "X-7D" in text]
-    assert line.index("LEFT") + len("LEFT") == rows[0].index("42%") + len("42%")
+    row = next(text for text in strip(rich(full_payload(), width=width)).splitlines() if text.startswith(" cc C-7D "))
+    assert line.index("LEFT") + len("LEFT") == row.index("63%") + len("63%")
 
 
 @pytest.mark.parametrize("head", ["RUNNING 4 · ag 1 cc 2 cx 1",

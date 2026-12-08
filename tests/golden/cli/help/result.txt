@@ -1,0 +1,9 @@
+usage: peerhub result [-h] [--full] [--json] ID
+
+positional arguments:
+  ID          Prompt ID, reply ID, STREAM@POSITION or run ID
+
+options:
+  -h, --help  show this help message and exit
+  --full      Include the full verified reply
+  --json      Machine-readable JSON output

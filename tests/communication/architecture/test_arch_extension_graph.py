@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3] / "peerhub" / "extensions"
 # Edges inside one extension family (several modules that are one unit) and edges to neutral, dependency-free helpers.
 ALLOWED: dict[str, set[str]] = {
     # M1 Session Bridge entry
-    "ask": {"accounts", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
+    "ask": {"accounts", "ask_budgets", "bridge", "bridge_claims", "observation", "observation_model", "adapters",
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
             "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
     "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job",
@@ -28,6 +28,7 @@ ALLOWED: dict[str, set[str]] = {
     "bridge_registry": {"delivery_projections", "session_receipts"},
     "ask_budgets": {"session_receipts"},
     "stream_health": {"adapters", "ask_budgets", "bridge_delivery", "bridge_recovery", "delivery_reads", "workspace_changes"},
+    "run_worker": {"process_tree"},  # capture worker ownership before claiming a run
     "bridge_recovery": {"bridge_claims", "bridge_ledger", "bridge_registry", "delivery_reads", "liveness", "session_receipts", "workspace_changes"},
     "recovery_classification": {"adapters", "ask", "bridge_claims", "bridge_errors", "runtime_contract"},
     "profile_stats": {"adapters", "ask_budgets", "quota_probes", "runtime_contract", "schema_guard", "session_receipts"},  # adapters: limit_reason
@@ -72,7 +73,7 @@ ALLOWED: dict[str, set[str]] = {
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},
     # M2
     "batch": {"chain_storage", "process_tree", "runtime_contract"},
-    "run_worker": set(),
+    "followup_queue": set(),
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
     "skills": {"authoritative", "skill_models", "skill_projection", "skill_source", "sqlite_tx"},
@@ -163,7 +164,7 @@ def test_m2_m3_extensions_do_not_depend_on_each_other_across_slices():
           "bridge_schema", "bridge_sessions", "catchup", "observation", "observation_model", "quota_capture", "quota_probes", "win_job",
           "quota_types", "diag", "diag_quota", "diag_readiness", "diag_running", "schema_guard", "adapters", "quota_projection", "bridge_registry", "session_receipts",
           "ask_budgets", "delivery_projection_rebuild", "delivery_projections", "delivery_reads", "monitor_read_model", "usage_normalization", "runtime_contract",
-          "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy",
+          "caller", "liveness", "lead_sessions", "pool_health", "monitor_queries", "dispatch_policy", "run_worker",
           "monitor_activity", "monitor_alerts", "monitor_quota", "monitor_sessions", "monitor_system", "monitor_values",
           "diag_read_model", "quota_read_model", "quota_restarts", "quota_windows", "recovery_classification", "profile_stats", "workspace_changes", "diag_permissions", "diag_instructions", "instruction_evidence", "stream_health", "quota_refusal"}
     helpers = {"binary_resolution", "process_tree", "sqlite_tx", "boundary", "authoritative", "manifest", "runtime_contract"}

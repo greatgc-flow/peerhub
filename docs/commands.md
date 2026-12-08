@@ -49,6 +49,7 @@ Keep the same body, timestamp, and idempotency key when retrying an append.
 | `ask` | Send a prompt to a peer or preview it with `--dry-run`. |
 | `show` | Look up retained job evidence in the selected store. |
 | `show ask` | Read a scoped, verified reply with `show ask PROMPT_ID --full`. |
+| `result` | Read a verified ask result by prompt ID, reply ID or `STREAM@POSITION`. Use `--full` for the reply and `--json` for attempt usage when recorded. |
 | `review` | Inspect framed scoring reviews. |
 | `review summary` | Print one score and finding-count line per UTF-8 review file, in input order. Use `--json` for an array of the summaries. |
 | `outcome` | Record whether an ask was accepted, rejected, or retried. |
@@ -77,6 +78,20 @@ peerhub ask <peer> --query-file NOW.md --query-file task.md --writable --stream 
 - **Interrupted callers.** An ask can reclaim a lease when local process evidence proves the wrapper and any recorded provider process tree have stopped, even if the launching shell is still alive. Uncertain work keeps its existing recovery status. Inspect the workspace and use the receipt's `next` command before dispatching again.
 
 CLI dispatch for default ag, cx and cc accounts also attempts to refresh quota when evidence is missing or older than 15 minutes. It waits at most one second for the refresh.
+
+## Detached runs
+
+These commands require `PEERHUB_RUN_WORKER=1`, a caller identity and a workspace generation beside the selected store.
+
+| Command | Purpose |
+|---|---|
+| `run` | Submit detached work and read the caller's completion inbox. |
+| `run submit` | Save `STREAM` and the immutable ask parameters from `--ask-json OBJECT`. Reuse `--request-key KEY` to retry the same submission. |
+| `run inbox` | List unread completions and holds. Use `--ack` to acknowledge every row shown. |
+| `run await` | Read completions past `--after CURSOR` and wait up to `--timeout SECONDS` if none are ready. |
+| `run ack` | Advance the durable inbox cursor to `CURSOR`. |
+
+Use `--json` for a `run_id` or `cursor` object from submit or ack, or an array of completion rows from inbox or await.
 
 ## Diagnostics and observation
 

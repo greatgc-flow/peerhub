@@ -1,0 +1,1 @@
+- Security: ag's rg, grep and findstr grants now accept only allowlisted search flags and relative workspace paths, so an ask can no longer run a program through `rg --hostname-bin` or read files outside the workspace through absolute or `..` paths (#780).

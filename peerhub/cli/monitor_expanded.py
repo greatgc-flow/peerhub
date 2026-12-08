@@ -24,7 +24,7 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
     view_separator,
 )
-from peerhub.cli.monitor_format import pool_key
+from peerhub.cli.monitor_format import omitted_pool_label, pool_key
 from peerhub.cli.monitor_legend import FRAME_DETAIL_ORDER
 from peerhub.cli.monitor_links import link_profiles
 from peerhub.cli.monitor_quota_view import account_failed, account_rows, display_peer_quotas, quota_refresh_facts
@@ -199,7 +199,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     """Admit whole entries by priority and render the admitted rows in section order."""
     heads: list[list[str]] = []
     entries: list[tuple[int, int, str, list[str]]] = []
-    active, critical, routing, problems, actions, detail = range(6)
+    active, running_floor, critical, quota, routing, problems, actions, detail = range(8)
 
     def add(name: str, head: list[str], rows: list[list[str]], tier: int, *,
             first: int = 0, rest: int | None = None, rest_name: str | None = None) -> None:
@@ -217,7 +217,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     head, pools = frame.section("pools")
     if head:
         first = max(1, frame.priority_pools) if frame.pool_entries else len(pools)
-        add("pools", head, pools, critical, first=first, rest=detail)
+        add("pools", head, pools, critical, first=first, rest=quota)
     add("quota notes", [], [wrap_text(line, target) for line in frame.pool_facts] + [frame.pool_gap], actions)
     system_index = len(heads)
     if frame.system:
@@ -226,7 +226,10 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     head, running = frame.section("running")
     if head:
         hint = [wrap_text(frame.running_hint, target)] if frame.running_hint else []
-        add("running", head, running + hint, critical, first=len(running), rest=detail, rest_name="open hint")
+        # Keep an identifiable running ask visible even when POOLS fills its budget.
+        add("running", head, running, running_floor, first=1, rest=critical)
+        if hint:
+            add("open hint", [], hint, detail)
     add("usable", [], singles(frame.usable), routing)
     add("recent", *frame.section("recent"), routing)
     add("leads", *frame.section("leads"), detail)
@@ -250,20 +253,32 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     if limit < len(base):
         return []
     unlisted = max(0, frame.running_total - len(running))
-    reserve = int(limit > len(base) and (full_height > limit or unlisted > 0))
+    unlisted_pools, _ = frame.hidden_pools(len(frame.pool_entries))
+    reserve = int(limit > len(base) and (full_height > limit or unlisted > 0 or unlisted_pools > 0))
     room = limit - reserve - len(base)
     shown: dict[int, list[str]] = {}
     hidden: Counter[str] = Counter({"running": unlisted}) if unlisted > 0 else Counter()
+    visible_pool_families = 0
     blocked: set[int] = set()
     for _, index, name, row in sorted(entries, key=lambda entry: entry[0]):
         head = heads[index]
         cost = len(row) + (0 if index in shown else len(head))
         if index in blocked or cost > room:
-            hidden[name] += 1
+            if name != "pools":
+                hidden[name] += 1
             blocked.add(index)
         else:
             shown.setdefault(index, head.copy()).extend(row)
             room -= cost
+            if name == "pools":
+                visible_pool_families += 1
+    hidden_pool_rows, hidden_pool_families = frame.hidden_pools(visible_pool_families)
+    if hidden_pool_rows:
+        if hidden_pool_families:
+            noun = omitted_pool_label(hidden_pool_rows, hidden_pool_families)
+            hidden = Counter({noun: hidden_pool_rows, **hidden})
+        else:
+            hidden["pools"] = hidden_pool_rows
     if frame.system and system_index not in shown:
         base[0] = frame.verdict_without_system
     lines = base + [line for index in sorted(shown) for line in shown[index]]

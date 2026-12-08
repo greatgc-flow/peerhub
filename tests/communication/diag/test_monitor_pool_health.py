@@ -219,8 +219,10 @@ def test_bounded_frame_evicts_gap_with_pools(expand: bool) -> None:
     data = frame(reading("ag", "G-7D", .5, 0))
     for height in range(3, 20):
         screen = mv.render_grouped_frame(data, view="plain", width=100, height=height, expand=expand)
-        shown = "\nPOOLS " in screen
+        shown = "\n ag G-7D " in screen
         assert shown == (f"\ngap vs {PACE_GAP_BASELINE}" in screen), (height, screen)
+        if "\nPOOLS " in screen and not shown:
+            assert "+1 pool (1 family) (--expand)" in screen
         if height == 5 + monitor_layout.FRAME_TRAILING_ROWS:  # verdict, title, POOLS heading, row and gap
             assert shown
 

@@ -1,5 +1,73 @@
 # Delivery decisions · 6 December 2026
 
+## Current delivery order — 8 December 2026
+
+This is the active implementation sequence for the [current intake](01-requirements.md#current-residual-intake--8-december-2026). Earlier Phase B/C/D schedules below are historical capacity assumptions, not a current quota allocation. This delivery updates **documentation only** on `docs/residual-pre-tdd-20261208`; runtime changes, issue closure, live qualification and release remain future work under their existing gates.
+
+### Dependency and ownership plan
+
+| Slice | First action / implementation boundary | Prerequisite | Single file owner and integration gate |
+|---|---|---|---|
+| W0 · Evidence and claims | Finish current intake, source/candidate comparison, permission limitation wording and design review | Frozen main and all issue comments | Documentation lead; RT52; ≥90 design score and no hard blocker |
+| W1a · cc immediate fix | Rework existing #786 to keep Python writable-only; resolve unrecorded gh/mode exceptions | Exact-head re-review; no catalog required for the narrow correction | Adapter owner: `cc.py`, its tests/docs; RT01–RT02; fresh safety review and green exact-head CI |
+| W1b · ag enforcement proof | Prove a qualified per-command boundary, path containment/effect limits and existing denial corpus | W0; versioned runtime interface available | Grant owner: `command_grants.py` if added, broker, `ag.py`, grant tests; RT03–RT07. If no enforceable route, keep strict classes unavailable and report that feasibility limit |
+| W1c · Catalog | Implement schema/overrides/parity/denial only over qualified semantics | W1b interface frozen; W1a mode contract preserved | Same policy owner; adapters consume its public interface; RT08–RT10; no competing hard-coded new source |
+| W2a · Run inbox candidate | Refresh #783, fix reported manifest/effect proof failures, freeze scoped run-reader and bridge invocation interface | Current main and independent review findings | Worker owner: `run_worker.py`, `run_cmd.py`, run tests; RT11/RT15. Keep stage 2a distinguishable from a functioning provider launcher |
+| W2b · Production worker | Wire actual provider launch through existing ask/bridge, process identity and reconciliation | W2a interface; existing host pact semantics | Same worker owner; RT12–RT14; Windows supervised-lifetime proof gates operational default |
+| W3 · Follow-up product | Extend main helper with revision/receipt/migration plus joint queue/bridge transaction; wire CLI and direct-ask settlement | W2a contracts; W2b for detached end-to-end delivery | Queue owner: queue SQL, `followup_cmd.py`, integration tests. Only bridge integrator edits shared `ask.py`/claim/settlement seams; RT16–RT23 |
+| W4 · Result reader | Adapt #782 to E1 supported reader, fix known Pyright errors, reuse verified-response proof | W2a run-ID contract; prompt/reply subset may precede W2b | Result owner: `job_views.py`, result tests; RT24–RT25; no guessed schema or duplicated bridge validation |
+| W5 · Monitor | Execute existing design-08 A/B/C/D/E/F sequence; preserve source facts and released compatibility | W0; A/B/C ordering is local to design 08 | Owners exactly as [design 08](08-monitor-tui.md#work-packages-and-gates); RT26–RT28 and its 50 cases. H host capture remains post-release, as already decided. Status after #793: A and B done, C partial (tests 1–5 done), D, E and F open; see [status on main](08-monitor-tui.md#status-on-main-2026-12-08-after-793--w5) |
+| W6 · Windows/research | Keep shipped safeguards; reproduce remaining child-tempfile case; separate capability/fallback facts | Approved target host for native operation; W1 interfaces if changing grants | cx/capability owner: `cx.py`, relevant runtime/scratch/briefs, tests; RT29–RT32; no global ACL/sandbox change |
+| W7 · Qualification/measurement | Four 3P cells, refusal trace, model/effort evaluation, matched local scheduling | Exact grant versions, real admission and applicable live authorization; measurement cohorts available | Evidence operator/scorer, no source ownership overlap; RT33–RT42. Never run benchmark load concurrently with its matched measurement window |
+| W8 · Lane integration | Safe worktree setup, role/grant brief, run/result/inbox and PR observation | W2b/W3/W4; E8/E9 code; activated E10 pact | Lane owner: `lane_cmd.py`, lane tests/playbook; RT43–RT45. No new implicit push/merge authority |
+| W9 · Conditional consumer work | G3 trusted rollout or #506 scope-reduced producer/receiver qualification | Named consumer/operator; ACT gates for activity | Existing package owners; RT46–RT51. Zero automatic implementation allocation until trigger is met |
+
+No reviewer edits an implementation file. A shared-file reservation is released after integration or hand-back, not after a passing unit test. The integrator owns `cli/app.py`, generated help/command inventory, recovery registry, product requirements, architecture/exit-gate registries and shared bridge seams; serialize those edits across W2/W3/W4/W8. Worktrees/branches start from a refreshed, recorded main SHA and never overwrite another active branch. This design branch does not replace #782/#783/#786; it supplies their missing contracts and remaining gates.
+
+```mermaid
+flowchart TD
+    A["W0: reviewed requirements"] --> B["W1: enforced grants"]
+    A --> C["W2: run contract and worker"]
+    A --> D["W5: monitor packages"]
+    C --> E["W3 and W4: queue and result"]
+    E --> F["W8: lane integration"]
+    B --> G["Required grant qualification"]
+    G --> F
+```
+
+The diagram shows the main dependencies; its qualification edge covers only grants actually required by the chosen W8 binding. W7's model/scheduling experiments and W9 do not block W8, offline queue or monitor development. W1b feasibility comes before catalog implementation because an advisory tokenizer is not a security boundary. W2b host qualification gates default detached operation; it does not prevent deterministic storage/CLI development. Design-08 host capture has its own previously accepted post-release timing and is not conflated with E1's pre-activation host gate.
+
+### Decisions, gates and facts still needed
+
+| Item | Resolved plan decision | What remains to be observed before activation/closure |
+|---|---|---|
+| Queue transactions | Production queue state shares bridge writer transaction; run index is a reconciled projection | Actual file-backed race/crash outcomes and migration/compatibility pins |
+| Revision semantics | CAS with preserved FIFO and original request identity; immutable enqueue anchor is separate from verified dispatch frontier | CLI contract/inventory and RT16–RT20 executed |
+| Read-only cc | No pytest/Pyright by default; preserve #784 | If Q1/Q3/Q4 intentionally changes scope, record exact decision and compatibility consequence before implementation |
+| GitHub permissions | Excluded from new default catalog; dedicated probe grants do not transfer | A dated, scoped owner exception and per-adapter conformance if normal asks gain gh |
+| ag strict enforcement | Fixed qualified broker/hook or unavailable capability | Installed native enforcement and bypass/TOCTOU proof; unsupported route stays explicitly blocked |
+| E1 default detached operation | Existing row-101 foreground fallback stays until supervised proof | Native Windows lead teardown/restart receipt and operator registration |
+| Host pact | Existing E10 code is reused | Two owners accept shared path/caps/pause semantics; observed concurrent reservation results |
+| #686 | Only four 3P cells remain; G complete | Measured headroom/readmission; the recorded 10 Dec 09:23 KST reset is not a guarantee; scoped live authorization |
+| #676 | Close only the current operation/mode matrix with accepted exceptions | Dispositions for #784/#787–#789/#755 and #759 child-process case as well as #686 |
+| Model/scheduling findings | Existing preregistered method, no ranking from saturated/unknown cells | Comparable raw evidence, uncertainty/measurement limits, no private benchmark material in public Git |
+| Activity | Single-stream receiver-required scope and all five review findings | Named receiver and independent exact-head qualification; no receiver existence inferred from an old PR body |
+| Real G3 rollout | Existing signing code and observational semantics retained | Named consumer and operator-owned trust root, with verified rollout receipt |
+
+These are implementation/evidence gates, not requests to stop the authorized analysis task. Preparation, contract detail and offline checks proceed now. No operational live call, user-host mutation, merge or publication is performed by this documentation delivery.
+
+### Definition of ready and definition of done
+
+**Ready for an implementation slice:** its I/RUN/ACT requirement IDs and RT cases are named, a single writer owns every file, dependencies have a versioned interface, the allowed operations/environment are known and the red-first fixture can run without real provider quota. A genuine live/native question has a minimal separate reproducer and an explicit blocked status.
+
+**Done for an implementation slice:** red or already-pinned baseline is recorded, source and relevant regression cases pass, generated artifacts/requirements/docs are coherent, `tools.ci_local pre-pr` reports every gate, current hosted Windows/Python checks are green, and required safety/data-loss review has no open blocking finding. A live/native/consumer item is done only with its own exact evidence. A failed or unavailable gate is not converted to “passed” by reducing the score denominator.
+
+**Design delivery completion:** all 68 issue atoms, nine cross-package requirements and five ACT findings are traced; old closed work is reconciled; reviewers score ≥90 with no open hard blocker; docs checks and the scoped source baseline are recorded; branch and remote commit are verified. Preserve one concise NOW handoff. No auto-closing keywords are used for unresolved issues in the design PR.
+
+### Historical delivery record starts below
+
+The older phase decisions, provider seat choices, time/cost estimates and quota schedules retain their original context. They are not current capacity observations and do not authorize new calls or merges.
+
 The owner funded 18 packages for 17.25–31 engineering lane-days. The [execution plan](05-execution-plan.md) is the operating document for lane briefs, ownership, batch gates, review, verification, quota and handoff. Deferred work has one trigger per entry in the [parked register](appendix-conditional.md).
 
 ## Critical path

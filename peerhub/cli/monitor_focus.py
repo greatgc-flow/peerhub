@@ -7,14 +7,14 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from peerhub._console import ANSI_ESCAPE, visible_len
+from peerhub._console import ANSI_ESCAPE, TraceView, visible_len
 from peerhub.cli.monitor_links import GUIDE_TEXT, guide_text_url
 
 _RUN_ID = re.compile(r"\b\d{12}\b")
 _GROUP = re.compile(r"[A-Z]{4,}\b")
 _HEADER_ROWS = 3
 GUIDE_DOC = Path(__file__).resolve().parents[2] / "docs" / "monitor.md"
-FOOTER = "Esc closes | Tab/Shift-Tab, arrows and Page Up/Down move | Ctrl-C exits"
+FOOTER = "Esc closes | Tab/Shift-Tab, arrows and Page Up/Down move | q or Ctrl-C exits"
 
 
 @dataclass(frozen=True)
@@ -112,7 +112,7 @@ class FocusState:
 
     def handle(self, key: str) -> bool:
         """Apply one key; True when the screen must be repainted."""
-        if key == "ctrl-c":
+        if key in ("q", "ctrl-c"):
             raise KeyboardInterrupt
         if key.startswith("click:"):
             _, row, column = key.split(":")
@@ -131,6 +131,18 @@ class FocusState:
             return False
         actions[key]()
         return True
+
+    def trace_view(self) -> TraceView:
+        """Describe focus in the rendered frame. This view has no scroll offset."""
+        body_height = max(0, self.rows - _HEADER_ROWS)
+        if not self.targets:
+            return TraceView(None, None, 0, body_height)
+        target = self.targets[self.index]
+        occurrence = sum(earlier.key == target.key for earlier in self.targets[:self.index])
+        kind = "heading" if target.kind in {"attn", "db", "group", "pools-help"} else (
+            "action" if target.kind in {"guide", "result", "tokens"} else "row"
+        )
+        return TraceView(f"{target.key}:{occurrence}", kind, 0, body_height)
 
     def paint(self) -> str:
         """The cached frame with the focused row reversed, or the open detail."""

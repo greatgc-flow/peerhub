@@ -1,0 +1,1 @@
+- Guide both ag ask modes to use ripgrep for globbed file listing and search, with a dedicated grant for `rg --files` and its glob options (#759).

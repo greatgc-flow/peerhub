@@ -23,8 +23,8 @@ ARGV = {
         "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--append-system-prompt",
         "This is a headless run: nothing wakes you after your turn ends. Run every command in the foreground, "
         "never use run_in_background or wait for a background-task notification, and finish the work in this turn. "
-        "The working directory is already the workspace: start no command with `cd`, because the allow rules "
-        "deny a compound command.",
+        "The working directory is already the workspace. Use one plain command per call, "
+        "without `cd`, chaining, pipes or redirection.",
     ],
     "cx": [
         "fake.exe", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false",
@@ -86,6 +86,8 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
     assert payload.pop("provider_telemetry")["schema_version"] == 1
     sources = {"cc": "cc.result.session_id", "cx": "cx.thread.started", "ag": "ag.conversation_id"}
     assert payload == {"response": "OK", **reply_evidence(terminal=True, answer_loss=False), **({"usage": usage} if usage else {}),
+                       "worker_exit": {"exit_code": 0, "stdout_truncated": False,
+                                       "output_truncated": False, "display_truncated": False},
                        "vendor_session": {"id": "s1", "source": sources[kind]}}
     assert len(tape.launches) == 1
     argv, stdin = tape.launches[0]

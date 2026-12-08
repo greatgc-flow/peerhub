@@ -109,9 +109,11 @@ and `PowerShell(gh --version)` to the clone's allow list.
 Applying the settings recipe to real settings requires owner approval.
 
 The `guide`, `explain` and `profile` rules, `git blame|rev-parse|merge-base|rev-list|ls-tree` and `gh pr diff|checks` are offline or read-only reads; add the same entries as `PowerShell(...)` for PowerShell.
-In reviewer prompts tell the cc reviewer "one plain command per call; no cd, &&, pipes": a compound command does not match an allow rule and is denied.
+Use one plain command per call in reviewer prompts. Run it from the workspace and omit directory changes,
+chaining, pipes and redirection. Claude Code evaluates the parts of a compound Bash command separately.
 
-Inspect `denied_actions` for the rejected command (redacted to 120 characters). An exact rule such as `Bash(peerhub --version)` also rejects a command that adds `cd`, redirects output or uses a pipe. Prefer a narrow prefix such as `Bash(peerhub:*)`. In #303 the observed difference may have been command shape.
+Inspect `denied_actions` for the rejected command (redacted to 120 characters). Match the intended command in
+your settings, such as `Bash(peerhub --version)`. Check the exact form the peer attempted before changing a rule.
 
 For writable implementation asks, `cc_allow_rules=absent` means the worker's
 local rules file was missing at launch preflight. `unchecked` covers existing

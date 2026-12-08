@@ -591,6 +591,9 @@ class CliRuntimeTarget:
         if parser.oversized_count:
             self._note("event_counts", oversized_event_count=parser.oversized_count)
         display_truncated = res.display_truncated or display.truncated
+        worker_exit = dict(exit_code=res.returncode, stdout_truncated=res.stdout_truncated or parser.truncated
+                           or parser.oversized_count > 0, output_truncated=res.output_truncated or parser.truncated
+                           or parser.oversized_count > 0, display_truncated=display_truncated)
         self._note("exited", pid=res.pid, returncode=res.returncode, timed_out=res.timed_out,
                    silence_timed_out=res.silence_timed_out,
                    output_exceeded=res.output_exceeded, output_truncated=res.output_truncated,
@@ -623,7 +626,8 @@ class CliRuntimeTarget:
                                      termination_confirmed=False)
         if res.parser_failed or parser.parser_failed:
             raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate{background}",
-                                     termination_confirmed=res.termination_confirmed)
+                                     termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
+                                     reason="worker_output_invalid")
         if not stream and stdin_payload is not None and res.stdin_state != "complete":
             raise RuntimeTargetError(
                 f"{self.runtime_kind} stdin write incomplete ({res.stdin_state}, "
@@ -635,8 +639,15 @@ class CliRuntimeTarget:
         refusal: dict[str, Any] | None = self._spec.refusal_before_work(res, self._model)
         if refusal is None and stream:
             refusal = ag.quota_refusal_before_work(res, san)
-        stdout_text, stream_validation = (raw_text, None) if refusal is not None else (
-            ag.stream_stdout(res, san, len(stdin_payload or b""), writable=self._writable) if stream else (raw_text, None))
+        stdout_text, stream_validation = raw_text, None
+        if refusal is None and stream:
+            try:
+                stdout_text, stream_validation = ag.stream_stdout(res, san, len(stdin_payload or b""), writable=self._writable)
+            except RuntimeTargetError as e:
+                e.worker_exit = worker_exit
+                if res.stdout_truncated:
+                    e.reason = "worker_output_truncated"
+                raise
         if refusal is None and (not parser.has_tool_calls and not parser.has_success
                 and not parser.refusal_evidence_incomplete and parser.oversized_count == 0):
             refusal = parser.refusal_event
@@ -650,6 +661,7 @@ class CliRuntimeTarget:
                 "message": refusal.get("message", ""),
                 "reset_time": refusal.get("reset_time"),
                 "termination_confirmed": res.termination_confirmed,
+                "worker_exit": worker_exit,
             }
             self._note("refusal_detected", pid=res.pid, returncode=res.returncode,
                        reason=refusal["reason"], reset_time=refusal.get("reset_time"),
@@ -665,7 +677,8 @@ class CliRuntimeTarget:
                 if term_err and term_err not in excerpt:
                     excerpt = common.provider_text(f"{term_err} | {excerpt}" if excerpt else term_err, san, common.EXCERPT_CHARS)
             raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}{f' ({cause})' if cause else ''}: " + excerpt + background,
-                                     termination_confirmed=res.termination_confirmed)
+                                     termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
+                                     reason="worker_exit_error")
         use_incremental_reply = res.stdout_truncated or parser.truncated or parser.oversized_count > 0
         answer_parser = parser
         if not stream and not use_incremental_reply:
@@ -681,19 +694,24 @@ class CliRuntimeTarget:
                 cause = self._spec.stop_cause(parser.terminal_error_summary)
                 if cause:  # a transport break or a content stop is a precise cause, not unparseable output
                     raise RuntimeTargetError(common.provider_text(f"{self.runtime_kind} stopped: {cause} (provider text: {term_err}){background}",
-                                                                  san, common.EXCERPT_CHARS)) from e
+                                                                  san, common.EXCERPT_CHARS),
+                                             termination_confirmed=res.termination_confirmed, worker_exit=worker_exit) from e
                 if term_err and term_err not in err_msg:
                     err_msg = f"{err_msg} ({term_err})"
-            raise RuntimeTargetError(san.clean(f"unparseable {self.runtime_kind} output: {err_msg}{background}", common.EXCERPT_CHARS)) from e
+            raise RuntimeTargetError(common.provider_text(f"unparseable {self.runtime_kind} output: {err_msg}{background}", san),
+                                     termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
+                                     reason="worker_output_truncated" if worker_exit["stdout_truncated"] else "worker_output_invalid") from e
         cleaned_response = self._san.clean(text)
         try:
             cleaned_response.encode("utf-8")
         except UnicodeEncodeError as exc:
-            raise RuntimeTargetError("reply contains invalid Unicode") from exc
+            raise RuntimeTargetError("reply contains invalid Unicode", termination_confirmed=res.termination_confirmed,
+                                     worker_exit=worker_exit, reason="worker_output_invalid") from exc
         # Stream mode validates its authoritative result in stream_stdout and
         # does not feed the argv/JSONL parser.
         payload: dict[str, Any] = {
             "response": cleaned_response,
+            "worker_exit": worker_exit,
             **reply_evidence(terminal=True, answer_loss=not stream and answer_parser.answer_loss),
         }
         if scratch_evidence:

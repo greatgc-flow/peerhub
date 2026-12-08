@@ -26,6 +26,11 @@ Continuous watch, automatic collection in scripted watch and ask dispatch share 
 `quota-refresh.lock` in the store's scratch directory. After three seconds of contention they continue with committed
 evidence. Automatic collection rechecks quota under the lock before probing.
 
+Press `q` or Ctrl-C to leave the continuous terminal watch. To diagnose missing keys, set
+`PEERHUB_MONITOR_KEY_TRACE=1`, run the watch and reproduce the input before exiting. After console cleanup, stderr
+receives up to 256 JSON events covering input mode, key decoding, focus, resize and repaint counts. Row references
+use consecutive identifiers scoped to that watch. Typed characters and monitor row text stay out of the trace.
+
 ## Commands and output
 
 - `monitor --help` describes the groups and lists the default peers for watch refresh. The default groups are overview, activity, peers, execution, sessions, usage, context, capacity, coverage and system. Repeat `--group GROUP`, including runtime or store, or use `--group all`.
@@ -79,7 +84,8 @@ A quota probe that still times out under high CPU load is labeled `delayed by lo
 Both monitor views hide retired readings, and the header age excludes them. `diag --plan` groups a reset window under `stale` with a scoped refresh command and omits it from
 other pools' gates. Plan JSON retains the previous window's measured LEFT and reset time.
 
-Both views include reported short windows. Compact applies `POOLS_CAP`, and a bounded frame can show fewer rows.
+Both views include reported short windows. Compact and the default terminal view apply `POOLS_CAP`, and a bounded frame can show fewer rows.
+The default terminal view allocates room to those pool rows before RECENT and includes omitted pools in the `--expand` footer.
 
 | Column | Meaning |
 |---|---|
@@ -120,9 +126,9 @@ PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = earl
 | `?` | `○` | unknown: no number. <a id="state-unknown"></a> |
 
 **Order.** POOLS sorts families by ascending 7D PACE of the parent, then shows unknown PACE and finally `out` pools.
+All human layouts use this order. ATTN reports exhausted pools even when the POOLS cap hides them.
 Ties sort by peer and pool name. The most negative PACE shows the most under-used weekly pool. The heading shows
-`use first` when there is room. Compact POOLS shows up to `POOLS_CAP` rows, giving priority to parents and tighter child windows, and gives the remaining
-count as `+N pools`. The gap line compares reported weekly windows.
+`use first` when there is room. Compact POOLS takes a prefix of whole families within its eight-row cap. A first family larger than that cap is admitted in full, subject to the physical frame limits. When room runs out, each family is shown or omitted as a unit. The omission notice reports both pool rows and families. The gap line compares reported weekly windows.
 
 **Child pools and the F-7D / C-7D rule.** A 5-hour pool (`C-5H`, `3P-5H`, `G-5H`) is shown under its 7-day pool of the
 same family and account in both layouts. After a confirmed reset, a short window keeps a `reset · refresh pending`
@@ -476,6 +482,7 @@ visible text when links are unavailable, and commands remain copyable text.
 |---|---|
 | `PEERHUB_MONITOR_VIEW` | `auto`, `rich` or `plain`: the default of `--view` (an explicit `--view` wins). `plain` is the fix for a terminal that draws the glyphs two cells wide. |
 | `PEERHUB_MONITOR_MOUSE` | `1` turns on mouse clicks in the watch (see Focus and input). Off by default. |
+| `PEERHUB_MONITOR_KEY_TRACE` | `1` enables diagnostics for callers that attach a key trace to the input reader. The interactive watch does not attach this trace yet. |
 | `PEERHUB_NO_LINKS` | `1` (any value except empty, `0`, `false`, `no`, `off`) disables OSC 8 and uses the plain Guide trailer when it fits. `NO_COLOR` also disables OSC 8 links. |
 | `PEERHUB_GUIDE_URL` | Tests and mirrors can point the Guide to an HTTPS URL. The plain trailer also accepts HTTP. An override with controls or spaces is ignored. |
 | `NO_COLOR` | no colour; the rich layout and its glyphs stay. |

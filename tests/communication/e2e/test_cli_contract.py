@@ -1,8 +1,10 @@
 """M1 public CLI cutover gate items 1, 3, 5: canonical command inventory (derived from the REAL parser), no inert options, help/exit/JSON contract."""
 import json
 import re
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -21,7 +23,8 @@ def test_inventory_file_equals_the_real_parser():
     assert committed == json.loads(inv.render(inv.derive()))
     assert [c["command"] for c in committed["commands"]] == [
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "explain", "guide", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
-        "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "review summary", "session list", "session show", "show ask", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
+        "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
+        "run ack", "run await", "run inbox", "run submit", "session list", "session show", "show ask", "stream create", "stream list", "stream show", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
 def test_inventory_detects_divergence_positive_control(monkeypatch):
@@ -505,6 +508,23 @@ def _show_group_json(e):
     assert code == 5 and json.loads(out)["status"] == "UNAVAILABLE"
 
 
+def _result_effect(e, field):
+    from tests.communication.e2e.test_wait_job_views import PROMPT, RESPONSE, _seed_show
+
+    with pytest.MonkeyPatch.context() as patch:
+        db, _ = _seed_show(patch)
+        if field == "record_id":
+            assert e.j(db, "result", RESPONSE)["prompt_id"] == PROMPT
+            assert e.j(db, "result", "s@3", code=1)["reason"] == "unknown_id"
+        elif field == "--full":
+            assert "response" not in e.j(db, "result", PROMPT)
+            assert e.j(db, "result", PROMPT, "--full")["response"] == "complete answer"
+        else:
+            code, out, err = e.run(db, "result", PROMPT)
+            assert code == 0 and "verified s@2" in out and not err
+            assert e.j(db, "result", PROMPT)["locator"] == "s@2"
+
+
 def _review_effect(e, field):
     from tests.communication.package.test_lead_output_contract import _review
 
@@ -561,11 +581,96 @@ def _override_effect(e, field):
 EFFECT.update({f"show ask {flag}": lambda e, flag=flag: _show_effect(e, flag)
                for flag in ("record_id", "--full", "--json")})
 EFFECT["show --json"] = _show_group_json
+EFFECT.update({f"result {field}": lambda e, field=field: _result_effect(e, field)
+               for field in ("record_id", "--full", "--json")})
 EFFECT["review summary paths"] = lambda e: _review_effect(e, "paths")
 EFFECT["review --json"] = lambda e: _review_effect(e, "group")
 EFFECT["review summary --json"] = lambda e: _review_effect(e, "summary")
 EFFECT.update({f"monitor orphan-override {flag}": lambda e, flag=flag: _override_effect(e, flag)
                for flag in ("--delivery", "--invocation", "--apply", "--expect-fence", "--reason", "--json")})
+
+
+def _run_workspace(e, patch):
+    from peerhub.extensions import caller, run_worker
+
+    db = e.fresh(populate=False)
+    (db.parent / "workspace.generation").write_text("generation", encoding="utf-8")
+    patch.setenv(run_worker.ENABLE_ENV, "1")
+    patch.setattr(caller, "detect_caller", lambda: {"session": "caller"})
+    return db
+
+
+def _run_submit_effect(e):
+    with pytest.MonkeyPatch.context() as patch:
+        db = _run_workspace(e, patch)
+        argv = ["run", "submit", "lane", "--request-key", "key", "--ask-json", '{"writable":true}']
+        code, out, err = e.run(db, *argv)
+        assert code == 0 and out.strip() and not err
+        assert e.run(db, *argv) == (0, out, "")
+        for json_argv in ([*argv, "--json"], ["run", "--json", *argv[1:]]):
+            code, payload, err = e.run(db, *json_argv)
+            assert code == 0 and not err and json.loads(payload) == {"run_id": out.strip()}
+        code, other, err = e.run(db, *_swap(argv, "--request-key", "other"))
+        assert code == 0 and other.strip() and other != out and not err
+        code, _, err = e.run(db, *_swap(argv, "--ask-json", '{"writable":false}'))
+        assert code == 2 and "run_submit_rejected" in err
+        with closing(sqlite3.connect(db.parent / "runs.db")) as conn:
+            saved = conn.execute("SELECT stream, ask_json FROM runs WHERE run_id = ?", (out.strip(),)).fetchone()
+        assert saved == ("lane", '{"writable":true}')
+
+
+def _run_inbox_effect(e):
+    from peerhub.extensions import run_worker
+
+    with pytest.MonkeyPatch.context() as patch:
+        db = _run_workspace(e, patch)
+        scope = run_worker.RunScope("caller", "generation")
+        with closing(sqlite3.connect(db.parent / "runs.db")) as conn:
+            store = run_worker.RunStore(conn)
+            for invocation in (1, 2):
+                run_id = store.submit(scope, str(invocation), "lane", "{}")
+                claim = store.claim(scope, run_id)
+                assert claim is not None and store.reserve_invocation(claim, invocation)
+                assert store.complete(claim, invocation, f"bridge:{invocation}")
+            first, second = store.inbox(scope)
+
+        code, out, err = e.run(db, "run", "inbox")
+        assert code == 0 and not err
+        assert [line.split("\t")[1] for line in out.splitlines()] == [first.run_id, second.run_id]
+        code, payload, err = e.run(db, "run", "inbox", "--json")
+        assert code == 0 and not err
+        first_row, second_row = json.loads(payload)
+        assert (first_row["run_id"], second_row["run_id"]) == (first.run_id, second.run_id)
+        code, out, err = e.run(db, "run", "await", "--after", str(first.cursor))
+        assert code == 0 and not err and out.split("\t")[1] == second.run_id
+        code, payload, err = e.run(db, "run", "await", "--after", str(first.cursor), "--json")
+        assert code == 0 and not err and json.loads(payload) == [second_row]
+        assert e.run(db, "run", "ack", str(first.cursor)) == (0, f"{first.cursor}\n", "")
+        code, payload, err = e.run(db, "run", "ack", str(first.cursor), "--json")
+        assert code == 0 and not err and json.loads(payload) == {"cursor": first.cursor}
+        code, unread, err = e.run(db, "run", "inbox")
+        assert code == 0 and not err and unread == out
+        assert e.run(db, "run", "inbox", "--ack") == (0, unread, "")
+        assert e.run(db, "run", "inbox") == (0, "", "")
+
+
+def _run_timeout_effect(e):
+    from peerhub.extensions import run_worker
+
+    timeouts = []
+    with pytest.MonkeyPatch.context() as patch:
+        db = _run_workspace(e, patch)
+        patch.setattr(run_worker.RunInbox, "await_page", lambda self, scope, *, after=None, timeout=0: timeouts.append(timeout) or [])
+        assert e.run(db, "run", "await") == (0, "", "")
+        assert e.run(db, "run", "await", "--timeout", "0.25") == (0, "", "")
+    assert timeouts == [0, 0.25]
+
+
+EFFECT.update({f"run submit {flag}": _run_submit_effect for flag in ("stream", "--request-key", "--ask-json", "--json")})
+EFFECT["run --json"] = _run_submit_effect
+EFFECT.update(dict.fromkeys(("run await --after", "run ack cursor", "run inbox --ack",
+                             "run await --json", "run ack --json", "run inbox --json"), _run_inbox_effect))
+EFFECT["run await --timeout"] = _run_timeout_effect
 
 
 def test_every_published_option_has_an_effect_proof():
@@ -603,11 +708,15 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
     code, out, err = run(capsys, "unused.db", *argv, "--help")
     assert code == 0 and out.startswith(("usage: peerhub", "usage: peerhub-m1")) and "Traceback" not in err
     for o in leaf["options"]:
-        label = "PROMPT_ID" if argv == ["show", "ask"] and o["dest"] == "record_id" else o["flags"][0]
+        label = o["flags"][0]
+        if o["dest"] == "record_id":
+            label = {("show", "ask"): "PROMPT_ID", ("result",): "ID"}.get(tuple(argv), label)
         assert label in out, (leaf["command"], o)
     if argv[0] == "diag":
         assert "example" in out.lower()  # public diag leaves carry copyable examples
     values = {"group": "usage", "new_position": "1", "expected_revision": "1", "max_parallel": "1", "outcome": "accepted", "tier": "standard", "invocation": "1"}
+    if argv == ["run", "ack"]:
+        values["cursor"] = "1"
     req = [x for o in leaf["options"] if o["required"] for value in [values.get(o["dest"], "x")]
            for x in ((value,) if o["positional"] else (o["flags"][0], value))]
     if argv == ["show", "ask"]:

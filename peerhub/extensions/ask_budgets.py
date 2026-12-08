@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, cast
 
+from peerhub._model_config import ASK_USAGE_PHASES
 from peerhub.core.models import iso_timestamp
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES
 from peerhub.extensions.session_receipts import cumulative_meter_regressed, json_object, valid_observed_at
@@ -72,9 +73,14 @@ def install_ask_metrics(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+def _meter_fields(value: object) -> Mapping[str, Any]:
+    return cast(Mapping[str, Any], value) if isinstance(value, Mapping) else {}
+
+
 def _token_counts(telemetry: Mapping[str, Any]) -> dict[str, int | None]:
-    usage = telemetry.get("usage", {})
-    normalized: dict[str, int] = usage.get("normalized", {}) if usage.get("coverage", {}).get("state") == "MEASURED" else {}
+    usage = _meter_fields(telemetry.get("usage"))
+    coverage = _meter_fields(usage.get("coverage"))
+    normalized: Mapping[str, Any] = _meter_fields(usage.get("normalized")) if coverage.get("state") == "MEASURED" else {}
     cc = telemetry.get("provider_kind") == "cc"
     counts = {
         "input_tokens": normalized.get("uncached_input_tokens" if cc else "provider_input_tokens"),
@@ -110,12 +116,12 @@ def ask_tokens(
     telemetry: Mapping[str, Any], previous: Mapping[str, Any] | None = None,
 ) -> dict[str, int | None]:
     """Convert measured delivery evidence into counters attributable to one ask."""
-    scope = telemetry.get("usage", {}).get("scope")
+    scope = _meter_fields(telemetry.get("usage")).get("scope")
     counts = _token_counts(telemetry)
     if scope == "delivery":
         return _ask_counts(telemetry, counts)
     if (scope != "session_cumulative" or previous is None
-            or previous.get("usage", {}).get("scope") != scope
+            or _meter_fields(previous.get("usage")).get("scope") != scope
             or any(previous.get(key) != telemetry.get(key) for key in ("provider_kind", "handle", "generation"))):
         return dict.fromkeys(counts)
     baseline = _token_counts(previous)
@@ -158,12 +164,31 @@ def ask_delivery_tokens(
     conn: sqlite3.Connection, delivery_id: str | None, telemetry: Mapping[str, Any],
 ) -> dict[str, int | None]:
     previous = None
-    if delivery_id is not None and telemetry.get("usage", {}).get("scope") == "session_cumulative":
+    if delivery_id is not None and _meter_fields(telemetry.get("usage")).get("scope") == "session_cumulative":
         prior = _previous_session_delivery(conn, delivery_id)
         if prior is None and _session_mode(conn, delivery_id) == "fresh":
             return _ask_counts(telemetry, _token_counts(telemetry))  # #502: a fresh session starts at zero
         previous = _delivery_telemetry(conn, prior)
     return ask_tokens(telemetry, previous)
+
+
+def read_phase_usage(conn: sqlite3.Connection, delivery_id: str) -> dict[str, Any] | None:
+    """Read one attempt's meter under the durable delivery identity used for deduplication."""
+    row = conn.execute(
+        "SELECT d.attempt,r.metadata_json FROM bridge_deliveries d JOIN records r ON r.record_id=d.record_id "
+        "WHERE d.delivery_id=?", (delivery_id,),
+    ).fetchone()
+    phase = json_object(row[1]).get("usage_phase") if row else None
+    if phase not in ASK_USAGE_PHASES:
+        return None
+    counts = ask_delivery_tokens(conn, delivery_id, _delivery_telemetry(conn, delivery_id))
+    total, cached = counts["input_tokens"], counts["cache_read_tokens"]
+    meter = {"input_tokens": total, "cached_input_tokens": cached,
+             "uncached_input_tokens": total - cached if total is not None and cached is not None and total >= cached else None,
+             "output_tokens": counts["output_tokens"]}
+    if counts["cache_write_tokens"] is not None:
+        meter["cache_creation_input_tokens"] = counts["cache_write_tokens"]
+    return {"phase": phase, "delivery_id": delivery_id, "attempt": row[0], "meter": meter}
 
 
 _COHORT_DELIVERY = """

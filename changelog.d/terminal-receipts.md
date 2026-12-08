@@ -1,0 +1,2 @@
+- Include worker exit codes and truncation flags in bounded ask receipts. Malformed worker output produces an inspection action without replaying the ask.
+- Use `ask --json --usage-phase readiness` or `--usage-phase work` to read token counts by delivery attempt. Missing counters stay unknown.

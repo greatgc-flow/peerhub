@@ -1,5 +1,7 @@
 # Phase C execution plan · 6 December 2026
 
+**Historical schedule.** Phase C/D work is completed as recorded below. The [8 December plan](04-plan.md#current-delivery-order--8-december-2026) owns current remaining work. Provider quotas, seat assignments and timing/cost observations in this document are dated evidence; refresh actual admission before any new dispatch.
+
 Build the 18 funded packages and the B09i follow-up in six rolling batches. Plan U is the active schedule. Q figures are retained for comparison. **Reserve cc for blockers and independent safety reviews.** Start with cx, resume each package on its own stream, and admit native Gemini work only as its short window permits. The two buffered forecasts below are **78.5 working hours with a qualified ag writer and 83 under Plan U**, conditional on measured quota admission. A depleted window can extend either date.
 
 ## Operating agreement
