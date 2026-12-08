@@ -246,14 +246,14 @@ def _diagnostic_profiles(catalog: list[dict[str, Any]] | None = None) -> tuple[d
 
 def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
                      include_top: bool = False) -> str:
-    from peerhub.cli.diag_plan_view import plan_candidates
+    from peerhub.cli.diag_plan_view import no_pick_reason, plan_pick_scan
 
-    candidates = plan_candidates(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
     if not candidates:
-        return "PICK profile=- pool=- reason=no profile has eligible measured pools"
+        return f"PICK profile=- pool=- reason={no_pick_reason(skipped)}"
     best = candidates[0]
     rate = best["usable_pct"]
-    evidence = f" usable={rate:g}%" if rate else ""
+    evidence = (f" usable={rate:g}%" if rate else "") + (" evidence=aged" if best["aged"] else "")
     return (f"PICK profile={clean_text(best['profile'])} pool={clean_text(best['pool'])} "
             f"reason=eligible left={format_left_percent(best['left_pct'] / 100)}{evidence}")
 

@@ -91,7 +91,9 @@ def test_422_lookup_fails(dispatch, status):
     run, effects = dispatch(post_status=422, lookup_status=status)
     with pytest.raises(release_flow.FlowError, match=rf"\(HTTP {status}\)$"):
         run()
-    assert effects == ["create", "lookup"]
+    # A transient 5xx lookup is retried with bounded backoff (#803); 4xx is not.
+    lookups = 4 if status >= 500 else 1
+    assert effects == ["create"] + ["lookup"] * lookups
 
 
 @pytest.mark.parametrize("identity", [

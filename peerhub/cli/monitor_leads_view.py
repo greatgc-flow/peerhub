@@ -310,13 +310,29 @@ class SessionBlock:
     partial: bool = False
     leads: tuple[int, int] | None = None  # (busy, total) registered live leads; None for an older payload
     note: str = ""
+    # The live viewport's retained paging (design 08 D3): the store's retained total and LOST count once a page was
+    # read, and whether the read's session sample stopped before the store's end while no page was read yet.
+    retained_total: int | None = None
+    retained_lost: int | None = None
+    retained_more: bool = False
+
+    def _lost_tail(self) -> str:
+        lost = max(self.lost, self.retained_lost or 0)
+        return f" ({lost} LOST)" if lost else ""
 
     def retained_fold(self) -> str:
         """`+108 retained (3 LOST)`; empty without a retained row."""
-        return f"+{self.retained_heading()}" if self.retained else ""
+        count = max(len(self.retained), self.retained_total or 0)
+        return f"+{count} retained{self._lost_tail()}" if self.retained else ""
 
     def retained_heading(self) -> str:
-        return f"{len(self.retained)} retained" + (f" ({self.lost} LOST)" if self.lost else "")
+        """`108 retained`, or `retained 100/108 loaded` while the store holds more rows than the view loaded."""
+        loaded = len(self.retained)
+        if self.retained_total is not None and loaded < self.retained_total:
+            return f"retained {loaded}/{self.retained_total} loaded{self._lost_tail()}"
+        if self.retained_total is None and self.retained_more:
+            return f"retained {loaded}/? loaded{self._lost_tail()}"
+        return f"{max(loaded, self.retained_total or 0)} retained{self._lost_tail()}"
 
     def unregistered_fold(self) -> str:
         """`+8 unregistered leads`, or `+? unregistered leads (lookup partial)`; empty without either."""
@@ -400,6 +416,12 @@ def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, k
                                                              or bool(cast(dict[str, Any], coverage).get("not_read")))))
     if not actors and coverage is None:
         block.note = " context evidence unavailable"
+    page = data.get("retained_page")  # set by the live loop only; static output never pages
+    if isinstance(page, dict):
+        total, lost = cast(dict[str, Any], page).get("total"), cast(dict[str, Any], page).get("lost")
+        block.retained_total = total if type(total) is int else None
+        block.retained_lost = lost if type(lost) is int else None
+        block.retained_more = block.retained_total is None and data.get("truncated") is True
     return block
 
 

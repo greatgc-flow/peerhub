@@ -1277,6 +1277,8 @@ def _command_denial_events(command: str) -> list[dict]:
     ("  git diff HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
     ("python -m pytest --version", False, "outside the read-only grant"),
+    ("rg -n 'def truncated_display' 07_TOOLS", False, "user deny rule or unknown"),  # #807
+    ("rg 'a ../x' .", False, "outside the read-only grant"),
     ("rg --pre=helper pattern", True, "outside the writable grant"),
 ])
 def test_ag_stream_classifies_denied_command(command, writable, reason):

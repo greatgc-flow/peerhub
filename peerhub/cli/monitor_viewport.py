@@ -31,7 +31,7 @@ LEGEND_HELP = ("Pool legend",
                "States: active (a process works now), idle (live, quiet up to 300 s), retained (stored, no live process)",
                "leads busy/total: leads with a running ask over all leads of the workspace")
 HELP_LINES = (*KEY_HELP, "", *LEGEND_HELP)
-_LOADED = re.compile(r"(\d+)/(\d+)\s+loaded")
+_LOADED = re.compile(r"(\d+)/(\d+|\?)\s+loaded")  # `?`: the store total is known after the first page
 _FOCUSABLE = {"heading", "row", "fold", "action"}
 
 
@@ -48,7 +48,7 @@ class ViewState:
         self.pane: list[str] | None = None
         self.pane_top = 0
         self._saved: tuple[str, int] = ("", 0)
-        self._asked: set[tuple[str, int]] = set()
+        self._asked: set[tuple[str, str]] = set()
         self.focus_id = next((row.id for row in self.rows if row.kind in _FOCUSABLE), "")
 
     # -- geometry ---------------------------------------------------------------------------------------------
@@ -139,9 +139,11 @@ class ViewState:
             return
         head = next((other for other in block if other.kind == "heading"), None)
         found = _LOADED.search(head.text) if head else None
-        if found and int(found[1]) < int(found[2]) and (row.group, int(found[1])) not in self._asked:
-            self._asked.add((row.group, int(found[1])))
+        more = found is not None and (found[2] == "?" or int(found[1]) < int(found[2]))
+        if found and more and (row.group, found[0]) not in self._asked:  # once per loaded count and total
+            self._asked.add((row.group, found[0]))
             self.load_more(row.group)
+            self._maybe_load()  # a page that only told the total (`100/?` to `100/130`) reads the next one
 
     def _activate(self) -> None:
         row = self.rows[self._index()] if self.rows else None
