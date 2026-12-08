@@ -25,11 +25,14 @@ SNAPSHOT_COLUMNS = "120"
 def account(store: Store, peer, *, age=30, state="MEASURED", **fields):
     """One normalized account observation, `age` seconds old (what refresh would have stored)."""
     store.n += 1
+    scope = fields.pop("account_scope", None)
     payload = {"logged_in": True, "plan": None, "plan_status": "n/a", "login_token_expires_at": None, "login_expiry_status": "n/a",
                "auth_method": None, "endpoint_access": None, "evidence_ref": f"probe:{peer}:test"}
     payload.update(fields)
     if state in ("ERROR", "UNAVAILABLE"):
         payload = {"condition": "account_probe_failed", "reason": fields.get("reason", "timeout"), "evidence_ref": payload["evidence_ref"]}
+    if scope is not None:
+        payload["account_scope"] = scope
     stamp = iso(store.now - age)
     store.obs.persist(Observation(observation_id=f"a{store.n}", subject_ref=peer, kind="account", resource_pool_ref=None, source=f"{peer}_probe",
                                   state=EvidenceState(state), payload=payload, observed_at=stamp, captured_at=stamp))
@@ -232,6 +235,26 @@ def test_a_failed_probe_keeps_the_last_good_reading_as_aged_with_an_error_note(s
     assert item["probe_error"] == "timeout" and 3590 < item["age_seconds"] < 3700  # the age is the good reading's
     expanded = snapshot(store, capsys, "--expand")
     assert "plan pro" in expanded and "probe error: timeout" in expanded and "login ?" not in expanded
+
+
+def test_another_accounts_failed_probe_does_not_show_in_accounts(store, capsys, monkeypatch, tmp_path):
+    """#822: the ACCOUNTS row reads this account's scope; another config dir's newer failed probe is not its probe error."""
+    from peerhub.extensions.diag_quota import probe_quota_scope
+
+    monkeypatch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
+    scopes = {}
+    for root in ("own", "foreign"):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / root))
+        scopes[root] = probe_quota_scope("cc")
+    store.measured("cc", "C-7D", age=20, source="claude_cli_usage", evidence_ref="probe:cc:usage")
+    account(store, "cc", age=60, plan="pro", plan_status="reported", account_scope=scopes["own"])
+    account(store, "cc", age=10, state="ERROR", reason="timeout", account_scope=scopes["foreign"])
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    item = accounts_json(store, capsys)[0]
+    assert (item["state"], item["plan"], item["probe_error"]) == ("MEASURED", "pro", None)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "foreign"))
+    item = accounts_json(store, capsys)[0]
+    assert (item["state"], item["plan"], item["probe_error"]) == ("ERROR", None, "timeout")
 
 
 def test_failed_probe_account_row_is_independent_of_terminal_width(monkeypatch, capsys):

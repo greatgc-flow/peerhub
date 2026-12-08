@@ -551,7 +551,9 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
         if account.warning:
             warnings.append(f"{peer}: account_probe: {account.warning}")
         stamp = epoch_to_iso(account.observed_at)
-        pending_obs.append((peer, None, account.source_tag, account.state, dict(account.payload), stamp, stamp, "account"))
+        # The account scope lets a reader skip another account's row (#822).
+        payload = {**account.payload, "account_scope": (account_scopes or {}).get(ALIASES.get(peer, peer))}
+        pending_obs.append((peer, None, account.source_tag, account.state, payload, stamp, stamp, "account"))
 
     today = utc_now_iso()[:10]
     checks: dict[str, str] = {}

@@ -441,7 +441,7 @@ def test_g3_deferral_requires_bound_capture(monkeypatch, capsys, source_age, exp
     report = DiagnosticReport("OK", NOW.timestamp(), {},
                               {"observations": Section("observations", "OK", {"items": [observation]})})
     monkeypatch.setattr(diag_quota, "read_quota_snapshot", lambda *a, **kw: report)
-    monkeypatch.setattr(diag_quota, "runtime_quota_scope", lambda peer: SCOPE)
+    monkeypatch.setattr(diag_quota, "probe_quota_scope", lambda peer: SCOPE)
     monkeypatch.setattr(live_gate, "datetime", FrozenClock)
     monkeypatch.setattr(live_gate, "select_store", lambda *a, **kw: SimpleNamespace(path=__file__))
     report_file = Mock()
@@ -607,3 +607,30 @@ def test_signed_g3_capture_reads_this_accounts_rows(tmp_path, monkeypatch):
     rows = live_gate._g3_quota_rows(db, datetime.fromtimestamp(now, UTC))
     week = [row for row in rows if row["resource_pool_ref"] == "quota:cc:C-7D"]
     assert [(row["state"], row["remaining_fraction"]) for row in week] == [("MEASURED", 0.0)]
+
+
+def test_another_accounts_zero_does_not_block_this_accounts_plan(tmp_path, monkeypatch):
+    """#826: diag --plan, the monitor and dispatch_policy read this account's row; the other account's zero does not gate it."""
+    from peerhub.extensions import diag_read_model
+
+    db, now = _two_scope_store(tmp_path, monkeypatch, own_age=60, own_text=FOREIGN_WEEK, foreign_text=ZERO_WEEK)
+
+    def week():
+        report = diag_quota.read_quota_snapshot(db, read_at=now)
+        plan = [row for _, row, _ in diag_read_model.plan_pools(report) if row["resource_pool_ref"] == "quota:cc:C-7D"]
+        rows = [row for row in diag_read_model.dashboard_quota_rows(report) if row.ref == "quota:cc:C-7D"]
+        return [(row["left_pct"], row["action"] == "blocked") for row in plan], [row.left_fraction for row in rows]
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    assert week() == ([(60, False)], [0.6])
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "foreign"))
+    assert week() == ([(0, True)], [0.0])
+
+
+def test_live_gate_deferral_uses_the_probe_scope(tmp_path, monkeypatch):
+    """#826: the live-gate deferral compares with the scope the probe records (PEERHUB_CLAUDE_CONFIG_DIR), like diag and G3."""
+    db, _ = _two_scope_store(tmp_path, monkeypatch, own_age=60, foreign_text=FOREIGN_WEEK)
+    monkeypatch.setattr(live_gate, "select_store", lambda *a, **kw: SimpleNamespace(path=str(db)))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "unrelated"))
+    monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    assert live_gate._selected_peer_deferred("cc") is True

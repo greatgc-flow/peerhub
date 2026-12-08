@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from peerhub.extensions.diag_quota import probe_quota_scope
 from peerhub.extensions.observation import ObservationStore
 from peerhub.extensions.observation_model import EvidenceState
 from peerhub.extensions.quota_capture import AccountCollection, refresh_quota
@@ -453,6 +454,22 @@ def test_refresh_persists_only_normalized_account_fields(tmp_path):
     assert EMAIL not in json.dumps(result) and ORG_NAME not in json.dumps(result)
 
 
+def test_refresh_records_the_probe_account_scope_on_account_rows(tmp_path, monkeypatch):
+    """#822: an account row carries the probe's account scope, so a reader can skip another account's row."""
+    db = refresh_env(tmp_path)
+    monkeypatch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
+    scopes = []
+    for root in ("own", "foreign"):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / root))
+        reading = AccountObserved("probe:cc:auth-status", EvidenceState.MEASURED, "claude_auth_status", NOW,
+                                  parse_claude_auth_status(json.dumps(CC_AUTH)))
+        refresh_quota(db, ["cc"], pollers={}, account_pollers={"cc": lambda reading=reading, **kw: reading},
+                      version_checker=lambda k: None)
+        scopes.append(probe_quota_scope("cc"))
+    assert scopes[0] and scopes[0] != scopes[1]
+    assert [json.loads(row[3]).get("account_scope") for row in account_rows(db)] == scopes
+
+
 def test_refresh_account_failure_is_stored_as_unknown_and_never_blocks_quota(tmp_path):
     db = refresh_env(tmp_path)
 
@@ -463,7 +480,7 @@ def test_refresh_account_failure_is_stored_as_unknown_and_never_blocks_quota(tmp
     rows = account_rows(db)
     assert len(rows) == 1 and rows[0][1] == "ERROR"
     assert json.loads(rows[0][3]) == {"condition": "account_probe_failed", "reason": "probe_exception", "evidence_ref": "probe:cc:auth-status",
-                                      "error_type": "RuntimeError"}
+                                      "error_type": "RuntimeError", "account_scope": probe_quota_scope("cc")}
     assert EMAIL not in json.dumps(result)
 
 

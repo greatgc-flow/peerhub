@@ -11,8 +11,7 @@ from typing import Any, cast
 from peerhub.extensions.monitor_queries import (
     ACCOUNT_ROW_CAP,
     capacity_rows,
-    last_measured_account_rows,
-    latest_account_quota_row,
+    latest_scoped_row,
     no_observation_tables,
     quota_age_rows,
     quota_evidence_rows,
@@ -220,18 +219,29 @@ def _read_accounts(conn: sqlite3.Connection, latest_rows: list[sqlite3.Row], now
             raise sqlite3.DataError(f"invalid {row['kind']} observation at capture_seq={row['capture_seq']}") from exc
         return observation, evaluate_observation(observation, capture_seq, round(now * 1_000_000), FreshnessPolicy())
 
-    latest = [parsed(row) for row in latest_rows]
-    failed = sorted({obs.subject_ref for obs, view in latest if view.stored_state.value != "MEASURED"})
+    from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope
+
+    latest: list[tuple[Any, Any]] = []
+    scopes: dict[str, str | None] = {}
+    for obs, view in map(parsed, latest_rows):
+        scope = scopes[obs.subject_ref] = probe_quota_scope(obs.subject_ref)
+        if foreign_scope(obs.payload, scope):  # another account's newest row: show this account's own, if any (#822)
+            own = latest_scoped_row(conn, obs.subject_ref, "account", scope)
+            if own is None:
+                continue
+            obs, view = parsed(own)
+        latest.append((obs, view))
     good: dict[str, tuple[Any, Any]] = {}
-    if failed:
-        for row in last_measured_account_rows(conn, failed):
-            observation, view = parsed(row)
-            good[observation.subject_ref] = (observation, view)
+    for obs, view in latest:
+        scope = scopes[obs.subject_ref]
+        if view.stored_state.value != "MEASURED" and (
+                row := latest_scoped_row(conn, obs.subject_ref, "account", scope, measured=True)) is not None:
+            good[obs.subject_ref] = parsed(row)
     items: list[dict[str, Any]] = []
     for obs, view in latest:
         item = _account_item(obs, view, good.get(obs.subject_ref))
         # Query the actual latest quota row, independently of the display's quota row cap.
-        row = latest_account_quota_row(conn, obs.subject_ref)
+        row = latest_scoped_row(conn, obs.subject_ref, "quota", scopes[obs.subject_ref])
         plan = changed_account_plan(obs, parsed(row)[0] if row is not None else None)
         if plan:
             item.update(plan=plan, plan_source="quota", plan_changed=True, state="STALE")
