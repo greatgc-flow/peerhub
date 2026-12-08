@@ -473,7 +473,11 @@ class BridgeDelivery(BridgeSessions):
         except RuntimeTargetError as e:
             term_conf = getattr(e, "termination_confirmed", None)
             last_termination_confirmed = term_conf
-            detail = {"error": str(e)}
+            detail: dict[str, Any] = {"error": str(e)}
+            if e.worker_exit is not None:
+                detail["worker_exit"] = e.worker_exit
+            if e.reason is not None:
+                detail["reason"] = e.reason
             if term_conf is not None:
                 detail["termination_confirmed"] = term_conf
             if not started:
@@ -505,6 +509,8 @@ class BridgeDelivery(BridgeSessions):
                 detail["resets_at"] = reset_time
             if term_conf is not None:
                 detail["termination_confirmed"] = term_conf
+            if "worker_exit" in refusal_payload:
+                detail["worker_exit"] = refusal_payload["worker_exit"]
             if runtime.runtime_kind in API_PEER_KINDS and "provider_telemetry" in refusal_payload:
                 detail["usage"] = validate_provider_usage(refusal_payload["provider_telemetry"], runtime.runtime_kind)
             self._note(token, did, "refusal_detected", STARTED, **detail)

@@ -79,7 +79,8 @@ A quota probe that still times out under high CPU load is labeled `delayed by lo
 Both monitor views hide retired readings, and the header age excludes them. `diag --plan` groups a reset window under `stale` with a scoped refresh command and omits it from
 other pools' gates. Plan JSON retains the previous window's measured LEFT and reset time.
 
-Both views include reported short windows. Compact applies `POOLS_CAP`, and a bounded frame can show fewer rows.
+Both views include reported short windows. Compact and the default terminal view apply `POOLS_CAP`, and a bounded frame can show fewer rows.
+The default terminal view allocates room to those pool rows before RECENT and includes omitted pools in the `--expand` footer.
 
 | Column | Meaning |
 |---|---|

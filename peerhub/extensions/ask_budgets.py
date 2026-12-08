@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, cast
 
+from peerhub._model_config import ASK_USAGE_PHASES
 from peerhub.core.models import iso_timestamp
 from peerhub.core.peer_kinds import CLI_PEER_ALIASES
 from peerhub.extensions.session_receipts import cumulative_meter_regressed, json_object, valid_observed_at
@@ -164,6 +165,25 @@ def ask_delivery_tokens(
             return _ask_counts(telemetry, _token_counts(telemetry))  # #502: a fresh session starts at zero
         previous = _delivery_telemetry(conn, prior)
     return ask_tokens(telemetry, previous)
+
+
+def read_phase_usage(conn: sqlite3.Connection, delivery_id: str) -> dict[str, Any] | None:
+    """Read one attempt's meter under the durable delivery identity used for deduplication."""
+    row = conn.execute(
+        "SELECT d.attempt,r.metadata_json FROM bridge_deliveries d JOIN records r ON r.record_id=d.record_id "
+        "WHERE d.delivery_id=?", (delivery_id,),
+    ).fetchone()
+    phase = json_object(row[1]).get("usage_phase") if row else None
+    if phase not in ASK_USAGE_PHASES:
+        return None
+    counts = ask_delivery_tokens(conn, delivery_id, _delivery_telemetry(conn, delivery_id))
+    total, cached = counts["input_tokens"], counts["cache_read_tokens"]
+    meter = {"input_tokens": total, "cached_input_tokens": cached,
+             "uncached_input_tokens": total - cached if total is not None and cached is not None and total >= cached else None,
+             "output_tokens": counts["output_tokens"]}
+    if counts["cache_write_tokens"] is not None:
+        meter["cache_creation_input_tokens"] = counts["cache_write_tokens"]
+    return {"phase": phase, "delivery_id": delivery_id, "attempt": row[0], "meter": meter}
 
 
 _COHORT_DELIVERY = """
