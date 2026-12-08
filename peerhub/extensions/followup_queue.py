@@ -12,13 +12,14 @@ is never replayed: recover turns it into a hold for E1 reconciliation.
 from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 import sqlite3
 from uuid import uuid4
 
 from peerhub.core.schema_version import SchemaVersionError, future_schema_message
 
 # The queue lives in its own database; this version is independent of the Core schema.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BATCH_ENTRY_LIMIT = 32
 BATCH_UTF8_LIMIT = 65_536
 _BATCH_SEPARATOR = "\n\n"
@@ -26,7 +27,7 @@ _BATCH_SEPARATOR = "\n\n"
 # E1 seam: the worker wake. Called after every committed enqueue and release.
 WorkerWake = Callable[[str], None]
 
-_COLUMNS = "queue_id, stream, state, seq, allow_heavy, hold_reason, prompt"
+_COLUMNS = "queue_id, stream, state, seq, allow_heavy, hold_reason, prompt, revision, prompt_ref, receipt_ref"
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,9 @@ class Entry:
     allow_heavy: bool
     hold_reason: str | None
     prompt: str | None = None
+    revision: int = 0
+    prompt_ref: str | None = None
+    receipt_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,11 +70,12 @@ class ClaimResult:
 
 def _entry(row: tuple[object, ...], with_prompt: bool) -> Entry:
     return Entry(str(row[0]), str(row[1]), str(row[2]), int(str(row[3])), bool(row[4]),
-                 None if row[5] is None else str(row[5]), str(row[6]) if with_prompt else None)
+                 None if row[5] is None else str(row[5]), str(row[6]) if with_prompt else None,
+                 int(str(row[7])), None if row[8] is None else str(row[8]), None if row[9] is None else str(row[9]))
 
 
 @contextmanager
-def _claim_transaction(conn: sqlite3.Connection) -> Generator[None]:
+def _write_transaction(conn: sqlite3.Connection) -> Generator[None]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
@@ -88,33 +93,49 @@ class FollowupStore:
     def __init__(self, conn: sqlite3.Connection, wake: WorkerWake | None = None) -> None:
         self._conn = conn
         self._wake = wake
-        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        if version > SCHEMA_VERSION:
-            raise SchemaVersionError(future_schema_message(version, SCHEMA_VERSION))
-        with conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS followups (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                    caller TEXT NOT NULL,
-                    generation TEXT NOT NULL,
-                    request_key TEXT NOT NULL,
-                    queue_id TEXT NOT NULL UNIQUE,
-                    stream TEXT NOT NULL,
-                    stream_generation TEXT NOT NULL,
-                    predecessor TEXT NOT NULL,
-                    prompt TEXT NOT NULL,
-                    allow_heavy INTEGER NOT NULL,
-                    state TEXT NOT NULL DEFAULT 'pending',
-                    batch_id TEXT,
-                    invocation_id INTEGER,
-                    hold_reason TEXT,
-                    prompt_ref TEXT,
-                    receipt_ref TEXT,
-                    UNIQUE (caller, generation, request_key)
-                )
-            """)
-            # Migration steps: version 0 -> 1 is the table above; later steps gate on `version` here.
+        with _write_transaction(conn):
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise SchemaVersionError(future_schema_message(version, SCHEMA_VERSION))
+            if version == 0:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS followups (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        caller TEXT NOT NULL,
+                        generation TEXT NOT NULL,
+                        request_key TEXT NOT NULL,
+                        queue_id TEXT NOT NULL UNIQUE,
+                        stream TEXT NOT NULL,
+                        stream_generation TEXT NOT NULL,
+                        predecessor TEXT NOT NULL,
+                        prompt TEXT NOT NULL,
+                        allow_heavy INTEGER NOT NULL,
+                        state TEXT NOT NULL DEFAULT 'pending',
+                        batch_id TEXT,
+                        invocation_id INTEGER,
+                        hold_reason TEXT,
+                        prompt_ref TEXT,
+                        receipt_ref TEXT,
+                        UNIQUE (caller, generation, request_key)
+                    )
+                """)
             if version < SCHEMA_VERSION:
+                conn.execute("ALTER TABLE followups ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+                conn.execute("""
+                    CREATE TABLE followup_revisions (
+                        queue_id TEXT NOT NULL REFERENCES followups(queue_id),
+                        caller TEXT NOT NULL,
+                        generation TEXT NOT NULL,
+                        revision INTEGER NOT NULL,
+                        request_key TEXT NOT NULL,
+                        prompt_digest BLOB NOT NULL,
+                        allow_heavy INTEGER NOT NULL,
+                        prior_prompt TEXT NOT NULL,
+                        prior_allow_heavy INTEGER NOT NULL,
+                        PRIMARY KEY (queue_id, revision),
+                        UNIQUE (caller, generation, request_key)
+                    )
+                """)
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def stage(
@@ -132,8 +153,10 @@ class FollowupStore:
                     ON CONFLICT (caller, generation, request_key) DO NOTHING
                 """, (scope.caller, scope.generation, request_key, uuid4().hex, *binding))
             row = self._conn.execute("""
-                SELECT queue_id, stream, stream_generation, predecessor, prompt, allow_heavy FROM followups
-                WHERE caller = ? AND generation = ? AND request_key = ?
+                SELECT f.queue_id, f.stream, f.stream_generation, f.predecessor,
+                    COALESCE(r.prior_prompt, f.prompt), COALESCE(r.prior_allow_heavy, f.allow_heavy)
+                FROM followups f LEFT JOIN followup_revisions r ON r.queue_id = f.queue_id AND r.revision = 1
+                WHERE f.caller = ? AND f.generation = ? AND f.request_key = ?
             """, (scope.caller, scope.generation, request_key)).fetchone()
         if row is None:
             raise ValueError(f"follow-up prompt exceeds {BATCH_UTF8_LIMIT} UTF-8 bytes")
@@ -141,6 +164,45 @@ class FollowupStore:
             raise ValueError("request key already binds a different follow-up")
         self._notify(stream)
         return str(row[0])
+
+    def revise(
+        self, scope: FollowupScope, queue_id: str, request_key: str, expected_revision: int,
+        prompt: str, *, allow_heavy: bool,
+    ) -> int | None:
+        """Revise a pending entry once per request key and keep its original FIFO position."""
+        prompt_bytes = prompt.encode("utf-8")
+        if len(prompt_bytes) > BATCH_UTF8_LIMIT:
+            raise ValueError(f"follow-up prompt exceeds {BATCH_UTF8_LIMIT} UTF-8 bytes")
+        revision = expected_revision + 1
+        digest = sha256(prompt_bytes).digest()
+        consent = int(allow_heavy)
+        with _write_transaction(self._conn):
+            row = self._conn.execute("""
+                SELECT stream, state, revision, prompt, allow_heavy FROM followups
+                WHERE caller = ? AND generation = ? AND queue_id = ?
+            """, (scope.caller, scope.generation, queue_id)).fetchone()
+            if row is None:
+                return None
+            applied = self._conn.execute("""
+                SELECT queue_id, revision, prompt_digest, allow_heavy FROM followup_revisions
+                WHERE caller = ? AND generation = ? AND request_key = ?
+            """, (scope.caller, scope.generation, request_key)).fetchone()
+            if applied is not None:
+                if tuple(applied) != (queue_id, revision, digest, consent):
+                    raise ValueError("request key already binds a different revision")
+                return revision
+            stream, state, current, prior_prompt, prior_consent = row
+            if state != "pending" or current != expected_revision:
+                return None
+            self._conn.execute("""
+                UPDATE followups SET prompt = ?, allow_heavy = ?, revision = ? WHERE queue_id = ?
+            """, (prompt, consent, revision, queue_id))
+            self._conn.execute("""
+                INSERT INTO followup_revisions (queue_id, caller, generation, revision, request_key, prompt_digest,
+                    allow_heavy, prior_prompt, prior_allow_heavy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (queue_id, scope.caller, scope.generation, revision, request_key, digest, consent, prior_prompt, prior_consent))
+        self._notify(stream)
+        return revision
 
     def entries(self, scope: FollowupScope, stream: str, *, with_prompt: bool = False) -> list[Entry]:
         """List unsettled entries in FIFO order. Prompt text is opt-in for the owner."""
@@ -151,8 +213,15 @@ class FollowupStore:
         """, (scope.caller, scope.generation, stream)).fetchall()
         return [_entry(row, with_prompt) for row in rows]
 
-    def cancel(self, scope: FollowupScope, queue_id: str) -> bool:
-        """Win only while unclaimed. Claim and cancel race on the same state transition.
+    def inspect(self, scope: FollowupScope, queue_id: str, *, with_prompt: bool = False) -> Entry | None:
+        """Read one scoped entry, including an already delivered or cancelled entry."""
+        row = self._conn.execute(f"""
+            SELECT {_COLUMNS} FROM followups WHERE caller = ? AND generation = ? AND queue_id = ?
+        """, (scope.caller, scope.generation, queue_id)).fetchone()
+        return _entry(row, with_prompt) if row is not None else None
+
+    def cancel(self, scope: FollowupScope, queue_id: str, *, expected_revision: int = 0) -> bool:
+        """Cancel an unclaimed entry at the expected revision. Legacy calls target revision zero.
 
         An entry with a reserved invocation may already have been delivered: refuse it.
         """
@@ -160,8 +229,8 @@ class FollowupStore:
             return self._conn.execute("""
                 UPDATE followups SET state = 'cancelled'
                 WHERE caller = ? AND generation = ? AND queue_id = ? AND state IN ('pending', 'held')
-                  AND invocation_id IS NULL
-            """, (scope.caller, scope.generation, queue_id)).rowcount == 1
+                  AND invocation_id IS NULL AND revision = ?
+            """, (scope.caller, scope.generation, queue_id, expected_revision)).rowcount == 1
 
     def hold_stream(self, scope: FollowupScope, stream: str, reason: str) -> int:
         """Retain pending entries after taint or uncertainty. Never converts them to a turn."""
@@ -188,7 +257,7 @@ class FollowupStore:
         acquire_stream runs inside the queue transaction and returns False when a
         direct ask holds the stream; the rollback leaves every entry pending.
         """
-        with _claim_transaction(self._conn):
+        with _write_transaction(self._conn):
             blocker = self._conn.execute("""
                 SELECT state, hold_reason FROM followups
                 WHERE caller = ? AND generation = ? AND stream = ? AND state IN ('held', 'claimed')
