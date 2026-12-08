@@ -143,7 +143,7 @@ def compact_running(data: dict[str, Any], width: int, unicode: bool, keep: str |
 
     running = ask_split(data)[0]
     head, total = running_head(data, running, unicode, keep)
-    shown = running_order(running) if adaptive else running[:RUNNING_CAP]
+    shown = running_order(running) if adaptive else running_order(running)[:RUNNING_CAP]  # overdue first (D1)
     flags = [_flag(row) for row in shown]
     flagged = any(flags)
     first = 1 if flagged else 0

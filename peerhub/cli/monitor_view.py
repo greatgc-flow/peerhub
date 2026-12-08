@@ -9,9 +9,7 @@ from peerhub.cli.monitor_compact import (
     COMPACT_MAX_LINES,
     FrameFacts,
     build_frame,
-    fit_compact,
     frame_bytes,
-    frame_line_ladder,
 )
 from peerhub.cli.monitor_document import Row, build_document, document_lines, frame_columns
 from peerhub.cli.monitor_expanded import detail_sections, fit_with_details
@@ -45,18 +43,17 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     if expand and not adaptive and height is None:  # static --expand prints every row of the document (design 08 D3)
         return document_lines(build_document(payload, facts, layout="expand", width=width, rich=rich, paint=paint,
                                              unicode=unicode, keep=keep, section_details=section_details))
-    details = detail_sections(payload, facts) if expand or adaptive else None
+    if compact:  # the compact pipe prints the compact document (design 08 D1)
+        return document_lines(build_document(payload, facts, layout="compact", width=width, height=height, rich=rich,
+                                             paint=paint, unicode=unicode, keep=keep))
+    details = detail_sections(payload, facts)
     if adaptive and pool_priority is None:
         pool_priority = _pool_priority(facts)
     frame = build_frame(payload, facts, rich=rich, paint=paint, unicode=unicode, width=target,
                         height=height, keep=keep, expand=expand, pool_width=pool_width,
-                        quota_refresh_peers=details.quota_refresh_peers if details else (), pool_priority=pool_priority)
-    if details:
-        return fit_with_details(frame, payload, facts, details, rich=rich, paint=paint, unicode=unicode,
-                                target=target, height=height, keep=keep, expand=section_details, adaptive=adaptive)
-    # The compact pipe keeps the ladder: the document's compact layout differs from it (see the D2 report).
-    ladder = frame_line_ladder(frame, target, unicode, keep, pool_width=pool_width)
-    return fit_compact(ladder, frame.verdict, width=target, height=height, unicode=unicode)
+                        quota_refresh_peers=details.quota_refresh_peers, pool_priority=pool_priority)
+    return fit_with_details(frame, payload, facts, details, rich=rich, paint=paint, unicode=unicode,
+                            target=target, height=height, keep=keep, expand=section_details, adaptive=adaptive)
 
 
 def _pool_priority(facts: FrameFacts) -> dict[tuple[str, str], int]:

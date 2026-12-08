@@ -130,12 +130,14 @@ class ViewState:
         self._focus(next((row_id for row_id in ordered if row_id in heads), self.focus_id))
 
     def _maybe_load(self) -> None:
-        """One scoped page read when focus reaches the last loaded row of a block with more rows in the store."""
+        """One scoped page read when focus reaches the last loaded row of a block with more rows in the store, or its
+        heading or fold line when none is loaded yet (a live sample without a retained row)."""
         row = self.rows[self._index()] if self.rows else None
-        if row is None or self.load_more is None or row.kind != "row":
+        if row is None or self.load_more is None or row.kind not in {"row", "heading", "fold"}:
             return
         block = [other for other in self.rows if other.group == row.group]
-        if [other for other in block if other.kind == "row"][-1].id != row.id:
+        loaded = [other for other in block if other.kind == "row"]
+        if (loaded[-1] if loaded else row).id != row.id:
             return
         head = next((other for other in block if other.kind == "heading"), None)
         found = _LOADED.search(head.text) if head else None
@@ -187,6 +189,7 @@ class ViewState:
     def _set_fold(self, group: str, value: bool) -> None:
         self.folds[group] = value
         self._rebuild(prefer=(f"fold:{group}", f"head:{group}"))
+        self._maybe_load()  # an opened block with no loaded row pages from its heading
 
     def _rebuild(self, prefer: tuple[str, ...] = ()) -> None:
         if self.build is None:

@@ -106,7 +106,8 @@ def test_the_fit_order_preserves_running_ahead_of_recent(view):
     assert seen[0]["RUNNING"] == 4
     for before, after in zip(seen, seen[1:]):
         assert all(after.get(key, 0) <= count for key, count in before.items())
-    assert all(counts.get("RUNNING", 0) == 4 for counts in seen if "RECENT" in counts)
+    # design 08 D1: RECENT gives back its rows (down to its heading) before RUNNING gives back any
+    assert all(counts.get("RUNNING", 0) == 4 for counts in seen if counts.get("RECENT"))
     assert any("RUNNING" in counts and "RECENT" not in counts for counts in seen)
 
 
@@ -391,17 +392,17 @@ def test_running_rows_start_with_their_state_glyph_and_word():
     screen = rich(payload)
     lines = strip(screen).splitlines()
     start = next(i for i, line in enumerate(lines) if rule_head(line) == "RUNNING 4")
-    rows = lines[start + 1:start + 5]
+    rows = [*lines[start + 2:start + 5], lines[start + 1]]  # design 08 D1: the overdue ask is listed first
     assert [row.split()[0] for row in rows] == [U["run"], U["gone"], "?", "!"]
     assert rows[1].split()[1] == "gone" and rows[3].split()[1] == "overdue"
     assert rows[0].split()[1:3] == ["000000000001", "16m"]  # the elapsed time follows directly
-    painted = screen.splitlines()[start + 1:start + 5]
+    painted = [*screen.splitlines()[start + 2:start + 5], screen.splitlines()[start + 1]]
     assert painted[0].startswith(f" \x1b[{monitor_layout.RICH_SGR['ok']}m{U['run']}\x1b[0m")
     assert painted[1].startswith(f" \x1b[{monitor_layout.RICH_SGR['bad']}m{U['gone']} gone\x1b[0m")
     assert painted[2].startswith(f" \x1b[{monitor_layout.RICH_SGR['warn']}m?\x1b[0m")
     assert painted[3].startswith(f" \x1b[{monitor_layout.RICH_SGR['warn']}m! overdue\x1b[0m")
     ascii_rows = strip(rich(payload, unicode=False)).splitlines()[start + 1:start + 5]
-    assert [row.split()[0] for row in ascii_rows] == [">", "x", "?", "!"]
+    assert [row.split()[0] for row in ascii_rows] == ["!", ">", "x", "?"]
 
 
 @pytest.mark.parametrize("over,cell,colour", [
