@@ -1,0 +1,1 @@
+- `peerhub result RUN_ID` now reads the real run store: completed runs resolve through their verified bridge receipt, and pending, claimed or held runs show a hold with the run locator and exit 3 (#805).
