@@ -34,9 +34,11 @@ _COMMAND_ARGS = rf"( +{_ARG_PART}+)* *"
 # argument. Bare commas stay out because PowerShell splits a,b into two arguments.
 _QUOTED_ARG_EXCLUDED = _QUOTED_EXCLUDED + r"\\"
 _QUOTED_BODY = rf"(\\*[^{_QUOTED_ARG_EXCLUDED}])*(\\\\)*" + '"'
-_RG_BARE_EXCLUDED = _BARE_EXCLUDED + r"\\,"
+_SEARCH_BARE_EXCLUDED = _BARE_EXCLUDED + r"\\,"
+# POSIX shells expand bare rg globs before rg can distinguish patterns from paths.
+_RG_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\["
 # Git for Windows grep expands bare wildcards itself (.* can yield ..), so grep keeps them inside quotes.
-_GREP_BARE_EXCLUDED = _RG_BARE_EXCLUDED + r"*?\[\]{}"
+_GREP_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\[\]{}"
 
 
 def _operand_start(bare_excluded: str, lead: str = "") -> str:
@@ -63,16 +65,18 @@ def _search_args(flags: str, value_flag: str, bare_excluded: str, lead: str, pat
 
 
 _GLOB = r'(!?[a-zA-Z0-9_*?\[\]{}./-]+|"!?[a-zA-Z0-9_*?\[\]{},./-]+")'
+_RG_QUOTED_GLOB = r"!?[a-zA-Z0-9_*?\[\]{},./-]+"
+_RG_GLOB = rf"(!?[a-zA-Z0-9_\]{{}}./-]+|\"{_RG_QUOTED_GLOB}\"|'{_RG_QUOTED_GLOB}')"
 _RG_PLAIN = "-[nNiSswxFlcvHIop]*"
 _RG_FLAGS = (f"{_RG_PLAIN}[nNiSswxFlcvHIop]|({_RG_PLAIN}[ABCm] *|--max-depth(=| +))[0-9]+|{_RG_PLAIN}[tT] *[a-z0-9]+"
-             f"|({_RG_PLAIN}g *|--glob(=| +)){_GLOB}|--(hidden|json|heading|no-heading|trim|pretty|no-ignore-vcs|color=never)")
+             f"|({_RG_PLAIN}g *|--glob(=| +)){_RG_GLOB}|--(hidden|json|heading|no-heading|trim|pretty|no-ignore-vcs|color=never)")
 _RG_ARGS = _search_args(_RG_FLAGS, f"{_RG_PLAIN}e *", _RG_BARE_EXCLUDED, "-", _relative_path("", r"\\/"), "|--files")
 _GREP_PLAIN = "-[niwxFElLcvHhoqsrI]*"
 _GREP_FLAGS = f"{_GREP_PLAIN}[niwxFElLcvHhoqsrI]|{_GREP_PLAIN}[ABCm] *[0-9]+|--include={_GLOB}"
 # Git for Windows grep may treat backslashes as escapes, so grep paths use forward slashes only.
 _GREP_ARGS = _search_args(_GREP_FLAGS, f"{_GREP_PLAIN}e *", _GREP_BARE_EXCLUDED, "-", _relative_path("", "/"))
 # findstr expands * and ? itself within the named directory; /D:, /F: and /G: read other places and stay denied.
-_FINDSTR_ARGS = _search_args("/[BbEeLlRrSsIiXxVvNnMmOoPp]+", "/[Cc]:", _RG_BARE_EXCLUDED, "/-",
+_FINDSTR_ARGS = _search_args("/[BbEeLlRrSsIiXxVvNnMmOoPp]+", "/[Cc]:", _SEARCH_BARE_EXCLUDED, "/-",
                              _relative_path("*?", r"\\/"))
 # Some Git display commands accept flags that write files or invoke external helpers.
 _GIT_REV = "[a-zA-Z0-9_][a-zA-Z0-9_.~@-]*"

@@ -77,8 +77,8 @@ def test_web_refused_before_launch(monkeypatch, capsys, peer, options, hint):
 def test_ag_writable_command_grant():
     ag = AgSpec()
     commands = (
-        "rg -g *.py term", "rg --files", "rg --files -g tests/*update*",
-        "rg --files --glob tests/file[0-9]?.py", "rg --files -g x --hidden", 'rg --files --glob="!tests/{old,new}_*.py"',
+        'rg -g "*.py" term', "rg --files", 'rg --files -g "tests/*update*"',
+        'rg --files --glob "tests/file[0-9]?.py"', "rg --files -g x --hidden", 'rg --files --glob="!tests/{old,new}_*.py"',
         "rg -n name peerhub", "rg -ez name file", "rg --pretty -g\"*.py\" name", 'rg -F -e "--pre text" file',
         'rg "name" .\\peerhub\\', r'rg "C:\path with spaces\\"',
         "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
@@ -103,8 +103,9 @@ def test_ag_writable_command_grant():
 def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
     """#780: rg --hostname-bin runs a program and absolute or parent paths read outside the workspace."""
     ag = AgSpec()
-    allowed = ("rg -n name peerhub", "rg --files -g tests/*update*", "git diff -- peerhub/x.py",
-               "rg -nS -A 2 -t py -g *.py name peerhub/ tests", "rg --json --max-depth=2 -e name .",
+    allowed = ("rg -n name peerhub", 'rg --files -g "tests/*update*"', "git diff -- peerhub/x.py",
+               'rg -nS -A 2 -t py -g "*.py" name peerhub/ tests', "rg --json --max-depth=2 -e name .",
+               'rg --files -g "*.py"', "rg x -g '*.md'", 'rg "[ab]?" .',
                "rg -l name ./peerhub/adapters", "rg /api/ docs", "grep -rn --include=*.py name peerhub",
                "grep -rn -e \"-x\" peerhub", "findstr /S /N /I name *.py", r'findstr /C:"a b" peerhub\x.py',
                "git show HEAD~1:peerhub/x.py", "git log main..HEAD -- docs", "git diff origin/main -- .github")
@@ -118,6 +119,8 @@ def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
         "rg needle ..", "rg needle ../x", "rg needle peerhub/../..", r"rg needle .\..\x", "rg needle ...",
         "rg needle ~/x", "rg needle D:x", "rg -e needle C:/x", "rg --files C:/Users", "rg --files ..", "rg -e a -e b C:/x", "rg --type-list",
         "rg -e needle /etc/passwd", "rg needle x,/etc/passwd", "rg -g a,/etc/passwd needle .",
+        "rg -F ../*", "rg x ../*", "rg -F /*", "rg x *", r"rg -e x ..\*",
+        "rg x?", 'rg "x"[ab]', "rg --files -g *.py", "rg x --glob=[ab].md",
         r"grep -r needle ..\x", "grep -r needle ../x", "grep needle /etc/passwd", "grep -r .* peerhub",
         "grep -f /etc/passwd x", "grep -R needle .", "grep -e x C:/x",
         r"findstr needle C:\x", r"findstr needle ..\x", r"findstr /D:C:\ needle x", "findstr /G:x needle y",
