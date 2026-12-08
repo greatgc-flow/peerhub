@@ -30,8 +30,16 @@ def register_show_parser(subparsers: Subparsers) -> None:
 
 def register_result_parser(subparsers: Subparsers) -> None:
     result = subparsers.add_parser("result", help="Read a verified ask result")
-    result.add_argument("record_id", metavar="ID", help="Prompt ID, reply ID or STREAM@POSITION")
+    result.add_argument("record_id", metavar="ID", help="Prompt ID, reply ID, STREAM@POSITION or run ID")
     result.add_argument("--full", action="store_true", help="Include the full verified reply")
+
+
+def _completed_run_prompt(conn: sqlite3.Connection, run_id: str) -> tuple[str, None] | None:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone() is None:
+        return None
+    run = conn.execute("SELECT d.record_id FROM runs u JOIN bridge_deliveries d ON u.receipt_ref='bridge:'||d.seq "
+                       "WHERE u.run_id=? AND u.state='completed'", (run_id,)).fetchone()
+    return (run[0], None) if run else None
 
 
 def _result_target(conn: sqlite3.Connection, identifier: str) -> tuple[str, str | None] | None:
@@ -44,7 +52,7 @@ def _result_target(conn: sqlite3.Connection, identifier: str) -> tuple[str, str 
             if 0 < seq <= (1 << 63) - 1:
                 row = conn.execute(projection + "stream_id=? AND position=?", (stream, seq)).fetchone()
     if row is None:
-        return None
+        return _completed_run_prompt(conn, identifier)
     if row["kind"] == "prompt":
         return row["record_id"], None
     if row["kind"] == "response" and row["reply_to"]:
@@ -64,17 +72,23 @@ def _verified_response(
     if target is None:
         return None
     prompt_id, reply_id = target
-    return conn.execute(
+    proof = linked_reply_proof_sql("d", "r")
+    row = conn.execute(
         "SELECT r.record_id, r.body_json, r.stream_id, r.position, p.record_id AS prompt_id, d.delivery_id, "
+        "p.stream_id AS prompt_stream, p.position AS prompt_position, "
+        f"(d.acked=1 AND {proof}='complete') AS verified, "
         + invocation_process_fields("d.delivery_id")
         + "FROM records p JOIN bridge_deliveries d ON d.record_id=p.record_id AND d.stream_id=p.stream_id "
-        "JOIN records r ON r.record_id=d.response_record_id "
+        + ("LEFT " if aliases else "") + "JOIN records r ON r.record_id=d.response_record_id "
         + invocation_marker_join("d.delivery_id")
-        + "WHERE p.record_id=? AND p.kind='prompt' AND d.acked=1 AND (? IS NULL OR r.record_id=?) "
+        + "WHERE p.record_id=? AND p.kind='prompt' AND (? IS NULL OR r.record_id=?) "
         "AND json_extract(CASE WHEN json_valid(p.metadata_json) THEN p.metadata_json END,'$.workspace_generation')=? "
-        f"AND {linked_reply_proof_sql('d', 'r')}='complete' ORDER BY d.seq DESC, d.delivery_id DESC LIMIT 1",
+        + ("" if aliases else f"AND d.acked=1 AND {proof}='complete' ")
+        + "ORDER BY d.seq DESC, d.delivery_id DESC LIMIT 1",
         (prompt_id, reply_id, reply_id, generation),
     ).fetchone()
+    # Only the prompt side of an unverified exchange is held; a claimed reply ID stays unknown.
+    return row if row is None or row["verified"] or (aliases and reply_id is None) else None
 
 
 def _unavailable(reason: str) -> int:
@@ -118,7 +132,7 @@ def _read_verified(
             row = _verified_response(conn, args.record_id, lineage, aliases=aliases) if lineage else None
             if row is not None and caller_relation(reader, caller_facts(row["caller_detail"]) or {})[0] != MINE:
                 row = None
-            if aliases and args.json and row is not None:
+            if aliases and args.json and row is not None and row["verified"]:
                 from peerhub.extensions.ask_budgets import read_phase_usage
 
                 meter = read_phase_usage(conn, row["delivery_id"])
@@ -143,6 +157,14 @@ def run_result(args: argparse.Namespace) -> int:
     code, row, meter = _read_verified(args, aliases=True)
     if row is None:
         return code
+    if not row["verified"]:
+        locator = f"{row['prompt_stream']}@{row['prompt_position']}"
+        if args.json:
+            print(json.dumps({"prompt_id": row["prompt_id"], "locator": locator, "status": "held",
+                              "verification": "unverified"}))
+        else:
+            print(f"held unverified {one_line_cause(locator)}")
+        return 3
     response: object = json.loads(row["body_json"])
     text = response if isinstance(response, str) else json.dumps(response)
     first_line = next((line for line in strip_terminal_controls(text).splitlines() if line.strip()), "")
