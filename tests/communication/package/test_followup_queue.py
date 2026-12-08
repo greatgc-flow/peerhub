@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 import sqlite3
@@ -585,4 +586,53 @@ def test_admit_recheck_stops_prefix_without_bypass() -> None:
         assert result.held_reason == "grant_revoked"
         blocked = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=3.0, admit=lambda e: "grant_revoked")
         assert blocked.batch is None and blocked.held_reason == "batch_in_flight"
+        conn.execute("ROLLBACK")
+
+
+def test_stale_or_foreign_batch_writes_nothing() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        ids = [stage(store, key, key) for key in ("a", "b")]
+        batch = store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch
+        assert batch is not None
+        snapshot = conn.execute("SELECT * FROM followups ORDER BY seq").fetchall()
+        for wrong in (replace(batch, entries=batch.entries[:1]), replace(batch, scope=FollowupScope("other", "gen1")),
+                      replace(batch, batch_id="missing")):
+            assert not store.reserve_invocation(wrong, 5)
+        assert store.reserve_invocation(batch, 5)
+        reserved = conn.execute("SELECT * FROM followups ORDER BY seq").fetchall()
+        assert reserved != snapshot
+        for wrong in (replace(batch, entries=batch.entries[:1]), replace(batch, scope=FollowupScope("lead", "gen2"))):
+            assert not store.settle(wrong, 5, "p", "r")
+        assert not store.settle(batch, 6, "p", "r")
+        assert conn.execute("SELECT * FROM followups ORDER BY seq").fetchall() == reserved
+        assert store.settle(batch, 5, "p", "r")
+        assert {e.state for e in store.page(SCOPE, "lane", include_terminal=True).entries} == {"delivered"}
+        assert [e.queue_id for e in batch.entries] == ids
+
+
+@pytest.mark.parametrize("version", [1, 3])
+def test_dedicated_store_refuses_versioned_non_queue_file(tmp_path: Path, version: int) -> None:
+    path = tmp_path / "bridge.db"
+    with closing(sqlite3.connect(path, autocommit=True)) as conn:
+        conn.execute("CREATE TABLE bridge_claims (stream_id TEXT)")
+        conn.execute(f"PRAGMA user_version = {version}")
+        before = conn.execute("SELECT name FROM sqlite_master").fetchall()
+        with pytest.raises(SchemaVersionError, match="not a follow-up queue"):
+            FollowupStore(conn)
+        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == before
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+
+
+def test_admit_never_sees_an_unloaded_oversized_prompt() -> None:
+    with closing(sqlite3.connect(":memory:", autocommit=True)) as conn:
+        FollowupStore(conn)
+        conn.execute("BEGIN")
+        head = stage_sql(conn, SCOPE, "a", "lane", "sg1", "t", "A", now=1.0)
+        tail = stage_sql(conn, SCOPE, "b", "lane", "sg1", "t", "B", now=1.0)
+        conn.execute("UPDATE followups SET prompt = ? WHERE queue_id = ?", ("x" * (2 * 65_536 + 1), tail))
+        seen: list[str | None] = []
+        result = claim_prefix_sql(conn, SCOPE, "lane", "sg1", now=2.0, admit=lambda e: seen.append(e.prompt))
+        assert result.batch is not None and [e.queue_id for e in result.batch.entries] == [head]
+        assert seen == ["A"]
         conn.execute("ROLLBACK")
