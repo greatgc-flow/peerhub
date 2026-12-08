@@ -48,7 +48,7 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
 
 
 def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
-               stream="s", reply="complete answer"):
+               stream="s", reply="complete answer", phase=None):
     db = Path(__file__)
     monkeypatch.setenv("PEERHUB_OWNER", "fixture-reader")
     trace = []
@@ -62,7 +62,8 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
             conn.execute(next(ddl for ddl in bridge_schema._DDL if ddl.startswith(f"CREATE TABLE IF NOT EXISTS {table} (")))
         proof = reply_evidence(terminal=True, answer_loss=not verified)
         for record_id, author, position, kind, body, parent, metadata in (
-            (PROMPT, "user", 1, "prompt", "private prompt", None, {"workspace_generation": generation}),
+            (PROMPT, "user", 1, "prompt", "private prompt", None,
+             {"workspace_generation": generation, "usage_phase": phase}),
             (RESPONSE, "cx", 2, "response", reply, PROMPT, dict(proof, delivery_id="d", execution_id="e")),
             ("rec-000000000003", "cx", 3, "response", "unlinked answer", PROMPT, {}),
         ):
@@ -79,6 +80,14 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         )
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
                      (stream, json.dumps(dict(v=1, owner=owner))))
+        if phase:
+            telemetry = {"provider_kind": "cx", "usage": {"scope": "delivery", "coverage": {"state": "MEASURED"},
+                         "normalized": {"provider_input_tokens": 20, "cached_input_tokens": 0, "output_tokens": 4}}}
+            conn.execute(
+                "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) "
+                "VALUES ('d',?,'cx','session_telemetry',?)",
+                (stream, json.dumps(telemetry)),
+            )
         conn.commit()
         conn.execute("PRAGMA query_only=ON")
         conn.set_trace_callback(trace.append)
@@ -209,3 +218,55 @@ def test_wait_guide(capsys):
     assert "peerhub show" not in guide
     assert "peerhub wait" not in guide and "poll" not in guide
     assert len(guide.replace("\r\n", "\n").encode("utf-8")) <= 1600
+
+
+@pytest.mark.parametrize("identifier", [PROMPT, RESPONSE, "s@1", "s@2"])
+def test_result_verified_aliases_share_the_same_reply(monkeypatch, capsys, identifier):
+    db, trace = _seed_show(monkeypatch)
+    assert main(["--db", str(db), "result", identifier, "--json"]) == 0
+    brief = json.loads(capsys.readouterr().out)
+    assert brief == {"prompt_id": PROMPT, "response_record_id": RESPONSE, "locator": "s@2",
+                     "status": "verified", "hand_back": "complete answer", "usage": None}
+    assert main(["--db", str(db), "result", "--full", identifier, "--json"]) == 0
+    full = json.loads(capsys.readouterr().out)
+    assert full == {**brief, "response": "complete answer"}
+    assert not any(statement.startswith(("UPDATE", "INSERT", "DELETE")) for statement in trace)
+
+
+@pytest.mark.parametrize("identifier", ["rec-000000000003", "s@3", "s@9223372036854775808", "s@²", "s@0"])
+def test_result_rejects_unverified_or_malformed_alias_without_leak(monkeypatch, capsys, identifier):
+    db, _ = _seed_show(monkeypatch)
+    assert main(["--db", str(db), "result", identifier, "--full", "--json"]) == 1
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"reason": "unknown_id", "records_returned": 0}
+    assert "private prompt" not in output.err and "unlinked answer" not in output.err
+
+
+@pytest.mark.parametrize("owner,generation,verified", [
+    ("fixture-other", "g1", True), ("fixture-reader", "old", True), ("fixture-reader", "g1", False),
+])
+def test_result_proof_rejects_foreign_generation_or_unverified_reply(monkeypatch, capsys, owner, generation, verified):
+    db, _ = _seed_show(monkeypatch, owner=owner, generation=generation, verified=verified)
+    assert main(["--db", str(db), "result", RESPONSE, "--full", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"reason": "unknown_id", "records_returned": 0}
+
+
+def test_result_prints_terminal_safe_text_and_preserves_json(monkeypatch, capsys):
+    reply = "\x1b[31mfirst\x1b[0m\nsecond"
+    db, _ = _seed_show(monkeypatch, reply=reply)
+    assert main(["--db", str(db), "result", PROMPT, "--full"]) == 0
+    printed = capsys.readouterr().out
+    assert "\x1b" not in printed and "first\nsecond" in printed
+    assert main(["--db", str(db), "result", PROMPT, "--full", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["response"] == reply
+
+
+def test_result_reuses_the_same_durable_attempt_meter_for_each_alias(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, phase="work")
+    for identifier in (PROMPT, RESPONSE, "s@1", "s@2"):
+        assert main(["--db", str(db), "result", identifier, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["usage"] == {
+            "phase": "work", "delivery_id": "d", "attempt": 1,
+            "meter": {"input_tokens": 20, "cached_input_tokens": 0, "uncached_input_tokens": 20,
+                      "output_tokens": 4},
+        }

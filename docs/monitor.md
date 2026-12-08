@@ -120,7 +120,8 @@ PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = earl
 | `n/a` | | the plan does not report this window: it stays `n/a` until a later report measures it. A window the provider switched off is `n/a` until its TTL, then aged. Listed by `peerhub diag --plan`. <a id="state-na"></a> |
 | `?` | `○` | unknown: no number. <a id="state-unknown"></a> |
 
-**Order.** Every human POOLS layout sorts families by ascending 7D PACE of the parent, followed by unknown PACE and exhausted families. ATTN reports exhausted pools even when the POOLS cap hides them.
+**Order.** POOLS sorts families by ascending 7D PACE of the parent, then shows unknown PACE and finally `out` pools.
+All human layouts use this order. ATTN reports exhausted pools even when the POOLS cap hides them.
 Ties sort by peer and pool name. The most negative PACE shows the most under-used weekly pool. The heading shows
 `use first` when there is room. Compact POOLS shows up to `POOLS_CAP` rows, giving priority to parents and tighter child windows, and gives the remaining
 count as `+N pools`. The gap line compares reported weekly windows.

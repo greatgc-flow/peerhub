@@ -1,1 +1,2 @@
 - Use the same family PACE order in the default terminal monitor, compact output, expanded output and pipes.
+- Read a scoped, verified ask reply by prompt ID, reply ID or stream position with `peerhub result`.
