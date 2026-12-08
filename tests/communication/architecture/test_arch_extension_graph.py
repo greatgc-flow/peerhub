@@ -73,6 +73,7 @@ ALLOWED: dict[str, set[str]] = {
     # M2
     "batch": {"chain_storage", "process_tree", "runtime_contract"},
     "run_worker": set(),
+    "followup_queue": set(),
     "host": {"manifest", "sqlite_tx"},
     "work": {"authoritative", "sqlite_tx"},
     "skills": {"authoritative", "skill_models", "skill_projection", "skill_source", "sqlite_tx"},
