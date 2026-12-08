@@ -12,7 +12,7 @@ Updated: 2026-12-08
 - E5/E6/E7/E8/E9/E15/E16 code/verification is complete as scoped; E10/E17 code exists with operational activation gates. E1/E2 are helper foundations, E3 is a draft and E11 remains design-only.
 - PRs #782/#783 have failing inspected candidate CI; #786 is green but has a readonly-Python scope conflict; #506 remains draft with five review findings and a named-receiver gate.
 
-## Next
+## Next (ordered)
 
 1. Use the [current delivery order](docs/design/roadmap-2026-12/04-plan.md#current-delivery-order--8-december-2026) and [contracts / RT01–RT52](docs/design/roadmap-2026-12/06-phase-e.md#residual-implementation-contract--8-december-2026); refresh remote heads before implementation.
 2. Correct cc mode grants and prove ag enforcement; finish E1 production boundary, then reachable E2 queue/revision and E3 result lookup. Monitor follows [design 08](docs/design/roadmap-2026-12/08-monitor-tui.md).
