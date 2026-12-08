@@ -27,7 +27,8 @@ from peerhub.core.peer_kinds import BUILTIN_PEER_KINDS
 from peerhub.core.store import CasMismatchError
 from peerhub.extensions import ask_budgets, bridge_registry, delivery_projections, session_receipts
 from peerhub._reply_completeness import (
-    BRIDGE_RESPONSE_KEY_PREFIX, has_complete_reply, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
+    BRIDGE_RESPONSE_KEY_PREFIX, has_complete_reply, linked_reply_proof_sql, unresolved_lifecycle_evidence_sql,
+    unresolved_reply_lifecycle,
 )
 from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
@@ -317,11 +318,98 @@ def _reap_dead_asks(db_path: str | Path, binding: tuple[str, str, str, str, int]
         return released + completed, active | waiting
 
 
+InvocationReservation = Callable[[sqlite3.Connection, int, str], bool]
+"""Reservation seam called as (conn, invocation_id, delivery_id) inside the invocation-marker transaction.
+
+invocation_id is the marker's ``bridge_invocations`` rowid, the bridge-wide invocation ID that queue and run
+projections store. The callback may write its projection on ``conn`` (same commit) but never commits it. False
+refuses: the marker rolls back and no provider starts."""
+
+
+class InvocationReservationRefused(InvocationMarkerError):
+    """The reservation callback refused the invocation; no marker was kept and no provider started."""
+
+
+TURN_LINEAGE = "turn_lineage"
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One stream turn: the prompt record of a delivery, clean when its terminal reply is verified."""
+    record_id: str
+    delivery_id: str
+    seq: int
+    clean: bool
+
+
+def _turns(conn: sqlite3.Connection, where: str, args: tuple[Any, ...]) -> Turn | None:
+    if conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
+                    "('records','bridge_deliveries','bridge_evidence','bridge_invocations')").fetchone()[0] != 4:
+        return None
+    proof = linked_reply_proof_sql("d", "r")
+    row = conn.execute(
+        "SELECT d.record_id, d.delivery_id, d.seq, "
+        f"(d.acked=1 AND d.certainty='TERMINAL' AND {proof}='complete') FROM bridge_deliveries d "
+        f"LEFT JOIN records r ON r.record_id=d.response_record_id WHERE {where} ORDER BY d.seq DESC LIMIT 1", args).fetchone()
+    return None if row is None else Turn(str(row[0]), str(row[1]), int(row[2]), bool(row[3]))
+
+
+def latest_turn(conn: sqlite3.Connection, stream_id: str, peer_id: str, *, exclude_record: str | None = None) -> Turn | None:
+    """The newest delivery on (stream, peer), optionally ignoring one record's own attempts."""
+    return _turns(conn, "d.stream_id=? AND d.peer_id=? AND d.record_id IS NOT ?", (stream_id, peer_id, exclude_record))
+
+
+def record_turn(conn: sqlite3.Connection, stream_id: str, peer_id: str, record_id: str) -> Turn | None:
+    """The newest delivery of one prompt record on (stream, peer)."""
+    return _turns(conn, "d.stream_id=? AND d.peer_id=? AND d.record_id=?", (stream_id, peer_id, record_id))
+
+
+def delivery_turn(conn: sqlite3.Connection, delivery_id: str) -> Turn | None:
+    return _turns(conn, "d.delivery_id=?", (delivery_id,))
+
+
+def invocation_turn(conn: sqlite3.Connection, invocation_id: int) -> Turn | None:
+    """The delivery whose newest invocation is this bridge invocation ID; an older retried marker never matches."""
+    return _turns(conn, "d.delivery_id=(SELECT i.delivery_id FROM bridge_invocations i WHERE i.rowid=? AND i.invocation_no="
+                  "(SELECT MAX(n.invocation_no) FROM bridge_invocations n WHERE n.delivery_id=i.delivery_id))",
+                  (invocation_id,))
+
+
+def delivery_request_key(conn: sqlite3.Connection, delivery_id: str) -> str | None:
+    """The idempotency key of the prompt record a delivery carries; a reservation checks it is its own request."""
+    row = conn.execute("SELECT r.idempotency_key FROM bridge_deliveries d JOIN records r ON r.record_id=d.record_id "
+                       "WHERE d.delivery_id=?", (delivery_id,)).fetchone()
+    return None if row is None or row[0] is None else str(row[0])
+
+
+def turn_lineage(conn: sqlite3.Connection, stream_id: str, peer_id: str, record_id: str) -> dict[str, Any] | None:
+    """The recorded expected-predecessor relation of a clean turn, or None when none was recorded."""
+    row = conn.execute("SELECT detail FROM bridge_evidence WHERE stream_id=? AND peer_id=? AND kind=? "
+                       "AND json_extract(detail,'$.turn')=? ORDER BY seq LIMIT 1",
+                       (stream_id, peer_id, TURN_LINEAGE, record_id)).fetchone()
+    return None if row is None else cast(dict[str, Any], json.loads(row[0]))
+
+
+def record_turn_lineage(conn: sqlite3.Connection, stream_id: str, peer_id: str, turn: Turn, predecessor: str | None, *,
+                        workspace_generation: str, binding: str | None) -> bool:
+    """Append the turn's expected predecessor once, only for a verified clean terminal turn (stream-level evidence)."""
+    if not turn.clean:
+        return False
+    if turn_lineage(conn, stream_id, peer_id, turn.record_id) is None:
+        detail = dict(turn=turn.record_id, delivery=turn.delivery_id, seq=turn.seq, predecessor=predecessor,
+                      workspace_generation=workspace_generation, binding=binding)
+        conn.execute("INSERT INTO bridge_evidence (delivery_id, stream_id, peer_id, kind, certainty, detail) "
+                     "VALUES (NULL,?,?,?,NULL,?)", (stream_id, peer_id, TURN_LINEAGE, json.dumps(detail, sort_keys=True)))
+    return True
+
+
 class BridgeLedger(BridgeControl):
     """Durable delivery facts and their fenced writes."""
 
     ack_retries: int
     caller: dict[str, Any] | None
+    # Runs inside the invocation-marker transaction before any provider start; see InvocationReservation.
+    invocation_reservation: InvocationReservation | None = None
 
     # ------------------------------------------------------------------ ledger primitives
 
@@ -408,7 +496,7 @@ class BridgeLedger(BridgeControl):
             if self.operator_closed(row) or row["certainty"] != NOT_STARTED or self.open_invocation(conn, delivery_id) is not None:
                 raise InvocationMarkerError(f"cannot mark an invocation for a {row['certainty']} delivery or one with an unresolved marker")
             n = conn.execute("SELECT COALESCE(MAX(invocation_no),0)+1 FROM bridge_invocations WHERE delivery_id=?", (delivery_id,)).fetchone()[0]
-            conn.execute("INSERT INTO bridge_invocations (delivery_id, invocation_no, stream_id, peer_id, claim_generation, "
+            marker = conn.execute("INSERT INTO bridge_invocations (delivery_id, invocation_no, stream_id, peer_id, claim_generation, "
                          "external_session_id, session_generation) VALUES (?,?,?,?,?,?,?)",
                          (delivery_id, n, token.stream_id, token.peer_id, token.generation, detail.get("external_session_id"),
                           detail.get("session_generation")))
@@ -421,6 +509,9 @@ class BridgeLedger(BridgeControl):
             self._evidence(conn, token.stream_id, token.peer_id, "about_to_invoke", delivery_id, NOT_STARTED,
                            invocation_no=n, claim_generation=token.generation, caller=self.caller,
                            quota_invoked_at=self.claims.now(), **detail)
+            reserve = self.invocation_reservation
+            if reserve is not None and not reserve(conn, cast(int, marker.lastrowid), delivery_id):
+                raise InvocationReservationRefused(f"invocation reservation refused for delivery {delivery_id}")
             return n
 
     _CALLER_IDENTITY = ("host", "ns", "ask_pid", "ask_created")

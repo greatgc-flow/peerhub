@@ -299,6 +299,7 @@ EXCEPTION_FALLBACK_ALLOWLIST: dict[str, str] = {
     "IllegalCertaintyTransition": "Internal certainty monotonicity violation falls back to generic unexpected failure.",
     "InvalidTerminalResultError": "Internal invalid terminal cycle state falls back to generic unexpected failure.",
     "InvocationMarkerError": "Internal durable invocation marker failure falls back to generic unexpected failure.",
+    "InvocationReservationRefused": "Only the run/follow-up launchers pass a reservation callback, and they catch it.",
     "NoDeliveryError": "Bridge delivery abstraction failure falls back to generic unexpected failure.",
     "OffsetAckConflictError": "Bridge offset acknowledgment conflict falls back to generic unexpected failure.",
     "ReconcileRejectedError": "Bridge reconciliation rejection falls back to generic unexpected failure.",
