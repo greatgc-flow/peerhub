@@ -38,9 +38,17 @@ def run_run(args: argparse.Namespace) -> int:
         return 2
     base = Path(args.db).parent
     detail = detect_caller()
-    caller = str(detail.get("session") or detail.get("owner") or detail.get("label") or "unknown")
-    generation_file = base / "workspace.generation"
-    generation = generation_file.read_text(encoding="utf-8").strip() if generation_file.is_file() else ""
+    caller = str(detail.get("session") or detail.get("owner") or "")
+    if not caller:
+        error_line("run_caller_unidentified", "no session or owner token; a label is not an identity")
+        return 2
+    try:
+        generation = (base / "workspace.generation").read_text(encoding="utf-8").strip()
+    except OSError:
+        generation = ""
+    if not generation:
+        error_line("run_generation_missing", "workspace.generation is missing or empty beside the database")
+        return 2
     scope = run_worker.RunScope(caller, generation)
     wake = run_worker.Wake(base / "runs.wake")
     with closing(sqlite3.connect(base / "runs.db", timeout=30)) as conn:
@@ -57,7 +65,11 @@ def run_run(args: argparse.Namespace) -> int:
                 wake.signal()
                 return 0
             case "ack":
-                print(store.ack(scope, args.cursor))
+                try:
+                    print(store.ack(scope, args.cursor))
+                except ValueError as error:
+                    error_line("run_ack_rejected", str(error))
+                    return 2
                 return 0
             case "await":
                 rows = run_worker.await_inbox(store, scope, wake, args.after, args.timeout)

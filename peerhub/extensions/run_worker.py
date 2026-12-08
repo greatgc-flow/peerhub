@@ -22,6 +22,8 @@ import time
 from typing import Literal, Protocol
 from uuid import uuid4
 
+from peerhub.extensions.process_tree import capture_process_identity
+
 ENABLE_ENV = "PEERHUB_RUN_WORKER"
 _SEQ = "(SELECT COALESCE(MAX(done_seq), 0) + 1 FROM runs)"
 
@@ -67,34 +69,49 @@ class RunStore:
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
-        with conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS runs (
-                    caller TEXT NOT NULL,
-                    generation TEXT NOT NULL,
-                    request_key TEXT NOT NULL,
-                    run_id TEXT NOT NULL UNIQUE,
-                    stream TEXT NOT NULL,
-                    ask_json TEXT NOT NULL,
-                    state TEXT NOT NULL DEFAULT 'pending',
-                    fence INTEGER NOT NULL DEFAULT 0,
-                    invocation_id INTEGER,
-                    receipt_ref TEXT,
-                    PRIMARY KEY (caller, generation, request_key)
-                )
-            """)
-            columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
-            for name in ("done_seq", "owner_pid"):
-                if name not in columns:
-                    conn.execute(f"ALTER TABLE runs ADD COLUMN {name} INTEGER")
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS run_cursors (
-                    caller TEXT NOT NULL,
-                    generation TEXT NOT NULL,
-                    acked INTEGER NOT NULL,
-                    PRIMARY KEY (caller, generation)
-                )
-            """)
+        # Migrate under an explicit write lock so two first-time openers cannot both ALTER.
+        previous = conn.isolation_level
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._migrate(conn)
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+        finally:
+            conn.isolation_level = previous
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS runs (
+                caller TEXT NOT NULL,
+                generation TEXT NOT NULL,
+                request_key TEXT NOT NULL,
+                run_id TEXT NOT NULL UNIQUE,
+                stream TEXT NOT NULL,
+                ask_json TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending',
+                fence INTEGER NOT NULL DEFAULT 0,
+                invocation_id INTEGER,
+                receipt_ref TEXT,
+                PRIMARY KEY (caller, generation, request_key)
+            )
+        """)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+        for name, kind in (("done_seq", "INTEGER"), ("owner_pid", "INTEGER"), ("owner_identity", "TEXT")):
+            if name not in columns:
+                conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS run_cursors (
+                caller TEXT NOT NULL,
+                generation TEXT NOT NULL,
+                acked INTEGER NOT NULL,
+                PRIMARY KEY (caller, generation)
+            )
+        """)
 
     def submit(self, scope: RunScope, request_key: str, stream: str, ask_json: str) -> str:
         """Commit the serialized ask snapshot before returning its opaque ID."""
@@ -119,13 +136,15 @@ class RunStore:
         """, (scope.caller, scope.generation)).fetchall()
         return [str(row[0]) for row in rows]
 
-    def claim(self, scope: RunScope, run_id: str, owner_pid: int | None = None) -> Claim | None:
+    def claim(
+        self, scope: RunScope, run_id: str, owner_pid: int | None = None, owner_identity: str | None = None,
+    ) -> Claim | None:
         with self._conn:
             row = self._conn.execute("""
-                UPDATE runs SET state = 'claimed', fence = fence + 1, owner_pid = ?
+                UPDATE runs SET state = 'claimed', fence = fence + 1, owner_pid = ?, owner_identity = ?
                 WHERE caller = ? AND generation = ? AND run_id = ? AND state = 'pending'
                 RETURNING fence, stream, ask_json
-            """, (owner_pid, scope.caller, scope.generation, run_id)).fetchone()
+            """, (owner_pid, owner_identity, scope.caller, scope.generation, run_id)).fetchone()
             return Claim(scope, run_id, row[0], row[1], row[2], None) if row else None
 
     def active_claim(self, scope: RunScope, run_id: str) -> Claim | None:
@@ -135,13 +154,13 @@ class RunStore:
         """, (scope.caller, scope.generation, run_id)).fetchone()
         return Claim(scope, run_id, row[0], row[1], row[2], row[3]) if row else None
 
-    def claimed(self, scope: RunScope) -> list[tuple[Claim, int | None]]:
-        """Return each claimed run with the PID that claimed it."""
+    def claimed(self, scope: RunScope) -> list[tuple[Claim, int | None, str | None]]:
+        """Return each claimed run with the PID and process identity that claimed it."""
         rows = self._conn.execute("""
-            SELECT run_id, fence, stream, ask_json, invocation_id, owner_pid FROM runs
+            SELECT run_id, fence, stream, ask_json, invocation_id, owner_pid, owner_identity FROM runs
             WHERE caller = ? AND generation = ? AND state = 'claimed' ORDER BY rowid
         """, (scope.caller, scope.generation)).fetchall()
-        return [(Claim(scope, r[0], r[1], r[2], r[3], r[4]), r[5]) for r in rows]
+        return [(Claim(scope, r[0], r[1], r[2], r[3], r[4]), r[5], r[6]) for r in rows]
 
     def holds_fence(self, claim: Claim) -> bool:
         """Report whether claim is still the current lease; deliver only while true."""
@@ -197,8 +216,14 @@ class RunStore:
                 for r in rows]
 
     def ack(self, scope: RunScope, cursor: int) -> int:
-        """Advance the durable cursor; it never moves backward."""
+        """Advance the durable cursor; it never moves backward or past this caller's highest settled sequence."""
         with self._conn:
+            top = self._conn.execute(
+                "SELECT COALESCE(MAX(done_seq), 0) FROM runs WHERE caller = ? AND generation = ?",
+                (scope.caller, scope.generation),
+            ).fetchone()[0]
+            if cursor > top:
+                raise ValueError(f"cursor {cursor} is past the highest settled sequence {top}")
             self._conn.execute("""
                 INSERT INTO run_cursors (caller, generation, acked) VALUES (?, ?, ?)
                 ON CONFLICT (caller, generation) DO UPDATE SET acked = MAX(acked, excluded.acked)
@@ -219,24 +244,23 @@ class RunStore:
 
 
 class Wake:
-    """Append-only signal file; a missed signal is recovered by re-reading the store."""
+    """Bounded signal file holding a counter; a missed signal is recovered by re-reading the store."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
 
     def signal(self) -> None:
-        with self._path.open("ab") as handle:
-            handle.write(b".")
+        self._path.write_text(str(self.mark() + 1), encoding="ascii")
 
     def mark(self) -> int:
         try:
-            return self._path.stat().st_size
-        except FileNotFoundError:
+            return int(self._path.read_text(encoding="ascii") or 0)
+        except (FileNotFoundError, ValueError):
             return 0
 
     def wait(self, seen: int, timeout: float) -> None:
         deadline = time.monotonic() + timeout
-        while self.mark() <= seen and time.monotonic() < deadline:
+        while self.mark() == seen and time.monotonic() < deadline:
             time.sleep(0.05)
 
 
@@ -257,12 +281,12 @@ class Launcher(Protocol):
 
 def run_pending(
     store: RunStore, scope: RunScope, launch: Launcher, wake: Wake,
-    owner_alive: Callable[[int | None], bool], receipt_for: Callable[[int], str | None],
+    owner_alive: Callable[[int | None, str | None], bool], receipt_for: Callable[[int], str | None],
 ) -> int:
     """Reconcile claims whose owner exited, then launch pending runs; return runs settled."""
     settled = 0
-    for claim, owner in store.claimed(scope):
-        if owner_alive(owner):
+    for claim, owner, identity in store.claimed(scope):
+        if owner_alive(owner, identity):
             continue
         receipt = None if claim.invocation_id is None else receipt_for(claim.invocation_id)
         if claim.invocation_id is not None and receipt is not None:
@@ -270,7 +294,7 @@ def run_pending(
         elif store.recover(claim) and claim.invocation_id is not None:
             settled += 1
     for run_id in store.pending(scope):
-        claim = store.claim(scope, run_id, os.getpid())
+        claim = store.claim(scope, run_id, os.getpid(), capture_process_identity(os.getpid()))
         if claim is None:
             continue
         # An exception leaves the claim for owner-exit reconciliation: the provider may have started.
