@@ -21,8 +21,10 @@ _SHELL_METACHARACTERS = r"|;&<>$`()%!^\r\n"
 # Arguments are bare words or double-quoted strings (#746: `rg -n "a|b"` and `"def f\("` ended writable asks empty).
 # Inside double quotes cmd and PowerShell treat | ; & < > ( ) ^ literally; $, backtick, % and ! still expand there,
 # so they stay excluded. A bare single quote would start a PowerShell string that can swallow a double quote.
-_BARE_EXCLUDED = rf"""{_SHELL_METACHARACTERS}"' \t"""
-_QUOTED_EXCLUDED = r'"$`%!\r\n'
+# #815: PowerShell treats curly quotes as ASCII quotes, so a curly quote could end a string the matcher saw as bare.
+_CURLY_QUOTES = "‘’‚‛“”„"
+_BARE_EXCLUDED = rf"""{_SHELL_METACHARACTERS}"' \t{_CURLY_QUOTES}"""
+_QUOTED_EXCLUDED = r'"$`%!\r\n' + _CURLY_QUOTES
 _QUOTED_ARG = f'"[^{_QUOTED_EXCLUDED}]*"'
 _ARG_PART = f"([^{_BARE_EXCLUDED}]|{_QUOTED_ARG})"
 _COMMAND_ARGS = rf"( +{_ARG_PART}+)* *"

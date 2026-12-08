@@ -103,6 +103,17 @@ def test_ag_writable_command_grant():
         assert all(not pattern.fullmatch(command) for pattern in _ag_command_patterns(argv) for command in test_commands)
 
 
+@pytest.mark.parametrize("command", [
+    'rg “x"; calc; "”', 'grep “x"; calc; "” file', 'findstr „x"; calc; "” file',
+    "rg ‘x; calc’ file", 'rg "a”; calc; “b" file', "rg n “file”",
+])
+def test_ag_grant_denies_curly_quotes_powershell_reads_as_quotes(command):
+    """#815: PowerShell treats curly quotes as quotes; the matcher must not read them as bare characters."""
+    ag = AgSpec()
+    for argv in (ag.argv(None, None, "edit", writable=True), ag.argv(None, None, "review")):
+        assert not any(pattern.fullmatch(command) for pattern in _ag_command_patterns(argv))
+
+
 def test_ag_search_grant_is_an_allowlist_of_flags_and_relative_paths():
     """#780: rg --hostname-bin runs a program and absolute or parent paths read outside the workspace."""
     ag = AgSpec()
