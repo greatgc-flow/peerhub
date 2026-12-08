@@ -75,6 +75,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `legacy_import_unknown_state` | 0 | An imported legacy follow-up holds: the old store recorded an unknown state. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
 | `legacy_import_unproven` | 0 | An imported legacy follow-up holds: the old store recorded no caller, binding or anchor proof. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Do not edit imported rows; owner reconciliation keeps the original auditable. |
 | `monitor_efficiency_unavailable` | 1 | The actor reference could not be resolved in the current monitor sample. | `peerhub monitor --snapshot --expand` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
+| `peer_changes` | 0 | Queued follow-ups for this peer wait behind an earlier entry queued for another peer. | `peerhub run work` (Deliver the queue in the foreground once the stream is free) | Do not cancel the other peer's entry to jump the queue; run the drain again. |
 | `peer_not_found` | 1 | The selected peer does not exist in this store, or ask was given a peer with no adapter (register it with --adapter). | `peerhub peer list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `predecessor_uncertain` | 0 | A queued follow-up holds because a turn on the stream ended uncertain or unclean. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unproven` | 0 | A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
@@ -127,7 +128,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The ancestry walk is bounded, so an older anchor cannot be proven without a newer verified frontier.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
 
@@ -307,7 +308,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The session, model or account binding changed on the stream after the entry was queued.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
 
@@ -382,7 +383,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The workspace was restored or replaced, so the recorded lineage crosses a generation boundary.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
 
@@ -465,7 +466,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The legacy queue predates these facts, and import never fills missing history from today's defaults.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Do not edit imported rows; owner reconciliation keeps the original auditable.
 - **Documentation**: [docs/commands.md](commands.md)
 
@@ -478,6 +479,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub monitor --snapshot --expand`: Inspect the reported state and correct the command or store selection (Prerequisites: Use the intended store and inspect uncertain effects before retrying.)
 - **Avoid**: Do not blindly replay provider work whose execution may already have begun.
 - **Documentation**: [docs/config-hierarchy.md](config-hierarchy.md)
+
+#### `peer_changes`
+
+- **Exit Code**: 0
+- **Meaning**: Queued follow-ups for this peer wait behind an earlier entry queued for another peer.
+- **Why**: FIFO order is per stream, so a batch stops at an entry for a different peer; that peer's drain delivers it first.
+- **Safe Recovery Actions**:
+  1. `peerhub run work`: Deliver the queue in the foreground once the stream is free (Prerequisites: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.)
+  2. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
+- **Avoid**: Do not cancel the other peer's entry to jump the queue; run the drain again.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `peer_not_found`
 
@@ -507,7 +519,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The newest turn has no verified predecessor link, or the stream gained turns after the entry anchored an empty stream.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
 
@@ -518,7 +530,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: The recorded lineage from the newest turn ends without reaching the turn the entry was queued behind.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
 
@@ -560,7 +572,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: Imported or older entries can predate the limit; later entries wait behind the held head.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Split the text into smaller follow-ups; do not raise the limit locally.
 - **Documentation**: [docs/commands.md](commands.md)
 
@@ -675,7 +687,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Why**: Each entry records the stream's creation time; a recreated stream is a different conversation.
 - **Safe Recovery Actions**:
   1. `peerhub followup show QUEUE_ID --full`: Read the entry's anchor, revision, hold reason and prompt (Prerequisites: Run as the caller that queued it, in the same workspace generation.)
-  2. `peerhub followup cancel QUEUE_ID --expected-revision 0`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: Use the revision followup show reports, and read the newest turn first.)
+  2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
 

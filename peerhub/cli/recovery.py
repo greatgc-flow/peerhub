@@ -632,10 +632,10 @@ REGISTRY["profile_check_failed"] = GuidanceEntry(
 _FOLLOWUP_SHOW = {"argv": ["peerhub", "followup", "show", "QUEUE_ID", "--full"],
                   "purpose": "Read the entry's anchor, revision, hold reason and prompt",
                   "prereqs": "Run as the caller that queued it, in the same workspace generation."}
-_FOLLOWUP_REQUEUE = {"argv": ["peerhub", "followup", "cancel", "QUEUE_ID", "--expected-revision", "0"],
+_FOLLOWUP_REQUEUE = {"argv": ["peerhub", "followup", "cancel", "QUEUE_ID", "--expected-revision", "N"],
                      "purpose": "Cancel the held entry at its shown revision, then queue its text as a new follow-up "
                                 "behind the newest turn",
-                     "prereqs": "Use the revision followup show reports, and read the newest turn first."}
+                     "prereqs": "N is the revision followup show reports; read the newest turn first."}
 _FOLLOWUP_STREAM = {"argv": ["peerhub", "diag", "health", "--stream", "STREAM"],
                     "purpose": "Check whether the stream's newest turn already carries the batch prompt or reply",
                     "prereqs": "Inspect the stream before queueing the same text again."}
@@ -686,6 +686,9 @@ for _code, _meaning, _why, _recover, _avoid in (
     ("stream_claimed", "Queued follow-ups wait because a running ask holds the stream claim.",
      "A live claim means the newest turn is still running; it is not treated as a failed predecessor.",
      (_FOLLOWUP_STREAM, _FOLLOWUP_DRAIN), "Do not bypass the claim or queue duplicates; run the drain after the turn ends."),
+    ("peer_changes", "Queued follow-ups for this peer wait behind an earlier entry queued for another peer.",
+     "FIFO order is per stream, so a batch stops at an entry for a different peer; that peer's drain delivers it first.",
+     (_FOLLOWUP_DRAIN, _FOLLOWUP_SHOW), "Do not cancel the other peer's entry to jump the queue; run the drain again."),
     ("queued_worker_unavailable", "The follow-up is durably queued, but no worker is running to deliver it.",
      "Detached delivery stays off pending host qualification; only a foreground drain delivers queued entries.",
      (_FOLLOWUP_DRAIN, _FOLLOWUP_SHOW), "Do not resend the prompt with ask; the queued entry is delivered by the drain."),

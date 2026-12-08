@@ -299,7 +299,7 @@ FOLLOWUP_REASONS = {
     "extensions/followup_delivery.py": {
         "predecessor_unproven", "predecessor_unrelated", "predecessor_uncertain", "generation_changed", "binding_changed",
         "ancestry_unbounded", "frontier_unrelated", "started_unreconciled", "prompt_appended_unreserved",
-        "delivered_outside_reservation", "stream_claimed"},
+        "delivered_outside_reservation", "stream_claimed", "peer_changes"},
     "extensions/followup_queue.py": {"prompt_too_large", "stream_generation_changed"},
     "extensions/followup_import.py": {"legacy_import_unproven", "legacy_import_claimed", "legacy_import_unknown_state"},
     "cli/followup_cmd.py": {"queued_worker_unavailable"},
@@ -624,6 +624,7 @@ def test_recovery_actions_parse_with_real_parser():
             # argv must start with 'peerhub' or be parseable directly
             argv = action["argv"]
             tokens = argv[1:] if argv and argv[0] == "peerhub" else argv
+            tokens = ["0" if token == "N" else token for token in tokens]  # N is a numeric placeholder
             try:
                 parsed = parser.parse_args(tokens)
                 assert parsed is not None

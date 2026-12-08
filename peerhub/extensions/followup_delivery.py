@@ -61,7 +61,7 @@ CAS_RETRIES = 3
 WORKER_LEASE_SECONDS = 60.0  # the worker's own claim until ask() renews it with the bounded ask lease
 REQUEST_PREFIX = "followup-"
 FRONTIER_BASE = "followup_frontier_base"
-_BUSY = frozenset({"batch_in_flight", "stream_busy", "pending_earlier_record"})
+_BUSY = frozenset({"batch_in_flight", "stream_busy", "pending_earlier_record", "peer_changes"})
 _UNSET = object()
 _ANCESTRY_REASONS = frozenset({"predecessor_unproven", "predecessor_unrelated", "predecessor_uncertain",
                                "generation_changed", "binding_changed", "ancestry_unbounded"})
@@ -160,6 +160,9 @@ def _admit(conn: sqlite3.Connection, scope: FollowupScope, stream: str, peer: st
     verified = _verified(conn, scope, stream, peer)
 
     def admit(entry: Entry) -> str | None:
+        target = conn.execute("SELECT peer_id FROM followups WHERE queue_id = ?", (entry.queue_id,)).fetchone()
+        if target is not None and target[0] is not None and target[0] != peer:
+            return "peer_changes"  # FIFO is per stream: another peer's entry ends the prefix and waits for its own drain
         if entry.allow_heavy != heavy:
             return "heavy_consent_changes"  # one ask carries one HEAVY consent; the next batch starts here
         anchor = entry.anchor or NO_TURN

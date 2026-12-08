@@ -26,7 +26,7 @@ from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore
 from peerhub.extensions.bridge_ledger import TURN_LINEAGE, Turn, latest_turn, turn_lineage
 from peerhub.extensions.followup_delivery import ancestry_reason, deliver_next, direct_ask, recover_stream
 from peerhub.extensions.followup_queue import (
-    BATCH_UTF8_LIMIT, FollowupScope, ensure_schema, read_frontier_sql, stage_sql,
+    BATCH_UTF8_LIMIT, FollowupScope, Submission, ensure_schema, read_frontier_sql, stage_sql,
 )
 from peerhub.extensions.process_tree import process_created
 from tests.communication.fakes import CrashInjected, FakeRuntimeTarget
@@ -126,6 +126,24 @@ def test_33_entries_split_32_plus_1_and_frontier_advances_without_moving_anchors
         (anchor,), (rows(db, "SELECT prompt_ref FROM followups WHERE seq=1")[0][0],)]
     assert deliver(env).status == "idle"
     assert starts(runtime.counter) == 3
+
+
+def test_an_entry_for_another_peer_ends_the_prefix_and_keeps_stream_fifo(env):
+    db, runtime, scope, anchor = env
+    with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ensure_schema(conn)
+        for key, peer in (("own", PEER), ("other", "q"), ("later", PEER)):
+            stage_sql(conn, scope, key, STREAM, SGEN, anchor, key, submission=Submission(peer_id=peer), now=1.0)
+        conn.execute("COMMIT")
+    assert deliver(env).status == "delivered"
+    assert states(db) == ["delivered", "pending", "pending"]  # the batch stopped before the other peer's entry
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason) == ("busy", "peer_changes")  # the later own entry does not bypass it
+    assert states(db) == ["delivered", "pending", "pending"]
+    assert json.loads(rows(db, "SELECT body_json FROM records WHERE record_id=(SELECT prompt_ref FROM followups "
+                                "WHERE seq=1)")[0][0]) == "own"
+    assert starts(runtime.counter) == 2
 
 
 def test_utf8_budget_splits_the_prefix_by_size(env):

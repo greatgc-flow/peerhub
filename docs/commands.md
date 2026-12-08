@@ -90,9 +90,9 @@ These commands require `PEERHUB_RUN_WORKER=1`, a caller identity and a workspace
 | `run inbox` | List unread completions and holds. Use `--ack` to acknowledge every row shown. |
 | `run await` | Read completions past `--after CURSOR` and wait up to `--timeout SECONDS` if none are ready. |
 | `run ack` | Advance the durable inbox cursor to `CURSOR`. |
-| `run work` | Deliver this caller's pending runs and queued follow-ups once in the foreground, then exit. It reconciles batches whose owner exited and never replays a possibly started one. No scheduler or detached mode exists. |
+| `run work` | Deliver this caller's pending runs and queued follow-ups once in the foreground, then exit. It reconciles batches whose owner exited and never replays a possibly started one. Follow-ups keep FIFO order per stream, so a batch stops at an entry queued for another peer. A failure on one stream is reported and the drain continues; any failure exits 1. No scheduler or detached mode exists. |
 
-Use `--json` for a `run_id` or `cursor` object from submit or ack, or an array of completion rows from inbox or await. `run work --json` returns `runs_settled` and one `followups` row per stream with its recovery counts and batch outcomes.
+Use `--json` for a `run_id` or `cursor` object from submit or ack, or an array of completion rows from inbox or await. `run work --json` returns `runs_settled`, `runs_error` and one `followups` row per stream and peer with its recovery counts and batch outcomes.
 
 ## Follow-up queue
 
@@ -100,8 +100,8 @@ Queue prompts behind a stream's newest turn. These commands touch only the follo
 
 | Command | Purpose |
 |---|---|
-| `followup` | Queue, inspect, revise, cancel and import follow-ups. `followup STREAM ...` is short for `followup enqueue STREAM ...`. |
-| `followup enqueue` | Snapshot `--prompt-file F` behind the newest turn of `STREAM`, or behind no turn on an empty stream. Reuse `--request-id ID` to retry the same submission. `--peer PEER` names the answering peer when the stream has no single delivered peer; `--allow-heavy` consents to a HEAVY stream for this entry. |
+| `followup` | Queue, inspect, revise, cancel and import follow-ups. `followup STREAM ...` is short for `followup enqueue STREAM ...`; use the long form for a stream named like an action, such as `list`. |
+| `followup enqueue` | Snapshot `--prompt-file F` behind the newest turn of `STREAM`, or behind no turn on an empty stream. Reuse `--request-id ID` to retry the same submission. `--peer PEER` names the answering peer when the stream has no single delivered peer. A stream with open entries for another peer refuses with `followup_peer_conflict`; `--allow-heavy` consents to a HEAVY stream for this entry. |
 | `followup list` | List `STREAM`'s pending, claimed and held entries in FIFO order with IDs, states, revisions, reasons and locators, never prompts. `--all` adds delivered and cancelled history; `--after SEQ` reads the next page. |
 | `followup show` | Show one entry, its hold reason and next action. `--full` adds the current prompt text. |
 | `followup revise` | Replace a pending entry's prompt from `--prompt-file F` at `--expected-revision N`. `--request-id ID` makes the revision idempotent; `--allow-heavy` is this revision's HEAVY consent. |

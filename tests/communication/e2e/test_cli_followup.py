@@ -210,3 +210,53 @@ def test_import_prints_the_report_holds_unproven_rows_and_is_idempotent(world: W
     code, _, err = world.run("followup", "import", str(world.tmp / "absent.db"))
     assert code == 5 and err.startswith("[followup_import_source_missing]")
     assert world.starts() == 1
+
+
+def test_entries_for_two_peers_on_one_stream_never_reach_the_wrong_peer(world: World) -> None:
+    for argv in (("peer", "register", "--peer", "b"), ("peer", "register", "--peer", "c"),
+                 ("stream", "create", "--stream", "pair", "--members", "user", "b", "c")):
+        assert world.run(*argv)[0] == 0
+    def enqueue(text: str, peer: str) -> tuple[int, str, str]:
+        return world.run("followup", "pair", "--prompt-file", world.prompt(text), "--request-id", text, "--peer", peer)
+
+    code, out, _ = enqueue("m1", "b")
+    first = out.split("\t")[0]
+    code, out, err = enqueue("m2", "c")
+    assert (code, out) == (2, "") and err.startswith("[followup_peer_conflict] stream pair has open follow-ups for peer b")
+    assert "next: peerhub followup list pair" in err
+    assert enqueue("m1", "b")[1].split("\t")[0] == first  # a retry for the same peer still returns its entry
+    code, out, _ = world.run("run", "work")
+    assert code == 0 and out.splitlines()[1] == "pair\tb\tdelivered\t-\tbridge:2"
+    assert world.sql("SELECT d.peer_id FROM followups f JOIN bridge_deliveries d ON d.record_id = f.prompt_ref") == [("b",)]
+    assert enqueue("m2", "c")[0] == 0  # no open entry for b remains, so c may queue now
+    assert world.starts() == 2
+
+
+def test_unregistered_hold_reasons_point_to_show_and_diag_is_caller_scoped(world: World) -> None:
+    queue_id = world.enqueue("x", "k1")
+    for reason in ("RuntimeError", "pending_earlier_record"):  # recorded reasons without their own explain entry
+        world.sql("UPDATE followups SET state = 'held', hold_reason = ?", reason)
+        assert world.json("followup", "show", queue_id)["next"] == f"peerhub followup show {queue_id}"
+    for session in ("other", None):  # another caller, or none, learns nothing about this caller's queue
+        world.as_caller(session)
+        code, out, _ = world.run("diag", "health", "--stream", STREAM, "--json")
+        assert code == 0 and "followups" not in json.loads(out)
+        assert "followups:" not in world.run("diag", "health", "--stream", STREAM)[1]
+
+
+def test_drain_reports_stream_and_run_failures_and_keeps_its_summary(world: World) -> None:
+    from peerhub.extensions import followup_delivery
+
+    world.enqueue("x", "k1")
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    world.patch.setattr(followup_delivery, "deliver_next", boom)
+    world.patch.setattr(run_worker, "run_pending", boom)
+    code, out, _ = world.run("run", "work")
+    assert (code, out.splitlines()) == (1, ["runs_settled\t0\terror\tRuntimeError",
+                                            f"{STREAM}\t{PEER}\terror\tRuntimeError\t-"])
+    payload = world.json("run", "work", code=1)
+    assert payload["runs_error"] == "RuntimeError" and payload["followups"][0]["outcomes"][-1]["status"] == "error"
+    assert world.starts() == 1

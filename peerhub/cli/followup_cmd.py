@@ -67,7 +67,8 @@ def register_followup_parser(subparsers: Subparsers) -> None:
                f"{DRAIN}",
     )
     actions = followup.add_subparsers(dest="followup_action", required=True)
-    enqueue = actions.add_parser("enqueue", help="Queue a prompt; `followup STREAM ...` is the same command")
+    enqueue = actions.add_parser("enqueue", help="Queue a prompt; `followup STREAM ...` is the same command unless "
+                                                 "STREAM is named like an action, such as list")
     enqueue.add_argument("stream", help="Stream whose newest turn the prompt follows")
     enqueue.add_argument("--prompt-file", required=True, help="UTF-8 file holding the prompt")
     enqueue.add_argument("--request-id", required=True, help="Idempotency key; a retry returns the same queue ID")
@@ -220,6 +221,13 @@ def _enqueue(args: argparse.Namespace, scope: FollowupScope) -> dict[str, Any]:
             peer = args.peer or peer
         else:
             peer = _peer(conn, args.stream, args.peer)
+            other = conn.execute(
+                "SELECT peer_id FROM followups WHERE caller = ? AND generation = ? AND stream = ? AND peer_id != ? "
+                "AND state IN ('pending', 'held', 'claimed') LIMIT 1",
+                (scope.caller, scope.generation, args.stream, peer)).fetchone()
+            if other is not None:  # one stream's queue serves one peer; delivery also stops a batch at another peer
+                raise _Refused("followup_peer_conflict", f"stream {args.stream} has open follow-ups for peer {other[0]}", 2,
+                               f"peerhub followup list {args.stream}")
             turn = latest_turn(conn, args.stream, peer)
             anchor, receipt = (NO_TURN, None) if turn is None else (turn.record_id, f"bridge:{turn.seq}")
             row = conn.execute("SELECT json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, "
@@ -255,7 +263,11 @@ def next_action(entry: Entry) -> str | None:
         case "pending":
             return DRAIN
         case "held":
-            return f"peerhub explain {entry.hold_reason}" if entry.hold_reason else f"peerhub followup show {entry.queue_id}"
+            from peerhub.cli.recovery import REGISTRY
+
+            if entry.hold_reason in REGISTRY:
+                return f"peerhub explain {entry.hold_reason}"
+            return f"peerhub followup show {entry.queue_id}"
         case "claimed":
             return f"wait for batch {entry.batch_id}; {DRAIN} reconciles it after its owner exits"
         case "delivered" if entry.prompt_ref:
@@ -363,31 +375,53 @@ def _import_lines(payload: dict[str, Any]) -> list[str]:
     return [*lines, f"imported {payload['created']} new of {len(payload['entries'])}; {held} held for owner reconciliation"]
 
 
+def _targets(db: str, scope: FollowupScope) -> list[tuple[str, str, str | None]]:
+    with _reader(db) as conn:
+        if conn is None:
+            return []
+        return [(str(stream), str(peer), _stream_generation(conn, str(stream))) for stream, peer, _first in conn.execute(
+            "SELECT stream, peer_id, MIN(seq) FROM followups WHERE caller = ? AND generation = ? AND peer_id IS NOT NULL "
+            "AND state IN ('pending', 'claimed') GROUP BY stream, peer_id ORDER BY 3", (scope.caller, scope.generation))]
+
+
 def drain(db: str, scope: FollowupScope, *, ask_fn: Callable[..., dict[str, Any]]) -> list[dict[str, Any]]:
-    """Recover, then deliver each of the caller's queued streams in the foreground until it stops delivering."""
-    from peerhub.extensions.followup_delivery import deliver_next, recover_stream
+    """Recover, then deliver each queued (stream, peer) in the foreground; repeat while a pass delivers.
+
+    FIFO is per stream, so a batch stops at another peer's entry and that peer's turn comes later in the pass or
+    in the next one. A failure on one stream is reported as an error outcome and the drain continues."""
+    from peerhub.extensions import followup_delivery
     from peerhub.extensions.run_launcher import owner_alive
 
     if not Path(db).is_file():
         return []
-    with _reader(db) as conn:
-        if conn is None:
-            return []
-        targets = [(str(stream), str(peer), _stream_generation(conn, str(stream))) for stream, peer, _first in conn.execute(
-            "SELECT stream, peer_id, MIN(seq) FROM followups WHERE caller = ? AND generation = ? AND peer_id IS NOT NULL "
-            "AND state IN ('pending', 'claimed') GROUP BY stream, peer_id ORDER BY 3", (scope.caller, scope.generation))]
     results: list[dict[str, Any]] = []
-    for stream, peer, generation in targets:
-        recovered = recover_stream(db, scope, stream, peer, owner_alive=owner_alive)
-        outcomes: list[dict[str, Any]] = []
-        for _ in range(DRAIN_BATCH_LIMIT if generation is not None else 0):
-            outcome = deliver_next(db, scope, stream, peer, stream_generation=generation or "", ask_fn=ask_fn)
-            outcomes.append(asdict(outcome))
-            if outcome.status != "delivered":
-                break
-        if generation is None:
-            outcomes.append({"status": "refused", "reason": "unknown_stream", "batch_id": None, "receipt_ref": None})
-        results.append({"stream": stream, "peer": peer, "recovered": recovered, "outcomes": outcomes})
+    recovered: set[tuple[str, str]] = set()
+    budget = DRAIN_BATCH_LIMIT
+    while budget > 0:
+        progressed = False
+        for stream, peer, generation in _targets(db, scope):
+            row: dict[str, Any] = {"stream": stream, "peer": peer, "recovered": {}, "outcomes": []}
+            results.append(row)
+            try:
+                if (stream, peer) not in recovered:
+                    recovered.add((stream, peer))
+                    row["recovered"] = followup_delivery.recover_stream(db, scope, stream, peer, owner_alive=owner_alive)
+                if generation is None:
+                    row["outcomes"].append({"status": "refused", "reason": "unknown_stream", "batch_id": None,
+                                            "receipt_ref": None})
+                while generation is not None and budget > 0:
+                    budget -= 1
+                    outcome = followup_delivery.deliver_next(db, scope, stream, peer, stream_generation=generation,
+                                                             ask_fn=ask_fn)
+                    row["outcomes"].append(asdict(outcome))
+                    if outcome.status != "delivered":
+                        break
+                    progressed = True
+            except Exception as error:  # reported per stream; a started batch is reconciled, never replayed
+                row["outcomes"].append({"status": "error", "reason": type(error).__name__, "batch_id": None,
+                                        "receipt_ref": None})
+        if not progressed:
+            break
     return results
 
 
@@ -399,16 +433,18 @@ def queue_health(db: str, stream: str) -> dict[str, Any] | None:
         return None
     try:
         with _reader(db) as conn:
-            if conn is None or conn.execute("SELECT 1 FROM followups WHERE stream = ? LIMIT 1", (stream,)).fetchone() is None:
+            if conn is None:
                 return None
             try:
                 scope = resolve_scope(db)
-            except _Refused as refused:
-                return {"count": None, "reason": refused.code}
-            page = list_page_sql(conn, scope, stream)
+            except _Refused:
+                return None  # without a caller scope nothing is shown, not even whether others queued entries
             count = conn.execute("SELECT COUNT(*) FROM followups WHERE caller = ? AND generation = ? AND stream = ? "
                                  "AND state IN ('pending', 'claimed', 'held')",
                                  (scope.caller, scope.generation, stream)).fetchone()[0]
+            if not count:
+                return None
+            page = list_page_sql(conn, scope, stream)
     except Exception:  # diag stays read-only and never fails on the optional queue line
         return None
     head = page.entries[0] if page.entries else None
@@ -417,8 +453,6 @@ def queue_health(db: str, stream: str) -> dict[str, Any] | None:
 
 
 def queue_health_line(health: dict[str, Any]) -> str:
-    if health.get("count") is None:
-        return f"followups: unknown ({health.get('reason')})"
     head = health.get("head")
     if not head:
         return f"followups: {health['count']} queued"

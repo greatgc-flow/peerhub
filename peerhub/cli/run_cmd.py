@@ -109,20 +109,25 @@ def _work(db: str, store: RunStore, scope: RunScope, wake: Wake, json_output: bo
     def ask_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return ask_module.ask(*args, **kwargs)
 
-    settled = run_worker.run_pending(store, scope, run_launcher.BridgeLauncher(db, ask_fn=ask_fn), wake,
-                                     run_launcher.owner_alive, run_launcher.bridge_receipt(db))
+    runs_error = None
+    try:
+        settled = run_worker.run_pending(store, scope, run_launcher.BridgeLauncher(db, ask_fn=ask_fn), wake,
+                                         run_launcher.owner_alive, run_launcher.bridge_receipt(db))
+    except Exception as error:  # a claimed run is left for owner-exit reconciliation; the follow-ups still drain
+        settled, runs_error = 0, type(error).__name__
     try:
         from peerhub.extensions.followup_queue import FollowupScope
     except ImportError:
         streams: list[dict[str, Any]] = []
     else:
         streams = followup_cmd.drain(db, FollowupScope(scope.caller, scope.generation), ask_fn=ask_fn)
+    failed = runs_error is not None or any(o["status"] == "error" for row in streams for o in row["outcomes"])
     if json_output:
-        print(json.dumps({"runs_settled": settled, "followups": streams}))
-        return 0
-    print(f"runs_settled\t{settled}")
+        print(json.dumps({"runs_settled": settled, "runs_error": runs_error, "followups": streams}))
+        return int(failed)
+    print(f"runs_settled\t{settled}" + (f"\terror\t{runs_error}" if runs_error else ""))
     for stream in streams:
         for outcome in stream["outcomes"]:
             print(f"{stream['stream']}\t{stream['peer']}\t{outcome['status']}\t{outcome['reason'] or '-'}"
                   f"\t{outcome['receipt_ref'] or '-'}")
-    return 0
+    return int(failed)

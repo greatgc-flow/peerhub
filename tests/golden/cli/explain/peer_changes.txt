@@ -1,0 +1,13 @@
+Guidance Code: peer_changes
+Meaning:       Queued follow-ups for this peer wait behind an earlier entry queued for another peer.
+Why:           FIFO order is per stream, so a batch stops at an entry for a different peer; that peer's drain delivers it first.
+Exit Code:     0
+Avoid:         Do not cancel the other peer's entry to jump the queue; run the drain again.
+Recovery Steps:
+  1. Command: peerhub run work
+     Purpose: Deliver the queue in the foreground once the stream is free
+     Prereqs: Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only.
+  2. Command: peerhub followup show QUEUE_ID --full
+     Purpose: Read the entry's anchor, revision, hold reason and prompt
+     Prereqs: Run as the caller that queued it, in the same workspace generation.
+Documentation: docs/commands.md
