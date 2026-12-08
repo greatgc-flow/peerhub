@@ -190,9 +190,25 @@ def quota_rows(items: list[Obj], pools: list[Obj], read_at: float, *,
     return rows
 
 
+def own_scope_items(items: list[Obj]) -> list[Obj]:
+    """Drop rows another account recorded (#826), so this account's plan row and gate never take the other account's
+    reading. The reader scope is the one this process's probe records; unscoped rows and an unknown scope stay."""
+    from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope
+
+    scopes: dict[str, str | None] = {}
+
+    def foreign(item: Obj) -> bool:
+        subject = str(item.get("subject_ref") or "")
+        if subject not in scopes:
+            scopes[subject] = probe_quota_scope(subject)
+        return foreign_scope(as_object(item.get("payload")), scopes[subject])
+
+    return [item for item in items if not foreign(item)]
+
+
 def dashboard_quota_rows(report: DiagnosticReport, *,
                          profiles_by_pool: Mapping[str, list[str]] | None = None) -> list[QuotaRow]:
-    items = plan_observations(report)
+    items = own_scope_items(plan_observations(report))
     items.extend(item for item in object_items(section_data(report, "observations").get("items"))
                  if item.get("kind") == "rate_limit")
     pools = object_items(section_data(report, "resource_pools").get("pools"))
@@ -586,7 +602,7 @@ def plan_pools(report: DiagnosticReport, *,
     from peerhub.extensions.observation_model import DISABLED_REASON
     from peerhub.extensions.pool_health import pool_health
 
-    items = plan_observations(report, current_only=current_only)
+    items = own_scope_items(plan_observations(report, current_only=current_only))
     pools = [p for p in object_items(section_data(report, "resource_pools").get("pools")) if p.get("kind") == "QUOTA"]
     rows = _select_quota_rows(items, pools)
     consumers = _quota_consumers(rows, items, profiles_by_pool)

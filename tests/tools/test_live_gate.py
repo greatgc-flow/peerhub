@@ -30,7 +30,7 @@ def canonical_quota_row(monkeypatch):
     report = DiagnosticReport("OK", now.timestamp(), {}, {
         "observations": Section("observations", "OK", {"items": [row]}),
     })
-    monkeypatch.setattr(live_gate.diag_quota, "runtime_quota_scope", lambda peer: "test-account")
+    monkeypatch.setattr(live_gate.diag_quota, "probe_quota_scope", lambda peer: "test-account")
     monkeypatch.setattr(live_gate, "select_store", lambda *args, **kwargs: SimpleNamespace(path=Path(__file__)))
     monkeypatch.setattr(live_gate.diag_quota, "read_quota_snapshot", lambda *args, **kwargs: report)
 

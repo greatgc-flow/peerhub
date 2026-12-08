@@ -297,18 +297,21 @@ def _no_tables(conn: sqlite3.Connection, exc: sqlite3.Error, tables: tuple[str, 
         return False
 
 
-def last_measured_account_rows(conn: sqlite3.Connection, failed: list[str]) -> sqlite3.Cursor:
-    marks = ",".join("?" for _ in failed)
+SCOPED_SCAN_ROWS = 256  # newest candidate rows of a peer searched for one under the reader's account scope
+
+
+def latest_scoped_row(conn: sqlite3.Connection, peer_id: str, kind: str, scope: str | None, *,
+                      measured: bool = False) -> sqlite3.Row | None:
+    """The newest `kind` row of `peer_id` recorded under `scope` or unscoped (#822); a None scope takes any row. Only the
+    peer's newest SCOPED_SCAN_ROWS candidates are searched, so another account's history is never a full scan."""
+    state = " AND o.state='MEASURED'" if measured else ""
+    scoped = _guarded("o.payload_json", "$.account_scope", "json_extract({c},'{p}')")
     return conn.execute(
-        "SELECT * FROM (SELECT " + _ROW_COLUMNS + ",ROW_NUMBER() OVER (PARTITION BY o.subject_ref ORDER BY o.effective_at_us DESC,"
-        "o.capture_seq DESC) AS rn FROM observations o LEFT JOIN resource_pools p ON p.resource_pool_id=o.resource_pool_ref "
-        f"WHERE o.kind='account' AND o.state='MEASURED' AND o.subject_ref IN ({marks})) WHERE rn=1", failed)
-
-
-def latest_account_quota_row(conn: sqlite3.Connection, peer_id: str) -> sqlite3.Row | None:
-    return conn.execute("SELECT " + _ROW_COLUMNS + "FROM observations o LEFT JOIN resource_pools p "
-                        "ON p.resource_pool_id=o.resource_pool_ref WHERE o.subject_ref=? AND o.kind='quota' "
-                        "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1", (peer_id,)).fetchone()
+        "SELECT * FROM (SELECT " + _ROW_COLUMNS + "FROM observations o LEFT JOIN resource_pools p "
+        f"ON p.resource_pool_id=o.resource_pool_ref WHERE o.subject_ref=? AND o.kind=?{state} "
+        "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT ?) o "
+        f"WHERE (? IS NULL OR COALESCE({scoped},'') IN ('',?)) ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1",
+        (peer_id, kind, SCOPED_SCAN_ROWS, scope, scope)).fetchone()
 
 
 def quota_age_rows(conn: sqlite3.Connection, read_us: int) -> sqlite3.Cursor:

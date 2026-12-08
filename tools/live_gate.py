@@ -37,7 +37,7 @@ def g3_quota_deferral(capture: Mapping[str, Any], account_scope: str | None, now
 def _selected_peer_deferred(peer: str) -> bool:
     from peerhub.core.peer_kinds import ALIASES
 
-    scope = diag_quota.runtime_quota_scope(peer)
+    scope = diag_quota.probe_quota_scope(peer)  # the scope diag and the G3 capture use (#826)
     if scope is None:
         return False
     db = select_store(DEFAULT_DB_PATH, cwd=ROOT, allow_process=False).path

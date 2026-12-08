@@ -65,6 +65,7 @@ class DiagnosticReport:
 
 
 _ObsKey = tuple[str, str, str | None, str | None]
+PRIOR_SCAN_ROWS = 256  # newest conclusive rows of a pool searched for its last conclusive reading
 
 
 def _quota_scope(obs: Any) -> str | None:
@@ -326,15 +327,16 @@ class ReadonlyDiag:
             o = best[key].observation
             if o.kind != "quota" or o.resource_pool_ref is None or best[key].stored_state.value not in INCONCLUSIVE_QUOTA_STATES:
                 continue
-            # A scoped attempt keeps only its own account's (or an unscoped) conclusive reading (#823).
+            # A scoped attempt keeps only its own account's (or an unscoped) conclusive reading (#823), looked up among
+            # the pool's newest PRIOR_SCAN_ROWS conclusive rows, so another account's history is never a full scan (#826).
             row = conn.execute(
-                "SELECT o.capture_seq, o.observation_id, o.subject_ref, o.resource_pool_ref, o.kind, o.source, o.state, "
-                "o.payload_json, o.observed_at, o.captured_at, o.effective_at_us FROM observations o "
+                "SELECT * FROM (SELECT o.capture_seq, o.observation_id, o.subject_ref, o.resource_pool_ref, o.kind, o.source, "
+                "o.state, o.payload_json, o.observed_at, o.captured_at, o.effective_at_us FROM observations o "
                 "WHERE o.subject_ref=? AND o.kind='quota' AND o.resource_pool_ref=? AND o.state IN ('MEASURED','ABSENT') "
-                "AND (? IS NULL OR COALESCE(CASE WHEN json_valid(o.payload_json) "
-                "THEN json_extract(o.payload_json,'$.account_scope') END,'') IN ('',?)) "
+                "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT ?) o "
+                "WHERE (? IS NULL OR COALESCE(CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.account_scope') END,'') IN ('',?)) "
                 "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1",
-                (o.subject_ref, o.resource_pool_ref, key[3], key[3])).fetchone()
+                (o.subject_ref, o.resource_pool_ref, PRIOR_SCAN_ROWS, key[3], key[3])).fetchone()
             if row is None:
                 continue
             try:
