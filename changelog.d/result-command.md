@@ -1,0 +1,1 @@
+- Add `peerhub result ID` to read the verified result for a prompt, linked reply, `STREAM@POSITION` locator or run ID. It shows hand-back, verification, next action and reported usage, holds partial or unacknowledged replies without content, and answers foreign IDs as unknown. `--full` returns the reply and `--json` the same fields.

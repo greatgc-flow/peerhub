@@ -15,7 +15,7 @@ from peerhub.cli.arguments import ArgumentParser
 from peerhub.cli.ask_cmd import with_writable
 from peerhub.cli.explain_cmd import register_explain_parser, run_explain
 from peerhub.cli.guide import register_guide_parser, render_guide, run_guide
-from peerhub.cli.job_views import register_show_parser, run_show
+from peerhub.cli.job_views import register_result_parser, register_show_parser, run_result, run_show
 from peerhub.cli.monitor import register_monitor_parser, run_monitor_command
 from peerhub.cli.store_select import DEFAULT_DB_PATH, report_missing_store, select_store
 from peerhub.cli.support import error_line
@@ -58,6 +58,7 @@ def build_parser(prog: str = "peerhub") -> ArgumentParser:
     register_explain_parser(subparsers)
     register_guide_parser(subparsers)
     register_show_parser(subparsers)
+    register_result_parser(subparsers)
     review = subparsers.add_parser("review", help="Inspect framed scoring reviews")
     review_actions = review.add_subparsers(dest="review_action", required=True)
     summary = review_actions.add_parser("summary", help="Summarize scores and finding counts")
@@ -109,6 +110,8 @@ def _dispatch_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             return run_explain(args)
         case "show":
             return run_show(args)
+        case "result":
+            return run_result(args)
         case "review":
             from peerhub.cli.review import run_review_summary
 
@@ -130,7 +133,7 @@ def _select_command_store(args: argparse.Namespace, explicit_db: bool) -> None:
 
 def _report_command_missing_store(args: argparse.Namespace) -> bool:
     monitor_action = getattr(args, "monitor_action", None)
-    check_selected_store = args.subcommand == "show" or (
+    check_selected_store = args.subcommand in ("show", "result") or (
         args.subcommand == "monitor" and monitor_action == "orphan-override"
     )
     # Diag and batch check their own stores after validating their inputs.

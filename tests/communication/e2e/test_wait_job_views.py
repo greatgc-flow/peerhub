@@ -48,7 +48,7 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
 
 
 def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
-               stream="s", reply="complete answer"):
+               stream="s", reply="complete answer", usage=None, acked=1, run=False):
     db = Path(__file__)
     monkeypatch.setenv("PEERHUB_OWNER", "fixture-reader")
     trace = []
@@ -63,7 +63,7 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         proof = reply_evidence(terminal=True, answer_loss=not verified)
         for record_id, author, position, kind, body, parent, metadata in (
             (PROMPT, "user", 1, "prompt", "private prompt", None, {"workspace_generation": generation}),
-            (RESPONSE, "cx", 2, "response", reply, PROMPT, dict(proof, delivery_id="d", execution_id="e")),
+            (RESPONSE, "cx", 2, "response", reply, PROMPT, dict(proof, delivery_id="d", execution_id="e", **({"usage": usage} if usage else {}))),
             ("rec-000000000003", "cx", 3, "response", "unlinked answer", PROMPT, {}),
         ):
             conn.execute(
@@ -74,9 +74,12 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         conn.execute(
             "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
             "attempt,certainty,claim_generation,execution_id,result_json,response_record_id,acked) "
-            "VALUES ('d',1,?,'cx',?,1,1,'TERMINAL',1,'e',?,?,1)",
-            (stream, PROMPT, json.dumps(dict(proof, response=reply)), RESPONSE),
+            "VALUES ('d',1,?,'cx',?,1,1,'TERMINAL',1,'e',?,?,?)",
+            (stream, PROMPT, json.dumps(dict(proof, response=reply)), RESPONSE, acked),
         )
+        if run:
+            conn.execute("CREATE TABLE runs (run_id TEXT, state TEXT, receipt_ref TEXT)")
+            conn.execute("INSERT INTO runs VALUES ('run-1','completed','bridge:1')")
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
                      (stream, json.dumps(dict(v=1, owner=owner))))
         conn.commit()
@@ -134,6 +137,62 @@ def test_show_generation_changes_during_read(monkeypatch, capsys):
     monkeypatch.setattr(delivery_reads, "running_workspace_generation", lambda db: next(snapshots))
     assert _show(db) == 1
     assert json.loads(capsys.readouterr().out) == {"reason": "scope_changed", "records_returned": 0}
+
+
+def _result(db, ident=PROMPT, *flags):
+    from peerhub.cli import job_views
+
+    parser = ArgumentParser()
+    job_views.register_result_parser(parser.add_subparsers(dest="subcommand"))
+    args = parser.parse_args(["result", ident, *flags])
+    args.db, args.db_source = str(db), "explicit"
+    return job_views.run_result(args)
+
+
+MEASURED = {"coverage": {"state": "MEASURED"}, "normalized": {"provider_input_tokens": 10, "output_tokens": 3,
+                                                             "cache_read_input_tokens": 4}}
+
+
+def test_result_prompt_reply_and_run_agree(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, run=True, usage=MEASURED)
+    seen = []
+    for ident in (PROMPT, RESPONSE, "s@2", "run-1"):
+        assert _result(db, ident, "--json", "--full") == 0
+        seen.append(json.loads(capsys.readouterr().out))
+    assert seen[0] == seen[1] == seen[2] == seen[3]
+    assert seen[0]["prompt_id"] == PROMPT and seen[0]["response"] == "complete answer"
+    assert _result(db, "s@1", "--json") == 0
+    assert "response" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("ident", [PROMPT, RESPONSE, "s@2", "run-1"])
+def test_foreign_reply_indistinguishable_from_unknown(monkeypatch, capsys, ident):
+    db, _ = _seed_show(monkeypatch, owner="fixture-other", run=True)
+    assert _result(db, ident) == 1
+    foreign = capsys.readouterr()
+    assert _result(db, "rec-000000000099") == 1
+    assert capsys.readouterr() == foreign
+    assert "unknown_id" in foreign.err
+
+
+@pytest.mark.parametrize("kwargs", [{"verified": False}, {"acked": 0}])
+def test_partial_reply_shows_hold_without_body(monkeypatch, capsys, kwargs):
+    db, _ = _seed_show(monkeypatch, **kwargs)
+    assert _result(db, PROMPT, "--full") == 3
+    out = capsys.readouterr().out
+    assert "unverified" in out and "recovery locator: s@1" in out
+    assert "complete answer" not in out
+
+
+def test_short_result_keeps_reported_usage_and_unknowns(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, usage=MEASURED)
+    assert _result(db) == 0
+    out = capsys.readouterr().out
+    assert "input 10, output 3, cache 4" in out and "hand-back: complete answer" in out
+    assert "peerhub result rec-000000000001 --full" in out
+    db, _ = _seed_show(monkeypatch)
+    assert _result(db) == 0
+    assert "input unknown, output unknown, cache unknown" in capsys.readouterr().out
 
 
 def _chain(monkeypatch, *, failed=False, fault=False):
