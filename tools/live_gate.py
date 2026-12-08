@@ -107,6 +107,20 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
+def _g3_quota_rows(store: Path, now: datetime) -> list[dict[str, Any]]:
+    """This process's accounts' current probe captures; another account's newer probe does not supersede them (#823)."""
+    report = diag_quota.read_quota_snapshot(store, read_at=now.timestamp())
+    section = report.sections.get("observations")
+    if section is None or report.status != "OK" or section.errors:
+        raise ValueError("G3 could not read observations from the trusted quota store")
+    rows: list[dict[str, Any]] = []
+    for row in diag_quota.current_probe_captures(section.data["items"], scope_for=diag_quota.probe_quota_scope):
+        fields = diag_quota.quota_capture_row(row)
+        fields.pop("account_scope", None)
+        rows.append({**fields, "subject_ref": row["subject_ref"], "resource_pool_ref": row["resource_pool_ref"]})
+    return rows
+
+
 def capture(args: argparse.Namespace) -> int:
     """Run the full gate and sign only evidence collected in this invocation."""
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -120,15 +134,7 @@ def capture(args: argparse.Namespace) -> int:
         raise ValueError("G3 signing key must be outside the capture")
     store: Path = args.quota_store.resolve(strict=True)
     now = datetime.now(UTC)
-    report = diag_quota.read_quota_snapshot(store, read_at=now.timestamp())
-    section = report.sections.get("observations")
-    if section is None or report.status != "OK" or section.errors:
-        raise ValueError("G3 could not read observations from the trusted quota store")
-    rows = []
-    for row in diag_quota.current_probe_captures(section.data["items"]):
-        fields = diag_quota.quota_capture_row(row)
-        fields.pop("account_scope", None)
-        rows.append({**fields, "subject_ref": row["subject_ref"], "resource_pool_ref": row["resource_pool_ref"]})
+    rows = _g3_quota_rows(store, now)
     out.mkdir(parents=True)
     (out / G3_QUOTA).write_bytes(canonical_json({"read_at": now.isoformat(), "observations": rows}))
     args.out = out

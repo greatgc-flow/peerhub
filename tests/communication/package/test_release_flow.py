@@ -77,6 +77,8 @@ def test_g3_capture_origin_at_release_entry_points(
                         lambda args, **_kw: SHA if args[1] == "rev-parse" else "")
     monkeypatch.setattr(live_gate.subprocess, "call", run_live)
     monkeypatch.setattr(live_gate.diag_quota, "read_quota_snapshot", read_quota)
+    # The capture keeps only this process's accounts' rows (#823); the fixture row is this account's.
+    monkeypatch.setattr(live_gate.diag_quota, "probe_quota_scope", lambda _peer: "test-account")
     signer = _g3_key(tmp_path, "substitute-key") if change == "signer" else key
     assert live_gate.main([
         "--yes", "--out", str(bundle), "--signing-key", str(signer), "--quota-store", str(store),

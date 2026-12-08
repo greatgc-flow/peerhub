@@ -506,8 +506,11 @@ def test_quota_report_merges_legacy_with_only_one_bound_scope():
     assert utilization.backtest(samples, now=now)["windows"][0]["samples"] == 5
 
 
-def _two_scope_store(tmp_path, monkeypatch, own_age):
-    """#816: this account's complete zero capture, then another account's newer failed probe, in one store."""
+ZERO_WEEK = "Current week (all models): 100% used resets 12:00pm"
+
+
+def _two_scope_store(tmp_path, monkeypatch, own_age, *, own_text=ZERO_WEEK, foreign_text="garbage"):
+    """#816: this account's capture, then another account's newer probe (failed by default), in one store."""
     from peerhub.core.store import CoreStore
 
     db = tmp_path / "core.db"
@@ -518,7 +521,7 @@ def _two_scope_store(tmp_path, monkeypatch, own_age):
     monkeypatch.setattr(common, "finish_probe", lambda *a, **kw: None)
     monkeypatch.setattr(claude, "_parse_claude_usage_reset",
                         lambda *a, **kw: datetime.fromtimestamp(now + 3600, UTC))
-    for root, text, age in (("own", "Current week (all models): 100% used resets 12:00pm", own_age), ("foreign", "garbage", 30)):
+    for root, text, age in (("own", own_text, own_age), ("foreign", foreign_text, 30)):
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / root))
         proc = SimpleNamespace(returncode=0, communicate=lambda text=text, **kw: (text, ""))
         monkeypatch.setattr(common, "spawn_probe", lambda *a, proc=proc, **kw: proc)
@@ -550,3 +553,57 @@ def test_foreign_scope_probe_does_not_suppress_this_accounts_refresh(tmp_path, m
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / root))
         assert diag_quota.has_recent_quota(db, "cc") is recent
         assert ("cc" in monitor_refresh._recent_quota_peers(db, QUOTA_TTL_SECONDS)) is recent
+
+
+FOREIGN_WEEK = "Current week (all models): 40% used resets 12:00pm"
+
+
+def _own_items(db, now):
+    report = diag_quota.quota_report(db, peer="cc", read_at=now)
+    return [item for group in report["pools"] for item in group["items"]]
+
+
+def test_foreign_measured_rows_do_not_hide_this_accounts_zero(tmp_path, monkeypatch):
+    """#823: another account's newer MEASURED pool rows must not hide this account's zero from diag, the ask gate or G3."""
+    db, now = _two_scope_store(tmp_path, monkeypatch, own_age=60, foreign_text=FOREIGN_WEEK)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    scope = diag_quota.runtime_quota_scope("cc")
+    week = [item for item in _own_items(db, now) if item["resource_pool_ref"] == "quota:cc:C-7D"]
+    assert sorted((item["quota_state"], item["quota_reason"], item["account_match"]) for item in week) == [
+        ("blocked", None, True), ("unknown", "scope_mismatch", False)]
+    with pytest.raises(quota_refusal.QuotaBlockedError):
+        quota_refusal.refuse_blocked_pool(db, "cc", ["C-7D"], now=now, account_scope=scope)
+    monkeypatch.setattr(live_gate, "select_store", lambda *a, **kw: SimpleNamespace(path=str(db)))
+    assert live_gate._selected_peer_deferred("cc") is True
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "foreign"))
+    assert live_gate._selected_peer_deferred("cc") is False
+    assert not quota_refusal.refuse_blocked_pool(db, "cc", ["C-7D"], now=now,
+                                                 account_scope=diag_quota.runtime_quota_scope("cc"))
+
+
+def test_two_accounts_poolless_errors_do_not_hide_each_other(tmp_path, monkeypatch):
+    """#823: each account's failed probe stays visible and recent for that account; neither forces a re-probe of the other."""
+    db, now = _two_scope_store(tmp_path, monkeypatch, own_age=60, own_text="garbage")
+    errors = [item for item in _own_items(db, now) if item["resource_pool_ref"] is None]
+    assert len(errors) == 2 and {item["state"] for item in errors} == {"ERROR"}
+    for root in ("own", "foreign"):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / root))
+        assert diag_quota.has_recent_quota(db, "cc") is True
+
+
+def test_quota_report_scope_honors_probe_config_override(tmp_path, monkeypatch):
+    """#823: diag compares rows with the scope the probe records, including PEERHUB_CLAUDE_CONFIG_DIR."""
+    db, now = _two_scope_store(tmp_path, monkeypatch, own_age=60)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "unrelated"))
+    monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    week = [item for item in _own_items(db, now) if item["resource_pool_ref"] == "quota:cc:C-7D"]
+    assert [(item["quota_state"], item["account_match"]) for item in week] == [("blocked", True)]
+
+
+def test_signed_g3_capture_reads_this_accounts_rows(tmp_path, monkeypatch):
+    """#823: the signed G3 quota capture keeps this account's zero beside another account's newer probe."""
+    db, now = _two_scope_store(tmp_path, monkeypatch, own_age=60, foreign_text=FOREIGN_WEEK)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    rows = live_gate._g3_quota_rows(db, datetime.fromtimestamp(now, UTC))
+    week = [row for row in rows if row["resource_pool_ref"] == "quota:cc:C-7D"]
+    assert [(row["state"], row["remaining_fraction"]) for row in week] == [("MEASURED", 0.0)]
