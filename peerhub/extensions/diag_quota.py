@@ -209,22 +209,34 @@ def _obs_order_key(it: Mapping[str, Any]) -> tuple[int, int]:
     return (us, int(seq) if isinstance(seq, int) and not isinstance(seq, bool) else 0)
 
 
+def _row_scope(item: Mapping[str, Any]) -> str | None:
+    scope = item.get("payload", {}).get("account_scope")
+    return scope if isinstance(scope, str) and scope else None
+
+
 def _filter_superseded_unpooled_quota(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Hide pool-less non-MEASURED quota rows once a newer MEASURED quota observation exists for the same peer."""
-    newest_measured: dict[str, tuple[int, int]] = {}
+    """Hide pool-less non-MEASURED quota rows once a newer MEASURED quota observation exists for the same peer and
+    account scope; another account's reading does not hide this one's (#823). Unscoped rows hide and are hidden as before."""
+    newest_measured: dict[tuple[str, str | None], tuple[int, int]] = {}
     for it in items:
         if it.get("kind") == "quota" and it.get("stored_state") == "MEASURED" and it.get("resource_pool_ref") is not None:
-            peer = str(it.get("subject_ref") or "")
-            key = _obs_order_key(it)
-            if key > newest_measured.get(peer, (-1, -1)):
-                newest_measured[peer] = key
+            key = (str(it.get("subject_ref") or ""), _row_scope(it))
+            order = _obs_order_key(it)
+            if order > newest_measured.get(key, (-1, -1)):
+                newest_measured[key] = order
+
+    def superseded(it: Mapping[str, Any]) -> bool:
+        peer, scope, order = str(it.get("subject_ref") or ""), _row_scope(it), _obs_order_key(it)
+        return any(newer > order for (other, other_scope), newer in newest_measured.items()
+                   if other == peer and (scope is None or other_scope is None or other_scope == scope))
+
     return [
         it for it in items
         if not (
             it.get("kind") == "quota"
             and it.get("resource_pool_ref") is None
             and it.get("stored_state") != "MEASURED"
-            and newest_measured.get(str(it.get("subject_ref") or ""), (-1, -1)) > _obs_order_key(it)
+            and superseded(it)
         )
     ]
 
@@ -298,7 +310,7 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
 
     def scope_for(subject: str) -> str | None:
         if subject not in scopes:
-            scopes[subject] = account_scope or runtime_quota_scope(subject)
+            scopes[subject] = account_scope or probe_quota_scope(subject)  # the scope this process's probe records
         return scopes[subject]
 
     current_probes = {id(row) for row in current_probe_captures(obs.data.get("items", []), scope_for=scope_for)}
@@ -384,17 +396,19 @@ def has_recent_quota(db_path: str | Path, peer: str, *, max_age_seconds: float =
         # Reuse the diagnostic snapshot's schema, integrity and read-only checks.
         with closing(ReadonlyDiag(db_path)._open()) as conn:  # pyright: ignore[reportPrivateUsage]
             has_rollups = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_rollups'").fetchone()
-            if has_rollups:
+            scope = probe_quota_scope(peer)
+            # The rollup keeps one newest row per pool whatever its account; a known scope reads the window itself so
+            # another account's newer row cannot hide this account's reading (#823).
+            if has_rollups and scope is None:
                 rows = conn.execute(
                     "SELECT o.* FROM observation_rollups AS h JOIN observations AS o ON o.capture_seq=h.latest_capture_seq "
                     "WHERE h.subject_ref=? AND h.kind='quota' AND o.effective_at_us BETWEEN ? AND ?", (peer, cutoff_us, now_us))
             else:
-                # Legacy stores still have the subject/kind/effective-time index. A newer future row for a pool masks an old one.
+                # Uses the subject/kind/effective-time index. A newer future row for a pool masks an old one.
                 rows = conn.execute(
                     "SELECT * FROM observations WHERE subject_ref=? AND kind='quota' AND effective_at_us>=? "
                     "ORDER BY effective_at_us DESC, capture_seq DESC", (peer, cutoff_us))
             seen: set[str | None] = set()
-            scope = probe_quota_scope(peer)
             for row in rows:
                 try:
                     obs, _ = row_to_observation(row)
@@ -422,9 +436,9 @@ def _limit_scoped(groups: dict[str | None, list[dict[str, Any]]]) -> None:
     for ref, items in groups.items():
         parent_ref = scoped_parent_ref(ref) if ref else None
         for item in items:
-            parent = next((p for p in groups.get(parent_ref, []) if p["subject_ref"] == item["subject_ref"]), None)
-            if (parent is None or item["state"] != "MEASURED" or parent["state"] != "MEASURED"
-                    or parent.get("account_scope") != item.get("account_scope")):
+            parent = next((p for p in groups.get(parent_ref, []) if p["subject_ref"] == item["subject_ref"]
+                           and p.get("account_scope") == item.get("account_scope")), None)
+            if parent is None or item["state"] != "MEASURED" or parent["state"] != "MEASURED":
                 continue
             left, reset = _num(item["measurements"].get("remaining_fraction")), _num(item["window"].get("resets_at"))
             parent_left = _num(parent["measurements"].get("remaining_fraction"))

@@ -9,6 +9,7 @@ Allowed: read Stream/Record/Offset/Observation/log. Forbidden: append/refresh/in
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -61,6 +62,19 @@ class DiagnosticReport:
     snapshot: dict[str, Any]
     sections: dict[str, Section]
     error: str | None = None
+
+
+_ObsKey = tuple[str, str, str | None, str | None]
+
+
+def _quota_scope(obs: Any) -> str | None:
+    """The account scope a quota row was captured under; None for other kinds and unscoped (pre-B09) rows."""
+    scope = obs.payload.get("account_scope") if obs.kind == "quota" else None
+    return scope if isinstance(scope, str) and scope else None
+
+
+def _key_order(key: _ObsKey) -> tuple[str, str, str, str]:
+    return key[0], key[1], key[2] or "", key[3] or ""
 
 
 def _default_factory(path: str) -> sqlite3.Connection:
@@ -259,19 +273,38 @@ class ReadonlyDiag:
                 "SELECT capture_seq, observation_id, subject_ref, resource_pool_ref, kind, source, state, payload_json, "
                 "observed_at, captured_at, effective_at_us FROM observations ORDER BY capture_seq"
             ).fetchall()
-        best: dict[tuple[str, str, str | None], ObservationView] = {}
+        # B09/#823: quota rows partition by account scope, so another account's newer capture cannot hide this one's.
+        scoped: dict[_ObsKey, ObservationView] = {}
         errors: list[dict[str, Any]] = []
-        for r in rows:
-            try:
-                obs, seq = row_to_observation(r)
-            except ObservationCorruptError as e:  # one bad row degrades this section only; nothing is repaired or skipped silently
-                errors.append(_err(e, observation_id=r["observation_id"], capture_seq=r["capture_seq"]))
-                continue
-            view = evaluate(obs, seq, read_us, self.policy)
-            key = (obs.subject_ref, obs.kind, obs.resource_pool_ref)
-            prev = best.get(key)
-            if prev is None or self._newer(view, prev):
-                best[key] = view
+        reported: set[int] = set()
+
+        def take(batch: list[sqlite3.Row]) -> None:
+            for r in batch:
+                try:
+                    obs, seq = row_to_observation(r)
+                except ObservationCorruptError as e:  # one bad row degrades this section only; nothing is repaired or skipped silently
+                    if r["capture_seq"] not in reported:
+                        reported.add(r["capture_seq"])
+                        errors.append(_err(e, observation_id=r["observation_id"], capture_seq=r["capture_seq"]))
+                    continue
+                view = evaluate(obs, seq, read_us, self.policy)
+                key = (obs.subject_ref, obs.kind, obs.resource_pool_ref, _quota_scope(obs))
+                prev = scoped.get(key)
+                if prev is None or self._newer(view, prev):
+                    scoped[key] = view
+
+        take(rows)
+        ttl = self.policy.ttl_for("quota")
+        window_us = read_us - round(ttl * 1_000_000) if math.isfinite(ttl) else 0
+        if has_rollups:
+            # The rollup keeps one newest row per pool; when that row is scoped, read the other scopes' rows that are
+            # still inside the quota freshness window (older ones could only be aged).
+            for subject in sorted({k[0] for k in scoped if k[1] == "quota" and k[3] is not None}):
+                take(conn.execute(
+                    "SELECT capture_seq, observation_id, subject_ref, resource_pool_ref, kind, source, state, payload_json, "
+                    "observed_at, captured_at, effective_at_us FROM observations WHERE subject_ref=? AND kind='quota' "
+                    "AND effective_at_us>=? ORDER BY capture_seq", (subject, window_us)).fetchall())
+        best = self._unhidden(scoped, window_us)
         latest_quota: dict[str, ObservationView] = {}
         if include_quota_samples:
             for view in best.values():
@@ -289,15 +322,19 @@ class ReadonlyDiag:
         # #504: when a pool's newest probe could not tell (for example a partial cc /usage), its last conclusive
         # reading rides along for the derived pool views; `items` keeps the newest attempt.
         priors: list[dict[str, Any]] = []
-        for key in sorted(best, key=lambda k: (k[0], k[1], k[2] or "")):
+        for key in sorted(best, key=_key_order):
             o = best[key].observation
             if o.kind != "quota" or o.resource_pool_ref is None or best[key].stored_state.value not in INCONCLUSIVE_QUOTA_STATES:
                 continue
+            # A scoped attempt keeps only its own account's (or an unscoped) conclusive reading (#823).
             row = conn.execute(
                 "SELECT o.capture_seq, o.observation_id, o.subject_ref, o.resource_pool_ref, o.kind, o.source, o.state, "
                 "o.payload_json, o.observed_at, o.captured_at, o.effective_at_us FROM observations o "
                 "WHERE o.subject_ref=? AND o.kind='quota' AND o.resource_pool_ref=? AND o.state IN ('MEASURED','ABSENT') "
-                "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1", (o.subject_ref, o.resource_pool_ref)).fetchone()
+                "AND (? IS NULL OR COALESCE(CASE WHEN json_valid(o.payload_json) "
+                "THEN json_extract(o.payload_json,'$.account_scope') END,'') IN ('',?)) "
+                "ORDER BY o.effective_at_us DESC,o.capture_seq DESC LIMIT 1",
+                (o.subject_ref, o.resource_pool_ref, key[3], key[3])).fetchone()
             if row is None:
                 continue
             try:
@@ -307,7 +344,7 @@ class ReadonlyDiag:
                 continue
             priors.append(item_of(evaluate(prior, seq, read_us, self.policy)))
         items: list[dict[str, Any]] = []
-        for key in sorted(best, key=lambda k: (k[0], k[1], k[2] or "")):
+        for key in sorted(best, key=_key_order):
             v = best[key]
             o = v.observation
             items.append(item_of(v))
@@ -323,9 +360,26 @@ class ReadonlyDiag:
             data["conclusive_priors"] = priors
         if include_quota_samples:
             data["early_restarts"] = read_early_restarts(conn, (
-                (peer, pool) for peer, kind, pool in best if kind == "quota" and pool is not None
+                (peer, pool) for peer, kind, pool in dict.fromkeys(k[:3] for k in best) if kind == "quota" and pool is not None
             ), read_us)
         return Section("observations", "ERROR" if errors else "OK", data, tuple(errors))
+
+    @classmethod
+    def _unhidden(cls, scoped: dict[_ObsKey, ObservationView], window_us: int) -> dict[_ObsKey, ObservationView]:
+        """Per (subject, kind, pool) the newest row stays; a row of another account scope stays beside it while it is
+        inside the quota window. Unscoped rows supersede and are superseded as before B09."""
+        groups: dict[tuple[str, str, str | None], list[tuple[_ObsKey, ObservationView]]] = {}
+        for key, view in scoped.items():
+            groups.setdefault(key[:3], []).append((key, view))
+        kept: dict[_ObsKey, ObservationView] = {}
+        for entries in groups.values():
+            newest = max((view for _, view in entries), key=lambda v: (effective_us(v.observation), v.capture_seq))
+            for key, view in entries:
+                if view is not newest and (key[3] is None or effective_us(view.observation) < window_us or any(
+                        other_key[3] is None and cls._newer(other, view) for other_key, other in entries)):
+                    continue
+                kept[key] = view
+        return kept
 
     @staticmethod
     def _newer(a: ObservationView, b: ObservationView) -> bool:
