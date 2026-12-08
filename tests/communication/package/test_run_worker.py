@@ -10,9 +10,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from peerhub.cli import run_cmd
+from peerhub.cli import run_cmd, run_scope
 from peerhub.extensions import caller
-from peerhub.extensions.run_worker import Claim, Completion, InboxRow, RunInbox, RunScope, RunStore, Wake, run_pending
+from peerhub.extensions.run_worker import (
+    Claim, Completion, InboxRow, RunInbox, RunScope, RunStatus, RunStore, Wake,
+    run_pending,
+)
 from tools import qualify_run_worker as qualification
 
 
@@ -438,3 +441,94 @@ def test_run_store_rolls_back_an_incomplete_migration(tmp_path: Path) -> None:
         assert not conn.in_transaction
         assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'runs'").fetchone() is None
         assert RunStore(conn).inbox(RunScope("ada", "generation")) == []
+
+
+def test_submit_compares_canonical_ask_digest_not_raw_text() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        scope = RunScope("caller", "generation")
+        runs = RunStore(conn)
+        run_id = runs.submit(scope, "request", "lane", '{"mode": "read", "peer": "cx", "web": []}')
+        assert runs.submit(scope, "request", "lane", '{"web":[],"peer":"cx","mode":"read"}') == run_id
+        for changed in ('{"mode":"write","peer":"cx","web":[]}', '{"mode":"read","peer":"ag","web":[]}'):
+            with pytest.raises(ValueError, match="different ask"):
+                runs.submit(scope, "request", "lane", changed)
+        with pytest.raises(ValueError, match="different ask"):
+            runs.submit(scope, "request", "other-lane", '{"mode":"read","peer":"cx","web":[]}')
+        for invalid in ('{"mode":"read","mode":"write"}', "not json", '{"n": NaN}'):
+            with pytest.raises(ValueError):
+                runs.submit(scope, "fresh", "lane", invalid)
+        assert runs.pending(scope) == [run_id]
+
+
+def test_submit_retry_matches_legacy_raw_string_snapshot(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database)) as conn:
+        conn.executescript("""
+            CREATE TABLE runs (
+                caller TEXT NOT NULL, generation TEXT NOT NULL, request_key TEXT NOT NULL,
+                run_id TEXT NOT NULL UNIQUE, stream TEXT NOT NULL, ask_json TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending', fence INTEGER NOT NULL DEFAULT 0,
+                invocation_id INTEGER, receipt_ref TEXT, done_seq INTEGER, owner_pid INTEGER,
+                owner_identity TEXT, PRIMARY KEY (caller, generation, request_key)
+            );
+            INSERT INTO runs (caller, generation, request_key, run_id, stream, ask_json) VALUES
+                ('ada', 'generation', 'spaced', 'legacy', 'lane', '{"peer": "cx", "mode": "read"}'),
+                ('ada', 'generation', 'raw', 'opaque', 'lane', 'not json');
+        """)
+        runs = RunStore(conn)
+        assert runs.submit(scope, "spaced", "lane", '{"mode":"read","peer":"cx"}') == "legacy"
+        with pytest.raises(ValueError, match="different ask"):
+            runs.submit(scope, "spaced", "lane", '{"mode":"write","peer":"cx"}')
+        with pytest.raises(ValueError, match="different ask"):
+            runs.submit(scope, "raw", "lane", "{}")
+        assert runs.lookup_run(scope, "legacy") == RunStatus("pending", "lane", None, None)
+        claim = runs.claim(scope, "opaque")
+        assert claim is not None and claim.ask_json == "not json"
+
+
+def test_ack_rejects_a_future_run_and_keeps_the_cursor(tmp_path: Path) -> None:
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(tmp_path / "runs.db")) as conn:
+        runs = RunStore(conn)
+        settled = _settle(runs, scope, "settled", 1)
+        pending = runs.submit(scope, "pending", "lane", "{}")
+        claimed = runs.submit(scope, "claimed", "lane", "{}")
+        reserved = runs.submit(scope, "reserved", "lane", "{}")
+        assert runs.claim(scope, claimed) is not None
+        held = runs.claim(scope, reserved)
+        assert held is not None and runs.reserve_invocation(held, 2)
+        assert runs.ack(scope, settled) == settled
+        for future in (pending, claimed, reserved):
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                runs.ack(scope, future)
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                runs.inbox(scope, after=future)
+        assert runs.complete(held, 2, "bridge:2")
+        assert [row.run_id for row in runs.inbox(scope)] == [reserved]
+        assert runs.ack(scope, reserved) == reserved
+
+
+def test_cli_submit_shares_result_reader_scope_and_canonical_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PEERHUB_RUN_WORKER", "1")
+    (tmp_path / "workspace.generation").write_text("  gen \n", encoding="utf-8")
+    detail = {"session": "s1", "owner": None}
+    monkeypatch.setattr(caller, "detect_caller", lambda: detail)
+    db = tmp_path / "core.db"
+
+    def submit(ask: str) -> int:
+        args = _run_args(tmp_path, "submit", stream="lane", request_key="k", ask_json=ask)
+        return run_cmd.run_run(args)
+
+    assert submit('{"mode":"read","peer":"cx"}') == 0
+    run_id = capsys.readouterr().out.strip()
+    assert submit('{"peer": "cx", "mode": "read"}') == 0
+    assert capsys.readouterr().out.strip() == run_id
+    assert submit('{"peer":"cx","mode":"write"}') == 2
+    assert "run_submit_rejected" in capsys.readouterr().err
+    scope = run_scope.run_scope(detail, run_scope.read_run_generation(db))
+    assert scope == RunScope("s1", "gen")
+    status = run_scope.lookup_scoped_run(db, scope, run_id)
+    assert status is not None and status.state == "pending"
