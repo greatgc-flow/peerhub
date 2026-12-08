@@ -1,1 +1,0 @@
-- Scope Windows upgrade blockers to the PeerHub installation being upgraded and defer when unreadable process details prevent ruling out an upgrade blocker. The upgrade plan lists other PeerHub and provider processes as informational (#772).

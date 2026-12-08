@@ -1,5 +1,0 @@
-- Allow a bounded Linux process-tree check after termination so a reaping race does not prematurely report an unconfirmed exit.
-- Keep monitor pool families together at row and height limits, and show how many rows and families are hidden.
-- Verify simulated worker restarts through scoped durable inbox records, with bounded read-only waits that recover from a missing wake signal.
-- Preserve original follow-up requests across idempotent revisions, scoped terminal inspection and revision-aware cancellation in the qualification queue.
-- Trace keyboard input, focus and repaints in the live monitor after console cleanup. Press q to quit the watch.

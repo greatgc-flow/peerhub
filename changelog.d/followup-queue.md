@@ -1,1 +1,0 @@
-- Add the durable follow-up queue store for a busy stream: staged messages keep their text, deliver as one FIFO resume batch, and are held on taint, uncertainty or a changed stream generation (#681). The `followup` command and worker wake follow with E1.

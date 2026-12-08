@@ -1,1 +1,0 @@
-- Give POOLS up to eight rows before RECENT in the default terminal monitor and count omitted pools in the footer (#777).

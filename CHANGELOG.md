@@ -8,6 +8,42 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-08
+
+- Guide both ag ask modes to use ripgrep for globbed file listing and search, with a dedicated grant for `rg --files` and its glob options (#759).
+- Security: ag's rg, grep and findstr grants now accept only allowlisted search flags and relative workspace paths, so an ask can no longer run a program through `rg --hostname-bin` or read files outside the workspace through absolute or `..` paths (#780).
+- Grant both Claude Code ask modes pytest, Pyright, workspace search, Git inspection and read-only GitHub CLI commands per ask. Writable asks also enable workspace edits (#784).
+- Deny report and output options for read-only Claude Code checks, including bundled short options. In both modes, deny quoting, escaping and expansion characters in any argument of a granted command, and deny nonlocal target spellings.
+- Pass the Claude Code command grant and its denies in a per-ask settings file, so Windows `claude.cmd` asks launch within the cmd.exe character and length limits.
+- Show the reported Codex context window for registered leads and recent ask sessions. Use the finished ask's last-call input in monitor JSON and retain the reported usage for cache share.
+- `peerhub diag --plan` prints a compact decision view (HOST, RUN, START, ALERT, POOL, PICK, USABLE; `--all` restores the full plan), `--plan --json` adds `host`, `running`, `peers`, `alerts`, `pick`, `usable` and `omitted`, `--monitor summary` prints a decision summary of about 2 KB, `--pick` skips top-tier profiles unless `--tier top` and breaks ties cx, then ag, then cc, and bare `diag --json` adds a `streams` summary.
+- Add the durable follow-up queue store for a busy stream: staged messages keep their text, deliver as one FIFO resume batch, and are held on taint, uncertainty or a changed stream generation (#681). The `followup` command and worker wake follow with E1.
+- Add opt-in signed G3 quota and JUnit captures for release audits. Release run and publish verify submitted captures with an operator-pinned OpenSSH public key, and authentic live failures remain observational.
+- Build the monitor from one document in the order POOLS, RUNNING, SESSIONS, SYSTEM, RECENT: SESSIONS lists active and idle sessions and folds retained sessions and unregistered leads into one line each, the header shows `leads busy/total`, and `WORK` is now `RUNNING`.
+- The live monitor scrolls a window over the whole document: Up, Down, PgUp, PgDn, Home, End and Tab move focus by row, Enter opens folds and the DB and Tokens panes, and `PEERHUB_MONITOR_KEY_TRACE=1` records scroll position.
+- Give POOLS up to eight rows before RECENT in the default terminal monitor and count omitted pools in the footer (#777).
+- Document the monitor viewport keys, focus identity, height order and the budgeted `diag --plan` view (design 08 F).
+- Look-alike monitor rows keep their own focus instead of matching by digit-stripped text.
+- Keep tracked text and CLI integration pins stable across Git line-ending settings while preserving exact-byte checks for sealed specs, packaged schemas and release artifacts.
+- Allow a bounded Linux process-tree check after termination so a reaping race does not prematurely report an unconfirmed exit.
+- Keep monitor pool families together at row and height limits, and show how many rows and families are hidden.
+- Verify simulated worker restarts through scoped durable inbox records, with bounded read-only waits that recover from a missing wake signal.
+- Preserve original follow-up requests across idempotent revisions, scoped terminal inspection and revision-aware cancellation in the qualification queue.
+- Trace keyboard input, focus and repaints in the live monitor after console cleanup. Press q to quit the watch.
+- Document the current residual issue and PR scope, source/document gaps, implementation contracts, red-first acceptance cases and independent design-readiness review; correct the ag permission page's workspace-confinement claim. Runtime behavior is unchanged.
+- Use the same family PACE order in the default terminal monitor, compact output, expanded output and pipes.
+- Read a scoped, verified ask reply by prompt ID, reply ID or stream position with `peerhub result`.
+- Decode Windows monitor navigation through VK and VT input, preserving ordered repeats and restoring the original console input mode.
+- Report session liveness separately from stored lifecycle state and bind retained-session page reads to the selected store and generation.
+- `peerhub result` now accepts the run ID of a completed run, and shows a hold with the prompt locator and exit code 3 instead of an unknown ID when the reply for a prompt ID, prompt locator or run ID is partial or unacknowledged. The hold never includes reply content, and foreign IDs still answer unknown.
+- Add `peerhub run submit|inbox|await|ack` with JSON output, a fenced run store and a durable completion cursor. Detached runs stay disabled unless `PEERHUB_RUN_WORKER=1`. Provider launch wiring is pending.
+- Include worker exit codes and truncation flags in bounded ask receipts. Malformed worker output produces an inspection action without replaying the ask.
+- Use `ask --json --usage-phase readiness` or `--usage-phase work` to read token counts by delivery attempt. Missing counters stay unknown.
+- Catch CRLF in tracked text during local pre-PR checks and CI, with named files and a repair command. Require LF in writable peer briefs and delegated writer prompts.
+- Scope Windows upgrade blockers to the PeerHub installation being upgraded and defer when unreadable process details prevent ruling out an upgrade blocker. The upgrade plan lists other PeerHub and provider processes as informational (#772).
+- Add an opt-in host-local workspace pact for shared ask start limits, pause, expiry and free RAM checks. New and queued asks enforce the pact before launch. `peerhub diag --plan` previews the same decision.
+- Both workspace owners agree to activate the pact and set `PEERHUB_WORKSPACE_PACT` to the shared absolute JSON path and `PEERHUB_WORKSPACE_ID` to each local workspace ID. Version 1 uses `version`, `workspaces`, `peer_caps` keyed by adapter kind, `total_cap`, `min_free_ram_gib` (initially 8), `pause_reason` (null when active), and `expires_at` (Unix seconds). Both leads need write access to the adjacent slot ledger and its directory.
+
 ## [0.34.0] - 2026-12-07
 
 - Upgrade and verify the host PeerHub virtual environment after publishing to PyPI, with a resumable pending exit while asks hold leases.

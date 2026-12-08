@@ -1,3 +1,0 @@
-- Grant both Claude Code ask modes pytest, Pyright, workspace search, Git inspection and read-only GitHub CLI commands per ask. Writable asks also enable workspace edits (#784).
-- Deny report and output options for read-only Claude Code checks, including bundled short options. In both modes, deny quoting, escaping and expansion characters in any argument of a granted command, and deny nonlocal target spellings.
-- Pass the Claude Code command grant and its denies in a per-ask settings file, so Windows `claude.cmd` asks launch within the cmd.exe character and length limits.

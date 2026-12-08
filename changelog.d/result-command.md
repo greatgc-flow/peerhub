@@ -1,1 +1,0 @@
-- `peerhub result` now accepts the run ID of a completed run, and shows a hold with the prompt locator and exit code 3 instead of an unknown ID when the reply for a prompt ID, prompt locator or run ID is partial or unacknowledged. The hold never includes reply content, and foreign IDs still answer unknown.
