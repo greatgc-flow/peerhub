@@ -100,7 +100,22 @@ Score **design readiness**, separately from implementation, release readiness, m
 | Combined measurement node overstates lane prerequisites | Only required grant qualification gates operational lane dispatch | W7 experiments do not gate W8/offline work |
 | Evidence and external-state precision | Pre-PR results recorded; external workspace-env R2 is explicitly unverified; final review record will identify the confirmed candidate | Exact candidate review and final tree/remote verification |
 
-**Round 2 — corrected candidate: independent confirmation pending.** The preceding fixes are documentation changes only. The final score is reported only after reviewers confirm the corrected frozen candidate and no hard blocker remains. Original implementation/live/native/consumer gates remain open.
+**Round 2 — corrected candidate: AGREE, conservative final score 99/100.** All three independent reviewers confirmed their bounded corrections, with no unresolved SAFETY finding. Requirement review scored **100**, source/contract review **99**, and documentation/PR review **99**. The delivery uses the minimum, not an average. The source review's one-point reservation was final record/remote close-out, now recorded here; its original score is retained. Original implementation/live/native/consumer gates remain open.
+
+| Criterion | Weight | Final documentation/PR reviewer score |
+|---|---:|---:|
+| Requirement completeness | 20 | 20 |
+| Source/document traceability | 15 | 15 |
+| Contract implementability | 20 | 20 |
+| TDD specificity | 20 | 19 |
+| Sequence and ownership | 10 | 10 |
+| Safety and compatibility | 10 | 10 |
+| Verification and honesty | 5 | 5 |
+| **Total** | **100** | **99** |
+
+**One nonblocking deduction is retained:** when implementing RT23, spell out interruption during import → reopen and verify that restart or an ambient catalog change cannot promote a legacy authorization-unknown hold. The current migration contract already requires atomic conflict handling, explicit reconciliation and no default-derived historical permission; this is additional implementation-test precision, not permission to weaken that contract. No further design review round is required unless the confirmed contracts change.
+
+**Reviewed and delivered identity.** The correction was independently reviewed at local commit `d72446ded579409795ceda8ed50ac56d523fc2d7`, tree `b07c99c3f1638463dd6a1e6e00c428d492f39afb`. The published [reviewed-content commit](https://github.com/greatgc-flow/peerhub/commit/86bcee5451ab34555777f52c9f6c7d3e98deb76a) was fetched and has exactly that tree. All 15 uploaded file blobs matched local Git object hashes. The final close-out update changes only this analysis record; the confirmed requirements, contracts, tests and other documents retain their reviewed bytes. Main and the 13 issue states were re-read and unchanged at close-out. The [delivery branch](https://github.com/greatgc-flow/peerhub/tree/docs/residual-pre-tdd-20261208) contains the complete package; no source code, product pins, main ref, issue state, live provider or user host was changed.
 
 ### Historical analysis starts below
 
