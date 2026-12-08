@@ -1,2 +1,3 @@
 - Use the same family PACE order in the default terminal monitor, compact output, expanded output and pipes.
 - Read a scoped, verified ask reply by prompt ID, reply ID or stream position with `peerhub result`.
+- Decode Windows monitor navigation through VK and VT input, preserving ordered repeats and restoring the original console input mode.
