@@ -11,7 +11,6 @@ from peerhub.cli.monitor_format import (
     PoolEntry,
     display_min_quota,
     is_reset_pending,
-    limit_pool_rows,
     na_reason,
     ordered_pools,
     pool_heading,
@@ -125,14 +124,13 @@ def _pools_heading(title: str, head: str, width: int, unicode: bool, rich: bool,
     return heading.replace(marker, osc_link(f"{guide_url.partition('#')[0]}#pools", marker), 1) if guide_url else heading
 
 
-def pool_section(ordered: list[tuple[dict[str, Any], int]], rows: list[dict[str, Any]],
+def pool_section(shown: list[tuple[dict[str, Any], int]], rows: list[dict[str, Any]],
                  width: int, unicode: bool, keep: str | None = None, *,
-                  rich: bool = False, paint: bool = False, expand: bool = False, guide_url: str | None = None,
+                 total: int, rich: bool = False, paint: bool = False, guide_url: str | None = None,
                  profile_urls: Mapping[str, Any] | None = None
                  ) -> tuple[list[str], list[list[str]], bool]:
     """Render reported pools and reset placeholders."""
-    head = pool_heading(len(ordered))
-    shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
+    head = pool_heading(total)
     entries: list[PoolEntry] = []
     qualifiers = account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row, _ in shown)
     for index, (row, depth) in enumerate(shown):

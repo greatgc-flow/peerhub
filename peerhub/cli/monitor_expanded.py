@@ -199,7 +199,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     """Admit whole entries by priority and render the admitted rows in section order."""
     heads: list[list[str]] = []
     entries: list[tuple[int, int, str, list[str]]] = []
-    active, critical, routing, problems, actions, detail = range(6)
+    active, critical, quota, routing, problems, actions, detail = range(7)
 
     def add(name: str, head: list[str], rows: list[list[str]], tier: int, *,
             first: int = 0, rest: int | None = None, rest_name: str | None = None) -> None:
@@ -217,7 +217,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     head, pools = frame.section("pools")
     if head:
         first = max(1, frame.priority_pools) if frame.pool_entries else len(pools)
-        add("pools", head, pools, critical, first=first, rest=detail)
+        add("pools", head, pools, critical, first=first, rest=quota)
     add("quota notes", [], [wrap_text(line, target) for line in frame.pool_facts] + [frame.pool_gap], actions)
     system_index = len(heads)
     if frame.system:
@@ -250,10 +250,13 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     if limit < len(base):
         return []
     unlisted = max(0, frame.running_total - len(running))
-    reserve = int(limit > len(base) and (full_height > limit or unlisted > 0))
+    unlisted_pools = max(0, frame.pools_total - len(frame.pool_entries))
+    reserve = int(limit > len(base) and (full_height > limit or unlisted > 0 or unlisted_pools > 0))
     room = limit - reserve - len(base)
     shown: dict[int, list[str]] = {}
     hidden: Counter[str] = Counter({"running": unlisted}) if unlisted > 0 else Counter()
+    if unlisted_pools:
+        hidden["pools"] = unlisted_pools
     blocked: set[int] = set()
     for _, index, name, row in sorted(entries, key=lambda entry: entry[0]):
         head = heads[index]
