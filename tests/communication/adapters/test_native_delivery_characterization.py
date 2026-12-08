@@ -86,6 +86,8 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
     assert payload.pop("provider_telemetry")["schema_version"] == 1
     sources = {"cc": "cc.result.session_id", "cx": "cx.thread.started", "ag": "ag.conversation_id"}
     assert payload == {"response": "OK", **reply_evidence(terminal=True, answer_loss=False), **({"usage": usage} if usage else {}),
+                       "worker_exit": {"exit_code": 0, "stdout_truncated": False,
+                                       "output_truncated": False, "display_truncated": False},
                        "vendor_session": {"id": "s1", "source": sources[kind]}}
     assert len(tape.launches) == 1
     argv, stdin = tape.launches[0]

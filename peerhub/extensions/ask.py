@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
 
-from peerhub._model_config import (STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
+from peerhub._model_config import (ASK_USAGE_PHASES, STORAGE_ADMISSION_SECONDS, UNSET, AskTimeouts, SilenceInput, TotalInput, ask_lease_seconds,
                                    positive_seconds, read_timeout_policy, resolve_ask_timeouts, timeout_policy_payload)
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountBinding, AccountRef
@@ -22,6 +22,7 @@ from peerhub.extensions import adapters, workspace_changes
 from peerhub.extensions.adapters import CliRuntimeTarget
 from peerhub.extensions.adapters.api import API_TARGETS, ApiRuntimeTarget, RequestRejected
 from peerhub.extensions.adapters.registry import SPECS
+from peerhub.extensions.ask_budgets import read_phase_usage
 from peerhub.core.peer_kinds import BUILTIN_PEER_CHOICES, TASK_CLASSES, ProviderTraits, peer_kind
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED
@@ -182,6 +183,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                                     session_generation=delivery["session_generation"], detail={"cancel_record_id": cancel_id}))
         result.update(reason="cancelled_before_invoke", response=None)
         result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
+        if phase_usage := read_phase_usage(conn, delivery["delivery_id"]):
+            result["phase_usage"] = phase_usage
         _set_ask_error(result)
         return result
     stored = json.loads(delivery["result_json"])
@@ -198,7 +201,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     # final public envelope and allowlisted delivery fields cross the API boundary.
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
-                  "empty_response", "task_effects", "denied_actions", "ag_command_denial", "env_scrubbed", "partial_response", "usage") if key in stored})
+                  "empty_response", "task_effects", "denied_actions", "ag_command_denial", "env_scrubbed", "partial_response", "usage",
+                  "worker_exit") if key in stored})
     for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
@@ -226,6 +230,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
         result["task_effects"] = "unverified"
     _mark_denied_empty(result, peer_id, kind)
     result.update(_read_delivery_timeouts(conn, delivery["delivery_id"]))
+    if phase_usage := read_phase_usage(conn, delivery["delivery_id"]):
+        result["phase_usage"] = phase_usage
     if (delivery["certainty"] == "TERMINAL" and not unresolved_reply_lifecycle(result)
             and conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (delivery["delivery_id"],)).fetchone()[0]):
         result["reason"] = "uncertain"
@@ -696,7 +702,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         model: str | None = None, effort: str | None = None, timeout_s: TotalInput = UNSET,
         profile: str | None = None, silence_timeout_s: SilenceInput = UNSET, writable: bool = False,
         add_dirs: Sequence[str | Path] = (), web: bool = False,
-        task_class: str | None = None, expect_paths: Sequence[str] = (), allow_heavy: bool = False,
+        task_class: str | None = None, usage_phase: str | None = None,
+        expect_paths: Sequence[str] = (), allow_heavy: bool = False,
         max_bytes: int = 1_000_000, runtime: RuntimeTarget | None = None,
         fresh: bool = False, session: str | None = None, downstream_of: str | None = None,
         on_output: Callable[[str], None] | None = None,
@@ -723,6 +730,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         raise ValueError("ask author and target peer must differ")
     if task_class is not None and task_class not in TASK_CLASSES:
         raise ValueError(f"unknown task class {task_class!r}; use one of {', '.join(TASK_CLASSES)}")
+    if usage_phase is not None and usage_phase not in ASK_USAGE_PHASES:
+        raise ValueError("usage phase must be readiness or work")
     if expect_paths and not writable:
         raise ValueError("--expect-paths needs --writable")
     # Resolve adapter configuration before any bootstrap/migration or prompt append.
@@ -835,6 +844,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             prompt_metadata["add_dirs"] = added  # #517: additional requested workspace roots
         if task_class is not None:
             prompt_metadata["task_class"] = task_class  # profile stats compare asks of one class
+        if usage_phase is not None:
+            prompt_metadata["usage_phase"] = usage_phase
         if expect_paths:
             prompt_metadata["expect_paths"] = list(expect_paths)
         if allow_heavy:
@@ -1232,6 +1243,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                         result["status"] = "delivered"
                 elif result["status"] != "blocked_uncertain" or result["record_id"] == rec.record_id:
                     result.update(_read_delivery_timeouts(conn, result["delivery_id"]))
+                    if phase_usage := read_phase_usage(conn, result["delivery_id"]):
+                        result["phase_usage"] = phase_usage
         result.setdefault("timeout_policy", applied_policy)
         result.setdefault("timeout_event", None)
         if result["status"] == "blocked_uncertain":
@@ -1246,7 +1259,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         result.update({key: value for key, value in bridge.delivery_details(result.get("delivery_id")).items()
                        if key not in REPLY_EVIDENCE_KEYS})
         if isinstance(result.get("detail"), dict):
-            for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message"):
+            for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message", "worker_exit"):
                 if k in result["detail"] and k not in result:
                     result[k] = result["detail"][k]
         result.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=rec.record_id, web=web)
