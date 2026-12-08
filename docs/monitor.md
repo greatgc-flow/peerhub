@@ -392,9 +392,11 @@ A fresh account plan can fill in a quota note via `display_plan` and `plan_sourc
   `RUNNING`. POOLS_CAP counts rows and admits whole families, never splitting one. Blocks shrink in this order:
   notes, retained, unregistered, recent, system, sessions, running, pools. RECENT and retained sessions give up rows
   first and POOLS last. `+N hidden` counts omitted entries.
-- **`--compact`** (also the default for pipes) uses `COMPACT_MAX_LINES` and `COMPACT_MAX_BYTES`.
-  The verdict reports RAM status when SYSTEM cannot fit. POOLS and running entries use
-  `POOLS_CAP` and `RUNNING_CAP`.
+- **`--compact`** (also the default for pipes) prints the compact document within `COMPACT_MAX_LINES` and
+  `COMPACT_MAX_BYTES`. It gives back the alerts and the LEADS and TOKENS rows first, then follows the order above
+  with its hints kept until SYSTEM is down to its heading. Past every floor each block keeps its heading with its
+  count, and POOLS goes last. The verdict reports RAM status when SYSTEM cannot fit. POOLS and running entries use
+  `POOLS_CAP` and `RUNNING_CAP`; overdue running asks come first.
 - **`--expand`** opens ATTN and DB details, lists every loaded pool and adds quota, peer,
   execution, session, usage and context details. Use the Guide, the `?` help pane or
   `peerhub explain monitor-states` for the pool glossary. On a live terminal the expanded document fits the height and

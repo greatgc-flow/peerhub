@@ -68,7 +68,7 @@ def test_system_band_bars_and_floor_tick(samples):
     assert "RAM 6.6/32G free [####|.................] ok" in lines[2]
     assert "CPU 33% [#####......|..] warn 80%" in lines[2]
     assert "DISK 260/1900G free [###...................]" in lines[3]
-    short = render_grouped_frame(payload, width=100, height=4).splitlines()
+    short = render_grouped_frame(payload, width=100, height=3).splitlines()  # SYSTEM keeps its summary line while it fits (D1)
     assert "RAM ok" in short[0] and short[0].endswith("PeerHub 0.31.0")
     assert all("SYSTEM" not in line for line in short)
 
