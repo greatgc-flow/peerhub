@@ -1,1 +1,2 @@
 - ag command grants deny curly quotes, PowerShell-only whitespace (NBSP, vertical tab, Unicode spaces), Unicode dashes and `@{}` in bare words, which PowerShell could use to split a granted command or run a statement (#815).
+- ag on the Windows argv transport now caps prompts at 28,000 bytes (was 30,000), since the grant rules already take about 4.3k of the 32,767-character command line; a test pins that a maximum prompt fits.

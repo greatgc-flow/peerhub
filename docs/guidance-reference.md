@@ -200,7 +200,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 - **Exit Code**: 1
 - **Meaning**: The prompt exceeds the provider inline byte limit; no provider process started.
-- **Why**: Every provider has a 1,000,000-byte inline maximum and receives the prompt on stdin. Only ag on the argv transport (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) has a lower limit: 30,000 bytes on Windows, 120,000 bytes on POSIX. The byte count includes injected catch-up history.
+- **Why**: Every provider has a 1,000,000-byte inline maximum and receives the prompt on stdin. Only ag on the argv transport (an agy without stream-json input, or PEERHUB_AG_TRANSPORT=argv) has a lower limit: 28,000 bytes on Windows, 120,000 bytes on POSIX. The byte count includes injected catch-up history.
 - **Safe Recovery Actions**:
   1. `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --request-id NEW_REQUEST_ID`: split the prompt into parts under the limit (one ask each); for an ag argv limit (old agy or PEERHUB_AG_TRANSPORT=argv), send it to a stdin peer permitted by this workspace instead (1,000,000-byte maximum) on a separate stream, since a stream belongs to one peer; if the prompt itself is under the limit, catch-up history pushed it over, so start a new --stream; a changed prompt needs a new request-id (Prerequisites: Use the byte count and limit in the error detail; switching providers does not help above the shared 1,000,000-byte maximum.)
 - **Avoid**: Do not retry an unchanged over-limit prompt or reuse its request-id for a changed prompt.
