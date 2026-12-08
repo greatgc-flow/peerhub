@@ -9,8 +9,9 @@ turns it into a hold for reconciliation.
 
 Transaction contract
     The module-level ``*_sql`` helpers take a caller-owned connection inside an open
-    writer transaction. They never BEGIN, COMMIT or ROLLBACK, and they raise only
-    before they mutate. Production runs them inside the bridge writer transaction
+    writer transaction. They never BEGIN, COMMIT or ROLLBACK. A helper may raise
+    after a partial write (for example a failed audit insert), so the caller must
+    roll back its transaction on any exception. Production runs them inside the bridge writer transaction
     (``ClaimStore.acquire(prepare=...)``), so the prefix claim and the stream claim
     commit or roll back together. ``FollowupStore`` is the dedicated-database
     wrapper: it owns ``BEGIN IMMEDIATE``/``COMMIT`` per call and wakes the worker
@@ -406,14 +407,14 @@ def revise_sql(
     if state != "pending" or current != expected_revision:
         return None
     conn.execute("""
-        UPDATE followups SET prompt = ?, allow_heavy = ?, revision = ?, prompt_digest = ?, updated_at = ?
-        WHERE queue_id = ?
-    """, (prompt, consent, revision, digest, now, queue_id))
-    conn.execute("""
         INSERT INTO followup_revisions (queue_id, caller, generation, revision, request_key, prompt_digest,
             allow_heavy, prior_prompt, prior_allow_heavy, revised_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (queue_id, scope.caller, scope.generation, revision, request_key, digest, consent, prior_prompt,
           prior_consent, now))
+    conn.execute("""
+        UPDATE followups SET prompt = ?, allow_heavy = ?, revision = ?, prompt_digest = ?, updated_at = ?
+        WHERE queue_id = ?
+    """, (prompt, consent, revision, digest, now, queue_id))
     return revision
 
 
@@ -550,13 +551,13 @@ def claim_prefix_sql(
                              (entry.queue_id,))
                 blocked = "prompt_too_large"
                 break
+            cost = prompt_size + (len(_BATCH_SEPARATOR) if prefix else 0)
+            if size + cost > BATCH_UTF8_LIMIT:  # also stops before an oversized non-head prompt reaches admit
+                break
             if heavy and not entry.allow_heavy:
                 blocked = "heavy_consent_required"
                 break
             if admit is not None and (blocked := admit(entry)) is not None:
-                break
-            cost = prompt_size + (len(_BATCH_SEPARATOR) if prefix else 0)
-            if size + cost > BATCH_UTF8_LIMIT:
                 break
             size += cost
             prefix.append(entry)
@@ -565,48 +566,60 @@ def claim_prefix_sql(
     if acquire_stream is not None and not acquire_stream():
         return ClaimResult(None, "stream_busy")
     batch_id = uuid4().hex
-    marks = ",".join("?" * len(prefix))
-    conn.execute(
-        f"UPDATE followups SET state = 'claimed', batch_id = ?, dispatch_frontier = ?, claimed_at = ? "
-        f"WHERE queue_id IN ({marks})", (batch_id, frontier, now, *(entry.queue_id for entry in prefix)),
-    )
     members = json.dumps([[entry.queue_id, entry.revision] for entry in prefix], separators=(",", ":"))
     conn.execute("""
         INSERT INTO followup_batches (batch_id, caller, generation, stream, stream_generation, members, frontier,
             claim_fence, evidence, claimed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (batch_id, scope.caller, scope.generation, stream, stream_generation, members, frontier, claim_fence,
           evidence, now))
+    marks = ",".join("?" * len(prefix))
+    conn.execute(
+        f"UPDATE followups SET state = 'claimed', batch_id = ?, dispatch_frontier = ?, claimed_at = ? "
+        f"WHERE queue_id IN ({marks})", (batch_id, frontier, now, *(entry.queue_id for entry in prefix)),
+    )
     claimed = conn.execute(f"SELECT {_COLUMNS} FROM followups WHERE batch_id = ? ORDER BY seq", (batch_id,)).fetchall()
     return ClaimResult(Batch(scope, batch_id, stream, tuple(_entry(row, True) for row in claimed), frontier), blocked)
+
+
+def _whole_batch(conn: sqlite3.Connection, batch: Batch, invocation: str, args: tuple[object, ...]) -> bool:
+    """True when the claimed rows matching ``invocation`` are exactly the batch's entries in its scope."""
+    rows = conn.execute(f"""
+        SELECT queue_id FROM followups
+        WHERE caller = ? AND generation = ? AND batch_id = ? AND state = 'claimed' AND invocation_id {invocation}
+    """, (batch.scope.caller, batch.scope.generation, batch.batch_id, *args)).fetchall()
+    return sorted(str(row[0]) for row in rows) == sorted(entry.queue_id for entry in batch.entries)
 
 
 def reserve_invocation_sql(
     conn: sqlite3.Connection, batch: Batch, invocation_id: int, *, delivery_id: str | None = None,
 ) -> bool:
-    """Record the invocation before provider start so a restart cannot replay."""
-    reserved = conn.execute("""
-        UPDATE followups SET invocation_id = ?, delivery_id = ?
-        WHERE batch_id = ? AND state = 'claimed' AND invocation_id IS NULL
-    """, (invocation_id, delivery_id, batch.batch_id)).rowcount == len(batch.entries)
-    if reserved:
-        conn.execute("UPDATE followup_batches SET invocation_id = ?, delivery_id = ?, state = 'reserved' WHERE batch_id = ?",
-                     (invocation_id, delivery_id, batch.batch_id))
-    return reserved
+    """Record the invocation before provider start so a restart cannot replay. A stale or foreign batch writes nothing."""
+    if not batch.entries or not _whole_batch(conn, batch, "IS NULL", ()):
+        return False
+    conn.execute("UPDATE followups SET invocation_id = ?, delivery_id = ? "
+                 "WHERE batch_id = ? AND state = 'claimed' AND invocation_id IS NULL",
+                 (invocation_id, delivery_id, batch.batch_id))
+    conn.execute("UPDATE followup_batches SET invocation_id = ?, delivery_id = ?, state = 'reserved' WHERE batch_id = ?",
+                 (invocation_id, delivery_id, batch.batch_id))
+    return True
 
 
 def settle_sql(
     conn: sqlite3.Connection, batch: Batch, invocation_id: int, prompt_ref: str, receipt_ref: str, *, now: float,
     locator: str | None = None, delivered_at: float | None = None,
 ) -> bool:
-    """Link every entry to the resulting prompt and terminal receipt. Pass delivered_at only when proven."""
-    settled = conn.execute("""
+    """Link every entry to the resulting prompt and terminal receipt. Pass delivered_at only when proven.
+
+    A stale or foreign batch, or another invocation, writes nothing."""
+    if not batch.entries or not _whole_batch(conn, batch, "= ?", (invocation_id,)):
+        return False
+    conn.execute("""
         UPDATE followups SET state = 'delivered', prompt_ref = ?, receipt_ref = ?, locator = ?, delivered_at = ?,
             observed_at = ?
         WHERE batch_id = ? AND state = 'claimed' AND invocation_id = ?
-    """, (prompt_ref, receipt_ref, locator, delivered_at, now, batch.batch_id, invocation_id)).rowcount == len(batch.entries)
-    if settled:
-        conn.execute("UPDATE followup_batches SET state = 'delivered' WHERE batch_id = ?", (batch.batch_id,))
-    return settled
+    """, (prompt_ref, receipt_ref, locator, delivered_at, now, batch.batch_id, invocation_id))
+    conn.execute("UPDATE followup_batches SET state = 'delivered' WHERE batch_id = ?", (batch.batch_id,))
+    return True
 
 
 def recover_sql(conn: sqlite3.Connection, scope: FollowupScope, stream: str) -> tuple[int, int]:
@@ -651,6 +664,9 @@ class FollowupStore:
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if version > SCHEMA_VERSION:
                 raise SchemaVersionError(future_schema_message(version, SCHEMA_VERSION))
+            if version and schema_layout(conn) == 0:
+                raise SchemaVersionError(f"database schema version {version} is not a follow-up queue: nothing was changed. "
+                                         "Use a dedicated follow-up queue file")
             ensure_schema(conn)
             if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
