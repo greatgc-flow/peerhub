@@ -577,3 +577,25 @@ def test_header_shows_leads_busy_over_total():
     assert "leads 2/5" in " ".join(row.text for row in document(payload) if row.group == "header")
     screen = render_grouped_frame(payload, view="plain", width=120)
     assert "leads 2/5" in "\n".join(screen.splitlines()[:2])
+
+
+def test_retained_heading_reports_the_rows_the_live_view_loaded():
+    """#799: the live loop's `retained_page` turns the retained heading into `retained N/M loaded`; static output
+    without it keeps `N retained`."""
+    from peerhub.cli.monitor_leads_view import session_block
+
+    actors = [{"role": "peer", "id": f"r{n}", "label": f"cc s{n}", "state": "ACTIVE", "liveness": "lost" if n == 0
+               else "retained"} for n in range(3)]
+    static = session_block({"actors": actors, "truncated": True}, NOW, 100, False, None)
+    assert static is not None and (static.retained_heading(), static.retained_fold()) == (
+        "3 retained (1 LOST)", "+3 retained (1 LOST)")
+    unknown = session_block({"actors": actors, "truncated": True, "retained_page": {"total": None, "lost": None}},
+                            NOW, 100, False, None)
+    assert unknown is not None and unknown.retained_heading() == "retained 3/? loaded (1 LOST)"
+    paged = session_block({"actors": actors, "truncated": True, "retained_page": {"total": 108, "lost": 3}},
+                          NOW, 100, False, None)
+    assert paged is not None and (paged.retained_heading(), paged.retained_fold()) == (
+        "retained 3/108 loaded (3 LOST)", "+108 retained (3 LOST)")
+    whole = session_block({"actors": actors, "truncated": False, "retained_page": {"total": None, "lost": None}},
+                          NOW, 100, False, None)
+    assert whole is not None and whole.retained_heading() == "3 retained (1 LOST)"

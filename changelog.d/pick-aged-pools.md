@@ -1,0 +1,1 @@
+- `diag --plan --pick` now treats an aged pool with a positive reserve as eligible, ranked after fresh pools and marked `evidence=aged` (`aged; refresh` in the plan view); a stale zero still disqualifies. When no profile qualifies, the reason counts the skipped profiles by cause, such as an unverified pool mapping or the top tier (#808).

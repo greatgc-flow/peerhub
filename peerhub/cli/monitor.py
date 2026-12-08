@@ -249,6 +249,59 @@ def _human_rows(payload: dict[str, Any], *, view: str, width: int, height: int, 
                          links=links, adaptive=not expand, folds=folds)
 
 
+def _with_retained_pages(payload: dict[str, Any], pages: dict[str, Any]) -> dict[str, Any]:
+    """The read with the retained sessions the viewport paged in, and the context group's `retained_page` facts.
+
+    Only a read that carries a retained scope gains them. The pages stay bound to the scope of their first read; a
+    read from another store or lineage drops them. A paged actor already in the read keeps the read's row."""
+    from peerhub.cli.monitor_layout import as_dict, dict_items
+
+    scope = as_dict(payload.get("_retained_session_scope"))
+    groups = as_dict(payload.get("groups"))
+    context = as_dict(groups.get("context"))
+    data = as_dict(context.get("data"))
+    if not scope or not isinstance(data.get("actors"), list):
+        return payload
+    actors = dict_items(data["actors"])
+    page: dict[str, Any] = {"total": None, "lost": None}
+    if pages.get("source") == scope.get("source") and "total" in pages:
+        known = {item.get("id") for item in actors}
+        actors.extend(item for item in dict_items(pages["actors"]) if item.get("id") not in known)
+        page = {"total": pages["total"], "lost": pages["lost"]}
+    return {**payload, "groups": {**groups, "context": {**context, "data": {**data, "actors": actors,
+                                                                          "retained_page": page}}}}
+
+
+def _read_retained_page(db: str, payload: dict[str, Any], pages: dict[str, Any], group: str) -> bool:
+    """Read the next retained page into `pages`; True when rows or totals changed. A failed read ends the paging."""
+    from peerhub.core.schema_version import SchemaVersionError
+    from peerhub.extensions.monitor_sessions import RetainedSessionScope, SessionPageError, read_retained_page
+
+    from peerhub.cli.monitor_layout import as_dict
+
+    scope = as_dict(payload.get("_retained_session_scope"))
+    if group != "retained" or not scope:
+        return False
+    if pages.get("source") != scope.get("source"):
+        handles: dict[str, tuple[str, ...]] = {
+            key: tuple(str(handle) for handle in cast(list[object], scope.get(key) or []))
+            for key in ("active_handles", "lost_handles")}
+        pages.clear()
+        pages.update(source=scope.get("source"), cursor=None, done=False, actors=[], scope=RetainedSessionScope(
+            db, read_at=float(scope["read_at"]), source=str(scope["source"]),
+            active_handles=handles["active_handles"], lost_handles=handles["lost_handles"]))
+    if pages["done"]:
+        return False
+    try:
+        page = read_retained_page(pages["scope"], pages["cursor"])
+    except (SessionPageError, SchemaVersionError, sqlite3.Error, OSError):
+        pages["done"] = True
+        return False
+    pages["actors"].extend(page.actors)
+    pages.update(total=page.total, lost=page.lost, cursor=page.next_cursor, done=page.next_cursor is None)
+    return True
+
+
 def _read_failed(payload: dict[str, Any]) -> bool:
     """True when a selected group could not be read (exit code 4). A store that never had a quota refresh is not such
     a case: the read model gives its capacity group as read with no observations, for the human frame and for --json."""
@@ -389,27 +442,37 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
 
     shown: dict[str, Any] = {}  # the read the viewport windows, and the geometry it was built for
 
+    retained: dict[str, Any] = {}  # the retained pages the viewport loaded, bound to the scope of their first read
+
     def build_rows(folds: Any = None) -> list[Row]:
-        return _human_rows(shown["payload"], view=effective_view, width=shown["width"], height=shown["rows"],
-                           color=color, expand=expand, links=links, nearest_store=get_nearest_store(), folds=folds)
+        return _human_rows(_with_retained_pages(shown["payload"], retained), view=effective_view, width=shown["width"],
+                           height=shown["rows"], color=color, expand=expand, links=links,
+                           nearest_store=get_nearest_store(), folds=folds)
+
+    def load_more(group: str) -> None:
+        """The one store read a key can cause: the next scoped page of retained sessions (design 08 D3)."""
+        if focus is None or not _read_retained_page(args.db, shown.get("payload") or {}, retained, group):
+            return
+        focus.update(build_rows(focus.folds))
 
     def db_detail() -> list[str]:
-        """The DB pane: the resolved path, how it was chosen and the schema version of the store."""
-        selection = shown["payload"].get("store_selection", {})
+        """The DB pane: the resolved path, how it was chosen and the schema version the shown read found."""
+        from peerhub.cli.monitor_layout import as_dict
+
+        payload = shown["payload"]
+        selection = payload.get("store_selection", {})
         path = Path(str(selection.get("path") or args.db)).resolve()
-        try:
-            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
-                version = str(conn.execute("PRAGMA user_version").fetchone()[0])
-        except (OSError, sqlite3.Error):
-            version = "unreadable"
+        version: object = as_dict(payload.get("store")).get("schema_version")
         return ["DB detail", "", f"path    {path}", f"source  {selection.get('source', 'unknown')}",
-                f"schema  version {version}"]
+                f"schema  version {version if type(version) is int else 'unknown'}"]
 
     def tokens_detail() -> list[str]:
-        """The TOKENS pane: every row of the tokens group, one per profile."""
-        rows = _human_rows(shown["payload"], view=effective_view, width=shown["width"], height=shown["rows"],
-                           color=False, expand=True, links=False, nearest_store=get_nearest_store())
-        lines = [row.text for row in rows if row.group in ("tokens", "detail:tokens")]
+        """The TOKENS pane: one row per profile with token facts, from the usable rows of the shown read."""
+        from peerhub.cli.monitor_document import frame_columns
+        from peerhub.cli.monitor_tokens_view import monitor_token_lines
+
+        lines = monitor_token_lines(shown.get("usable", []), frame_columns(shown["width"], False),
+                                    _stream_text(effective_view)[0])
         return ["TOKENS detail", "", *(lines or ["no token rows in this read"])]
 
     def write_view(payload: dict[str, Any], width: int, rows: int) -> None:
@@ -417,7 +480,9 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         assert focus is not None
         before = focus.trace_view() if key_trace is not None and key_trace.enabled else None
         cause = "resize" if shown.get("rows") is not None and (width, rows) != (shown["width"], shown["rows"]) else "tick"
-        shown.update(payload=payload, width=width, rows=rows)
+        selection = payload.get("store_selection", {})
+        shown.update(payload=payload, width=width, rows=rows,
+                     usable=_usable_rows(Path(str(selection.get("path") or args.db)).resolve()))
         focus.update(build_rows(focus.folds), height=rows)
         repainted = output.write(focus.paint())
         if before is not None and key_trace is not None:
@@ -494,7 +559,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             keys = _open_keys(trace)
             if keys is not None:
                 from peerhub.cli.monitor_viewport import ViewState
-                focus = ViewState([], 24, build=build_rows, details={"db": db_detail, "tokens": tokens_detail})
+                focus = ViewState([], 24, build=build_rows, load_more=load_more,
+                                  details={"db": db_detail, "tokens": tokens_detail})
                 key_enabled = True
             while True:
                 tick = monotonic()

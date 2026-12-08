@@ -37,30 +37,61 @@ def _reset_text(read_at: float, seconds: float | None) -> str:
     return f"in {format_duration(max(0.0, seconds))} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
 
 
-def plan_candidates(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
-                    include_top: bool = False) -> list[dict[str, Any]]:
-    """Eligible profiles in --pick order: highest usable rate, most left, then the dispatch peer order, then the id."""
+NO_PICK_REASON = "no profile has eligible measured pools"
+
+
+def _pick_ready(row: Mapping[str, Any]) -> bool:
+    """#808: aged quota degrades confidence, not eligibility (R-dispatch-stale-warning): a stale window that still
+    shows a positive reserve qualifies, ranked after fresh ones. A stale zero or unknown reserve stays blocked."""
+    if row["group"] == "eligible":
+        return True
+    left = finite_number(row.get("effective_left_pct", row.get("left_pct")))
+    return row["group"] == "stale" and row.get("action") == "hold" and left is not None and left > 0
+
+
+def plan_pick_scan(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
+                   include_top: bool = False) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Eligible profiles in --pick order (fresh evidence first, then highest usable rate, most left, the dispatch peer
+    order and the id) and the count of skipped profiles by their first disqualifying reason."""
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     by_ref: dict[str, list[dict[str, Any]]] = {}
     for pool in cast(list[dict[str, Any]], data["pools"]):
         by_ref.setdefault(pool["resource_pool_ref"], []).append(pool)
-    ranked: list[tuple[tuple[float, float, int, str], dict[str, Any]]] = []
+    ranked: list[tuple[tuple[bool, float, float, int, str], dict[str, Any]]] = []
+    skipped: dict[str, int] = {}
     for name, facts in profiles.items():
         peer = name.partition(".")[0]
-        if (peer in deferred_kinds or facts.get("excluded") or facts.get("mapping") != "verified"
-                or (facts.get("tier") == "top" and not include_top)):
-            continue
         refs = [pool if pool.startswith("quota:") else f"quota:{peer}:{pool}" for pool in facts["pools"]]
         readings = [row for ref in refs for row in by_ref.get(ref, []) if row["group"] != "n/a"]
-        if any(ref not in by_ref for ref in refs) or not readings or any(row["group"] != "eligible" for row in readings):
+        unready = [row for row in readings if not _pick_ready(row)]
+        reason = ("deferred" if peer in deferred_kinds else "excluded" if facts.get("excluded")
+                  else "unverified mapping" if facts.get("mapping") != "verified"
+                  else "top tier" if facts.get("tier") == "top" and not include_top
+                  else "unmeasured pool" if any(ref not in by_ref for ref in refs) or not readings
+                  else f"pool {unready[0]['group']}" if unready else None)
+        if reason is not None:
+            skipped[reason] = skipped.get(reason, 0) + 1
             continue
+        aged = any(row["group"] == "stale" for row in readings)
         limiting = min(readings, key=lambda row: (row.get("effective_left_pct", row["left_pct"]), row["resource_pool_ref"]))
         left = limiting.get("effective_left_pct", limiting["left_pct"])
         rate = facts.get("usable_pct", 0)
-        ranked.append(((-rate, -left, _peer_rank(peer), name),
-                       {"profile": name, "pool": limiting["resource_pool_ref"], "left_pct": left,
+        ranked.append(((aged, -rate, -left, _peer_rank(peer), name),
+                       {"profile": name, "pool": limiting["resource_pool_ref"], "left_pct": left, "aged": aged,
                         "pace_pp": limiting.get("pace_pt"), "usable_pct": facts.get("usable_pct")}))
-    return [entry for _, entry in sorted(ranked, key=lambda item: item[0])]
+    return [entry for _, entry in sorted(ranked, key=lambda item: item[0])], skipped
+
+
+def plan_candidates(data: Mapping[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
+                    include_top: bool = False) -> list[dict[str, Any]]:
+    """Eligible profiles in --pick order."""
+    return plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)[0]
+
+
+def no_pick_reason(skipped: Mapping[str, int]) -> str:
+    """The empty PICK names why profiles were skipped, most frequent first."""
+    counts = sorted(skipped.items(), key=lambda item: (-item[1], item[0]))
+    return NO_PICK_REASON + (" (" + ", ".join(f"{reason} {count}" for reason, count in counts) + ")" if counts else "")
 
 
 def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int]], int]:
@@ -138,7 +169,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     load = cast(dict[str, Any], data.get("load") or {})
     peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
     ordered, na = _ordered(data)
-    candidates = plan_candidates(data, deferred_kinds=deferred_kinds, include_top=include_top)
+    candidates, skipped = plan_pick_scan(data, deferred_kinds=deferred_kinds, include_top=include_top)
     profiles = cast(dict[str, dict[str, Any]], data["profiles"])
     usable = {entry["profile"] for entry in candidates}
     raw_alerts = (frame or {}).get("alerts")
@@ -161,7 +192,8 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
                       "usable_pct": facts.get("usable_pct"), "tier": facts.get("tier", "standard")}
                      for name, facts in profiles.items()],
         "pick": None if not candidates else {"profile": candidates[0]["profile"], "pool": candidates[0]["pool"],
-                                             "reason": "eligible"},
+                                             "reason": "eligible", "aged": candidates[0]["aged"]},
+        "no_pick_reason": None if candidates else no_pick_reason(skipped),
         "candidates": candidates,
         "usable": [entry["profile"] for entry in candidates],
         "omitted": {"na_pools": na},
@@ -271,8 +303,9 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
         best = candidates[0]
         pace = finite_number(best["pace_pp"])
         lines.append(f"PICK  {clean_text(best['profile'])}  pool={clean_text(best['pool'])}  "
-                     f"left={format_left_percent(best['left_pct'] / 100)}" + ("" if pace is None else f"  pace={pace:+.0f}"))
+                     f"left={format_left_percent(best['left_pct'] / 100)}" + ("" if pace is None else f"  pace={pace:+.0f}")
+                     + ("  aged; refresh" if best.get("aged") else ""))
     else:
-        lines.append("PICK  -  no profile has eligible measured pools")
+        lines.append(f"PICK  -  {decision.get('no_pick_reason') or NO_PICK_REASON}")
     lines.append(_usable_line(decision, pools))
     return "\n".join(lines)

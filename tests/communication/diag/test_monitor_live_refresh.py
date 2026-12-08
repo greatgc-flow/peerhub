@@ -689,9 +689,12 @@ def test_live_loop_db_detail_shows_path_source_and_schema(monkeypatch, tmp_path)
 
     kernel = FakeKernel32([key(0x28), key(0x0D, "\r")], [key(0x1B)], [key(0x51, "q")])
     args, clock, writes = _live(monkeypatch, tmp_path, kernel, lambda now: (100, 30), expand=False)
+    # #799: the pane shows the schema the shown read found; the key reads nothing (the store file is empty)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame",
+                        lambda *a, **kw: {**full_payload(), "store": {"schema_version": 4, "database_size_bytes": 0}})
     assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
     pane = writes[1]
-    assert str(tmp_path.resolve()) in pane and "explicit" in pane and "schema" in pane.lower()
+    assert str(tmp_path.resolve()) in pane and "explicit" in pane and "schema  version 4" in pane
     assert "\x1b[7m" in writes[-1] and "pane" not in writes[-1]
 
 
@@ -702,3 +705,80 @@ def test_document_rows_are_the_text_the_static_expand_prints():
     text = monitor_view.render_grouped_frame(payload, view="plain", width=100, expand=True)
     rows = monitor_view.document_rows(payload, view="plain", width=100, expand=True, adaptive=False)
     assert text.splitlines()[:len(rows)] == document_lines(rows)
+
+
+def test_retained_block_pages_through_every_stored_session(tmp_path):
+    """#799: a read whose session sample stops at 100 of 130 retained rows; walking down the opened retained block
+    pages the store with the read's scope until every row was focused, and reads nothing after that."""
+    from peerhub.cli.monitor_viewport import ViewState
+    from tests.communication.bridge_helpers import bseed
+    from tests.communication.harness.bridge import BridgeHarness
+
+    harness = BridgeHarness(tmp_path / "workspace")
+    bseed(harness)
+    now = harness.clock.now()
+    with harness.cs.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO bridge_session_history(session_handle,stream_id,peer_id,runtime_kind,external_session_id,"
+            "session_generation,adapter_fingerprint,binding,resumable,state,last_seen,created_at,workspace_generation) "
+            "VALUES (?,'owned','b','cc',?,?,'fp','{}',1,?,?,?,?)",
+            [(f"owned-{n:03}", f"external-{n}", n + 1, "ACTIVE" if n >= 3 else "LOST", now - 400, now - 401,
+              harness.ws.generation()) for n in range(130)])
+    payload = {**monitor_read_model.render_monitor_frame(harness.db_path, ["activity", "context"], read_at=now,
+                                                         human=True),
+               "selected_groups": ["activity", "context"]}
+    assert payload["_retained_session_scope"]["source"] == payload["_retained_session_source"]
+    pages: dict[str, object] = {}
+    reads: list[str] = []
+
+    def build(folds):
+        return monitor_view.document_rows(monitor._with_retained_pages(payload, pages), view="plain", width=100,
+                                          folds=folds)
+
+    def load_more(group: str) -> None:
+        reads.append(group)
+        if monitor._read_retained_page(harness.db_path, payload, pages, group):
+            view.update(build(view.folds))
+
+    view = ViewState(build({"retained": True}), 10, load_more=load_more, build=build)
+    view.folds["retained"] = True
+    assert [row.text for row in view.rows if row.id == "head:retained"] == ["retained 100/? loaded (3 LOST)"]
+    seen = {view.focus_id}
+    for _ in range(200):
+        view.handle("down")
+        seen.add(view.focus_id)
+    retained = [row for row in view.rows if row.group == "retained" and row.kind == "row"]
+    assert [row.text for row in view.rows if row.id == "head:retained"] == ["130 retained (3 LOST)"]
+    assert len(retained) == 130 and {row.id for row in retained} <= seen and reads == ["retained", "retained"]
+    assert monitor._read_retained_page(harness.db_path, payload, pages, "retained") is False
+
+
+def test_live_loop_wires_load_more_and_the_tokens_pane(monkeypatch, tmp_path):
+    """#799: the live viewport gets the retained page read, and [Tokens] lists the usable rows of the shown read even
+    when the usage group is not selected."""
+    from peerhub.cli import monitor_viewport
+    from tests.communication.diag.fake_console import FakeKernel32, key
+
+    built: list[monitor_viewport.ViewState] = []
+
+    class Recorded(monitor_viewport.ViewState):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            built.append(self)
+
+    monkeypatch.setattr(monitor_viewport, "ViewState", Recorded)
+    args, clock, writes = _live(monkeypatch, tmp_path, FakeKernel32([key(0x51, "q")]), lambda now: (100, 30),
+                                expand=False)
+    usable = [{"profile": "cc.fable", "usable_pct": None, "usable": 0, "failed": 0,
+               "tokens": {"model": "fable", "input_tokens": 1200, "output_tokens": 300, "asks": 2, "cache_hits": 1,
+                          "uses": 2}}]
+    monkeypatch.setattr(monitor, "_usable_rows", lambda store: usable)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(monitor, "_read_retained_page", lambda db, payload, pages, group: calls.append((db, group)))
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
+    view = built[0]
+    assert view.load_more is not None
+    view.load_more("retained")
+    assert calls == [(args.db, "retained")]
+    pane = view.details["tokens"]()
+    assert pane[0] == "TOKENS detail" and any("cc.fable" in line for line in pane)

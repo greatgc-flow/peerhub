@@ -656,11 +656,17 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                                              now=now)
         if retained_source is not None and retained_source != _retained_source(database, workspace):
             retained_source = None
+        # The live loop pages the retained sessions of this read with `read_retained_page` (design 08 D3 load_more).
+        retained_scope = None if retained_source is None else {
+            "source": retained_source, "read_at": now,
+            "active_handles": sorted(str(handle) for handle in (session_page or {}).get("active", ())),
+            "lost_handles": sorted(handle for handle, state in claim_states.items() if state == "lost")}
         return {"schema_version": "2.0", "status": "PARTIAL" if errors else "OK", "read_at": now,
                 "groups": output, "store": store_data, "errors": errors, "alert_sources": alert_sources, "alerts": alerts,
                 "min_quota": monitor_quota.min_quota(pools) if pools is not None else None, "query_families": select_count,
                 **({"_efficiency": inspection} if efficiency else {}),
-                **({"_retained_session_source": retained_source} if retained_source is not None else {}),
+                **({"_retained_session_source": retained_source,
+                    "_retained_session_scope": retained_scope} if retained_source is not None else {}),
                 **({"_peerhub_version": __version__,
                     "_human_observations": human_observations, "_human_peer_pools": mapped_pools,
                     "_human_quota_accounts": quota.accounts, **quota_age} if human else {})}

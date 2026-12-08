@@ -638,6 +638,41 @@ def test_plan_pick_skips_profiles_with_blocked_or_unmeasured_pools() -> None:
     assert diag_cmd.render_plan_pick(data) == "PICK profile=cx.effort pool=quota:cx:X-7D reason=eligible left=60%"
 
 
+def test_plan_pick_keeps_aged_ample_pools_eligible_after_fresh_ones() -> None:
+    """#808: aged quota degrades confidence, not eligibility; a stale zero still disqualifies."""
+    from peerhub.cli import diag_cmd
+
+    def pool(ref: str, group: str, action: str, left: float) -> dict[str, object]:
+        return {"peer": ref.split(":")[1], "resource_pool_ref": ref, "group": group, "action": action, "left_pct": left}
+
+    data: dict[str, Any] = {
+        "profiles": {"cc.effort": {"pools": ["C-7D"], "mapping": "verified"},
+                     "cx.effort": {"pools": ["X-7D"], "mapping": "verified"},
+                     "ag.effort": {"pools": ["G-7D"], "mapping": "verified"}},
+        "pools": [pool("quota:cc:C-7D", "stale", "hold", 100.0), pool("quota:cx:X-7D", "eligible", "hold", 25.0),
+                  pool("quota:ag:G-7D", "stale", "blocked", 0.0)],
+    }
+    assert diag_cmd.render_plan_pick(data) == "PICK profile=cx.effort pool=quota:cx:X-7D reason=eligible left=25%"
+    data["pools"][1] = pool("quota:cx:X-7D", "rest", "rest", 25.0)
+    assert diag_cmd.render_plan_pick(data) == ("PICK profile=cc.effort pool=quota:cc:C-7D reason=eligible left=100% "
+                                               "evidence=aged")
+    data["pools"][0] = pool("quota:cc:C-7D", "stale", "blocked", 0.0)
+    assert diag_cmd.render_plan_pick(data) == ("PICK profile=- pool=- reason=no profile has eligible measured pools "
+                                               "(pool stale 2, pool rest 1)")
+
+
+def test_plan_pick_names_unverified_mappings_when_none_qualify() -> None:
+    from peerhub.cli import diag_cmd
+
+    data = {"profiles": {"cx.effort": {"pools": ["X-7D"], "mapping": "unverified"},
+                         "cc.fable": {"pools": ["C-7D"], "mapping": "verified", "tier": "top"}},
+            "pools": [{"peer": "cx", "resource_pool_ref": "quota:cx:X-7D", "group": "eligible", "left_pct": 25.0},
+                      {"peer": "cc", "resource_pool_ref": "quota:cc:C-7D", "group": "eligible", "left_pct": 90.0}]}
+    assert diag_cmd.render_plan_pick(data) == ("PICK profile=- pool=- reason=no profile has eligible measured pools "
+                                               "(top tier 1, unverified mapping 1)")
+    assert diag_cmd.render_plan_pick(data, include_top=True).startswith("PICK profile=cc.fable ")
+
+
 @pytest.mark.parametrize("timeout_at", ["--version", "--help"])
 def test_ag_probe_timeout_falls_back_to_argv(timeout_at: str, monkeypatch: pytest.MonkeyPatch) -> None:
     from peerhub.extensions.adapters.process import ProcessResult
