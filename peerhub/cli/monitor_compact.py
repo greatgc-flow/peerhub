@@ -27,14 +27,13 @@ from peerhub.cli.monitor_layout import (
     fit_bytes,
     fit_frame_line,
     live_quota_status,
-    fit_text,
     heading_rule,
     overflow,
     paint_role,
     wrap_text,
     view_separator,
 )
-from peerhub.cli.monitor_legend import FRAME_SECTION_ORDER, SCOPED_SECTION_ORDER
+from peerhub.cli.monitor_leads_view import SESSIONS_CAP, SessionBlock, session_block
 from peerhub.cli.monitor_links import GUIDE_TEXT, location_lines, osc_link
 from peerhub.cli.monitor_quota_view import (
     POOLS_CAP,
@@ -58,6 +57,9 @@ from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY, QUOTA_P
 COMPACT_WIDTH = 100
 COMPACT_MAX_LINES = 24
 COMPACT_MAX_BYTES = 8192
+# Design 08 D1: the frame's blocks in one order for every view; height is given back from the tail.
+BLOCK_ORDER = ("pools", "running", "actors", "system", "recent", "leads", "tokens")
+SCOPED_BLOCK_ORDER = tuple(key for key in BLOCK_ORDER if key != "system")
 
 
 def _safe_refresh_warning_labels(value: object) -> list[str]:
@@ -111,6 +113,11 @@ class CompactFrame:
     pools_total: int = 0
     pool_entries: list[list[str]] = field(default_factory=list[list[str]])
     pool_family_sizes: tuple[int, ...] = ()
+    pool_ids: list[list[str]] = field(default_factory=list[list[str]])  # the row id of each line of pool_entries
+    sessions: SessionBlock | None = None  # SESSIONS by liveness; `actors` holds the lines the frame lists
+    actors_total: int = 0  # the live SESSIONS rows before the cap
+    session_folds: list[str] = field(default_factory=list[str])  # `+108 retained (3 LOST)`, `+8 unregistered leads`
+    recent_notes: int = 0  # the USABLE lines right under the RECENT heading
 
     def hidden_pools(self, visible_families: int) -> tuple[int, int]:
         if self.pool_family_sizes and self.pools_total:
@@ -165,7 +172,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
 
     verdict = fit(frame.verdict)
     header = [fit(line) for line in frame.header]
-    order = FRAME_SECTION_ORDER if frame.system else SCOPED_SECTION_ORDER
+    order = BLOCK_ORDER if frame.system else SCOPED_BLOCK_ORDER
     parts = {key: frame.section(key) for key in order}
     for key, (head, rows) in parts.items():
         columns = (pool_width or width) if key == "pools" else width
@@ -176,7 +183,7 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
     attn = [fit(line) for line in frame.alerts or []]
     db = [fit(line) for line in frame.db_details]
     counted = {"running": (frame.running_total, "more"), "leads": (frame.leads_total, "leads"),
-               "pools": (frame.pools_total, "pools"), "actors": (max(0, len(frame.actors) - 1), "sessions"),
+               "pools": (frame.pools_total, "pools"), "actors": (frame.actors_total or max(0, len(frame.actors) - 1), "sessions"),
                "system": (max(0, len(frame.system) - 1), "system rows")}
 
     def assemble() -> list[str]:
@@ -201,6 +208,8 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
                 lines.append(overflow(total - len(rows), noun, width, unicode))
             if key == "running" and rows and frame.running_hint:
                 lines.append(fit(frame.running_hint))
+            if key == "actors":
+                lines.extend(fit(line) for line in frame.session_folds)
             if key == "pools":
                 lines.extend(line for fact in pool_facts for line in fact)
                 lines.extend(pool_gap)
@@ -277,54 +286,12 @@ class FrameFacts:
         return cls(as_dict(payload.get("groups")), read_at, elapsed, consumers, observations, quota, pools)
 
 
-def _context_lines(data: dict[str, Any], now: float, width: int, unicode: bool, keep: str | None) -> list[str]:
-    if "actors" not in data:
-        return []
-    actors = dict_items(data["actors"])
-    head = "SESSIONS [Tokens] CTX used/limit"
-    lines = [head if width < 79 else "SESSIONS [Tokens]        CTX used/limit     STATE         AGE       MODEL"]
-
-    def tokens(value: object) -> str:
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-            return "?"
-        return f"{value:,}" if value < 1000 else f"{value // 1000}k"
-
-    for actor in actors:
-        role = str(actor.get("role") or "?")
-        label = f"{role} {clean_text(actor.get('label') or '?')}"
-        if not unicode:
-            label = ascii_text(label, keep)
-        used, limit = tokens(actor.get("used_tokens")), tokens(actor.get("limit_tokens"))
-        pair = f"{used}/{limit}"
-        basis = actor.get("basis")
-        state = clean_text(actor.get("state") or "?")
-        if actor.get("limit_source") == "catalog" and role == "peer":
-            pair += " catalog"
-        elif used != "?" and basis == "last_call_input":
-            pair += " input"
-        elif used != "?" and (basis in {"estimate", "estimated", "occupancy_estimate"} or role == "lead"):
-            pair += " est"
-        if width >= 79:
-            label = fit_text(label, 23, unicode)
-            model = clean_text(as_dict(actor.get("binding")).get("model") or "?")
-            observed = finite_number(actor.get("observed_at"))
-            if observed is None:
-                observed = finite_number(as_dict(actor.get("activity")).get("last_seen"))
-            age = compact_age(max(0, now - observed) if observed is not None else None)
-            lines.append(f" {label}{' ' * (24 - cell_width(label))}{pair:<18} {fit_text(state, 13, unicode):<13} {age:<9} {model}")
-        else:
-            label = fit_text(label, max(1, width - cell_width(pair) - 3), unicode)
-            lines.append(f" {label}  {pair}")
-    if not actors and data.get("lead_coverage") is None:
-        lines.append(" context evidence unavailable")
-    return lines
-
-
 def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint: bool, unicode: bool, width: int,
                 height: int | None, keep: str | None, expand: bool, pool_width: int,
                 quota_refresh_peers: Sequence[str],
-                pool_priority: dict[tuple[str, str], int] | None = None) -> CompactFrame:
-    """Build the priority sections before height fitting."""
+                pool_priority: dict[tuple[str, str], int] | None = None, uncapped: bool = False) -> CompactFrame:
+    """Build the priority sections before height fitting. `uncapped` (the document model) lists every pool family,
+    running ask and recent ask; the caller applies the caps."""
     adaptive = pool_priority is not None
     focused = rich and not expand
     sep = view_separator(unicode, rich)
@@ -352,6 +319,8 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     refresh_state = clean_text(payload.get("refresh_state") or "")
     next_refresh = finite_number(payload.get("next_refresh_in"))
     clock = stamp[-6:] if stamp.endswith("Z") else ""
+    sessions = session_block(group_data(groups, "context"), now + elapsed, width, unicode, keep)
+    busy_leads = sessions.leads if sessions else None
     wide = width >= 79
     brand = "PeerHub Monitor" if wide else "PeerHub"
     db_label = f"[DB:{source}]"
@@ -365,9 +334,11 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
         elif clock and cell_width(db_label + sep + time_field) <= width:
             title = db_label + sep + time_field
     quota_fields = [f"quota age {compact_age(age)}"]
+    if busy_leads is not None:  # design 08 D2: registered live leads, busy/total
+        quota_fields.insert(0, f"leads {busy_leads[0]}/{busy_leads[1]}")
     if live_refresh:
         heartbeat, _, progress = live_quota_status({"age": age, **live_refresh}, refresh_state, unicode).partition(" ")
-        quota_fields = progress.split(" | ")
+        quota_fields = [*quota_fields[:-1], *progress.split(" | ")]
         if cell_width(heartbeat + " " + title) <= width:
             title = heartbeat + " " + title
     else:
@@ -459,8 +430,15 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     system = group_data(groups, "system")
     version = str(system.get("version") or payload.get("_peerhub_version") or "")
 
+    verdict_payload = payload
+    if busy_leads is not None:  # line 2 carries `leads busy/total`; line 1 drops its count of leads
+        activity_group = as_dict(groups.get("activity"))
+        counts = {key: value for key, value in as_dict(group_data(groups, "activity").get("counts")).items() if key != "leads"}
+        verdict_payload = {**payload, "groups": {**groups, "activity": {
+            **activity_group, "data": {**group_data(groups, "activity"), "counts": counts}}}}
+
     def verdict(ram: str = "") -> str:
-        return frame_verdict(payload, width, unicode, keep, sep, rich=rich, paint=paint, clock=clock if wide else "",
+        return frame_verdict(verdict_payload, width, unicode, keep, sep, rich=rich, paint=paint, clock=clock if wide else "",
                              version=version, prefer_running=focused, ram=ram)
 
     frame = CompactFrame(verdict=verdict(), header=[title], db_details=db_details, stopped="STOPPED" in refresh_state)
@@ -482,9 +460,15 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     activity = activity_sections(payload, groups, now=None if read_at is None else now + elapsed,
                                  width=width, unicode=unicode, keep=keep, rich=rich, paint=paint,
                                  expand=expand, bounded=height is not None, selected="activity" in selected_ids,
-                                 elapsed=elapsed, adaptive=adaptive)
-    context_data = group_data(groups, "context")
-    frame.actors = _context_lines(context_data, now + elapsed, width, unicode, keep)
+                                 elapsed=elapsed, adaptive=adaptive or uncapped)
+    frame.sessions = sessions
+    if sessions and expand:
+        frame.actors = sessions.lines()
+    elif sessions:
+        frame.actors = [sessions.heading, *(text for _, text in sessions.shown[:SESSIONS_CAP]),
+                        *([sessions.note] if sessions.note else [])]
+        frame.actors_total = len(sessions.shown)
+        frame.session_folds = [fold for fold in (sessions.retained_fold(), sessions.unregistered_fold()) if fold]
     frame.running, frame.running_total = activity.running, activity.running_total
     frame.leads, frame.leads_total = activity.leads, activity.leads_total
     if frame.actors and not expand:
@@ -492,7 +476,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     frame.recent, frame.recent_short = activity.recent, activity.recent_short
     if frame.running and frame.actors and activity_data:
         counts = as_dict(activity_data.get("counts"))
-        work = f"WORK  {running_total(activity_data, running_asks)} running"
+        work = f"RUNNING {running_total(activity_data, running_asks)}"  # design 08: the block is RUNNING everywhere
         if ended_asks:
             work += f"  {len(ended_asks)} recent"
         if (unread := counts.get("unread")) is not None:
@@ -514,6 +498,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
             frame.usable = painted
         elif frame.recent:
             frame.recent = [frame.recent[0], *painted, *frame.recent[1:]]
+            frame.recent_notes = len(painted)
         if frame.recent_short:
             frame.recent_short = [*painted, *frame.recent_short]
     if "capacity" not in selected_ids:
@@ -530,7 +515,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     profile_urls = as_dict(payload.get("_profile_urls"))
     ordered = ordered_pools(rows, pending=True)
     if ordered:
-        shown = ordered if expand else limit_pool_families(ordered, POOLS_CAP)
+        shown = ordered if expand or uncapped else limit_pool_families(ordered, POOLS_CAP)
         families = pool_family_ranges(shown)
         if pool_priority is not None:
             frame.priority_pools = max(
@@ -541,6 +526,9 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
             shown, rows, pool_width, unicode, keep, total=len(ordered), rich=rich, paint=paint,
             guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
         frame.pool_entries = [[line for entry in pool_rows[start:stop] for line in entry] for start, stop in families]
+        frame.pool_ids = [[f"pool:{row['peer']}:{row['pool_ref']}" + (f"#{index}" if index else "")
+                           for (row, _), entry in zip(shown[start:stop], pool_rows[start:stop]) for index in range(len(entry))]
+                          for start, stop in families]
         frame.pool_family_sizes = tuple(stop - start for start, stop in pool_family_ranges(ordered))
         frame.pools_total = len(ordered)
         if notes:

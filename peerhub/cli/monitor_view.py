@@ -7,13 +7,13 @@ from typing import Any
 from peerhub.cli.monitor_compact import (
     COMPACT_MAX_BYTES,
     COMPACT_MAX_LINES,
-    COMPACT_WIDTH,
     FrameFacts,
     build_frame,
     fit_compact,
     frame_bytes,
     frame_line_ladder,
 )
+from peerhub.cli.monitor_document import build_document, document_lines, frame_columns
 from peerhub.cli.monitor_expanded import detail_sections, fit_with_details
 from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS, as_dict, cell_width
 from peerhub.cli.monitor_links import (
@@ -40,11 +40,14 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     if not target or (height is not None and height <= FRAME_TRAILING_ROWS):
         return []
     facts = FrameFacts.read(payload)
+    rich = view == "rich"
+    paint = color and rich and "NO_COLOR" not in os.environ
+    if expand and not adaptive and height is None:  # static --expand prints every row of the document (design 08 D3)
+        return document_lines(build_document(payload, facts, layout="expand", width=width, rich=rich, paint=paint,
+                                             unicode=unicode, keep=keep, section_details=section_details))
     details = detail_sections(payload, facts) if expand or adaptive else None
     if adaptive and pool_priority is None:
         pool_priority = _pool_priority(facts)
-    rich = view == "rich"
-    paint = color and rich and "NO_COLOR" not in os.environ
     frame = build_frame(payload, facts, rich=rich, paint=paint, unicode=unicode, width=target,
                         height=height, keep=keep, expand=expand, pool_width=pool_width,
                         quota_refresh_peers=details.quota_refresh_peers if details else (), pool_priority=pool_priority)
@@ -53,10 +56,6 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
                                 target=target, height=height, keep=keep, expand=section_details, adaptive=adaptive)
     ladder = frame_line_ladder(frame, target, unicode, keep, pool_width=pool_width)
     return fit_compact(ladder, frame.verdict, width=target, height=height, unicode=unicode)
-
-
-def frame_columns(width: int, compact: bool) -> int:
-    return max(1, min(COMPACT_WIDTH, width) - 1) if compact else max(0, width - 1)
 
 
 def _pool_priority(facts: FrameFacts) -> dict[tuple[str, str], int]:

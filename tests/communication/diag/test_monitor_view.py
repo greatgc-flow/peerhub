@@ -1055,3 +1055,27 @@ def test_g_even_burn_ignores_a_zero_length_window():
     item["payload"]["window_started_at"] = item["payload"]["resets_at"]
     rows = pool_cells(render_grouped_frame(frame(item), width=120, expand=True), "X-0H")
     assert len(rows) == 2 and all("|" not in row[1] for row in rows)
+
+
+def test_pipe_output_is_compact_static_and_has_no_input(monkeypatch):
+    """Design 08 test 48: a pipe gets the compact caps, no escape sequence, no focus marker and no key reader."""
+    from copy import deepcopy
+
+    from peerhub import _console
+    from peerhub.cli.monitor_quota_view import POOLS_CAP
+    from peerhub.cli.monitor_view import render_grouped_frame
+    from tests.communication.diag import test_monitor_frame_golden as golden
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload
+    payload = doc_payload(pools=(2, 2, 2, 4, 4), running=8, ended=8,
+                          actors=[actor(f"s{i}", "active") for i in range(9)])
+    opened: list[object] = []
+    monkeypatch.setattr(_console.KeyReader, "open", lambda *a, **kw: opened.append(kw))
+    monkeypatch.setattr(golden, "detail_payload", lambda: deepcopy(payload))
+    screens = [render_grouped_frame(deepcopy(payload), view="plain", width=100, tty=False),
+               golden.snapshot(monkeypatch, "pipe", "compact")]
+    for screen in screens:
+        lines = screen.splitlines()
+        pool_rows = [line for line in lines if re.match(r"^ +(?:(?:cc|cx|ag) +|`- |└─ )[A-Z]-\d+[HD] ", line)]
+        assert 0 < len(pool_rows) <= POOLS_CAP
+        assert "\x1b" not in screen and not any(line.startswith(">") for line in lines)
+    assert opened == []

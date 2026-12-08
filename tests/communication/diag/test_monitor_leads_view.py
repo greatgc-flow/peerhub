@@ -536,3 +536,44 @@ def test_a_secret_matching_the_entry_state_and_model_patterns_reaches_no_output(
                  render_grouped_frame(deepcopy(payload), view="rich", unicode=True, width=100),
                  render_grouped_frame(deepcopy(payload), view="rich", unicode=True, width=200, expand=True)):
         assert SECRET not in text and state_secret not in text
+
+
+# Design 08 D2: the frame lists live sessions only and folds the rest into one line each.
+def test_frame_lists_only_active_and_idle_sessions():
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload, document, with_id
+    actors = [actor("live-a", "active"), actor("live-b"), actor("live-c"),
+              *(actor(f"old-{i:03d}", "lost" if i < 3 else "retained") for i in range(108))]
+    rows = document(doc_payload(actors=actors))
+    assert len(with_id(rows, "actor:")) == 3
+    assert [row.text for row in with_id(rows, "fold:retained")] == ["+108 retained (3 LOST)"]
+    assert not any("old-" in row.text for row in rows)
+
+
+def test_unregistered_leads_collapse_to_one_line():
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload, document, with_id
+    actors = [actor("live-a", "active"), *(actor(f"caller-{i}", "unknown", role="lead") for i in range(8))]
+    rows = document(doc_payload(actors=actors))
+    assert [row.text for row in with_id(rows, "fold:unregistered")] == ["+8 unregistered leads"]
+    assert len(with_id(rows, "actor:")) == 1
+    assert not any("caller-" in row.text for row in rows)
+
+
+def test_duplicate_labels_get_unique_id_suffix():
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload, document, with_id
+    keys = ["3fa2c1aa00000000", "3fa2d9bb00000000", "9c1e000000000000"]
+    actors = [actor("review", "active", key=keys[0]), actor("review", key=keys[1]), actor("build", key=keys[2])]
+    rows = with_id(document(doc_payload(actors=actors)), "actor:")
+    suffixes = [match[1] for row in rows if (match := re.search(r"review#([0-9a-f]+)", row.text))]
+    assert len(suffixes) == 2 and len(set(suffixes)) == 2
+    assert all(len(suffix) >= 4 and key.startswith(suffix) for suffix, key in zip(suffixes, keys))
+    assert not any("build#" in row.text for row in rows)
+
+
+def test_header_shows_leads_busy_over_total():
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload, document
+    actors = [*(actor(f"lead-{i}", "active" if i < 2 else "idle", role="lead") for i in range(5)),
+              *(actor(f"caller-{i}", "unknown", role="lead") for i in range(8))]
+    payload = doc_payload(actors=actors)
+    assert "leads 2/5" in " ".join(row.text for row in document(payload) if row.group == "header")
+    screen = render_grouped_frame(payload, view="plain", width=120)
+    assert "leads 2/5" in "\n".join(screen.splitlines()[:2])

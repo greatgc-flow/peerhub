@@ -108,7 +108,7 @@ _PROFILE_DETAIL_GROUPS = {"peers", "execution", "sessions", "usage", "runtime"}
 def detail_blocks(payload: dict[str, Any], facts: FrameFacts, details: DetailSections, *,
                   rich: bool, paint: bool, unicode: bool, target: int, height: int | None,
                   keep: str | None, expand: bool, adaptive: bool = False
-                  ) -> Iterator[tuple[bool, list[str], list[list[str]]]]:
+                  ) -> Iterator[tuple[str, bool, list[str], list[list[str]]]]:
     selected = details.selected
     detail_groups = [gid for gid in dict.fromkeys((*FRAME_DETAIL_ORDER, *selected)) if gid in selected]
     profile_urls = as_dict(payload.get("_profile_urls"))
@@ -137,7 +137,7 @@ def detail_blocks(payload: dict[str, Any], facts: FrameFacts, details: DetailSec
         if profile_urls and group_id in _PROFILE_DETAIL_GROUPS:
             head = [link_profiles(line, profile_urls) for line in head]
             entries = [[link_profiles(line, profile_urls) for line in entry] for entry in entries]
-        yield failed, head, entries
+        yield group_id, failed, head, entries
 
 
 def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameFacts, details: DetailSections, *,
@@ -156,7 +156,7 @@ def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameF
     frame.pools_total = 0  # the hidden-row hint counts the trim
     ladder = frame_line_ladder(frame, target, unicode, keep)
     top = next(ladder)
-    rest = [fit(line) for _, head, entries in blocks for entry in (head, *entries) for line in entry]  # the top was fitted by its owner
+    rest = [fit(line) for _, _, head, entries in blocks for entry in (head, *entries) for line in entry]  # the top was fitted by its owner
     footer = fit(details.footer)
     if height is None:
         return [*top, *rest, footer]
@@ -194,7 +194,7 @@ def fit_with_details(frame: CompactFrame, payload: dict[str, Any], facts: FrameF
 
 
 def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections,
-                 blocks: Iterator[tuple[bool, list[str], list[list[str]]]], *, sep: str,
+                 blocks: Iterator[tuple[str, bool, list[str], list[list[str]]]], *, sep: str,
                  fit: Callable[[str], str], target: int, height: int | None, unicode: bool) -> list[str]:
     """Admit whole entries by priority and render the admitted rows in section order."""
     heads: list[list[str]] = []
@@ -219,17 +219,18 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
         first = max(1, frame.priority_pools) if frame.pool_entries else len(pools)
         add("pools", head, pools, critical, first=first, rest=quota)
     add("quota notes", [], [wrap_text(line, target) for line in frame.pool_facts] + [frame.pool_gap], actions)
-    system_index = len(heads)
-    if frame.system:
-        add("system", *frame.section("system"), detail)
-    add("sessions", *frame.section("actors"), active, first=1, rest=detail)
-    head, running = frame.section("running")
+    head, running = frame.section("running")  # design 08 D1: POOLS, RUNNING, SESSIONS, SYSTEM, RECENT
     if head:
         hint = [wrap_text(frame.running_hint, target)] if frame.running_hint else []
         # Keep an identifiable running ask visible even when POOLS fills its budget.
         add("running", head, running, running_floor, first=1, rest=critical)
         if hint:
             add("open hint", [], hint, detail)
+    add("sessions", *frame.section("actors"), active, first=1, rest=detail)
+    add("session folds", [], singles(frame.session_folds), detail)
+    system_index = len(heads)
+    if frame.system:
+        add("system", *frame.section("system"), detail)
     add("usable", [], singles(frame.usable), routing)
     add("recent", *frame.section("recent"), routing)
     add("leads", *frame.section("leads"), detail)
@@ -243,7 +244,7 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
         add("accounts", [section_rule("ACCOUNTS", target, unicode)], account_rows(accounts, facts.elapsed, sep, target),
             problems, first=sum(problem(account) for account in accounts), rest=detail)
     add("tokens", *frame.section("tokens"), detail)
-    for failed, head, rows in blocks:
+    for _, failed, head, rows in blocks:
         add("details", head, rows, problems, first=int(failed), rest=detail)
     add("coverage", [details.footer], [], detail)
 

@@ -1,0 +1,1 @@
+- Build the monitor from one document in the order POOLS, RUNNING, SESSIONS, SYSTEM, RECENT: SESSIONS lists active and idle sessions and folds retained sessions and unregistered leads into one line each, the header shows `leads busy/total`, and `WORK` is now `RUNNING`.

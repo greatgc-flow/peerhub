@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, cast
 
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
@@ -12,11 +12,14 @@ from peerhub.cli.monitor_layout import (
     LEAD_LABEL_COLS,
     RICH_GLYPHS,
     as_dict,
+    ascii_text,
     cell_text,
+    cell_width,
     compact_age,
     dict_items,
     group_data,
     fit_table,
+    fit_text,
     format_count,
     heading_rule,
     view_separator,
@@ -285,3 +288,149 @@ def rich_leads(data: dict[str, Any], now: float | None, width: int, unicode: boo
 
 def plain_leads(data: dict[str, Any], now: float | None, width: int, unicode: bool, keep: str | None) -> list[str]:
     return expanded_leads(data, now, width, unicode, keep, rich=False, paint=False)
+
+
+SESSIONS_CAP = 6  # active and idle SESSIONS rows of the compact and adaptive frames (design 08 D1)
+_LIVE = ("active", "idle")
+_UNREGISTERED_REASONS = frozenset({"no_registered_session", "missing_registration", "ambiguous_registration"})
+_PARTIAL_REASONS = frozenset({"thread_index_unavailable", "thread_index_schema"})
+
+
+@dataclass
+class SessionBlock:
+    """SESSIONS by liveness (design 08 D2): the live rows, then the retained and unregistered rows behind their folds.
+
+    Each row is `(id, text)` with the id `actor:<public id>`. An actor without a `liveness` field (an older payload)
+    is listed as before, with its stored state."""
+    heading: str
+    shown: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    retained: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    lost: int = 0
+    unregistered: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    partial: bool = False
+    leads: tuple[int, int] | None = None  # (busy, total) registered live leads; None for an older payload
+    note: str = ""
+
+    def retained_fold(self) -> str:
+        """`+108 retained (3 LOST)`; empty without a retained row."""
+        return f"+{self.retained_heading()}" if self.retained else ""
+
+    def retained_heading(self) -> str:
+        return f"{len(self.retained)} retained" + (f" ({self.lost} LOST)" if self.lost else "")
+
+    def unregistered_fold(self) -> str:
+        """`+8 unregistered leads`, or `+? unregistered leads (lookup partial)`; empty without either."""
+        return f"+{self.unregistered_heading()}" if self.partial or self.unregistered else ""
+
+    def unregistered_heading(self) -> str:
+        if self.partial:
+            return "? unregistered leads (lookup partial)"
+        return f"{len(self.unregistered)} unregistered {'lead' if len(self.unregistered) == 1 else 'leads'}"
+
+    def lines(self) -> list[str]:
+        """Every row, the retained and unregistered ones under their headings, as static `--expand` lists them."""
+        lines = [self.heading, *(text for _, text in self.shown)]
+        for heading, rows in ((self.retained_heading(), self.retained), (self.unregistered_heading(), self.unregistered)):
+            if rows or (rows is self.unregistered and self.partial):
+                lines.extend([heading, *(text for _, text in rows)])
+        if self.note:
+            lines.append(self.note)
+        return lines
+
+
+def _unique_labels(actors: list[dict[str, Any]]) -> dict[int, str]:
+    """`review#3fa2`: a label shared by two shown rows gains the first four characters of the public id,
+    lengthened until the labels differ."""
+    labels: dict[int, str] = {}
+    by_label: dict[str, list[dict[str, Any]]] = {}
+    for item in actors:
+        by_label.setdefault(clean_text(item.get("label") or "?"), []).append(item)
+    for label, items in by_label.items():
+        if len(items) < 2:
+            continue
+        keys = [str(item.get("id") or "") for item in items]
+        size = 4
+        while size < max(map(len, keys)) and len({key[:size] for key in keys}) < len(keys):
+            size += 1
+        labels.update((id(item), f"{label}#{key[:size]}") for item, key in zip(items, keys))
+    return labels
+
+
+def session_block(data: dict[str, Any], now: float, width: int, unicode: bool, keep: str | None) -> SessionBlock | None:
+    """The SESSIONS block of the context group, or None when the group carries no actor list."""
+    if "actors" not in data:
+        return None
+    actors = dict_items(data["actors"])
+    wide = width >= 79
+    block = SessionBlock("SESSIONS [Tokens]        CTX used/limit     STATE         AGE       MODEL" if wide
+                         else "SESSIONS [Tokens] CTX used/limit")
+    graded = any("liveness" in item for item in actors)
+
+    def unregistered(item: dict[str, Any]) -> bool:
+        return item.get("role") == "lead" and item.get("liveness") not in _LIVE and (
+            item.get("state") == "unregistered" or item.get("reason") in _UNREGISTERED_REASONS | _PARTIAL_REASONS)
+
+    live = [item for item in actors if not graded or item.get("liveness") in _LIVE]
+    live.sort(key=lambda item: graded and item.get("liveness") != "active")
+    others = [item for item in actors if graded and item.get("liveness") not in _LIVE]
+    labels = _unique_labels(live)
+    positions = {id(item): index for index, item in enumerate(actors)}
+
+    def row(item: dict[str, Any], state: str) -> tuple[str, str]:
+        key = str(item.get("id") or positions[id(item)])
+        return f"actor:{key}", _actor_line(item, labels.get(id(item)), state, now, width, unicode, keep)
+
+    for item in live:
+        state = ("ACTIVE" if item.get("liveness") == "active" else "idle") if graded else clean_text(item.get("state") or "?")
+        block.shown.append(row(item, state))
+    for item in others:
+        if unregistered(item):
+            block.unregistered.append(row(item, clean_text(item.get("state") or "?")))
+        else:
+            lost = item.get("liveness") == "lost"
+            block.lost += lost
+            block.retained.append(row(item, "LOST" if lost else "-"))
+    coverage = data.get("lead_coverage")
+    if graded:
+        leads = [item for item in live if item.get("role") == "lead"]
+        block.leads = (sum(item.get("liveness") == "active" for item in leads), len(leads))
+        block.partial = (any(item.get("reason") in _PARTIAL_REASONS for item in others if unregistered(item))
+                         or (isinstance(coverage, dict) and (cast(dict[str, Any], coverage).get("state") not in {"read", None}
+                                                             or bool(cast(dict[str, Any], coverage).get("unreadable"))
+                                                             or bool(cast(dict[str, Any], coverage).get("not_read")))))
+    if not actors and coverage is None:
+        block.note = " context evidence unavailable"
+    return block
+
+
+def _actor_line(actor: dict[str, Any], unique: str | None, state: str, now: float, width: int, unicode: bool,
+                keep: str | None) -> str:
+    role = str(actor.get("role") or "?")
+    label = f"{role} {unique or clean_text(actor.get('label') or '?')}"
+    if not unicode:
+        label = ascii_text(label, keep)
+
+    def tokens(value: object) -> str:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return "?"
+        return f"{value:,}" if value < 1000 else f"{value // 1000}k"
+
+    used, limit = tokens(actor.get("used_tokens")), tokens(actor.get("limit_tokens"))
+    pair = f"{used}/{limit}"
+    basis = actor.get("basis")
+    if actor.get("limit_source") == "catalog" and role == "peer":
+        pair += " catalog"
+    elif used != "?" and basis == "last_call_input":
+        pair += " input"
+    elif used != "?" and (basis in {"estimate", "estimated", "occupancy_estimate"} or role == "lead"):
+        pair += " est"
+    if width >= 79:
+        label = fit_text(label, 23, unicode)
+        model = clean_text(as_dict(actor.get("binding")).get("model") or "?")
+        observed = finite_number(actor.get("observed_at"))
+        if observed is None:
+            observed = finite_number(as_dict(actor.get("activity")).get("last_seen"))
+        age = compact_age(max(0, now - observed) if observed is not None else None)
+        return f" {label}{' ' * (24 - cell_width(label))}{pair:<18} {fit_text(state, 13, unicode):<13} {age:<9} {model}"
+    label = fit_text(label, max(1, width - cell_width(pair) - 3), unicode)
+    return f" {label}  {pair}"

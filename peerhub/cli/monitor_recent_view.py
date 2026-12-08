@@ -303,6 +303,11 @@ def _recent_expand_lines(ended: list[dict[str, Any]], width: int, unicode: bool,
     return lines
 
 
+def recent_asks(data: dict[str, Any], groups: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every finished ask in the order of the uncapped RECENT rows."""
+    return _recent_ended(data, groups, adaptive=True)
+
+
 def compact_recent(data: dict[str, Any], groups: dict[str, Any], width: int, unicode: bool, keep: str | None, *,
                    rich: bool = False, paint: bool = False, links: bool = False, adaptive: bool = False) -> list[str] | None:
     """Render the RECENT header and capped table when the sample has finished asks."""

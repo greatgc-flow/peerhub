@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from peerhub.cli import monitor_format, monitor_layout, monitor_view as mv
+from peerhub.cli import monitor_compact, monitor_format, monitor_layout, monitor_view as mv
 from peerhub.cli import monitor_legend, monitor_quota_view
 from tests.communication.diag.test_monitor_activity_view import pool
 from tests.communication.diag.test_monitor_plain_golden import _payload
@@ -187,3 +187,11 @@ def test_compact_reports_all_families_when_the_first_cannot_fit() -> None:
     assert re.search(r"(?m)^POOLS 3\b", screen)
     assert "+3 pools (2 families) (--expand)" in screen
     assert not any(re.match(r"^ +(?:ag |cx |`- )", row) for row in screen.splitlines())
+
+
+def test_out_family_sorts_last_even_when_only_a_child_is_out() -> None:
+    payload = _payload([], [pool("cc", "C-7D", .63, pace=-20), pool("cc", "C-5H", 0.0),
+                            pool("ag", "A-7D", .79, pace=14), pool("cx", "X-7D", .50)])
+    rows = monitor_compact.FrameFacts.read(payload).pools
+    ordered = monitor_format.ordered_pools(rows)
+    assert [(row["pool"], depth) for row, depth in ordered] == [("A-7D", 0), ("X-7D", 0), ("C-7D", 0), ("C-5H", 1)]
