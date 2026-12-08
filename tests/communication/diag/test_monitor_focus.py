@@ -9,6 +9,7 @@ import pytest
 
 from peerhub import _console
 from peerhub.cli import monitor
+from peerhub.cli.monitor_document import Row
 from peerhub.cli.monitor_focus import FocusState, find_targets
 from peerhub.extensions import monitor_read_model
 from tests.communication.diag.fake_console import FakeKernel32, key
@@ -139,6 +140,11 @@ class FakeKeys:
         self.closed = True
 
 
+def _text_rows(text):
+    """A rendered frame as document rows: the live loop windows rows, so its loop tests feed it a fixed text."""
+    return [Row(f"line:t:{n}", "t", "heading" if n == 0 else "row", line) for n, line in enumerate(text.splitlines())]
+
+
 def _watch(monkeypatch, keys, *, render=None):
     reads, writes = [], []
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
@@ -149,7 +155,8 @@ def _watch(monkeypatch, keys, *, render=None):
         return True
 
     monkeypatch.setattr(_console.FrameOutput, "write", write)
-    monkeypatch.setattr(monitor, "_render_human_frame", render or (lambda *a, **kw: DASHBOARD))
+    make = render or (lambda *a, **kw: DASHBOARD)
+    monkeypatch.setattr(monitor, "_human_rows", lambda *a, **kw: _text_rows(make(*a, **kw)))
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: reads.append(1) or full_payload())
     monkeypatch.setattr(monitor, "_open_keys", lambda trace: keys)
@@ -163,7 +170,7 @@ def test_input_repaints_at_once_without_reading_the_store_and_cleans_up(monkeypa
     args, reads, writes = _watch(monkeypatch, keys)
     assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
     assert len(reads) == 1 and len(writes) == 1 + 4
-    assert writes[2].startswith("DETAIL ") and "\x1b[7m" in writes[4]
+    assert "Esc closes" in writes[2] and "\x1b[7m" in writes[4]
     assert keys.closed and max(keys.timeouts) <= monitor.MONITOR_TICK_SECONDS
 
 
@@ -183,10 +190,10 @@ def test_cleanup_after_focus_initialization_error(monkeypatch):
     keys = FakeKeys([])
     args, _, _ = _watch(monkeypatch, keys)
 
-    def boom():
+    def boom(*a, **kw):
         raise RuntimeError("focus initialization")
 
-    monkeypatch.setattr("peerhub.cli.monitor_focus.FocusState", boom)
+    monkeypatch.setattr("peerhub.cli.monitor_viewport.ViewState", boom)
     with pytest.raises(RuntimeError, match="focus initialization"):
         monitor._run_monitor_grouped_watch(args, ["capacity"], {})
     assert keys.closed
@@ -251,7 +258,7 @@ def test_live_loop_trace_records_focus_resize_and_repaint(monkeypatch, capsys, e
     assert [e["repaint_count"] for e in changes] == [1, 1, 2, 3, 4, 5]
     assert changes[1]["before"]["row"] != changes[1]["after"]["row"]
     assert changes[-1]["before"]["body_height"] > changes[-1]["after"]["body_height"]
-    assert all(point["top"] == 0 and point["row"][1:].isdigit()
+    assert all(point["top"] >= 0 and point["row"][1:].isdigit()
                for event in changes for point in (event["before"], event["after"]) if point["row"])
     assert events[-1] == {"stage": "restore", "backend": "win-records", "ok": True}
 
@@ -281,3 +288,12 @@ def test_live_trace_does_not_count_suppressed_terminal_writes(monkeypatch, capsy
     assert [(e["cause"], e["repainted"], e["repaint_count"]) for e in changes] == [
         ("tick", True, 1), ("key:up", False, 1), ("tick", False, 1),
     ]
+
+
+def test_lookalike_rows_keep_distinct_focus_identity():
+    state = FocusState(rows=10, columns=40)
+    state.update("ATTN ok\nsession 1 busy\nsession 2 busy\n", rows=10, columns=40)
+    state.move(2)
+    assert state.targets[state.index].text == "session 2 busy"
+    state.update("ATTN ok\nsession 1 busy\nsession 3 busy\n", rows=10, columns=40)
+    assert state.targets[state.index].text == "session 3 busy"

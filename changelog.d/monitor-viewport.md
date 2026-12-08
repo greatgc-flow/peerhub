@@ -1,0 +1,1 @@
+- Look-alike monitor rows keep their own focus instead of matching by digit-stripped text.

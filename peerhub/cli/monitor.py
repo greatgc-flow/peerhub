@@ -31,7 +31,8 @@ from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_DESCRIPTIONS, GROU
 
 if TYPE_CHECKING:
     from peerhub._console import KeyReader, KeyTrace, TraceView
-    from peerhub.cli.monitor_focus import FocusState
+    from peerhub.cli.monitor_document import Row
+    from peerhub.cli.monitor_viewport import ViewState
 
 RUNNING_REFRESH_SECONDS = 5
 _GROUP_METAVAR = "GROUP"
@@ -184,17 +185,9 @@ def _monitor_exclusions(fingerprints: tuple[tuple[str, str, int, int], ...]) -> 
     return "excluded (workspace policy): " + ", ".join(peers) if peers else ""
 
 
-def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
-                        height: int | None, color: bool, expand: bool = False, adaptive: bool = False,
-                        links: bool = False,
-                        nearest_store: str | None = None) -> str:
+def _human_payload(payload: dict[str, Any], *, view: str, links: bool, nearest_store: str | None = None) -> dict[str, Any]:
+    """The snapshot with the workspace facts every human layout reads (profiles, policy, store note, usable rows)."""
     from peerhub.cli.monitor_links import file_link_url, monitor_links_enabled
-    from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
-    from peerhub.cli.monitor_view import render_grouped_frame
-
-    unicode_ok = view != "plain" and (sys.stdout.encoding or "").lower().startswith("utf")
-    # A5: separately from the decoration, text cells keep every character this stream can encode (not only on UTF).
-    text_encoding = sys.stdout.encoding or None
     from peerhub.cli.store_select import DEFAULT_DB_PATH, env_override_note, select_store
     selection = payload.get("store_selection", {})
     store_path = Path(str(selection.get("path") or DEFAULT_DB_PATH)).resolve()
@@ -214,16 +207,46 @@ def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
         policy = _monitor_exclusions(_profile_fingerprints(Path.cwd()))
     except (OSError, ValueError) as exc:
         policy = f"profile_config_error: {exc}"
-    payload = {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
-               "_nearest_store_path": (nearest.path if nearest is not None and nearest.source == "discovered"
-                                        else nearest_store),
-               "_store_note": env_override_note(str(store_path), selection.get("source")),
-               "_usable_rows": _usable_rows(store_path)}
+    return {**payload, "configured_profiles": profiles, "_profile_urls": profile_urls, "_dispatch_policy": policy,
+            "_nearest_store_path": (nearest.path if nearest is not None and nearest.source == "discovered"
+                                    else nearest_store),
+            "_store_note": env_override_note(str(store_path), selection.get("source")),
+            "_usable_rows": _usable_rows(store_path)}
+
+
+def _stream_text(view: str) -> tuple[bool, str | None]:
+    """Whether this stream takes Unicode decoration, and the encoding text cells keep (A5)."""
+    return view != "plain" and (sys.stdout.encoding or "").lower().startswith("utf"), sys.stdout.encoding or None
+
+
+def _render_human_frame(payload: dict[str, Any], *, view: str, width: int,
+                        height: int | None, color: bool, expand: bool = False, adaptive: bool = False,
+                        links: bool = False,
+                        nearest_store: str | None = None) -> str:
+    from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
+    from peerhub.cli.monitor_view import render_grouped_frame
+
+    unicode_ok, text_encoding = _stream_text(view)
+    payload = _human_payload(payload, view=view, links=links, nearest_store=nearest_store)
     return render_grouped_frame(payload, view="plain" if view == "plain" else "rich",
                                 color=color, unicode=unicode_ok, width=width,
                                 height=None if height is None else height + FRAME_TRAILING_ROWS,
                                 expand=expand, text_encoding=text_encoding,
                                 links=links, adaptive=adaptive)
+
+
+def _human_rows(payload: dict[str, Any], *, view: str, width: int, height: int, color: bool, expand: bool = False,
+                links: bool = False, nearest_store: str | None = None,
+                folds: dict[str, bool] | None = None) -> list[Row]:
+    """The document the live viewport windows; `height` is the rows the screen offers, footer included."""
+    from peerhub.cli.monitor_layout import FRAME_TRAILING_ROWS
+    from peerhub.cli.monitor_view import document_rows
+
+    unicode_ok, text_encoding = _stream_text(view)
+    payload = _human_payload(payload, view=view, links=links, nearest_store=nearest_store)
+    return document_rows(payload, view="plain" if view == "plain" else "rich", color=color, unicode=unicode_ok,
+                         width=width, height=height + FRAME_TRAILING_ROWS, expand=expand, text_encoding=text_encoding,
+                         links=links, adaptive=not expand, folds=folds)
 
 
 def _read_failed(payload: dict[str, Any]) -> bool:
@@ -313,7 +336,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     adaptive = sys.stdout.isatty() and not (expand or getattr(args, "compact", False) or args.json)
     last_payload: dict[str, Any] | None = None
     last_frame_monotonic = 0.0
-    focus: FocusState | None = None
+    focus: ViewState | None = None
+    key_enabled = False  # the live loop opened a key reader: frames are windows onto the document
     key_trace: KeyTrace | None = None
 
     def read_groups(groups: list[str]) -> dict[str, Any]:
@@ -355,21 +379,48 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             payload = {**payload, "groups": {**payload["groups"], "system": group}}
         bounded = output.live or adaptive
         width, height = output.geometry() if bounded else (output.width(), 24)
-        text = _render_human_frame(payload, view=effective_view, width=width,
-                                   height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
-                                   color=color, expand=expand, adaptive=adaptive, links=links,
-                                   nearest_store=get_nearest_store())
-        before = None
-        cause = "tick"
-        if focus is not None:
-            if key_trace is not None and key_trace.enabled:
-                if focus.lines and (width, height) != (focus.columns, focus.rows):
-                    cause = "resize"
-                before = focus.trace_view()
-            focus.update(text, rows=height, columns=width)
-            text = focus.paint()
-        repainted = output.write(text)
-        if before is not None and focus is not None and key_trace is not None:
+        if key_enabled:
+            write_view(payload, width, _live_rows(height, alternate=output.alt_screen))
+            return
+        output.write(_render_human_frame(payload, view=effective_view, width=width,
+                                         height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
+                                         color=color, expand=expand, adaptive=adaptive, links=links,
+                                         nearest_store=get_nearest_store()))
+
+    shown: dict[str, Any] = {}  # the read the viewport windows, and the geometry it was built for
+
+    def build_rows(folds: Any = None) -> list[Row]:
+        return _human_rows(shown["payload"], view=effective_view, width=shown["width"], height=shown["rows"],
+                           color=color, expand=expand, links=links, nearest_store=get_nearest_store(), folds=folds)
+
+    def db_detail() -> list[str]:
+        """The DB pane: the resolved path, how it was chosen and the schema version of the store."""
+        selection = shown["payload"].get("store_selection", {})
+        path = Path(str(selection.get("path") or args.db)).resolve()
+        try:
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+                version = str(conn.execute("PRAGMA user_version").fetchone()[0])
+        except (OSError, sqlite3.Error):
+            version = "unreadable"
+        return ["DB detail", "", f"path    {path}", f"source  {selection.get('source', 'unknown')}",
+                f"schema  version {version}"]
+
+    def tokens_detail() -> list[str]:
+        """The TOKENS pane: every row of the tokens group, one per profile."""
+        rows = _human_rows(shown["payload"], view=effective_view, width=shown["width"], height=shown["rows"],
+                           color=False, expand=True, links=False, nearest_store=get_nearest_store())
+        lines = [row.text for row in rows if row.group in ("tokens", "detail:tokens")]
+        return ["TOKENS detail", "", *(lines or ["no token rows in this read"])]
+
+    def write_view(payload: dict[str, Any], width: int, rows: int) -> None:
+        """Repaint the window onto a new read; focus stays on its row id."""
+        assert focus is not None
+        before = focus.trace_view() if key_trace is not None and key_trace.enabled else None
+        cause = "resize" if shown.get("rows") is not None and (width, rows) != (shown["width"], shown["rows"]) else "tick"
+        shown.update(payload=payload, width=width, rows=rows)
+        focus.update(build_rows(focus.folds), height=rows)
+        repainted = output.write(focus.paint())
+        if before is not None and key_trace is not None:
             key_trace.view(cause, before, focus.trace_view(), repainted=repainted)
 
     def emit(cycle: int, phase: str, refresh: dict[str, Any]) -> int:
@@ -401,7 +452,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         write_frame(display)
 
     def watch_live() -> int:
-        nonlocal last_payload, focus, key_trace
+        nonlocal last_payload, focus, key_trace, key_enabled
         from peerhub.cli.monitor_refresh import RefreshJob, RefreshSchedule, read_quota_readings, required_quota_pools
 
         collect = auto_probe
@@ -442,8 +493,9 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         try:
             keys = _open_keys(trace)
             if keys is not None:
-                from peerhub.cli.monitor_focus import FocusState
-                focus = FocusState()
+                from peerhub.cli.monitor_viewport import ViewState
+                focus = ViewState([], 24, build=build_rows, details={"db": db_detail, "tokens": tokens_detail})
+                key_enabled = True
             while True:
                 tick = monotonic()
                 redraw_due = tick >= next_tick

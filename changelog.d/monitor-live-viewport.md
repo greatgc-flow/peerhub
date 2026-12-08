@@ -1,0 +1,1 @@
+- The live monitor scrolls a window over the whole document: Up, Down, PgUp, PgDn, Home, End and Tab move focus by row, Enter opens folds and the DB and Tokens panes, and `PEERHUB_MONITOR_KEY_TRACE=1` records scroll position.

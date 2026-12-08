@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
@@ -622,3 +624,81 @@ def test_a_deferred_peer_that_another_process_refreshed_is_not_due_again_at_the_
     assert schedule.due(cooldown) == () and schedule.next_in(cooldown) > 0  # no tight loop of useless jobs
     schedule.update([_reading("cc", "C-7D", stale)], cooldown + monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS)
     assert schedule.due(cooldown + monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS) == ("cc",)
+
+
+def _live(monkeypatch, tmp_path, kernel, geometry, *, expand=True):
+    """The real live loop on a fake console: real key reader, real document, only the store read and the clock stubbed."""
+    db = tmp_path / ".peerhub" / "core.db"
+    db.parent.mkdir()
+    db.write_bytes(b"")
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(_console, "enable_vt", lambda: True)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: full_payload())
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_usable_rows", lambda store: [])
+    clock = SimpleNamespace(now=0.0)
+    open_reader = _console.KeyReader.open
+    monkeypatch.setattr(_console.KeyReader, "open", lambda **kw: open_reader(kernel=kernel, **kw))
+    monkeypatch.setattr(monitor, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: geometry(clock.now)))
+    writes: list[str] = []
+    monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: writes.append(frame) or True)
+    args = argparse.Namespace(db=str(db), db_source="explicit", json=False, view="plain", cycles=0, interval=3600,
+                              peers=["cc"], no_probe=True, sys_dir=None, timeout=15, allow_agy_token_use=False,
+                              expand=expand, compact=False)
+    return args, clock, writes
+
+
+def test_live_loop_trace_records_focus_scroll_and_repaint(monkeypatch, tmp_path, capsys):
+    from tests.communication.diag.fake_console import FakeKernel32, key
+
+    kernel = FakeKernel32([key(0x28), key(0x22)], [key(0x28)], [key(0x51, "q")])
+    args, clock, writes = _live(monkeypatch, tmp_path, kernel, lambda now: (100, 12 if now < 2 else 8))
+    monkeypatch.setenv("PEERHUB_MONITOR_KEY_TRACE", "1")
+    calls = 0
+    wait = _console.KeyReader.wait
+
+    def advance(reader, remaining):
+        nonlocal calls
+        calls += 1
+        assert calls <= 5, "the q key must quit the watch"
+        if calls in (2, 4):
+            clock.now += remaining
+            return []
+        return wait(reader, remaining)
+
+    monkeypatch.setattr(_console.KeyReader, "wait", advance)
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
+    err = capsys.readouterr().err
+    changes = [e for e in map(json.loads, err.splitlines()) if e["stage"] == "apply"]
+    assert [e["cause"] for e in changes] == ["tick", "key:down", "key:pgdn", "tick", "key:down", "resize"]
+    points = [point for e in changes for point in (e["before"], e["after"])]
+    assert all(re.fullmatch(r"r\d+", point["row"]) for point in points if point["row"])
+    pgdn = changes[2]
+    assert pgdn["after"]["top"] > pgdn["before"]["top"] and pgdn["repainted"]
+    assert changes[-1]["before"]["body_height"] > changes[-1]["after"]["body_height"]
+    assert not re.search(r"pool:|actor:|ask:|head:|\bcx\b", err)
+    assert len(writes) == 5 and all(len(w.splitlines()) <= 12 for w in writes[:3])
+
+
+def test_live_loop_db_detail_shows_path_source_and_schema(monkeypatch, tmp_path):
+    from tests.communication.diag.fake_console import FakeKernel32, key
+
+    kernel = FakeKernel32([key(0x28), key(0x0D, "\r")], [key(0x1B)], [key(0x51, "q")])
+    args, clock, writes = _live(monkeypatch, tmp_path, kernel, lambda now: (100, 30), expand=False)
+    assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 0
+    pane = writes[1]
+    assert str(tmp_path.resolve()) in pane and "explicit" in pane and "schema" in pane.lower()
+    assert "\x1b[7m" in writes[-1] and "pane" not in writes[-1]
+
+
+def test_document_rows_are_the_text_the_static_expand_prints():
+    from peerhub.cli.monitor_document import document_lines
+
+    payload = {**full_payload(), "selected_groups": ["capacity"]}
+    text = monitor_view.render_grouped_frame(payload, view="plain", width=100, expand=True)
+    rows = monitor_view.document_rows(payload, view="plain", width=100, expand=True, adaptive=False)
+    assert text.splitlines()[:len(rows)] == document_lines(rows)
