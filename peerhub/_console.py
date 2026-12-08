@@ -148,7 +148,8 @@ class FrameOutput:
         self.frames = 0
         self.painted_size: os.terminal_size | None = None
 
-    def write(self, frame: str) -> None:
+    def write(self, frame: str) -> bool:
+        """Write a frame and report whether any output was emitted."""
         if self.live:
             self.last_frame = frame
             if not self.started:
@@ -185,7 +186,7 @@ class FrameOutput:
                                for row, line in enumerate(lines, 1) if full or old[row - 1] != line)
                 if not full:
                     if not body:
-                        return
+                        return False
                     prefix = ""
                 body += "\x1b[J" if full else ""
             else:
@@ -195,6 +196,7 @@ class FrameOutput:
             sys.stdout.flush()
         else:
             print(frame, flush=True)
+        return True
 
     def close(self) -> None:
         try:
@@ -527,14 +529,16 @@ class KeyReader:
             if not (sys.stdin.isatty() and sys.stdout.isatty()) or os.environ.get("TERM", "").lower() == "dumb":
                 raise _InputSetupError("interactive terminal required")
             reader._install()
+            reader._report_open(None)
         except (AttributeError, ImportError, OSError, ValueError) as error:
-            reader._report_open(str(error) if isinstance(error, _InputSetupError) else "terminal setup failed")
-            reader.close()
+            try:
+                reader._report_open(str(error) if isinstance(error, _InputSetupError) else "terminal setup failed")
+            finally:
+                reader.close()
             return None
         except BaseException:
             reader.close()
             raise
-        reader._report_open(None)
         return reader
 
     def _report_open(self, error: str | None) -> None:

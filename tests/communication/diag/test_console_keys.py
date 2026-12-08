@@ -133,6 +133,18 @@ def test_trace_is_silent_by_default(monkeypatch: pytest.MonkeyPatch, capsys) -> 
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("fail_install", [False, True])
+def test_trace_open_failure_restores_input_mode(fail_install: bool) -> None:
+    class BrokenTrace(_console.KeyTrace):
+        def opened(self, *args, **kwargs) -> None:
+            raise RuntimeError("trace fault")
+
+    kernel = FakeKernel32(fail_at={"set": 1} if fail_install else {})
+    with pytest.raises(RuntimeError, match="trace fault"):
+        _console.KeyReader.open(kernel=kernel, trace=BrokenTrace(enabled=True))
+    assert kernel.mode == 0x0207
+
+
 def test_enabled_console_is_silent_without_trace(capsys) -> None:
     trace = _console.KeyTrace()
     with _reader(FakeKernel32([key(char="x"), key(0x28)]), trace=trace) as reader:

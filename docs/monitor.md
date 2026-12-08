@@ -26,6 +26,11 @@ Continuous watch, automatic collection in scripted watch and ask dispatch share 
 `quota-refresh.lock` in the store's scratch directory. After three seconds of contention they continue with committed
 evidence. Automatic collection rechecks quota under the lock before probing.
 
+Press `q` or Ctrl-C to leave the continuous terminal watch. To diagnose missing keys, set
+`PEERHUB_MONITOR_KEY_TRACE=1`, run the watch and reproduce the input before exiting. After console cleanup, stderr
+receives up to 256 JSON events covering input mode, key decoding, focus, resize and repaint counts. Row references
+use consecutive identifiers scoped to that watch. Typed characters and monitor row text stay out of the trace.
+
 ## Commands and output
 
 - `monitor --help` describes the groups and lists the default peers for watch refresh. The default groups are overview, activity, peers, execution, sessions, usage, context, capacity, coverage and system. Repeat `--group GROUP`, including runtime or store, or use `--group all`.

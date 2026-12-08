@@ -12,10 +12,10 @@ Updated: 2026-12-08
 - W2 qualification reads scoped lifecycle and restart settlement from durable SQLite records, with bounded inbox pages, waits and explicit ACK. Public CLI, wake integration, the approved launcher and target-host Windows supervision remain open.
 - W3 qualification has bounded FIFO batches, idempotent revisions, version-checked cancellation, scoped terminal inspection and an atomic dedicated v1 upgrade. Production bridge transaction/frontier, production import and CLI remain open.
 - W4 adds verified prompt/reply/position lookup and durable attempt meters when recorded. Run-ID lookup and held results remain open.
-- W5 adds shared PACE order, overdue-row visibility, Windows key transport, actor liveness and scoped retained-page reads. Complete navigation, live trace/page wiring, diag budgets and the native host capture remain open.
+- W5 adds shared PACE order, overdue-row visibility, Windows key transport, live trace, actor liveness and scoped retained-page reads. Full viewport and page wiring, diagnostic budgets and native host capture remain open.
 - Independent reviewed implementation slices scored 98–100/100 with blocking findings corrected. This range applies only to those slices. Full-roadmap score and qualification remain open.
 - Branch `feat/residual-followthrough-20261208` continues #791 at `4b7cf67e`. Linux exit confirmation now rechecks observed process-group absence for up to 100 ms after reap. A controlled local stress probe confirmed 100/100 terminations after the change. Qualification still records uncertain termination when absence is unproved.
-- W5's pool cap and viewport fitting now preserve complete families and report hidden pool rows and families. Full viewport navigation, live trace/page wiring and diagnostic budgets remain open. Full Linux and exact follow-through Windows evidence is tracked in the follow-through PR.
+- W5's pool cap and frame fitting preserve complete families and count omissions. The live trace observes cached keyboard repaints and resize without row text. Current Linux and Windows evidence is tracked in [draft #793](https://github.com/greatgc-flow/peerhub/pull/793).
 
 ## Next (ordered)
 

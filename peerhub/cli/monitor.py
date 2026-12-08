@@ -18,7 +18,7 @@ import sys
 import textwrap
 from time import monotonic, sleep
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TYPE_CHECKING, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.cli.monitor_legend import MONITOR_LEGEND, POOL_LEGEND
@@ -28,6 +28,10 @@ from peerhub.cli.monitor_refresh import (
 from peerhub.cli.support import error_line, print_warnings
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
 from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_DESCRIPTIONS, GROUP_IDS
+
+if TYPE_CHECKING:
+    from peerhub._console import KeyReader, KeyTrace, TraceView
+    from peerhub.cli.monitor_focus import FocusState
 
 RUNNING_REFRESH_SECONDS = 5
 _GROUP_METAVAR = "GROUP"
@@ -266,10 +270,11 @@ def run_monitor(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     return _run_monitor_grouped_watch(args, selected, preference)
 
 
-def _open_keys() -> Any:
+def _open_keys(trace: KeyTrace) -> KeyReader | None:
     """Key input for the live watch; None for pipes, dumb terminals and anything but a console. Mouse is opt-in."""
     from peerhub._console import KeyReader
-    return KeyReader.open(mouse=os.environ.get("PEERHUB_MONITOR_MOUSE", "").strip().lower() in {"1", "true", "yes", "on"})
+    mouse = os.environ.get("PEERHUB_MONITOR_MOUSE", "").strip().lower() in {"1", "true", "yes", "on"}
+    return KeyReader.open(mouse=mouse, trace=trace)
 
 
 def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], preference: dict[str, Any]) -> int:
@@ -295,7 +300,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     from peerhub.extensions.monitor_system import GpuWatchSampler, system_group
     from peerhub.core.schema_version import SchemaVersionError
     from peerhub.core.store import storage_errors
-    from peerhub._console import FrameOutput, use_color
+    from peerhub._console import FrameOutput, KeyTrace, use_color
     output = FrameOutput(interactive=not args.json, anchor_rows=True, alternate=args.cycles == 0)
     watch_system = not args.json and args.cycles != 1 and "system" in selected
     gpu_sampler = GpuWatchSampler() if watch_system else None
@@ -308,7 +313,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     adaptive = sys.stdout.isatty() and not (expand or getattr(args, "compact", False) or args.json)
     last_payload: dict[str, Any] | None = None
     last_frame_monotonic = 0.0
-    focus: Any = None  # FocusState while the live loop reads keys
+    focus: FocusState | None = None
+    key_trace: KeyTrace | None = None
 
     def read_groups(groups: list[str]) -> dict[str, Any]:
         try:
@@ -353,10 +359,18 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                                    height=_live_rows(height, alternate=output.alt_screen) if bounded else None,
                                    color=color, expand=expand, adaptive=adaptive, links=links,
                                    nearest_store=get_nearest_store())
+        before = None
+        cause = "tick"
         if focus is not None:
+            if key_trace is not None and key_trace.enabled:
+                if focus.lines and (width, height) != (focus.columns, focus.rows):
+                    cause = "resize"
+                before = focus.trace_view()
             focus.update(text, rows=height, columns=width)
             text = focus.paint()
-        output.write(text)
+        repainted = output.write(text)
+        if before is not None and focus is not None and key_trace is not None:
+            key_trace.view(cause, before, focus.trace_view(), repainted=repainted)
 
     def emit(cycle: int, phase: str, refresh: dict[str, Any]) -> int:
         payload = read_frame()
@@ -387,7 +401,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         write_frame(display)
 
     def watch_live() -> int:
-        nonlocal last_payload, focus
+        nonlocal last_payload, focus, key_trace
         from peerhub.cli.monitor_refresh import RefreshJob, RefreshSchedule, read_quota_readings, required_quota_pools
 
         collect = auto_probe
@@ -401,21 +415,35 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         next_activity = next_tick if "activity" in selected else math.inf
         heartbeat = 0
         warnings: list[str] = []
-        keys = _open_keys()
-        if keys is not None:
-            from peerhub.cli.monitor_focus import FocusState
-            focus = FocusState()
+        trace = key_trace = KeyTrace()
+        keys: KeyReader | None = None
 
         def pause(until: float) -> None:
             """Sleep to the deadline; input repaints the cached frame and never moves the deadline."""
             while (remaining := until - monotonic()) > 0:
-                if keys is None:
+                if keys is None or focus is None:
                     sleep(remaining)
                     return
-                if sum([focus.handle(key) for key in keys.wait(remaining)]):
-                    output.write(focus.paint())
+                changes: list[tuple[str, TraceView, TraceView]] = []
+                last_change = painted = None
+                try:
+                    for index, key in enumerate(keys.wait(remaining)):
+                        before = focus.trace_view() if trace.enabled else None
+                        if focus.handle(key):
+                            last_change = index
+                        if before is not None:
+                            changes.append((key, before, focus.trace_view()))
+                    if last_change is not None and output.write(focus.paint()):
+                        painted = last_change
+                finally:
+                    for index, (key, before, after) in enumerate(changes):
+                        trace.view(f"key:{key}", before, after, repainted=index == painted)
 
         try:
+            keys = _open_keys(trace)
+            if keys is not None:
+                from peerhub.cli.monitor_focus import FocusState
+                focus = FocusState()
             while True:
                 tick = monotonic()
                 redraw_due = tick >= next_tick
@@ -538,7 +566,11 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             return 5
         raise
     finally:
-        output.close()
+        try:
+            output.close()
+        finally:
+            if key_trace is not None:
+                key_trace.emit()
 
 
 def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], preference: dict[str, Any]) -> int:
