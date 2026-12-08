@@ -64,7 +64,9 @@ def test_t1_success_events_and_invocation_shape(mk, kind):
     assert [e[0] for e in ev] == ["started", "terminal"] and ev[1][1]["response"] == "OK"
     assert ev[1][1]["reply_complete"] is True
     assert set(ev[1][1]) <= {"response", "usage", "vendor_session", "provider_telemetry",
-                             "reply_complete", "reply_completeness_version"}
+                             "reply_complete", "reply_completeness_version", "worker_exit"}
+    assert ev[1][1]["worker_exit"] == {"exit_code": 0, "stdout_truncated": False,
+                                      "output_truncated": False, "display_truncated": False}
     (c,) = calls(mk.log)
     assert os.path.samefile(c["cwd"], mk.ws)
     assert "Reply with OK" in c["prompt"]

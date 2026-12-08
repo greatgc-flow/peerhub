@@ -90,6 +90,15 @@ def ask_effect(e, option):
             assert code == 0 and not err and out.startswith("ASK-RESULT id=") and "reply=" in out
 
 
+def ask_usage_phase_effect(e):
+    db = e.fresh(False)
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("terminal", {"response": "hello"}))
+    with patch("peerhub.extensions.ask.CliRuntimeTarget", return_value=runtime):
+        result = e.j(db, "ask", "cx", "check readiness", "--json", "--usage-phase", "readiness")
+    usage = result["phase_usage"]
+    assert (usage["phase"], usage["delivery_id"], usage["attempt"]) == ("readiness", result["delivery_id"], 1)
+
+
 def ask_dry_run_effect(e):
     db = e.fresh()
     before = db.read_bytes()
@@ -986,6 +995,7 @@ EFFECT["ask --dry-run"] = ask_dry_run_effect
 EFFECT["ask --web"] = ask_web_effect
 EFFECT["ask --add-dir"] = ask_add_dir_effect
 EFFECT["ask --class"] = ask_class_effect
+EFFECT["ask --usage-phase"] = ask_usage_phase_effect
 EFFECT.update({f"ask {option}": (lambda e, option=option: ask_expect_paths_effect(e, option))
                for option in ("--expect-paths", "--expect-glob")})
 EFFECT.update({f"ask {option}": (lambda e, option=option: ask_compact_effect(e, option))
