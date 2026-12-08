@@ -201,3 +201,45 @@ def test_schema_version_stamped_and_future_refused(tmp_path: Path) -> None:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
     with closing(sqlite3.connect(path)) as conn, pytest.raises(SchemaVersionError):
         FollowupStore(conn)
+
+
+def test_followup_claim_drains_batches_of_32_without_skipping_fifo() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        ids = [stage(store, str(i), str(i)) for i in range(33)]
+        first = store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch
+        assert first is not None
+        assert [entry.queue_id for entry in first.entries] == ids[:32]
+        assert store.reserve_invocation(first, 1)
+        assert store.settle(first, 1, "prompt:1", "receipt:1")
+        second = store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch
+        assert second is not None
+        assert [entry.queue_id for entry in second.entries] == ids[32:]
+
+
+def test_followup_batch_utf8_limit_includes_separator_and_holds_legacy_head() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = FollowupStore(conn)
+        text = "🪶" * 16383
+        with pytest.raises(ValueError, match="UTF-8"):
+            stage(store, "oversized", text + "🪶x")
+        head = stage(store, "head", text)
+        boundary = stage(store, "boundary", "ab")
+        rest = stage(store, "tail", "🪶")
+        batch = store.claim_prefix(SCOPE, "lane", "sg1", lambda: True).batch
+        assert batch is not None
+        assert [entry.queue_id for entry in batch.entries] == [head, boundary]
+        assert len(batch.prompt.encode("utf-8")) == 65536
+        assert store.reserve_invocation(batch, 1)
+        assert store.settle(batch, 1, "prompt:1", "receipt:1")
+
+        # A pre-limit v1 queue may already have retained an oversized prompt.
+        with conn:
+            conn.execute("UPDATE followups SET prompt = ? WHERE queue_id = ?", (text + "🪶x", rest))
+        assert stage(store, "tail", text + "🪶x") == rest
+        later = stage(store, "later", "safe")
+        claimed = store.claim_prefix(SCOPE, "lane", "sg1", lambda: pytest.fail("oversized head started"))
+        assert claimed.batch is None and claimed.held_reason == "prompt_too_large"
+        assert [(row.queue_id, row.state) for row in store.entries(SCOPE, "lane")] == [
+            (rest, "held"), (later, "pending"),
+        ]

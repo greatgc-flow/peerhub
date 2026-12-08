@@ -1,15 +1,16 @@
 """Durable follow-up queue for a busy stream.
 
 Stage prompt snapshots per (caller, workspace generation). Staging, listing and
-cancelling unclaimed entries touch only this table and spend no quota. Claim
-the eligible FIFO prefix of one stream as a single resume batch inside the same
-transaction as the stream claim that direct asks acquire. A direct ask that wins
-leaves every entry pending. Taint, uncertainty or a changed stream generation
+cancelling unclaimed entries touch only this table and spend no quota. The
+qualification helper batches an eligible FIFO prefix under its queue transaction
+and consults a caller-provided stream claim. Production admission still requires
+a joint bridge/queue transaction. A direct ask that wins leaves entries pending. Taint, uncertainty or a changed stream generation
 holds entries with their text intact. A claimed batch with a reserved invocation
 is never replayed: recover turns it into a hold for E1 reconciliation.
 """
 
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 import sqlite3
 from uuid import uuid4
@@ -18,6 +19,9 @@ from peerhub.core.schema_version import SchemaVersionError, future_schema_messag
 
 # The queue lives in its own database; this version is independent of the Core schema.
 SCHEMA_VERSION = 1
+BATCH_ENTRY_LIMIT = 32
+BATCH_UTF8_LIMIT = 65_536
+_BATCH_SEPARATOR = "\n\n"
 
 # E1 seam: the worker wake. Called after every committed enqueue and release.
 WorkerWake = Callable[[str], None]
@@ -51,7 +55,7 @@ class Batch:
 
     @property
     def prompt(self) -> str:
-        return "\n\n".join(str(entry.prompt) for entry in self.entries)
+        return _BATCH_SEPARATOR.join(str(entry.prompt) for entry in self.entries)
 
 
 @dataclass(frozen=True)
@@ -107,16 +111,19 @@ class FollowupStore:
         """Commit the snapshot, then wake the worker. Retrying a request key returns its entry."""
         binding = (stream, stream_generation, predecessor, prompt, int(allow_heavy))
         with self._conn:
-            self._conn.execute("""
-                INSERT INTO followups (caller, generation, request_key, queue_id, stream,
-                    stream_generation, predecessor, prompt, allow_heavy)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (caller, generation, request_key) DO NOTHING
-            """, (scope.caller, scope.generation, request_key, uuid4().hex, *binding))
+            if len(prompt.encode("utf-8")) <= BATCH_UTF8_LIMIT:
+                self._conn.execute("""
+                    INSERT INTO followups (caller, generation, request_key, queue_id, stream,
+                        stream_generation, predecessor, prompt, allow_heavy)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (caller, generation, request_key) DO NOTHING
+                """, (scope.caller, scope.generation, request_key, uuid4().hex, *binding))
             row = self._conn.execute("""
                 SELECT queue_id, stream, stream_generation, predecessor, prompt, allow_heavy FROM followups
                 WHERE caller = ? AND generation = ? AND request_key = ?
             """, (scope.caller, scope.generation, request_key)).fetchone()
+        if row is None:
+            raise ValueError(f"follow-up prompt exceeds {BATCH_UTF8_LIMIT} UTF-8 bytes")
         if tuple(row[1:]) != binding:
             raise ValueError("request key already binds a different follow-up")
         self._notify(stream)
@@ -178,24 +185,49 @@ class FollowupStore:
             """, (scope.caller, scope.generation, stream)).fetchone()
             if blocker is not None:  # per-stream FIFO: an unsettled head blocks everything behind it
                 return ClaimResult(None, blocker[1] or "batch_in_flight")
-            rows = self._conn.execute("""
-                SELECT queue_id, stream_generation, allow_heavy FROM followups
+            changed = self._conn.execute("""
+                SELECT 1 FROM followups
                 WHERE caller = ? AND generation = ? AND stream = ? AND state = 'pending'
-                ORDER BY seq
-            """, (scope.caller, scope.generation, stream)).fetchall()
-            if any(row[1] != stream_generation for row in rows):
+                  AND stream_generation != ? LIMIT 1
+            """, (scope.caller, scope.generation, stream, stream_generation)).fetchone()
+            if changed:
                 self._conn.execute("""
                     UPDATE followups SET state = 'held', hold_reason = 'stream_generation_changed'
                     WHERE caller = ? AND generation = ? AND stream = ? AND state = 'pending'
                 """, (scope.caller, scope.generation, stream))
                 return ClaimResult(None, "stream_generation_changed")
+            # SQLite may encode text as UTF-8 or UTF-16. Any valid prompt that
+            # fits the UTF-8 budget occupies at most twice that budget on disk.
+            rows = self._conn.execute("""
+                SELECT queue_id, allow_heavy,
+                       CASE WHEN length(CAST(prompt AS BLOB)) <= ? THEN prompt END
+                FROM followups
+                WHERE caller = ? AND generation = ? AND stream = ? AND state = 'pending'
+                ORDER BY seq LIMIT ?
+            """, (2 * BATCH_UTF8_LIMIT, scope.caller, scope.generation, stream, BATCH_ENTRY_LIMIT))
             prefix: list[str] = []
-            for queue_id, _, allow_heavy in rows:
-                if heavy and not allow_heavy:
-                    break
-                prefix.append(queue_id)
+            size = 0
+            blocked = None
+            with closing(rows):
+                for queue_id, allow_heavy, prompt in rows:
+                    if heavy and not allow_heavy:
+                        blocked = "heavy_consent_required"
+                        break
+                    prompt_size = len(prompt.encode("utf-8")) if prompt is not None else BATCH_UTF8_LIMIT + 1
+                    if prompt_size > BATCH_UTF8_LIMIT and not prefix:
+                        self._conn.execute("""
+                            UPDATE followups SET state = 'held', hold_reason = 'prompt_too_large'
+                            WHERE queue_id = ?
+                        """, (queue_id,))
+                        blocked = "prompt_too_large"
+                        break
+                    cost = prompt_size + (len(_BATCH_SEPARATOR) if prefix else 0)
+                    if size + cost > BATCH_UTF8_LIMIT:
+                        break
+                    size += cost
+                    prefix.append(queue_id)
             if not prefix:
-                return ClaimResult(None, "heavy_consent_required" if rows else None)
+                return ClaimResult(None, blocked)
             if not acquire_stream():
                 self._conn.rollback()
                 return ClaimResult(None, "stream_busy")
@@ -209,8 +241,7 @@ class FollowupStore:
                 f"SELECT {_COLUMNS} FROM followups WHERE batch_id = ? ORDER BY seq", (batch_id,),
             ).fetchall()
         entries = tuple(_entry(row, True) for row in claimed)
-        return ClaimResult(Batch(scope, batch_id, stream, entries),
-                           "heavy_consent_required" if len(prefix) < len(rows) else None)
+        return ClaimResult(Batch(scope, batch_id, stream, entries), blocked)
 
     def reserve_invocation(self, batch: Batch, invocation_id: int) -> bool:
         """Commit the invocation before provider start so restart cannot replay."""
