@@ -1,6 +1,7 @@
 """Stage 1 native session identities, argv, binding and static adapter capability."""
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -120,10 +121,73 @@ def test_cc_fresh_and_resume_argv(writable: bool) -> None:
     common += CC_GRANT_ARGV
     prefix = ["-p", "-", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--disable-slash-commands"]
     tail = ["--append-system-prompt", HEADLESS_NOTE]  # #545: the headless foreground rule
-    assert spec.argv("m-test", "high", "question", writable) == prefix + common + tail
+    fresh = spec.argv("m-test", "high", "question", writable)
+    assert fresh[:len(prefix + common)] == prefix + common
+    assert fresh[-len(tail):] == tail
     resumed = spec.argv("m-test", "high", "question", writable, "opaque.A_1:-")
-    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + common + tail
+    assert resumed == prefix + ["--resume", "opaque.A_1:-"] + fresh[len(prefix):]
     assert "latest" not in resumed and "--last" not in resumed
+
+
+def _cc_grant_allows(command: str, *, writable: bool) -> bool:
+    argv = CcSpec().argv(None, None, "question", writable)
+    deny_index = argv.index("--disallowedTools")
+    allow_rules = argv[argv.index("--allowedTools") + 1:deny_index]
+    deny_rules = argv[deny_index + 1:argv.index("--append-system-prompt")]
+
+    def matches(rule: str) -> bool:
+        pattern = rule.removeprefix("Bash(").removesuffix(")")
+        if pattern.endswith(":*"):
+            prefix = pattern.removesuffix(":*")
+            return command == prefix or command.startswith(prefix + " ")
+        return re.fullmatch(re.escape(pattern).replace(r"\*", ".*"), command) is not None
+
+    return any(map(matches, allow_rules)) and not any(map(matches, deny_rules))
+
+
+@pytest.mark.parametrize("command", [
+    'git grep "-Osh" .', "git grep -'O'sh .", r"git grep \-Osh .",
+    'rg --"pre"=sh .', "rg '--pre'=sh .", r"rg --p\re=sh .",
+    "rg --pre=sh .", "git grep -Osh .",
+])
+def test_cc_denies_shell_helper_flags(command):
+    assert not _cc_grant_allows(command, writable=False)
+    assert not _cc_grant_allows(command, writable=True)
+
+
+@pytest.mark.parametrize("module", ["pytest", "pyright"])
+@pytest.mark.parametrize("target", [
+    "~/x.py", "$HOME/x.py", "%USERPROFILE%/x.py", r"C:..\x.py", "c:x.py",
+    "/x.py", r"\x.py", "C:/x.py", r"C:\x.py", "../x.py", "dir/../x.py", "dir/..",
+    '"/x.py"', '""/x.py', '"C":x.py', '."."/x.py',
+])
+def test_cc_denies_nonlocal_check_targets(module, target):
+    command = f"python -m {module} {target}"
+    assert not _cc_grant_allows(command, writable=False)
+    assert not _cc_grant_allows(command, writable=True)
+
+
+@pytest.mark.parametrize("command", [
+    "python -m pytest --junitxml=x", "python -m pytest --junit-xml x",
+    "python -m pytest --result-log x", "python -m pytest --basetemp=x",
+    "python -m pytest tests -o cache_dir=x", "python -m pytest -qocache_dir=x",
+    "python -m pytest --override-ini=cache_dir=x", "python -m pytest --html=x",
+    "python -m pytest --log-file x", "python -m pytest --json-report-file=x",
+    "python -m pyright --outputjson > x", "python -m pyright --outputjson",
+])
+def test_cc_read_only_denies_report_options(command):
+    assert not _cc_grant_allows(command, writable=False)
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_cc_grants_plain_checks_and_search(writable):
+    for command in (
+        "python -m pytest --version", "python -m pytest tests -q -p no:cacheprovider --tb=line",
+        'python -m pytest "tests/x.py::test_a[b-c]" -q', "python -m pyright peerhub",
+        "rg -n name peerhub", 'rg "a|b" -n file', "git grep -n name", "git status --short",
+    ):
+        assert _cc_grant_allows(command, writable=writable)
+    assert _cc_grant_allows("python -m pytest --junitxml=x", writable=True)
 
 
 def test_cc_brief_names_command_grant_classes() -> None:

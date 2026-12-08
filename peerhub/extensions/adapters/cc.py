@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from string import ascii_letters
 from typing import Any, Mapping, cast
 
 from peerhub.extensions.adapters.cc_instructions import prepare_capture
@@ -54,6 +55,27 @@ _BASH_DENIES = (
     *(f"*{separator}{path}" for separator in (" ", "=", '"', "'")
       for path in ("/*", "\\*", "..", ".. *", "../*", "..\\*")),
     '*.."*', "*..'*",
+    # Reject shell quoting or escaping around flags before Bash can join the pieces.
+    # The wildcard can span arguments, so put quoted values before flags when possible.
+    *(f"*{char}-*" for char in ('"', "'", "\\")),
+    *(f"{command}{boundary}-*{char}*" for command in _BASH_COMMANDS
+      for boundary in (" ", " * ") for char in ('"', "'", "\\")),
+    # Only pytest and Pyright are granted under the python prefix.
+    *(f"python *{char}*" for char in ("~", "$", "%", "`", "\\")),
+    # A terminal :* is Claude's command-prefix operator, so use a glob after the colon.
+    *(f"python *{separator}{letter}:**" for separator in (" ", "=", '"', "'") for letter in ascii_letters),
+    # Keep ordinary quoted relative targets, but deny quotes splitting path markers.
+    *(f"python *{quote}{suffix}" for quote in ('"', "'") for suffix in (":**", "./*", "..*")),
+    *(f"python *.{quote}.*" for quote in ('"', "'")),
+)
+_BASH_READ_ONLY_DENIES = (
+    *(f"python -m pytest *{option}*" for option in (
+        "--junitxml", "--junit-xml", "--result-log", "--basetemp", "--override-ini",
+        "--html", "--log-file", "--json-report", "--cov-report", "--debug", "--cache-clear",
+        "cache_dir", "addopts",
+    )),
+    "python * -o*",
+    "python -m pyright *--outputjson*", "python -m pyright *--createstub*",
 )
 
 
@@ -147,6 +169,8 @@ class CcSpec(ProviderSpec):
         if web:
             a += ["WebSearch", "WebFetch"]
         a += ["--disallowedTools", *(f"Bash({pattern})" for pattern in _BASH_DENIES)]
+        if not writable:
+            a += [f"Bash({pattern})" for pattern in _BASH_READ_ONLY_DENIES]
         for directory in add_dirs:
             a += ["--add-dir", directory]
         return [*a, "--append-system-prompt", HEADLESS_NOTE]
