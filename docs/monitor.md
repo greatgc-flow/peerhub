@@ -478,6 +478,7 @@ visible text when links are unavailable, and commands remain copyable text.
 |---|---|
 | `PEERHUB_MONITOR_VIEW` | `auto`, `rich` or `plain`: the default of `--view` (an explicit `--view` wins). `plain` is the fix for a terminal that draws the glyphs two cells wide. |
 | `PEERHUB_MONITOR_MOUSE` | `1` turns on mouse clicks in the watch (see Focus and input). Off by default. |
+| `PEERHUB_MONITOR_KEY_TRACE` | `1` enables diagnostics for callers that attach a key trace to the input reader. The interactive watch does not attach this trace yet. |
 | `PEERHUB_NO_LINKS` | `1` (any value except empty, `0`, `false`, `no`, `off`) disables OSC 8 and uses the plain Guide trailer when it fits. `NO_COLOR` also disables OSC 8 links. |
 | `PEERHUB_GUIDE_URL` | Tests and mirrors can point the Guide to an HTTPS URL. The plain trailer also accepts HTTP. An override with controls or spaces is ignored. |
 | `NO_COLOR` | no colour; the rich layout and its glyphs stay. |
