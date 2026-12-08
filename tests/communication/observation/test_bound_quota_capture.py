@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import time
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -503,3 +504,49 @@ def test_quota_report_merges_legacy_with_only_one_bound_scope():
     rendered = utilization.render_markdown(report)
     assert "[01234567]" in rendered and scope not in rendered
     assert utilization.backtest(samples, now=now)["windows"][0]["samples"] == 5
+
+
+def _two_scope_store(tmp_path, monkeypatch, own_age):
+    """#816: this account's complete zero capture, then another account's newer failed probe, in one store."""
+    from peerhub.core.store import CoreStore
+
+    db = tmp_path / "core.db"
+    CoreStore(db)
+    now = time.time()
+    monkeypatch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(common, "launch_command", lambda *a: ["fake"])
+    monkeypatch.setattr(common, "finish_probe", lambda *a, **kw: None)
+    monkeypatch.setattr(claude, "_parse_claude_usage_reset",
+                        lambda *a, **kw: datetime.fromtimestamp(now + 3600, UTC))
+    for root, text, age in (("own", "Current week (all models): 100% used resets 12:00pm", own_age), ("foreign", "garbage", 30)):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / root))
+        proc = SimpleNamespace(returncode=0, communicate=lambda text=text, **kw: (text, ""))
+        monkeypatch.setattr(common, "spawn_probe", lambda *a, proc=proc, **kw: proc)
+        rows = claude.poll_claude_usage(quota_capture._Ids(), "cc", "default", clock=lambda age=age: now - age)
+        quota_capture.refresh_quota(db, ["cc"], pollers={"cc": lambda rows=rows, **kw: rows}, version_checker=lambda _: None)
+    return db, now
+
+
+def test_foreign_scope_probe_does_not_supersede_this_accounts_capture(tmp_path, monkeypatch):
+    db, now = _two_scope_store(tmp_path, monkeypatch, own_age=60)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "own"))
+    scope = diag_quota.runtime_quota_scope("cc")
+    report = diag_quota.quota_report(db, peer="cc", read_at=now)
+    items = {item["resource_pool_ref"]: item for group in report["pools"] for item in group["items"]}
+    assert (items["quota:cc:C-7D"]["quota_state"], items["quota:cc:C-7D"]["quota_reason"]) == ("blocked", None)
+    foreign = items[None]
+    assert (foreign["state"], foreign["account_match"], foreign["quota_reason"]) == ("ERROR", False, "scope_mismatch")
+    with pytest.raises(quota_refusal.QuotaBlockedError):
+        quota_refusal.refuse_blocked_pool(db, "cc", ["C-7D"], now=now, account_scope=scope)
+
+
+def test_foreign_scope_probe_does_not_suppress_this_accounts_refresh(tmp_path, monkeypatch):
+    from peerhub.cli import monitor_refresh
+    from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+    from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS
+
+    db, _ = _two_scope_store(tmp_path, monkeypatch, own_age=QUOTA_MAX_AGE_SECONDS + 120)
+    for root, recent in (("own", False), ("foreign", True)):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / root))
+        assert diag_quota.has_recent_quota(db, "cc") is recent
+        assert ("cc" in monitor_refresh._recent_quota_peers(db, QUOTA_TTL_SECONDS)) is recent

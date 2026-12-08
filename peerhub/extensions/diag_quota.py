@@ -11,7 +11,7 @@ import hashlib
 import os
 import sqlite3
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -137,9 +137,24 @@ def probe_capture(row: Mapping[str, Any]) -> bool:
     return any(key in payload for key in ("quota_capture_id", "account_scope", "capture_complete"))
 
 
-def current_probe_captures(rows: Iterable[Mapping[str, Any]]) -> Iterable[Mapping[str, Any]]:
-    """A newer attempt supersedes the earlier report, including omitted pools."""
-    probes = [row for row in rows if row.get("kind") == "quota" and probe_capture(row)]
+def probe_quota_scope(peer: str) -> str | None:
+    """The account scope this process's quota probe records for `peer`, probe-only override included."""
+    root = quota_config_root(ALIASES.get(peer), os.environ, probe=True)
+    return runtime_quota_scope(peer, config_root=root) if root else None
+
+
+def foreign_scope(payload: Mapping[str, Any], scope: str | None) -> bool:
+    """A row recorded under another account scope (#816). Unscoped rows and an unknown reader scope are never foreign."""
+    recorded = payload.get("account_scope")
+    return bool(scope) and isinstance(recorded, str) and bool(recorded) and recorded != scope
+
+
+def current_probe_captures(rows: Iterable[Mapping[str, Any]], *,
+                           scope_for: Callable[[str], str | None] | None = None) -> Iterable[Mapping[str, Any]]:
+    """A newer attempt supersedes the earlier report, including omitted pools. With `scope_for` (subject -> the reading
+    account's scope), another account's capture neither supersedes nor is current (#816)."""
+    probes = [row for row in rows if row.get("kind") == "quota" and probe_capture(row)
+              and not (scope_for and foreign_scope(row["payload"], scope_for(row["subject_ref"])))]
     latest: dict[str, Mapping[str, Any]] = {}
     for row in probes:
         subject = row["subject_ref"]
@@ -279,7 +294,14 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
     groups: dict[str | None, list[dict[str, Any]]] = {}
     resets: list[dict[str, Any]] = []
     obs = rep.sections["observations"]
-    current_probes = {id(row) for row in current_probe_captures(obs.data.get("items", []))}
+    scopes: dict[str, str | None] = {}
+
+    def scope_for(subject: str) -> str | None:
+        if subject not in scopes:
+            scopes[subject] = account_scope or runtime_quota_scope(subject)
+        return scopes[subject]
+
+    current_probes = {id(row) for row in current_probe_captures(obs.data.get("items", []), scope_for=scope_for)}
     frame_time = datetime.fromtimestamp(now, UTC)
     ttl = (policy or FreshnessPolicy()).ttl_for("quota")
     readings = [*obs.data.get("items", []), *obs.data.get("conclusive_priors", [])]
@@ -310,9 +332,9 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
         if it["kind"] == "quota":
             provenance = quota_capture_fields(it, it["payload"])
         if provenance and probe_capture(it):
-            scope = account_scope or runtime_quota_scope(it["subject_ref"])
+            scope = scope_for(it["subject_ref"])
             state, reason = quota_verdict(quota_capture_row(it), account_scope=scope, now=frame_time, max_age_s=ttl)
-            if probe_capture(it) and id(it) not in current_probes:
+            if id(it) not in current_probes and not foreign_scope(it["payload"], scope):
                 state, reason = "unknown", "capture_superseded"
             provenance.update(quota_state=state, quota_reason=reason,
                               account_match=(scope == provenance["account_scope"] if scope and provenance["account_scope"] else None))
@@ -372,11 +394,14 @@ def has_recent_quota(db_path: str | Path, peer: str, *, max_age_seconds: float =
                     "SELECT * FROM observations WHERE subject_ref=? AND kind='quota' AND effective_at_us>=? "
                     "ORDER BY effective_at_us DESC, capture_seq DESC", (peer, cutoff_us))
             seen: set[str | None] = set()
+            scope = probe_quota_scope(peer)
             for row in rows:
                 try:
                     obs, _ = row_to_observation(row)
                 except ObservationCorruptError:
                     continue
+                if foreign_scope(obs.payload, scope):
+                    continue  # another account's probe is no evidence that this account was read (#816)
                 pool = obs.resource_pool_ref
                 if pool not in seen and cutoff_us <= effective_us(obs) <= now_us:
                     return True

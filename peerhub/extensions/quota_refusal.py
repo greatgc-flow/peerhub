@@ -166,7 +166,7 @@ def refuse_blocked_pool(db: str | Path, peer: str, pools: Sequence[str], *, now:
         frame = datetime.fromtimestamp(now, timezone.utc)
         ttl = FreshnessPolicy().ttl_for("quota")
         candidates = (item for item in plan_observations(report, current_only=True) if item.get("subject_ref") == peer)
-        for item in current_probe_captures(candidates):
+        for item in current_probe_captures(candidates, scope_for=lambda _: account_scope):
             ref = item.get("resource_pool_ref")
             if isinstance(ref, str) and ref in refs:
                 state, _ = quota_verdict(quota_capture_row(item), account_scope=account_scope, now=frame, max_age_s=ttl)
