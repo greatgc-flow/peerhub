@@ -449,19 +449,18 @@ def test_missing_alert_sources_never_claim_ok(frame):
     assert lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))[0].startswith("OK? (alerts not read)")
 
 
-def test_pools_cap_keeps_tighter_five_hour_children_and_columns(frame):
+def test_pools_cap_keeps_whole_families_and_columns(frame):
     # 0.29.2: FAMILY claims width only after the 24-cell bar (from 110 columns here)
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=120))
     pools = section(lines, "POOLS")
     assert pools[0].replace("[?]", "").split() == ["POOLS", "10", "STATE", "LEFT", "PACE(pp)", POOL_MARGIN_COLUMN, "EXH/RESET", "FAMILY", *POOLS_USE_FIRST_HINT.split()]  # G4
     rows = {re.search(r"\b((?:3P|[A-Z])-\d+[HD])\b", line)[1]: line for line in pools[1:] if line.startswith(" ")}
     assert {"low", format_left_percent(0.01) + "!", "+71.00!"} <= set(rows["3P-7D"].split()) and "claude-via-ag" in rows["3P-7D"]
-    for parent, child in (("G-7D", "G-5H"), ("X-7D", "X-5H")):
+    for parent, child in (("C-7D", "C-5H"), ("G-7D", "G-5H"), ("3P-7D", "3P-5H")):
         assert rows[child].lstrip().startswith(f"`- {child}")
         assert pools.index(rows[child]) == pools.index(rows[parent]) + 1
-    assert {"X-5H", "out", format_left_percent(0.0)} <= set(rows["X-5H"].split())
-    assert "fast" in rows["X-7D"].split()
-    assert "" not in pools and "3P-5H" not in "".join(pools) and "C-5H" not in "".join(pools)
+    assert "X-7D" not in rows and "X-5H" not in rows
+    assert "" not in pools and "+2 pools (1 family) (--expand)" in pools
     header = pools[0]
     assert header.index("STATE") < header.index("LEFT") < header.index("PACE(pp)") < header.index("EXH/RESET")
 
@@ -483,7 +482,7 @@ def test_pools_cap_at_eight_rows_with_an_overflow_line(frame):
     lines = lines_of(render_grouped_frame(frame, view="plain", unicode=False, width=100))
     pools = section(lines, "POOLS")
     assert pools[0].startswith("POOLS 13 ") and sum(row.startswith(" ") for row in pools) == 8
-    assert "+5 pools (--expand)" in pools and POOL_LEGEND not in " ".join(pools)
+    assert "+5 pools (4 families) (--expand)" in pools and POOL_LEGEND not in " ".join(pools)
 
 
 def test_group_capacity_prints_header_and_pools(frame):

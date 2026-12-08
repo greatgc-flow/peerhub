@@ -12,7 +12,7 @@ from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, frame_verdict
-from peerhub.cli.monitor_format import limit_pool_rows, ordered_pools, pool_gap, pool_heading, pool_key
+from peerhub.cli.monitor_format import limit_pool_families, ordered_pools, pool_family_ranges, pool_gap, pool_heading, pool_key
 from peerhub.cli.monitor_layout import (
     FILE_HYPERLINK,
     FRAME_TRAILING_ROWS,
@@ -108,6 +108,14 @@ class CompactFrame:
     pools: list[str] | None = None  # Heading lines when pool_entries are supplied, otherwise heading and plain notes.
     pools_total: int = 0
     pool_entries: list[list[str]] = field(default_factory=list[list[str]])
+    pool_family_sizes: tuple[int, ...] = ()
+
+    def hidden_pools(self, visible_families: int) -> tuple[int, int]:
+        if self.pool_family_sizes and self.pools_total:
+            hidden = self.pool_family_sizes[visible_families:]
+            return sum(hidden), len(hidden)
+        return max(0, self.pools_total - visible_families), 0
+
     def section(self, key: str) -> tuple[list[str], list[list[str]]]:
         lines = cast(list[str] | None, getattr(self, key)) or []
         if key == "pools" and self.pool_entries:
@@ -182,7 +190,12 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
             lines.extend(head)
             lines.extend(line for row in rows for line in row)
             total, noun = counted.get(key, (0, ""))
-            if 0 < len(rows) < total:
+            if key == "pools" and frame.pool_family_sizes:
+                hidden_rows, hidden_families = frame.hidden_pools(len(rows))
+                if hidden_rows:
+                    noun = "family" if hidden_families == 1 else "families"
+                    lines.append(overflow(hidden_rows, f"pools ({hidden_families} {noun})", width, unicode))
+            elif 0 < len(rows) < total:
                 lines.append(overflow(total - len(rows), noun, width, unicode))
             if key == "running" and rows and frame.running_hint:
                 lines.append(fit(frame.running_hint))
@@ -233,6 +246,10 @@ def frame_line_ladder(frame: CompactFrame, width: int, unicode: bool, keep: str 
             yield assemble()
         if key in {"running", "pools"} and db:
             db.clear()
+            yield assemble()
+        if key == "pools" and frame.pool_family_sizes and frame.pools_total and rows:
+            rows.clear()
+            pool_gap.clear()
             yield assemble()
         if head:
             head.clear()
@@ -511,14 +528,18 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     profile_urls = as_dict(payload.get("_profile_urls"))
     ordered = ordered_pools(rows, pending=True)
     if ordered:
-        shown = ordered if expand else limit_pool_rows(ordered, POOLS_CAP)
+        shown = ordered if expand else limit_pool_families(ordered, POOLS_CAP)
+        families = pool_family_ranges(shown)
         if pool_priority is not None:
-            # Admit a critical child together with the rows that precede it in its tree.
-            frame.priority_pools = max((i for i, (row, _) in enumerate(shown, 1)
-                                        if pool_priority.get(pool_key(row), 3) < 3), default=0)
-        frame.pools, frame.pool_entries, notes = pool_section(
+            frame.priority_pools = max(
+                (index for index, (start, stop) in enumerate(families, 1)
+                 if any(pool_priority.get(pool_key(row), 3) < 3 for row, _ in shown[start:stop])), default=0,
+            )
+        frame.pools, pool_rows, notes = pool_section(
             shown, rows, pool_width, unicode, keep, total=len(ordered), rich=rich, paint=paint,
             guide_url=payload.get("_state_doc_url"), profile_urls=profile_urls)
+        frame.pool_entries = [[line for entry in pool_rows[start:stop] for line in entry] for start, stop in families]
+        frame.pool_family_sizes = tuple(stop - start for start, stop in pool_family_ranges(ordered))
         frame.pools_total = len(ordered)
         if notes:
             frame.pool_gap = pool_gap(rows, width, unicode)

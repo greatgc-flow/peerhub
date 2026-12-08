@@ -123,8 +123,7 @@ PACE(pp)=EVN-LEFT, 0=even burn (|), <=-10 spend, >+20 rest! | EXH/RESET ! = earl
 **Order.** POOLS sorts families by ascending 7D PACE of the parent, then shows unknown PACE and finally `out` pools.
 All human layouts use this order. ATTN reports exhausted pools even when the POOLS cap hides them.
 Ties sort by peer and pool name. The most negative PACE shows the most under-used weekly pool. The heading shows
-`use first` when there is room. Compact POOLS shows up to `POOLS_CAP` rows, giving priority to parents and tighter child windows, and gives the remaining
-count as `+N pools`. The gap line compares reported weekly windows.
+`use first` when there is room. Compact POOLS takes a prefix of whole families within its eight-row cap. A first family larger than that cap is admitted in full, subject to the physical frame limits. When room runs out, each family is shown or omitted as a unit. The omission notice reports both pool rows and families. The gap line compares reported weekly windows.
 
 **Child pools and the F-7D / C-7D rule.** A 5-hour pool (`C-5H`, `3P-5H`, `G-5H`) is shown under its 7-day pool of the
 same family and account in both layouts. After a confirmed reset, a short window keeps a `reset · refresh pending`

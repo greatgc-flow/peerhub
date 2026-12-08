@@ -247,24 +247,20 @@ def ordered_pools(rows: list[dict[str, Any]], *, pending: bool = False) -> list[
     return [entry for top in tops for entry in pool_tree(top, listed)]
 
 
-def limit_pool_rows(ordered: list[tuple[dict[str, Any], int]], cap: int) -> list[tuple[dict[str, Any], int]]:
-    """Keep parents and tighter child windows ahead of nonbinding short windows when space is capped."""
-    if len(ordered) <= cap:
-        return ordered
-    parents: list[dict[str, Any]] = []
-    preferred: list[int] = []
-    deferred: list[int] = []
-    for index, (row, depth) in enumerate(ordered):
-        del parents[depth:]
-        short = parse_window(str(row["pool"]))[0] < WEEK_SECONDS
-        if parents and short and row["state"] not in {QUOTA_NA, "low", "out"}:
-            parent = parents[-1]
-            tighter = has_pool_value(row) and has_pool_value(parent) and row["remaining"] < parent["remaining"]
-            (preferred if tighter else deferred).append(index)
-        else:
-            preferred.append(index)
-        parents.append(row)
-    return [ordered[i] for i in sorted((preferred + deferred)[:cap])]
+def pool_family_ranges(ordered: list[tuple[dict[str, Any], int]]) -> list[tuple[int, int]]:
+    """Return the row range of each root and all of its descendants."""
+    starts = [index for index, (_, depth) in enumerate(ordered) if depth == 0]
+    return list(zip(starts, [*starts[1:], len(ordered)])) if starts else []
+
+
+def limit_pool_families(ordered: list[tuple[dict[str, Any], int]], cap: int) -> list[tuple[dict[str, Any], int]]:
+    """Take a prefix of intact families, even when the first family exceeds the cap."""
+    end = 0
+    for start, stop in pool_family_ranges(ordered):
+        if start and stop > cap:
+            break
+        end = stop
+    return ordered[:end]
 
 
 _POOL_MARGIN_WIDTH = 8

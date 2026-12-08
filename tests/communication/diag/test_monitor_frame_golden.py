@@ -132,7 +132,8 @@ def test_adaptive_viewport_keeps_running_ids_and_pools_before_recent(output, vt,
     assert len(plain.splitlines()) <= 17
     assert all(cell_width(line) < width for line in plain.splitlines())
     assert all(f"{i:012x}" in plain for i in range(1, 5))
-    assert all(pool in plain for pool in ("3P-7D", "A-7D", "X-5H"))
+    assert all(pool in plain for pool in ("3P-7D", "3P-5H", "A-7D"))
+    assert "2 pools (1 family)" in plain.splitlines()[-1]
     assert "RECENT 4" not in plain and "4 recent" in plain.splitlines()[-1]
     assert "QUOTA " not in plain
     assert re.search(r"^\+\d+ hidden: .+ \(--expand\)$", plain, re.MULTILINE)
@@ -176,14 +177,14 @@ def test_adaptive_order_follows_read_facts_and_survives_resize():
         return pools, ids
 
     pools, asks = ordered(100, 50)
-    assert pools == ["C-7D", "C-5H", "A-7D", "3P-7D", "G-5H", "F-7D", "X-7D", "X-5H"]
+    assert pools == ["C-7D", "C-5H", "A-7D", "3P-7D", "3P-5H", "G-5H", "F-7D"]
     assert asks == [f"{i:012x}" for i in (4, 1, 2, 3)]
     activity["asks"].reverse()
     capacity["observations"].reverse()
     assert ordered(100, 50) == (pools, asks)
     payload["display_elapsed_seconds"] = 600  # fresh measurements age past their TTL
     aged_pools, aged_asks = ordered(100, 50)
-    assert aged_pools == ["C-7D", "C-5H", "A-7D", "X-7D", "X-5H", "3P-7D", "G-5H", "F-7D"]
+    assert aged_pools == ["C-7D", "C-5H", "A-7D", "X-7D", "X-5H", "3P-7D", "3P-5H", "G-5H"]
     assert aged_asks == asks
     short_pools, short_asks = ordered(80, 15)
     assert short_pools == aged_pools[:len(short_pools)]
@@ -233,11 +234,12 @@ def test_adaptive_pool_tree_and_notes_fit_in_priority_order(monkeypatch):
         return _console.ANSI_ESCAPE.sub("", snapshot(monkeypatch, "tty100", "default", height=height))
 
     short, tall = frame(19), frame(37)
-    assert re.search(r"(?m)^ cx X-7D .*\n +└─ X-5H +× out", tall)
+    assert "pool_out: cx X-5H" in tall.splitlines()[0]
+    assert "2 pools (1 family)" in tall.splitlines()[-1]
     assert re.search(r"(?m)^ cc C-7D .*\n +└─ C-5H ", tall)
     assert re.search(r"(?m)^ ag A-7D .*~9m", tall)
     assert not re.search(r"\bAGE\b|\b10s\b", tall)
-    assert tall.index("ag A-7D") < tall.index("ag 3P-7D") < tall.index("   └─ X-5H")
+    assert tall.index("ag A-7D") < tall.index("ag 3P-7D") < tall.index("   └─ 3P-5H")
     for note in ("cx reset credits", "gap vs ", "monitor open ID"):
         assert note in tall and note not in short
     assert tall.index("000000000004") < tall.index("000000000001") < tall.index("monitor open ID") < tall.index("RECENT 4")

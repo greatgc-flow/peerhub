@@ -253,23 +253,33 @@ def fit_adaptive(frame: CompactFrame, facts: FrameFacts, details: DetailSections
     if limit < len(base):
         return []
     unlisted = max(0, frame.running_total - len(running))
-    unlisted_pools = max(0, frame.pools_total - len(frame.pool_entries))
+    unlisted_pools, _ = frame.hidden_pools(len(frame.pool_entries))
     reserve = int(limit > len(base) and (full_height > limit or unlisted > 0 or unlisted_pools > 0))
     room = limit - reserve - len(base)
     shown: dict[int, list[str]] = {}
     hidden: Counter[str] = Counter({"running": unlisted}) if unlisted > 0 else Counter()
-    if unlisted_pools:
-        hidden["pools"] = unlisted_pools
+    visible_pool_families = 0
     blocked: set[int] = set()
     for _, index, name, row in sorted(entries, key=lambda entry: entry[0]):
         head = heads[index]
         cost = len(row) + (0 if index in shown else len(head))
         if index in blocked or cost > room:
-            hidden[name] += 1
+            if name != "pools":
+                hidden[name] += 1
             blocked.add(index)
         else:
             shown.setdefault(index, head.copy()).extend(row)
             room -= cost
+            if name == "pools":
+                visible_pool_families += 1
+    hidden_pool_rows, hidden_pool_families = frame.hidden_pools(visible_pool_families)
+    if hidden_pool_rows:
+        if hidden_pool_families:
+            kind = "family" if hidden_pool_families == 1 else "families"
+            noun = "pool" if hidden_pool_rows == 1 else "pools"
+            hidden = Counter({f"{noun} ({hidden_pool_families} {kind})": hidden_pool_rows, **hidden})
+        else:
+            hidden["pools"] = hidden_pool_rows
     if frame.system and system_index not in shown:
         base[0] = frame.verdict_without_system
     lines = base + [line for index in sorted(shown) for line in shown[index]]

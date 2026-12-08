@@ -40,9 +40,9 @@ def test_pools_use_parent_pace_keep_the_tree_and_cap_the_tail(view: str, expand:
     expected = [row[1] for row in sorted(known, key=lambda row: (direction * row[3], *row[:2]))]
     expected.extend(("U-7D", "E-7D", "C-7D", "C-5H", "F-7D", "O-7D"))
     shown = re.findall(r"(?m)^ +(?:\S+ +)?([A-Z]+-(?:7D|5H))(?= +)", pools)
-    assert shown == (expected if expand else expected[:monitor_quota_view.POOLS_CAP])
-    assert (re.findall(r"(?m)^\+(\d+) pools", pools) ==
-            ([] if expand else [str(len(expected) - monitor_quota_view.POOLS_CAP)]))
+    assert shown == (expected if expand else expected[:7])
+    assert (re.findall(r"(?m)^\+(\d+) pools \((\d+) families\)", pools) ==
+            ([] if expand else [("4", "2")]))
     assert ("needs C-7D" in pools) == expand
     assert "ATTN 1" in screen and "pool_out: cc C-5H" in screen
     assert payload == original
@@ -147,3 +147,43 @@ def test_human_layouts_share_family_pace_order(layout: str) -> None:
     pools = screen.split("QUOTA [", 1)[0].split(monitor_legend.FRAME_SECTIONS["pools"], 1)[1]
     names = re.findall(r"(?m)^ +(?:\S+ +)?([A-Z]+-7D)(?= +)", pools)
     assert names == ["P-7D", "N-7D", "L-7D", "U-7D", "O-7D"]
+
+
+def test_cap_admits_whole_families_only():
+    ordered = [({"pool": f"{family}-{index}"}, int(index > 0))
+               for family, size in enumerate((2, 3, 4, 1)) for index in range(size)]
+    assert monitor_format.limit_pool_families(ordered, 8) == ordered[:5]
+
+
+def test_first_family_larger_than_cap_is_shown_whole():
+    ordered = [({"pool": f"A-{index}"}, int(index > 0)) for index in range(10)]
+    ordered.append(({"pool": "B-0"}, 0))
+    assert monitor_format.limit_pool_families(ordered, 8) == ordered[:10]
+
+
+@pytest.mark.parametrize("mode", ["compact", "adaptive", "expand"])
+def test_short_height_never_splits_a_pool_family(mode: str) -> None:
+    payload = _payload([], [
+        pool("ag", "A-7D", .70, pace=-10), pool("ag", "A-5H", .30),
+        pool("cx", "X-7D", .70, pace=10), pool("cx", "X-5H", .20),
+    ])
+    budgeted = set()
+    for height in range(5, 21):
+        screen = mv.render_grouped_frame(payload, view="plain", width=120, height=height,
+                                         adaptive=mode == "adaptive", expand=mode == "expand")
+        pools = screen.split("QUOTA [", 1)[0]
+        shown = frozenset(re.findall(r"(?m)^ +(?:\S+ +)?([AX]-(?:7D|5H))(?= +)", pools))
+        assert shown in (frozenset(), {"A-7D", "A-5H"}, {"A-7D", "A-5H", "X-7D", "X-5H"})
+        budgeted.add(shown)
+    assert frozenset({"A-7D", "A-5H", "X-7D", "X-5H"}) in budgeted
+
+
+def test_compact_reports_all_families_when_the_first_cannot_fit() -> None:
+    payload = _payload([], [
+        pool("ag", "A-7D", .70, pace=-10), pool("ag", "A-5H", .30),
+        pool("cx", "X-7D", .70, pace=10),
+    ])
+    screen = mv.render_grouped_frame(payload, view="plain", width=100, height=6)
+    assert re.search(r"(?m)^POOLS 3\b", screen)
+    assert "+3 pools (2 families) (--expand)" in screen
+    assert not any(re.match(r"^ +(?:ag |cx |`- )", row) for row in screen.splitlines())
