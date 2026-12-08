@@ -128,6 +128,8 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                     'rg "a" "|" b"', "rg '\"'|calc'\"'", "rg 'a|b' f", 'rg "a"|calc',
                     "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name",
                     "rg --pre-g name", "rg --pre-gl name", "rg --pre-glo name", 'rg "--pre-gl" name',
+                    "rg -z name file", "rg -nz name file", "rg -zn name file", "rg --search-zip name file",
+                    "rg --files -z", 'rg "-nz" name file', "rg --search-zip=x name",
                     "rg --pre-glob=*.txt name", 'rg "--pre=helper" name', 'rg --"pre" helper name',
                     'rg ""--pre-glob=*.txt name', 'rg "--pre"-glob=*.txt name',
                     r'rg \--pre=helper name', r'rg pattern\" --pre=helper \" file'):

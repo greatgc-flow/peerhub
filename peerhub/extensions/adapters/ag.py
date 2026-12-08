@@ -29,18 +29,27 @@ _COMMAND_ARGS = rf"( +{_ARG_PART}+)* *"
 _RG_PREPROCESSOR = "--pre"
 _RG_PREPROCESSOR_GLOB = "--pre-glob"
 _RG_FILES = "--files"
+_RG_SEARCH_ZIP = "--search-zip"
+# Short flags that take a value; a cluster may not carry z (-z runs decompression programs) before one of these.
+_RG_VALUE_FLAGS = "efgmtTABCEjMrd"
+_RG_PLAIN_FLAGS = "".join(c for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                          if c != "z" and c not in _RG_VALUE_FLAGS)
+_RG_SHORT_CLUSTER = f"-[{_RG_PLAIN_FLAGS}]*[{_RG_VALUE_FLAGS}]"
+_RG_SHORT_FLAGS = f"-[{_RG_PLAIN_FLAGS}]+"
 
 
 def _rg_safe_prefix(excluded: str) -> str:
     """Keep preprocessors out of rg and reserve --files for its listing rule."""
-    blocked_next = {_RG_PREPROCESSOR: "=", _RG_PREPROCESSOR_GLOB: "=", _RG_FILES: "="}
-    for option in (_RG_PREPROCESSOR_GLOB, _RG_FILES):
+    blocked_next = {_RG_PREPROCESSOR: "=", _RG_PREPROCESSOR_GLOB: "=", _RG_FILES: "=", _RG_SEARCH_ZIP: "="}
+    for option in (_RG_PREPROCESSOR_GLOB, _RG_FILES, _RG_SEARCH_ZIP):
         for index, char in enumerate(option):
             prefix = option[:index]
             chars = blocked_next.get(prefix, "")
             if char not in chars:
                 blocked_next[prefix] = chars + char
-    return "|".join(f"{prefix}[^{excluded}{re.escape(chars)}]" for prefix, chars in blocked_next.items())
+    blocked_next.pop("-", None)  # single-dash arguments use the short-flag cluster rule instead
+    parts = [f"{prefix}[^{excluded}{re.escape(chars)}]" for prefix, chars in blocked_next.items()]
+    return "|".join([*parts, _RG_SHORT_CLUSTER])
 
 
 # Use positive regex syntax for agy's command rules. Require a safe prefix before
@@ -55,7 +64,8 @@ _RG_BARE_BODY = rf"(\\*{_RG_BARE_CHAR})*"
 _RG_QUOTED_BODY = rf"(\\*{_RG_QUOTED_CHAR})*"
 _RG_PAIRED_BACKSLASHES = r"(\\\\)*"
 _RG_ARG_TAIL = rf'({_RG_BARE_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}")*{_RG_BARE_BODY}\\*'
-_RG_SHORT_PREFIX = "(-|--|--p|--pr|--pre-|--f|--fi|--fil|--file)"
+_RG_SHORT_PREFIX = ("(-|--|--p|--pr|--pre-|--f|--fi|--fil|--file"
+                    f"|--s|--se|--sea|--sear|--searc|--search|--search-|--search-z|--search-zi|{_RG_SHORT_FLAGS})")
 _RG_ARG = (
     rf'("")*(({_rg_safe_prefix(_RG_BARE_EXCLUDED)}|\\\\|\\[^{_RG_BARE_EXCLUDED}-]){_RG_ARG_TAIL}'
     rf'|"({_rg_safe_prefix(_RG_QUOTED_EXCLUDED)}|\\+{_RG_QUOTED_CHAR})'
