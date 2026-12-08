@@ -79,7 +79,7 @@ def test_ag_writable_command_grant():
     commands = (
         "rg -g *.py term", "rg --files", "rg --files -g tests/*update*",
         "rg --files --glob tests/file[0-9]?.py", 'rg --files --glob="!tests/{old,new}_*.py"',
-        "rg -n name peerhub", "rg --pretty -g\"*.py\" name", 'rg -F "--pre text" file',
+        "rg -n name peerhub", "rg -ez name file", "rg --pretty -g\"*.py\" name", 'rg -F "--pre text" file',
         'rg "name" .\\peerhub\\', r'rg "C:\path with spaces\\"',
         "grep -n name file", "findstr /N name file", "git status --short", "git diff HEAD -- file",
         "git log -5 --oneline", "git show HEAD:file", "git ls-files",
@@ -129,7 +129,7 @@ def _assert_ag_command_grant(argv: list[str], commands: tuple[str, ...]) -> None
                     "rg --pre helper name", "rg -n --pre=helper name", "rg --pre-glob *.txt name",
                     "rg --pre-g name", "rg --pre-gl name", "rg --pre-glo name", 'rg "--pre-gl" name',
                     "rg -z name file", "rg -nz name file", "rg -zn name file", "rg --search-zip name file",
-                    "rg --files -z", 'rg "-nz" name file', "rg --search-zip=x name",
+                    "rg --files -z", "rg --search-z name file", "rg --search-zi name file", "rg -ze name file", 'rg "-nz" name file', "rg --search-zip=x name",
                     "rg --pre-glob=*.txt name", 'rg "--pre=helper" name', 'rg --"pre" helper name',
                     'rg ""--pre-glob=*.txt name', 'rg "--pre"-glob=*.txt name',
                     r'rg \--pre=helper name', r'rg pattern\" --pre=helper \" file'):

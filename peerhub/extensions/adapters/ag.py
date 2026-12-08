@@ -65,7 +65,7 @@ _RG_QUOTED_BODY = rf"(\\*{_RG_QUOTED_CHAR})*"
 _RG_PAIRED_BACKSLASHES = r"(\\\\)*"
 _RG_ARG_TAIL = rf'({_RG_BARE_BODY}{_RG_PAIRED_BACKSLASHES}"{_RG_QUOTED_BODY}{_RG_PAIRED_BACKSLASHES}")*{_RG_BARE_BODY}\\*'
 _RG_SHORT_PREFIX = ("(-|--|--p|--pr|--pre-|--f|--fi|--fil|--file"
-                    f"|--s|--se|--sea|--sear|--searc|--search|--search-|--search-z|--search-zi|{_RG_SHORT_FLAGS})")
+                    f"|--s|--se|--sea|--sear|--searc|--search|--search-|{_RG_SHORT_FLAGS})")
 _RG_ARG = (
     rf'("")*(({_rg_safe_prefix(_RG_BARE_EXCLUDED)}|\\\\|\\[^{_RG_BARE_EXCLUDED}-]){_RG_ARG_TAIL}'
     rf'|"({_rg_safe_prefix(_RG_QUOTED_EXCLUDED)}|\\+{_RG_QUOTED_CHAR})'
