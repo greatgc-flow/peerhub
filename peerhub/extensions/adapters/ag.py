@@ -35,8 +35,8 @@ _COMMAND_ARGS = rf"( +{_ARG_PART}+)* *"
 _QUOTED_ARG_EXCLUDED = _QUOTED_EXCLUDED + r"\\"
 _QUOTED_BODY = rf"(\\*[^{_QUOTED_ARG_EXCLUDED}])*(\\\\)*" + '"'
 _SEARCH_BARE_EXCLUDED = _BARE_EXCLUDED + r"\\,"
-# POSIX shells expand bare rg globs before rg can distinguish patterns from paths.
-_RG_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\["
+# POSIX shells expand bare rg globs, braces and tildes before rg can distinguish patterns from paths.
+_RG_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\[{}~"
 # Git for Windows grep expands bare wildcards itself (.* can yield ..), so grep keeps them inside quotes.
 _GREP_BARE_EXCLUDED = _SEARCH_BARE_EXCLUDED + r"*?\[\]{}"
 
@@ -66,7 +66,7 @@ def _search_args(flags: str, value_flag: str, bare_excluded: str, lead: str, pat
 
 _GLOB = r'(!?[a-zA-Z0-9_*?\[\]{}./-]+|"!?[a-zA-Z0-9_*?\[\]{},./-]+")'
 _RG_QUOTED_GLOB = r"!?[a-zA-Z0-9_*?\[\]{},./-]+"
-_RG_GLOB = rf"(!?[a-zA-Z0-9_\]{{}}./-]+|\"{_RG_QUOTED_GLOB}\"|'{_RG_QUOTED_GLOB}')"
+_RG_GLOB = rf"(!?[a-zA-Z0-9_\]./-]+|\"{_RG_QUOTED_GLOB}\"|'{_RG_QUOTED_GLOB}')"
 _RG_PLAIN = "-[nNiSswxFlcvHIop]*"
 _RG_FLAGS = (f"{_RG_PLAIN}[nNiSswxFlcvHIop]|({_RG_PLAIN}[ABCm] *|--max-depth(=| +))[0-9]+|{_RG_PLAIN}[tT] *[a-z0-9]+"
              f"|({_RG_PLAIN}g *|--glob(=| +)){_RG_GLOB}|--(hidden|json|heading|no-heading|trim|pretty|no-ignore-vcs|color=never)")
