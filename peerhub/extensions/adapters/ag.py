@@ -71,7 +71,15 @@ _RG_GLOB = rf"(!?[a-zA-Z0-9_\]./-]+|\"{_RG_QUOTED_GLOB}\"|'{_RG_QUOTED_GLOB}')"
 _RG_PLAIN = "-[nNiSswxFlcvHIop]*"
 _RG_FLAGS = (f"{_RG_PLAIN}[nNiSswxFlcvHIop]|({_RG_PLAIN}[ABCm] *|--max-depth(=| +))[0-9]+|{_RG_PLAIN}[tT] *[a-z0-9]+"
              f"|({_RG_PLAIN}g *|--glob(=| +)){_RG_GLOB}|--(hidden|json|heading|no-heading|trim|pretty|no-ignore-vcs|color=never)")
-_RG_ARGS = _search_args(_RG_FLAGS, f"{_RG_PLAIN}e *", _RG_BARE_EXCLUDED, "-", _relative_path("", r"\\/"), "|--files")
+# #807: a single-quoted rg pattern ('def f' dir). POSIX and PowerShell keep it whole; cmd passes the quotes through and
+# splits at spaces, so every later word must also be a safe operand: no leading dash, drive, root or `..`. No word ends
+# in a backslash, which PowerShell would turn into an escaped closing double quote.
+_RG_SQ_CHAR = r"a-zA-Z0-9_*+?()\[\]{}#@=/,;~^"
+_RG_SQ_WORD = rf"\\*[.:{_RG_SQ_CHAR}](\\*[.:{_RG_SQ_CHAR}-])*"
+_RG_SQ_TAIL = rf"[a-zA-Z0-9_]((\\*\.)?\\*[{_RG_SQ_CHAR}-])*"
+_RG_SQ_PATTERN = f"({_RG_PLAIN}e *)?'{_RG_SQ_WORD}( +{_RG_SQ_TAIL})*'"
+_RG_ARGS = _search_args(_RG_FLAGS, f"{_RG_PLAIN}e *", _RG_BARE_EXCLUDED, "-", _relative_path("", r"\\/"),
+                        f"|{_RG_SQ_PATTERN}|--files")
 _GREP_PLAIN = "-[niwxFElLcvHhoqsrI]*"
 _GREP_FLAGS = f"{_GREP_PLAIN}[niwxFElLcvHhoqsrI]|{_GREP_PLAIN}[ABCm] *[0-9]+|--include={_GLOB}"
 # Git for Windows grep may treat backslashes as escapes, so grep paths use forward slashes only.
