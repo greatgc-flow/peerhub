@@ -23,8 +23,8 @@ from peerhub.core.workspace import Workspace
 from peerhub.extensions.ask import ask
 from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore
-from peerhub.extensions.bridge_ledger import latest_turn, turn_lineage
-from peerhub.extensions.followup_delivery import deliver_next, direct_ask, recover_stream
+from peerhub.extensions.bridge_ledger import TURN_LINEAGE, Turn, latest_turn, turn_lineage
+from peerhub.extensions.followup_delivery import ancestry_reason, deliver_next, direct_ask, recover_stream
 from peerhub.extensions.followup_queue import (
     BATCH_UTF8_LIMIT, FollowupScope, ensure_schema, read_frontier_sql, stage_sql,
 )
@@ -146,7 +146,7 @@ def test_direct_ask_winner_leaves_entries_pending_then_wakes_one_resume(env):
                         workspace=db.parent, runtime=runtime)
     assert result["status"] == "delivered" and woken == [STREAM]
     assert states(db) == ["pending"]
-    assert frontier(db, scope) == result["record_id"]
+    assert frontier(db, scope) is None  # only a worker scan creates a frontier, after checking the anchor
     with closing(sqlite3.connect(db)) as conn:
         assert turn_lineage(conn, STREAM, PEER, result["record_id"])["predecessor"] == anchor
     outcome = deliver(env)
@@ -355,3 +355,91 @@ def test_reused_pid_is_not_the_recorded_owner(env):
         conn.execute("UPDATE followup_batches SET evidence = ?", (json.dumps(evidence),))
     assert recover_stream(db, scope, STREAM, PEER) == {"released": 1}
     assert starts(runtime.counter) == 1
+
+
+def crash_before_reserve(*args: Any, on_invocation: Any, **kwargs: Any) -> dict[str, Any]:
+    def hook(*_hook_args: Any) -> bool:
+        raise CrashInjected("before_reserve")  # the prompt is stored; the marker transaction rolls back
+    return ask(*args, on_invocation=hook, **kwargs)
+
+
+def test_append_then_crash_before_reservation_holds_the_stored_prompt(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    with pytest.raises(CrashInjected):
+        deliver(env, ask_fn=crash_before_reserve)
+    assert rows(db, "SELECT count(*) FROM bridge_invocations") == [(1,)]  # only the first turn's marker
+    assert recover_stream(db, scope, STREAM, PEER, owner_alive=dead) == {"held": 1}
+    assert rows(db, "SELECT state, hold_reason, prompt FROM followups") == [
+        ("held", "prompt_appended_unreserved", "queued")]
+    assert starts(runtime.counter) == 1
+
+
+def test_a_stored_batch_prompt_delivered_by_another_ask_is_adopted_not_redispatched(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    with pytest.raises(CrashInjected):
+        deliver(env, ask_fn=crash_before_reserve)
+    expire_claims(db)
+    other = ask(db, PEER, "direct", stream_id=STREAM, request_id="later", workspace=db.parent, runtime=runtime)
+    assert other["status"] == "pending_earlier_record"  # the bridge delivered the stored batch prompt first
+    assert recover_stream(db, scope, STREAM, PEER, owner_alive=dead) == {"repaired": 1}
+    assert states(db) == ["delivered"]
+    assert deliver(env).status == "idle"
+    assert starts(runtime.counter) == 2
+
+
+def test_an_earlier_undelivered_record_keeps_the_queue_busy_without_storing_a_prompt(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["queued"], anchor)
+    CoreStore(db).append_record(stream_id=STREAM, author_peer_id="user", kind="prompt", body="raw", targets=[PEER],
+                                idempotency_key="raw-1", metadata={"session_selector": "latest"},
+                                created_at=utc_now_iso())
+    outcome = deliver(env)
+    assert (outcome.status, outcome.reason) == ("busy", "pending_earlier_record")
+    assert states(db) == ["pending"]
+    assert rows(db, "SELECT count(*) FROM records WHERE idempotency_key LIKE 'ask:followup-%'") == [(0,)]
+    assert starts(runtime.counter) == 1
+
+
+def test_late_enqueue_during_the_first_batch_waits_for_the_next(env):
+    db, runtime, scope, anchor = env
+    stage(db, scope, ["first"], anchor)
+    runtime.hold = threading.Event()
+    runtime.entered.clear()
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(deliver, env)
+        assert runtime.entered.wait(GUARD)
+        stage(db, scope, ["late"], anchor)
+        runtime.hold.set()
+        assert running.result(GUARD).status == "delivered"
+    assert states(db) == ["delivered", "pending"]
+    assert deliver(env).status == "delivered"
+    assert len(rows(db, "SELECT DISTINCT batch_id FROM followups")) == 2
+    assert starts(runtime.counter) == 3
+
+
+def lineage(db: Path, links: list[tuple[str, str | None, str, str | None]]) -> None:
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for turn, predecessor, generation, binding in links:
+            conn.execute("INSERT INTO bridge_evidence (delivery_id, stream_id, peer_id, kind, certainty, detail) "
+                         "VALUES (NULL, ?, ?, ?, NULL, ?)", (STREAM, PEER, TURN_LINEAGE, json.dumps(
+                             {"turn": turn, "predecessor": predecessor, "workspace_generation": generation,
+                              "binding": binding})))
+
+
+@pytest.mark.parametrize("case, reason", [("binding", "binding_changed"), ("none_binding", "binding_changed"),
+                                          ("generation", "generation_changed"), ("long", "ancestry_unbounded")])
+def test_unsafe_lineage_steps_hold_with_their_reason(env, case, reason):
+    db, _runtime, scope, _ = env
+    gen = scope.generation
+    links = {
+        "binding": [("x2", "x1", gen, "b"), ("x1", "x0", gen, "a")],
+        "none_binding": [("x2", "x1", gen, None), ("x1", "x0", gen, "a")],
+        "generation": [("x2", "x1", gen, "a"), ("x1", "x0", "older", "a")],
+        "long": [(f"x{n}", f"x{n - 1}", gen, "a") for n in range(70, 0, -1)],
+    }[case]
+    lineage(db, links)
+    latest = Turn(links[0][0], "synthetic", 10**9, True)
+    with closing(sqlite3.connect(db)) as conn:
+        assert ancestry_reason(conn, STREAM, PEER, "x0", latest, gen) == reason

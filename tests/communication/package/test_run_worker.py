@@ -175,9 +175,9 @@ def test_worker_defers_to_live_owner_and_reuses_receipt() -> None:
             raise AssertionError("must not launch")
 
         wake = MagicMock(spec=Wake)
-        assert run_pending(runs, scope, unused, wake, lambda owner, identity: True, lambda invocation: None) == 0
+        assert run_pending(runs, scope, unused, wake, lambda owner, identity: True, lambda invocation, run: None) == 0
         assert runs.holds_fence(claim)
-        assert run_pending(runs, scope, unused, wake, lambda owner, identity: False, lambda invocation: "bridge:7") == 1
+        assert run_pending(runs, scope, unused, wake, lambda owner, identity: False, lambda invocation, run: "bridge:7") == 1
         wake.signal.assert_called_once_with()
         assert not runs.holds_fence(claim)
         assert runs.completion(scope, run_id) == Completion("completed", 7, "bridge:7")
@@ -227,7 +227,7 @@ def test_owner_identity_is_stored_and_passed_to_liveness() -> None:
             seen.append((pid, identity))
             return True
 
-        run_pending(runs, scope, lambda claim, reserve: None, MagicMock(spec=Wake), alive, lambda invocation: None)
+        run_pending(runs, scope, lambda claim, reserve: None, MagicMock(spec=Wake), alive, lambda invocation, run: None)
         assert seen == [(5, "linux:boot:99")]
 
 

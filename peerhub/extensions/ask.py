@@ -738,13 +738,15 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         dry_run: bool = False, probe_quota: bool = False, _batch_timeouts: AskTimeouts | None = None,
         _chain_binding: str | None = None, orphan_receipts: bool = False, claim_owner: str | None = None,
         on_invocation: InvocationReservation | None = None,
-        on_settled: Callable[[sqlite3.Connection, Turn, str | None], None] | None = None) -> dict[str, Any]:
+        on_settled: Callable[[sqlite3.Connection, Turn, str | None], None] | None = None,
+        before_append: Callable[[sqlite3.Connection], None] | None = None) -> dict[str, Any]:
     """Ask one peer over the Session Bridge.
 
     Integration seams (no default caller): ``claim_owner`` renews a stream claim the caller already holds under that
     owner ID; ``on_invocation`` reserves the bridge invocation inside its marker transaction before any provider start
     (see ``InvocationReservation``); ``on_settled(conn, turn, predecessor)`` runs in the fenced settlement transaction
-    of this ask's own verified clean terminal turn, after its expected predecessor was recorded as turn lineage.
+    of this ask's own verified clean terminal turn, after its expected predecessor was recorded as turn lineage;
+    ``before_append(conn)`` runs in the prompt-append transaction under the claim and may raise to store nothing.
     """
     validate_downstream_options(downstream_of, stream_id, request_id, fresh=fresh, session=session)
     selector = normalize_session_selector(fresh=fresh, session=session)
@@ -1174,6 +1176,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
                                           request_stored=previous is not None, generation=token.workspace_generation)
             _refuse_second_ask(conn, target, sid, author, key)  # again under the claim: the stream is reserved before anything is sent
             _check_stream_peer(conn, sid, peer_id)
+            if before_append is not None:
+                before_append(conn)
             if previous is None:  # R-ask-blocked-no-append: a new prompt would only queue behind an uncertain turn
                 tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 factory, conn.row_factory = conn.row_factory, sqlite3.Row
@@ -1314,9 +1318,14 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         _add_stream_budget(result, db, target, workspace or Path.cwd())
         if result.get("delivery_id") is not None and result.get("record_id") == rec.record_id:
             try:
-                with claims.fenced(token) as conn:
-                    _settle_turn(conn, sid, peer_id, result["delivery_id"], follows.get("predecessor"),
-                                 token.workspace_generation, prompt_metadata.get("binding"), on_settled)
+                with read_snapshot(db) as conn:  # an ordinary replay or failed turn takes no writer lock
+                    turn = delivery_turn(conn, result["delivery_id"])
+                    settle = turn is not None and turn.clean and (
+                        on_settled is not None or turn_lineage(conn, sid, peer_id, turn.record_id) is None)
+                if settle:
+                    with claims.fenced(token) as conn:
+                        _settle_turn(conn, sid, peer_id, result["delivery_id"], follows.get("predecessor"),
+                                     token.workspace_generation, prompt_metadata.get("binding"), on_settled)
             except Exception as exc:  # the committed turn stays authoritative; a missing lineage only holds queues
                 result["lineage_error"] = type(exc).__name__
         if not terminal and not refused:

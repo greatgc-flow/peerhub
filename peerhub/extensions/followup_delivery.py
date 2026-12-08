@@ -16,10 +16,16 @@ and binding. NO_TURN anchors a stream without turns. Anything else holds the pre
 with a reason. The frontier is compared and swapped in the claim transaction, and
 losing the CAS re-reads the proof.
 
+Only a scan creates a frontier, after checking the head anchor against the newest
+turn, and records that anchor as the frontier base. Later walks stop at the verified
+frontier for anchors it covers. An earlier undelivered record on the stream keeps the
+queue busy before any batch prompt is stored.
+
 recover_stream reconciles a claimed batch only after its owner is verified gone (PID
 plus process identity or creation time). A verified receipt repairs the projection.
-A reserved invocation without one holds. An unreserved claim returns to pending,
-unless its prompt was already appended, which holds.
+A batch prompt that another ask delivered is adopted from its invocation. A reserved
+invocation without a receipt holds. An unreserved claim returns only that batch to
+pending, unless its prompt was already stored, which holds.
 """
 from __future__ import annotations
 
@@ -39,13 +45,12 @@ from peerhub.core.workspace import Workspace
 from peerhub.extensions.ask import ask
 from peerhub.extensions.bridge_claims import ClaimHeldError, ClaimStore, StaleClaimError, read_snapshot
 from peerhub.extensions.bridge_ledger import (
-    ASK_KEY_PREFIX, InvocationReservationRefused, Turn, delivery_request_key, invocation_turn, latest_turn, record_turn,
-    record_turn_lineage, turn_lineage,
+    ASK_KEY_PREFIX, InvocationReservationRefused, Turn, delivery_request_key, earlier_pending_record, invocation_turn,
+    latest_turn, record_turn, record_turn_lineage, request_invocation, turn_lineage,
 )
 from peerhub.extensions.followup_queue import (
     SCHEMA_VERSION, Batch, Entry, FollowupScope, WorkerWake, advance_frontier_sql, claim_prefix_sql, ensure_schema,
-    hold_batch_sql, hold_stream_sql, inspect_sql, read_frontier_sql, recover_sql, reserve_invocation_sql, schema_layout,
-    settle_sql,
+    hold_batch_sql, hold_stream_sql, inspect_sql, read_frontier_sql, reserve_invocation_sql, schema_layout, settle_sql,
 )
 from peerhub.extensions.process_tree import capture_process_identity, process_created
 from peerhub.extensions.run_launcher import owner_alive as process_owner_alive
@@ -55,6 +60,9 @@ ANCESTRY_LIMIT = 64
 CAS_RETRIES = 3
 WORKER_LEASE_SECONDS = 60.0  # the worker's own claim until ask() renews it with the bounded ask lease
 REQUEST_PREFIX = "followup-"
+FRONTIER_BASE = "followup_frontier_base"
+_BUSY = frozenset({"batch_in_flight", "stream_busy", "pending_earlier_record"})
+_UNSET = object()
 _ANCESTRY_REASONS = frozenset({"predecessor_unproven", "predecessor_unrelated", "predecessor_uncertain",
                                "generation_changed", "binding_changed", "ancestry_unbounded"})
 OwnerAlive = Callable[..., bool]
@@ -75,17 +83,51 @@ class _Lost(Exception):
         self.reason = reason
 
 
-def _ancestry(conn: sqlite3.Connection, stream: str, peer: str, anchor: str, latest: Turn | None,
-              generation: str) -> str | None:
-    """None when latest descends from anchor through recorded clean lineage; otherwise the hold reason."""
+@dataclass(frozen=True)
+class _Verified:
+    """The scope's verified frontier turn and the anchor checked when that frontier was created."""
+    frontier: Turn
+    base: str
+
+
+def _verified(conn: sqlite3.Connection, scope: FollowupScope, stream: str, peer: str) -> _Verified | None:
+    current = read_frontier_sql(conn, scope, stream)
+    if current is None:
+        return None
+    turn = record_turn(conn, stream, peer, current.frontier)
+    row = conn.execute("SELECT detail FROM bridge_evidence WHERE stream_id = ? AND peer_id = ? AND kind = ? "
+                       "AND json_extract(detail, '$.caller') = ? AND json_extract(detail, '$.generation') = ? "
+                       "ORDER BY seq DESC LIMIT 1", (stream, peer, FRONTIER_BASE, scope.caller, scope.generation)).fetchone()
+    base = json.loads(row[0]).get("anchor") if row is not None else None
+    return _Verified(turn, base) if turn is not None and turn.clean and isinstance(base, str) else None
+
+
+def _covered(conn: sqlite3.Connection, stream: str, peer: str, anchor: str, verified: _Verified) -> bool:
+    """An anchor at or after the verified base and not after the frontier lies on the verified chain."""
+    if anchor == verified.base:
+        return True
+    turn = record_turn(conn, stream, peer, anchor) if anchor != NO_TURN else None
+    base = record_turn(conn, stream, peer, verified.base) if verified.base != NO_TURN else None
+    return (turn is not None and turn.clean and turn.seq <= verified.frontier.seq
+            and (verified.base == NO_TURN or (base is not None and base.seq <= turn.seq)))
+
+
+def ancestry_reason(conn: sqlite3.Connection, stream: str, peer: str, anchor: str, latest: Turn | None,
+              generation: str, verified: _Verified | None = None) -> str | None:
+    """None when latest descends from anchor through recorded clean lineage; otherwise the hold reason.
+
+    The walk starts at the newest turn. Reaching the verified frontier proves any anchor that frontier covers, so
+    the bound counts only turns since the last verified frontier."""
     if latest is None:
         return None if anchor == NO_TURN else "predecessor_unproven"
     current: str | None = latest.record_id
-    binding: object = None
+    binding: object = _UNSET
     for _ in range(ANCESTRY_LIMIT):
         if current == anchor:
             turn = latest if current == latest.record_id else record_turn(conn, stream, peer, anchor)
             return None if turn is not None and turn.clean else "predecessor_uncertain"
+        if verified is not None and current == verified.frontier.record_id and _covered(conn, stream, peer, anchor, verified):
+            return None
         if current is None:
             return None if anchor == NO_TURN else "predecessor_unrelated"
         link = turn_lineage(conn, stream, peer, current)
@@ -93,7 +135,7 @@ def _ancestry(conn: sqlite3.Connection, stream: str, peer: str, anchor: str, lat
             return "predecessor_unproven"
         if link.get("workspace_generation") != generation:
             return "generation_changed"
-        if binding is None:
+        if binding is _UNSET:
             binding = link.get("binding")
         elif link.get("binding") != binding:
             return "binding_changed"
@@ -101,16 +143,17 @@ def _ancestry(conn: sqlite3.Connection, stream: str, peer: str, anchor: str, lat
     return "ancestry_unbounded"
 
 
-def _admit(conn: sqlite3.Connection, stream: str, peer: str, latest: Turn | None, generation: str,
+def _admit(conn: sqlite3.Connection, scope: FollowupScope, stream: str, peer: str, latest: Turn | None,
            heavy: bool) -> Callable[[Entry], str | None]:
     cache: dict[str, str | None] = {}
+    verified = _verified(conn, scope, stream, peer)
 
     def admit(entry: Entry) -> str | None:
         if entry.allow_heavy != heavy:
             return "heavy_consent_changes"  # one ask carries one HEAVY consent; the next batch starts here
         anchor = entry.anchor or NO_TURN
         if anchor not in cache:
-            cache[anchor] = _ancestry(conn, stream, peer, anchor, latest, generation)
+            cache[anchor] = ancestry_reason(conn, stream, peer, anchor, latest, scope.generation, verified)
         return cache[anchor]
 
     return admit
@@ -151,10 +194,10 @@ def advance_frontiers(conn: sqlite3.Connection, stream: str, turn: Turn, predece
     for caller, first in rows:
         scope = FollowupScope(str(caller), generation)
         current = read_frontier_sql(conn, scope, stream)
-        if current is None or current.frontier == predecessor:
+        if current is not None and current.frontier == predecessor:  # only a scan creates a frontier
             stream_generation = conn.execute("SELECT stream_generation FROM followups WHERE seq = ?", (first,)).fetchone()[0]
-            advance_frontier_sql(conn, scope, stream, str(stream_generation), expected=None if current is None else
-                                 current.frontier, frontier=turn.record_id, receipt=f"bridge:{turn.seq}", now=now)
+            advance_frontier_sql(conn, scope, stream, str(stream_generation), expected=current.frontier,
+                                 frontier=turn.record_id, receipt=f"bridge:{turn.seq}", now=now)
         waiting += conn.execute("SELECT 1 FROM followups WHERE caller = ? AND generation = ? AND stream = ? "
                                 "AND state = 'pending' LIMIT 1", (caller, generation, stream)).fetchone() is not None
     return waiting
@@ -194,7 +237,7 @@ def _owner_evidence(owner: str, latest: Turn | None) -> str:
 
 
 def _status(reason: str | None) -> str:
-    return "idle" if reason is None else "busy" if reason in ("batch_in_flight", "stream_busy") else "held"
+    return "idle" if reason is None else "busy" if reason in _BUSY else "held"
 
 
 def _scan(claims: ClaimStore, scope: FollowupScope, stream: str, peer: str,
@@ -207,13 +250,14 @@ def _scan(claims: ClaimStore, scope: FollowupScope, stream: str, peer: str,
         if (head is not None and claim is not None and claim["workspace_generation"] == claims.workspace_generation()
                 and claims.now() < claim["expires_at"]):
             return Outcome("busy", "stream_claimed")  # a running ask's turn is not a failed predecessor
+        if head is not None and earlier_pending_record(conn, stream, peer) is not None:
+            return Outcome("busy", "pending_earlier_record")  # the bridge would deliver it before any batch
         latest = latest_turn(conn, stream, peer)
         if head is not None and latest is not None and not latest.clean:
             hold_stream_sql(conn, scope, stream, "predecessor_uncertain")
             return Outcome("held", "predecessor_uncertain")
         probe = claim_prefix_sql(conn, scope, stream, stream_generation, now=claims.now(), acquire_stream=lambda: False,
-                                 admit=_admit(conn, stream, peer, latest, scope.generation,
-                                              head is not None and head.allow_heavy))
+                                 admit=_admit(conn, scope, stream, peer, latest, head is not None and head.allow_heavy))
         if probe.held_reason in _ANCESTRY_REASONS:
             hold_stream_sql(conn, scope, stream, probe.held_reason)
         if probe.held_reason != "stream_busy" or head is None:
@@ -221,11 +265,16 @@ def _scan(claims: ClaimStore, scope: FollowupScope, stream: str, peer: str,
         current = read_frontier_sql(conn, scope, stream)
         target = None if latest is None else latest.record_id
         if current is not None and current.frontier != target:
-            reason = _ancestry(conn, stream, peer, current.frontier, latest, scope.generation)
+            reason = ancestry_reason(conn, stream, peer, current.frontier, latest, scope.generation)
             if reason is not None:
                 hold_stream_sql(conn, scope, stream, "frontier_unrelated")
                 return Outcome("held", "frontier_unrelated")
         if latest is not None and (current is None or current.frontier != target):
+            if current is None:  # the head anchor was just verified against latest: record it as the frontier base
+                conn.execute("INSERT INTO bridge_evidence (delivery_id, stream_id, peer_id, kind, certainty, detail) "
+                             "VALUES (NULL, ?, ?, ?, NULL, ?)", (stream, peer, FRONTIER_BASE, json.dumps(
+                                 {"caller": scope.caller, "generation": scope.generation, "anchor": head.anchor or NO_TURN,
+                                  "frontier": latest.record_id}, sort_keys=True)))
             advance_frontier_sql(conn, scope, stream, stream_generation, expected=None if current is None else current.frontier,
                                  frontier=latest.record_id, receipt=f"bridge:{latest.seq}", now=claims.now())
         return latest, head
@@ -250,13 +299,15 @@ def deliver_next(db: str | Path, scope: FollowupScope, stream: str, peer: str, *
         expected = None if latest is None else latest.record_id
 
         def prepare(conn: sqlite3.Connection, _generation: str, now: float) -> None:
+            if earlier_pending_record(conn, stream, peer) is not None:
+                raise _Lost("pending_earlier_record")
             current = latest_turn(conn, stream, peer)
             if (None if current is None else current.delivery_id) != (None if latest is None else latest.delivery_id):
                 raise _Lost("frontier_changed")
             result = claim_prefix_sql(conn, scope, stream, stream_generation, now=now, check_frontier=True,
                                       expected_frontier=expected, claim_fence=owner,
                                       evidence=_owner_evidence(owner, latest),
-                                      admit=_admit(conn, stream, peer, latest, scope.generation, head.allow_heavy))
+                                      admit=_admit(conn, scope, stream, peer, latest, head.allow_heavy))
             if result.batch is None:
                 raise _Lost(result.held_reason)
             claimed[:] = [result.batch]
@@ -304,10 +355,15 @@ def _run_batch(db: Path, claims: ClaimStore, scope: FollowupScope, stream: str, 
                ask_fn: Callable[..., dict[str, Any]], wake: WorkerWake | None, options: dict[str, Any]) -> Outcome:
     reserved: list[int] = []
     request_id = f"{REQUEST_PREFIX}{batch.batch_id}"
+    key = f"{ASK_KEY_PREFIX}{request_id}"
+
+    def before_append(conn: sqlite3.Connection) -> None:
+        if earlier_pending_record(conn, stream, peer, own_key=key) is not None:
+            raise ClaimHeldError("an earlier record is pending on the stream")
 
     def on_invocation(conn: sqlite3.Connection, invocation_id: int, delivery_id: str) -> bool:
         # Only this batch's own prompt, once: an earlier record delivered first is not this batch's turn.
-        if (reserved or delivery_request_key(conn, delivery_id) != f"{ASK_KEY_PREFIX}{request_id}"
+        if (reserved or delivery_request_key(conn, delivery_id) != key
                 or not reserve_invocation_sql(conn, batch, invocation_id, delivery_id=delivery_id)):
             return False
         reserved.append(invocation_id)
@@ -320,9 +376,13 @@ def _run_batch(db: Path, claims: ClaimStore, scope: FollowupScope, stream: str, 
     try:
         result = ask_fn(db, peer, batch.prompt, stream_id=stream, request_id=request_id,
                         claim_owner=owner, on_invocation=on_invocation, on_settled=on_settled,
-                        allow_heavy=batch.entries[0].allow_heavy, **options)
+                        before_append=before_append, allow_heavy=batch.entries[0].allow_heavy, **options)
     except InvocationReservationRefused:
         result = {"status": "reservation_refused"}
+    except ClaimHeldError:
+        with claims.transaction() as conn:
+            _reconcile(conn, scope, stream, peer, batch.batch_id, reason="pending_earlier_record")
+        return Outcome("busy", "pending_earlier_record", batch.batch_id)
     except Exception as exc:
         with claims.transaction() as conn:
             _reconcile(conn, scope, stream, peer, batch.batch_id, reason=type(exc).__name__)
@@ -353,34 +413,40 @@ def _batch(conn: sqlite3.Connection, scope: FollowupScope, stream: str, batch_id
 def _reconcile(conn: sqlite3.Connection, scope: FollowupScope, stream: str, peer: str, batch_id: str, *,
                reason: str) -> str:
     """Settle, hold or release one claimed batch from bridge evidence; never starts anything."""
-    row = conn.execute("SELECT frontier, invocation_id, state FROM followup_batches WHERE batch_id = ?",
+    row = conn.execute("SELECT frontier, invocation_id, delivery_id, state FROM followup_batches WHERE batch_id = ?",
                        (batch_id,)).fetchone()
-    if row is None or row[2] not in ("claimed", "reserved"):
+    if row is None or row[3] not in ("claimed", "reserved"):
         return "settled"
     batch = _batch(conn, scope, stream, batch_id)
-    frontier, invocation_id = row[0], row[1]
+    frontier, invocation_id, delivery_id = row[0], row[1], row[2]
+    key = f"{ASK_KEY_PREFIX}{REQUEST_PREFIX}{batch_id}"
+    if invocation_id is None and (found := request_invocation(conn, stream, key)) is not None:
+        # Another ask delivered this batch's stored prompt as an earlier record: adopt that invocation.
+        if reserve_invocation_sql(conn, batch, found[0], delivery_id=found[1]):
+            invocation_id, delivery_id, reason = found[0], found[1], "delivered_outside_reservation"
     if invocation_id is not None:
         turn = invocation_turn(conn, int(invocation_id))
-        if turn is not None and turn.clean:
+        if (turn is not None and turn.clean and delivery_id in (None, turn.delivery_id)
+                and delivery_request_key(conn, turn.delivery_id) == key):
             current = latest_turn(conn, stream, peer, exclude_record=turn.record_id)
             if turn_lineage(conn, stream, peer, turn.record_id) is None and (
                     (None if current is None else current.record_id) == frontier
                     and (current is None or current.seq < turn.seq)):
-                locator_binding = conn.execute(
-                    "SELECT json_extract(metadata_json,'$.binding') FROM records WHERE record_id = ?",
-                    (turn.record_id,)).fetchone()
+                _locator, binding = _prompt(conn, turn.record_id)
                 record_turn_lineage(conn, stream, peer, turn, frontier, workspace_generation=scope.generation,
-                                    binding=None if locator_binding is None else locator_binding[0])
+                                    binding=binding)
             if _settle(conn, batch, int(invocation_id), turn, frontier, scope.generation, now=time.time()):
                 return "repaired"
         hold_batch_sql(conn, batch, "started_unreconciled" if reason in ("delivered", "owner_exited") else reason)
         return "held"
-    appended = conn.execute("SELECT 1 FROM records WHERE stream_id = ? AND idempotency_key = ?",
-                            (stream, f"{ASK_KEY_PREFIX}{REQUEST_PREFIX}{batch_id}")).fetchone()
+    appended = conn.execute("SELECT 1 FROM records WHERE stream_id = ? AND idempotency_key = ?", (stream, key)).fetchone()
     if appended is not None:
         hold_batch_sql(conn, batch, "prompt_appended_unreserved")
         return "held"
-    recover_sql(conn, scope, stream)
+    # Release only this batch: its rows never reserved an invocation and its prompt was never stored.
+    conn.execute("UPDATE followup_batches SET state = 'released' WHERE batch_id = ?", (batch_id,))
+    conn.execute("UPDATE followups SET state = 'pending', batch_id = NULL, dispatch_frontier = NULL, claimed_at = NULL "
+                 "WHERE batch_id = ? AND state = 'claimed' AND invocation_id IS NULL", (batch_id,))
     return "released"
 
 

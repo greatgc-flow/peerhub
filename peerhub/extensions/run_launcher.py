@@ -6,7 +6,12 @@ before any provider can start; a refused reservation keeps no marker and starts
 nothing. The request ID is derived from the run ID, so a run released to pending
 continues its own stored prompt instead of appending another. The launcher returns
 (invocation_id, "bridge:<seq>") only for a verified clean terminal delivery of that
-invocation. bridge_receipt is the ReceiptLookup and reads only the bridge ledger.
+invocation. bridge_receipt is the ReceiptLookup and reads only the bridge ledger; it
+also requires the delivery to carry the run's own request key, because a marker
+whose transaction rolled back after the run store committed leaves its invocation ID
+free for another ask. Before appending, an earlier undelivered record on the stream
+refuses the launch, and a stored run prompt that another ask already delivered is
+adopted instead of relaunched.
 
 owner_alive is the owner check: a recorded process identity must match the live
 process, so a reused PID reads as gone. Without an identity a recorded creation time
@@ -21,47 +26,61 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+import psutil
+
 from peerhub.extensions.ask import ask
-from peerhub.extensions.bridge_claims import read_snapshot
+from peerhub.extensions.bridge_claims import ClaimHeldError, read_snapshot
 from peerhub.extensions.bridge_ledger import (
-    ASK_KEY_PREFIX, InvocationReservationRefused, delivery_request_key, invocation_turn,
+    ASK_KEY_PREFIX, InvocationReservationRefused, delivery_request_key, earlier_pending_record, invocation_turn,
+    request_invocation,
 )
-from peerhub.extensions.process_tree import capture_process_identity, process_created
+from peerhub.extensions.process_tree import process_created, process_identity
 from peerhub.extensions.run_worker import Claim, ReceiptLookup
 
 RUN_REQUEST_PREFIX = "run-"
 ASK_OPTIONS = frozenset({"model", "effort", "writable", "web", "allow_heavy", "fresh", "session", "task_class",
                          "usage_phase"})
+_CREATED = "created:"
 
 
 def owner_alive(pid: int | None, identity: str | None, *, created: float | None = None,
-                identity_of: Callable[[int], str | None] = capture_process_identity,
+                identity_of: Callable[[int], str | None] = process_identity,
                 created_of: Callable[[int], float | None] = process_created) -> bool:
-    """True unless the recorded owner is proven gone: exited, or its PID now names another process."""
+    """True unless the recorded owner is proven gone: exited, or its PID now names another process.
+
+    ``identity`` is a stable process identity or "created:<start time>" (see run_worker.owner_identity). A probe
+    that cannot read the process (permission, access denied) keeps the owner alive."""
     if pid is None:
         return True
     try:
+        if identity is not None and identity.startswith(_CREATED):
+            created, identity = float(identity[len(_CREATED):]), None
         if identity is not None:
             return identity_of(pid) == identity
         born = created_of(pid)
-    except (OSError, ValueError):
+    except (OSError, ValueError, IndexError, psutil.Error):
         return True
     if born is None:
         return False
     return created is None or born == created
 
 
+def request_key(run_id: str) -> str:
+    return f"{ASK_KEY_PREFIX}{RUN_REQUEST_PREFIX}{run_id}"
+
+
 def bridge_receipt(db: str | Path) -> ReceiptLookup:
-    """Return the ReceiptLookup over one bridge database: a verified clean terminal receipt or None."""
+    """Return the ReceiptLookup over one bridge database: a verified clean terminal receipt of the run's own prompt."""
     path = Path(db)
 
-    def lookup(invocation_id: int, /) -> str | None:
+    def lookup(invocation_id: int, run_id: str, /) -> str | None:
         try:
             with read_snapshot(path) as conn:
                 turn = invocation_turn(conn, invocation_id)
+                own = turn is not None and delivery_request_key(conn, turn.delivery_id) == request_key(run_id)
         except FileNotFoundError:
             return None
-        return f"bridge:{turn.seq}" if turn is not None and turn.clean else None
+        return f"bridge:{turn.seq}" if turn is not None and own and turn.clean else None
 
     return lookup
 
@@ -94,24 +113,34 @@ class BridgeLauncher:
         if intent is None:
             return None  # nothing starts; the claim waits for owner-exit reconciliation
         reserved: list[int] = []
-        request_id = f"{RUN_REQUEST_PREFIX}{claim.run_id}"
+        key = request_key(claim.run_id)
+        peer, prompt = intent.pop("peer"), intent.pop("prompt")
+
+        def before_append(conn: sqlite3.Connection) -> None:
+            # The bridge delivers an earlier record first: appending now would strand this prompt behind it.
+            if earlier_pending_record(conn, claim.stream, peer, own_key=key) is not None:
+                raise ClaimHeldError("an earlier record is pending on the stream")
 
         def on_invocation(conn: sqlite3.Connection, invocation_id: int, delivery_id: str) -> bool:
             # Only this run's own prompt, and one invocation per run: a later marker (for example after a
-            # pre-spawn retry) or an earlier queued record delivered first is refused.
-            if (reserved or delivery_request_key(conn, delivery_id) != f"{ASK_KEY_PREFIX}{request_id}"
-                    or not reserve(invocation_id)):
+            # pre-spawn retry) or an earlier record delivered first is refused.
+            if reserved or delivery_request_key(conn, delivery_id) != key or not reserve(invocation_id):
                 return False
             reserved.append(invocation_id)
             return True
 
-        peer, prompt = intent.pop("peer"), intent.pop("prompt")
         try:
-            self._ask(self._db, peer, prompt, stream_id=claim.stream, request_id=request_id,
-                      on_invocation=on_invocation, **self._options, **intent)
-        except InvocationReservationRefused:
-            return None
+            self._ask(self._db, peer, prompt, stream_id=claim.stream, request_id=f"{RUN_REQUEST_PREFIX}{claim.run_id}",
+                      on_invocation=on_invocation, before_append=before_append, **self._options, **intent)
+        except (InvocationReservationRefused, ClaimHeldError):
+            pass
         if not reserved:
-            return None
-        receipt = bridge_receipt(self._db)(reserved[0])
+            # Another ask may have delivered this run's stored prompt as an earlier record: adopt that invocation
+            # (nothing new starts) so the run settles from its receipt or holds, instead of relaunching forever.
+            with read_snapshot(self._db) as conn:
+                found = request_invocation(conn, claim.stream, key)
+            if found is None or not reserve(found[0]):
+                return None
+            reserved.append(found[0])
+        receipt = bridge_receipt(self._db)(reserved[0], claim.run_id)
         return None if receipt is None else (reserved[0], receipt)

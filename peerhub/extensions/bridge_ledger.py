@@ -382,6 +382,36 @@ def delivery_request_key(conn: sqlite3.Connection, delivery_id: str) -> str | No
     return None if row is None or row[0] is None else str(row[0])
 
 
+def earlier_pending_record(conn: sqlite3.Connection, stream_id: str, peer_id: str, *, own_key: str | None = None) -> str | None:
+    """A record the bridge would deliver to the peer before a new prompt, or None.
+
+    That is an unacknowledged delivery, or a record from another author after the peer's offset that is not a
+    control and has no acknowledged delivery. Conservative: an unknown record kind counts. ``own_key`` (the caller's
+    own request key) never counts, so a stored prompt can continue."""
+    row = conn.execute("SELECT d.acked, r.idempotency_key, d.record_id FROM bridge_deliveries d JOIN records r "
+                       "ON r.record_id=d.record_id WHERE d.stream_id=? AND d.peer_id=? ORDER BY d.seq DESC LIMIT 1",
+                       (stream_id, peer_id)).fetchone()
+    if row is not None and not row[0] and row[1] != own_key:
+        return str(row[2])
+    offset = conn.execute("SELECT read_through_position FROM offsets WHERE stream_id=? AND peer_id=?",
+                          (stream_id, peer_id)).fetchone()
+    row = conn.execute("SELECT r.record_id FROM records r WHERE r.stream_id=? AND r.position>? AND r.author_peer_id<>? "
+                       "AND r.kind NOT LIKE 'control.%' AND r.idempotency_key IS NOT ? AND NOT EXISTS (SELECT 1 FROM "
+                       "bridge_deliveries d WHERE d.record_id=r.record_id AND d.peer_id=? AND d.acked=1) "
+                       "ORDER BY r.position LIMIT 1",
+                       (stream_id, offset[0] if offset is not None else 0, peer_id, own_key, peer_id)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def request_invocation(conn: sqlite3.Connection, stream_id: str, key: str) -> tuple[int, str] | None:
+    """The newest invocation (ID, delivery) of the stream's prompt stored under this request key, whoever ran it."""
+    row = conn.execute("SELECT i.rowid, d.delivery_id FROM records r JOIN bridge_deliveries d ON d.record_id=r.record_id "
+                       "AND d.stream_id=r.stream_id JOIN bridge_invocations i ON i.delivery_id=d.delivery_id "
+                       "WHERE r.stream_id=? AND r.idempotency_key=? ORDER BY d.seq DESC, i.invocation_no DESC LIMIT 1",
+                       (stream_id, key)).fetchone()
+    return None if row is None else (int(row[0]), str(row[1]))
+
+
 def turn_lineage(conn: sqlite3.Connection, stream_id: str, peer_id: str, record_id: str) -> dict[str, Any] | None:
     """The recorded expected-predecessor relation of a clean turn, or None when none was recorded."""
     row = conn.execute("SELECT detail FROM bridge_evidence WHERE stream_id=? AND peer_id=? AND kind=? "

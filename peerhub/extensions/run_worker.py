@@ -27,7 +27,7 @@ import time
 from typing import Literal, Protocol
 from uuid import uuid4
 
-from peerhub.extensions.process_tree import capture_process_identity
+from peerhub.extensions.process_tree import capture_process_identity, process_created
 
 ENABLE_ENV = "PEERHUB_RUN_WORKER"
 
@@ -386,13 +386,23 @@ class Launcher(Protocol):
 class ReceiptLookup(Protocol):
     """Frozen reconciliation seam for a claim whose owner has exited.
 
-    Given a reserved bridge invocation ID, return its terminal receipt locator
-    ("bridge:<seq>") or None when no terminal receipt exists. It only reads the
-    bridge ledger: it never starts a provider or writes the run store. A hit
-    completes the run; a miss holds it without replay.
+    Given a reserved bridge invocation ID and the run ID that reserved it, return
+    the terminal receipt locator ("bridge:<seq>") or None when no terminal receipt
+    of that run's own request exists. The run ID binds the receipt: an invocation
+    ID whose bridge marker never committed can be reused by another ask. It only
+    reads the bridge ledger: it never starts a provider or writes the run store.
+    A hit completes the run; a miss holds it without replay.
     """
 
-    def __call__(self, invocation_id: int, /) -> str | None: ...
+    def __call__(self, invocation_id: int, run_id: str, /) -> str | None: ...
+
+
+def owner_identity(pid: int) -> str | None:
+    """The stable process identity, else "created:<start time>" so a reused PID is still told apart."""
+    identity = capture_process_identity(pid)
+    if identity is None and (created := process_created(pid)) is not None:
+        identity = f"created:{created!r}"
+    return identity
 
 
 def run_pending(
@@ -404,13 +414,13 @@ def run_pending(
     for claim, owner, identity in store.claimed(scope):
         if owner_alive(owner, identity):
             continue
-        receipt = None if claim.invocation_id is None else receipt_for(claim.invocation_id)
+        receipt = None if claim.invocation_id is None else receipt_for(claim.invocation_id, claim.run_id)
         if claim.invocation_id is not None and receipt is not None:
             settled += store.complete(claim, claim.invocation_id, receipt)
         elif store.recover(claim) and claim.invocation_id is not None:
             settled += 1
     for run_id in store.pending(scope):
-        claim = store.claim(scope, run_id, os.getpid(), capture_process_identity(os.getpid()))
+        claim = store.claim(scope, run_id, os.getpid(), owner_identity(os.getpid()))
         if claim is None:
             continue
         # An exception leaves the claim for owner-exit reconciliation: the provider may have started.

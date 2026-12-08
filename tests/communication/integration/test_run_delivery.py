@@ -15,9 +15,12 @@ from typing import Any
 
 import pytest
 
+from peerhub.core.models import utc_now_iso
+from peerhub.core.store import CoreStore
+from peerhub.extensions.ask import ask
 from peerhub.extensions.process_tree import process_created
 from peerhub.extensions.run_launcher import BridgeLauncher, bridge_receipt, owner_alive
-from peerhub.extensions.run_worker import Claim, RunScope, RunStore, Wake, run_pending
+from peerhub.extensions.run_worker import Claim, RunScope, RunStore, Wake, owner_identity, run_pending
 from tests.communication.fakes import CrashInjected
 from tests.communication.integration.test_followup_delivery import CountingRuntime, starts
 
@@ -49,7 +52,7 @@ def test_launch_reserves_then_completes_from_the_verified_receipt(env):
     run_id = store.submit(SCOPE, "k", "s", ASK)
     assert drain(env) == 1 and wake.mark() == 1
     status = store.lookup_run(SCOPE, run_id)
-    assert status.state == "completed" and status.receipt_ref == bridge_receipt(db)(status.invocation_id)
+    assert status.state == "completed" and status.receipt_ref == bridge_receipt(db)(status.invocation_id, run_id)
     with closing(sqlite3.connect(db)) as conn:
         seq, = conn.execute("SELECT d.seq FROM bridge_invocations i JOIN bridge_deliveries d USING(delivery_id) "
                             "WHERE i.rowid = ?", (status.invocation_id,)).fetchone()
@@ -130,6 +133,7 @@ def test_reused_pid_reads_as_gone_and_unknown_identity_as_alive(env):
     assert not owner_alive(pid, None, created=(process_created(pid) or 0) - 1)  # same PID, another process
     assert not owner_alive(pid, "linux:boot:1", identity_of=lambda _pid: "linux:boot:2")
     assert owner_alive(pid, None) and owner_alive(None, None)  # unverifiable: never reclaimed
+    assert owner_alive(pid, owner_identity(pid)) and not owner_alive(pid, "created:1.0")
     run_id = store.submit(SCOPE, "k", "s", ASK)
 
     def crash_after(claim: Claim, reserve: Callable[[int], bool], /) -> None:
@@ -146,4 +150,60 @@ def test_reused_pid_reads_as_gone_and_unknown_identity_as_alive(env):
 
 
 def test_receipt_lookup_misses_unknown_invocations_and_missing_stores(tmp_path: Path):
-    assert bridge_receipt(tmp_path / "absent.db")(1) is None
+    assert bridge_receipt(tmp_path / "absent.db")(1, "run") is None
+
+
+def test_a_rolled_back_marker_id_reused_by_another_ask_never_completes_the_run(env):
+    db, store, runtime, _ = env
+    run_id = store.submit(SCOPE, "k", "s", ASK)
+    claim = store.claim(SCOPE, run_id)
+    reserved: list[int] = []
+
+    def reserve_then_die(invocation: int) -> bool:
+        reserved.append(invocation)
+        assert store.reserve_invocation(claim, invocation)  # the run DB commits ...
+        raise CrashInjected("bridge_commit")  # ... and the bridge marker transaction rolls back
+
+    with pytest.raises(CrashInjected):
+        BridgeLauncher(db, runtime=runtime, workspace=db.parent)(claim, reserve_then_die)
+    other = ask(db, "p", "unrelated", stream_id="other", request_id="o", workspace=db.parent, runtime=runtime)
+    assert other["status"] == "delivered"
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT max(rowid) FROM bridge_invocations").fetchone() == (reserved[0],)  # ID reused
+    assert bridge_receipt(db)(reserved[0], run_id) is None
+    assert drain(env, alive=dead) == 1
+    assert store.lookup_run(SCOPE, run_id).state == "held"
+    assert starts(runtime.counter) == 1
+
+
+def test_an_earlier_undelivered_record_stores_no_run_prompt(env):
+    db, store, runtime, _ = env
+    ask(db, "p", "first", stream_id="s", request_id="first", workspace=db.parent, runtime=runtime)
+    CoreStore(db).append_record(stream_id="s", author_peer_id="user", kind="prompt", body="raw", targets=["p"],
+                                idempotency_key="raw-1", metadata={"session_selector": "latest"},
+                                created_at=utc_now_iso())
+    store.submit(SCOPE, "k", "s", ASK)
+    assert drain(env) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT count(*) FROM records WHERE idempotency_key LIKE 'ask:run-%'").fetchone() == (0,)
+    assert starts(runtime.counter) == 1
+
+
+def test_a_run_prompt_delivered_by_another_ask_is_adopted_not_relaunched(env):
+    db, store, runtime, _ = env
+    run_id = store.submit(SCOPE, "k", "s", ASK)
+
+    def crash_before_reserve(*args: Any, on_invocation: Any, **kwargs: Any) -> dict[str, Any]:
+        def hook(*_hook_args: Any) -> bool:
+            raise CrashInjected("before_reserve")
+        return ask(*args, on_invocation=hook, **kwargs)
+
+    with pytest.raises(CrashInjected):
+        drain(env, BridgeLauncher(db, ask_fn=crash_before_reserve, runtime=runtime, workspace=db.parent))
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE bridge_claims SET expires_at = 0")
+    other = ask(db, "p", "direct", stream_id="s", request_id="later", workspace=db.parent, runtime=runtime)
+    assert other["status"] == "pending_earlier_record"  # the stored run prompt went first, outside any reservation
+    assert drain(env, alive=dead) == 1  # back to pending, relaunched, and the delivered invocation adopted
+    assert store.lookup_run(SCOPE, run_id).state == "completed"
+    assert starts(runtime.counter) == 1
