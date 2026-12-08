@@ -148,3 +148,92 @@ def test_lost_worker_after_provider_start_holds_without_replay(tmp_path: Path) -
             assert runs.claim(qualification.SCOPE, run_id) is None
     finally:
         worker.stop()
+
+
+def _settle(runs: RunStore, scope: RunScope, key: str, invocation: int) -> str:
+    run_id = runs.submit(scope, key, "lane", "{}")
+    claim = runs.claim(scope, run_id)
+    assert claim is not None
+    assert runs.reserve_invocation(claim, invocation)
+    assert runs.complete(claim, invocation, f"bridge:{invocation}")
+    return run_id
+
+
+def test_inbox_rejects_foreign_and_unknown_ack_and_paging_cursors(tmp_path: Path) -> None:
+    ada = RunScope("ada", "generation")
+    ben = RunScope("ben", "generation")
+    stale = RunScope("ada", "previous")
+    database = tmp_path / "runs.db"
+    with closing(sqlite3.connect(database)) as conn:
+        runs = RunStore(conn)
+        first = _settle(runs, ada, "first", 1)
+        foreign = _settle(runs, ben, "foreign", 2)
+        last = _settle(runs, ada, "last", 3)
+        pending = runs.submit(ada, "pending", "lane", "{}")
+        for scope, ident in ((ada, foreign), (ben, first), (stale, first), (ada, pending), (ada, "unknown")):
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                runs.ack(scope, ident)
+            with pytest.raises(ValueError, match="unknown settled cursor"):
+                runs.inbox(scope, after=ident)
+        assert [row.run_id for row in runs.inbox(ada, limit=1)] == [first]
+        assert [row.run_id for row in runs.inbox(ada, after=first, limit=1)] == [last]
+        assert runs.ack(ada, last) == last
+        assert runs.ack(ada, first) == last
+
+    with closing(sqlite3.connect(database)) as conn:
+        reopened = RunStore(conn)
+        assert reopened.inbox(ada) == []
+        assert [row.run_id for row in reopened.inbox(ben)] == [foreign]
+
+
+def test_inbox_bounds_page_and_returns_scoped_lifecycle(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database)) as conn:
+        runs = RunStore(conn)
+        last = _settle(runs, scope, "first", 1)
+        ids = [last] + [_settle(runs, scope, f"key-{i}", i) for i in range(2, 90)]
+        first_page = runs.inbox(scope)
+        assert 0 < len(first_page) < len(ids)
+        assert first_page[0].cursor == last
+        remaining = runs.inbox(scope, after=first_page[-1].cursor)
+        assert [r.run_id for r in first_page + remaining] == ids
+        with pytest.raises(ValueError, match="page limit"):
+            runs.inbox(scope, limit=10_000)
+        run_id = runs.submit(scope, "held", "lane", '{"writable":false}')
+        assert runs.lookup_run(scope, run_id).state == "pending"
+        claim = runs.claim(scope, run_id)
+        assert claim is not None and runs.lookup_run(scope, run_id).state == "claimed"
+        assert runs.reserve_invocation(claim, 91) and runs.recover(claim)
+        held = runs.lookup_run(scope, run_id)
+        assert (held.state, held.stream, held.invocation_id, held.receipt_ref) == ("held", "lane", 91, None)
+        completed = runs.lookup_run(scope, last)
+        assert (completed.state, completed.invocation_id, completed.receipt_ref) == ("completed", 1, "bridge:1")
+        assert runs.lookup_run(RunScope("ada", "next"), run_id) is None
+        assert not hasattr(held, "ask_json")
+
+
+def test_inbox_migrates_qualification_completions_without_requeueing(tmp_path: Path) -> None:
+    database = tmp_path / "runs.db"
+    scope = RunScope("ada", "generation")
+    with closing(sqlite3.connect(database)) as conn:
+        conn.executescript("""
+            CREATE TABLE runs (
+                caller TEXT NOT NULL, generation TEXT NOT NULL, request_key TEXT NOT NULL,
+                run_id TEXT NOT NULL UNIQUE, stream TEXT NOT NULL, ask_json TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending', fence INTEGER NOT NULL DEFAULT 0,
+                invocation_id INTEGER, receipt_ref TEXT, PRIMARY KEY (caller, generation, request_key)
+            );
+            INSERT INTO runs VALUES
+                ('ada', 'generation', 'first', 'held', 'lane', '{}', 'held', 1, 1, NULL),
+                ('ada', 'generation', 'second', 'pending', 'lane', '{}', 'pending', 0, NULL, NULL),
+                ('ada', 'generation', 'third', 'done', 'lane', '{}', 'completed', 1, 3, 'bridge:3');
+        """)
+        runs = RunStore(conn)
+        assert [row.run_id for row in runs.inbox(scope)] == ["held", "done"]
+        assert runs.completion(scope, "held") == Completion("held", 1, None)
+        assert runs.claim(scope, "held") is None
+        assert runs.ack(scope, "held") == "held"
+        received = _settle(runs, scope, "live", 4)
+        assert [row.run_id for row in RunStore(conn).inbox(scope)] == ["done", received]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0

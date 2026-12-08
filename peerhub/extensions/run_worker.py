@@ -14,6 +14,10 @@ from typing import Literal
 from uuid import uuid4
 
 
+INBOX_PAGE_SIZE = 64
+_NEXT_SEQUENCE = "(SELECT COALESCE(MAX(done_seq), 0) + 1 FROM runs)"
+
+
 @dataclass(frozen=True)
 class RunScope:
     caller: str
@@ -37,12 +41,32 @@ class Completion:
     receipt_ref: str | None
 
 
+@dataclass(frozen=True)
+class RunStatus:
+    state: Literal["pending", "claimed", "completed", "held"]
+    stream: str
+    invocation_id: int | None
+    receipt_ref: str | None
+
+
+@dataclass(frozen=True)
+class InboxRow:
+    run_id: str
+    stream: str
+    outcome: Literal["completed", "held"]
+
+    @property
+    def cursor(self) -> str:
+        return self.run_id
+
+
 class RunStore:
     """Use a dedicated qualification database and an idle connection."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     caller TEXT NOT NULL,
@@ -55,7 +79,26 @@ class RunStore:
                     fence INTEGER NOT NULL DEFAULT 0,
                     invocation_id INTEGER,
                     receipt_ref TEXT,
+                    done_seq INTEGER,
                     PRIMARY KEY (caller, generation, request_key)
+                )
+            """)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+            if "done_seq" not in columns:
+                conn.execute("ALTER TABLE runs ADD COLUMN done_seq INTEGER")
+                # Qualification databases predate inbox ordering. Use their existing
+                # insertion order for historical completions, then sequence new ones.
+                conn.execute("UPDATE runs SET done_seq = rowid WHERE state IN ('completed', 'held')")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS runs_done_seq ON runs(done_seq)")
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS runs_scope_done_seq ON runs(caller, generation, done_seq)
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS run_cursors (
+                    caller TEXT NOT NULL,
+                    generation TEXT NOT NULL,
+                    acked INTEGER NOT NULL,
+                    PRIMARY KEY (caller, generation)
                 )
             """)
 
@@ -98,23 +141,71 @@ class RunStore:
 
     def complete(self, claim: Claim, invocation_id: int, receipt_ref: str) -> bool:
         return self._update_claim(
-            claim, "state = 'completed', receipt_ref = ?", (receipt_ref,),
+            claim, f"state = 'completed', receipt_ref = ?, done_seq = {_NEXT_SEQUENCE}", (receipt_ref,),
             "invocation_id = ?", (invocation_id,),
         )
 
     def recover(self, claim: Claim) -> bool:
         """Recover the observed claim after its owner exited without a receipt."""
         return self._update_claim(
-            claim, "state = CASE WHEN invocation_id IS NULL THEN 'pending' ELSE 'held' END", (),
-            "1 = 1", (),
+            claim, "state = CASE WHEN invocation_id IS NULL THEN 'pending' ELSE 'held' END, "
+            f"done_seq = CASE WHEN invocation_id IS NULL THEN NULL ELSE {_NEXT_SEQUENCE} END",
+            (), "1 = 1", (),
         )
 
     def completion(self, scope: RunScope, run_id: str) -> Completion | None:
+        run = self.lookup_run(scope, run_id)
+        if run is None or run.state not in ("completed", "held") or run.invocation_id is None:
+            return None
+        return Completion(run.state, run.invocation_id, run.receipt_ref)
+
+    def lookup_run(self, scope: RunScope, run_id: str) -> RunStatus | None:
+        """Read scoped lifecycle evidence without returning the submitted intent."""
         row = self._conn.execute("""
-            SELECT state, invocation_id, receipt_ref FROM runs
-            WHERE caller = ? AND generation = ? AND run_id = ? AND state IN ('completed', 'held')
+            SELECT state, stream, invocation_id, receipt_ref FROM runs
+            WHERE caller = ? AND generation = ? AND run_id = ?
         """, (scope.caller, scope.generation, run_id)).fetchone()
-        return Completion(row[0], row[1], row[2]) if row else None
+        return RunStatus(*row) if row else None
+
+    def inbox(self, scope: RunScope, *, after: str | None = None, limit: int = INBOX_PAGE_SIZE) -> list[InboxRow]:
+        """Return a bounded page after a scoped cursor or the durable acknowledgement."""
+        if not 1 <= limit <= INBOX_PAGE_SIZE:
+            raise ValueError("invalid inbox page limit")
+        floor = self._cursor_sequence(scope, after) if after is not None else self._acked_sequence(scope)
+        rows = self._conn.execute("""
+            SELECT run_id, stream, state FROM runs
+            WHERE caller = ? AND generation = ? AND done_seq > ?
+            ORDER BY done_seq LIMIT ?
+        """, (scope.caller, scope.generation, floor, limit))
+        return [InboxRow(*row) for row in rows]
+
+    def ack(self, scope: RunScope, cursor: str) -> str:
+        """Advance only to an existing settled run owned by the same caller and generation."""
+        with self._conn:
+            sequence = self._cursor_sequence(scope, cursor)
+            self._conn.execute("""
+                INSERT INTO run_cursors (caller, generation, acked) VALUES (?, ?, ?)
+                ON CONFLICT (caller, generation) DO UPDATE SET acked = MAX(acked, excluded.acked)
+            """, (scope.caller, scope.generation, sequence))
+            row = self._conn.execute("""
+                SELECT run_id FROM runs WHERE caller = ? AND generation = ? AND done_seq = ?
+            """, (scope.caller, scope.generation, self._acked_sequence(scope))).fetchone()
+            return str(row[0])
+
+    def _cursor_sequence(self, scope: RunScope, cursor: str) -> int:
+        row = self._conn.execute("""
+            SELECT done_seq FROM runs
+            WHERE caller = ? AND generation = ? AND run_id = ? AND done_seq IS NOT NULL
+        """, (scope.caller, scope.generation, cursor)).fetchone()
+        if row is None:
+            raise ValueError("unknown settled cursor")
+        return int(row[0])
+
+    def _acked_sequence(self, scope: RunScope) -> int:
+        row = self._conn.execute("""
+            SELECT acked FROM run_cursors WHERE caller = ? AND generation = ?
+        """, (scope.caller, scope.generation)).fetchone()
+        return int(row[0]) if row else 0
 
     def _update_claim(
         self, claim: Claim, update: str, values: tuple[int | str, ...],
