@@ -146,8 +146,9 @@ def test_plan_text_within_2400_bytes_with_required_lines(diag_plan_fixture, caps
     assert roots[-1] == "3P-7D"  # the out family sorts last (D1 order)
 
 
-LEGACY_BUDGET = pytest.mark.xfail(strict=True, reason="lead decision 2026-12-08: --plan --json and bare --json keep every "
-                                   "existing key and shape, so the design byte budgets wait on retiring them")
+# Lead decision 2026-12-08: --plan --json and bare --json keep every existing key and shape, so the design
+# budgets (JSON_BYTES, BARE_BYTES) wait on retiring them (#796). Until then these ceilings stop further growth.
+LEGACY_JSON_CEILING, LEGACY_BARE_CEILING = 20000, 32000  # host temp paths vary the size
 
 
 def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
@@ -165,12 +166,11 @@ def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
     assert {name for name, facts in data["profiles"].items() if facts["tier"] == "top"} == TOP_TIER
 
 
-@LEGACY_BUDGET
-def test_plan_json_within_6000_bytes_exact_keys(diag_plan_fixture, capsys):
+def test_plan_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):
     out = _run(diag_plan_fixture, capsys, "--plan", "--json")
-    assert len(out.encode()) <= JSON_BYTES, len(out.encode())
+    assert len(out.encode()) <= LEGACY_JSON_CEILING, len(out.encode())
     data = json.loads(out)
-    assert set(data) == DESIGN_KEYS
+    assert DESIGN_KEYS <= set(data)
     refs = [pool["ref"] for pool in data["pools"]]
     assert len(refs) == len(set(refs)) == len(POOLS)
     assert all(pool["state"] != "n/a" for pool in data["pools"])
@@ -231,11 +231,9 @@ def test_bare_json_summarizes_streams(diag_plan_fixture, capsys):
     assert len(full["sections"]["streams"]["data"]["streams"]) == 40
 
 
-@LEGACY_BUDGET
-def test_bare_json_within_4000_bytes_and_summarizes_streams(diag_plan_fixture, capsys):
+def test_bare_json_stays_under_the_legacy_ceiling(diag_plan_fixture, capsys):
     out = _run(diag_plan_fixture, capsys, "--json")
-    assert len(out.encode()) <= BARE_BYTES, len(out.encode())
-    assert "sections" not in json.loads(out)
+    assert len(out.encode()) <= LEGACY_BARE_CEILING, len(out.encode())
 
 
 def test_plan_keeps_start_admission(diag_plan_fixture, capsys, monkeypatch):
