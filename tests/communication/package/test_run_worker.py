@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from peerhub.extensions.run_worker import Completion, RunScope, RunStore
+from peerhub.extensions.run_worker import Claim, Completion, RunScope, RunStore, Wake, await_inbox, run_pending
 from tools import qualify_run_worker as qualification
 
 
@@ -148,3 +149,56 @@ def test_lost_worker_after_provider_start_holds_without_replay(tmp_path: Path) -
             assert runs.claim(qualification.SCOPE, run_id) is None
     finally:
         worker.stop()
+
+
+def test_inbox_cursor_recovers_missed_wake_in_caller_scope(tmp_path: Path) -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        runs = RunStore(conn)
+        scope = RunScope("caller", "generation")
+        other = RunScope("other", "generation")
+        wake = Wake(tmp_path / "runs.wake")
+        ids = [runs.submit(scope, key, "lane", "{}") for key in ("a", "b", "c")]
+        runs.submit(other, "a", "lane", "{}")
+
+        def launch(claim: Claim, reserve: Callable[[int], bool]) -> tuple[int, str] | None:
+            number = 10 + ids.index(claim.run_id)
+            assert reserve(number)
+            return None if claim.run_id == ids[1] else (number, f"bridge:{number}")
+
+        # Nothing reads the wake file: the cursor alone recovers the completions.
+        assert run_pending(runs, scope, launch, wake, lambda owner: False, lambda invocation: None) == 2
+        rows = runs.inbox(scope)
+        assert [(r.run_id, r.outcome) for r in rows] == [(ids[0], "completed"), (ids[2], "completed")]
+        assert runs.inbox(other) == []
+        assert runs.ack(scope, rows[0].cursor) == rows[0].cursor
+        assert runs.ack(scope, 0) == rows[0].cursor
+        assert [r.run_id for r in runs.inbox(scope)] == [ids[2]]
+        assert await_inbox(runs, scope, wake, rows[-1].cursor, 0) == []
+
+        # The stranded claim reserved an invocation but has no receipt: hold, never replay.
+        assert run_pending(runs, scope, launch, wake, lambda owner: False, lambda invocation: None) == 1
+        assert runs.completion(scope, ids[1]) == Completion("held", 11, None)
+        held = await_inbox(runs, scope, wake, rows[-1].cursor, 0)
+        assert [(r.run_id, r.outcome) for r in held] == [(ids[1], "held")]
+
+
+def test_worker_defers_to_live_owner_and_reuses_receipt() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        runs = RunStore(conn)
+        scope = RunScope("caller", "generation")
+        run_id = runs.submit(scope, "k", "lane", "{}")
+        claim = runs.claim(scope, run_id, 1)
+        assert claim is not None and runs.holds_fence(claim) and runs.reserve_invocation(claim, 7)
+        reserved = runs.active_claim(scope, run_id)
+        assert reserved is not None
+
+        def unused(claim: Claim, reserve: Callable[[int], bool]) -> None:
+            raise AssertionError("must not launch")
+
+        wake = MagicMock(spec=Wake)
+        assert run_pending(runs, scope, unused, wake, lambda owner: True, lambda invocation: None) == 0
+        assert runs.holds_fence(claim)
+        assert run_pending(runs, scope, unused, wake, lambda owner: False, lambda invocation: "bridge:7") == 1
+        wake.signal.assert_called_once_with()
+        assert not runs.holds_fence(claim)
+        assert runs.completion(scope, run_id) == Completion("completed", 7, "bridge:7")

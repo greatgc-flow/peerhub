@@ -1,0 +1,70 @@
+"""peerhub run: submit work to the run worker and read the completion inbox (off unless PEERHUB_RUN_WORKER=1)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from peerhub.cli.support import error_line
+from peerhub.extensions import run_worker
+from peerhub.extensions.caller import detect_caller
+
+if TYPE_CHECKING:
+    from peerhub.cli.arguments import Subparsers
+
+
+def register_run_parser(subparsers: Subparsers) -> None:
+    run = subparsers.add_parser("run", help="Submit detached runs and read the completion inbox (disabled by default)")
+    actions = run.add_subparsers(dest="run_action", required=True)
+    submit = actions.add_parser("submit", help="Commit an ask snapshot and print its run ID")
+    submit.add_argument("stream", help="Stream the run belongs to")
+    submit.add_argument("--request-key", required=True, help="Idempotency key; a retry returns the same run ID")
+    submit.add_argument("--ask-json", required=True, help="Immutable ask parameters as a JSON object")
+    inbox = actions.add_parser("inbox", help="List unread completions and holds for this caller")
+    inbox.add_argument("--ack", action="store_true", help="Acknowledge every row shown")
+    wait = actions.add_parser("await", help="Wait for completions after a cursor")
+    wait.add_argument("--after", type=int, default=0, help="Cursor from a previous inbox row (default %(default)s)")
+    wait.add_argument("--timeout", type=float, default=0, help="Seconds to wait (default %(default)s)")
+    ack = actions.add_parser("ack", help="Advance the durable inbox cursor")
+    ack.add_argument("cursor", type=int)
+
+
+def run_run(args: argparse.Namespace) -> int:
+    if not run_worker.enabled():
+        error_line("run_disabled", f"detached runs are off; set {run_worker.ENABLE_ENV}=1 after row 101 approval")
+        return 2
+    base = Path(args.db).parent
+    detail = detect_caller()
+    caller = str(detail.get("session") or detail.get("owner") or detail.get("label") or "unknown")
+    generation_file = base / "workspace.generation"
+    generation = generation_file.read_text(encoding="utf-8").strip() if generation_file.is_file() else ""
+    scope = run_worker.RunScope(caller, generation)
+    wake = run_worker.Wake(base / "runs.wake")
+    with closing(sqlite3.connect(base / "runs.db", timeout=30)) as conn:
+        store = run_worker.RunStore(conn)
+        match args.run_action:
+            case "submit":
+                try:
+                    if not isinstance(json.loads(args.ask_json), dict):
+                        raise ValueError("ask must be a JSON object")
+                    print(store.submit(scope, args.request_key, args.stream, args.ask_json))
+                except ValueError as error:
+                    error_line("run_submit_rejected", str(error))
+                    return 2
+                wake.signal()
+                return 0
+            case "ack":
+                print(store.ack(scope, args.cursor))
+                return 0
+            case "await":
+                rows = run_worker.await_inbox(store, scope, wake, args.after, args.timeout)
+            case _:
+                rows = store.inbox(scope)
+                if args.ack and rows:
+                    store.ack(scope, rows[-1].cursor)
+    for row in rows:
+        print(f"{row.cursor}\t{row.run_id}\t{row.stream}\t{row.outcome}\t{row.next_action}")
+    return 0
