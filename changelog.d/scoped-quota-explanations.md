@@ -1,1 +1,2 @@
-- `diag --plan` explains account scope mismatches and failed scoped quota captures. When a failed capture has an earlier measurement from the same scope, show its observed reserve, age and reset separately from the current quota used for PICK. The monitor labels retained readings as aged and suppresses foreign reserves when scope evidence is present (#852, #863).
+- `diag --plan` explains scoped quota failures and shows the last same-scope reserve, age and reset for reference (#852).
+- The monitor marks same-scope fallback readings as aged and hides reserves from a confirmed different scope.

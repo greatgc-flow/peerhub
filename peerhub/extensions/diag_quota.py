@@ -136,7 +136,12 @@ def probe_capture(row: Mapping[str, Any]) -> bool:
 
 
 def probe_quota_scope(peer: str) -> str | None:
-    """The account scope this process's quota probe records for `peer`, probe-only override included."""
+    """Fingerprint the config root selected by this process's probe environment.
+
+    A collector and reader can select different roots through CODEX_HOME,
+    CLAUDE_CONFIG_DIR, PEERHUB_CLAUDE_CONFIG_DIR, or their effective home.
+    This can mismatch a fresh capture even when the store has no account bindings.
+    """
     root = quota_config_root(ALIASES.get(peer), os.environ, probe=True)
     return runtime_quota_scope(peer, config_root=root) if root else None
 

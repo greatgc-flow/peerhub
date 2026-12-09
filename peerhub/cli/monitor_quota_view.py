@@ -41,7 +41,7 @@ from peerhub.cli.monitor_links import osc_link
 from peerhub.cli.monitor_legend import FRAME_SECTIONS, QUOTA_NA, RESET_PENDING_NOTE
 from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent, quota_fact_stamp
 from peerhub.core.peer_kinds import ALIASES
-from peerhub.extensions.diag_quota import probe_quota_scope, quota_scope_reason
+from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope, quota_scope_reason
 from peerhub.extensions.monitor_alerts import pool_out_alerts
 from peerhub.extensions.monitor_quota import peer_quota
 from peerhub.extensions.observation_model import (
@@ -165,7 +165,11 @@ def _pool_source(item: dict[str, Any], now: float, elapsed: float, consumers: di
     peer = peer_label(item)
     ref = clean_text(item.get("pool_ref") or item.get("pool_kind") or "?")
     pool = ref.split(":")[-1]
-    return PoolReading(peer=peer, pool=pool, pool_ref=ref, reading=monitor_reading(item, now, elapsed),
+    reading = monitor_reading(item, now, elapsed)
+    if item.get("_retained_quota") and item.get("state") == "STALE":
+        # A failed capture makes the retained display stale independently of its original age and TTL.
+        reading = {**reading, "ttl_seconds": None}
+    return PoolReading(peer=peer, pool=pool, pool_ref=ref, reading=reading,
                        profiles=tuple(sorted(set(consumers.get(f"{peer}:{pool}", [])))),
                        retired=bool(item.get("display_retired")))
 
@@ -304,18 +308,18 @@ def _scoped_display_observations(observations: list[dict[str, Any]]) -> list[dic
     scopes: dict[str, str | None] = {}
     rows: list[dict[str, Any]] = []
     for item in observations:
-        scope = as_dict(item.get("last_measurements")).get("account_scope")
+        capture = as_dict(item.get("last_measurements"))
+        scope = capture.get("account_scope")
         if item.get("kind", "quota") != "quota" or not isinstance(scope, str) or not scope:
             rows.append(item)
             continue
         peer = str(item.get("peer_id") or "")
         if peer not in scopes:
             scopes[peer] = probe_quota_scope(peer)
-        reason = quota_scope_reason(scope, scopes[peer])
-        if reason is None:
+        if not foreign_scope(capture, scopes[peer]):
             rows.append(item)
         elif item.get("pool_ref"):
-            rows.append({**item, "state": "UNKNOWN", "stored_state": "UNKNOWN", "reason": reason,
+            rows.append({**item, "state": "UNKNOWN", "stored_state": "UNKNOWN", "reason": "scope_mismatch",
                          "measurements": None, "last_measurements": None, "resets_at": None, "reset_in_seconds": None,
                          "projection": {}, "_prior_measurement": None})
     return rows
@@ -331,7 +335,7 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
     now = finite_number(payload.get("read_at")) or 0
     by_peer: dict[str, list[dict[str, Any]]] = {}
     for item in observations:
-        if (item.get("kind", "quota") == "quota" and item.get("reason") not in {"scope_mismatch", "scope_unverified"}
+        if (item.get("kind", "quota") == "quota" and item.get("reason") != "scope_mismatch"
                 and finite_number(item.get("age_seconds")) is not None):
             by_peer.setdefault(str(item.get("peer_id") or "?"), []).append(item)
 
@@ -374,7 +378,7 @@ def with_retained_quota(payload: dict[str, Any]) -> dict[str, Any]:
                     and (remaining is None or remaining > elapsed)):
                 ages.append(age + elapsed)
                 if scope:
-                    retained.update(state="STALE", ttl_seconds=0, measurements=None)
+                    retained.update(state="STALE", measurements=None)
                 replacements[id(original)] = retained
         if ages:
             if failing is latest and not latest.get("pool_ref"):
@@ -464,7 +468,7 @@ def quota_refresh_facts(observations: list[dict[str, Any]], pool_rows: dict[tupl
         elif row["aged"]:
             stale_pools.setdefault(peer, set()).add(pool)
         elif state != "MEASURED":
-            explanation = reason.replace("_", " ") if reason in {"scope_mismatch", "scope_unverified"} else state
+            explanation = "scope mismatch" if reason == "scope_mismatch" else state
             evidence_notes.append(f"{peer} {pool} evidence {explanation}")
         else:
             continue

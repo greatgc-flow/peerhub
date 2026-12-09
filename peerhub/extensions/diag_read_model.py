@@ -522,60 +522,66 @@ def plan_observations(report: DiagnosticReport, *, current_only: bool = False) -
     return quota_observations(items + object_items(data.get("conclusive_priors")))
 
 
-def _scoped_plan_observations(report: DiagnosticReport, *, current_only: bool) -> list[Obj]:
-    from peerhub.extensions.diag_quota import last_quota_reading, probe_quota_scope, quota_observation_order, quota_scope_reason
+def _plan_reading_key(item: Obj) -> tuple[str, object]:
+    return str(item.get("subject_ref") or ""), item.get("resource_pool_ref")
 
-    readings = plan_observations(report, current_only=current_only)
-    current = plan_observations(report, current_only=True)
-    scopes: dict[str, str | None] = {}
 
-    def scope_reason(item: Obj) -> str | None:
-        subject = str(item.get("subject_ref") or "")
-        scope = as_object(item.get("payload")).get("account_scope")
-        if not isinstance(scope, str) or not scope:
-            return None  # Legacy evidence has no account fingerprint.
-        if subject not in scopes:
-            scopes[subject] = probe_quota_scope(subject)
-        return quota_scope_reason(scope, scopes[subject])
+def _local_plan_readings(readings: list[Obj], scopes: Mapping[str, str | None]) -> tuple[list[Obj], list[Obj]]:
+    from peerhub.extensions.diag_quota import foreign_scope
 
-    def key(item: Obj) -> tuple[object, object]:
-        return item.get("subject_ref"), item.get("resource_pool_ref")
-
-    def latest(items: list[Obj]) -> dict[tuple[object, object], Obj]:
-        return {key(item): item for item in sorted(items, key=quota_observation_order)}
-
-    # Only the newest attempt of the verified scope can supersede its own reading.
-    scoped = latest([item for item in current if as_object(item.get("payload")).get("account_scope") and not scope_reason(item)])
-    conclusive = latest([item for item in readings if as_object(item.get("payload")).get("account_scope")
-                         and not scope_reason(item) and item.get("state") in {"MEASURED", "STALE"}
-                         and item.get("stored_state", item.get("state")) in {"MEASURED", "STALE"}])
     rejected: dict[object, Obj] = {}
     local: list[Obj] = []
     for item in readings:
-        subject, ref = key(item)
-        if reason := scope_reason(item):
-            if ref:
-                rejected[ref] = {"kind": "quota", "subject_ref": subject, "resource_pool_ref": ref,
-                                 "state": "UNKNOWN", "payload": {}, "quota_reason": reason}
-            continue
-        attempt = scoped.get(key(item)) or item
-        peer_attempt = scoped.get((subject, None))
-        if peer_attempt is not None and quota_observation_order(peer_attempt) > quota_observation_order(attempt):
-            attempt = peer_attempt
-        state = attempt.get("stored_state", attempt.get("state"))
-        if (ref and as_object(attempt.get("payload")).get("account_scope") and state in INCONCLUSIVE_QUOTA_STATES
-                and item.get("stored_state", item.get("state")) != "ABSENT" and not item.get("display_retired")
-                and quota_observation_order(attempt) >= quota_observation_order(item)):
-            prior = conclusive.get(key(item))
-            last = (last_quota_reading(prior, as_object(prior.get("payload")), report.read_at)
-                    if prior is not None and quota_observation_order(prior) < quota_observation_order(attempt) else None)
-            local.append({**item, "state": "UNKNOWN", "stored_state": "UNKNOWN", "payload": {},
-                          "age_seconds": attempt.get("age_seconds"), "last_observation": last,
-                          "quota_reason": "probe_failed" if state == "ERROR" else "probe_incomplete"})
-        else:
+        subject, ref = _plan_reading_key(item)
+        if not foreign_scope(as_object(item.get("payload")), scopes[subject]):
             local.append(item)
+        elif ref:
+            rejected[ref] = {"kind": "quota", "subject_ref": subject, "resource_pool_ref": ref,
+                             "state": "UNKNOWN", "payload": {}, "quota_reason": "scope_mismatch"}
     local_refs = {row.get("resource_pool_ref") for row in local}
-    return local + [item for ref, item in rejected.items() if ref not in local_refs]
+    return local, [item for ref, item in rejected.items() if ref not in local_refs]
+
+
+def _after_scoped_probe(item: Obj, attempt: Obj, prior: Obj | None, read_at: float) -> Obj:
+    from peerhub.extensions.diag_quota import last_quota_reading, quota_observation_order
+
+    state = attempt.get("stored_state", attempt.get("state"))
+    order = quota_observation_order(attempt)
+    if (state not in INCONCLUSIVE_QUOTA_STATES or order < quota_observation_order(item)
+            or item.get("stored_state", item.get("state")) == "ABSENT" or item.get("display_retired")):
+        return item
+    last = (last_quota_reading(prior, as_object(prior.get("payload")), read_at)
+            if prior is not None and quota_observation_order(prior) < order else None)
+    return {**item, "state": "UNKNOWN", "stored_state": "UNKNOWN", "payload": {},
+            "age_seconds": attempt.get("age_seconds"), "last_observation": last,
+            "quota_reason": "probe_failed" if state == "ERROR" else "probe_incomplete"}
+
+
+def _scoped_plan_observations(report: DiagnosticReport, *, current_only: bool) -> list[Obj]:
+    from peerhub.extensions.diag_quota import probe_quota_scope, quota_observation_order, quota_scope_reason
+
+    current = plan_observations(report, current_only=True)
+    readings = current if current_only else plan_observations(report)
+    scopes = {subject: probe_quota_scope(subject) for subject in dict.fromkeys(_plan_reading_key(item)[0] for item in readings)}
+    local, rejected = _local_plan_readings(readings, scopes)
+
+    def verified(item: Obj) -> bool:
+        return quota_scope_reason(as_object(item.get("payload")).get("account_scope"),
+                                  scopes.get(_plan_reading_key(item)[0])) is None
+
+    # A failed capture can supersede a reading for display only when the active scope is proved.
+    attempts = {_plan_reading_key(item): item for item in sorted(current, key=quota_observation_order) if verified(item)}
+    conclusive = {_plan_reading_key(item): item for item in sorted(local, key=quota_observation_order)
+                  if verified(item) and item.get("state") in {"MEASURED", "STALE"}
+                  and item.get("stored_state", item.get("state")) in {"MEASURED", "STALE"}}
+    result: list[Obj] = []
+    for item in local:
+        key = subject, ref = _plan_reading_key(item)
+        attempt = max((row for row in (attempts.get(key), attempts.get((subject, None))) if row is not None),
+                      key=quota_observation_order, default=None)
+        result.append(_after_scoped_probe(item, attempt, conclusive.get(key), report.read_at)
+                      if ref and attempt is not None else item)
+    return result + rejected
 
 
 def _plan_gate_windows(own: list[_PlanWindow], consumers: Mapping[str, list[str]],

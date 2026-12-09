@@ -34,9 +34,7 @@ def _reset_text(read_at: float, seconds: float | None) -> str:
     if seconds is None:
         return "?"
     at = datetime.fromtimestamp(read_at + seconds, timezone.utc)
-    if seconds <= 0:
-        return f"passed {at:%m-%d %H:%MZ}"
-    return f"in {format_duration(seconds)} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
+    return f"in {format_duration(max(0.0, seconds))} ({at.strftime('%H:%MZ' if seconds < 86400 else '%m-%d %H:%MZ')})"
 
 
 NO_PICK_REASON = "no profile has eligible measured pools"
@@ -124,10 +122,11 @@ def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int
 def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     plan = cast(dict[str, Any], row["_plan"])
     reset = finite_number(plan.get("resets_in_seconds"))
+    countdown = None if reset is None or plan.get("quota_reason") == "reset_elapsed" else int(reset)
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": plan.get("pace_pt"),
             "resets_at": None if reset is None else _utc(read_at + reset),
-            "resets_in_s": None if reset is None else int(reset), "action": PLAN_DO.get(str(plan["action"]), "wait"),
+            "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"),
             **({"quota_reason": plan["quota_reason"], "last_observation": plan["last_observation"]}
                if plan.get("quota_reason") else {})}
 
@@ -318,7 +317,7 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
     if names:
         shown = " ".join(map(clean_text, names[:USABLE_SHOWN]))
         return f"{count}: {shown}" + (f" +{len(names) - USABLE_SHOWN}" if len(names) > USABLE_SHOWN else "")
-    timed = [pool for pool in pools if pool["resets_in_s"] is not None and pool["resets_in_s"] > 0]
+    timed = [pool for pool in pools if pool["resets_in_s"] is not None]
     if not timed:
         return f"{count}; next: unknown"
     soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
