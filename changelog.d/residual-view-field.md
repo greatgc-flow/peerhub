@@ -1,0 +1,1 @@
+- Add offline residual view checks that bind field annotations to exact Git trees and symbol digests, verify paired workflows, and require merged-tree visual verdicts for changed CLI cases.
