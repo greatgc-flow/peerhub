@@ -163,8 +163,9 @@ def _leads(frame: Mapping[str, Any] | None) -> list[int] | None:
 
 def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None,
                   admission: Mapping[str, StartDecision], deferred_kinds: frozenset[str], version: str,
-                  include_top: bool = False) -> dict[str, Any]:
-    """The design 08 decision fields. Sources that do not exist yet (caps, the latest release) stay None."""
+                  include_top: bool = False, caps: tuple[int, Mapping[str, int]] | None = None) -> dict[str, Any]:
+    """The design 08 decision fields. `caps` is the workspace pact's (total, per-peer kind) start caps; without a
+    pact the caps stay None. No offline source gives the latest release, so the upgrade state stays unknown."""
     read_at = float(cast(float, data["read_at"]))
     load = cast(dict[str, Any], data.get("load") or {})
     peers = cast(dict[str, dict[str, Any]], load.get("peers") or {})
@@ -177,12 +178,17 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         {"code": alert.get("code"), "subject": alert.get("subject"), "kind": alert.get("kind"),
          "severity": alert.get("severity"), "action": _alert_action(alert)}
         for alert in cast(list[dict[str, Any]], raw_alerts)]
+    total: int | None = None if caps is None else caps[0]
+    peer_caps: Mapping[str, int] = {} if caps is None else caps[1]
+    rows: list[dict[str, Any]] = [{"peer": peer, "used": peers[peer].get("active"), "cap": peer_caps.get(peer)}
+            for peer in sorted(peers, key=lambda peer: (_peer_rank(peer), peer))]
+    if alerts is not None:
+        alerts[:0] = _cap_alerts(rows)
     return {
         "read_at": read_at,
         "host": _host(frame, version),
-        "running": {"used": load.get("active"), "cap": None},
-        "peers": [{"peer": peer, "used": peers[peer].get("active"), "cap": None}
-                  for peer in sorted(peers, key=lambda peer: (_peer_rank(peer), peer))],
+        "running": {"used": load.get("active"), "cap": total},
+        "peers": rows,
         "leads": _leads(frame),
         "start_admission": {peer: {"allowed": decision.allowed, "reason": decision.reason}
                             for peer, decision in admission.items()} or None,
@@ -236,6 +242,10 @@ def _count(value: object) -> str:
     return "?" if value is None else str(value)
 
 
+def _used(row: Mapping[str, Any]) -> str:
+    return _count(row["used"]) + ("" if row["cap"] is None else f"/{row['cap']}")
+
+
 def _gib(value: object) -> str:
     number = finite_number(value)
     return "?" if number is None else f"{number:.1f}"
@@ -269,6 +279,15 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
     return lines
 
 
+def _cap_alerts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Design 08 E: one alert per peer at its pact cap, naming the first peer in dispatch order still under its cap."""
+    full = [row for row in rows if row["cap"] is not None and (finite_number(row["used"]) or 0) >= row["cap"]]
+    spare = [row["peer"] for row in rows if row not in full]
+    action = "queue" + (f" or use {clean_text(spare[0])}" if spare else "")
+    return [{"code": f"{row['peer']}_at_cap", "subject": row["peer"], "kind": f"at cap {_count(row['used'])}/{row['cap']}",
+             "severity": "high", "action": action} for row in full]
+
+
 def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> str:
     names = cast(list[str], decision["usable"])
     count = f"USABLE {len(names)}/{len(decision['profiles'])} profiles"
@@ -286,8 +305,10 @@ def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> st
 def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str]) -> str:
     """HOST, RUN, START, ALERT, POOL, PICK; USABLE is always the last line."""
     read_at = float(decision["read_at"])
-    peers = " ".join(f" {clean_text(row['peer'])} {_count(row['used'])}" for row in decision["peers"])
-    lines = [_host_line(decision["host"]), f"RUN   {_count(decision['running']['used'])} (cap n/a) {peers}", *admission_lines]
+    peers = " ".join(f" {clean_text(row['peer'])} {_used(row)}" for row in decision["peers"])
+    running = decision["running"]
+    total = _count(running["used"]) + (" (cap n/a)" if running["cap"] is None else f"/{running['cap']}")
+    lines = [_host_line(decision["host"]), f"RUN   {total} {peers}", *admission_lines]
     alerts = cast(list[dict[str, Any]] | None, decision["alerts"])
     if alerts is None:
         lines.append("ALERT alerts unread -> peerhub monitor")

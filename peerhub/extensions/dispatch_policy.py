@@ -90,6 +90,11 @@ class WorkspacePact:
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             return dict.fromkeys(candidates, StartDecision(False, "workspace pact state unavailable"))
 
+    def caps(self) -> tuple[int, dict[str, int]] | None:
+        """The total and per-peer start caps when a valid pact covers this workspace, else None (#796)."""
+        limits, _ = self._policy()
+        return None if limits is None else (limits.total, dict(limits.caps))
+
     def reserve(self, peer: str, invocation: str) -> tuple[StartDecision, SlotReservation | None]:
         """Commit a unique slot before starting. SQLite serializes contenders on the host."""
         try:

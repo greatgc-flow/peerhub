@@ -1,0 +1,2 @@
+- `diag --plan` reads the workspace pact's start caps: `RUN` shows used/cap for the host and each capped peer (JSON `running.cap`, `peers[].cap`, summary `run`), and a peer at its cap gets an `ALERT` such as `cc: at cap 3/3 -> queue or use cx` (code `cc_at_cap`). Without a pact the caps stay `n/a` (#796).
+- `top_tier` is now an optional profile field read from the effective layers, so a global or workspace overlay can mark or unmark the top tier that `diag --plan --pick` skips without `--tier top`; a non-boolean value is a configuration error (#796).
