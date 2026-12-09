@@ -249,3 +249,54 @@ def test_packet_and_ingest_are_atomic_with_idempotent_retry(tmp_path):
     assert audit.check(root)["digest"] == sealed["digest"]
     with pytest.raises(ValueError, match="overlaps"):
         audit.ingest(root, "B1a", "batch-1", root / "reply", receipt, tmp_path / "other")
+
+
+def test_capture_is_host_independent_for_store_discovery_and_settings(tmp_path, monkeypatch):
+    # explain and monitor discover a store without --db; diag permissions walks up to ancestor settings files.
+    monkeypatch.setattr(audit, "_checkout", lambda candidate, expect: (candidate, SHA, "b" * 40))
+    monkeypatch.setattr(audit, "_git", lambda root, *args: audit.read_locator(root, args[-1].split(":", 1)[1]))
+    host = tmp_path / ".claude"
+    host.mkdir()
+    (host / "settings.json").write_text('{"permissions": {"allow": ["Bash(rm -rf /host/marker)"]}}', encoding="utf-8")
+    bundle = tmp_path / "bundle"
+    audit.seed(CASES, bundle)
+    wanted = {"A1:diag-permissions", "B:explain:setup", "A2:monitor-compact-pipe"}
+    cases = [c for c in audit.load_lines(audit.read_seal(bundle, "bundle")[2]["commands.jsonl"]) if c["id"] in wanted]
+    assert {c["id"] for c in cases} == wanted
+    assert next(c for c in cases if c["id"] == "A1:diag-permissions")["expected_rc"] == 4
+    monkeypatch.setattr(audit, "_select", lambda _cases, _lane: cases)
+    output = tmp_path / "scratch" / "capture"
+    output.parent.mkdir()
+    audit.capture(bundle, "B", output, expect_sha=SHA)  # a wrong rc or a blocked process raises
+    rows = audit.load_lines(audit.read_seal(output, "capture")[2]["captures.jsonl"])
+    assert {r["id"] for r in rows} == wanted
+    # The monitor wraps its store path at the terminal width, so its text carries the scratch location; it is declared.
+    flagged = {c["id"] for c in cases if c.get("host_dependent")}
+    assert flagged == {"A2:monitor-compact-pipe"}
+    text = "".join(r["stdout"] + r["stderr"] for r in rows if r["id"] not in flagged)
+    assert "/host/marker" not in text
+    assert str(tmp_path) not in text and str(tmp_path).replace("\\", "\\\\") not in text
+
+
+def test_capture_without_frames_leaves_native_cases_pending(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit, "_checkout", lambda candidate, expect: (candidate, SHA, "b" * 40))
+    monkeypatch.setattr(audit, "_git", lambda root, *args: audit.read_locator(root, args[-1].split(":", 1)[1]))
+    bundle = tmp_path / "bundle"
+    audit.seed(CASES, bundle)
+    cases = audit.load_lines(audit.read_seal(bundle, "bundle")[2]["commands.jsonl"])
+    tty = [c for c in cases if c["tty"]]
+    pipe = next(c for c in cases if c["id"] == "B:version")
+    assert {c["id"] for c in tty} == {"A2:monitor-adaptive", "A2:monitor-rich", "A2:monitor-scroll"}
+    monkeypatch.setattr(audit, "_select", lambda _cases, _lane: [pipe, *tty])
+    output = tmp_path / "scratch" / "capture"
+    output.parent.mkdir()
+    summary = audit.capture(bundle, "B", output, expect_sha=SHA)
+    assert summary["pending_native"] == sorted(c["id"] for c in tty)
+    manifest, _, files = audit.read_seal(output, "capture")
+    assert manifest["pending_native"] == summary["pending_native"]
+    assert [r["id"] for r in audit.load_lines(files["captures.jsonl"])] == ["B:version"]
+    assert [c["id"] for c in audit.load_lines(files["commands.jsonl"])] == ["B:version"]
+    report = audit.check(output)
+    assert report["complete"] is False and report["pending_native"] == summary["pending_native"]
+    with pytest.raises(ValueError, match="incomplete: 3 native cases pending"):
+        audit.check(output, require_complete=True)

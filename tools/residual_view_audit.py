@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -316,7 +316,7 @@ def commands(matrix: dict[str, Any], inventory: dict[str, list[str]]) -> list[di
     return result
 
 
-def check(root: Path) -> dict[str, Any]:
+def check(root: Path, require_complete: bool = False) -> dict[str, Any]:
     manifest, sha, files = read_seal(root)
     if manifest["kind"] == "bundle":
         expected = commands(load_json(files["cases.json"]), load_json(files["inventory.json"]))
@@ -329,7 +329,14 @@ def check(root: Path) -> dict[str, Any]:
         _reader_assignment(header, files)
     elif manifest["kind"] not in {"capture", "ingest"}:
         raise ValueError("unknown audit artifact kind")
-    return {"kind": manifest["kind"], "digest": sha, "count": len(files)}
+    summary = {"kind": manifest["kind"], "digest": sha, "count": len(files)}
+    pending = manifest.get("pending_native") or []
+    if pending:
+        # A lane with unobserved native frames is never complete; frames must be ingested later.
+        if require_complete:
+            raise ValueError(f"capture is incomplete: {len(pending)} native cases pending: {', '.join(pending)}")
+        summary.update(complete=False, pending_native=pending)
+    return summary
 
 
 def _worker_env(home: Path) -> dict[str, str]:
@@ -419,6 +426,20 @@ def _invoke(main: Any, argv: list[str]) -> tuple[int, str, str]:
 
 
 @contextmanager
+def _sandbox_settings(diag_permissions: Any, scratch: Path) -> Iterator[None]:
+    """Hide host settings files that `diag permissions` finds by walking up from the sandbox to its ancestors."""
+    read = diag_permissions._read_json_object
+
+    def sandboxed(path: Path) -> dict[str, Any]:
+        if not path.resolve().is_relative_to(scratch):
+            raise FileNotFoundError(path)
+        return cast(dict[str, Any], read(path))
+
+    with patch.object(diag_permissions, "_read_json_object", sandboxed):
+        yield
+
+
+@contextmanager
 def _cwd(path: Path) -> Iterator[None]:
     before = Path.cwd()
     os.chdir(path)
@@ -435,6 +456,9 @@ def _run_case(case: dict[str, Any], main: Any, fixture: Path, workspace: Path, r
     (config / "models.toml").touch()
     db = workspace / DB
     shutil.copyfile(fixture, db)
+    # Store discovery must find the sandbox store in the working directory; otherwise the CLI walks to the host's
+    # Git worktrees (a blocked subprocess) or to whatever store lives above the scratch directory.
+    shutil.copyfile(fixture, workspace / ".peerhub" / "core.db")
     review = workspace / "review.txt"
     args_file = fixture.with_name("arguments.json")
     arguments = load_json(args_file.read_bytes()) if args_file.is_file() else {}
@@ -455,8 +479,9 @@ def _run_case(case: dict[str, Any], main: Any, fixture: Path, workspace: Path, r
         start = time.perf_counter_ns()
         rc, stdout, stderr = _invoke(main, argv)
         elapsed = time.perf_counter_ns() - start
-    rules = [(cli_snapshot.path_pattern(workspace, serialized=True), "<fixture>"),
-             (cli_snapshot.path_pattern(root, serialized=True), "<checkout>")]
+    rules = [(cli_snapshot.path_pattern(workspace, workspace.resolve(), serialized=True), "<fixture>"),
+             (cli_snapshot.path_pattern(root, serialized=True), "<checkout>"),
+             (cli_snapshot.path_pattern(workspace.parent, workspace.parent.resolve(), serialized=True), "<sandbox>")]
     return {"id": case["id"], "rc": rc, "elapsed_ns": elapsed, "reads": 1,
             "consumed_bytes": len(stdout.encode()) + len(stderr.encode()),
             "stdout": cli_snapshot.normalize_paths(stdout, rules), "stderr": cli_snapshot.normalize_paths(stderr, rules),
@@ -474,7 +499,7 @@ def worker_main() -> None:
     else:
         import psutil
         from peerhub.cli.app import main
-        from peerhub.extensions import monitor_system
+        from peerhub.extensions import diag_permissions, monitor_system
 
         with (patch.object(psutil, "virtual_memory", return_value=SimpleNamespace(available=16 * 2**30, total=32 * 2**30)),
               patch.object(psutil, "cpu_percent", return_value=12.0), patch.object(os, "cpu_count", return_value=8),
@@ -482,8 +507,9 @@ def worker_main() -> None:
               patch.object(monitor_system, "resolve_nvidia_smi", return_value=None),
               patch.object(shutil, "disk_usage", return_value=SimpleNamespace(total=512 * 2**30, used=20 * 2**30,
                                                                              free=492 * 2**30))):
-            result = [_run_case(case, main, scratch / DB, scratch / f"case-{i}", Path(sys.path[0]))
-                      for i, case in enumerate(job["cases"])]
+            with _sandbox_settings(diag_permissions, scratch):
+                result = [_run_case(case, main, scratch / DB, scratch / f"case-{i}", Path(sys.path[0]))
+                          for i, case in enumerate(job["cases"])]
     sys.stdout.buffer.write(json_bytes(result))
 
 
@@ -595,7 +621,10 @@ def capture(bundle: Path, lane: str, out: Path, candidate: Path = ROOT, expect_s
         if not selected:
             raise ValueError("empty capture lane")
         native = load_json(_checked_path(frames, directory=False).read_bytes()) if frames is not None else None
-        windows = _frames(native, binding, selected)
+        # Without frames, native TTY cases stay pending; they are never synthesized.
+        windows = _frames(native, binding, selected) if native is not None else {}
+        pending = sorted(case["id"] for case in selected if case["tty"] and native is None)
+        selected = [case for case in selected if case["id"] not in pending]
         pipe = [case for case in selected if not case["tty"]]
         # Warm all cases once, then measure in forward and reverse order on fresh DBs.
         schedule = pipe * 2 + list(reversed(pipe)) if lane == "workflow" else pipe
@@ -649,8 +678,9 @@ def capture(bundle: Path, lane: str, out: Path, candidate: Path = ROOT, expect_s
         files["measurements.jsonl"] = json_lines(measurements)
     tasks = [case for case in selected if case["lane"] == "workflow"]
     seal = _publish(out, "capture", {**binding, "lane": lane, "role": role, "real_peer_starts": 0,
+                                    **({"pending_native": pending} if pending else {}),
                                     "tasks_sha256": digest(json_lines(tasks)) if tasks else None}, files)
-    return {"digest": seal, "count": len(clips), "fields": len(fields)}
+    return {"digest": seal, "count": len(clips), "fields": len(fields), **({"pending_native": pending} if pending else {})}
 
 
 def _identifier(value: Any) -> bool:
@@ -842,6 +872,7 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--cases", type=Path, required=True)
     start.add_argument("--fixture", type=Path, help="approved synthetic fixture directory with standalone fixture.sqlite")
     verify = sub.add_parser("check", help="verify a sealed root")
+    verify.add_argument("--require-complete", action="store_true", help="fail while native frames are pending")
     take = sub.add_parser("capture", help="record offline CLI output and approved Windows viewport frames")
     take.add_argument("--expect-sha")
     take.add_argument("--role", choices=("release", "candidate"), default="candidate")
@@ -871,7 +902,7 @@ def main(argv: list[str] | None = None) -> int:
             case "seed":
                 summary = seed(args.cases, args.out, args.candidate, args.fixture)
             case "check":
-                summary = check(args.bundle)
+                summary = check(args.bundle, args.require_complete)
             case "capture":
                 summary = capture(args.bundle, args.lane, args.out, args.candidate, args.expect_sha, args.role, args.frames)
             case "packet":

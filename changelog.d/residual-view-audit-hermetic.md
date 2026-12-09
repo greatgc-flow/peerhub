@@ -1,0 +1,2 @@
+- Make residual view audit captures host-independent: sandbox store discovery and settings lookups, normalize sandbox paths, and expect rc 4 from `diag permissions` in the empty sandbox.
+- Capture A2 and B without frames: native TTY cases are recorded as `pending_native` and `check` reports the lane incomplete (`--require-complete` fails).
