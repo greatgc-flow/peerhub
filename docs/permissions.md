@@ -65,7 +65,12 @@ leading `--no-ext-diff --no-textconv` guard: their patches and log pickaxe searc
 `-wp`, `--diff-merges`, `-L`, `-G`, `-S`) otherwise run a configured `diff.external`, diff driver or textconv
 program, and a deny list of patch options cannot cover every spelling
 ([#832](https://github.com/greatgc-flow/peerhub/issues/832)). A deny glob cannot require the guard, so if Claude
-Code approves a plain read-only `git diff`, `git log` or `git show` on its own, such a program still runs. Other `gh` forms fall outside the
+Code approves a plain read-only `git diff`, `git log` or `git show` on its own, such a program still runs: no
+environment setting can stop it, because an empty `GIT_EXTERNAL_DIFF` or `diff.external` makes `git diff` exit 128
+and any other value replaces every plain diff ([#838](https://github.com/greatgc-flow/peerhub/issues/838)).
+Bash expands an unquoted glob through a link, and Git pathspec globs match `/`, so `git status -- jlink/*` lists
+names behind a symlink or junction; a Claude rule reads `*` as a wildcard, so the grant cannot deny a literal one.
+Other `gh` forms fall outside the
 allow rules and require approval in headless mode. Explicit denials also cover
 common write commands, `gh api`, alias and extension management, and browser flags.
 Keep inherited permissions narrow because they can independently allow commands.
@@ -129,7 +134,17 @@ redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob
 Use `rg --files` with an optional `-g PATTERN` or `--glob PATTERN` to list files, and `rg -g "DIR/**" TERM` to search a subtree.
 Glob values allow ASCII letters, digits and `* ? [ ] { } . / - _`, a leading `!` for negation, and `,` inside quotes; bare glob values exclude `* ? [ { } !`.
 Git pathspecs are bare relative paths with no drive, leading `/`, `~` or `..` segment. Keep `*` and `?` out of Git arguments.
-The ag and cc child environments set `GIT_OPTIONAL_LOCKS=0` and `GIT_PAGER=cat`, and `core.fsmonitor=false`, `diff.autoRefreshIndex=false`, `log.showSignature=false` and `status.showUntrackedFiles=normal` through `GIT_CONFIG_COUNT` after any parent `GIT_CONFIG_*` pairs, and clear `GIT_CONFIG_PARAMETERS`, so granted Git display commands neither write `.git/index`, start a configured fsmonitor, gpg or pager, nor list untracked names behind a junction ([#788](https://github.com/greatgc-flow/peerhub/issues/788), [#832](https://github.com/greatgc-flow/peerhub/issues/832)). Clean filters (`filter.<driver>.clean` or `.process`) still run when status or diff hashes a changed worktree file, and Git reads a tracked path through a junction that replaced its directory (`git diff`, `git grep`, `git ls-files -k`); a pathspec can still probe whether a named file exists behind a link.
+The ag and cc child environments set `GIT_OPTIONAL_LOCKS=0` and `GIT_PAGER=cat`, and `core.fsmonitor=false`, `diff.autoRefreshIndex=false`, `log.showSignature=false` and `status.showUntrackedFiles=normal` through `GIT_CONFIG_COUNT` after any parent `GIT_CONFIG_*` pairs, and clear `GIT_CONFIG_PARAMETERS`, so granted Git display commands neither write `.git/index`, start a configured fsmonitor, gpg or pager, nor list untracked names behind an untracked junction ([#788](https://github.com/greatgc-flow/peerhub/issues/788), [#832](https://github.com/greatgc-flow/peerhub/issues/832)).
+Accepted residuals, confirmed with Git for Windows 2.56 ([#838](https://github.com/greatgc-flow/peerhub/issues/838)):
+a clean filter (`filter.<driver>.clean` or `.process`) that attributes select still runs when status or diff
+hashes a changed worktree file, and no flag disables it. A junction that replaces a tracked directory reads as that
+directory: `git diff` prints the content behind it, cc's `git grep` searches it, and `git status` lists untracked
+names inside it even in `normal` mode; `core.symlinks` and `core.fscache` do not change this. A pathspec naming a
+file behind a link (`git status -- jlink/name`) shows whether that file exists. Pinning `attr.tree` or
+`GIT_ATTR_SOURCE` to the empty tree would stop textconv, diff drivers and clean filters chosen by tracked
+`.gitattributes` (not `.git/info/attributes` or `diff.external`), and `GIT_LITERAL_PATHSPECS` would stop pathspec
+globs, but each applies to every Git call of the child, tests included, and drops eol and LFS attributes or
+legitimate globs, so the child environment sets neither.
 The rules are matched as text. A token-level test oracle splits every granted command the way POSIX sh, PowerShell and cmd would and denies anything it cannot classify; it checks the rules in CI and does not run when agy does (#789). The grant assumes the caller trusts the workspace's code, filesystem links
 and CLI configuration. ag and cc provider permission rules are not an OS sandbox; the [planned enforcement contract](design/roadmap-2026-12/06-phase-e.md#e18--grant-enforcement-and-declarative-catalog-755-784-787789) keeps grammar, path containment and execution effects separate. Until that work is implemented and qualified, do not treat a relative-path grant as a hard confinement guarantee. Agy merges the payload with user settings and user deny rules take precedence, as
 verified in writable mode on agy 1.5.25 on 2026-12-07. Read-only asks stay in plan mode, and whether agy honors

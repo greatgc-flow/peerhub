@@ -59,7 +59,8 @@ def test_brief_command_spelling(monkeypatch):
     assert len(prompts) == 2
     for prompt in prompts:
         assert ("\nTOOLS: Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
-                "pytest (relative paths only), Pyright.\n") in prompt
+                "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
+                "git log --no-ext-diff --no-textconv ARGS, guard first.\n") in prompt
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError, PermissionError, None], ids=["missing", "inaccessible", "present"])

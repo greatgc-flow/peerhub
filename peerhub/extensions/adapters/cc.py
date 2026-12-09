@@ -130,7 +130,8 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 class CcSpec(ProviderSpec):
     supports_web = True
     brief_tools = ("Grep and Glob tools for search (Bash rg, grep and findstr are denied), Git display, read-only gh, "
-                   "pytest (relative paths only), Pyright.")
+                   "pytest (relative paths only), Pyright. Write git diff, git log and git show as "
+                   f"git log {_GIT_PATCH_GUARD} ARGS, guard first.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
     can_resume = True
     needs_rules_preflight = True

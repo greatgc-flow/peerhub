@@ -200,6 +200,21 @@ def test_granted_git_display_runs_no_configured_diff_program(fsmonitor_repo, tmp
         assert ran(command, cc_env) == [], command
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("spec", [AgSpec(), CcSpec()], ids=["ag", "cc"])
+def test_git_child_env_keeps_tracked_attributes_and_pathspec_globs(fsmonitor_repo, spec):
+    """#838: an empty-tree attr.tree pin would stop tracked-attribute textconv and clean filters, but it also drops
+    eol and LFS attributes for every Git call of the child, tests included; GIT_LITERAL_PATHSPECS breaks globs."""
+    repo, _, base = fsmonitor_repo
+    base = {key: value for key, value in base.items() if key != "GIT_CONFIG_PARAMETERS"}
+    (repo / ".gitattributes").write_text("*.txt text eol=lf\n", encoding="utf-8")
+    empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    assert "eol=lf" not in _git(repo, "-c", f"attr.tree={empty_tree}", "ls-files", "--eol", "f.txt", env=base).stdout
+    env = launch_environment(spec, base, model_turn=True)
+    assert "attr/text eol=lf" in _git(repo, "ls-files", "--eol", "f.txt", env=env).stdout
+    assert _git(repo, "ls-files", "--", "*.txt", env=env).stdout.split() == ["d/x.txt", "f.txt"]
+
+
 def _link(link: Path, target: Path) -> None:
     if sys.platform == "win32":  # a junction needs no symlink privilege
         assert subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True,

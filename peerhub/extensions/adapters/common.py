@@ -32,6 +32,9 @@ VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._+-]+)?\b")
 # junctions as directories, so all-untracked status mode would list names outside the workspace. GIT_PAGER=cat beats
 # core.pager and pager.<cmd> should a runner give Git a terminal. An empty diff.external is no remedy (Git spawns ""
 # and diff fails), so grants require --no-ext-diff --no-textconv where they can.
+# #838: no pin here covers diff drivers, textconv or clean filters without their names. attr.tree or GIT_ATTR_SOURCE
+# at the empty tree, or GIT_LITERAL_PATHSPECS, would reach every Git call of the child, tests included, and drop
+# tracked eol and LFS attributes and pathspec globs, so those residuals are documented in docs/permissions.md.
 # Environment config outranks repository config. The pairs follow any parent GIT_CONFIG_* entries, so later ones win;
 # a stray GIT_CONFIG_PARAMETERS, which Git reads after them, is cleared.
 _GIT_PINNED_CONFIG = (("core.fsmonitor", "false"), ("diff.autoRefreshIndex", "false"), ("log.showSignature", "false"),
