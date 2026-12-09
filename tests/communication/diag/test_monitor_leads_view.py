@@ -538,6 +538,23 @@ def test_frame_lists_only_active_and_idle_sessions():
     assert not any("old-" in row.text for row in rows)
 
 
+def test_bounded_expand_folds_retained_sessions_before_cutting_recent():
+    """#779: a bounded --expand frame cannot scroll, so 108 retained sessions fold to one line and RECENT stays."""
+    from tests.communication.diag.test_monitor_budget import actor, doc_payload, document, with_id
+    actors = [actor("live-a", "active"), *(actor(f"old-{i:03d}", "lost" if i < 3 else "retained") for i in range(108)),
+              *(actor(f"caller-{i}", "unknown", role="lead") for i in range(8))]
+    payload = doc_payload(pools=(3, 3), ended=150, actors=actors)
+    rows = document(payload, layout="expand", height=50, bounded=True)
+    assert len(rows) <= 50 and len(with_id(rows, "pool:")) == 6
+    assert [row.text for row in rows if row.id.startswith("fold:")] == ["+108 retained (3 LOST)", "+8 unregistered leads"]
+    assert not any("old-" in row.text or "caller-" in row.text for row in rows)
+    assert any(row.group == "recent" and row.kind == "row" for row in rows)
+    opened = document(payload, layout="expand", height=50, bounded=True, folds={"retained": True})
+    assert any("old-000" in row.text for row in opened)
+    unbounded = document(payload, layout="expand")
+    assert sum("old-" in row.text for row in unbounded) == 108
+
+
 def test_unregistered_leads_collapse_to_one_line():
     from tests.communication.diag.test_monitor_budget import actor, doc_payload, document, with_id
     actors = [actor("live-a", "active"), *(actor(f"caller-{i}", "unknown", role="lead") for i in range(8))]
