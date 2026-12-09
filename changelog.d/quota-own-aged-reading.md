@@ -1,0 +1,2 @@
+- `diag --plan` no longer shows `?` for every cc and cx pool when other config roots (other `CODEX_HOME` or `CLAUDE_CONFIG_DIR` values) refresh the same pools more often than this one (#852). The reader's own last reading stays visible as `aged` with its age, however old, and another scope's newer report no longer retires this scope's windows as plan-omitted.
+- `observation refresh --peers` now names the rejected value and the accepted space-separated form (`--peers cx cc ag`, or `codex claude agy`) instead of listing `cx/codex` labels that read like argument values.

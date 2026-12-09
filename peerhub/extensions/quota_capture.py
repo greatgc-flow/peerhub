@@ -316,8 +316,11 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
     for peer in peers:
         kind = ALIASES.get(peer)
         if kind is None or kind not in QUOTA_CAPABLE_PEERS:
-            labels = ", ".join(f"{peer}/{CLI_PEER_ALIASES[peer]}" for peer in QUOTA_CAPABLE_PEERS)
-            raise ValueError(f"quota providers: {labels}")
+            # #852: name the rejected value and the accepted form; "cx/codex" read as an argument value.
+            kinds_text = " ".join(QUOTA_CAPABLE_PEERS)
+            aliases = " ".join(CLI_PEER_ALIASES[peer] for peer in QUOTA_CAPABLE_PEERS)
+            raise ValueError(f"not a quota provider: {peer!r}; give space-separated peers from {kinds_text} "
+                             f"(or {aliases}), e.g. --peers {kinds_text}")
         kinds.append(kind)
     timeout_factor = probe_timeout_factor(resource_reader)
     deadline_sec *= timeout_factor
