@@ -285,6 +285,10 @@ def _check_argument(word: str, windows: bool) -> bool:
     value = word.partition("=")[2] if "=" in word.split("::")[0] else word
     if any(part.startswith("@") or re.match(r"[/\\]{2}", part) for part in {word, value}):
         return False
+    # Win32 does not end a name at `:.` (`nul:.txt` is a device), so a path part holds no `:` but a leading `no:`.
+    # The regex also denies `=` and a leading `-` in option values (`-o addopts=-x`), which this oracle allows.
+    if ":" in value.split("::")[0].removeprefix("no:"):
+        return False
     return not (windows and _names_device(word.split("::")[0], "/\\:="))
 
 
@@ -359,7 +363,8 @@ DENIED_WRITABLE = (
     "python -m pyright -pCON", r"python -m pytest \\.\COM10", r'python -m pytest "\\.\pipe\x"',
     "python -m pytest //./COM10", "python -m pytest --rootdir=//./COM10", r"python -m pytest --rootdir=\\.\COM10",
     r'python -m pytest "--basetemp=\\.\pipe\x"', 'python -m pytest "--rootdir=@x"', "python -m pytest --rootdir=x/nul",
-    "python -m pytest -o cache_dir=//./x",
+    "python -m pytest -o cache_dir=//./x", "python -m pytest -c CON:.ini", "python -m pytest con:.py",
+    "python -m pytest --rootdir=CON:.x", "python -m pyright -p CON:.json", "python -m pytest C:/x/y.py",
 )
 GRANTED_WRITABLE = (
     "python -m pytest console.py", "python -m pytest CONTRIBUTING.md", "python -m pytest nullable/",
@@ -399,7 +404,7 @@ _FRAGMENTS = (
     "--max-depth=", "--hidden", "--pre=x", "-L", "--", "-", "--%", "x", "name", "a.b", "src", "src/", "jlink", "HEAD",
     "HEAD~1:", "main..HEAD", ".", "..", "/", "\\", "C:", "~", "'", '"', "*", "?", "[", "]", "{", "}", ",", "!", "$",
     "`", "%", "^", "&", "|", ";", "<", ">", "(", ")", "#", "@", ":", "=", " ", "\t", "\u00a0", "\u2013", "\u201c",
-    "\u2018", "\u00e9", "\U0001f600", "\\\"", "''", '""', "Con", "nul.txt", "com1", "-c", "::",  # #815
+    "\u2018", "\u00e9", "\U0001f600", "\\\"", "''", '""', "Con", "nul.txt", "com1", "-c", "::", ":.",  # #815
 )
 # Few characters joined into longer words reach quote adjacency, escaped quotes and dash words more often.
 _FOCUSED = ("-e", "-g", "--include", '"', '""', "-", ".", ":", "a", " ", "\\", "'", "#", "--", "-n", "x y", "/", "*")

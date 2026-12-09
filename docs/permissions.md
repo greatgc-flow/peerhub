@@ -128,7 +128,8 @@ Both ag modes pass one `--settings` payload with anchored `command(regex:...)` a
 `::` node ID, or an option value after `=`) may not end in a Windows device name such as `CON`, `nul.txt` or
 `sub/COM1`, because reading one can hang; to keep the rules short, a few rare 3- and 4-character names such as `col`
 and `pol` are denied too. Git revision expressions such as `main..CON` are not checked. pytest and pyright arguments
-and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, and `-c` and `-p` take their value as a separate
+and their `--name=` option values may not start with `@` (an argument file), `//` or a backslash, their path part holds no `:` other than a leading `no:` (`nul:.txt` is a device), and
+`-c` and `-p` take their value as a separate
 argument ([#815](https://github.com/greatgc-flow/peerhub/issues/815)). Writable asks also allow
 `python -m pytest` and `python -m pyright`. Each argument is a bare word or one double-quoted string, never a mix. Bare words exclude shell chaining, substitution,
 redirection, quotes, line breaks, a leading `#` and, outside Git revisions, glob, brace and tilde characters. Double-quoted strings may contain `|`, `;`, `&`, `<`, `>`, `(`, `)` and `^`

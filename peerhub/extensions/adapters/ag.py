@@ -85,15 +85,17 @@ def _check_operand(start: str, char: str, rest: str, name: str, after_run: str, 
     """#815: a check argument whose path part has a last name, other than `.`, that starts with a safe run, a dot or
     `lead`, optionally after `--` and an option name with `=`, whose value is checked the same way.
 
-    Names end at `/`, `:` and backslash runs; a backslash run ends before a name, so no odd run ends the argument.
-    The path part ends at the first `::` (a pytest node ID); `rest` follows it. The argument or option value starts
+    Names end at `/` and backslash runs; a backslash run ends before a name, so no odd run ends the argument. The path
+    part ends at the first `::` (a pytest node ID); `rest` follows it. It holds no other `:`, because Win32 does not
+    end a name at `:.` (`nul:.txt` is a device) and drives are outside the workspace, except a leading `no:` (pytest
+    `-p no:cacheprovider`). The argument or option value starts
     with `start` or one separator, never `-` (an option cluster such as `-cnul` reads `nul` as its config file), `@`
     (an argument file), a backslash or `//` (the device namespace, `//./COM10`). `char` is a character of the path
     part other than `:` or a backslash, `name` a name character and `after_run` what may follow the leading run.
     """
-    head = rf"([/:]?{start}(:?\\*{char})*(\\*[/:]|\\+)|[/:])"
+    head = rf"(/?{start}(\\*{char})*(\\*/|\\+)|/)"
     last = rf"{_SAFE_RUN}({after_run}{name}*)?|\.*({lead}|\.{_NAME}){name}*"
-    return rf"(--)?({_NAME}[a-zA-Z0-9_-]*=)?(({head})?({last})(\\*[/:.])*(::(\\*{rest})*)?|/?[:.](\\*[/:.])*|/)|--"
+    return rf"(--)?({_NAME}[a-zA-Z0-9_-]*=)?(no:)?(({head})?({last})(\\*[/.])*(::(\\*{rest})*)?|/?[.](\\*[/.])*|/)|--"
 
 
 # #789: check arguments use the same quote rule as search operands, so `"a\" "; x; "` or `\"; x; "` cannot leave a
