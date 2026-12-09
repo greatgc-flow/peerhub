@@ -480,8 +480,14 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         assert focus is not None
         before = focus.trace_view() if key_trace is not None and key_trace.enabled else None
         cause = "resize" if shown.get("rows") is not None and (width, rows) != (shown["width"], shown["rows"]) else "tick"
-        old_scope = (shown.get("payload", {}).get("_retained_session_scope") or {}).get("source")
-        new_scope = (payload.get("_retained_session_scope") or {}).get("source")
+        def scope_source(view: object) -> object:
+            if not isinstance(view, dict):
+                return None
+            scope = cast(dict[str, object], view).get("_retained_session_scope")
+            return cast(dict[str, object], scope).get("source") if isinstance(scope, dict) else None
+
+        old_scope = scope_source(shown.get("payload"))
+        new_scope = scope_source(payload)
         if old_scope != new_scope:
             retained.clear()
             focus.reset_pages()
