@@ -1277,7 +1277,8 @@ def _command_denial_events(command: str) -> list[dict]:
     ("  git diff HEAD  ", True, "user deny rule or unknown"),
     ("  rg -n pattern  ", False, "user deny rule or unknown"),
     ("python -m pytest --version", False, "outside the read-only grant"),
-    ("rg -n 'def truncated_display' 07_TOOLS", False, "user deny rule or unknown"),  # #807
+    ("rg -n 'def_truncated_display'", False, "user deny rule or unknown"),  # #807
+    ("rg -n 'def truncated_display' 07_TOOLS", False, "outside the read-only grant"),  # #787: a path operand
     ("rg 'a ../x' .", False, "outside the read-only grant"),
     ("rg --pre=helper pattern", True, "outside the writable grant"),
 ])
@@ -1297,7 +1298,7 @@ def test_ag_stream_names_denied_command_with_unknown_step_type():
 
 def test_ag_stream_redacts_and_bounds_denied_command():
     secret = "secret-value-" + "x" * 250
-    events = _command_denial_events(f"rg {secret} " + "z" * 250)
+    events = _command_denial_events(f"rg {secret} -" + "n" * 250)
     observed = terminal_result(_nd(events).encode(), denial_sanitizer=Sanitizer([secret]), writable=True)
     command, reason = observed["ag_command_denial"].rsplit(" (", 1)
     assert reason == "user deny rule or unknown)"

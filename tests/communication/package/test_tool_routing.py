@@ -16,10 +16,10 @@ from peerhub.extensions.adapters.profiles import packaged_profile_layer
 
 ROLE = "Reviewer\nGrant: workspace reads and the named test"
 TASK = "Review the diff and report unavailable checks."
-AG_READ_COMMANDS = "rg, grep, findstr, git status, git diff, git log, git show, git ls-files"
+AG_READ_COMMANDS = "rg, grep, git status, git diff, git log, git show, git ls-files"
 AG_RULES = (
     "Use the file reader for workspace reads. Run one plain command per shell call. "
-    "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags and relative workspace paths (no drive, leading slash or ..). "
+    "No pipes, chaining, redirection, cd, cat, ls, or gh. Use only common search flags. rg and grep take no path; Git paths are relative (no drive, leading slash or ..). "
     "User deny rules still apply. A denied command ends the ask."
 )
 CX_TOOLS = (
@@ -49,7 +49,7 @@ def test_ag_brief_literal(writable, mode, commands):
     line = f"TOOLS: Shell commands granted for this {mode} ask: {commands}. {AG_RULES}"
     if not writable:
         line += " Read-only asks get no scratch grant."
-    line += "\nNo * or ? in git or grep arguments; list files with rg --files -g PATTERN; search with rg -g PATTERN TERM."
+    line += "\nNo * or ? in git or grep arguments; list files with rg --files -g PATTERN; search a subtree with rg -g \"DIR/**\" TERM."
     brief = assemble_brief(ROLE, TASK, tools)
     assert brief == f"{ROLE}\n\n{line}\n\n{TASK}"
     assert render_prompt(SimpleNamespace(body=brief), [], tools=tools) == brief
