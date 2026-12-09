@@ -233,19 +233,30 @@ def _settle(conn: sqlite3.Connection, batch: Batch, peer: str, invocation_id: in
     return True
 
 
-def direct_ask(db: str | Path, peer_id: str, prompt: str, *, stream_id: str, wake: WorkerWake | None = None,
+def direct_ask(db: str | Path, peer_id: str, prompt: str, *, stream_id: str | None, wake: WorkerWake | None = None,
                ask_fn: Callable[..., dict[str, Any]] = ask, **options: Any) -> dict[str, Any]:
-    """Run a direct ask whose verified clean settlement advances waiting frontiers, then wake the queue once."""
-    waiting: list[int] = []
+    """Run a direct ask whose verified clean settlement advances waiting frontiers, then wake the queue once.
+
+    Without a stream, ask() picks its default and the settled prompt record names it. The committed turn stays
+    authoritative: a failed wake is a hint lost, recovered by the worker's scan, and never fails the ask."""
+    waiting: list[str] = []
 
     def on_settled(conn: sqlite3.Connection, turn: Turn, predecessor: str | None) -> None:
-        link = turn_lineage(conn, stream_id, peer_id, turn.record_id) or {}
-        waiting.append(advance_frontiers(conn, stream_id, peer_id, turn, predecessor,
-                                         str(link.get("workspace_generation")), now=time.time()))
+        row = None if stream_id else conn.execute("SELECT stream_id FROM records WHERE record_id = ?",
+                                                  (turn.record_id,)).fetchone()
+        sid = stream_id or (None if row is None else str(row[0]))
+        if sid is None:
+            return
+        link = turn_lineage(conn, sid, peer_id, turn.record_id) or {}
+        if advance_frontiers(conn, sid, peer_id, turn, predecessor, str(link.get("workspace_generation")), now=time.time()):
+            waiting.append(sid)
 
     result = ask_fn(db, peer_id, prompt, stream_id=stream_id, on_settled=on_settled, **options)
-    if wake is not None and any(waiting):
-        wake(stream_id)
+    if wake is not None and waiting:
+        try:
+            wake(waiting[0])
+        except Exception as exc:  # the worker's startup and periodic scans find the pending rows without the hint
+            result["wake_error"] = type(exc).__name__
     return result
 
 

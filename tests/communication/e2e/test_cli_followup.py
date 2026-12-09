@@ -260,3 +260,43 @@ def test_drain_reports_stream_and_run_failures_and_keeps_its_summary(world: Worl
     payload = world.json("run", "work", code=1)
     assert payload["runs_error"] == "RuntimeError" and payload["followups"][0]["outcomes"][-1]["status"] == "error"
     assert world.starts() == 1
+
+
+def test_ask_routes_through_direct_ask_and_wakes_the_run_worker_only_when_entries_wait(world: World) -> None:
+    wake = run_worker.Wake(world.tmp / "runs.wake")
+    world.enqueue("queued", "k1")
+    assert wake.mark() == 1  # the enqueue's own hint
+    code, out, err = world.run("ask", PEER, "direct", "--stream", STREAM, "--request-id", "d1", "--json")
+    assert code == 0 and json.loads(out)["status"] == "delivered", err
+    assert "wake_error" not in json.loads(out) and wake.mark() == 2  # one hint for the waiting stream
+    assert [e["state"] for e in world.json("followup", "list", STREAM)["entries"]] == ["pending"]  # the direct ask won
+    assert world.starts() == 2
+    assert [o["status"] for o in world.json("run", "work")["followups"][0]["outcomes"]] == ["delivered", "idle"]
+    assert world.starts() == 3
+    assert world.run("ask", PEER, "after", "--stream", STREAM, "--request-id", "d2", "--json")[0] == 0
+    assert wake.mark() == 2  # nothing waits: no hint
+    world.enqueue("again", "k2")
+    assert wake.mark() == 3
+    world.patch.delenv(run_worker.ENABLE_ENV)
+    assert world.run("ask", PEER, "off", "--stream", STREAM, "--request-id", "d3", "--json")[0] == 0
+    assert wake.mark() == 3  # detached runs off: no hint; the committed entry stays pending for the next scan
+    assert [e["state"] for e in world.json("followup", "list", STREAM)["entries"]] == ["pending"]
+
+
+def test_enqueue_wakes_the_run_worker_once_and_a_failed_wake_keeps_the_entry(world: World) -> None:
+    wake = run_worker.Wake(world.tmp / "runs.wake")
+    world.enqueue("one", "k1")
+    assert wake.mark() == 1  # one hint per committed enqueue
+    world.patch.delenv(run_worker.ENABLE_ENV)
+    world.enqueue("two", "k2")
+    assert wake.mark() == 1  # detached runs off: no hint
+    world.patch.setenv(run_worker.ENABLE_ENV, "1")
+
+    def locked(self: run_worker.Wake) -> None:
+        raise OSError("wake file locked")
+
+    world.patch.setattr(run_worker.Wake, "signal", locked)
+    code, out, err = world.run("followup", STREAM, "--prompt-file", world.prompt("three"), "--request-id", "k3")
+    assert (code, err, out.strip().split("\t")[1]) == (0, "", "pending")  # the committed entry outlives the hint
+    assert [e["state"] for e in world.json("followup", "list", STREAM)["entries"]] == ["pending"] * 3
+    assert world.starts() == 1

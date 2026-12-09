@@ -9,7 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from peerhub.cli.run_scope import RUNS_DB, read_run_generation, run_caller_id, run_scope
+from peerhub.cli.run_scope import RUNS_DB, RUNS_WAKE, read_run_generation, run_caller_id, run_scope
 from peerhub.cli.support import error_line
 
 if TYPE_CHECKING:
@@ -53,7 +53,7 @@ def run_run(args: argparse.Namespace) -> int:
     if scope is None:
         error_line("run_generation_missing", "workspace.generation is missing or empty beside the database")
         return 2
-    wake = run_worker.Wake(base / "runs.wake")
+    wake = run_worker.Wake(base / RUNS_WAKE)
     json_output = getattr(args, "json", False)
     with closing(sqlite3.connect(base / RUNS_DB, timeout=30)) as conn:
         store = run_worker.RunStore(conn)
