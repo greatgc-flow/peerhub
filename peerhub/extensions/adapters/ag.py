@@ -189,8 +189,9 @@ class AgSpec(common.ProviderSpec):
         scratch = "" if writable else " Read-only asks get no scratch grant."
         return (
             f"Shell commands granted for this {mode} ask: {', '.join(commands)}. {self.brief_tools}{scratch}\n"
-            f"git diff and git show take {_GIT_PATCH_GUARD} first. "
-            "No * or ? in git arguments; list files with rg --files -g PATTERN; search a subtree with rg -g \"DIR/**\" TERM."
+            f"Write git diff {_GIT_PATCH_GUARD} ARGS and git show {_GIT_PATCH_GUARD} ARGS, guard first. "
+            "No * or ? in git arguments. rg takes no path argument: search a subtree with rg -g \"DIR/**\" PATTERN; "
+            "list files with rg --files -g PATTERN."
         )
 
     def parse_model_catalog(self, stdout: str, stderr: str) -> dict[str, frozenset[str] | None]:
