@@ -103,7 +103,10 @@ def test_git_side_effect_overrides_stay_outside_the_grant():
                     f"git diff {_G} --textconv", f"GIT_EXTERNAL_DIFF=x git diff {_G}",
                     # #832: all-untracked status lists names behind a junction.
                     "git status --untracked-files=all", "git status -uall", "git status -u",
-                    "git status --untracked-files", "git ls-files --others", "git ls-files -o"):
+                    "git status --untracked-files", "git ls-files --others", "git ls-files -o",
+                    # #837 review: --no-index diffs a file behind a junction; --ignored lists names behind one.
+                    f"git diff {_G} --no-index f.txt jlink/secret.txt", "git status --ignored",
+                    "git status --ignored=matching"):
         assert not _granted(command), command
 
 
