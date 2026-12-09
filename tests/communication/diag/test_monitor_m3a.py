@@ -78,7 +78,9 @@ def test_six_row_view_reserves_context_ahead_of_history(expand: bool, adaptive: 
                                  expand=expand, adaptive=adaptive).splitlines()
     assert len(lines) <= 6
     assert "ATTN" in lines[0] and "[DB:env]" in lines[1]
-    if not (expand or adaptive):  # design 08 D1: the compact frame keeps every heading with its count, POOLS last
+    if expand:  # #799: bounded --expand is the top of the document, cut at whole pool families (D1: POOLS last)
+        assert any(line.startswith(" cc C-7D") for line in lines) and "rows hidden" in lines[-1]
+    elif not adaptive:  # design 08 D1: the compact frame keeps every heading with its count, POOLS last
         assert any(line.startswith("SESSIONS") for line in lines)
     else:
         assert any("160k/200k" in line and "lead" in line for line in lines)
